@@ -78,7 +78,7 @@ npm run tauri [cmd]     # Direct Tauri CLI access
 
 **User Data Storage:**
 - All runtime configuration stored in `~/.automatic/` (`~/.automatic-dev/` in debug builds), file-based, no database.
-- `~/.agents/skills/` is read-only external content the app scans but never writes.
+- `~/.agents/skills/` is external content the app scans. Automatic never creates skills there. It removes a copy when the user deletes that skill. At startup it moves or removes legacy copies it installed earlier, and keeps any copy that differs from the library.
 - Drift detection compares in-memory config with on-disk files in project directories
 
 ## Coding Conventions

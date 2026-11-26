@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::asset_security::{
     enforce_text_asset, resolve_path_within_root, scan_text_asset_report, should_scan_text_file,
@@ -15,11 +15,12 @@ use super::*;
 ///
 /// Sources are one of:
 /// - `library` — Automatic's managed library at `~/.automatic/library/skills/`.
-///   The only location Automatic writes to.
-/// - `agents`, `claude`, or an agent id — external directories scanned for
-///   discovery only. Skills found here are visible in the UI so users can
-///   see what other tools have installed, but Automatic does not write,
-///   modify, or delete anything here.
+///   The only location Automatic creates or updates skills in.
+/// - `agents`, `claude`, or an agent id — external directories scanned so
+///   users can see skills other tools have installed. Automatic never creates
+///   skills here. A user delete removes the skill's copy from these folders,
+///   and the startup cleanup in `migrate_agents_skills_to_library` may move or
+///   remove a legacy copy.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillSourceDir {
     pub id: String,
@@ -75,7 +76,7 @@ pub fn get_all_skill_sources() -> Vec<SkillSourceDir> {
 }
 
 /// Returns true if the given source id refers to an external, non-library
-/// skill directory (one Automatic does not write to).
+/// skill directory (one Automatic does not create skills in).
 pub fn is_external_skill_source(source_id: &str) -> bool {
     source_id != "library"
 }
@@ -715,22 +716,24 @@ pub fn sync_all_skills() -> Result<Vec<String>, String> {
 
 // ── Library Migration ────────────────────────────────────────────────────────
 
-/// Move Automatic-managed skills out of `~/.agents/skills/` and into the
-/// managed library at `~/.automatic/library/skills/`.
+/// Clean up Automatic's legacy copies in `~/.agents/skills/`.
 ///
-/// Previously Automatic used `~/.agents/skills/` as both its private library
-/// and an external scan location. OpenCode auto-loads every skill in that
-/// directory globally, which meant any skill Automatic installed became
-/// active in every project — the opposite of the per-project opt-in model.
+/// Before the managed library existed, Automatic wrote its skills to
+/// `~/.agents/skills/`, where OpenCode auto-loads every skill globally. This
+/// migration reads `skills.json` (the registry of skills Automatic installed)
+/// and handles each registered name found in `~/.agents/skills/`:
 ///
-/// This migration reads `skills.json` (Automatic's registry of owned
-/// skills) and moves each registered skill's directory into the library,
-/// then removes the old copy from `~/.agents/skills/` so OpenCode stops
-/// auto-loading it. Unregistered directories are left untouched — they
-/// belong to the user or to another tool (e.g. `npx skills add`).
+/// - No library copy yet: the directory moves into the library, so the skill
+///   stops auto-loading from `~/.agents/skills/`.
+/// - A library copy exists and matches it exactly: the `~/.agents` copy is
+///   removed. Nothing is lost.
+/// - A library copy exists and differs: the `~/.agents` copy stays. A
+///   registry name does not prove Automatic wrote that copy, because the
+///   user may have installed a skill of the same name with `npx skills add`.
 ///
-/// Idempotent: skills already in the library are left alone, and the old
-/// copy is just removed.  Returns the list of skill names migrated.
+/// Directories absent from the registry are never touched, and symlinks are
+/// never removed. The function is idempotent. Returns the names whose
+/// `~/.agents` copy was moved or removed.
 pub fn migrate_agents_skills_to_library() -> Result<Vec<String>, String> {
     let library_dir = get_library_skills_dir()?;
     let agents_dir = get_agents_skills_dir()?;
@@ -753,7 +756,13 @@ pub fn migrate_agents_skills_to_library() -> Result<Vec<String>, String> {
 
         let dest = library_dir.join(name);
         if dest.exists() {
-            // Library already owns this skill; just remove the old copy.
+            if !skill_trees_identical(&src, &dest)? {
+                eprintln!(
+                    "[automatic] kept {}: it differs from the library copy",
+                    src.display()
+                );
+                continue;
+            }
             fs::remove_dir_all(&src)
                 .map_err(|e| format!("Failed to remove legacy skill {}: {}", src.display(), e))?;
             migrated.push(name.clone());
@@ -788,6 +797,61 @@ pub fn migrate_agents_skills_to_library() -> Result<Vec<String>, String> {
     }
 
     Ok(migrated)
+}
+
+/// True when `a` and `b` are real directories with the same entries, and the
+/// same bytes in every file. A symlink on either side never matches, so the
+/// comparison never follows a link out of the skill folder.
+fn skill_trees_identical(a: &Path, b: &Path) -> Result<bool, String> {
+    if !is_real_dir(a)? || !is_real_dir(b)? {
+        return Ok(false);
+    }
+    let names = sorted_entry_names(a)?;
+    if names != sorted_entry_names(b)? {
+        return Ok(false);
+    }
+    for name in names {
+        let path_a = a.join(&name);
+        let path_b = b.join(&name);
+        let meta_a = read_symlink_metadata(&path_a)?;
+        let meta_b = read_symlink_metadata(&path_b)?;
+        let same = if meta_a.is_dir() && meta_b.is_dir() {
+            skill_trees_identical(&path_a, &path_b)?
+        } else if meta_a.is_file() && meta_b.is_file() {
+            read_bytes(&path_a)? == read_bytes(&path_b)?
+        } else {
+            false
+        };
+        if !same {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn is_real_dir(path: &Path) -> Result<bool, String> {
+    Ok(read_symlink_metadata(path)?.is_dir())
+}
+
+fn read_symlink_metadata(path: &Path) -> Result<fs::Metadata, String> {
+    fs::symlink_metadata(path).map_err(|e| format!("Failed to read {}: {}", path.display(), e))
+}
+
+fn read_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    fs::read(path).map_err(|e| format!("Failed to read {}: {}", path.display(), e))
+}
+
+fn sorted_entry_names(dir: &Path) -> Result<Vec<std::ffi::OsString>, String> {
+    let mut names = Vec::new();
+    for entry in
+        fs::read_dir(dir).map_err(|e| format!("Failed to read {}: {}", dir.display(), e))?
+    {
+        let entry =
+            entry.map_err(|e| format!("Failed to read an entry in {}: {}", dir.display(), e))?;
+        names.push(entry.file_name());
+    }
+    names.sort();
+    Ok(names)
 }
 
 fn copy_dir_recursive_for_migration(src: &PathBuf, dest: &PathBuf) -> Result<(), String> {
@@ -2150,7 +2214,7 @@ mod tests {
     }
 
     #[test]
-    fn migrate_removes_old_copy_when_library_already_populated() {
+    fn migrate_keeps_differing_copy_when_library_already_populated() {
         with_temp_home(|_| {
             let agents_dir = get_agents_skills_dir().expect("agents dir");
             let library_dir = get_library_skills_dir().expect("library dir");
@@ -2158,20 +2222,128 @@ mod tests {
             make_skill(&library_dir, "dup-skill", "# Library version");
             super::super::skill_store::record_skill_source(
                 "dup-skill",
-                "automatic/automatic-app",
-                "automatic/automatic-app/dup-skill",
-                "bundled",
+                "owner/repo",
+                "owner/repo/dup-skill",
+                "github",
             )
             .expect("record source");
 
             let moved = migrate_agents_skills_to_library().expect("migrate");
 
-            assert!(moved.contains(&"dup-skill".to_string()));
-            assert!(!agents_dir.join("dup-skill").exists());
-            // Library copy is left as-is.
-            let content =
+            // The agents copy may be the user's own skill of the same name,
+            // so it must survive when it differs from the library copy.
+            assert!(!moved.contains(&"dup-skill".to_string()));
+            let agents_content = fs::read_to_string(agents_dir.join("dup-skill/SKILL.md"))
+                .expect("read agents copy");
+            assert_eq!(agents_content, "# Agents version");
+            let library_content =
                 fs::read_to_string(library_dir.join("dup-skill/SKILL.md")).expect("read library");
-            assert_eq!(content, "# Library version");
+            assert_eq!(library_content, "# Library version");
+        });
+    }
+
+    #[test]
+    fn migrate_removes_copy_identical_to_library() {
+        with_temp_home(|_| {
+            let agents_dir = get_agents_skills_dir().expect("agents dir");
+            let library_dir = get_library_skills_dir().expect("library dir");
+            make_skill(&agents_dir, "same-skill", "# Same");
+            make_skill(&library_dir, "same-skill", "# Same");
+            super::super::skill_store::record_skill_source(
+                "same-skill",
+                "owner/repo",
+                "owner/repo/same-skill",
+                "github",
+            )
+            .expect("record source");
+
+            let moved = migrate_agents_skills_to_library().expect("migrate");
+
+            assert!(moved.contains(&"same-skill".to_string()));
+            assert!(!agents_dir.join("same-skill").exists());
+            assert!(library_dir.join("same-skill/SKILL.md").exists());
+        });
+    }
+
+    #[test]
+    fn migrate_keeps_copy_whose_companion_file_differs() {
+        with_temp_home(|_| {
+            let agents_dir = get_agents_skills_dir().expect("agents dir");
+            let library_dir = get_library_skills_dir().expect("library dir");
+            make_skill(&agents_dir, "script-skill", "# Same");
+            make_skill(&library_dir, "script-skill", "# Same");
+            fs::create_dir_all(agents_dir.join("script-skill/scripts")).expect("agents scripts");
+            fs::write(agents_dir.join("script-skill/scripts/run.sh"), "echo mine")
+                .expect("write agents script");
+            fs::create_dir_all(library_dir.join("script-skill/scripts")).expect("library scripts");
+            fs::write(library_dir.join("script-skill/scripts/run.sh"), "echo library")
+                .expect("write library script");
+            super::super::skill_store::record_skill_source(
+                "script-skill",
+                "owner/repo",
+                "owner/repo/script-skill",
+                "github",
+            )
+            .expect("record source");
+
+            let moved = migrate_agents_skills_to_library().expect("migrate");
+
+            assert!(!moved.contains(&"script-skill".to_string()));
+            let script = fs::read_to_string(agents_dir.join("script-skill/scripts/run.sh"))
+                .expect("read agents script");
+            assert_eq!(script, "echo mine");
+        });
+    }
+
+    #[test]
+    fn migrate_keeps_copy_with_a_file_the_library_lacks() {
+        with_temp_home(|_| {
+            let agents_dir = get_agents_skills_dir().expect("agents dir");
+            let library_dir = get_library_skills_dir().expect("library dir");
+            make_skill(&agents_dir, "extra-skill", "# Same");
+            make_skill(&library_dir, "extra-skill", "# Same");
+            fs::write(agents_dir.join("extra-skill/notes.md"), "mine").expect("write extra file");
+            super::super::skill_store::record_skill_source(
+                "extra-skill",
+                "owner/repo",
+                "owner/repo/extra-skill",
+                "github",
+            )
+            .expect("record source");
+
+            let moved = migrate_agents_skills_to_library().expect("migrate");
+
+            assert!(!moved.contains(&"extra-skill".to_string()));
+            assert!(agents_dir.join("extra-skill/notes.md").exists());
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn migrate_never_removes_a_symlinked_skill() {
+        with_temp_home(|_| {
+            let agents_dir = get_agents_skills_dir().expect("agents dir");
+            let library_dir = get_library_skills_dir().expect("library dir");
+            make_skill(&library_dir, "linked-skill", "# Same");
+            fs::create_dir_all(&agents_dir).expect("create agents dir");
+            std::os::unix::fs::symlink(
+                library_dir.join("linked-skill"),
+                agents_dir.join("linked-skill"),
+            )
+            .expect("symlink agents copy");
+            super::super::skill_store::record_skill_source(
+                "linked-skill",
+                "owner/repo",
+                "owner/repo/linked-skill",
+                "github",
+            )
+            .expect("record source");
+
+            let moved = migrate_agents_skills_to_library().expect("migrate");
+
+            assert!(!moved.contains(&"linked-skill".to_string()));
+            let meta = fs::symlink_metadata(agents_dir.join("linked-skill")).expect("link meta");
+            assert!(meta.file_type().is_symlink());
         });
     }
 

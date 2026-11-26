@@ -83,13 +83,13 @@ pub fn run_startup_housekeeping() {
         eprintln!("[automatic] discover init error: {}", e);
     }
 
-    // One-time migration: any skill Automatic previously wrote to
-    // ~/.agents/skills/ (shared with OpenCode's global auto-load
-    // path) is moved into the managed library at
-    // ~/.automatic/library/skills/. Idempotent and safe to re-run.
+    // Legacy cleanup: a skill Automatic previously wrote to ~/.agents/skills/
+    // (shared with OpenCode's global auto-load path) is moved into the managed
+    // library, or removed when an identical library copy exists. A copy that
+    // differs from the library is kept. Idempotent and safe to re-run.
     match core::migrate_agents_skills_to_library() {
         Ok(moved) if !moved.is_empty() => eprintln!(
-            "[automatic] migrated {} skill(s) from ~/.agents/skills/ into managed library",
+            "[automatic] moved or removed {} legacy skill(s) in ~/.agents/skills/",
             moved.len()
         ),
         Ok(_) => {}
