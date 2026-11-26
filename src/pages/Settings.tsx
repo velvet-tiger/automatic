@@ -1349,11 +1349,12 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                   </p>
                   <ul className="list-disc list-inside mt-2 space-y-1.5 ml-2">
                     <li>
-                      <code className="text-xs bg-bg-input px-1.5 py-0.5 rounded border border-border-strong/40">~/.agents/</code> — global
-                      library of skills, rules, templates, MCP server configs, and project registrations
+                      <code className="text-xs bg-bg-input px-1.5 py-0.5 rounded border border-border-strong/40">~/.agents/</code> holds skills
+                      installed by other tools, such as npx skills add. Automatic reads them and creates no skills there
                     </li>
                     <li>
-                      <code className="text-xs bg-bg-input px-1.5 py-0.5 rounded border border-border-strong/40">~/.automatic/</code> — application
+                      <code className="text-xs bg-bg-input px-1.5 py-0.5 rounded border border-border-strong/40">~/.automatic/</code> holds the
+                      global library of skills, rules, templates, MCP server configs, and project registrations, plus application
                       settings, credentials, and internal state
                     </li>
                     <li>
@@ -1418,8 +1419,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                   <h3 className="text-sm font-medium text-text-base mb-2">Data Deletion</h3>
                   <p>
                     Since all data is stored locally, you can delete it at any time by removing
-                    the <code className="text-xs bg-bg-input px-1.5 py-0.5 rounded border border-border-strong/40">~/.agents/</code> and{" "}
-                    <code className="text-xs bg-bg-input px-1.5 py-0.5 rounded border border-border-strong/40">~/.automatic/</code> directories,
+                    the <code className="text-xs bg-bg-input px-1.5 py-0.5 rounded border border-border-strong/40">~/.automatic/</code> directory,
                     or using the <strong className="text-text-base">Erase All Data</strong> option in Settings.
                     Per-project data in <code className="text-xs bg-bg-input px-1.5 py-0.5 rounded border border-border-strong/40">.automatic.json</code> files
                     and <code className="text-xs bg-bg-input px-1.5 py-0.5 rounded border border-border-strong/40">.automatic/</code> directories

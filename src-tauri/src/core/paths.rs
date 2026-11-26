@@ -96,21 +96,23 @@ pub fn get_library_dir() -> Result<PathBuf, String> {
 
 /// Primary skills directory — Automatic's managed library.
 ///
-/// This is the only location Automatic writes to. Per-project sync copies
-/// skills from here into each project's agent-specific skill directory on
-/// demand; nothing is auto-loaded globally.
+/// This is the only location Automatic creates or updates skills in. Per-project
+/// sync copies skills from here into each project's agent-specific skill
+/// directory on demand; nothing is auto-loaded globally.
 pub fn get_library_skills_dir() -> Result<PathBuf, String> {
     Ok(get_library_dir()?.join("skills"))
 }
 
 /// External skill directory — the agentskills.io standard location.
 ///
-/// Read-only for Automatic. Scanned so that skills installed here by other
-/// tools (e.g. `npx skills add`) are visible in the UI, but Automatic does
-/// not write to this path. Some agents (notably OpenCode) auto-load from
-/// this directory globally — anything here applies to every project that
-/// uses such agents, which is why Automatic's managed library lives
-/// elsewhere.
+/// Scanned so that skills installed here by other tools (e.g. `npx skills
+/// add`) are visible in the UI. Automatic never creates skills here. It
+/// removes a copy when the user deletes that skill, and at startup it cleans
+/// up legacy copies it installed earlier (see
+/// `skills::migrate_agents_skills_to_library`). Some agents (notably OpenCode)
+/// auto-load from this directory globally — anything here applies to every
+/// project that uses such agents, which is why Automatic's managed library
+/// lives elsewhere.
 pub fn get_agents_skills_dir() -> Result<PathBuf, String> {
     let home = home_dir()?;
     Ok(home.join(".agents/skills"))

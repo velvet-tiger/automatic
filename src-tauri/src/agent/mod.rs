@@ -455,9 +455,10 @@ pub trait Agent: Send + Sync {
     ///
     /// Only paths that are genuinely additional need to be listed here —
     /// i.e. agent-specific global skill locations (e.g. `~/.cline/skills/`).
-    /// Entries are scanned read-only so that skills installed outside
-    /// Automatic are visible to the user and available for import into the
-    /// managed library, but Automatic never writes to them.
+    /// Entries are scanned so that skills installed outside Automatic are
+    /// visible to the user and available for import into the managed library.
+    /// Automatic never creates skills in them. Deleting a skill removes its
+    /// copy from them.
     ///
     /// The default implementation returns an empty vec.  Agents with extra
     /// home-directory skill locations should override this.
