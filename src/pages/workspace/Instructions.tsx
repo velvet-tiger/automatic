@@ -15,11 +15,11 @@ import {
   formatAssetScanResult,
   getAssetSecurityDismissButtonClass,
   getAssetSecurityNoticeClass,
-  getAssetSecurityStatus,
   scanAssetContent,
   toAssetSecurityScanRecord,
   warningFindings,
 } from "../../lib/assetSecurity";
+import SecurityScanBar from "../../components/SecurityScanBar";
 
 // Instructions are always user content — none are built-in, bundled, or
 // plugin-provided, so every row is deletable.
@@ -202,12 +202,6 @@ export default function Instructions() {
     setCurrentScan(null);
   };
 
-  const { label: scanStatusLabel, className: scanStatusClass } = getAssetSecurityStatus(currentScan, {
-    blockedLabel: "Danger",
-  });
-  const scanTimestamp = currentScan
-    ? new Date(currentScan.scanned_at).toLocaleString()
-    : null;
   const securityNoticeToneClass = getAssetSecurityNoticeClass(currentScan);
   const securityDismissButtonClass = getAssetSecurityDismissButtonClass(currentScan);
 
@@ -473,18 +467,13 @@ export default function Instructions() {
             </div>
           </div>
 
-          {!isEditing && (
-            <div className="px-6 py-2.5 border-b border-border-strong/40 flex items-center gap-2 shrink-0 bg-bg-input/20">
-              <span className="text-[10px] font-semibold text-text-muted tracking-wider uppercase">
-                Current Security Scan
-              </span>
-              <span className={`px-2 py-0.5 rounded-full border text-[11px] font-medium ${scanStatusClass}`}>
-                {scanStatusLabel}
-              </span>
-              <span className="text-[11px] text-text-muted">
-                {scanTimestamp ? scanTimestamp : "No scan yet"}
-              </span>
-            </div>
+          {!isEditing && selectedInstruction && (
+            <SecurityScanBar
+              scan={currentScan}
+              assetName={selectedInstruction}
+              onRescan={() => loadInstructionContent(selectedInstruction)}
+              paddingClass="px-6"
+            />
           )}
 
           {/* Body */}

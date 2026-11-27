@@ -366,6 +366,7 @@ pub fn run() {
             install_plugin_marketplace,
             get_sessions,
             scan_asset_content,
+            list_asset_security_checks,
             list_app_plugins,
             set_app_plugin_enabled,
             is_app_plugin_enabled,
