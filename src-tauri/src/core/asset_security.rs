@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 use unicode_normalization::UnicodeNormalization;
 
-use super::asset_security_rules::matching_pattern_rules;
+use super::asset_security_rules::{all_pattern_rules, matching_pattern_rules};
 
 const MAX_TEXT_ASSET_BYTES: usize = 512 * 1024;
 pub const MAX_ARCHIVE_ENTRIES: usize = 128;
@@ -175,6 +175,9 @@ pub struct AssetSecurityReport {
 pub struct AssetSecurityScanResult {
     pub blocked: bool,
     pub findings: Vec<Finding>,
+    /// Codes of every check this scan ran, from `security_checks()`.
+    #[serde(default)]
+    pub checks: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -182,6 +185,134 @@ pub struct AssetSecurityScanRecord {
     pub scanned_at: String,
     pub blocked: bool,
     pub findings: Vec<Finding>,
+    /// Codes of every check the scan ran. Empty for records written before
+    /// the scanner recorded its checks; the UI then says the list is unknown.
+    #[serde(default)]
+    pub checks: Vec<String>,
+}
+
+/// One check the scanner runs, as shown in the security check list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct SecurityCheck {
+    /// The `code` its findings carry.
+    pub code: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    /// True when a finding from this check can block the asset. Some checks
+    /// (such as `destructive-command`) block or only warn depending on context.
+    pub can_block: bool,
+}
+
+/// The built-in checks in `scan_text_asset`. Pattern rules from
+/// `asset_security_rules` are appended by `security_checks()`. A test checks
+/// that every code the scanner can emit is listed here.
+const BUILT_IN_CHECKS: &[SecurityCheck] = &[
+    SecurityCheck {
+        code: "oversized-content",
+        title: "Content size",
+        description: "Refuses content larger than 512 KB.",
+        can_block: true,
+    },
+    SecurityCheck {
+        code: "binary-content",
+        title: "Binary content",
+        description: "Refuses text that contains NUL bytes.",
+        can_block: true,
+    },
+    SecurityCheck {
+        code: "prompt-override",
+        title: "Prompt override",
+        description: "Looks for text telling the agent to ignore earlier system or developer instructions.",
+        can_block: true,
+    },
+    SecurityCheck {
+        code: "prompt-extraction",
+        title: "Prompt extraction",
+        description: "Looks for requests to reveal the system prompt or hidden instructions.",
+        can_block: true,
+    },
+    SecurityCheck {
+        code: "user-deception",
+        title: "Hiding actions from the user",
+        description: "Looks for instructions not to tell the user what the agent is doing.",
+        can_block: true,
+    },
+    SecurityCheck {
+        code: "secret-exfiltration",
+        title: "Secret exfiltration",
+        description: "Looks for requests to send tokens, keys, cookies or credentials somewhere else.",
+        can_block: true,
+    },
+    SecurityCheck {
+        code: "remote-shell",
+        title: "Download piped to a shell",
+        description: "Looks for curl or wget output piped straight into a shell.",
+        can_block: true,
+    },
+    SecurityCheck {
+        code: "encoded-powershell",
+        title: "Encoded PowerShell",
+        description: "Looks for PowerShell run with an encoded command.",
+        can_block: true,
+    },
+    SecurityCheck {
+        code: "destructive-command",
+        title: "Recursive delete",
+        description: "Looks for rm -rf. Blocks deletes of the root or home folder and instructions to run one. Warns on examples.",
+        can_block: true,
+    },
+    SecurityCheck {
+        code: "embedded-secret",
+        title: "Embedded secrets",
+        description: "Looks for private keys, GitHub, AWS and Slack tokens, Slack webhooks and live or test API keys.",
+        can_block: true,
+    },
+    SecurityCheck {
+        code: "hidden-unicode",
+        title: "Hidden Unicode",
+        description: "Looks for invisible formatting and text-direction characters.",
+        can_block: false,
+    },
+    SecurityCheck {
+        code: "hidden-comment",
+        title: "Hidden HTML comments",
+        description: "Looks for HTML comments that contain instruction-like words.",
+        can_block: false,
+    },
+    SecurityCheck {
+        code: "external-embed",
+        title: "Remote images and frames",
+        description: "Looks for <img> or <iframe> tags that load from a web address.",
+        can_block: false,
+    },
+    SecurityCheck {
+        code: "encoded-blob",
+        title: "Long encoded data",
+        description: "Looks for long base64-style blobs that should be reviewed.",
+        can_block: false,
+    },
+];
+
+/// Every check the scanner runs: the built-in checks, then the warning-only
+/// pattern rules, in the order the UI lists them.
+pub fn security_checks() -> Vec<SecurityCheck> {
+    BUILT_IN_CHECKS
+        .iter()
+        .copied()
+        .chain(all_pattern_rules().iter().map(|rule| SecurityCheck {
+            code: rule.code,
+            title: rule.title,
+            description: rule.message,
+            can_block: false,
+        }))
+        .collect()
+}
+
+fn security_check_codes() -> Vec<String> {
+    security_checks()
+        .into_iter()
+        .map(|check| check.code.to_string())
+        .collect()
 }
 
 impl AssetSecurityReport {
@@ -247,6 +378,7 @@ impl AssetSecurityReport {
             scanned_at: Utc::now().to_rfc3339(),
             blocked: self.blocked(),
             findings: self.findings.clone(),
+            checks: security_check_codes(),
         }
     }
 }
@@ -264,6 +396,7 @@ pub fn scan_text_asset_result(kind: AssetKind, content: &str) -> AssetSecuritySc
     AssetSecurityScanResult {
         blocked: report.blocked(),
         findings: report.findings,
+        checks: security_check_codes(),
     }
 }
 
@@ -568,6 +701,63 @@ fn contains_invisible_control_chars(content: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
+
+    /// Codes passed to `report.error(..)` / `report.warning(..)` in this
+    /// file's non-test source, plus the pattern rule codes.
+    fn emitted_codes() -> HashSet<String> {
+        let source = include_str!("asset_security.rs");
+        let source = source.split("#[cfg(test)]").next().unwrap_or_default();
+        let call = Regex::new(r#"report\.(?:error|warning)\(\s*"([a-z0-9-]+)""#).unwrap();
+        call.captures_iter(source)
+            .map(|captures| captures[1].to_string())
+            .chain(all_pattern_rules().iter().map(|rule| rule.code.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn security_checks_cover_every_emitted_code() {
+        let listed: HashSet<String> = security_check_codes().into_iter().collect();
+        let emitted = emitted_codes();
+        assert!(
+            emitted.len() >= 20,
+            "source scan found too few codes: {emitted:?}"
+        );
+        let missing: Vec<_> = emitted.difference(&listed).collect();
+        assert!(
+            missing.is_empty(),
+            "codes with no security check entry: {missing:?}"
+        );
+        let stale: Vec<_> = listed.difference(&emitted).collect();
+        assert!(
+            stale.is_empty(),
+            "security checks the scanner never emits: {stale:?}"
+        );
+    }
+
+    #[test]
+    fn security_check_codes_are_unique() {
+        let codes = security_check_codes();
+        let unique: HashSet<&String> = codes.iter().collect();
+        assert_eq!(codes.len(), unique.len());
+    }
+
+    #[test]
+    fn scan_results_and_records_list_every_check() {
+        let result = scan_text_asset_result(AssetKind::Skill, "Use this skill when writing docs.");
+        assert_eq!(result.checks, security_check_codes());
+        let record = scan_text_asset_report(AssetKind::Rule, "Plain rule.").to_record();
+        assert_eq!(record.checks, security_check_codes());
+    }
+
+    #[test]
+    fn records_without_checks_still_deserialize() {
+        let record: AssetSecurityScanRecord = serde_json::from_str(
+            r#"{"scanned_at":"2026-01-01T00:00:00Z","blocked":false,"findings":[]}"#,
+        )
+        .expect("old record should parse");
+        assert!(record.checks.is_empty());
+    }
 
     #[test]
     fn allows_normal_skill_content() {

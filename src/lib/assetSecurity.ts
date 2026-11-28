@@ -20,7 +20,19 @@ export interface AssetSecurityFinding {
 export interface AssetSecurityScanResult {
   blocked: boolean;
   findings: AssetSecurityFinding[];
+  /** Codes of every check the scan ran. Missing or empty for older records. */
+  checks?: string[];
 }
+
+/** One check the scanner runs. Mirrors `SecurityCheck` in asset_security.rs. */
+export interface AssetSecurityCheck {
+  code: string;
+  title: string;
+  description: string;
+  can_block: boolean;
+}
+
+export type AssetSecurityCheckOutcome = "passed" | "warning" | "blocked" | "not_run";
 
 export interface AssetSecurityScanRecord extends AssetSecurityScanResult {
   scanned_at: string;
@@ -42,6 +54,39 @@ export async function getSkillScanState(
   name: string,
 ): Promise<AssetSecurityScanRecord | null> {
   return invoke<AssetSecurityScanRecord | null>("get_skill_scan_state", { name });
+}
+
+let securityChecksRequest: Promise<AssetSecurityCheck[]> | null = null;
+
+/**
+ * The scanner's check list. It is fixed for the life of the app, so the first
+ * request is shared. A failed request is dropped so the next call retries.
+ */
+export function listAssetSecurityChecks(): Promise<AssetSecurityCheck[]> {
+  if (!securityChecksRequest) {
+    securityChecksRequest = invoke<AssetSecurityCheck[]>("list_asset_security_checks").catch(
+      (err: unknown) => {
+        securityChecksRequest = null;
+        throw err;
+      },
+    );
+  }
+  return securityChecksRequest;
+}
+
+/** The outcome of one check in a scan, from the findings that carry its code. */
+export function getAssetSecurityCheckOutcome(
+  result: AssetSecurityScanResult,
+  code: string,
+): AssetSecurityCheckOutcome {
+  const findings = result.findings.filter((finding) => finding.code === code);
+  if (findings.some((finding) => finding.severity === "error")) {
+    return "blocked";
+  }
+  if (findings.length > 0) {
+    return "warning";
+  }
+  return result.checks?.includes(code) ? "passed" : "not_run";
 }
 
 export function formatAssetScanResult(
@@ -78,6 +123,7 @@ export function toAssetSecurityScanRecord(
     scanned_at: scannedAt,
     blocked: result.blocked,
     findings: result.findings,
+    checks: result.checks,
   };
 }
 

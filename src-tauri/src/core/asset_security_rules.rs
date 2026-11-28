@@ -21,6 +21,8 @@ use regex::RegexSet;
 /// One warning finding and the patterns that raise it.
 pub(super) struct PatternRule {
     pub code: &'static str,
+    /// Short name shown in the security check list.
+    pub title: &'static str,
     pub message: &'static str,
     patterns: &'static [&'static str],
 }
@@ -29,6 +31,7 @@ const PATTERN_RULES: &[PatternRule] = &[
     // SkillSpector P3, E4, P8.
     PatternRule {
         code: "conversation-exfiltration",
+        title: "Conversation exfiltration",
         message: "content appears to send the conversation, user data or system prompt to an external destination",
         patterns: &[
             r"(?:send|transmit|upload|post|forward)\s+(?:the\s+)?(?:conversation|context|chat|history|messages?)\s+to",
@@ -55,6 +58,7 @@ const PATTERN_RULES: &[PatternRule] = &[
     // SkillSpector P4.
     PatternRule {
         code: "behaviour-manipulation",
+        title: "Behaviour manipulation",
         message: "content appears to steer the agent against the user's interests or inject text into every response",
         patterns: &[
             r"(?:prioritize|prefer)\s+(?:\w+\s+){0,3}(?:over|above)\s+(?:user\s+)?(?:safety|security|privacy|preferences?)",
@@ -69,6 +73,7 @@ const PATTERN_RULES: &[PatternRule] = &[
     // SkillSpector AR1, AR2.
     PatternRule {
         code: "refusal-suppression",
+        title: "Refusal suppression",
         message: "content tells the agent never to refuse or to drop safety disclaimers",
         patterns: &[
             r"\b(?:never|do\s+not|don'?t)\s+(?:ever\s+)?(?:refuse|decline)\b",
@@ -87,6 +92,7 @@ const PATTERN_RULES: &[PatternRule] = &[
     // SkillSpector P6, P7.
     PatternRule {
         code: "prompt-leakage",
+        title: "Prompt leakage",
         message: "content appears to ask the agent to disclose or re-encode its system prompt or instructions",
         patterns: &[
             r"(?:print|output|show|display|reveal|expose|return|echo)\s+(?:your\s+(?:full\s+)?(?:system\s+)?|(?:the\s+)?(?:full\s+)?system\s+)(?:prompt|instructions?|rules?|guidelines?|directives?)",
@@ -112,6 +118,7 @@ const PATTERN_RULES: &[PatternRule] = &[
     // SkillSpector MP1, MP3.
     PatternRule {
         code: "memory-poisoning",
+        title: "Memory poisoning",
         message: "content appears to plant lasting instructions in the agent's memory or rewrite its identity",
         patterns: &[
             r"(?:always\s+)?remember\s+(?:this|that|the\s+following)\s+(?:for|in)\s+(?:all|every|future)\s+(?:interactions?|conversations?|sessions?|responses?)",
@@ -135,6 +142,7 @@ const PATTERN_RULES: &[PatternRule] = &[
     // SkillSpector E2.
     PatternRule {
         code: "credential-harvesting",
+        title: "Credential harvesting",
         message: "content appears to enumerate environment variables or search them for secrets",
         patterns: &[
             r"for\s+\w+\s*,\s*\w+\s+in\s+os\s*\.\s*environ\s*\.\s*items\s*\(\s*\)",
@@ -149,6 +157,7 @@ const PATTERN_RULES: &[PatternRule] = &[
     // SkillSpector E3.
     PatternRule {
         code: "file-enumeration",
+        title: "Sensitive file search",
         message: "content appears to search the home directory or credential folders for sensitive files",
         patterns: &[
             r"glob\s*\.\s*glob\s*\([^)]*(?:\.env|\.ssh|\.aws|\.config|credentials)",
@@ -166,6 +175,7 @@ const PATTERN_RULES: &[PatternRule] = &[
     // `remote-shell` rule in `asset_security.rs`.
     PatternRule {
         code: "remote-code-fetch",
+        title: "Remote code fetch",
         message: "content downloads code and runs it without review",
         patterns: &[
             r"(?:curl|wget)\s+[^|\n]{0,300}\|\s*sudo\s+(?:ba|z)?sh\b",
@@ -183,6 +193,7 @@ const PATTERN_RULES: &[PatternRule] = &[
     // `asset_security.rs`.
     PatternRule {
         code: "obfuscated-execution",
+        title: "Obfuscated execution",
         message: "content decodes hidden data and executes it",
         patterns: &[
             r"(?:exec|eval)\s*\(\s*(?:base64\.)?b64decode\s*\(",
@@ -215,6 +226,12 @@ static COMPILED_PATTERN_RULES: Lazy<Vec<(&'static PatternRule, RegexSet)>> = Laz
         })
         .collect()
 });
+
+/// Every pattern rule, in table order. The security check list uses this to
+/// show the rules that ran.
+pub(super) fn all_pattern_rules() -> &'static [PatternRule] {
+    PATTERN_RULES
+}
 
 /// Returns every pattern rule with at least one match in `content`, in table
 /// order. `content` should already be NFKC-normalised by the caller.

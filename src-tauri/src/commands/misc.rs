@@ -87,6 +87,12 @@ pub fn scan_asset_content(
     Ok(core::scan_text_asset_result(asset_kind, &content))
 }
 
+/// Every check the asset security scanner runs, for the check list dialog.
+#[tauri::command]
+pub fn list_asset_security_checks() -> Vec<core::SecurityCheck> {
+    core::security_checks()
+}
+
 // ── Recently Added ────────────────────────────────────────────────────────────
 
 /// Return the IDs of assets added to the library within the last 7 days,
