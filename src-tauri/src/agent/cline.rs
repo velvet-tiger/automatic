@@ -143,25 +143,10 @@ impl Agent for Cline {
             return Err("Home directory not available for Cline global MCP write".to_string());
         };
 
-        // Cline's settings file follows the Claude-compatible mcpServers shape
-        // — strip type/enabled/timeout on stdio entries; pass http/sse through.
-        let mut rendered = Map::new();
-        for (name, config) in desired {
-            let transport = config
-                .get("type")
-                .and_then(|v| v.as_str())
-                .unwrap_or("stdio");
-
-            let mut server = config.clone();
-            if let Some(obj) = server.as_object_mut() {
-                if transport == "stdio" {
-                    obj.remove("type");
-                    obj.remove("enabled");
-                    obj.remove("timeout");
-                }
-            }
-            rendered.insert(name.clone(), server);
-        }
+        let rendered: Map<String, Value> = desired
+            .iter()
+            .map(|(name, config)| (name.clone(), render_cline_entry(config)))
+            .collect();
 
         super::merge_global_mcp_entries_json(&target.path, "mcpServers", &rendered, previously_managed)
     }
@@ -192,7 +177,7 @@ impl Agent for Cline {
 
     fn discover_global_mcp_servers(&self) -> Map<String, Value> {
         match self.global_mcp_settings_path() {
-            Some(path) => discover_mcp_servers_from_json(&path, "mcpServers", identity),
+            Some(path) => discover_mcp_servers_from_json(&path, "mcpServers", normalise_cline_entry),
             None => Map::new(),
         }
     }
@@ -225,8 +210,61 @@ impl Cline {
     }
 }
 
-/// Pass-through normaliser: Cline's format is already canonical.
-fn identity(v: Value) -> Value {
+/// Cline's name for the streamable HTTP transport, which the registry calls
+/// `http`. Source: https://docs.cline.bot/mcp/configuring-mcp-servers
+const CLINE_STREAMABLE_HTTP: &str = "streamableHttp";
+
+/// Render one registry entry in Cline's `mcpServers` shape.
+///
+/// Stdio entries drop `type`, `enabled` and `timeout`. Cline's schema accepts
+/// only `stdio`, `sse` or `streamableHttp` for `type`, so the registry's
+/// `http` is renamed. `sse` passes through.
+fn render_cline_entry(config: &Value) -> Value {
+    let transport = config
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("stdio");
+
+    let mut server = config.clone();
+    if let Some(obj) = server.as_object_mut() {
+        if transport == "stdio" {
+            obj.remove("type");
+            obj.remove("enabled");
+            obj.remove("timeout");
+        } else if transport == "http" {
+            obj.insert(
+                "type".to_string(),
+                Value::String(CLINE_STREAMABLE_HTTP.to_string()),
+            );
+        }
+    }
+    server
+}
+
+/// Map a discovered Cline entry back to the registry's transport names.
+///
+/// `type: "streamableHttp"` becomes `http`. Files written before VEL-478 hold
+/// `type: "http"`, which already matches and passes through. Cline also still
+/// reads a legacy `transportType` field (`stdio`, `sse` or `http`). An entry
+/// that carries only that field gets the matching `type`, so a remote server
+/// is not imported as a command-less stdio server. Cline reads a URL entry
+/// with neither field as `sse`, so discovery does the same.
+fn normalise_cline_entry(mut v: Value) -> Value {
+    let Some(obj) = v.as_object_mut() else {
+        return v;
+    };
+    if !obj.contains_key("type") {
+        if let Some(legacy) = obj.remove("transportType") {
+            if legacy.as_str() != Some("stdio") {
+                obj.insert("type".to_string(), legacy);
+            }
+        } else if obj.contains_key("url") && !obj.contains_key("command") {
+            obj.insert("type".to_string(), Value::String("sse".to_string()));
+        }
+    }
+    if obj.get("type").and_then(Value::as_str) == Some(CLINE_STREAMABLE_HTTP) {
+        obj.insert("type".to_string(), Value::String("http".to_string()));
+    }
     v
 }
 
@@ -631,6 +669,107 @@ mod tests {
         let written = Cline.sync_hooks(dir.path(), &[]).unwrap();
         assert!(written.is_empty());
         assert!(!dir.path().join(".cline").exists());
+    }
+
+    #[test]
+    fn test_render_writes_http_as_streamable_http() {
+        let rendered = render_cline_entry(&serde_json::json!({
+            "type": "http",
+            "url": "https://mcp.linear.app/mcp",
+            "headers": { "X-Client": "automatic" },
+        }));
+        assert_eq!(rendered["type"], "streamableHttp");
+        assert_eq!(rendered["url"], "https://mcp.linear.app/mcp");
+        assert_eq!(rendered["headers"]["X-Client"], "automatic");
+    }
+
+    #[test]
+    fn test_render_keeps_sse_and_strips_stdio_type() {
+        let sse = render_cline_entry(&serde_json::json!({
+            "type": "sse", "url": "https://example.com/sse",
+        }));
+        assert_eq!(sse["type"], "sse");
+
+        let stdio = render_cline_entry(&serde_json::json!({
+            "type": "stdio", "command": "npx", "enabled": true, "timeout": 30,
+        }));
+        assert!(stdio.get("type").is_none());
+        assert!(stdio.get("enabled").is_none());
+        assert!(stdio.get("timeout").is_none());
+    }
+
+    #[test]
+    fn test_remote_entries_round_trip_through_render_and_discovery() {
+        for canonical in [
+            serde_json::json!({ "type": "http", "url": "https://a.example/mcp" }),
+            serde_json::json!({ "type": "sse", "url": "https://b.example/sse" }),
+            serde_json::json!({ "command": "npx", "args": ["-y", "pkg"] }),
+        ] {
+            let written = render_cline_entry(&canonical);
+            assert_eq!(normalise_cline_entry(written), canonical);
+        }
+    }
+
+    /// Discovery reads the file through the same normaliser the trait uses,
+    /// at an explicit path so the test does not touch `$CLINE_DIR`.
+    #[test]
+    fn test_discovery_maps_new_old_and_legacy_remote_entries_to_http() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("cline_mcp_settings.json");
+        fs::write(
+            &path,
+            r#"{"mcpServers":{
+                "new":{"type":"streamableHttp","url":"https://a.example/mcp"},
+                "old":{"type":"http","url":"https://b.example/mcp"},
+                "legacy":{"transportType":"http","url":"https://c.example/mcp"},
+                "legacy-stdio":{"transportType":"stdio","command":"npx"},
+                "url-only":{"url":"https://e.example/sse"},
+                "stdio":{"command":"npx"}
+            }}"#,
+        )
+        .unwrap();
+
+        let servers =
+            super::super::discover_mcp_servers_from_json(&path, "mcpServers", normalise_cline_entry);
+        assert_eq!(servers["new"]["type"], "http");
+        assert_eq!(servers["old"]["type"], "http");
+        assert_eq!(servers["legacy"]["type"], "http");
+        assert!(servers["legacy"].get("transportType").is_none());
+        assert!(servers["legacy-stdio"].get("type").is_none());
+        assert!(servers["legacy-stdio"].get("transportType").is_none());
+        assert_eq!(servers["url-only"]["type"], "sse");
+        assert!(servers["stdio"].get("type").is_none());
+    }
+
+    /// A file written before VEL-478 holds `type: "http"`. The next write
+    /// replaces the managed entry with `streamableHttp`.
+    #[test]
+    fn test_rewrite_replaces_old_http_entry() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("cline_mcp_settings.json");
+        fs::write(
+            &path,
+            r#"{"mcpServers":{"linear":{"type":"http","url":"https://mcp.linear.app/mcp"}}}"#,
+        )
+        .unwrap();
+
+        let mut desired = Map::new();
+        desired.insert(
+            "linear".to_string(),
+            render_cline_entry(&serde_json::json!({
+                "type": "http", "url": "https://mcp.linear.app/mcp",
+            })),
+        );
+        super::super::merge_global_mcp_entries_json(
+            &path,
+            "mcpServers",
+            &desired,
+            &["linear".to_string()],
+        )
+        .unwrap();
+
+        let on_disk: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(on_disk["mcpServers"]["linear"]["type"], "streamableHttp");
     }
 
     #[test]
