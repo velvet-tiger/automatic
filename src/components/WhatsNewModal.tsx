@@ -19,16 +19,22 @@ type WhatsNewResponse =
   | { version: string; action: "show"; notes: string };
 
 interface WhatsNewModalProps {
-  /** False while the first-run wizard decides or shows. The check waits for true. */
-  enabled: boolean;
+  /**
+   * True once the app knows whether the first-run wizard shows. The check
+   * waits for it, and must run before the wizard finishes: the wizard sets
+   * `wizard_completed`, which would make a fresh install look like an update.
+   */
+  ready: boolean;
+  /** True while the first-run wizard is on screen. The modal waits behind it. */
+  hidden: boolean;
 }
 
-export default function WhatsNewModal({ enabled }: WhatsNewModalProps) {
+export default function WhatsNewModal({ ready, hidden }: WhatsNewModalProps) {
   const [release, setRelease] = useState<{ version: string; notes: string } | null>(null);
   const checked = useRef(false);
 
   useEffect(() => {
-    if (!enabled || checked.current) return;
+    if (!ready || checked.current) return;
     checked.current = true;
     invoke<WhatsNewResponse>("get_whats_new")
       .then((response) => {
@@ -39,10 +45,10 @@ export default function WhatsNewModal({ enabled }: WhatsNewModalProps) {
         }
       })
       .catch((e: unknown) => console.error("[whats-new] release notes check failed:", e));
-  }, [enabled]);
+  }, [ready]);
 
   useEffect(() => {
-    if (release === null) return;
+    if (release === null || hidden) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key === "Escape") void dismiss();
     };
@@ -60,7 +66,7 @@ export default function WhatsNewModal({ enabled }: WhatsNewModalProps) {
     }
   }
 
-  if (!enabled || release === null) return null;
+  if (hidden || release === null) return null;
 
   const title = `What's new in ${release.version}`;
   return (

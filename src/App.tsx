@@ -468,7 +468,7 @@ function App() {
         onCancel={wizardIsReopen ? () => { setShowWizard(false); setWizardIsReopen(false); } : undefined}
       />
     )}
-    <WhatsNewModal enabled={showWizard === false} />
+    <WhatsNewModal ready={showWizard !== null} hidden={showWizard === true} />
     <RemoteInstallDialog
       isOpen={deepLinkInstall !== null}
       repo={deepLinkInstall?.repo ?? ""}
