@@ -349,6 +349,68 @@ mod tests {
     }
 
     #[test]
+    fn preview_equals_sync_for_rules_folder_mode() {
+        let _home = crate::core::temp_test_home();
+        crate::core::save_rule("team-style", "Team style", "Use short names.").expect("rule");
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("CLAUDE.md"), USER_TEXT).expect("seed");
+        fs::write(dir.path().join("AGENTS.md"), USER_TEXT).expect("seed");
+        let mut project = project_in(dir.path(), &["claude", "codex"]);
+        project.rules_folder = Some(true);
+        project
+            .file_rules
+            .insert("_project".to_string(), vec!["team-style".to_string()]);
+        project.agent_options.insert(
+            "claude".to_string(),
+            AgentOptions {
+                claude_rules_in_dot_claude: true,
+                ..Default::default()
+            },
+        );
+
+        assert_preview_matches_sync(&project);
+        let preview = previewed_files(&project);
+        assert!(!preview[0].1.contains("automatic:rules-folder"), "Claude keeps .claude/rules/");
+        assert!(preview[1].1.contains("* .automatic/rules/team-style.md"));
+        assert!(preview[1].1.contains("Write short sentences."));
+    }
+
+    #[test]
+    fn preview_equals_sync_for_rules_folder_unified_and_silent() {
+        let _home = crate::core::temp_test_home();
+        crate::core::save_rule("team-style", "Team style", "Use short names.").expect("rule");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut project = project_in(dir.path(), &["claude", "codex"]);
+        project.rules_folder = Some(true);
+        project.instruction_mode = "unified".to_string();
+        project.mode = ProjectMode::Silent;
+        project
+            .file_rules
+            .insert("_project".to_string(), vec!["team-style".to_string()]);
+
+        assert_preview_matches_sync(&project);
+    }
+
+    #[test]
+    fn preview_equals_sync_when_rules_folder_is_switched_off() {
+        let _home = crate::core::temp_test_home();
+        crate::core::save_rule("team-style", "Team style", "Use short names.").expect("rule");
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("AGENTS.md"), USER_TEXT).expect("seed");
+        let mut project = project_in(dir.path(), &["codex"]);
+        project.rules_folder = Some(true);
+        project
+            .file_rules
+            .insert("_project".to_string(), vec!["team-style".to_string()]);
+        let mut synced = project.clone();
+        crate::sync::sync_project_without_autodetect(&mut synced).expect("sync on");
+
+        synced.rules_folder = Some(false);
+        assert_preview_matches_sync(&synced);
+        assert!(previewed_files(&synced)[0].1.contains("Use short names."));
+    }
+
+    #[test]
     fn preview_equals_sync_for_claude_rules_folder() {
         let _home = crate::core::temp_test_home();
         let dir = tempfile::tempdir().expect("tempdir");

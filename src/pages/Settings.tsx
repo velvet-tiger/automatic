@@ -23,6 +23,7 @@ import { leftInPlaceNotice } from "./settings/CustomGatewaySection";
 import SettingsCommandLine from "./settings/CommandLine";
 import { ClaudeFoldersSettings } from "./settings/ClaudeFoldersSettings";
 import OpenSourceLicences from "./settings/OpenSourceLicences";
+import { RulesFolderDefaultToggle } from "../components/RulesFolderSetting";
 
 type SettingsPage = "account" | "sync" | "providers" | "agents" | "appearance" | "app" | "plugins" | "cli" | "support";
 
@@ -51,6 +52,7 @@ interface AppSettings {
   default_agents: string[];
   nvm_enabled: boolean;
   agent_folder_links: AgentFolderLinks;
+  rules_folder_default: boolean;
 }
 
 const AGENT_FOLDER_LINK_OPTIONS: { value: AgentFolderLinks; label: string; description: string }[] = [
@@ -166,6 +168,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
     default_agents: [],
     nvm_enabled: false,
     agent_folder_links: "inside_projects",
+    rules_folder_default: false,
   });
   const [loading, setLoading] = useState(true);
   const [availableAgents, setAvailableAgents] = useState<AgentInfo[]>([]);
@@ -228,6 +231,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
           default_agents: raw.default_agents ?? [],
           nvm_enabled: raw.nvm_enabled ?? false,
           agent_folder_links: parseAgentFolderLinks(raw.agent_folder_links),
+          rules_folder_default: raw.rules_folder_default === true,
         });
         setAvailableAgents(agents);
         setNewsletterEmail(raw.onboarding?.email ?? "");
@@ -334,6 +338,13 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
     await persistSettings(updated);
   }
 
+  async function updateRulesFolderDefault(enabled: boolean) {
+    const updated = { ...settings, rules_folder_default: enabled };
+    setSettings(updated);
+    trackSettingChanged("rules_folder_default", enabled);
+    await persistSettings(updated);
+  }
+
   async function updateAgentFolderLinks(value: AgentFolderLinks) {
     const updated = { ...settings, agent_folder_links: value };
     setSettings(updated);
@@ -388,6 +399,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
         default_agents: [],
         nvm_enabled: false,
         agent_folder_links: "inside_projects",
+        rules_folder_default: false,
       };
       setSettings(defaults);
       setAnalyticsEnabled(true);
@@ -453,6 +465,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
         default_agents: [],
         nvm_enabled: false,
         agent_folder_links: "inside_projects",
+        rules_folder_default: false,
       };
       setSettings(defaults);
       setAnalyticsEnabled(true);
@@ -632,6 +645,11 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
               </div>
 
               <ClaudeFoldersSettings />
+
+              <RulesFolderDefaultToggle
+                enabled={settings.rules_folder_default}
+                onChange={(enabled) => void updateRulesFolderDefault(enabled)}
+              />
 
               {/* Default Skills */}
               <div className="mb-8">

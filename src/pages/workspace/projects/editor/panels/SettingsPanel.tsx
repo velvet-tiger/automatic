@@ -1,7 +1,9 @@
 // Extracted verbatim from ProjectEditor.tsx (Phase 2E — behavior-preserving).
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { Copy, Layers, Lock } from "lucide-react";
+import { RulesFolderProjectSetting } from "../../../../../components/RulesFolderSetting";
 import type { Project } from "../../types";
 import { SettingSwitch } from "../SettingSwitch";
 import { WritableFoldersCard } from "./WritableFoldersCard";
@@ -50,6 +52,24 @@ export function SettingsPanel({
   const toggleDisabled =
     Boolean(inheritedFrom) || (!ownReadOnly && (!hasFolder || hasUnsavedChanges));
   const [readOnlyBusy, setReadOnlyBusy] = useState(false);
+  // The global rules folder default, so "Use default" can say what it means.
+  const [rulesFolderDefault, setRulesFolderDefault] = useState<boolean | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const settings = await invoke<{ rules_folder_default?: boolean } | undefined>("read_settings");
+        if (!cancelled) setRulesFolderDefault(settings?.rules_folder_default === true);
+      } catch (e: unknown) {
+        // The choice still works; only the "Use default" label lacks its state.
+        console.error("Failed to read the rules folder default", e);
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const toggleReadOnly = async () => {
     setReadOnlyBusy(true);
@@ -229,6 +249,16 @@ export function SettingsPanel({
             />
           </div>
         </div>
+
+        <RulesFolderProjectSetting
+          value={project.rules_folder ?? undefined}
+          globalDefault={rulesFolderDefault}
+          disabled={readOnly}
+          onChange={(value) => {
+            setProject({ ...project, rules_folder: value, updated_at: new Date().toISOString() });
+            setDirty(true);
+          }}
+        />
 
         {projectKey && onCheckoutChanged && (
           <WritableFoldersCard

@@ -11,7 +11,10 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use super::engine::resolve_rules_for_target;
+use super::engine::{
+    instruction_targets, resolve_rules_for_target, rules_folder_rule_names, rules_placement,
+    RulesPlacement,
+};
 use super::helpers::escaped_silent_dir;
 use crate::agent;
 use crate::core::{self, Project, ProjectMode};
@@ -93,7 +96,12 @@ pub(crate) fn project_rules_current(project: &Project) -> bool {
         let rules = resolve_rules_for_target(project, &target.filename, unified);
         target_rules_current(project, &effective_dir, target, &rules, &custom_contents)
     });
-    targets_current && shared_file_cursor_mdc_current(project, &effective_dir, unified)
+    // The rules folder lives under the real project directory, even in
+    // Silent mode.  With the mode off it must hold no managed file.
+    let folder_rules = rules_folder_rule_names(project, &instruction_targets(project));
+    targets_current
+        && core::is_rules_folder_current(&project.directory, &folder_rules)
+        && shared_file_cursor_mdc_current(project, &effective_dir, unified)
 }
 
 /// Where sync routes the library rules of one instruction file.
@@ -120,6 +128,14 @@ fn target_rules_current(
         _ => None,
     };
     let effective_str = effective_dir.to_string_lossy();
+
+    if rules_dir.is_none()
+        && rules_placement(project, &target.agent_id, &target.filename)
+            == RulesPlacement::RulesFolder
+    {
+        return core::is_rules_folder_file_current(effective_dir, &path, rules, custom_contents)
+            .unwrap_or(false);
+    }
 
     match rules_dir {
         Some(kind) => {
@@ -259,6 +275,60 @@ mod tests {
     #[test]
     fn index_mode_round_trip() {
         with_project("index", |p| p.instructions_index_mode = true);
+    }
+
+    #[test]
+    fn rules_folder_round_trip() {
+        with_project("rules-folder", |p| p.rules_folder = Some(true));
+    }
+
+    #[test]
+    fn rules_folder_with_dot_claude_round_trip() {
+        with_project("rules-folder-dot-claude", |p| {
+            p.rules_folder = Some(true);
+            p.agent_options.entry("claude".into()).or_default().claude_rules_in_dot_claude = true;
+        });
+    }
+
+    #[test]
+    fn rules_folder_per_agent_silent_round_trip() {
+        with_project("rules-folder-silent", |p| {
+            p.rules_folder = Some(true);
+            p.instruction_mode = "per-agent".into();
+            p.mode = ProjectMode::Silent;
+        });
+    }
+
+    #[test]
+    fn rules_folder_from_global_default_round_trip() {
+        with_project("rules-folder-default", |_| {
+            let settings = core::Settings {
+                rules_folder_default: true,
+                ..Default::default()
+            };
+            core::write_settings(&settings).expect("write settings");
+        });
+    }
+
+    #[test]
+    fn rules_folder_left_behind_is_stale_until_sync() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        crate::core::with_test_home(home.path().to_path_buf(), || {
+            crate::core::save_rule(RULE, "Team style", "Use short names.").expect("save rule");
+            let mut project = project_in(dir.path());
+            project.rules_folder = Some(true);
+            crate::sync::sync_project(&project).expect("sync on");
+            assert!(project_rules_current(&project));
+
+            // Turning the mode off leaves the folder and the block until
+            // the next sync, and the check says so.
+            project.rules_folder = Some(false);
+            assert!(!project_rules_current(&project), "stale after switching off");
+            crate::sync::sync_project(&project).expect("sync off");
+            assert!(project_rules_current(&project), "current after sync");
+            assert!(!dir.path().join(".automatic/rules").exists());
+        });
     }
 
     #[test]

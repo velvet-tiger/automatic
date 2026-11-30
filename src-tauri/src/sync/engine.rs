@@ -386,6 +386,7 @@ pub(super) fn fixed_sync_paths(project: &Project, dir: &Path, effective_dir: &Pa
         ed.join(".agents").join("commands"),
         dir.join(".automatic").join("snapshots"),
         dir.join(".automatic").join("instructions"),
+        dir.join(crate::core::AUTOMATIC_RULES_DIR),
     ];
     // Only the agents a project uses: a link sync never touches, such as a
     // monorepo's shared `.cursorrules` in a Claude-only project, is fine.
@@ -997,6 +998,15 @@ fn sync_instruction_files_step(
         skip_custom_rules,
     );
 
+    // Rules folder mode: one pruning write with every rule the instruction
+    // files list, so a rule no file needs any more is removed, and turning
+    // the mode off empties the folder.  Like `.automatic/instructions/`, it
+    // lives under the real project directory, even in Silent mode.
+    let folder_rules = rules_folder_rule_names(project, instruction_targets);
+    let touched = crate::core::sync_rules_to_rules_folder(&project.directory, &folder_rules, true)
+        .map_err(|e| format!("Could not update {}: {}", crate::core::AUTOMATIC_RULES_DIR, e))?;
+    written_files.extend(touched);
+
     let mut written_instruction_files = Vec::new();
 
     if project.instruction_mode == "unified" {
@@ -1076,11 +1086,12 @@ pub(super) fn resolve_unified_instruction_content(
     let file_contents: Vec<(String, String)> = raw_contents
         .iter()
         .map(|(filename, raw)| {
-            let user_content = crate::core::strip_index_section(
-                &crate::core::strip_groups_section(&crate::core::strip_rules_section_pub(
-                    &crate::core::strip_managed_section_pub(raw),
-                )),
-            );
+            let user_content =
+                crate::core::strip_rules_folder_section(&crate::core::strip_index_section(
+                    &crate::core::strip_groups_section(&crate::core::strip_rules_section_pub(
+                        &crate::core::strip_managed_section_pub(raw),
+                    )),
+                ));
             (filename.clone(), user_content)
         })
         .collect();
@@ -1185,10 +1196,13 @@ fn custom_rule_contents(project: &Project, skip_custom_rules: &HashSet<String>) 
 
 /// Where sync puts the library rules for one instruction file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RulesPlacement {
+pub(super) enum RulesPlacement {
     /// The agent's own rules folder (`.claude/rules/`, `.cursor/rules/`).
     /// Only custom rules stay inline in the instruction file.
     AgentRulesDir,
+    /// Experimental: rule files under `.automatic/rules/`, listed by a block
+    /// that tells the agent to load them.  Custom rules stay inline.
+    RulesFolder,
     /// Rule files under `.automatic/instructions/`, listed by an index
     /// section in the instruction file.
     Index,
@@ -1196,7 +1210,9 @@ enum RulesPlacement {
     Inline,
 }
 
-fn rules_placement(project: &Project, agent_id: &str, filename: &str) -> RulesPlacement {
+/// An agent's own rules folder wins, so Claude Code keeps `.claude/rules/`.
+/// Rules folder mode wins over index mode when both are on.
+pub(super) fn rules_placement(project: &Project, agent_id: &str, filename: &str) -> RulesPlacement {
     let uses_agent_rules_dir = match agent_id {
         "claude" => crate::core::project_uses_dot_claude_rules(project, filename),
         "cursor" => crate::core::project_uses_cursor_mdc_rules(project, filename),
@@ -1204,11 +1220,37 @@ fn rules_placement(project: &Project, agent_id: &str, filename: &str) -> RulesPl
     };
     if uses_agent_rules_dir {
         RulesPlacement::AgentRulesDir
+    } else if crate::core::rules_folder_enabled(project) {
+        RulesPlacement::RulesFolder
     } else if project.instructions_index_mode {
         RulesPlacement::Index
     } else {
         RulesPlacement::Inline
     }
+}
+
+/// Every library rule the rules folder holds: the rules of each instruction
+/// target placed in the rules folder, without duplicates.  Empty when the
+/// mode is off or no target uses it, which empties the folder on sync.
+pub(super) fn rules_folder_rule_names(
+    project: &Project,
+    targets: &[InstructionTarget],
+) -> Vec<String> {
+    let unified = project.instruction_mode == "unified";
+    let mut names: Vec<String> = Vec::new();
+    for target in targets {
+        if rules_placement(project, &target.agent_id, &target.filename)
+            != RulesPlacement::RulesFolder
+        {
+            continue;
+        }
+        for rule in resolve_rules_for_target(project, &target.filename, unified) {
+            if !names.contains(&rule) {
+                names.push(rule);
+            }
+        }
+    }
+    names
 }
 
 /// The exact text [`sync_instruction_target_file`] leaves in one instruction
@@ -1237,6 +1279,9 @@ pub(super) fn compose_instruction_target(
         // The agent writes its rules folder and keeps custom rules inline.
         RulesPlacement::AgentRulesDir => {
             crate::core::compose_with_rules(&after_groups, &[], &custom_contents)
+        }
+        RulesPlacement::RulesFolder => {
+            crate::core::compose_with_rules_folder(&after_groups, &rules, &custom_contents)
         }
         RulesPlacement::Index => Ok(crate::core::compose_with_index(
             &after_groups,
@@ -1271,8 +1316,8 @@ fn sync_instruction_target_file(
     let project_groups = crate::core::joined_groups(project).unwrap_or_default();
     // Does this agent route library rules to its own rules directory
     // (.claude/rules/ or .cursor/rules/) instead of inline injection?
-    let uses_agent_rules_dir =
-        rules_placement(project, agent_id, filename) == RulesPlacement::AgentRulesDir;
+    let placement = rules_placement(project, agent_id, filename);
+    let uses_agent_rules_dir = placement == RulesPlacement::AgentRulesDir;
 
     crate::core::save_project_file(write_dir, filename, user_content)?;
     let _ = crate::core::inject_groups_into_project_file(
@@ -1311,7 +1356,18 @@ fn sync_instruction_target_file(
         }
     }
 
-    if project.instructions_index_mode && !uses_agent_rules_dir {
+    if placement == RulesPlacement::RulesFolder {
+        // The rule files were written by `sync_instruction_files_step`.
+        if crate::core::inject_rules_folder_into_project_file(
+            write_dir,
+            filename,
+            &rules,
+            &custom_contents,
+        )? && !written_files.contains(&file_path)
+        {
+            written_files.push(file_path);
+        }
+    } else if placement == RulesPlacement::Index {
         // .automatic/instructions/ lives inside .automatic/ — never redirect it to
         // the Silent write root.  Always write to the real project directory.
         match crate::core::sync_rules_to_automatic_instructions(
@@ -2809,5 +2865,260 @@ mod tests {
 
         assert!(err.contains("Sync refused"), "{err}");
         assert!(entry_names(&dir.path().join(".git")).is_empty());
+    }
+
+    // ── Rules folder mode (experimental) ─────────────────────────────────
+
+    const FOLDER_RULE: &str = "team-style";
+    const FOLDER_RULE_TEXT: &str = "Use short names.";
+    const OTHER_RULE: &str = "other-style";
+
+    fn rules_folder_project(dir: &Path, agents: &[&str], rules: &[&str]) -> Project {
+        let mut file_rules = std::collections::HashMap::new();
+        file_rules.insert(
+            "_project".to_string(),
+            rules.iter().map(|r| r.to_string()).collect(),
+        );
+        Project {
+            name: "rules-folder".to_string(),
+            directory: dir.to_str().expect("utf-8").to_string(),
+            agents: agents.iter().map(|a| a.to_string()).collect(),
+            instruction_mode: "per-agent".to_string(),
+            file_rules: file_rules.into_iter().collect(),
+            rules_folder: Some(true),
+            custom_rules: vec![CustomRule {
+                name: CUSTOM_RULE_NAME.to_string(),
+                content: CUSTOM_RULE_CONTENT.to_string(),
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn save_folder_rules() {
+        crate::core::save_rule(FOLDER_RULE, "Team style", FOLDER_RULE_TEXT).expect("save rule");
+        crate::core::save_rule(OTHER_RULE, "Other style", "Prefer tabs.").expect("save rule");
+    }
+
+    fn folder_file(dir: &Path, rule: &str) -> PathBuf {
+        dir.join(".automatic").join("rules").join(format!("{rule}.md"))
+    }
+
+    #[test]
+    fn rules_folder_writes_rule_files_and_lists_them() {
+        let _home = crate::core::temp_test_home();
+        save_folder_rules();
+        let dir = tmp();
+        fs::write(dir.path().join("AGENTS.md"), USER_INSTRUCTIONS).unwrap();
+        let mut project = rules_folder_project(dir.path(), &["codex"], &[FOLDER_RULE]);
+
+        sync_project_without_autodetect(&mut project).expect("sync");
+
+        let rule_file = fs::read_to_string(folder_file(dir.path(), FOLDER_RULE)).unwrap();
+        assert!(rule_file.starts_with("<!-- managed by Automatic"));
+        assert!(rule_file.contains(FOLDER_RULE_TEXT));
+
+        let agents_md = fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
+        assert!(agents_md.starts_with(USER_INSTRUCTIONS));
+        assert!(agents_md.contains("<!-- automatic:rules-folder:start -->"));
+        assert!(agents_md.contains("Always include the following files."));
+        assert!(agents_md.contains("* .automatic/rules/team-style.md"));
+        assert!(
+            !agents_md.contains(FOLDER_RULE_TEXT),
+            "library rules must not stay inline: {agents_md}"
+        );
+        assert!(
+            agents_md.contains(CUSTOM_RULE_CONTENT),
+            "custom rules stay inline: {agents_md}"
+        );
+        assert_eq!(
+            read_project_file(&project.directory, "AGENTS.md").unwrap().trim(),
+            USER_INSTRUCTIONS.trim(),
+            "the block is not user content"
+        );
+
+        // A second sync changes nothing.
+        let before = fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
+        sync_project_without_autodetect(&mut project).expect("resync");
+        assert_eq!(before, fs::read_to_string(dir.path().join("AGENTS.md")).unwrap());
+    }
+
+    #[test]
+    fn rules_folder_keeps_claude_rules_in_dot_claude() {
+        let _home = crate::core::temp_test_home();
+        save_folder_rules();
+        let dir = tmp();
+        let mut project = rules_folder_project(dir.path(), &["claude", "codex"], &[FOLDER_RULE]);
+        project.agent_options.insert(
+            "claude".to_string(),
+            crate::core::AgentOptions {
+                claude_rules_in_dot_claude: true,
+                ..Default::default()
+            },
+        );
+
+        sync_project_without_autodetect(&mut project).expect("sync");
+
+        let claude_md = fs::read_to_string(dir.path().join("CLAUDE.md")).unwrap();
+        assert!(!claude_md.contains("automatic:rules-folder"));
+        assert!(dir.path().join(".claude/rules/team-style.md").exists());
+        let agents_md = fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
+        assert!(agents_md.contains("* .automatic/rules/team-style.md"));
+    }
+
+    #[test]
+    fn rules_folder_removes_files_for_detached_rules_only() {
+        let _home = crate::core::temp_test_home();
+        save_folder_rules();
+        let dir = tmp();
+        let mut project =
+            rules_folder_project(dir.path(), &["codex"], &[FOLDER_RULE, OTHER_RULE]);
+        sync_project_without_autodetect(&mut project).expect("sync");
+        assert!(folder_file(dir.path(), OTHER_RULE).exists());
+        // A file the user put in the folder has no managed header.
+        let own = folder_file(dir.path(), "my-own");
+        fs::write(&own, "My own notes.\n").unwrap();
+
+        project
+            .file_rules
+            .insert("_project".to_string(), vec![FOLDER_RULE.to_string()]);
+        sync_project_without_autodetect(&mut project).expect("resync");
+
+        assert!(!folder_file(dir.path(), OTHER_RULE).exists());
+        assert!(folder_file(dir.path(), FOLDER_RULE).exists());
+        assert_eq!(fs::read_to_string(&own).unwrap(), "My own notes.\n");
+        let agents_md = fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
+        assert!(!agents_md.contains("other-style"));
+    }
+
+    #[test]
+    fn switching_rules_folder_off_restores_inline_rules() {
+        let _home = crate::core::temp_test_home();
+        save_folder_rules();
+        let dir = tmp();
+        fs::write(dir.path().join("AGENTS.md"), USER_INSTRUCTIONS).unwrap();
+        let mut project = rules_folder_project(dir.path(), &["codex"], &[FOLDER_RULE]);
+        sync_project_without_autodetect(&mut project).expect("sync on");
+
+        project.rules_folder = Some(false);
+        sync_project_without_autodetect(&mut project).expect("sync off");
+
+        assert!(
+            !dir.path().join(".automatic").join("rules").exists(),
+            "an empty managed folder is removed"
+        );
+        let agents_md = fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
+        assert!(!agents_md.contains("automatic:rules-folder"));
+        assert!(agents_md.contains("<!-- automatic:rules:start -->"));
+        assert!(agents_md.contains(FOLDER_RULE_TEXT));
+        assert!(agents_md.contains(CUSTOM_RULE_CONTENT));
+        assert!(agents_md.starts_with(USER_INSTRUCTIONS));
+
+        // And back on again.
+        project.rules_folder = Some(true);
+        sync_project_without_autodetect(&mut project).expect("sync on again");
+        let agents_md = fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
+        assert!(!agents_md.contains(FOLDER_RULE_TEXT));
+        assert!(folder_file(dir.path(), FOLDER_RULE).exists());
+    }
+
+    #[test]
+    fn switching_rules_folder_off_keeps_a_folder_with_user_files() {
+        let _home = crate::core::temp_test_home();
+        save_folder_rules();
+        let dir = tmp();
+        let mut project = rules_folder_project(dir.path(), &["codex"], &[FOLDER_RULE]);
+        sync_project_without_autodetect(&mut project).expect("sync on");
+        let own = folder_file(dir.path(), "my-own");
+        fs::write(&own, "My own notes.\n").unwrap();
+
+        project.rules_folder = Some(false);
+        sync_project_without_autodetect(&mut project).expect("sync off");
+
+        assert!(!folder_file(dir.path(), FOLDER_RULE).exists());
+        assert!(own.exists());
+    }
+
+    #[test]
+    fn rules_folder_follows_the_global_default_when_unset() {
+        let _home = crate::core::temp_test_home();
+        save_folder_rules();
+        let dir = tmp();
+        let mut project = rules_folder_project(dir.path(), &["codex"], &[FOLDER_RULE]);
+        project.rules_folder = None;
+
+        sync_project_without_autodetect(&mut project).expect("sync default off");
+        assert!(!dir.path().join(".automatic/rules").exists());
+
+        let settings = crate::core::Settings {
+            rules_folder_default: true,
+            ..Default::default()
+        };
+        crate::core::write_settings(&settings).expect("write settings");
+        sync_project_without_autodetect(&mut project).expect("sync default on");
+        assert!(folder_file(dir.path(), FOLDER_RULE).exists());
+
+        // The project's own setting wins over the default.
+        project.rules_folder = Some(false);
+        sync_project_without_autodetect(&mut project).expect("sync project off");
+        assert!(!dir.path().join(".automatic/rules").exists());
+    }
+
+    #[test]
+    fn rules_folder_is_not_written_for_a_read_only_project() {
+        let _home = crate::core::temp_test_home();
+        save_folder_rules();
+        let dir = tmp();
+        let mut project = rules_folder_project(dir.path(), &["codex"], &[FOLDER_RULE]);
+        project.local_read_only = true;
+
+        let err = sync_project_without_autodetect(&mut project).unwrap_err();
+        assert!(err.contains("read-only") || err.contains("read only"), "{err}");
+        assert!(!dir.path().join(".automatic").join("rules").exists());
+    }
+
+    #[test]
+    fn rules_folder_in_silent_mode_lives_at_the_project_root() {
+        let _home = crate::core::temp_test_home();
+        save_folder_rules();
+        let dir = tmp();
+        let mut project = rules_folder_project(dir.path(), &["codex"], &[FOLDER_RULE]);
+        project.mode = crate::core::ProjectMode::Silent;
+
+        sync_project_without_autodetect(&mut project).expect("sync");
+
+        assert!(folder_file(dir.path(), FOLDER_RULE).exists());
+        assert!(!dir.path().join("AGENTS.md").exists(), "silent mode leaves the root alone");
+        let silent = fs::read_to_string(dir.path().join(".automatic/silent/AGENTS.md")).unwrap();
+        assert!(silent.contains("* .automatic/rules/team-style.md"));
+    }
+
+    #[test]
+    fn rules_folder_refuses_a_folder_that_links_out() {
+        let _home = crate::core::temp_test_home();
+        save_folder_rules();
+        let dir = tmp();
+        let outside = tmp();
+        fs::create_dir_all(dir.path().join(".automatic")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join(".automatic/rules")).unwrap();
+        let mut project = rules_folder_project(dir.path(), &["codex"], &[FOLDER_RULE]);
+
+        let err = sync_project_without_autodetect(&mut project).unwrap_err();
+        assert!(err.contains("Sync refused"), "{err}");
+        assert!(entry_names(outside.path()).is_empty());
+    }
+
+    #[test]
+    fn saving_an_instruction_file_in_rules_folder_mode_lists_the_rules() {
+        let _home = crate::core::temp_test_home();
+        save_folder_rules();
+        let dir = tmp();
+        let project = rules_folder_project(dir.path(), &["codex"], &[FOLDER_RULE]);
+
+        save_project_file_for_project(&project, "AGENTS.md", USER_INSTRUCTIONS).expect("save");
+
+        let agents_md = fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
+        assert!(agents_md.contains("* .automatic/rules/team-style.md"));
+        assert!(agents_md.contains(CUSTOM_RULE_CONTENT));
+        assert!(folder_file(dir.path(), FOLDER_RULE).exists());
     }
 }

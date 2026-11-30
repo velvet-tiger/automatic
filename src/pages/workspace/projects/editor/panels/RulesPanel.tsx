@@ -513,7 +513,8 @@ export function RulesPanel({
             <p className="leading-relaxed mt-1">
               Instead of embedding rules inline, each rule is saved as its own file under{" "}
               <code className="text-[10px] bg-bg-sidebar px-1 rounded">.automatic/instructions/</code>.
-              The instruction file becomes a short index that lists them.
+              The instruction file becomes a short index that lists them. When the experimental
+              rules folder is on in Settings, it is used instead.
             </p>
           </div>
           <button

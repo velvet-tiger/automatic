@@ -428,6 +428,19 @@ pub struct Project {
     #[serde(default)]
     pub instructions_index_mode: bool,
 
+    /// Experimental rules folder mode for this project.  When on, sync
+    /// writes each library rule to `.automatic/rules/<machine-name>.md` and
+    /// the instruction files that have no agent rules folder of their own
+    /// list those files in a short block instead of holding the rules
+    /// inline.  `None` follows the global default
+    /// ([`crate::core::Settings::rules_folder_default`]).
+    ///
+    /// Committed config: it decides what the committed instruction files
+    /// say, so every checkout must agree on it.  Omitted when unset, so
+    /// existing `.automatic.json` files do not change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules_folder: Option<bool>,
+
     /// When `true`, Automatic maintains a managed block in the project's
     /// `.gitignore` listing every path it writes (instruction files and agent
     /// config directories), so generated agent configuration is not committed.

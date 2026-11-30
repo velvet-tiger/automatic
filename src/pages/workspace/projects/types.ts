@@ -102,6 +102,12 @@ export interface Project {
   /** When true, rules are written to .automatic/instructions/ and the instruction file becomes an index. */
   instructions_index_mode?: boolean;
   /**
+   * Experimental rules folder mode. When true, sync writes each rule to
+   * .automatic/rules/ and the instruction files list those files. Unset
+   * follows the global default (`rules_folder_default` in settings).
+   */
+  rules_folder?: boolean;
+  /**
    * When true, Automatic maintains a managed block in the project's .gitignore
    * listing every path it writes, so generated agent config is not committed.
    * The block is removed on the next sync when this is turned back off.

@@ -1474,8 +1474,10 @@ fn collect_shadowing_legacy_instruction_conflicts(
 /// The user-authored part of an instruction file: `raw` with every
 /// Automatic-managed section stripped, as `core::read_project_file` returns.
 fn user_instruction_content(raw: &str) -> String {
-    crate::core::strip_index_section(&crate::core::strip_groups_section(
-        &crate::core::strip_rules_section_pub(&crate::core::strip_managed_section_pub(raw)),
+    crate::core::strip_rules_folder_section(&crate::core::strip_index_section(
+        &crate::core::strip_groups_section(&crate::core::strip_rules_section_pub(
+            &crate::core::strip_managed_section_pub(raw),
+        )),
     ))
 }
 
@@ -3591,6 +3593,63 @@ mod tests {
             );
             assert_ne!(after, stored_content);
         });
+    }
+
+    /// The rules folder block is managed text: after a sync, drift sees no
+    /// instruction conflict in any mode, and a user edit is still caught.
+    #[test]
+    fn rules_folder_block_is_not_reported_as_an_instruction_edit() {
+        use crate::core::{with_test_home, CustomRule, Project};
+        use crate::sync::engine::sync_project_without_autodetect;
+
+        for instruction_mode in ["per-agent", "unified"] {
+            let home = tempdir().unwrap();
+            let project_dir = tempdir().unwrap();
+            with_test_home(home.path().to_path_buf(), || {
+                crate::core::save_rule("team-style", "Team style", "Use short names.")
+                    .expect("rule");
+                fs::write(project_dir.path().join("AGENTS.md"), "# Notes\n").unwrap();
+                fs::write(project_dir.path().join("CLAUDE.md"), "# Notes\n").unwrap();
+                let mut file_rules = std::collections::HashMap::new();
+                file_rules.insert("_project".to_string(), vec!["team-style".to_string()]);
+                let mut project = Project {
+                    name: format!("rules-folder-drift-{instruction_mode}"),
+                    directory: project_dir.path().display().to_string(),
+                    agents: vec!["claude".to_string(), "codex".to_string()],
+                    instruction_mode: instruction_mode.to_string(),
+                    file_rules: file_rules.into_iter().collect(),
+                    rules_folder: Some(true),
+                    custom_rules: vec![CustomRule {
+                        name: "House".to_string(),
+                        content: "Be kind.".to_string(),
+                    }],
+                    ..Default::default()
+                };
+                let data = serde_json::to_string_pretty(&project).unwrap();
+                crate::core::save_project(&project.name, &data).expect("save project");
+                sync_project_without_autodetect(&mut project).expect("sync");
+                let agents_md = fs::read_to_string(project_dir.path().join("AGENTS.md")).unwrap();
+                assert!(agents_md.contains("automatic:rules-folder:start"), "{agents_md}");
+
+                let report = check_project_drift(&project).expect("drift");
+                assert!(
+                    report.instruction_conflicts.is_empty(),
+                    "{instruction_mode}: {:?}",
+                    report.instruction_conflicts
+                );
+
+                fs::write(
+                    project_dir.path().join("AGENTS.md"),
+                    agents_md.replace("# Notes", "# Edited notes"),
+                )
+                .unwrap();
+                let report = check_project_drift(&project).expect("drift after edit");
+                assert!(
+                    report.instruction_conflicts.iter().any(|c| c.filename == "AGENTS.md"),
+                    "{instruction_mode}: a user edit is still a conflict"
+                );
+            });
+        }
     }
 
     /// Custom commands and rules follow the same favour-disk conflict contract.
