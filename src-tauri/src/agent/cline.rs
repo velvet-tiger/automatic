@@ -247,7 +247,8 @@ fn render_cline_entry(config: &Value) -> Value {
 /// `type: "http"`, which already matches and passes through. Cline also still
 /// reads a legacy `transportType` field (`stdio`, `sse` or `http`). An entry
 /// that carries only that field gets the matching `type`, so a remote server
-/// is not imported as a command-less stdio server.
+/// is not imported as a command-less stdio server. Cline reads a URL entry
+/// with neither field as `sse`, so discovery does the same.
 fn normalise_cline_entry(mut v: Value) -> Value {
     let Some(obj) = v.as_object_mut() else {
         return v;
@@ -257,6 +258,8 @@ fn normalise_cline_entry(mut v: Value) -> Value {
             if legacy.as_str() != Some("stdio") {
                 obj.insert("type".to_string(), legacy);
             }
+        } else if obj.contains_key("url") && !obj.contains_key("command") {
+            obj.insert("type".to_string(), Value::String("sse".to_string()));
         }
     }
     if obj.get("type").and_then(Value::as_str) == Some(CLINE_STREAMABLE_HTTP) {
@@ -719,7 +722,9 @@ mod tests {
                 "new":{"type":"streamableHttp","url":"https://a.example/mcp"},
                 "old":{"type":"http","url":"https://b.example/mcp"},
                 "legacy":{"transportType":"http","url":"https://c.example/mcp"},
-                "legacy-stdio":{"transportType":"stdio","command":"npx"}
+                "legacy-stdio":{"transportType":"stdio","command":"npx"},
+                "url-only":{"url":"https://e.example/sse"},
+                "stdio":{"command":"npx"}
             }}"#,
         )
         .unwrap();
@@ -732,6 +737,8 @@ mod tests {
         assert!(servers["legacy"].get("transportType").is_none());
         assert!(servers["legacy-stdio"].get("type").is_none());
         assert!(servers["legacy-stdio"].get("transportType").is_none());
+        assert_eq!(servers["url-only"]["type"], "sse");
+        assert!(servers["stdio"].get("type").is_none());
     }
 
     /// A file written before VEL-478 holds `type: "http"`. The next write
