@@ -2904,8 +2904,8 @@ pub(crate) fn write_opencode_dialect_mcp_config(
 ///
 /// The dialect:
 /// - `type: "stdio"` (or absent) becomes `type: "local"`, with `command`
-///   rendered as a `[command, ...args]` array and `env` renamed to
-///   `environment`.
+///   rendered as a `[command, ...args]` array, `env` renamed to
+///   `environment`, and a non-empty `cwd` copied through.
 /// - `type: "http"`/`"sse"` becomes `type: "remote"`, preserving `url`,
 ///   `headers` and `oauth` as-is.
 /// - `enabled: false` and `timeout` are copied through when present.
@@ -2948,6 +2948,16 @@ pub(crate) fn render_opencode_entry(config: &Value) -> Value {
                 server.insert("command".to_string(), Value::Array(cmd_array));
             }
 
+            // OpenCode and Kilo both accept `cwd` on local entries in the flat
+            // (V1) schema.  A relative path resolves against the workspace.
+            // It is not one of the keys Kilo treats as a V2 marker, so the
+            // entry stays on the flat decoder.
+            if let Some(cwd) = config.get("cwd").and_then(|v| v.as_str()) {
+                if !cwd.is_empty() {
+                    server.insert("cwd".to_string(), json!(cwd));
+                }
+            }
+
             // "environment" instead of "env"
             if let Some(env) = config.get("env").and_then(|v| v.as_object()) {
                 if !env.is_empty() {
@@ -2975,6 +2985,7 @@ pub(crate) fn render_opencode_entry(config: &Value) -> Value {
 /// - `type: "local"` → `type: "stdio"`, command array → command + args
 /// - `type: "remote"` → `type: "http"`
 /// - `environment` → `env`
+/// - other keys, such as `cwd`, are kept as they are
 ///
 /// Kept a plain `fn` so it can be passed to [`discover_mcp_servers_from_json`]
 /// as a function pointer.

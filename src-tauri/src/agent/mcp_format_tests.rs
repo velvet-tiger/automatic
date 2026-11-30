@@ -996,6 +996,96 @@ fn opencode_uses_the_mcp_key_and_declares_its_schema() {
     assert_eq!(parsed["$schema"], "https://opencode.ai/config.json");
 }
 
+/// A stdio server with a relative `cwd`, and a remote one that also carries
+/// a stray `cwd`.  Kilo resolves a relative `cwd` against the workspace.
+fn servers_with_cwd() -> Map<String, Value> {
+    let mut servers = Map::new();
+    servers.insert(
+        "local-tool".to_string(),
+        json!({ "type": "stdio", "command": "node", "args": ["server.js"], "cwd": "./tools/mcp" }),
+    );
+    servers.insert(
+        "remote-tool".to_string(),
+        json!({ "type": "http", "url": "https://mcp.example.com/mcp", "cwd": "./ignored" }),
+    );
+    servers
+}
+
+#[test]
+fn opencode_dialect_writes_cwd_on_local_entries_only() {
+    let opencode: &dyn Agent = &OpenCode;
+    let kilo: &dyn Agent = &KiloCode;
+    for agent in [opencode, kilo] {
+        let dir = tempdir().unwrap();
+        let content = write_and_read(agent, dir.path(), &servers_with_cwd()).expect("writes");
+        let parsed: Value = serde_json::from_str(&content).unwrap();
+
+        assert_eq!(
+            parsed["mcp"]["local-tool"]["cwd"],
+            "./tools/mcp",
+            "{}: local entry must keep cwd:\n{content}",
+            agent.id()
+        );
+        assert!(
+            parsed["mcp"]["remote-tool"].get("cwd").is_none(),
+            "{}: the remote schema has no cwd:\n{content}",
+            agent.id()
+        );
+    }
+}
+
+#[test]
+fn opencode_dialect_cwd_round_trips_through_discovery() {
+    let opencode: &dyn Agent = &OpenCode;
+    let kilo: &dyn Agent = &KiloCode;
+    for agent in [opencode, kilo] {
+        let dir = tempdir().unwrap();
+        let first = write_and_read(agent, dir.path(), &servers_with_cwd()).expect("writes");
+
+        let found = agent.discover_mcp_servers(dir.path());
+        assert_eq!(found["local-tool"]["type"], "stdio", "{}", agent.id());
+        assert_eq!(found["local-tool"]["command"], "node", "{}", agent.id());
+        assert_eq!(
+            found["local-tool"]["args"],
+            json!(["server.js"]),
+            "{}",
+            agent.id()
+        );
+        assert_eq!(found["local-tool"]["cwd"], "./tools/mcp", "{}", agent.id());
+
+        // Writing the discovered entry back must give the same file.
+        let mut rediscovered = Map::new();
+        rediscovered.insert("local-tool".to_string(), found["local-tool"].clone());
+        rediscovered.insert(
+            "remote-tool".to_string(),
+            servers_with_cwd()["remote-tool"].clone(),
+        );
+        let second = write_and_read(agent, dir.path(), &rediscovered).expect("writes");
+        assert_eq!(
+            first,
+            second,
+            "{}: cwd must survive a round trip",
+            agent.id()
+        );
+    }
+}
+
+#[test]
+fn opencode_dialect_omits_an_empty_cwd() {
+    let mut servers = Map::new();
+    servers.insert(
+        "local-tool".to_string(),
+        json!({ "type": "stdio", "command": "node", "cwd": "" }),
+    );
+    let dir = tempdir().unwrap();
+    let content = write_and_read(&KiloCode, dir.path(), &servers).expect("writes");
+    let parsed: Value = serde_json::from_str(&content).unwrap();
+    assert!(
+        parsed["mcp"]["local-tool"].get("cwd").is_none(),
+        "{content}"
+    );
+}
+
 // ── Merge writers ───────────────────────────────────────────────────────────
 //
 // Five agents read their config file before writing it: Codex CLI
