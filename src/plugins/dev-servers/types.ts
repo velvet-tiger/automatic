@@ -57,6 +57,8 @@ export interface DevServerStatus {
   running: boolean;
   pid?: number | null;
   started_at?: string | null;
+  /** When the server was configured (RFC 3339). Absent for old configs. */
+  created_at?: string | null;
   exit_code?: number | null;
   /** URLs detected in the server's own output, in first-seen order. */
   urls?: string[];
