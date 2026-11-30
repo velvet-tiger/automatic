@@ -1,11 +1,14 @@
 // Extracted verbatim from ProjectEditor.tsx (Phase 2E — behavior-preserving).
 
-import { AlertTriangle, Check, Edit2, Globe, Plus, ScrollText, Trash2, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { AlertTriangle, Check, ChevronRight, Edit2, ExternalLink, Globe, Plus, ScrollText, Trash2, X } from "lucide-react";
 import { DropdownMenu } from "../../../../../components/DropdownMenu";
 import { LineNumberedTextarea } from "../../../../../components/LineNumberedTextarea";
+import { MarkdownPreview } from "../../../../../components/MarkdownPreview";
 import { TokenPill } from "../../../../../components/TokenPill";
 import { InheritedBadge, LockedRemoveButton } from "../../../../../components/ProtectionBadge";
 import type { CustomRule, ProfileLockMap, Project } from "../../types";
+import { readRuleContent } from "./ruleContent";
 
 interface RulesPanelProps {
   project: Project;
@@ -30,7 +33,15 @@ interface RulesPanelProps {
   syncStatus: string | null;
   handleSave: () => void | Promise<void>;
   onPromoteCustomRule: (idx: number) => void | Promise<void>;
+  /** Opens a rule in the Rules library page. The link is hidden when absent. */
+  onNavigateToRule?: (ruleId: string) => void;
 }
+
+/** What the expanded preview of a global rule shows while and after it loads. */
+type RulePreview =
+  | { state: "loading" }
+  | { state: "loaded"; content: string }
+  | { state: "error"; message: string };
 
 export function RulesPanel({
   project, setProject, setDirty, dirty,
@@ -41,8 +52,40 @@ export function RulesPanel({
   globalRuleSearch, setGlobalRuleSearch,
   globalRuleAdding, setGlobalRuleAdding,
   globalRuleContentCache, syncStatus, handleSave,
-  onPromoteCustomRule,
+  onPromoteCustomRule, onNavigateToRule,
 }: RulesPanelProps) {
+  // Only one global rule is expanded at a time. Content is read on expand and
+  // not cached, so an edit in the library shows the next time it is opened.
+  const [expandedRuleId, setExpandedRuleId] = useState<string | null>(null);
+  const [rulePreview, setRulePreview] = useState<RulePreview>({ state: "loading" });
+  // Counts reads so a slow answer for a rule the user has since closed or
+  // swapped is dropped instead of overwriting the newer preview.
+  const previewRequest = useRef(0);
+
+  useEffect(() => {
+    if (expandedRuleId === null) return;
+    const request = ++previewRequest.current;
+    setRulePreview({ state: "loading" });
+    readRuleContent(expandedRuleId)
+      .then((content) => {
+        if (request === previewRequest.current) setRulePreview({ state: "loaded", content });
+      })
+      .catch((err: unknown) => {
+        if (request !== previewRequest.current) return;
+        const message = err instanceof Error ? err.message : String(err);
+        setRulePreview({ state: "error", message });
+      });
+  }, [expandedRuleId]);
+
+  const handleToggleExpandRule = (ruleId: string) => {
+    if (expandedRuleId === ruleId) {
+      previewRequest.current++;
+      setExpandedRuleId(null);
+    } else {
+      setExpandedRuleId(ruleId);
+    }
+  };
+
   const MANDATORY_RULE = "automatic-service";
   const isRuleLocked = (ruleId: string) =>
     pluginLockedRules.includes(ruleId) || ruleId === MANDATORY_RULE || !!profileLocks.rules[ruleId];
@@ -62,6 +105,7 @@ export function RulesPanel({
   const handleToggleProjectRule = (ruleId: string) => {
     const existing = (project.file_rules || {})["_project"] || [];
     if (existing.includes(ruleId) && isRuleLocked(ruleId)) return;
+    if (existing.includes(ruleId) && expandedRuleId === ruleId) handleToggleExpandRule(ruleId);
     const updated = existing.includes(ruleId)
       ? existing.filter(r => r !== ruleId)
       : [...existing, ruleId];
@@ -344,46 +388,96 @@ export function RulesPanel({
             {projectRules.map((ruleId) => {
               const meta = availableRules.find(r => r.id === ruleId);
               const missing = isRuleMissing(ruleId);
+              const isExpanded = expandedRuleId === ruleId;
+              const ruleName = meta?.name ?? ruleId;
               return (
                 <div
                   key={ruleId}
-                  className={`bg-bg-input border rounded-lg group flex items-center gap-3 px-3 py-2.5 ${
-                    missing ? "border-warning/40" : "border-border-strong/40"
+                  className={`bg-bg-input border rounded-lg group ${
+                    missing ? "border-warning/40" : isExpanded ? "border-brand/40" : "border-border-strong/40"
                   }`}
                 >
-                  {missing ? (
-                    <AlertTriangle size={14} className="flex-shrink-0 text-warning" />
-                  ) : (
-                    <ScrollText size={14} className="flex-shrink-0 text-text-muted" />
-                  )}
-                  <div className="flex-1 min-w-0">
-                    <div className="text-[13px] font-medium text-text-base truncate">
-                      {meta?.name ?? ruleId}
-                    </div>
-                    <div className="text-[11px] text-text-muted truncate">
-                      {missing ? "This rule is no longer in the library." : ruleId}
-                    </div>
+                  <div className="flex items-center gap-3 px-3 py-2.5">
+                    {missing ? (
+                      <AlertTriangle size={14} className="flex-shrink-0 text-warning" />
+                    ) : (
+                      <ScrollText size={14} className="flex-shrink-0 text-text-muted" />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleToggleExpandRule(ruleId)}
+                      aria-expanded={isExpanded}
+                      aria-label={`${isExpanded ? "Hide" : "Show"} ${ruleName}`}
+                      className="flex-1 flex items-center gap-2 text-left min-w-0"
+                    >
+                      <div className="flex-1 min-w-0">
+                        <div className="text-[13px] font-medium text-text-base truncate">
+                          {ruleName}
+                        </div>
+                        <div className="text-[11px] text-text-muted truncate">
+                          {missing ? "This rule is no longer in the library." : ruleId}
+                        </div>
+                      </div>
+                      <ChevronRight
+                        size={12}
+                        className={`text-text-muted flex-shrink-0 transition-transform ${isExpanded ? "rotate-90" : ""}`}
+                      />
+                    </button>
+                    {missing ? (
+                      <span className="text-[11px] text-warning bg-warning/10 border border-warning/20 rounded px-2 py-0.5 flex-shrink-0">
+                        Missing
+                      </span>
+                    ) : (
+                      <TokenPill text={globalRuleContentCache[ruleId] ?? ""} />
+                    )}
+                    {profileLocks.rules[ruleId] && <InheritedBadge profile={profileLocks.rules[ruleId]!} />}
+                    {!isRuleLocked(ruleId) && (
+                    <button
+                      onClick={() => handleToggleProjectRule(ruleId)}
+                      className={`p-1.5 text-text-muted hover:text-danger hover:bg-danger/10 rounded transition-colors flex-shrink-0 ${
+                        missing ? "" : "opacity-0 group-hover:opacity-100"
+                      }`}
+                      title="Remove"
+                    >
+                      <X size={12} />
+                    </button>
+                    )}
+                    {isRuleLocked(ruleId) && <LockedRemoveButton profile={profileLocks.rules[ruleId]} />}
                   </div>
-                  {missing ? (
-                    <span className="text-[11px] text-warning bg-warning/10 border border-warning/20 rounded px-2 py-0.5 flex-shrink-0">
-                      Missing
-                    </span>
-                  ) : (
-                    <TokenPill text={globalRuleContentCache[ruleId] ?? ""} />
+                  {isExpanded && (
+                    <div className="border-t border-border-strong/40">
+                      {onNavigateToRule && !missing && (
+                        <div className="flex items-center gap-3 px-3 py-2 border-b border-border-strong/30 bg-bg-sidebar/30">
+                          <button
+                            type="button"
+                            onClick={() => onNavigateToRule(ruleId)}
+                            className="flex items-center gap-1 text-[11px] text-text-muted hover:text-brand transition-colors"
+                            title="Open this rule in the Rules library"
+                          >
+                            <ExternalLink size={11} />
+                            Open in Library
+                          </button>
+                        </div>
+                      )}
+                      <div className="px-4 py-3 max-h-80 overflow-y-auto custom-scrollbar">
+                        {rulePreview.state === "loading" && (
+                          <p className="text-[12px] text-text-muted italic">Loading…</p>
+                        )}
+                        {rulePreview.state === "error" && (
+                          <p role="alert" className="text-[12px] text-danger">
+                            Could not read this rule: {rulePreview.message}
+                          </p>
+                        )}
+                        {rulePreview.state === "loaded" && (
+                          rulePreview.content.trim() ? (
+                            <MarkdownPreview content={rulePreview.content} />
+                          ) : (
+                            <p className="text-[12px] text-text-muted italic">This rule is empty.</p>
+                          )
+                        )}
+                      </div>
+                    </div>
                   )}
-                  {profileLocks.rules[ruleId] && <InheritedBadge profile={profileLocks.rules[ruleId]!} />}
-                  {!isRuleLocked(ruleId) && (
-                  <button
-                    onClick={() => handleToggleProjectRule(ruleId)}
-                    className={`p-1.5 text-text-muted hover:text-danger hover:bg-danger/10 rounded transition-colors flex-shrink-0 ${
-                      missing ? "" : "opacity-0 group-hover:opacity-100"
-                    }`}
-                    title="Remove"
-                  >
-                    <X size={12} />
-                  </button>
-                  )}
-                  {isRuleLocked(ruleId) && <LockedRemoveButton profile={profileLocks.rules[ruleId]} />}
                 </div>
               );
             })}

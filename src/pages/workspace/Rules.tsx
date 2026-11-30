@@ -72,7 +72,14 @@ const originLabel = (entry: RuleEntry): { label: string; className: string; titl
   return { label: "Local", className: "text-text-muted", title: "Created locally" };
 };
 
-export default function Rules() {
+interface RulesProps {
+  /** Open this rule when the page mounts or when the value changes. */
+  initialRule?: string | null;
+  /** Called once the initial rule has been handled so the parent can clear it. */
+  onInitialRuleConsumed?: () => void;
+}
+
+export default function Rules({ initialRule = null, onInitialRuleConsumed }: RulesProps = {}) {
   const [rules, setRules] = useState<RuleEntry[]>([]);
   const [recentRefresh, setRecentRefresh] = useState(0);
   const recentIds = useRecentlyAdded("rules", recentRefresh);
@@ -111,6 +118,17 @@ export default function Rules() {
         console.error("Failed to load project summaries:", err);
       });
   }, []);
+
+  // Open the rule a parent asked for, e.g. "Open in Library" from a project.
+  // Waits for the list so an unknown id is dropped rather than half-opened.
+  useEffect(() => {
+    if (!initialRule) return;
+    if (rules.length === 0) return;
+    if (rules.some((r) => r.id === initialRule)) {
+      void loadRule(initialRule);
+    }
+    onInitialRuleConsumed?.();
+  }, [initialRule, rules]);
 
   const loadRules = async () => {
     try {
