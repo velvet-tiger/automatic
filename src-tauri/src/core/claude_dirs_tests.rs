@@ -1136,14 +1136,14 @@ fn a_worktree_record_survives_a_commit_from_a_stale_read_of_the_main_checkout() 
 }
 
 #[test]
-fn settings_that_are_not_utf8_are_replaced_by_a_save_and_a_reset() {
+fn settings_that_are_not_utf8_are_kept_by_a_save_and_replaced_by_a_reset() {
     let _home = temp_test_home();
     let path = get_automatic_dir().unwrap().join("settings.json");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, [0xff, 0xfe, 0x00, 0x7b]).unwrap();
 
-    write_settings(&Settings::default()).expect("save");
-    fs::write(&path, [0xff, 0xfe, 0x00, 0x7b]).unwrap();
+    assert!(write_settings(&Settings::default()).is_err());
+    assert_eq!(fs::read(&path).unwrap(), [0xff, 0xfe, 0x00, 0x7b]);
     reset_settings().expect("reset");
 
     assert!(serde_json::from_slice::<Settings>(&fs::read(&path).unwrap()).is_ok());

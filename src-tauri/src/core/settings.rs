@@ -181,48 +181,52 @@ impl Default for Settings {
     }
 }
 
+/// Read `~/.automatic/settings.json`, or defaults when it does not exist.
+///
+/// A file that cannot be parsed is an error, not defaults. A caller that wrote
+/// defaults back would lose every setting in a file that could have been
+/// recovered. The user recovers through Reset, which keeps a copy of the file.
 pub fn read_settings() -> Result<Settings, String> {
     let path = get_automatic_dir()?.join("settings.json");
     if !path.exists() {
         return Ok(Settings::default());
     }
     // Bytes, so a file that is not UTF-8 reads as damaged, like any other
-    // unparsable file, rather than as an error.
-    let raw = fs::read(&path).map_err(|e| e.to_string())?;
-    Ok(serde_json::from_slice(&raw).unwrap_or_default())
+    // unparsable file.
+    let raw = fs::read(&path).map_err(|e| format!("Could not read {}: {}", path.display(), e))?;
+    serde_json::from_slice(&raw).map_err(|e| parse_error(&path, &e))
 }
 
-/// [`read_settings`] for a caller that writes the result back.
-///
-/// An unparsable file is an error here, not defaults, because writing defaults
-/// back would lose every setting. The error gives the position only: the
-/// parser's own message can quote a value from the file.
-pub fn read_settings_to_update() -> Result<Settings, String> {
-    let path = get_automatic_dir()?.join("settings.json");
-    if !path.exists() {
-        return Ok(Settings::default());
-    }
-    let raw = fs::read(&path).map_err(|e| e.to_string())?;
-    serde_json::from_slice(&raw).map_err(|e| {
-        format!(
-            "{} could not be parsed (line {}, column {})",
-            path.display(),
-            e.line(),
-            e.column()
-        )
-    })
+/// The message for a settings file that cannot be parsed. It names the file,
+/// the kind of fault and its position. The parser's own message is left out
+/// because it can quote a value from the file, and this message reaches the
+/// console and the app's banner.
+fn parse_error(path: &Path, e: &serde_json::Error) -> String {
+    let fault = match e.classify() {
+        serde_json::error::Category::Io => "could not be read",
+        serde_json::error::Category::Syntax => "is not valid JSON",
+        serde_json::error::Category::Eof => "ends too early",
+        serde_json::error::Category::Data => "holds a value Automatic does not accept",
+    };
+    format!(
+        "Automatic could not read its settings: {} {} (line {}, column {})",
+        path.display(),
+        fault,
+        e.line(),
+        e.column()
+    )
 }
 
-/// Write settings. A file that cannot be parsed is replaced, so it heals, and a
-/// copy stays beside it as `settings.json.damaged` for anyone who wants what
-/// was in it.
+/// Write settings. A file that cannot be parsed is not replaced: the caller
+/// built `settings` without it, so writing would lose what it held. Only
+/// [`reset_settings`] replaces a damaged file.
 ///
 /// Where writable folders go, and the user's agreement to user settings, keep
 /// the values on disk: only [`update_settings`] with an explicit edit changes
 /// them (see `core::claude_dirs`). A caller holding settings it read earlier
 /// therefore cannot bring back an agreement the user has since withdrawn.
 pub fn write_settings(settings: &Settings) -> Result<(), String> {
-    update_settings(SettingsRead::Lenient, |stored| Settings {
+    update_settings(SettingsRead::Strict, |stored| Settings {
         writable_folders_target: stored.writable_folders_target,
         writable_folders_user_consent: stored.writable_folders_user_consent,
         ..settings.clone()
@@ -230,7 +234,9 @@ pub fn write_settings(settings: &Settings) -> Result<(), String> {
 }
 
 /// Write `settings` whole, including the writable-folders choices. For a reset
-/// back to defaults.
+/// back to defaults. A file that cannot be parsed is replaced, so it heals, and
+/// a copy stays beside it as `settings.json.damaged` for anyone who wants what
+/// was in it.
 fn replace_settings(settings: &Settings) -> Result<(), String> {
     update_settings(SettingsRead::Lenient, |_| settings.clone())
 }
@@ -263,14 +269,7 @@ pub fn update_settings(read: SettingsRead, edit: impl Fn(Settings) -> Settings) 
         let stored = match seen.as_deref().map(serde_json::from_slice::<Settings>) {
             None => Settings::default(),
             Some(Ok(stored)) => stored,
-            Some(Err(e)) if read == SettingsRead::Strict => {
-                return Err(format!(
-                    "{} could not be parsed (line {}, column {})",
-                    path.display(),
-                    e.line(),
-                    e.column()
-                ))
-            }
+            Some(Err(e)) if read == SettingsRead::Strict => return Err(parse_error(&path, &e)),
             Some(Err(_)) => Settings::default(),
         };
         keep_damaged_copy(&path)?;
@@ -392,10 +391,18 @@ pub fn reset_settings() -> Result<(), String> {
 /// A recorded token that cannot be removed stops the wipe, and the user can
 /// try again. A gateway with no recorded token never does: reset and erase
 /// are how a user recovers a broken setup, which can include a store that
-/// does not work. The lenient read is deliberate for the same reason. A
-/// corrupt file must not block a reset, though its tokens then stay behind.
+/// does not work. A file that cannot be parsed reads as no gateways for the
+/// same reason. A corrupt file must not block a reset, though its tokens then
+/// stay behind.
 fn delete_all_gateway_tokens() -> Result<(), String> {
-    for (agent_id, gateway) in read_settings()?.agent_gateways {
+    let gateways = match read_settings() {
+        Ok(settings) => settings.agent_gateways,
+        Err(e) => {
+            eprintln!("[automatic] resetting unreadable settings: {}", e);
+            HashMap::new()
+        }
+    };
+    for (agent_id, gateway) in gateways {
         match delete_gateway_token(&agent_id) {
             Err(e) if gateway.cf_token_stored => {
                 return Err(format!(
@@ -506,7 +513,7 @@ mod tests {
     }
 
     #[test]
-    fn a_write_heals_a_damaged_file_and_keeps_a_copy() {
+    fn a_write_leaves_a_damaged_file_alone() {
         let _home = crate::core::temp_test_home();
         damage_settings("{\"sync_mode\": \"co");
 
@@ -514,19 +521,35 @@ mod tests {
             wizard_completed: true,
             ..Settings::default()
         };
-        write_settings(&settings).expect("heal");
+        let error = write_settings(&settings).expect_err("a damaged file must not be replaced");
 
-        assert!(read_settings().expect("read").wizard_completed);
-        assert_eq!(fs::read_to_string(damaged_copy_path()).expect("copy"), "{\"sync_mode\": \"co");
+        assert!(error.contains("settings.json"), "{error}");
+        assert_eq!(fs::read_to_string(real_settings_path()).expect("read"), "{\"sync_mode\": \"co");
+        assert!(!damaged_copy_path().exists());
+    }
+
+    /// Each caller that reads, edits and writes back stops at the read, so the
+    /// damaged file keeps what it held.
+    #[test]
+    fn a_read_modify_write_leaves_a_damaged_file_alone() {
+        let _home = crate::core::temp_test_home();
+        let damaged = "{\"sync_mode\": \"copy\", \"wizard_completed\": true, \"agent_folder_links\": \"somewhere_new\"}";
+        damage_settings(damaged);
+
+        assert!(dismiss_welcome().is_err());
+        assert!(crate::core::whats_new::mark_whats_new_seen().is_err());
+
+        assert_eq!(fs::read_to_string(real_settings_path()).expect("read"), damaged);
+        assert!(!damaged_copy_path().exists());
     }
 
     #[test]
     fn a_later_damage_replaces_the_earlier_copy() {
         let _home = crate::core::temp_test_home();
         damage_settings("first damage");
-        write_settings(&Settings::default()).expect("heal");
+        reset_settings().expect("heal");
         damage_settings("second damage");
-        write_settings(&Settings::default()).expect("heal");
+        reset_settings().expect("heal");
 
         assert_eq!(fs::read_to_string(damaged_copy_path()).expect("copy"), "second damage");
     }
@@ -542,7 +565,7 @@ mod tests {
         fs::write(&outside, "untouched").expect("outside");
         std::os::unix::fs::symlink(&outside, damaged_copy_path()).expect("symlink");
 
-        write_settings(&Settings::default()).expect("heal");
+        reset_settings().expect("heal");
 
         assert_eq!(fs::read_to_string(&outside).expect("read"), "untouched");
         let copy = fs::symlink_metadata(damaged_copy_path()).expect("meta");
@@ -616,7 +639,7 @@ mod tests {
             return Ok(Settings::default());
         }
         let raw = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        Ok(serde_json::from_str(&raw).unwrap_or_default())
+        serde_json::from_str(&raw).map_err(|e| e.to_string())
     }
 
     fn write_at(base: &Path, settings: &Settings) -> Result<(), String> {
@@ -761,23 +784,46 @@ mod tests {
         assert_eq!(loaded.onboarding.email, "test@example.com");
     }
 
-    // ── Corrupt file falls back to defaults ───────────────────────────────────
+    // ── Corrupt file is an error ──────────────────────────────────────────────
 
     #[test]
-    fn corrupt_settings_file_falls_back_to_default() {
-        let dir = tmp();
-        fs::write(settings_path(dir.path()), "this is not json").expect("write corrupt");
+    fn corrupt_settings_file_is_an_error() {
+        let _home = crate::core::temp_test_home();
+        damage_settings("this is not json");
 
-        let loaded = read_at(dir.path()).expect("read");
-        // unwrap_or_default() means we get defaults, not an error.
-        assert_eq!(loaded.sync_mode, "symlink");
+        let error = read_settings().expect_err("a corrupt file must not read as defaults");
+
+        assert!(error.contains(&real_settings_path().display().to_string()), "{error}");
+        assert!(error.contains("is not valid JSON (line 1, column 2)"), "{error}");
+    }
+
+    /// Valid JSON can still fail: `sync_mode` has no default, and an older
+    /// build meets values a newer one wrote.
+    #[test]
+    fn valid_json_that_does_not_fit_is_an_error() {
+        let _home = crate::core::temp_test_home();
+        for text in ["{}", r#"{"sync_mode":"copy","agent_folder_links":"somewhere_new"}"#] {
+            damage_settings(text);
+            let error = read_settings().expect_err(text);
+            assert!(error.contains("holds a value Automatic does not accept"), "{error}");
+            assert!(!error.contains("somewhere_new"), "the message must not quote the file: {error}");
+        }
+    }
+
+    #[test]
+    fn a_settings_file_that_is_not_utf8_is_an_error() {
+        let _home = crate::core::temp_test_home();
+        fs::create_dir_all(get_automatic_dir().expect("dir")).expect("mkdir");
+        fs::write(real_settings_path(), [0xff, 0xfe, 0x00]).expect("write");
+
+        assert!(read_settings().is_err());
     }
 
     // ── Legacy keys ───────────────────────────────────────────────────────────
 
     /// Settings files written before the Getting Started checklist was removed
     /// still carry a `getting_started` object. They must keep parsing: a parse
-    /// failure makes `read_settings` fall back to defaults and lose every value.
+    /// failure makes `read_settings` an error, and the app asks for a reset.
     #[test]
     fn legacy_getting_started_key_still_parses() {
         let legacy = r#"{
@@ -791,7 +837,7 @@ mod tests {
         let parsed: Settings = serde_json::from_str(legacy).expect("legacy settings parse");
         assert_eq!(parsed.sync_mode, "copy");
 
-        // And through the file path, where a parse failure would silently become defaults.
+        // And through the file path, where a parse failure would be an error.
         let dir = tmp();
         fs::write(settings_path(dir.path()), legacy).expect("write legacy settings");
         let loaded = read_at(dir.path()).expect("read");
