@@ -94,6 +94,12 @@ pub struct DevServerStatus {
     pub pid: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<String>,
+    /// When the server was first configured (RFC 3339), copied from its
+    /// `ServerConfig`. Lets the Tools "Servers" view sort by recency for a
+    /// server that has not been started this session. `None` when the
+    /// config predates the field or has an empty value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
     /// URLs the server has printed to stdout/stderr that point back at this

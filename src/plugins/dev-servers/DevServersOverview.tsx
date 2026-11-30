@@ -1,11 +1,20 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AlertCircle, ArrowUpRight, ExternalLink, Loader2, Play, Server as ServerIcon, Square, X } from "lucide-react";
+import { AlertCircle, ArrowUpRight, ChevronDown, ExternalLink, Loader2, Play, Server as ServerIcon, Square, X } from "lucide-react";
 import { openExternalUrl } from "../../lib/externalLinks";
 import { loadProjectSummaries, projectLabelFor, projectLabels, rowProjectKey } from "../../lib/projectIdentity";
 import { ProjectNameLabel } from "../../components/ProjectNameLabel";
 import type { ProjectSummary } from "../../pages/workspace/projects/types";
 import { describeServerCommand, formatServerUrlLabel, packageManagerBadge, type DevServerStatus } from "./types";
+import {
+  SERVER_SORT_ORDERS,
+  loadServerSortOrder,
+  parseServerSortOrder,
+  saveServerSortOrder,
+  sortServerGroups,
+  type ServerGroup,
+  type ServerSortOrder,
+} from "./sortServers";
 
 const STATUS_POLL_MS = 3000;
 
@@ -40,6 +49,12 @@ export default function DevServersOverview({ onNavigateToProject }: DevServersOv
   // Every registered project, only to label duplicated names with their folder.
   const [projectSummaries, setProjectSummaries] = useState<ProjectSummary[]>([]);
   const labels = useMemo(() => projectLabels(projectSummaries), [projectSummaries]);
+  const [sortOrder, setSortOrder] = useState<ServerSortOrder>(loadServerSortOrder);
+
+  const selectSortOrder = (order: ServerSortOrder) => {
+    setSortOrder(order);
+    saveServerSortOrder(order);
+  };
 
   const setBusy = (id: string, busy: boolean) => {
     setBusyIds((prev) => {
@@ -103,22 +118,47 @@ export default function DevServersOverview({ onNavigateToProject }: DevServersOv
     }
   };
 
-  const groups = groupByProject(statuses);
+  const groups: ServerGroup[] = sortServerGroups(
+    Array.from(groupByProject(statuses).entries()).map(([projectKey, servers]) => ({
+      projectKey,
+      label: projectLabelFor(labels, projectKey, servers[0]?.project).name,
+      servers,
+    })),
+    sortOrder,
+  );
   const runningCount = statuses.filter((s) => s.running).length;
 
   return (
     <div className="flex-1 h-full overflow-y-auto custom-scrollbar p-8 bg-bg-base">
-      <div className="max-w-4xl mx-auto space-y-6">
+      <div className="max-w-6xl mx-auto space-y-6">
         <div className="flex items-start gap-4">
           <div className="p-3 rounded-xl bg-brand/10 border border-brand/20 shrink-0">
             <ServerIcon size={20} className="text-brand" />
           </div>
-          <div>
+          <div className="flex-1 min-w-0">
             <h1 className="text-2xl font-semibold text-text-base mb-2">Servers</h1>
             <p className="text-text-muted text-[13px] leading-relaxed max-w-2xl">
               Every dev server configured across your projects, with its current status.
               {runningCount > 0 && ` ${runningCount} currently running.`}
             </p>
+          </div>
+          <div className="relative shrink-0">
+            <select
+              value={sortOrder}
+              onChange={(e) => selectSortOrder(parseServerSortOrder(e.target.value))}
+              className="h-7 min-w-[120px] appearance-none rounded-md border border-border-strong/50 bg-bg-input px-2.5 pr-7 text-[12px] text-text-base shadow-none focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60"
+              aria-label="Sort servers"
+            >
+              {SERVER_SORT_ORDERS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+            <ChevronDown
+              size={12}
+              className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-text-muted"
+            />
           </div>
         </div>
 
@@ -139,7 +179,7 @@ export default function DevServersOverview({ onNavigateToProject }: DevServersOv
             <Loader2 size={16} className="animate-spin mr-2" />
             Loading servers…
           </div>
-        ) : groups.size === 0 ? (
+        ) : groups.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-16 text-center border border-dashed border-border-strong/40 rounded-xl">
             <ServerIcon size={24} className="text-text-muted mb-3" />
             <p className="text-[13px] text-text-base font-medium mb-1">No servers configured yet</p>
@@ -148,15 +188,19 @@ export default function DevServersOverview({ onNavigateToProject }: DevServersOv
             </p>
           </div>
         ) : (
-          <div className="space-y-5">
-            {Array.from(groups.entries()).map(([projectKey, servers]) => (
-              <div key={projectKey} className="rounded-xl border border-border-strong/40 bg-bg-input overflow-hidden">
+          <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-4" data-testid="dev-servers-grid">
+            {groups.map(({ projectKey, label, servers }) => (
+              <div
+                key={projectKey}
+                className="min-w-0 rounded-xl border border-border-strong/40 bg-bg-input overflow-hidden"
+                data-testid="dev-servers-tile"
+              >
                 <button
                   onClick={() => onNavigateToProject(projectKey)}
                   className="w-full flex items-center justify-between gap-2 px-4 py-2.5 border-b border-border-strong/40 bg-bg-sidebar/40 hover:bg-bg-sidebar/70 transition-colors text-left"
                 >
                   <ProjectNameLabel
-                    label={projectLabelFor(labels, projectKey, servers[0]?.project)}
+                    label={projectLabelFor(labels, projectKey, label)}
                     className="text-[12px] font-semibold text-text-base truncate"
                   />
                   <ArrowUpRight size={12} className="text-text-muted shrink-0" />

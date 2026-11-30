@@ -258,6 +258,16 @@ fn record_line(
     buf.push_back(LogLine { stream: kind, text });
 }
 
+/// `Some(value)` unless `value` is empty. Configs written before
+/// `created_at` existed, and test fixtures, carry an empty string.
+fn non_empty(value: &str) -> Option<String> {
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_string())
+    }
+}
+
 fn status_from_config(project: &str, config: &ServerConfig) -> DevServerStatus {
     DevServerStatus {
         id: config.id.clone(),
@@ -271,6 +281,7 @@ fn status_from_config(project: &str, config: &ServerConfig) -> DevServerStatus {
         running: false,
         pid: None,
         started_at: None,
+        created_at: non_empty(&config.created_at),
         exit_code: None,
         urls: Vec::new(),
         last_error: None,
@@ -295,6 +306,7 @@ fn status_from_running(id: &str, running: &mut RunningServer) -> DevServerStatus
         running: is_running,
         pid: if is_running { Some(running.pid) } else { None },
         started_at: Some(running.started_at.clone()),
+        created_at: non_empty(&running.config.created_at),
         exit_code: exit_status.and_then(|s| s.code()),
         urls: running.urls.lock().unwrap().clone(),
         last_error: running.last_error.lock().unwrap().clone(),
@@ -691,6 +703,32 @@ pub fn forget(id: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    fn config_created_at(created_at: &str) -> ServerConfig {
+        ServerConfig {
+            id: "srv".to_string(),
+            name: "dev".to_string(),
+            package_manager: PackageManager::Npm,
+            script: "dev".to_string(),
+            subdirectory: String::new(),
+            port: None,
+            created_at: created_at.to_string(),
+        }
+    }
+
+    #[test]
+    fn stopped_status_carries_config_created_at() {
+        let status = status_from_config("proj", &config_created_at("2026-11-01T10:00:00+00:00"));
+        assert_eq!(status.created_at.as_deref(), Some("2026-11-01T10:00:00+00:00"));
+    }
+
+    #[test]
+    fn empty_created_at_is_omitted_from_status_json() {
+        let status = status_from_config("proj", &config_created_at(""));
+        assert_eq!(status.created_at, None);
+        let json = serde_json::to_value(&status).unwrap();
+        assert!(json.get("created_at").is_none());
+    }
 
     #[test]
     fn detects_vite_style_local_url() {
