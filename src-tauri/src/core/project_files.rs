@@ -105,8 +105,8 @@ pub fn read_project_file_prepared(
         return Ok(String::new());
     };
     let content = prepare(&path, content);
-    Ok(strip_index_section(&strip_groups_section(
-        &strip_rules_section(&strip_managed_section(&content)),
+    Ok(strip_rules_folder_section(&strip_index_section(
+        &strip_groups_section(&strip_rules_section(&strip_managed_section(&content))),
     )))
 }
 
@@ -201,7 +201,14 @@ pub fn save_project_file_for_project(
     let custom_rule_structs: Vec<CustomRule> = project.custom_rules.clone();
 
     for f in &target_files {
-        if project.instructions_index_mode
+        if project_uses_rules_folder(project, f) {
+            // Rules folder mode: rule files under .automatic/rules/ and a
+            // block that lists them.  This save knows one file's rules
+            // only, so it adds files and leaves pruning to sync.
+            save_project_file(&project.directory, f, user_content)?;
+            sync_rules_to_rules_folder(&project.directory, &rules, false)?;
+            inject_rules_folder_into_project_file(&project.directory, f, &rules, &custom_contents)?;
+        } else if project.instructions_index_mode
             && !project_uses_dot_claude_rules(project, f)
             && !project_uses_cursor_mdc_rules(project, f)
         {
@@ -311,6 +318,32 @@ pub fn read_instruction_snapshot(directory: &str, filename: &str) -> Option<Stri
             None
         }
     }
+}
+
+/// Whether the experimental rules folder mode is on for `project`: its own
+/// setting when it has one, or else the global default.  A settings file
+/// that cannot be read counts as off, with a log line, so a damaged file
+/// never moves rules out of a project's instruction files.
+pub fn rules_folder_enabled(project: &Project) -> bool {
+    if let Some(enabled) = project.rules_folder {
+        return enabled;
+    }
+    match super::read_settings() {
+        Ok(settings) => settings.rules_folder_default,
+        Err(e) => {
+            eprintln!("[automatic] rules folder default unknown, treating it as off: {e}");
+            false
+        }
+    }
+}
+
+/// Returns `true` if the library rules for the given project file go to
+/// `.automatic/rules/` (rules folder mode).  An agent's own rules folder
+/// wins, as in the sync engine's `rules_placement`.
+pub fn project_uses_rules_folder(project: &Project, key: &str) -> bool {
+    rules_folder_enabled(project)
+        && !project_uses_dot_claude_rules(project, key)
+        && !project_uses_cursor_mdc_rules(project, key)
 }
 
 /// Returns `true` if rules for the given project file should be written to

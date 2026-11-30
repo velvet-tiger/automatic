@@ -122,6 +122,10 @@ pub struct Settings {
     /// none until this is true.
     #[serde(default)]
     pub writable_folders_user_consent: bool,
+    /// Experimental: the rules folder mode for projects that do not set
+    /// their own (see `Project::rules_folder`).  Off by default.
+    #[serde(default)]
+    pub rules_folder_default: bool,
 }
 
 /// Where the folders Claude Code may edit for a project are saved.
@@ -177,6 +181,7 @@ impl Default for Settings {
             agent_folder_links: AgentFolderLinks::default(),
             writable_folders_target: WritableFoldersTarget::default(),
             writable_folders_user_consent: false,
+            rules_folder_default: false,
         }
     }
 }

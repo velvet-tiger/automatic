@@ -1890,6 +1890,13 @@ pub(crate) fn sync_projects_referencing_hook(machine_name: &str, progress: &Swee
     });
 }
 
+/// Re-sync the projects that follow the global rules folder default (their
+/// own `rules_folder` is unset), after that default changes.  A project with
+/// its own setting writes the same files either way.
+pub(crate) fn sync_projects_following_rules_folder_default(progress: &SweepProgress) {
+    sync_projects_where(progress, |project| project.rules_folder.is_none());
+}
+
 /// Persist a project a sweep helper has mutated.
 fn persist_swept_project(
     project_name: &str,
@@ -2935,6 +2942,42 @@ pub(crate) mod propagation_tests {
                 !dir_b.join(".claude").exists(),
                 "non-referencing project should NOT have been synced"
             );
+        });
+    }
+
+    /// Changing the rules folder default re-syncs the projects that follow
+    /// it, and only those.
+    #[test]
+    fn changing_the_rules_folder_default_resyncs_projects_that_follow_it() {
+        with_temp_home(|_| {
+            core::save_rule("folder-rule", "Folder Rule", "Rule body.\n").expect("save rule");
+            let with_rule = |p: &mut core::Project| {
+                p.agents = vec!["codex".to_string()];
+                p.file_rules
+                    .insert("_project".to_string(), vec!["folder-rule".to_string()]);
+            };
+            let (_keep_a, dir_a) = make_project("follows-default", with_rule);
+            let (_keep_b, dir_b) = make_project("own-setting", |p| {
+                with_rule(p);
+                p.rules_folder = Some(false);
+            });
+            let rule_file = |dir: &std::path::Path| dir.join(".automatic/rules/folder-rule.md");
+
+            let settings = core::Settings {
+                rules_folder_default: true,
+                ..core::read_settings().expect("settings")
+            };
+            crate::commands::write_settings(settings).expect("write settings");
+
+            assert!(rule_file(&dir_a).exists(), "a project on the default is re-synced");
+            assert!(!rule_file(&dir_b).exists(), "a project with its own setting is not");
+
+            let settings = core::Settings {
+                rules_folder_default: false,
+                ..core::read_settings().expect("settings")
+            };
+            crate::commands::write_settings(settings).expect("write settings");
+            assert!(!rule_file(&dir_a).exists(), "turning the default off re-syncs too");
         });
     }
 

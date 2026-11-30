@@ -735,8 +735,8 @@ pub fn compose_with_index(
 /// The user-authored part of an instruction file: every Automatic-managed
 /// section (skills, rules, groups, index) removed.
 fn user_content_of(raw: &str) -> String {
-    strip_index_section(&strip_groups_section(&strip_rules_section(
-        &strip_managed_section(raw),
+    strip_rules_folder_section(&strip_index_section(&strip_groups_section(
+        &strip_rules_section(&strip_managed_section(raw)),
     )))
 }
 
@@ -760,6 +760,271 @@ fn assemble_file_with_index(
     }
 
     format!("{}\n", parts.join("\n\n"))
+}
+
+// ── Rules folder mode (experimental) ─────────────────────────────────────────
+//
+// When a project's rules folder mode is on (see `rules_folder_enabled`), each
+// library rule is written to `.automatic/rules/<machine_name>.md`.  Every
+// instruction file without an agent rules folder of its own lists those
+// files in a short block that tells the agent to load them.  Custom rules
+// have no machine name, so they stay inline, as with `.claude/rules/`.
+//
+// Index mode differs in three ways: it writes to `.automatic/instructions/`,
+// it moves custom rules out as well, and its index only suggests the files
+// ("refer to them").  This block tells the agent to always load them.
+
+const RULES_FOLDER_START_MARKER: &str = "<!-- automatic:rules-folder:start -->";
+const RULES_FOLDER_END_MARKER: &str = "<!-- automatic:rules-folder:end -->";
+
+/// The folder, relative to the project root, that rules folder mode writes.
+pub const AUTOMATIC_RULES_DIR: &str = ".automatic/rules";
+
+/// First bytes of every file sync writes under `.automatic/rules/`.  Sync
+/// removes only files that start with it, so a file the user adds there is
+/// never touched.
+const AUTOMATIC_RULES_MANAGED_HEADER: &str =
+    "<!-- managed by Automatic — do not edit by hand -->\n\n";
+
+/// The library rules among `rule_names` that rules folder mode writes, as
+/// `(machine_name, file content)`, without duplicates.  A rule missing from
+/// the library or empty is skipped: it gets no file and no entry in the
+/// block, so the block never names a file that does not exist.
+fn rules_folder_files(rule_names: &[String]) -> Vec<(String, String)> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    rule_names
+        .iter()
+        .filter(|name| seen.insert(name.as_str()))
+        .filter_map(|name| match read_rule_content(name) {
+            Ok(c) if !c.trim().is_empty() => Some((
+                name.clone(),
+                format!("{}{}\n", AUTOMATIC_RULES_MANAGED_HEADER, c.trim_end()),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Write each library rule in `rule_names` to
+/// `<project_dir>/.automatic/rules/<machine_name>.md`.
+///
+/// With `prune`, managed files whose rule is no longer in `rule_names` are
+/// removed, and so is the folder once it is empty.  Sync prunes with the full
+/// set of rules every instruction file needs.  A save of one instruction
+/// file does not know that set, so it only adds.  Files without the managed
+/// header are never removed.
+///
+/// Returns the files written or removed.
+pub fn sync_rules_to_rules_folder(
+    project_dir: &str,
+    rule_names: &[String],
+    prune: bool,
+) -> Result<Vec<String>, String> {
+    let root = Path::new(project_dir);
+    let rules_dir = root.join(AUTOMATIC_RULES_DIR);
+    let files = rules_folder_files(rule_names);
+    let mut touched: Vec<String> = Vec::new();
+
+    if prune && rules_dir.is_dir() {
+        let intended: HashSet<String> = files.iter().map(|(n, _)| format!("{}.md", n)).collect();
+        let entries = fs::read_dir(&rules_dir)
+            .map_err(|e| format!("Could not read {}: {}", rules_dir.display(), e))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("md") {
+                continue;
+            }
+            let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if intended.contains(file_name) {
+                continue;
+            }
+            match crate::sync::read_project_text(root, &path) {
+                Ok(Some(content)) if content.starts_with(AUTOMATIC_RULES_MANAGED_HEADER) => {
+                    fs::remove_file(&path)
+                        .map_err(|e| format!("Could not remove {}: {}", path.display(), e))?;
+                    touched.push(path.display().to_string());
+                }
+                Ok(_) => {}
+                // Not ours to judge: leave a file the contained reader refuses.
+                Err(reason) => eprintln!("[automatic] sync: leaving {}: {reason}", path.display()),
+            }
+        }
+        if files.is_empty() {
+            // Fails, and is meant to, while the user's own files remain.
+            let _ = fs::remove_dir(&rules_dir);
+        }
+    }
+
+    if files.is_empty() {
+        return Ok(touched);
+    }
+    crate::sync::create_project_dir(root, &rules_dir)?;
+    for (machine_name, content) in &files {
+        let file_path = rules_dir.join(format!("{}.md", machine_name));
+        if write_managed_rule_file(root, &file_path, content)? {
+            touched.push(file_path.display().to_string());
+        }
+    }
+    Ok(touched)
+}
+
+/// Read-only check: `true` when the managed files under
+/// `<project_dir>/.automatic/rules/` are exactly the ones a pruning
+/// [`sync_rules_to_rules_folder`] writes for `rule_names`, with the same
+/// content.  With no rules, `true` only when no managed file is left.
+pub fn is_rules_folder_current(project_dir: &str, rule_names: &[String]) -> bool {
+    let root = Path::new(project_dir);
+    let expected: Vec<(String, String)> = rules_folder_files(rule_names)
+        .into_iter()
+        .map(|(name, content)| (format!("{}.md", name), content))
+        .collect();
+    managed_rule_dir_matches(
+        root,
+        &root.join(AUTOMATIC_RULES_DIR),
+        "md",
+        &expected,
+        |content| content.starts_with(AUTOMATIC_RULES_MANAGED_HEADER),
+    )
+}
+
+/// The block that lists the rule files in an instruction file.  Empty when
+/// no rule has a file.
+pub fn build_rules_folder_section(rule_names: &[String]) -> String {
+    let entries: Vec<String> = rules_folder_files(rule_names)
+        .iter()
+        .map(|(name, _)| format!("* {}/{}.md", AUTOMATIC_RULES_DIR, name))
+        .collect();
+    if entries.is_empty() {
+        return String::new();
+    }
+    format!(
+        "{}\n## Rules\n\nAlways include the following files. They hold this project's rules. \
+         Read each one before you start work, and follow it:\n\n{}\n{}",
+        RULES_FOLDER_START_MARKER,
+        entries.join("\n"),
+        RULES_FOLDER_END_MARKER
+    )
+}
+
+/// Strip the rules folder block from file content.
+pub fn strip_rules_folder_section(content: &str) -> String {
+    if let (Some(start), Some(end)) = (
+        content.find(RULES_FOLDER_START_MARKER),
+        content.find(RULES_FOLDER_END_MARKER),
+    ) {
+        let before = &content[..start];
+        let after = &content[end + RULES_FOLDER_END_MARKER.len()..];
+        let result = format!("{}{}", before.trim_end(), after.trim_start());
+        if result.trim().is_empty() {
+            String::new()
+        } else {
+            result
+        }
+    } else {
+        content.to_string()
+    }
+}
+
+/// The raw rules folder block (markers included), or an empty string.
+fn extract_rules_folder_section(content: &str) -> String {
+    if let (Some(start), Some(end)) = (
+        content.find(RULES_FOLDER_START_MARKER),
+        content.find(RULES_FOLDER_END_MARKER),
+    ) {
+        content[start..end + RULES_FOLDER_END_MARKER.len()].to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// Join the managed sections that follow user content, skipping empty ones.
+fn join_sections(sections: &[&str]) -> String {
+    sections
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// The text [`inject_rules_folder_into_project_file`] writes over `raw`: the
+/// user content of `raw`, then the rules folder block, then the inline
+/// section holding the custom rules.  Pure, so the instruction preview shows
+/// exactly what sync writes.
+pub fn compose_with_rules_folder(
+    raw: &str,
+    rule_names: &[String],
+    custom_contents: &[String],
+) -> Result<String, String> {
+    let user_content = user_content_of(raw);
+    let folder_section = build_rules_folder_section(rule_names);
+    let custom_section = build_rules_section_with_custom(&[], custom_contents)?;
+    Ok(assemble_file(
+        &user_content,
+        "",
+        &join_sections(&[&folder_section, &custom_section]),
+    ))
+}
+
+/// Rewrite an instruction file for rules folder mode.  Returns `true` when
+/// the file was written.  A missing file is left missing.
+pub fn inject_rules_folder_into_project_file(
+    directory: &str,
+    filename: &str,
+    rule_names: &[String],
+    custom_contents: &[String],
+) -> Result<bool, String> {
+    if directory.is_empty() {
+        return Ok(false);
+    }
+    let root = Path::new(directory);
+    let path = root.join(filename);
+    if !path.exists() {
+        return Ok(false);
+    }
+    let Some(raw) = crate::sync::read_project_text(root, &path)? else {
+        return Ok(false);
+    };
+    let full_content = compose_with_rules_folder(&raw, rule_names, custom_contents)?;
+    if full_content != raw {
+        crate::sync::write_project_file(root, &path, full_content)?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+/// Read-only check: `true` when the instruction file at `path` holds the
+/// rules folder block and the inline custom rules section sync writes, and
+/// no index section.  The rule files are checked by
+/// [`is_rules_folder_current`].
+pub fn is_rules_folder_file_current(
+    root: &Path,
+    path: &Path,
+    rule_names: &[String],
+    custom_contents: &[String],
+) -> Result<bool, String> {
+    let Some(raw) = crate::sync::read_project_text(root, path)? else {
+        return Ok(false);
+    };
+    if raw.contains(INDEX_START_MARKER) {
+        return Ok(false);
+    }
+    let folder_section = build_rules_folder_section(rule_names);
+    let folder_current = if folder_section.is_empty() {
+        !raw.contains(RULES_FOLDER_START_MARKER)
+    } else {
+        raw.contains(&folder_section)
+    };
+    let custom_section = build_rules_section_with_custom(&[], custom_contents)?;
+    let custom_current = if custom_section.is_empty() {
+        !raw.contains(RULES_START_MARKER)
+    } else {
+        raw.contains(&custom_section)
+    };
+    Ok(folder_current && custom_current)
 }
 
 /// Convert a rule machine name (e.g. `automatic-service`) to a display label
@@ -1001,14 +1266,19 @@ pub fn compose_with_groups(
     let user_content = user_content_of(raw);
     let rules_section = extract_rules_section(raw);
     let index_section = extract_index_section(raw);
+    let folder_section = extract_rules_folder_section(raw);
     let new_groups_section = build_groups_section(this_project_name, directory, groups);
 
-    // Preserve whichever trailing section the file has: an index section
-    // (index mode) or an inline rules section (default mode).
+    // Preserve whichever trailing sections the file has: an index section
+    // (index mode), or a rules folder block and an inline rules section.
     if !index_section.is_empty() {
         assemble_file_with_index(&user_content, &new_groups_section, &index_section)
     } else {
-        assemble_file(&user_content, &new_groups_section, &rules_section)
+        assemble_file(
+            &user_content,
+            &new_groups_section,
+            &join_sections(&[&folder_section, &rules_section]),
+        )
     }
 }
 
@@ -1704,5 +1974,48 @@ mod tests {
     #[test]
     fn machine_name_to_display_handles_single_word() {
         assert_eq!(machine_name_to_display("coding"), "Coding");
+    }
+
+    // ── Rules folder mode ─────────────────────────────────────────
+
+    #[test]
+    fn rules_folder_block_round_trips_through_groups_and_strip() {
+        let _home = crate::core::temp_test_home();
+        crate::core::save_rule("team-style", "Team style", "Use short names.").unwrap();
+        let rules = vec!["team-style".to_string(), "missing-rule".to_string()];
+        let composed =
+            compose_with_rules_folder("# Mine\n", &rules, &custom("Be kind.")).unwrap();
+
+        assert!(composed.starts_with("# Mine\n\n<!-- automatic:rules-folder:start -->"));
+        assert!(composed.contains("* .automatic/rules/team-style.md"));
+        assert!(
+            !composed.contains("missing-rule"),
+            "a rule with no file is not listed"
+        );
+        assert!(composed.contains("<!-- automatic:rules:start -->\nBe kind.\n"));
+        assert_eq!(user_content_of(&composed).trim(), "# Mine");
+        // The groups step keeps the block, so sync settles in one pass.
+        assert_eq!(compose_with_groups(&composed, "p", "/tmp", &[]), composed);
+        assert_eq!(
+            compose_with_rules_folder(&composed, &rules, &custom("Be kind.")).unwrap(),
+            composed
+        );
+        // Inline mode removes the block.
+        let inline = compose_with_rules(&composed, &rules, &[]).unwrap();
+        assert!(!inline.contains("automatic:rules-folder"));
+        assert!(inline.contains("Use short names."));
+    }
+
+    #[test]
+    fn rules_folder_with_no_rule_files_writes_no_block_or_folder() {
+        let _home = crate::core::temp_test_home();
+        let dir = tmp();
+        let rules = vec!["missing-rule".to_string()];
+        assert_eq!(build_rules_folder_section(&rules), "");
+        let touched =
+            sync_rules_to_rules_folder(dir.path().to_str().unwrap(), &rules, true).unwrap();
+        assert!(touched.is_empty());
+        assert!(!dir.path().join(".automatic").exists());
+        assert!(is_rules_folder_current(dir.path().to_str().unwrap(), &rules));
     }
 }

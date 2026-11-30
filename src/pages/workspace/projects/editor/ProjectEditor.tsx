@@ -2380,6 +2380,7 @@ export function ProjectEditor({
         custom_skills: parsed.custom_skills || [],
         tools: parsed.tools || [],
         instructions_index_mode: parsed.instructions_index_mode || false,
+        rules_folder: typeof parsed.rules_folder === "boolean" ? parsed.rules_folder : undefined,
         mode: parsed.mode === 'silent' ? 'silent' : 'normal',
         manage_gitignore: parsed.manage_gitignore === true,
         read_only: parsed.read_only === true,
