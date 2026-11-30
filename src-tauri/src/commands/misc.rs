@@ -131,6 +131,22 @@ pub async fn read_third_party_licences(
     core::read_third_party_licences(&resource_dir.join(core::LICENCES_DIR))
 }
 
+// ── Show on Disk ──────────────────────────────────────────────────────────────
+
+/// Show a library skill, sub-agent or command in the system file manager
+/// (Finder, Explorer, or the Linux file manager). `kind` is `skill`,
+/// `subagent` or `command`. The path is resolved in the backend from the
+/// name, so the frontend never passes a path.
+#[tauri::command]
+pub fn reveal_library_item(app: tauri::AppHandle, kind: String, name: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let kind = core::LibraryItemKind::parse(&kind)?;
+    let path = core::resolve_library_item_path(kind, &name)?;
+    app.opener()
+        .reveal_item_in_dir(&path)
+        .map_err(|e| format!("the file manager could not open it: {}", e))
+}
+
 // ── Directory / File Pickers ──────────────────────────────────────────────────
 
 /// Open a native folder-picker dialog and return the selected path.

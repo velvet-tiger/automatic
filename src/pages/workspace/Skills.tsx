@@ -61,6 +61,7 @@ import {
   warningFindings,
 } from "../../lib/assetSecurity";
 import SecurityScanBar from "../../components/SecurityScanBar";
+import { ShowOnDiskButton } from "../../components/ShowOnDiskButton";
 
 interface SkillSource {
   source: string; // "owner/repo"
@@ -1559,6 +1560,9 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                   >
                     <Download size={12} /> Import to library
                   </button>
+                )}
+                {!isEditing && selectedEntry && selectedEntry.sources.length > 0 && (
+                  <ShowOnDiskButton kind="skill" name={selectedSkill} onError={setError} />
                 )}
                 {!isEditing && (
                   <button

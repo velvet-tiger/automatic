@@ -20,6 +20,7 @@ import {
   warningFindings,
 } from "../../lib/assetSecurity";
 import SecurityScanBar from "../../components/SecurityScanBar";
+import { ShowOnDiskButton } from "../../components/ShowOnDiskButton";
 
 interface UserCommandEntry {
   id: string;
@@ -531,6 +532,9 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
+              {!isEditing && selectedEntry && (
+                <ShowOnDiskButton kind="command" name={selectedEntry.id} onError={setError} />
+              )}
               {!isEditing ? (
                 <button
                   onClick={() => setIsEditing(true)}
