@@ -164,16 +164,15 @@ impl Agent for CodexCli {
                         toml_content.push_str(&format!("url = \"{}\"\n", escape_toml_string(url)));
                     }
 
-                    // Codex's own OAuth flow activates on `auth = "oauth"`;
-                    // unlike Cursor's `auth` block it discovers client
-                    // details itself rather than reading them from config,
-                    // so this is a marker, not a data carrier. Must precede
-                    // the `http_headers` sub-table below: once that table is
-                    // opened, a later bare key would belong to it instead of
-                    // the server table.
+                    // Codex's OAuth flow activates on `auth = "oauth"`, and
+                    // `scopes` pins what it requests at login.  Both are bare
+                    // keys, so they must precede the `http_headers` sub-table
+                    // below: once that table is opened, a later bare key
+                    // would belong to it instead of the server table.
                     if has_oauth_client(&config) {
                         toml_content.push_str("auth = \"oauth\"\n");
                     }
+                    toml_content.push_str(&render_codex_oauth_scopes(&config));
                     toml_content.push_str(&render_codex_bearer_token_env_var(&config));
 
                     // Codex spells static headers `http_headers`; a plain
@@ -196,6 +195,7 @@ impl Agent for CodexCli {
                         }
                     }
                     toml_content.push_str(&render_codex_env_http_headers(name, &config));
+                    toml_content.push_str(&render_codex_oauth_table(name, &config));
                 }
                 _ => {
                     if let Some(command) = config.get("command").and_then(|v| v.as_str()) {
@@ -476,10 +476,13 @@ fn discover_codex_global_config(path: &std::path::Path) -> Map<String, Value> {
             None => continue,
         };
 
-        let transport = table
-            .get("type")
-            .and_then(|v| v.as_str())
-            .unwrap_or("stdio");
+        // Codex has no `type` key: a `url` selects streamable HTTP.  An
+        // explicit `type` is still honoured for files written by hand.
+        let transport = match table.get("type").and_then(|v| v.as_str()) {
+            Some(t) => t,
+            None if table.contains_key("url") => "http",
+            None => "stdio",
+        };
 
         let mut server = serde_json::Map::new();
 
@@ -489,7 +492,16 @@ fn discover_codex_global_config(path: &std::path::Path) -> Map<String, Value> {
                 if let Some(url) = table.get("url").and_then(|v| v.as_str()) {
                     server.insert("url".to_string(), Value::String(url.to_string()));
                 }
-                if let Some(headers) = table.get("headers").and_then(|v| v.as_table()) {
+                if let Some(oauth) = canonical_oauth_from_codex(table) {
+                    server.insert("oauth".to_string(), oauth);
+                }
+                // Codex spells static headers `http_headers`; `headers` is
+                // read too for older hand-written files.
+                let headers = table
+                    .get("http_headers")
+                    .or_else(|| table.get("headers"))
+                    .and_then(|v| v.as_table());
+                if let Some(headers) = headers {
                     let hmap: serde_json::Map<String, Value> = headers
                         .iter()
                         .filter_map(|(k, v)| {
@@ -587,6 +599,103 @@ fn has_oauth_client(config: &Value) -> bool {
         .is_some_and(|s| !s.is_empty())
 }
 
+/// Render Codex's `scopes` key from Automatic's canonical `oauth.scope`.
+///
+/// Automatic stores the RFC 6749 space-separated `scope` string.  Codex
+/// documents `mcp_servers.<id>.scopes` as an array of strings
+/// (<https://learn.chatgpt.com/docs/config-file/config-reference>), so the
+/// string is split on whitespace.  Nothing is written for a missing or blank
+/// scope: Codex then uses the scopes from the server's first challenge.  It
+/// is a bare key, so callers must emit it before any sub-table.
+fn render_codex_oauth_scopes(config: &Value) -> String {
+    let scopes: Vec<String> = config
+        .get("oauth")
+        .and_then(|o| o.get("scope"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(|scope| format!("\"{}\"", escape_toml_string(scope)))
+        .collect();
+    if scopes.is_empty() {
+        return String::new();
+    }
+    format!("scopes = [{}]\n", scopes.join(", "))
+}
+
+/// Render the `[mcp_servers.<name>.oauth]` sub-table: Codex's
+/// `oauth.client_id` and `oauth.callback_port` from Automatic's canonical
+/// `oauth.clientId` and `oauth.callbackPort`.  Empty when neither is set.
+///
+/// `oauth.client_secret` is also a documented Codex key, but Codex stores it
+/// in plain text in this file.  It is deliberately not written here; secret
+/// handling for config files is a separate decision.
+fn render_codex_oauth_table(name: &str, config: &Value) -> String {
+    let Some(oauth) = config.get("oauth").and_then(|v| v.as_object()) else {
+        return String::new();
+    };
+    let mut body = String::new();
+    if let Some(client_id) = oauth
+        .get("clientId")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        body.push_str(&format!(
+            "client_id = \"{}\"\n",
+            escape_toml_string(client_id)
+        ));
+    }
+    if let Some(port) = oauth.get("callbackPort").and_then(|v| v.as_u64()) {
+        body.push_str(&format!("callback_port = {}\n", port));
+    }
+    if body.is_empty() {
+        return String::new();
+    }
+    format!("\n[mcp_servers.{}.oauth]\n{}", toml_table_key(name), body)
+}
+
+/// Read Codex's OAuth keys from one `[mcp_servers.<name>]` table back into
+/// Automatic's canonical `oauth` object: `scopes` becomes the space-separated
+/// `scope`, `oauth.client_id` becomes `clientId` and `oauth.callback_port`
+/// becomes `callbackPort`.  `None` when the table carries none of them.
+///
+/// A file written before these keys existed carries only `auth = "oauth"`.
+/// That reads back with no `oauth` object, and project drift reports the
+/// file because the expected render now carries the keys.  `client_secret`
+/// is not read: Automatic does not write it (see
+/// [`render_codex_oauth_table`]).
+fn canonical_oauth_from_codex(table: &toml::value::Table) -> Option<Value> {
+    let mut oauth = Map::new();
+    let scopes: Vec<&str> = table
+        .get("scopes")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|s| s.as_str()).collect())
+        .unwrap_or_default();
+    if !scopes.is_empty() {
+        oauth.insert("scope".to_string(), Value::String(scopes.join(" ")));
+    }
+    if let Some(codex_oauth) = table.get("oauth").and_then(|v| v.as_table()) {
+        if let Some(client_id) = codex_oauth
+            .get("client_id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            oauth.insert("clientId".to_string(), Value::String(client_id.to_string()));
+        }
+        if let Some(port) = codex_oauth
+            .get("callback_port")
+            .and_then(|v| v.as_integer())
+            .filter(|p| *p > 0)
+        {
+            oauth.insert("callbackPort".to_string(), Value::from(port));
+        }
+    }
+    if oauth.is_empty() {
+        None
+    } else {
+        Some(Value::Object(oauth))
+    }
+}
+
 fn read_existing_toml(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_default()
 }
@@ -618,6 +727,7 @@ fn render_codex_server_section(name: &str, config: &Value) -> String {
             if has_oauth_client(&config) {
                 toml_content.push_str("auth = \"oauth\"\n");
             }
+            toml_content.push_str(&render_codex_oauth_scopes(&config));
             toml_content.push_str(&render_codex_bearer_token_env_var(&config));
 
             if let Some(headers) = config.get("headers").and_then(|v| v.as_object()) {
@@ -638,6 +748,7 @@ fn render_codex_server_section(name: &str, config: &Value) -> String {
                 }
             }
             toml_content.push_str(&render_codex_env_http_headers(name, &config));
+            toml_content.push_str(&render_codex_oauth_table(name, &config));
         }
         _ => {
             if let Some(command) = config.get("command").and_then(|v| v.as_str()) {
@@ -1895,5 +2006,163 @@ mod tests {
         assert!(merged.contains("[model]"));
         assert!(merged.contains("[mcp_servers.automatic]"));
         assert!(!merged.contains("[mcp_servers.old_server]"));
+    }
+
+    fn oauth_servers() -> Map<String, Value> {
+        let mut s = Map::new();
+        s.insert(
+            "remote".to_string(),
+            json!({
+                "type": "http",
+                "url": "https://api.example.com/mcp",
+                "headers": {"X-Team": "core"},
+                "oauth": {
+                    "clientId": "client_123",
+                    "clientSecret": "secret_456",
+                    "scope": "read  write",
+                    "callbackPort": 19876
+                }
+            }),
+        );
+        s
+    }
+
+    fn server_table<'a>(doc: &'a toml::Value, name: &str) -> &'a toml::value::Table {
+        doc["mcp_servers"][name]
+            .as_table()
+            .expect("server entry should be a table")
+    }
+
+    #[test]
+    fn project_writer_writes_oauth_scopes_and_client_table() {
+        let dir = tempdir().unwrap();
+        CodexCli
+            .write_mcp_config(dir.path(), &oauth_servers())
+            .unwrap();
+        let content = fs::read_to_string(dir.path().join(".codex/config.toml")).unwrap();
+        let doc: toml::Value = toml::from_str(&content).expect("valid TOML");
+        let table = server_table(&doc, "remote");
+
+        assert_eq!(table["auth"].as_str(), Some("oauth"), "{content}");
+        assert_eq!(
+            table["scopes"],
+            toml::Value::Array(vec!["read".into(), "write".into()]),
+            "{content}"
+        );
+        assert_eq!(table["oauth"]["client_id"].as_str(), Some("client_123"));
+        assert_eq!(table["oauth"]["callback_port"].as_integer(), Some(19876));
+        assert_eq!(table["http_headers"]["X-Team"].as_str(), Some("core"));
+        assert!(
+            !content.contains("secret_456") && !content.contains("client_secret"),
+            "the client secret must not be written:\n{content}"
+        );
+    }
+
+    #[test]
+    fn oauth_table_is_omitted_without_client_id_or_port() {
+        let mut servers = Map::new();
+        servers.insert(
+            "remote".to_string(),
+            json!({"type":"http","url":"https://api.example.com/mcp","oauth":{"scope":"read"}}),
+        );
+        let dir = tempdir().unwrap();
+        CodexCli.write_mcp_config(dir.path(), &servers).unwrap();
+        let content = fs::read_to_string(dir.path().join(".codex/config.toml")).unwrap();
+
+        assert!(content.contains("scopes = [\"read\"]"), "{content}");
+        assert!(!content.contains(".oauth]"), "{content}");
+        assert!(!content.contains("auth ="), "{content}");
+    }
+
+    #[test]
+    fn blank_scope_writes_no_scopes_key() {
+        let mut servers = Map::new();
+        servers.insert(
+            "remote".to_string(),
+            json!({"type":"http","url":"https://api.example.com/mcp","oauth":{"clientId":"c","scope":"  "}}),
+        );
+        let dir = tempdir().unwrap();
+        CodexCli.write_mcp_config(dir.path(), &servers).unwrap();
+        let content = fs::read_to_string(dir.path().join(".codex/config.toml")).unwrap();
+
+        assert!(!content.contains("scopes"), "{content}");
+        assert!(content.contains("client_id = \"c\""), "{content}");
+    }
+
+    #[test]
+    fn global_section_matches_the_project_writer_for_oauth() {
+        let servers = oauth_servers();
+        let dir = tempdir().unwrap();
+        CodexCli.write_mcp_config(dir.path(), &servers).unwrap();
+        let project = fs::read_to_string(dir.path().join(".codex/config.toml")).unwrap();
+
+        let section = render_codex_server_section("remote", &servers["remote"]);
+        assert!(
+            project.contains(&section),
+            "global section differs from the project render:\n{section}\n---\n{project}"
+        );
+    }
+
+    #[test]
+    fn discovery_restores_canonical_oauth_from_a_written_file() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        write_codex_global_mcp(&path, &oauth_servers(), &[]).unwrap();
+
+        let discovered = discover_codex_global_config(&path);
+        assert_eq!(
+            discovered["remote"],
+            json!({
+                "type": "http",
+                "url": "https://api.example.com/mcp",
+                "headers": {"X-Team": "core"},
+                "oauth": {"clientId": "client_123", "scope": "read write", "callbackPort": 19876}
+            })
+        );
+    }
+
+    #[test]
+    fn discovery_reads_a_legacy_auth_marker_file_without_oauth() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(
+            &path,
+            "[mcp_servers.remote]\nurl = \"https://api.example.com/mcp\"\nauth = \"oauth\"\n",
+        )
+        .unwrap();
+
+        let discovered = discover_codex_global_config(&path);
+        assert_eq!(
+            discovered["remote"],
+            json!({"type": "http", "url": "https://api.example.com/mcp"})
+        );
+    }
+
+    /// A project file from an older version carries only `auth = "oauth"`.
+    /// Project drift does not compare files inside folders such as
+    /// `.codex/`, so nothing flags it; the next sync repairs it.  The
+    /// rewrite must add the new keys and keep the user's other settings.
+    #[test]
+    fn sync_rewrites_a_legacy_auth_marker_file_with_the_oauth_keys() {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".codex")).unwrap();
+        let path = dir.path().join(".codex/config.toml");
+        fs::write(
+            &path,
+            "model = \"gpt-5\"\n\n[mcp_servers.remote]\nurl = \"https://api.example.com/mcp\"\nauth = \"oauth\"\n",
+        )
+        .unwrap();
+
+        CodexCli
+            .write_mcp_config(dir.path(), &oauth_servers())
+            .unwrap();
+        let content = fs::read_to_string(&path).unwrap();
+        let doc: toml::Value = toml::from_str(&content).expect("valid TOML");
+
+        assert_eq!(doc["model"].as_str(), Some("gpt-5"), "{content}");
+        let table = server_table(&doc, "remote");
+        assert_eq!(table["auth"].as_str(), Some("oauth"));
+        assert!(table.contains_key("scopes"), "{content}");
+        assert_eq!(table["oauth"]["client_id"].as_str(), Some("client_123"));
     }
 }

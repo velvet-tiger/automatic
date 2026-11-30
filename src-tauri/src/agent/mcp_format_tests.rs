@@ -936,11 +936,19 @@ fn codex_writes_auth_oauth_marker_for_oauth_servers() {
         content.contains("auth = \"oauth\""),
         "expected an `auth = \"oauth\"` marker for an OAuth-configured remote server:\n{content}"
     );
-    // Unlike Cursor's `auth` block, Codex discovers client details itself —
-    // the client id/secret must never be written into config.toml.
+    // Codex documents `scopes` and `oauth.client_id`, so the pinned scope and
+    // the pre-registered client id are written.  The client secret is not.
     assert!(
-        !content.contains("client_123") && !content.contains("secret_456"),
-        "Codex's auth marker must not carry OAuth client details:\n{content}"
+        content.contains("scopes = [\"read\", \"write\"]"),
+        "expected the pinned scopes as an array:\n{content}"
+    );
+    assert!(
+        content.contains("[mcp_servers.remote.oauth]\nclient_id = \"client_123\""),
+        "expected the client id in the oauth sub-table:\n{content}"
+    );
+    assert!(
+        !content.contains("secret_456"),
+        "the OAuth client secret must not be written into config.toml:\n{content}"
     );
 }
 
