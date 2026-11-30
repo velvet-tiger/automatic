@@ -6,7 +6,7 @@ use super::agents::credential::{
 };
 use super::agents::known_agents;
 use super::secret_store;
-use super::settings::{read_settings, read_settings_to_update, write_settings, Settings};
+use super::settings::{read_settings, write_settings, Settings};
 use super::store_reads::{FailedReads, StoreRead};
 
 // ── Gateway tokens ───────────────────────────────────────────────────────────
@@ -17,13 +17,13 @@ pub fn save_gateway_token(agent_id: &str, token: &str) -> Result<(), String> {
     if token.is_empty() {
         return Err("The gateway token must not be empty.".to_string());
     }
-    if !read_settings_to_update()?.agent_gateways.contains_key(agent_id) {
+    if !read_settings()?.agent_gateways.contains_key(agent_id) {
         return Err(format!("No gateway is configured for '{}'.", agent_id));
     }
     store_gateway_token(agent_id, token)?;
 
     // Read again: a keychain prompt can hold the store call for a while.
-    let mut settings = read_settings_to_update()?;
+    let mut settings = read_settings()?;
     let Some(gateway) = settings.agent_gateways.get_mut(agent_id) else {
         remove_stored_gateway_token(agent_id)?;
         return Err(format!("The gateway for '{}' was removed.", agent_id));
@@ -36,7 +36,7 @@ pub fn save_gateway_token(agent_id: &str, token: &str) -> Result<(), String> {
 /// Remove the Cloudflare AI Gateway token for `agent_id`, from the secret
 /// store and from `settings.json`.
 pub fn delete_gateway_token(agent_id: &str) -> Result<(), String> {
-    let recorded = read_settings_to_update()?
+    let recorded = read_settings()?
         .agent_gateways
         .get(agent_id)
         .is_some_and(|gateway| gateway.cf_token_stored);
@@ -52,7 +52,7 @@ pub fn delete_gateway_token(agent_id: &str) -> Result<(), String> {
     }
 
     // Read again: a keychain prompt can hold the store call for a while.
-    let mut settings = read_settings_to_update()?;
+    let mut settings = read_settings()?;
     let Some(gateway) = settings.agent_gateways.get_mut(agent_id) else {
         return Ok(());
     };
@@ -70,7 +70,7 @@ pub fn delete_gateway_token(agent_id: &str) -> Result<(), String> {
 /// an older build wrote it, so it is the newer value. An unparsable settings
 /// file is an error, and nothing is written.
 pub fn migrate_gateway_tokens() -> Result<usize, String> {
-    let settings = read_settings_to_update()?;
+    let settings = read_settings()?;
     let mut moved = Vec::new();
     let mut failures = Vec::new();
     for (agent_id, gateway) in &settings.agent_gateways {
@@ -86,7 +86,7 @@ pub fn migrate_gateway_tokens() -> Result<usize, String> {
     if !moved.is_empty() {
         // Read again: a keychain prompt can hold the moves for a while, and
         // settings saved in that time must survive.
-        let mut settings = read_settings_to_update()?;
+        let mut settings = read_settings()?;
         mark_gateway_tokens_moved(&mut settings, &moved);
         write_settings(&settings)?;
     }

@@ -98,7 +98,8 @@ impl std::fmt::Debug for AgentRoute {
 /// The active agent, or an error when requests must not be sent. The saved
 /// gateway is returned when it applies to that agent.
 ///
-/// General settings are read leniently, because they heal. The gateway file is
+/// General settings are read leniently: a damaged file reads as defaults here,
+/// and the app's banner offers Reset. The gateway file is
 /// read strictly, and only for Anthropic. A damaged one may hide a gateway, and
 /// falling back would send the user's prompts straight to Anthropic.
 fn request_target() -> Result<(String, Option<CustomGateway>), String> {
@@ -1184,7 +1185,6 @@ mod tests {
 
     // ── Choosing the route ───────────────────────────────────────────────────
 
-    use crate::core::Settings;
     use crate::core::custom_gateway::test_support::{
         gateway_store_lock, save_test_gateway, set_saved_gateway_url,
     };
@@ -1362,7 +1362,7 @@ mod tests {
 
         assert!(matches!(resolve_route(None), Ok(AgentRoute::CustomGateway(_))));
 
-        super::super::settings::write_settings(&Settings::default()).expect("heal");
+        super::super::settings::reset_settings().expect("heal");
         assert!(settings_file.with_extension("json.damaged").exists());
         assert!(matches!(resolve_route(None), Ok(AgentRoute::CustomGateway(_))));
     }

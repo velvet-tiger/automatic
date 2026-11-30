@@ -71,7 +71,7 @@ pub fn run_startup_housekeeping() {
     let library_upgrade = core::read_settings()
         .ok()
         .map(|settings| needs_reinstall(settings.library_version.as_deref(), library_version));
-    let force_reinstall = library_upgrade.unwrap_or(true); // can't read settings → safe to overwrite
+    let force_reinstall = reinstall_force(library_upgrade);
 
     // Seed (or refresh) the Discover catalogue files in
     // ~/.automatic/discover/. The MCP server and template catalogues are
@@ -317,15 +317,30 @@ fn discover_force(library_upgrade: Option<bool>) -> bool {
     library_upgrade.unwrap_or(false)
 }
 
+/// Whether bundled skills and their project copies are force-reinstalled.
+/// Only a library upgrade forces it. Settings that cannot be read do not: the
+/// new `library_version` could not be saved either, so every start would
+/// reinstall again. The app shows a banner offering Reset instead.
+fn reinstall_force(library_upgrade: Option<bool>) -> bool {
+    library_upgrade.unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{discover_force, needs_reinstall};
+    use super::{discover_force, needs_reinstall, reinstall_force};
 
     #[test]
     fn only_a_library_upgrade_forces_discover_seeding() {
         assert!(discover_force(Some(true)));
         assert!(!discover_force(Some(false)));
         assert!(!discover_force(None), "unreadable settings must not force");
+    }
+
+    #[test]
+    fn only_a_library_upgrade_forces_a_reinstall() {
+        assert!(reinstall_force(Some(true)));
+        assert!(!reinstall_force(Some(false)));
+        assert!(!reinstall_force(None), "unreadable settings must not force");
     }
 
     #[test]

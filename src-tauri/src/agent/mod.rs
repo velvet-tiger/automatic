@@ -1116,6 +1116,8 @@ pub(crate) fn symlink_skills_from_project(
     ensure_valid_skill_names(skills)?;
     cleanup_skill_dir(agent_skills_dir, selected_skill_names, preserve_names)?;
 
+    // Unreadable settings sync in the default mode rather than stop the sync.
+    // The app's banner reports the file and offers Reset.
     let settings = crate::core::read_settings().unwrap_or_default();
     let use_symlink = settings.sync_mode == "symlink";
 
@@ -1922,6 +1924,8 @@ pub(crate) fn symlink_commands_from_project(
     ensure_valid_command_names(workspace_commands, custom_commands)?;
     let mut written = Vec::new();
     let mut expected: HashSet<String> = HashSet::new();
+    // Unreadable settings sync in the default mode rather than stop the sync.
+    // The app's banner reports the file and offers Reset.
     let settings = crate::core::read_settings().unwrap_or_default();
     let use_symlink = settings.sync_mode == "symlink";
 

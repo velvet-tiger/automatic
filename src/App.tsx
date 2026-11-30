@@ -40,6 +40,7 @@ import { TaskLogProvider, useTaskLog } from "./contexts/TaskLogContext";
 import TaskLog from "./components/TaskLog";
 import { UpdateProvider } from "./contexts/UpdateContext";
 import UpdateToast from "./components/UpdateToast";
+import SettingsFileBanner from "./components/SettingsFileBanner";
 import RemoteInstallDialog from "./components/RemoteInstallDialog";
 import WorkspaceSidebar from "./components/WorkspaceSidebar";
 import Featured from "./pages/community/Featured";
@@ -280,17 +281,20 @@ function App() {
   const [showWizard, setShowWizard] = useState<boolean | null>(null);
   const [wizardIsReopen, setWizardIsReopen] = useState(false);
 
-  useEffect(() => {
-    async function checkWizard() {
-      try {
-        const settings: any = await invoke("read_settings");
-        setShowWizard(!(settings?.wizard_completed ?? false));
-      } catch {
-        setShowWizard(true);
-      }
+  // Settings that cannot be read hide the wizard: it could not save its
+  // answers. SettingsFileBanner offers Reset, which runs this check again.
+  const checkWizard = useCallback(async () => {
+    try {
+      const settings: any = await invoke("read_settings");
+      setShowWizard(!(settings?.wizard_completed ?? false));
+    } catch {
+      setShowWizard(false);
     }
-    checkWizard();
   }, []);
+
+  useEffect(() => {
+    checkWizard();
+  }, [checkWizard]);
 
   const handleWizardComplete = (answers: { analyticsEnabled: boolean; createdProjectName?: string }) => {
     setAnalyticsEnabled(answers.analyticsEnabled);
@@ -668,6 +672,8 @@ function App() {
 
       {/* ── Main Content ────────────────────────────────────────────────── */}
       <main className="flex-1 flex flex-col min-w-0">
+
+        <SettingsFileBanner onReset={checkWizard} />
 
         {/* Update toast */}
         <UpdateToast />

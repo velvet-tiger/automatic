@@ -103,9 +103,18 @@ pub async fn start_dev_server(project: String, id: String) -> Result<DevServerSt
 
 /// The Node to run a server with. Only consults nvm when the user has turned
 /// on Settings → App → "Use nvm for Dev Servers".
+///
+/// Settings that cannot be read count as nvm off, so a damaged settings file
+/// does not stop servers from starting. The app's banner reports the file.
 fn select_node(project_dir: &str, config: &ServerConfig) -> Result<NodeSelection, String> {
-    let settings = crate::core::read_settings()?;
-    if !settings.nvm_enabled || project_dir.trim().is_empty() {
+    let nvm_enabled = match crate::core::read_settings() {
+        Ok(settings) => settings.nvm_enabled,
+        Err(e) => {
+            eprintln!("[automatic] dev servers run without nvm: {}", e);
+            false
+        }
+    };
+    if !nvm_enabled || project_dir.trim().is_empty() {
         return Ok(NodeSelection::NotRequested);
     }
     let nvm_dir = node_runtime::default_nvm_dir()
