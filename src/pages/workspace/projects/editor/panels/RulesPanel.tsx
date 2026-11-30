@@ -1,7 +1,6 @@
 // Extracted verbatim from ProjectEditor.tsx (Phase 2E — behavior-preserving).
 
 import { useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { AlertTriangle, Check, ChevronRight, Edit2, ExternalLink, Globe, Plus, ScrollText, Trash2, X } from "lucide-react";
 import { DropdownMenu } from "../../../../../components/DropdownMenu";
 import { LineNumberedTextarea } from "../../../../../components/LineNumberedTextarea";
@@ -9,6 +8,7 @@ import { MarkdownPreview } from "../../../../../components/MarkdownPreview";
 import { TokenPill } from "../../../../../components/TokenPill";
 import { InheritedBadge, LockedRemoveButton } from "../../../../../components/ProtectionBadge";
 import type { CustomRule, ProfileLockMap, Project } from "../../types";
+import { readRuleContent } from "./ruleContent";
 
 interface RulesPanelProps {
   project: Project;
@@ -42,23 +42,6 @@ type RulePreview =
   | { state: "loading" }
   | { state: "loaded"; content: string }
   | { state: "error"; message: string };
-
-/**
- * Reads a library rule's markdown body. `read_rule` returns the stored rule
- * as a JSON string of `{ name, content }`. Throws when the read fails or the
- * stored value is not that shape, so the caller can show the error.
- */
-async function readRuleContent(ruleId: string): Promise<string> {
-  const raw: string = await invoke("read_rule", { machineName: ruleId });
-  const parsed: unknown = JSON.parse(raw);
-  if (
-    typeof parsed !== "object" || parsed === null ||
-    typeof (parsed as { content?: unknown }).content !== "string"
-  ) {
-    throw new Error("The rule file has no content field.");
-  }
-  return (parsed as { content: string }).content;
-}
 
 export function RulesPanel({
   project, setProject, setDirty, dirty,

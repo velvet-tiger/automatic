@@ -109,6 +109,7 @@ import { SkillsPanel } from "./panels/SkillsPanel";
 import { McpServersPanel } from "./panels/McpServersPanel";
 import { ToolsPanel } from "./panels/ToolsPanel";
 import { RulesPanel } from "./panels/RulesPanel";
+import { readRuleContent } from "./panels/ruleContent";
 import { CommandsPanel } from "./panels/CommandsPanel";
 import { HooksPanel } from "./panels/HooksPanel";
 import { CustomAgentsPanel } from "./panels/CustomAgentsPanel";
@@ -955,7 +956,8 @@ export function ProjectEditor({
       for (const ruleId of ruleIds) {
         if (globalRuleContentCache[ruleId] !== undefined) continue;
         try {
-          const content: string = await invoke("read_rule", { machineName: ruleId });
+          // The pill counts the rule body, not the JSON wrapper read_rule returns.
+          const content = await readRuleContent(ruleId);
           if (!cancelled) {
             setGlobalRuleContentCache((prev) => (prev[ruleId] !== undefined ? prev : { ...prev, [ruleId]: content }));
           }
