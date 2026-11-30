@@ -4,6 +4,39 @@ All notable changes to Automatic are documented here.
 
 ## [Unreleased]
 
+## [1.45.0] - 2026-11-30
+
+### Added
+
+- Add from Library opens a modal. It searches skill names, descriptions and collections, and shows each skill's description and SKILL.md preview. Adding a collection adds only the skills the library already holds.
+- Profiles can list contexts. Attaching or saving a profile adds its contexts to each attached project. Detaching removes them.
+- Project groups can be renamed from the group page. Their projects, profiles and contexts follow the new name.
+- Skills, agents and commands in the library can be shown in the system file manager.
+- The project Rules tab previews a global rule's content.
+- The project file panel has a Preview button. It shows the exact text the next sync writes to each instruction file.
+- The Skills, Rules, Commands, Subagents and Instructions pages have a View checks button. It lists every security check the scanner ran and its result.
+- The experimental rules folder mode lists the files in `.automatic/rules` inside instruction files.
+- Claude Code: the PreSkillShellCommand hook event is supported.
+- After an update, the app shows the release notes for the new version once. A fresh install shows nothing.
+
+### Changed
+
+- Creating a rule refuses a machine name that is already in use.
+- The `get_skills` tool returns each skill's description.
+
+### Fixed
+
+- A settings.json that cannot be parsed is no longer replaced with defaults. The app shows a banner with a Reset option. Reset keeps a copy as `settings.json.damaged`.
+- Bundled rules and sub-agents are locked by origin, not by name. A user rule whose name starts with `automatic-` can now be edited and deleted.
+- A `~/.agents/skills` copy that differs from the library is kept. Before, startup could remove a user's own skill. A copy is removed only when every file matches the library.
+- Cline: remote MCP servers are written with the `streamableHttp` type that Cline accepts.
+- Codex: MCP OAuth scopes and client settings are written and read. The client secret is still not written.
+- Droid: SSE MCP servers keep the `sse` type, and OAuth scopes map correctly.
+- Antigravity: SSE MCP servers are left out, and the problems check gives the reason. Entries with a `url` are read as HTTP servers.
+- OpenCode and Kilo: a local MCP server's working directory (`cwd`) is written.
+- Deleting a group no longer shows an error. Deleting an item clears it from the bulk selection.
+- The MCP server Projects tab dropdowns use the app font.
+
 ## [1.44.0] - 2026-11-26
 
 ### Added
