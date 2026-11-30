@@ -224,6 +224,7 @@ interface ProjectEditorProps {
   onNavigateToDiscoverMcp?: (slug: string) => void;
   onNavigateToGroup?: (groupName: string) => void;
   onNavigateToCommand?: (commandId: string) => void;
+  onNavigateToRule?: (ruleId: string) => void;
   /** Opens Library → Contexts, where contexts are created. */
   onNavigateToContexts?: () => void;
 }
@@ -250,6 +251,7 @@ export function ProjectEditor({
   onNavigateToDiscoverMcp,
   onNavigateToGroup,
   onNavigateToCommand,
+  onNavigateToRule,
   onNavigateToContexts,
 }: ProjectEditorProps) {
   const { userId } = useCurrentUser();
@@ -4367,6 +4369,7 @@ export function ProjectEditor({
                     syncStatus={syncStatus}
                     handleSave={handleSave}
                     onPromoteCustomRule={handlePromoteCustomRule}
+                    onNavigateToRule={onNavigateToRule}
                   />
                 )}
 

@@ -36,6 +36,7 @@ interface ProjectsProps {
   onNavigateToDiscoverMcp?: (slug: string) => void;
   onNavigateToGroup?: (groupName: string) => void;
   onNavigateToCommand?: (commandId: string) => void;
+  onNavigateToRule?: (ruleId: string) => void;
   onNavigateToContexts?: () => void;
   /** When set, opens the new project wizard at step 3 with this template pre-selected. */
   initialCreateWithTemplate?: string | null;
@@ -83,6 +84,7 @@ export default function Projects({
   onNavigateToDiscoverMcp,
   onNavigateToGroup,
   onNavigateToCommand,
+  onNavigateToRule,
   onNavigateToContexts,
   initialCreateWithTemplate = null,
   onInitialCreateWithTemplateConsumed,
@@ -412,6 +414,7 @@ export default function Projects({
       onNavigateToDiscoverMcp={onNavigateToDiscoverMcp}
       onNavigateToGroup={onNavigateToGroup}
       onNavigateToCommand={onNavigateToCommand}
+      onNavigateToRule={onNavigateToRule}
       onNavigateToContexts={onNavigateToContexts}
     />
   );

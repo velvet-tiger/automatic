@@ -249,6 +249,7 @@ function App() {
   const [pendingMcpServer, setPendingMcpServer] = useState<string | null>(null);
   const [pendingGroup, setPendingGroup] = useState<string | null>(null);
   const [pendingCommand, setPendingCommand] = useState<string | null>(null);
+  const [pendingRule, setPendingRule] = useState<string | null>(null);
   const [pendingSettingsPage, setPendingSettingsPage] = useState<string | null>(null);
 
   // ── Deep-link install dialog ────────────────────────────────────────────
@@ -375,6 +376,11 @@ function App() {
   const navigateToCommand = (commandId: string) => {
     setPendingCommand(commandId);
     setActiveTabWithSection("commands");
+  };
+
+  const navigateToRule = (ruleId: string) => {
+    setPendingRule(ruleId);
+    setActiveTabWithSection("rules");
   };
 
   const navigateToSettings = (page: string) => {
@@ -709,6 +715,7 @@ function App() {
                 onNavigateToDiscoverMcp={navigateToDiscoverMcp}
                 onNavigateToGroup={navigateToGroup}
                 onNavigateToCommand={navigateToCommand}
+                onNavigateToRule={navigateToRule}
                 onNavigateToContexts={() => setActiveTabWithSection("contexts")}
                 initialCreateWithTemplate={pendingCreateWithTemplate}
                 onInitialCreateWithTemplateConsumed={() => setPendingCreateWithTemplate(null)}
@@ -879,7 +886,10 @@ function App() {
           )}
           {activeTab === "rules" && (
             <div className="flex-1 h-full">
-              <Rules />
+              <Rules
+                initialRule={pendingRule}
+                onInitialRuleConsumed={() => setPendingRule(null)}
+              />
             </div>
           )}
           {activeTab === "subagents" && (
