@@ -254,6 +254,7 @@ pub fn run() {
             ignore_project_profile,
             detach_profile_from_project,
             get_project_file_info,
+            preview_instruction_files,
             read_project_file,
             save_project_file,
             adopt_instruction_file,

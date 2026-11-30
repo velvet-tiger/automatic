@@ -703,18 +703,7 @@ pub fn inject_index_into_project_file(
         return Ok(false);
     };
 
-    // Strip all managed sections to isolate user content.
-    let user_content = strip_index_section(&strip_groups_section(&strip_rules_section(
-        &strip_managed_section(&raw),
-    )));
-    // The groups section is no longer written into instruction files;
-    // related-project context is exposed via the
-    // `automatic_get_related_projects` MCP tool instead. Any pre-existing
-    // groups block is dropped on the next sync.
-    let groups_section = String::new();
-    let index_section = build_index_section(rule_names, custom_rules);
-
-    let full_content = assemble_file_with_index(&user_content, &groups_section, &index_section);
+    let full_content = compose_with_index(&raw, rule_names, custom_rules);
 
     if full_content != raw {
         crate::sync::write_project_file(Path::new(directory), &path, full_content)?;
@@ -722,6 +711,33 @@ pub fn inject_index_into_project_file(
     } else {
         Ok(false)
     }
+}
+
+/// The text [`inject_index_into_project_file`] writes over `raw`: the user
+/// content of `raw` followed by the index section.  Pure, so the
+/// instruction preview shows exactly what sync writes.
+pub fn compose_with_index(
+    raw: &str,
+    rule_names: &[String],
+    custom_rules: &[crate::core::CustomRule],
+) -> String {
+    // Strip all managed sections to isolate user content.
+    let user_content = user_content_of(raw);
+    // The groups section is no longer written into instruction files;
+    // related-project context is exposed via the
+    // `automatic_get_related_projects` MCP tool instead. Any pre-existing
+    // groups block is dropped on the next sync.
+    let groups_section = String::new();
+    let index_section = build_index_section(rule_names, custom_rules);
+    assemble_file_with_index(&user_content, &groups_section, &index_section)
+}
+
+/// The user-authored part of an instruction file: every Automatic-managed
+/// section (skills, rules, groups, index) removed.
+fn user_content_of(raw: &str) -> String {
+    strip_index_section(&strip_groups_section(&strip_rules_section(
+        &strip_managed_section(raw),
+    )))
 }
 
 /// Assemble a file with an index section instead of an inline rules section.
@@ -792,12 +808,29 @@ pub fn inject_rules_into_project_file_with_custom(
     let Some(raw) = crate::sync::read_project_text(Path::new(directory), &path)? else {
         return Ok(false);
     };
+    let full_content = compose_with_rules(&raw, rule_names, custom_contents)?;
+
+    // Only write if content actually changed
+    if full_content != raw {
+        crate::sync::write_project_file(Path::new(directory), &path, full_content)?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+/// The text [`inject_rules_into_project_file_with_custom`] writes over
+/// `raw`: the user content of `raw` followed by the inline rules section.
+/// Pure, so the instruction preview shows exactly what sync writes.
+pub fn compose_with_rules(
+    raw: &str,
+    rule_names: &[String],
+    custom_contents: &[String],
+) -> Result<String, String> {
     // Strip all managed sections so we start from pure user content.
     // Also strip the index section so switching from index mode to inline mode
     // cleanly removes the old index block.
-    let user_content = strip_index_section(&strip_groups_section(&strip_rules_section(
-        &strip_managed_section(&raw),
-    )));
+    let user_content = user_content_of(raw);
 
     let rules_section = build_rules_section_with_custom(rule_names, custom_contents)?;
 
@@ -807,15 +840,7 @@ pub fn inject_rules_into_project_file_with_custom(
     // groups block is dropped on the next sync.
     let groups_section = String::new();
 
-    let full_content = assemble_file(&user_content, &groups_section, &rules_section);
-
-    // Only write if content actually changed
-    if full_content != raw {
-        crate::sync::write_project_file(Path::new(directory), &path, full_content)?;
-        Ok(true)
-    } else {
-        Ok(false)
-    }
+    Ok(assemble_file(&user_content, &groups_section, &rules_section))
 }
 
 // ── Project Group Context Injection ──────────────────────────────────────────
@@ -953,28 +978,37 @@ pub fn inject_groups_into_project_file(
         return Ok(false);
     };
 
-    // Decompose the current file into its three layers, stripping the index
-    // section from user content so it doesn't accumulate if the mode changes.
-    let user_content = strip_index_section(&strip_groups_section(&strip_rules_section(
-        &strip_managed_section(&raw),
-    )));
-    let rules_section = extract_rules_section(&raw);
-    let index_section = extract_index_section(&raw);
-    let new_groups_section = build_groups_section(this_project_name, directory, groups);
-
-    // Preserve whichever trailing section the file has: an index section
-    // (index mode) or an inline rules section (default mode).
-    let full_content = if !index_section.is_empty() {
-        assemble_file_with_index(&user_content, &new_groups_section, &index_section)
-    } else {
-        assemble_file(&user_content, &new_groups_section, &rules_section)
-    };
+    let full_content = compose_with_groups(&raw, this_project_name, directory, groups);
 
     if full_content != raw {
         crate::sync::write_project_file(Path::new(directory), &path, full_content)?;
         Ok(true)
     } else {
         Ok(false)
+    }
+}
+
+/// The text [`inject_groups_into_project_file`] writes over `raw`.  Pure, so
+/// the instruction preview shows exactly what sync writes.
+pub fn compose_with_groups(
+    raw: &str,
+    this_project_name: &str,
+    directory: &str,
+    groups: &[crate::core::ProjectGroup],
+) -> String {
+    // Decompose the current file into its three layers, stripping the index
+    // section from user content so it doesn't accumulate if the mode changes.
+    let user_content = user_content_of(raw);
+    let rules_section = extract_rules_section(raw);
+    let index_section = extract_index_section(raw);
+    let new_groups_section = build_groups_section(this_project_name, directory, groups);
+
+    // Preserve whichever trailing section the file has: an index section
+    // (index mode) or an inline rules section (default mode).
+    if !index_section.is_empty() {
+        assemble_file_with_index(&user_content, &new_groups_section, &index_section)
+    } else {
+        assemble_file(&user_content, &new_groups_section, &rules_section)
     }
 }
 

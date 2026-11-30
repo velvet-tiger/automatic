@@ -64,6 +64,19 @@ fn legacy_clinerules_file_path(project_dir: &std::path::Path, filename: &str) ->
 /// Automatic-managed sections (skills markers) and rules sections.  Returns
 /// the user-authored content only.
 pub fn read_project_file(directory: &str, filename: &str) -> Result<String, String> {
+    read_project_file_prepared(directory, filename, &|_, raw| raw)
+}
+
+/// [`read_project_file`], with `prepare` applied to the raw text of the file
+/// it reads before the managed sections are stripped.  `prepare` gets the
+/// path that was read, which is the legacy Cline path when that one was used.
+/// The instruction preview uses it to see the file as it will be once sync
+/// has run its earlier cleanup steps.
+pub fn read_project_file_prepared(
+    directory: &str,
+    filename: &str,
+    prepare: &dyn Fn(&std::path::Path, String) -> String,
+) -> Result<String, String> {
     if directory.is_empty() {
         return Err("Project has no directory configured".into());
     }
@@ -91,6 +104,7 @@ pub fn read_project_file(directory: &str, filename: &str) -> Result<String, Stri
     let Some(content) = crate::sync::read_project_text(&project_dir, &path)? else {
         return Ok(String::new());
     };
+    let content = prepare(&path, content);
     Ok(strip_index_section(&strip_groups_section(
         &strip_rules_section(&strip_managed_section(&content)),
     )))

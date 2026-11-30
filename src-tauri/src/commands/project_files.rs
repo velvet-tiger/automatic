@@ -76,6 +76,21 @@ pub fn get_project_file_info(name: &str) -> Result<String, String> {
     }
 }
 
+/// Returns JSON for the instruction files the next sync writes for the
+/// project: `{ files: [{ filename, agents, content, reason }], silent, notes }`.
+/// `content` is the exact text sync writes, or null with a `reason` when
+/// sync leaves that file alone.  Read-only: nothing is written, so this is
+/// safe for read-only projects.
+#[tauri::command]
+pub fn preview_instruction_files(name: &str) -> Result<String, String> {
+    let name = &crate::core::canonical_project_ident(name)?;
+    let raw = core::read_project(name)?;
+    let project: core::Project =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid project data: {}", e))?;
+    let preview = crate::sync::preview_instruction_files(&project)?;
+    serde_json::to_string(&preview).map_err(|e| format!("Failed to serialize preview: {}", e))
+}
+
 #[tauri::command]
 pub fn read_project_file(name: &str, filename: &str) -> Result<String, String> {
     let name = &crate::core::canonical_project_ident(name)?;
