@@ -1,12 +1,14 @@
 // Extracted verbatim from ProjectEditor.tsx (Phase 2E — behavior-preserving).
 
 import { saveProject } from "../../../../../lib/projectSaves";
+import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { Check, Edit2, FileText, Files, LayoutTemplate, Plus, RefreshCw, Sparkles, SplitSquareHorizontal } from "lucide-react";
+import { Check, Edit2, Eye, FileText, Files, LayoutTemplate, Plus, RefreshCw, Sparkles, SplitSquareHorizontal } from "lucide-react";
 import { LineNumberedTextarea } from "../../../../../components/LineNumberedTextarea";
 import { MarkdownPreview } from "../../../../../components/MarkdownPreview";
 import { TokenPill } from "../../../../../components/TokenPill";
+import { InstructionPreviewModal } from "../InstructionPreviewModal";
 import type { Project, ProjectFileInfo, UnifiedCandidate, UnifiedInspection } from "../../types";
 
 interface ProjectFilePanelProps {
@@ -55,6 +57,7 @@ export function ProjectFilePanel(props: ProjectFilePanelProps) {
     handleGenerateInstruction, handleUpdateInstruction, handleSaveProjectFile, handleApplyTemplate,
     setUnifiedSourcePicker,
   } = props;
+  const [showPreview, setShowPreview] = useState(false);
 
   return (
     <>
@@ -125,7 +128,24 @@ export function ProjectFilePanel(props: ProjectFilePanelProps) {
                 Writes to: {projectFiles[0]!.target_files.join(", ")}
               </span>
             )}
+            {selectedKey && (
+              <button
+                onClick={() => setShowPreview(true)}
+                className="ml-auto flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-text-muted hover:text-text-base hover:bg-bg-sidebar rounded border border-border-strong/40 transition-colors"
+                title="See each instruction file as the next sync writes it, with every rule added"
+              >
+                <Eye size={11} />
+                Preview
+              </button>
+            )}
           </div>
+          {showPreview && selectedKey && (
+            <InstructionPreviewModal
+              projectKey={selectedKey}
+              hasUnsavedEdits={projectFileDirty}
+              onClose={() => setShowPreview(false)}
+            />
+          )}
 
           <div className="flex-1 flex min-h-0">
           {/* File sidebar — hidden in unified mode */}

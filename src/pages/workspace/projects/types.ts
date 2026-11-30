@@ -384,6 +384,26 @@ export interface ProjectFileInfo {
   target_files?: string[];
 }
 
+/** One instruction file in the `preview_instruction_files` result. */
+export interface InstructionFilePreview {
+  filename: string;
+  /** Display names of the agents that read this file. */
+  agents: string[];
+  /** The exact text the next sync writes, or null when sync leaves the file alone. */
+  content: string | null;
+  /** Why sync leaves the file alone, when `content` is null. */
+  reason: string | null;
+}
+
+/** Result of the read-only `preview_instruction_files` command. */
+export interface InstructionPreview {
+  files: InstructionFilePreview[];
+  /** True in Silent mode, where the files are written under .automatic/silent. */
+  silent: boolean;
+  /** Steps the next sync runs first that the preview does not show. */
+  notes: string[];
+}
+
 export interface TemplateProjectFile {
   filename: string;
   content: string;

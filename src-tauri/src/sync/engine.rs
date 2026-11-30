@@ -14,9 +14,31 @@ use super::helpers::{
     sync_user_agents, write_project_file, CustomAssetKind,
 };
 
-struct InstructionTarget {
-    agent_id: String,
-    filename: String,
+/// One instruction file sync writes, and the first enabled agent that uses it.
+pub(super) struct InstructionTarget {
+    pub(super) agent_id: String,
+    pub(super) filename: String,
+}
+
+/// The instruction files sync writes for `project`, in agent order.  Agents
+/// that share a file (several use `AGENTS.md`) share one target, owned by the
+/// first of them.  Unknown agent ids are skipped, as sync skips them.
+pub(super) fn instruction_targets(project: &Project) -> Vec<InstructionTarget> {
+    let mut targets: Vec<InstructionTarget> = Vec::new();
+    for agent_id in &project.agents {
+        let Some(agent_instance) = agent::from_id(agent_id) else {
+            continue;
+        };
+        let filename = agent_instance.project_file_name();
+        if targets.iter().any(|t| t.filename == filename) {
+            continue;
+        }
+        targets.push(InstructionTarget {
+            agent_id: agent_id.clone(),
+            filename: filename.to_string(),
+        });
+    }
+    targets
 }
 
 /// Discover MCP server configurations from specific agents' existing on-disk
@@ -812,7 +834,6 @@ fn sync_agent_configs_step(
 ) -> Result<Vec<InstructionTarget>, String> {
     let project_groups = crate::core::joined_groups(project).unwrap_or_default();
     let mut cleaned_project_files = HashSet::new();
-    let mut instruction_targets = Vec::new();
 
     for agent_id in &project.agents {
         match agent::from_id(agent_id) {
@@ -928,10 +949,6 @@ fn sync_agent_configs_step(
                 let pf = agent_instance.project_file_name();
                 if !cleaned_project_files.contains(pf) {
                     cleaned_project_files.insert(pf.to_string());
-                    instruction_targets.push(InstructionTarget {
-                        agent_id: agent_id.clone(),
-                        filename: pf.to_string(),
-                    });
 
                     if let Ok(path) = clean_project_file(dir, pf) {
                         if let Some(p) = path {
@@ -958,7 +975,7 @@ fn sync_agent_configs_step(
         }
     }
 
-    Ok(instruction_targets)
+    Ok(instruction_targets(project))
 }
 
 fn sync_instruction_files_step(
@@ -983,8 +1000,12 @@ fn sync_instruction_files_step(
     let mut written_instruction_files = Vec::new();
 
     if project.instruction_mode == "unified" {
-        let shared_user_content =
-            resolve_unified_instruction_content(dir, project, instruction_targets);
+        let shared_user_content = resolve_unified_instruction_content(
+            dir,
+            project,
+            instruction_targets,
+            &read_project_text,
+        );
         if let Some(shared_user_content) = shared_user_content {
             for target in instruction_targets {
                 sync_instruction_target_file(
@@ -1023,10 +1044,19 @@ fn sync_instruction_files_step(
     Ok(written_instruction_files)
 }
 
-fn resolve_unified_instruction_content(
-    dir: &PathBuf,
+/// Reads one instruction file under a root, as [`read_project_text`] does.
+pub(super) type InstructionReader<'a> = &'a dyn Fn(&Path, &Path) -> Result<Option<String>, String>;
+
+/// The user content unified mode copies into every instruction file, or
+/// `None` when the files differ or were edited outside Automatic and sync
+/// leaves them alone.  `read` reads each file: sync passes the contained
+/// reader, and the instruction preview passes one that also applies the
+/// cleanup sync runs before this step.
+pub(super) fn resolve_unified_instruction_content(
+    dir: &Path,
     project: &Project,
     instruction_targets: &[InstructionTarget],
+    read: InstructionReader,
 ) -> Option<String> {
     // Raw on-disk content per instruction file.  A file the contained
     // reader refuses (a FIFO, a link out of the project) counts as modified
@@ -1034,7 +1064,7 @@ fn resolve_unified_instruction_content(
     let mut raw_contents: Vec<(String, String)> = Vec::new();
     let mut any_refused = false;
     for target in instruction_targets {
-        match read_project_text(dir, &dir.join(&target.filename)) {
+        match read(dir, &dir.join(&target.filename)) {
             Ok(Some(raw)) => raw_contents.push((target.filename.clone(), raw)),
             Ok(None) => {}
             Err(reason) => {
@@ -1119,24 +1149,10 @@ pub(super) fn resolve_rules_for_target(
     )
 }
 
-fn sync_instruction_target_file(
-    dir: &PathBuf,
-    project: &Project,
-    agent_id: &str,
-    filename: &str,
-    user_content: &str,
-    use_unified_rules: bool,
-    write_dir: &str,
-    skip_custom_rules: &HashSet<String>,
-    written_files: &mut Vec<String>,
-) -> Result<(), String> {
-    let Some(agent_instance) = agent::from_id(agent_id) else {
-        return Err(format!("Unknown agent '{}'", agent_id));
-    };
-
-    let rules = resolve_rules_for_target(project, filename, use_unified_rules);
-    // Favour on-disk custom rule content when a conflict is open.
-    let custom_contents: Vec<String> = project
+/// The text of each custom rule as sync writes it.  Favours on-disk custom
+/// rule content when a conflict is open.
+fn custom_rule_contents(project: &Project, skip_custom_rules: &HashSet<String>) -> Vec<String> {
+    project
         .custom_rules
         .iter()
         .filter(|r| !r.content.trim().is_empty())
@@ -1164,17 +1180,99 @@ fn sync_instruction_target_file(
             }
             r.content.clone()
         })
-        .collect();
-    let custom_rule_structs = project.custom_rules.clone();
-    let file_path = dir.join(filename).display().to_string();
-    let project_groups = crate::core::joined_groups(project).unwrap_or_default();
-    // Does this agent route library rules to its own rules directory
-    // (.claude/rules/ or .cursor/rules/) instead of inline injection?
+        .collect()
+}
+
+/// Where sync puts the library rules for one instruction file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RulesPlacement {
+    /// The agent's own rules folder (`.claude/rules/`, `.cursor/rules/`).
+    /// Only custom rules stay inline in the instruction file.
+    AgentRulesDir,
+    /// Rule files under `.automatic/instructions/`, listed by an index
+    /// section in the instruction file.
+    Index,
+    /// Every rule inline in the instruction file.
+    Inline,
+}
+
+fn rules_placement(project: &Project, agent_id: &str, filename: &str) -> RulesPlacement {
     let uses_agent_rules_dir = match agent_id {
         "claude" => crate::core::project_uses_dot_claude_rules(project, filename),
         "cursor" => crate::core::project_uses_cursor_mdc_rules(project, filename),
         _ => false,
     };
+    if uses_agent_rules_dir {
+        RulesPlacement::AgentRulesDir
+    } else if project.instructions_index_mode {
+        RulesPlacement::Index
+    } else {
+        RulesPlacement::Inline
+    }
+}
+
+/// The exact text [`sync_instruction_target_file`] leaves in one instruction
+/// file, given the user content it starts from.  Pure: it reads custom rule
+/// files and the rule library but writes nothing.
+///
+/// Sync writes `user_content`, then rewrites it through the groups step and
+/// then the agent rules folder, index or inline rules step.  Each step
+/// writes the `compose_*` function of what is on disk, and this runs the
+/// same functions in the same order.
+pub(super) fn compose_instruction_target(
+    project: &Project,
+    agent_id: &str,
+    filename: &str,
+    user_content: &str,
+    use_unified_rules: bool,
+    write_dir: &str,
+    skip_custom_rules: &HashSet<String>,
+) -> Result<String, String> {
+    let rules = resolve_rules_for_target(project, filename, use_unified_rules);
+    let custom_contents = custom_rule_contents(project, skip_custom_rules);
+    let project_groups = crate::core::joined_groups(project).unwrap_or_default();
+    let after_groups =
+        crate::core::compose_with_groups(user_content, &project.name, write_dir, &project_groups);
+    match rules_placement(project, agent_id, filename) {
+        // The agent writes its rules folder and keeps custom rules inline.
+        RulesPlacement::AgentRulesDir => {
+            crate::core::compose_with_rules(&after_groups, &[], &custom_contents)
+        }
+        RulesPlacement::Index => Ok(crate::core::compose_with_index(
+            &after_groups,
+            &rules,
+            &project.custom_rules,
+        )),
+        RulesPlacement::Inline => {
+            crate::core::compose_with_rules(&after_groups, &rules, &custom_contents)
+        }
+    }
+}
+
+fn sync_instruction_target_file(
+    dir: &PathBuf,
+    project: &Project,
+    agent_id: &str,
+    filename: &str,
+    user_content: &str,
+    use_unified_rules: bool,
+    write_dir: &str,
+    skip_custom_rules: &HashSet<String>,
+    written_files: &mut Vec<String>,
+) -> Result<(), String> {
+    let Some(agent_instance) = agent::from_id(agent_id) else {
+        return Err(format!("Unknown agent '{}'", agent_id));
+    };
+
+    let rules = resolve_rules_for_target(project, filename, use_unified_rules);
+    let custom_contents = custom_rule_contents(project, skip_custom_rules);
+    let custom_rule_structs = project.custom_rules.clone();
+    let file_path = dir.join(filename).display().to_string();
+    let project_groups = crate::core::joined_groups(project).unwrap_or_default();
+    // Does this agent route library rules to its own rules directory
+    // (.claude/rules/ or .cursor/rules/) instead of inline injection?
+    let uses_agent_rules_dir =
+        rules_placement(project, agent_id, filename) == RulesPlacement::AgentRulesDir;
 
     crate::core::save_project_file(write_dir, filename, user_content)?;
     let _ = crate::core::inject_groups_into_project_file(
@@ -2478,7 +2576,7 @@ mod tests {
         ];
 
         let content =
-            resolve_unified_instruction_content(&dir.path().to_path_buf(), &project, &targets);
+            resolve_unified_instruction_content(dir.path(), &project, &targets, &read_project_text);
 
         assert!(content.is_none());
     }

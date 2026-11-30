@@ -795,26 +795,36 @@ pub(crate) fn clean_project_file(dir: &PathBuf, filename: &str) -> Result<Option
 
     let content = fs::read_to_string(&path).map_err(|e| e.to_string())?;
 
-    let start_marker = "<!-- automatic:skills:start -->";
-    let end_marker = "<!-- automatic:skills:end -->";
-
-    if let (Some(start), Some(end)) = (content.find(start_marker), content.find(end_marker)) {
-        let before = &content[..start];
-        let after = &content[end + end_marker.len()..];
-        let cleaned = format!(
-            "{}{}",
-            before.trim_end(),
-            if after.trim().is_empty() {
-                "\n".to_string()
-            } else {
-                format!("\n\n{}", after.trim_start())
-            }
-        );
+    if let Some(cleaned) = strip_legacy_skills_section(&content) {
         fs::write(&path, cleaned).map_err(|e| e.to_string())?;
         Ok(Some(path.display().to_string()))
     } else {
         Ok(None)
     }
+}
+
+/// The text [`clean_project_file`] writes over `content`: `content` without
+/// its legacy `<!-- automatic:skills:start -->` section.  `None` when there
+/// is no such section and the file is left alone.  Pure, so the instruction
+/// preview sees the file as sync does.
+pub(crate) fn strip_legacy_skills_section(content: &str) -> Option<String> {
+    let start_marker = "<!-- automatic:skills:start -->";
+    let end_marker = "<!-- automatic:skills:end -->";
+
+    let (Some(start), Some(end)) = (content.find(start_marker), content.find(end_marker)) else {
+        return None;
+    };
+    let before = &content[..start];
+    let after = &content[end + end_marker.len()..];
+    Some(format!(
+        "{}{}",
+        before.trim_end(),
+        if after.trim().is_empty() {
+            "\n".to_string()
+        } else {
+            format!("\n\n{}", after.trim_start())
+        }
+    ))
 }
 
 /// The `AUTOMATIC_PROJECT` value for a project's agent configs: the
