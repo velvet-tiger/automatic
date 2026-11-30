@@ -554,6 +554,8 @@ pub fn scrub_orphan_project_references() -> Result<Vec<String>, String> {
 /// - An entry another member group already records stays with that group.
 ///   A released entry that another member group still lists is kept, and
 ///   its record moves to that group.
+/// - A released entry in `held` stays, because another kind of provider
+///   (a profile, for contexts) still holds it.
 ///
 /// Only touches the values passed in. Returns `true` when anything changed.
 pub(crate) fn reconcile_group_provided(
@@ -561,6 +563,7 @@ pub(crate) fn reconcile_group_provided(
     contributions: &mut std::collections::BTreeMap<String, Vec<String>>,
     member_groups: &[ProjectGroup],
     provided: fn(&ProjectGroup) -> &[String],
+    held: &[String],
 ) -> bool {
     let mut changed = false;
 
@@ -574,7 +577,7 @@ pub(crate) fn reconcile_group_provided(
             continue;
         };
         for entry in entries {
-            release_group_provided(list, contributions, member_groups, provided, &entry, &name);
+            release_group_provided(list, contributions, member_groups, provided, held, &entry, &name);
         }
         changed = true;
     }
@@ -586,7 +589,7 @@ pub(crate) fn reconcile_group_provided(
 
         for entry in &prev {
             if !wanted.contains(entry) {
-                release_group_provided(list, contributions, member_groups, provided, entry, &group.name);
+                release_group_provided(list, contributions, member_groups, provided, held, entry, &group.name);
                 changed = true;
             }
         }
@@ -624,11 +627,13 @@ pub(crate) fn reconcile_group_provided(
 
 /// Drop `entry` from `list` because group `from` no longer provides it.
 /// When another member group still lists it, it stays and the record moves.
+/// An entry in `held` stays too.
 fn release_group_provided(
     list: &mut Vec<String>,
     contributions: &mut std::collections::BTreeMap<String, Vec<String>>,
     member_groups: &[ProjectGroup],
     provided: fn(&ProjectGroup) -> &[String],
+    held: &[String],
     entry: &str,
     from: &str,
 ) {
@@ -640,6 +645,9 @@ fn release_group_provided(
         if !record.iter().any(|e| e == entry) {
             record.push(entry.to_string());
         }
+        return;
+    }
+    if held.iter().any(|e| e == entry) {
         return;
     }
     list.retain(|e| e != entry);

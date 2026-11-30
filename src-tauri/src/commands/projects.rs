@@ -3967,6 +3967,202 @@ fn detach_profile_from_projects_removes_provided_entries() {
         (keep, dir, key)
     }
 
+    // ── Profile contexts (VEL-477) ──────────────────────────────────────────
+
+    fn save_context_profile(name: &str, contexts: &[&str]) {
+        let data = serde_json::to_string(&core::ProjectProfile {
+            name: name.to_string(),
+            contexts: contexts.iter().map(|c| c.to_string()).collect(),
+            ..Default::default()
+        })
+        .expect("profile json");
+        core::save_project_profile(name, &data).expect("save profile");
+    }
+
+    fn profile_contexts(key: &str, profile: &str) -> Vec<String> {
+        read_back(key)
+            .profile_contributions
+            .get(profile)
+            .map(|c| c.contexts.clone())
+            .unwrap_or_default()
+    }
+
+    fn entry_profiles(key: &str) -> Vec<(String, Option<String>)> {
+        core::project_context_entries(&read_back(key))
+            .expect("entries")
+            .into_iter()
+            .map(|e| (e.slug, e.profile))
+            .collect()
+    }
+
+    /// Attaching a profile adds its contexts with profile provenance, and
+    /// agents can read them. Saving the profile brings the project in step.
+    /// Detaching removes them and leaves the project's own context.
+    #[test]
+    fn profile_contexts_follow_attach_save_and_detach() {
+        with_temp_home(|_| {
+            let own = save_library_context("Own");
+            let first = save_library_context("First");
+            let second = save_library_context("Second");
+            save_context_profile("baseline", &[&first]);
+            let (_keep, _dir) = make_project("app", |p| p.contexts = vec![own.clone()]);
+            let key = read_back("app").local_key;
+            core::confirm_project_context(&key, &own).expect("confirm own");
+
+            super::super::project_profiles::attach_profile_to_project(&key, "baseline").expect("attach");
+            let attached = read_back(&key);
+            assert_eq!(attached.contexts, vec![own.clone(), first.clone()]);
+            assert_eq!(profile_contexts(&key, "baseline"), vec![first.clone()]);
+            assert!(attached.pending_contexts.is_empty());
+            assert_eq!(
+                entry_profiles(&key),
+                vec![(own.clone(), None), (first.clone(), Some("baseline".to_string()))]
+            );
+
+            save_context_profile("baseline", &[&second]);
+            reconcile_projects_referencing_profile("baseline", &SweepProgress::silent());
+            assert_eq!(read_back(&key).contexts, vec![own.clone(), second.clone()]);
+            assert_eq!(profile_contexts(&key, "baseline"), vec![second.clone()]);
+            assert_eq!(offered_contexts(&key), vec![own.clone(), second.clone()]);
+
+            let detach = core::detach_context(&core::ContextTarget::Project(key.clone()), &second)
+                .expect_err("a profile provides it");
+            assert!(detach.contains("profile 'baseline'"), "{detach}");
+
+            super::super::project_profiles::detach_profile_from_project(&key, "baseline").expect("detach");
+            let detached = read_back(&key);
+            assert_eq!(detached.contexts, vec![own.clone()]);
+            assert!(detached.profile_contributions.is_empty());
+            assert_eq!(offered_contexts(&key), vec![own]);
+        });
+    }
+
+    /// A context both a joined group and a profile provide stays while
+    /// either one still provides it.
+    #[test]
+    fn a_context_a_group_and_a_profile_share_stays_until_both_release_it() {
+        with_temp_home(|_| {
+            let shared = save_library_context("Shared");
+            save_context_profile("baseline", &[&shared]);
+            let (_keep, _dir) = make_project("member", |_| {});
+            let key = read_back("member").local_key;
+            save_context_group("team", std::slice::from_ref(&key), &[&shared], std::slice::from_ref(&key));
+            super::super::project_profiles::attach_profile_to_project(&key, "baseline").expect("attach");
+            let both = read_back(&key);
+            assert_eq!(both.contexts, vec![shared.clone()]);
+            assert_eq!(both.group_context_contributions["team"], vec![shared.clone()]);
+            assert_eq!(profile_contexts(&key, "baseline"), vec![shared.clone()]);
+
+            // The profile leaves first: the group still provides it.
+            super::super::project_profiles::detach_profile_from_project(&key, "baseline").expect("detach");
+            assert_eq!(read_back(&key).contexts, vec![shared.clone()]);
+            assert_eq!(offered_contexts(&key), vec![shared.clone()]);
+
+            // The group leaves first: the profile still provides it.
+            super::super::project_profiles::attach_profile_to_project(&key, "baseline").expect("attach");
+            save_context_group("team", std::slice::from_ref(&key), &[], &[]);
+            let profile_only = read_back(&key);
+            assert_eq!(profile_only.contexts, vec![shared.clone()]);
+            assert!(profile_only.group_context_contributions.is_empty());
+            assert_eq!(offered_contexts(&key), vec![shared.clone()]);
+
+            super::super::project_profiles::detach_profile_from_project(&key, "baseline").expect("detach");
+            assert!(read_back(&key).contexts.is_empty());
+            assert!(offered_contexts(&key).is_empty());
+        });
+    }
+
+    /// A profile adopts a context the project already had, like every other
+    /// kind it provides, so detaching the profile removes it.
+    #[test]
+    fn a_profile_adopts_a_context_the_project_already_had() {
+        with_temp_home(|_| {
+            let own = save_library_context("Own");
+            save_context_profile("baseline", &[&own]);
+            let (_keep, _dir) = make_project("app", |p| p.contexts = vec![own.clone()]);
+            let key = read_back("app").local_key;
+
+            super::super::project_profiles::attach_profile_to_project(&key, "baseline").expect("attach");
+            assert_eq!(read_back(&key).contexts, vec![own.clone()]);
+            assert_eq!(profile_contexts(&key, "baseline"), vec![own.clone()]);
+
+            super::super::project_profiles::detach_profile_from_project(&key, "baseline").expect("detach");
+            assert!(read_back(&key).contexts.is_empty());
+        });
+    }
+
+    /// A profile a committed config names grants nothing until this checkout
+    /// confirms it, even when the record and the slug are both committed.
+    #[test]
+    fn a_pending_profile_grants_no_context() {
+        with_temp_home(|_| {
+            let private = save_library_context("Private");
+            save_context_profile("baseline", &[&private]);
+            let (_keep, _dir) = make_project("app", |p| {
+                p.profiles = vec!["baseline".to_string()];
+                p.contexts = vec![private.clone()];
+                p.profile_contributions.insert(
+                    "baseline".to_string(),
+                    core::ProfileContribution { contexts: vec![private.clone()], ..Default::default() },
+                );
+            });
+            let key = read_back("app").local_key;
+            assert_eq!(offered_contexts(&key), vec![private.clone()]);
+
+            core::forget_project_profile(&key, "baseline").expect("forget");
+            let pending = read_back(&key);
+            assert_eq!(pending.pending_profiles, vec!["baseline"]);
+            assert!(offered_contexts(&key).is_empty());
+            assert_eq!(pending.pending_contexts, vec![private]);
+        });
+    }
+
+    /// A read-only checkout's folder is not written, so a profile save does
+    /// not add the context and agents are not offered it.
+    #[test]
+    fn a_profile_save_leaves_a_read_only_project_alone() {
+        with_temp_home(|_| {
+            let added = save_library_context("Added");
+            save_context_profile("baseline", &[]);
+            let (_keep, dir) = make_project("app", |p| p.profiles = vec!["baseline".to_string()]);
+            let key = read_back("app").local_key;
+            core::set_project_read_only(&key, true).expect("on");
+            let config = std::fs::read(dir.join(".automatic.json")).expect("read");
+
+            save_context_profile("baseline", &[&added]);
+            reconcile_projects_referencing_profile("baseline", &SweepProgress::silent());
+
+            assert!(read_back(&key).contexts.is_empty());
+            assert!(offered_contexts(&key).is_empty());
+            assert_eq!(std::fs::read(dir.join(".automatic.json")).expect("read"), config);
+            assert!(super::super::project_profiles::detach_profile_from_project(&key, "baseline").is_err());
+        });
+    }
+
+    /// Deleting or renaming a context rewrites the profiles that list it and
+    /// the records of the projects they provide it to.
+    #[test]
+    fn deleting_or_renaming_a_context_rewrites_profiles() {
+        with_temp_home(|_| {
+            let old = save_library_context("Old");
+            save_context_profile("baseline", &[&old]);
+            let (_keep, _dir) = make_project("app", |_| {});
+            let key = read_back("app").local_key;
+            super::super::project_profiles::attach_profile_to_project(&key, "baseline").expect("attach");
+
+            core::rename_context(&old, "renamed").expect("rename");
+            assert_eq!(core::read_project_profile_parsed("baseline").expect("profile").contexts, vec!["renamed"]);
+            assert_eq!(read_back(&key).contexts, vec!["renamed"]);
+            assert_eq!(profile_contexts(&key, "baseline"), vec!["renamed"]);
+
+            core::delete_context("renamed").expect("delete");
+            assert!(core::read_project_profile_parsed("baseline").expect("profile").contexts.is_empty());
+            let after = read_back(&key);
+            assert!(after.contexts.is_empty());
+            assert!(after.profile_contributions.is_empty());
+        });
+    }
+
     #[test]
     fn a_committed_slug_is_pending_until_the_user_attaches_it() {
         with_temp_home(|_| {

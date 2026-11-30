@@ -1418,6 +1418,31 @@ impl AutomaticMcpServer {
         crate::core::read_context(slug)
     }
 
+    /// Refuse an agent's profile attach when the profile lists a context this
+    /// folder cannot attach itself. An applied profile offers its contexts to
+    /// agents, so the attach would otherwise open any context to a read. A
+    /// missing profile passes here and is reported by the attach.
+    async fn check_profile_contexts(&self, profile: &str) -> Result<(), String> {
+        let Ok(profile) = crate::core::read_project_profile_parsed(profile) else {
+            return Ok(());
+        };
+        if profile.contexts.is_empty() {
+            return Ok(());
+        }
+        let scope = self.reading_scope().await?;
+        let created = self.live_created_contexts();
+        for slug in &profile.contexts {
+            if scope.check_attach(slug, &created).is_err() {
+                return Err(format!(
+                    "Profile '{}' lists context '{}', which cannot be attached from this \
+                     folder. Ask the user to attach the profile in the Automatic app.",
+                    profile.name, slug
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The contexts this server created that still exist. No MCP tool deletes
     /// a context, but the app can, and the slug may then be used again.
     fn live_created_contexts(&self) -> Vec<String> {
@@ -1691,8 +1716,9 @@ impl AutomaticMcpServer {
                        including entries the project had before the profile was attached; \
                        those entries are owned by the profile and are re-attached on the \
                        next save if removed directly. `contexts` lists attached context \
-                       slugs and `group_context_contributions` records which of them each \
-                       project group provides. `group_profile_contributions` records which \
+                       slugs; the `contexts` of a profile's contribution are the slugs that \
+                       profile provides, and `group_context_contributions` records which of \
+                       them each project group provides. `group_profile_contributions` records which \
                        entries in `profiles` each project group provides; those can only be \
                        detached from the group."
     )]
@@ -2582,8 +2608,9 @@ impl AutomaticMcpServer {
     #[tool(
         name = "automatic_attach_profile",
         description = "Attach a profile to a project. Every skill, MCP server, \
-                       provider, agent, sub-agent, command, hook and rule the \
-                       profile lists is recorded as the profile's contribution, \
+                       provider, agent, sub-agent, command, hook, rule and \
+                       context the profile lists is recorded as the profile's \
+                       contribution, \
                        so later edits to the profile keep the project in step. \
                        Missing entries are added; entries the project already \
                        had are adopted by the profile. Idempotent. Give \
@@ -2593,7 +2620,9 @@ impl AutomaticMcpServer {
                        Attaching to a group gives the profile to every member \
                        project and syncs each one that changed; only the \
                        group can remove it again. `group` must be one this \
-                       folder's project joined."
+                       folder's project joined. Refused when the profile lists \
+                       a context this folder cannot read yet; the user attaches \
+                       such a profile in the Automatic app."
     )]
     async fn attach_profile(
         &self,
@@ -2602,6 +2631,9 @@ impl AutomaticMcpServer {
         let profile_name = &params.0.profile;
 
         if let Err(e) = self.check_group_target(&params.0.project, &params.0.group).await {
+            return Ok(tool_error(e));
+        }
+        if let Err(e) = self.check_profile_contexts(profile_name).await {
             return Ok(tool_error(e));
         }
         match profile_group_target(&params.0.project, &params.0.group) {
@@ -2764,8 +2796,9 @@ impl AutomaticMcpServer {
         description = "List the contexts attached to this folder's project: named collections \
                        of reference material (documentation pages, local files, URLs, cloud \
                        sources) that agents read on demand. Returns `slug`, `display_name`, \
-                       `description` and `location` (`local` or `cloud`), and `group` when a \
-                       project group provides the context. `all: true` and another `project` \
+                       `description` and `location` (`local` or `cloud`), `group` when a \
+                       project group provides the context, and `profile` when an attached \
+                       profile provides it. `all: true` and another `project` \
                        are refused. Call automatic_read_context next."
     )]
     async fn list_contexts(
@@ -2803,11 +2836,13 @@ impl AutomaticMcpServer {
                         crate::core::ContextBody::Cloud { .. } => "cloud",
                     },
                     "group": entry.group,
+                    "profile": entry.profile,
                 }),
                 // An attached slug whose file is gone is reported, not hidden.
                 Err(e) => serde_json::json!({
                     "slug": entry.slug,
                     "group": entry.group,
+                    "profile": entry.profile,
                     "error": e,
                 }),
             })
@@ -5882,6 +5917,52 @@ mod tests {
             let attached = read();
             assert!(attached.pending_profiles.is_empty());
             assert_eq!(attached.skills, vec!["react"]);
+        });
+    }
+
+    /// An applied profile offers its contexts to agents, so an agent may only
+    /// attach one whose contexts this folder can already read.
+    #[test]
+    fn attach_profile_tool_refuses_a_profile_with_an_unreadable_context() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let ws = home.path().join("ws");
+        std::fs::create_dir_all(&ws).expect("mkdir");
+
+        with_test_home(home.path().to_path_buf(), || {
+            let private = crate::core::create_local_context("Private", "").expect("context").slug;
+            let open = crate::core::create_local_context("Open", "").expect("context").slug;
+            register_project_impl(&params("app", ws.to_str().unwrap(), None)).expect("register");
+            crate::core::confirm_project_registration("app").expect("keep");
+            crate::core::attach_context_for_user(&crate::core::ContextTarget::Project("app".into()), &open)
+                .expect("user attaches open");
+            let read = || -> crate::core::Project {
+                serde_json::from_str(&crate::core::read_project("app").expect("read")).expect("parse")
+            };
+
+            let folder = std::fs::canonicalize(&ws).expect("canonical");
+            let server = AutomaticMcpServer::new().with_reading_folder(Some(folder));
+            let attach = |profile: &str| {
+                tauri::async_runtime::block_on(server.attach_profile(Parameters(AttachProfileParams {
+                    project: None,
+                    group: None,
+                    profile: profile.into(),
+                })))
+                .expect("tool call")
+            };
+
+            let profile = serde_json::json!({"name": "wide", "contexts": [open, private]});
+            crate::core::save_project_profile("wide", &profile.to_string()).expect("profile");
+            let refused = attach("wide");
+            assert_eq!(refused.is_error, Some(true));
+            assert!(format!("{:?}", refused.content).contains(&private));
+            assert!(read().profiles.is_empty());
+            assert!(!read().local_confirmed_profiles.contains(&"wide".to_string()));
+
+            let profile = serde_json::json!({"name": "narrow", "contexts": [open]});
+            crate::core::save_project_profile("narrow", &profile.to_string()).expect("profile");
+            let allowed = attach("narrow");
+            assert_ne!(allowed.is_error, Some(true), "{:?}", allowed.content);
+            assert_eq!(read().profile_contributions["narrow"].contexts, vec![open]);
         });
     }
 

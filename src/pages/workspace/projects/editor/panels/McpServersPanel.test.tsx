@@ -13,6 +13,7 @@ const noLocks: ProfileLockMap = {
   user_commands: {},
   hooks: {},
   rules: {},
+  contexts: {},
 };
 
 function project(overrides: Partial<Project> = {}): Project {

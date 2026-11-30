@@ -722,7 +722,8 @@ pub struct CustomSkill {
 /// them or adopted entries the project already had. Stored on
 /// `Project::profile_contributions` under the profile's name. Every field
 /// holds machine names; `rules` are the entries the profile provides in
-/// `file_rules["_project"]`.
+/// `file_rules["_project"]`, and `contexts` are context slugs in
+/// `Project::contexts`.
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
 pub struct ProfileContribution {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -741,6 +742,8 @@ pub struct ProfileContribution {
     pub hooks: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contexts: Vec<String>,
 }
 
 impl ProfileContribution {
@@ -753,6 +756,7 @@ impl ProfileContribution {
             && self.user_commands.is_empty()
             && self.hooks.is_empty()
             && self.rules.is_empty()
+            && self.contexts.is_empty()
     }
 }
 

@@ -22,6 +22,7 @@ function profile(name: string, description = ""): ProjectProfile {
     user_commands: [],
     hooks: [],
     rules: [],
+    contexts: [],
   };
 }
 

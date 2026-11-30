@@ -191,7 +191,7 @@
     "name": "automatic_attach_hook"
   },
   {
-    "description": "Attach a profile to a project. Every skill, MCP server, provider, agent, sub-agent, command, hook and rule the profile lists is recorded as the profile's contribution, so later edits to the profile keep the project in step. Missing entries are added; entries the project already had are adopted by the profile. Idempotent. Give `project`, `group`, or neither for the current project. Attaching to a project does not trigger a sync — call automatic_sync_project to write the change to disk. Attaching to a group gives the profile to every member project and syncs each one that changed; only the group can remove it again. `group` must be one this folder's project joined.",
+    "description": "Attach a profile to a project. Every skill, MCP server, provider, agent, sub-agent, command, hook, rule and context the profile lists is recorded as the profile's contribution, so later edits to the profile keep the project in step. Missing entries are added; entries the project already had are adopted by the profile. Idempotent. Give `project`, `group`, or neither for the current project. Attaching to a project does not trigger a sync — call automatic_sync_project to write the change to disk. Attaching to a group gives the profile to every member project and syncs each one that changed; only the group can remove it again. `group` must be one this folder's project joined. Refused when the profile lists a context this folder cannot read yet; the user attaches such a profile in the Automatic app.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
@@ -802,7 +802,7 @@
     "name": "automatic_list_context_entries"
   },
   {
-    "description": "List the contexts attached to this folder's project: named collections of reference material (documentation pages, local files, URLs, cloud sources) that agents read on demand. Returns `slug`, `display_name`, `description` and `location` (`local` or `cloud`), and `group` when a project group provides the context. `all: true` and another `project` are refused. Call automatic_read_context next.",
+    "description": "List the contexts attached to this folder's project: named collections of reference material (documentation pages, local files, URLs, cloud sources) that agents read on demand. Returns `slug`, `display_name`, `description` and `location` (`local` or `cloud`), `group` when a project group provides the context, and `profile` when an attached profile provides it. `all: true` and another `project` are refused. Call automatic_read_context next.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
@@ -1072,7 +1072,7 @@
     "name": "automatic_read_profile"
   },
   {
-    "description": "Read the full configuration for a project (skills, MCP servers, agents, directory, description). Omit `name` to read this folder's project. Only that project and the projects in the groups it joined can be read. `disabled_mcp_servers` lists the attached MCP servers that are switched off and left out of the agent config files; the field is absent when none are. `profiles` lists the attached profiles and `profile_contributions` records which entries each profile provides, including entries the project had before the profile was attached; those entries are owned by the profile and are re-attached on the next save if removed directly. `contexts` lists attached context slugs and `group_context_contributions` records which of them each project group provides. `group_profile_contributions` records which entries in `profiles` each project group provides; those can only be detached from the group.",
+    "description": "Read the full configuration for a project (skills, MCP servers, agents, directory, description). Omit `name` to read this folder's project. Only that project and the projects in the groups it joined can be read. `disabled_mcp_servers` lists the attached MCP servers that are switched off and left out of the agent config files; the field is absent when none are. `profiles` lists the attached profiles and `profile_contributions` records which entries each profile provides, including entries the project had before the profile was attached; those entries are owned by the profile and are re-attached on the next save if removed directly. `contexts` lists attached context slugs; the `contexts` of a profile's contribution are the slugs that profile provides, and `group_context_contributions` records which of them each project group provides. `group_profile_contributions` records which entries in `profiles` each project group provides; those can only be detached from the group.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {

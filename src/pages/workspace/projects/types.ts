@@ -433,7 +433,8 @@ export type ProfileResourceKind =
   | "user_agents"
   | "user_commands"
   | "hooks"
-  | "rules";
+  | "rules"
+  | "contexts";
 
 export const PROFILE_RESOURCE_KINDS: ProfileResourceKind[] = [
   "skills",
@@ -444,6 +445,7 @@ export const PROFILE_RESOURCE_KINDS: ProfileResourceKind[] = [
   "user_commands",
   "hooks",
   "rules",
+  "contexts",
 ];
 
 /** The items one attached profile provides to a project (mirrors the Rust struct). */
@@ -464,6 +466,8 @@ export interface ProjectProfile {
   user_commands: string[];
   hooks: string[];
   rules: string[];
+  /** Context slugs. Agents can read them on projects that apply the profile. */
+  contexts: string[];
   _author?: unknown;
 }
 
