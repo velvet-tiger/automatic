@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { FolderGit2, Layers, Plus, X } from "lucide-react";
-import { smallInputClass } from "../../../components/KvField";
+import { smallSelectClass } from "../../../components/KvField";
 
 /** A registered checkout, as `get_project_summaries` returns it. */
 export interface McpCheckout {
@@ -199,7 +199,7 @@ export function McpServerProjectsTab({
                 onChange={(e) => setScopeTarget(e.target.value)}
                 disabled={scopeBusy || dirty}
                 aria-label="Project to limit this server to"
-                className={smallInputClass}
+                className={smallSelectClass}
               >
                 <option value="">Limit to one project…</option>
                 {sortedCheckouts.map((checkout) => {
@@ -285,7 +285,7 @@ export function McpServerProjectsTab({
             onChange={(e) => setProjectTarget(e.target.value)}
             disabled={busy || addableCheckouts.length === 0}
             aria-label="Project to add this server to"
-            className={smallInputClass}
+            className={smallSelectClass}
           >
             <option value="">
               {addableCheckouts.length === 0 ? "No other projects can use this server" : "Add to project…"}
@@ -341,7 +341,7 @@ export function McpServerProjectsTab({
               onChange={(e) => setProfileTarget(e.target.value)}
               disabled={busy || addableProfiles.length === 0}
               aria-label="Profile to add this server to"
-              className={smallInputClass}
+              className={smallSelectClass}
             >
               <option value="">
                 {addableProfiles.length === 0 ? "No other profiles" : "Add to profile…"}
