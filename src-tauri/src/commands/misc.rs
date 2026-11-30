@@ -147,17 +147,21 @@ pub fn reveal_library_item(app: tauri::AppHandle, kind: String, name: String) ->
         .map_err(|e| format!("the file manager could not open it: {}", e))
 }
 
-/// Open one skill's folder in a named skill source, for the Skills page
+/// Show one skill's folder in a named skill source, for the Skills page
 /// source badges. The backend resolves the path from the source id and name.
+///
+/// This reveals rather than opens. `open_path` hands the folder to the OS
+/// default handler, so on macOS a skill folder named like a bundle
+/// (`x.app`, `x.pkg`) would launch instead of opening in Finder. Revealing
+/// `SKILL.md` shows the folder's contents with nothing executed.
 #[tauri::command]
 pub fn open_skill_source_dir(app: tauri::AppHandle, source: String, name: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     let dir = core::resolve_skill_source_dir(&source, &name)?;
-    let dir = dir
-        .to_str()
-        .ok_or_else(|| format!("the folder path for '{}' is not valid UTF-8", name))?;
+    let skill_file = dir.join("SKILL.md");
+    let target = if skill_file.is_file() { skill_file } else { dir };
     app.opener()
-        .open_path(dir, None::<&str>)
+        .reveal_item_in_dir(&target)
         .map_err(|e| format!("the file manager could not open it: {}", e))
 }
 
