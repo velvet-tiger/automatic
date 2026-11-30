@@ -998,24 +998,28 @@ fn sync_instruction_files_step(
         skip_custom_rules,
     );
 
+    let unified = project.instruction_mode == "unified";
+    let shared_user_content = if unified {
+        resolve_unified_instruction_content(dir, project, instruction_targets, &read_project_text)
+    } else {
+        None
+    };
+
     // Rules folder mode: one pruning write with every rule the instruction
     // files list, so a rule no file needs any more is removed, and turning
     // the mode off empties the folder.  Like `.automatic/instructions/`, it
-    // lives under the real project directory, even in Silent mode.
+    // lives under the real project directory, even in Silent mode.  When
+    // unified replication is skipped the instruction files keep their old
+    // block, so nothing is pruned that the block may still list.
+    let prune = !unified || shared_user_content.is_some();
     let folder_rules = rules_folder_rule_names(project, instruction_targets);
-    let touched = crate::core::sync_rules_to_rules_folder(&project.directory, &folder_rules, true)
+    let touched = crate::core::sync_rules_to_rules_folder(&project.directory, &folder_rules, prune)
         .map_err(|e| format!("Could not update {}: {}", crate::core::AUTOMATIC_RULES_DIR, e))?;
     written_files.extend(touched);
 
     let mut written_instruction_files = Vec::new();
 
-    if project.instruction_mode == "unified" {
-        let shared_user_content = resolve_unified_instruction_content(
-            dir,
-            project,
-            instruction_targets,
-            &read_project_text,
-        );
+    if unified {
         if let Some(shared_user_content) = shared_user_content {
             for target in instruction_targets {
                 sync_instruction_target_file(
@@ -3036,6 +3040,37 @@ mod tests {
 
         assert!(!folder_file(dir.path(), FOLDER_RULE).exists());
         assert!(own.exists());
+    }
+
+    #[test]
+    fn rules_folder_keeps_listed_files_when_unified_replication_is_skipped() {
+        let _home = crate::core::temp_test_home();
+        save_folder_rules();
+        let dir = tmp();
+        fs::write(dir.path().join("AGENTS.md"), USER_INSTRUCTIONS).unwrap();
+        fs::write(dir.path().join("CLAUDE.md"), USER_INSTRUCTIONS).unwrap();
+        let mut project =
+            rules_folder_project(dir.path(), &["claude", "codex"], &[FOLDER_RULE, OTHER_RULE]);
+        project.instruction_mode = "unified".to_string();
+        sync_project_without_autodetect(&mut project).expect("sync");
+        assert!(fs::read_to_string(dir.path().join("AGENTS.md"))
+            .unwrap()
+            .contains("* .automatic/rules/other-style.md"));
+
+        // An outside edit makes sync leave both files alone, so AGENTS.md
+        // still lists other-style.  Its file must stay.
+        let claude_md = fs::read_to_string(dir.path().join("CLAUDE.md")).unwrap();
+        fs::write(dir.path().join("CLAUDE.md"), format!("# Edited\n\n{claude_md}")).unwrap();
+        project
+            .file_rules
+            .insert("_project".to_string(), vec![FOLDER_RULE.to_string()]);
+        sync_project_without_autodetect(&mut project).expect("resync");
+
+        assert!(fs::read_to_string(dir.path().join("AGENTS.md"))
+            .unwrap()
+            .contains("* .automatic/rules/other-style.md"));
+        assert!(folder_file(dir.path(), OTHER_RULE).exists());
+        assert!(folder_file(dir.path(), FOLDER_RULE).exists());
     }
 
     #[test]

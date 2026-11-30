@@ -11,9 +11,25 @@ pub fn read_settings() -> Result<core::Settings, String> {
 /// Write the settings the Settings page edits. `core::write_settings` keeps
 /// the stored writable-folders choices, which change only through their own
 /// commands.
+///
+/// A change to the rules folder default re-syncs the projects that follow
+/// it, so their instruction files and `.automatic/rules/` match at once.
 #[tauri::command]
 pub fn write_settings(settings: core::Settings) -> Result<(), String> {
-    core::write_settings(&settings)
+    // Unreadable settings count as changed: a re-sync is safe to repeat.
+    let previous_default = core::read_settings()
+        .ok()
+        .map(|current| current.rules_folder_default);
+    let new_default = settings.rules_folder_default;
+    core::write_settings(&settings)?;
+    if previous_default != Some(new_default) {
+        crate::commands::project_sweeps::queue_sweep(
+            Some("settings:rules_folder_default".to_string()),
+            "rules folder default".to_string(),
+            crate::commands::projects::sync_projects_following_rules_folder_default,
+        );
+    }
+    Ok(())
 }
 
 #[tauri::command]
