@@ -1438,6 +1438,10 @@ pub struct ContextReferences {
     /// a name.
     #[serde(default)]
     pub project_refs: Vec<ProjectRef>,
+    /// Profiles that list the context, sorted. Every project that applies
+    /// one of them offers the context to its agents.
+    #[serde(default)]
+    pub profiles: Vec<String>,
 }
 
 impl ContextReferences {
@@ -1456,6 +1460,7 @@ impl ContextReferences {
             .sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.directory.cmp(&b.directory)));
         self.projects = self.project_refs.iter().map(|p| p.name.clone()).collect();
         self.groups.sort();
+        self.profiles.sort();
         self
     }
 }
@@ -1473,7 +1478,7 @@ fn rewrite_context_references(
 
     // Profiles first, so a project saved below is not handed the old slug
     // back by its profile's reconcile.
-    match new_slug {
+    changes.profiles = match new_slug {
         Some(new_slug) => rename_asset_in_profiles(ProfileResourceKind::Context, old_slug, new_slug),
         None => prune_asset_from_profiles(ProfileResourceKind::Context, old_slug),
     };
@@ -1564,10 +1569,17 @@ fn rewrite_slug_list(list: &mut Vec<String>, old: &str, new: Option<&str>) -> bo
     true
 }
 
-/// Every project and group that lists `slug`. Read-only; unreadable files
-/// are skipped.
+/// Every project, group and profile that lists `slug`. Read-only;
+/// unreadable files are skipped.
 pub fn find_context_references(slug: &str) -> Result<ContextReferences, String> {
     let mut refs = ContextReferences::default();
+    for name in list_project_profiles()? {
+        let listed = read_project_profile_parsed(&name)
+            .is_ok_and(|profile| profile.contexts.iter().any(|c| c == slug));
+        if listed {
+            refs.profiles.push(name);
+        }
+    }
     for name in list_groups()? {
         let listed = read_group(&name)
             .ok()

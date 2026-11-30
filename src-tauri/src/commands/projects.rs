@@ -4149,14 +4149,20 @@ fn detach_profile_from_projects_removes_provided_entries() {
             let (_keep, _dir) = make_project("app", |_| {});
             let key = read_back("app").local_key;
             super::super::project_profiles::attach_profile_to_project(&key, "baseline").expect("attach");
+            save_context_profile("unrelated", &[]);
+            assert_eq!(core::find_context_references(&old).expect("refs").profiles, vec!["baseline"]);
 
-            core::rename_context(&old, "renamed").expect("rename");
+            let renamed = core::rename_context(&old, "renamed").expect("rename");
+            assert_eq!(renamed.profiles, vec!["baseline"]);
+            assert_eq!(core::find_context_references("renamed").expect("refs").profiles, vec!["baseline"]);
             assert_eq!(core::read_project_profile_parsed("baseline").expect("profile").contexts, vec!["renamed"]);
             assert_eq!(read_back(&key).contexts, vec!["renamed"]);
             assert_eq!(profile_contexts(&key, "baseline"), vec!["renamed"]);
 
-            core::delete_context("renamed").expect("delete");
+            let deleted = core::delete_context("renamed").expect("delete");
+            assert_eq!(deleted.profiles, vec!["baseline"]);
             assert!(core::read_project_profile_parsed("baseline").expect("profile").contexts.is_empty());
+            assert!(core::find_context_references("renamed").expect("refs").profiles.is_empty());
             let after = read_back(&key);
             assert!(after.contexts.is_empty());
             assert!(after.profile_contributions.is_empty());

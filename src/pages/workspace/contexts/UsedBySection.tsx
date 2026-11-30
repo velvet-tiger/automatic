@@ -70,7 +70,8 @@ export function UsedBySection({ contextSlug, onNavigateToProject, onNavigateToGr
     }
   };
 
-  const empty = refs.projects.length === 0 && refs.groups.length === 0;
+  const profiles = refs.profiles ?? [];
+  const empty = refs.projects.length === 0 && refs.groups.length === 0 && profiles.length === 0;
 
   return (
     <section>
@@ -93,6 +94,14 @@ export function UsedBySection({ contextSlug, onNavigateToProject, onNavigateToGr
               note="Group · every project in it"
               onOpen={() => onNavigateToGroup?.(name)}
               onDetach={() => void detach({ type: "group", name })}
+            />
+          ))}
+          {profiles.map((name) => (
+            <Row
+              key={`r:${name}`}
+              icon={<Layers size={13} className="text-text-muted" />}
+              label={name}
+              note="Profile · every project that uses it. Edit the profile to remove it."
             />
           ))}
           {referencedProjects(refs).map(({ key, ref }) => {
@@ -134,20 +143,30 @@ function Row({
   icon: ReactNode;
   label: string | ProjectLabel;
   note: string;
-  onOpen: () => void;
-  onDetach: () => void;
+  /** Absent for a row that cannot be opened from here. */
+  onOpen?: () => void;
+  /** Absent for a row that cannot be detached from here. */
+  onDetach?: () => void;
 }) {
   const text = typeof label === "string" ? label : projectLabelText(label);
   return (
     <li className="group flex items-center gap-2.5 px-3 py-2">
       {icon}
-      <button onClick={onOpen} className="flex-1 min-w-0 text-left text-[13px] text-text-base hover:text-brand truncate transition-colors">
-        {typeof label === "string" ? label : <ProjectNameLabel label={label} />}
-      </button>
+      {onOpen ? (
+        <button onClick={onOpen} className="flex-1 min-w-0 text-left text-[13px] text-text-base hover:text-brand truncate transition-colors">
+          {typeof label === "string" ? label : <ProjectNameLabel label={label} />}
+        </button>
+      ) : (
+        <span className="flex-1 min-w-0 text-[13px] text-text-base truncate">
+          {typeof label === "string" ? label : <ProjectNameLabel label={label} />}
+        </span>
+      )}
       <span className="text-[11px] text-text-muted">{note}</span>
-      <button onClick={onDetach} className="p-1 text-text-muted hover:text-danger transition-colors" aria-label={`Detach from ${text}`} title="Detach">
-        <X size={12} />
-      </button>
+      {onDetach && (
+        <button onClick={onDetach} className="p-1 text-text-muted hover:text-danger transition-colors" aria-label={`Detach from ${text}`} title="Detach">
+          <X size={12} />
+        </button>
+      )}
     </li>
   );
 }

@@ -56,6 +56,22 @@ describe("Contexts", () => {
     expect(await screen.findByText("Write your first page")).toBeInTheDocument();
   });
 
+  it("lists the profiles that provide a context under Used by, without a detach button", async () => {
+    mockInvoke({
+      list_contexts: [PAYMENTS],
+      read_context: PAYMENTS,
+      list_context_documentation_pages: [],
+      get_context_references: { projects: ["app"], groups: [], profiles: ["baseline"] },
+    });
+    render(<Contexts />);
+    fireEvent.click(await screen.findByText("Payments"));
+    fireEvent.click(await screen.findByRole("tab", { name: "Used by" }));
+    expect(await screen.findByText("baseline")).toBeInTheDocument();
+    expect(screen.getByText(/^Profile · every project that uses it/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Detach from baseline")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Detach from app")).toBeInTheDocument();
+  });
+
   it("shows pages as a folder tree and linked material by name", async () => {
     mockInvoke({
       list_contexts: [PAYMENTS],
