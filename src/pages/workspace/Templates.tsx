@@ -369,6 +369,7 @@ export default function Templates({
   const performDelete = async (name: string) => {
     try {
       await invoke("delete_template", { name });
+      selection.deselect([name]);
       if (selectedName === name) {
         setSelectedName(null);
         setTemplate(null);

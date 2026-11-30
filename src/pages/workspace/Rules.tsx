@@ -282,6 +282,7 @@ export default function Rules() {
     if (!confirmed) return;
     try {
       await invoke("delete_rule", { machineName: id });
+      selection.deselect([id]);
       if (selectedId === id) closeDrawer();
       await loadRules();
       setError(null);

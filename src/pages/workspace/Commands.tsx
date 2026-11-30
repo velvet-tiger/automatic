@@ -203,6 +203,7 @@ export default function Commands({ initialCommand = null, onInitialCommandConsum
 
     try {
       await invoke("delete_user_command", { machineName: id });
+      selection.deselect([id]);
       if (selectedId === id) closeDrawer();
       await loadCommands();
       setError(null);

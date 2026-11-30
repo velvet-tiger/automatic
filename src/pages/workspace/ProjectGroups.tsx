@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   loadProjectSummaries,
@@ -92,6 +92,10 @@ interface ProjectGroupsProps {
 export default function ProjectGroups({ onNavigateToProject, initialGroup, onInitialGroupConsumed }: ProjectGroupsProps) {
   const [groups, setGroups] = useState<string[]>([]);
   const [selectedName, setSelectedName] = useState<string | null>(null);
+  // Event handlers read the selection here. A handler bound in an earlier
+  // render would otherwise still see a group that was deleted since.
+  const selectedNameRef = useRef<string | null>(null);
+  selectedNameRef.current = selectedName;
   const [group, setGroup] = useState<ProjectGroup | null>(null);
   // `read_group` lists members by local_key; names come from the summaries.
   const [summaries, setSummaries] = useState<ProjectSummary[]>([]);
@@ -120,10 +124,18 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
   useEffect(() => {
     // Keep a description being edited: a switch or attach elsewhere on the
     // page fires this too.
-    const handler = () => { loadGroups(); if (selectedName) loadGroup(selectedName, true); };
+    // A selected group that is no longer listed was deleted, so move on
+    // rather than read it again.
+    const handler = async () => {
+      const list = await loadGroups();
+      const current = selectedNameRef.current;
+      if (!current || list === null) return;
+      if (list.includes(current)) loadGroup(current, true);
+      else await showFirstGroup(list);
+    };
     window.addEventListener("groups-updated", handler);
     return () => window.removeEventListener("groups-updated", handler);
-  }, [selectedName]);
+  }, []);
 
   // Select initial group when provided
   useEffect(() => {
@@ -133,14 +145,31 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
     }
   }, [initialGroup, groups]);
 
-  const loadGroups = async () => {
+  /** Load the sorted group list. Returns it, or null when it could not be read. */
+  const loadGroups = async (): Promise<string[] | null> => {
     try {
       const result: string[] = await invoke("list_groups");
-      setGroups(result.sort((a, b) => a.localeCompare(b)));
+      const sorted = result.sort((a, b) => a.localeCompare(b));
+      setGroups(sorted);
       setError(null);
+      return sorted;
     } catch (err: any) {
       setError(`Failed to load groups: ${err}`);
+      return null;
     }
+  };
+
+  /** Open the first group in `list`, or the empty state when there is none. */
+  const showFirstGroup = async (list: string[]) => {
+    const first = list[0];
+    if (first !== undefined) {
+      await loadGroup(first);
+      return;
+    }
+    selectedNameRef.current = null;
+    setSelectedName(null);
+    setGroup(null);
+    setIsEditing(false);
   };
 
   const loadAllProjects = async () => {
@@ -274,9 +303,17 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
     if (!confirmed) return;
     try {
       await invoke("delete_group", { name });
-      setSelectedName(null);
-      setGroup(null);
-      await loadGroups();
+      const wasShown = selectedNameRef.current === name;
+      if (wasShown) {
+        // Clear the ref now: the groups-updated listener must not read the
+        // deleted group before the next render.
+        selectedNameRef.current = null;
+        setSelectedName(null);
+        setGroup(null);
+        setIsEditing(false);
+      }
+      const remaining = await loadGroups();
+      if (wasShown && remaining !== null) await showFirstGroup(remaining);
       window.dispatchEvent(new CustomEvent("groups-updated"));
       if (groupProfiles.length > 0) notifyProjectProfilesChanged();
     } catch (err: any) {

@@ -143,6 +143,7 @@ export default function Instructions() {
     if (!confirmed) return;
     try {
       await invoke("delete_instruction", { name });
+      selection.deselect([name]);
       if (selectedInstruction === name) closeDrawer();
       await loadInstructions();
       setError(null);

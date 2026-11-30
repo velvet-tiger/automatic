@@ -11,6 +11,8 @@ export interface BulkSelection<T> {
   toggleSelected: (id: string) => void;
   toggleSelectAllVisible: () => void;
   clearSelection: () => void;
+  /** Drop ids from the selection, e.g. an item deleted on its own row. */
+  deselect: (ids: readonly string[]) => void;
 }
 
 /**
@@ -58,6 +60,17 @@ export function useBulkSelection<T>(
 
   const clearSelection = () => setSelectedIds(new Set());
 
+  // A deleted item has no row left to untick, so its id would otherwise stay
+  // in the count and the "selected" bar forever.
+  const deselect = (ids: readonly string[]) => {
+    setSelectedIds((prev) => {
+      if (!ids.some((id) => prev.has(id))) return prev;
+      const next = new Set(prev);
+      for (const id of ids) next.delete(id);
+      return next;
+    });
+  };
+
   return {
     selectedIds,
     deletableItems,
@@ -68,5 +81,6 @@ export function useBulkSelection<T>(
     toggleSelected,
     toggleSelectAllVisible,
     clearSelection,
+    deselect,
   };
 }

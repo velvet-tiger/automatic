@@ -308,6 +308,7 @@ export default function Profiles({
   const performDelete = async (name: string) => {
     try {
       await invoke("delete_project_profile", { name });
+      selection.deselect([name]);
       if (selectedName === name) {
         setSelectedName(null);
         setProfile(null);
