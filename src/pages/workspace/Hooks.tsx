@@ -340,6 +340,7 @@ export default function Hooks() {
     if (!confirmed) return;
     try {
       await invoke("delete_hook", { machineName: id });
+      selection.deselect([id]);
       if (selectedId === id) closeDrawer();
       await loadHooks();
     } catch (err) {

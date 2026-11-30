@@ -929,6 +929,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
     try {
       await invoke("delete_skill", { name });
       trackSkillDeleted(name);
+      selection.deselect([name]);
       if (selectedSkill === name) { setSelectedSkill(null); setSkillContent(""); setSkillUsedBy(null); setIsEditing(false); setCurrentScan(null); }
       await loadSkills();
       setError(null);

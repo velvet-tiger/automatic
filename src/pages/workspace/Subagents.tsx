@@ -539,6 +539,7 @@ export default function Subagents() {
     if (!confirmed) return;
     try {
       await invoke("delete_subagent", { machineName: id });
+      selection.deselect([id]);
       if (selectedId === id) closeDrawer();
       await loadAgents();
       setError(null);

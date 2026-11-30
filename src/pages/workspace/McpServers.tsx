@@ -1056,6 +1056,7 @@ export default function McpServers({
     try {
       await invoke("delete_mcp_server_config", { name });
       trackMcpServerDeleted(name);
+      selection.deselect([name]);
       if (selectedName === name) closeDrawer();
       await loadServers();
       setError(null);
