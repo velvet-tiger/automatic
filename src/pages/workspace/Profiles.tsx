@@ -496,6 +496,14 @@ export default function Profiles({
     updateField(key, [...profile[key], item.trim()]);
   };
 
+  const addSkills = (names: string[]) => {
+    if (!profile) return;
+    const existing = new Set(profile.skills);
+    const fresh = [...new Set(names.map((n) => n.trim()).filter((n) => n && !existing.has(n)))];
+    if (fresh.length === 0) return;
+    updateField("skills", [...profile.skills, ...fresh]);
+  };
+
   const removeItem = (key: ListField, idx: number) => {
     if (!profile) return;
     updateField(key, profile[key].filter((_, i) => i !== idx));
@@ -871,7 +879,7 @@ export default function Profiles({
                 <SkillSelector
                   skills={profile.skills}
                   availableSkills={availableSkills}
-                  onAdd={(s) => addItem("skills", s)}
+                  onAddMany={addSkills}
                   onRemove={(idx) => removeItem("skills", idx)}
                   showRemoveButtonAlways
                 />

@@ -212,9 +212,13 @@ pub fn list_skills() -> Result<Vec<SkillEntry>, String> {
             let has_resources = skill_has_resources(&canonical_dir);
 
             // Extract license from SKILL.md frontmatter (best-effort, no error on failure)
-            let license = fs::read_to_string(canonical_dir.join("SKILL.md"))
-                .ok()
-                .and_then(|c| super::skill_store::extract_frontmatter_license(&c));
+            let skill_md = fs::read_to_string(canonical_dir.join("SKILL.md")).ok();
+            let license = skill_md
+                .as_deref()
+                .and_then(super::skill_store::extract_frontmatter_license);
+            let description = skill_md
+                .as_deref()
+                .and_then(super::skill_store::extract_frontmatter_description);
 
             let mut sources_list = skill_sources.get(&name).cloned().unwrap_or_default();
             sources_list.sort();
@@ -239,6 +243,7 @@ pub fn list_skills() -> Result<Vec<SkillEntry>, String> {
                 source,
                 has_resources,
                 license,
+                description,
                 plugin_id,
                 collection,
                 name,

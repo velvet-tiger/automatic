@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { DropdownMenu } from "./DropdownMenu";
 import { Code, Plus, Trash2, X, ExternalLink, GitFork, ChevronRight } from "lucide-react";
+import { SkillLibraryModal } from "./SkillLibraryModal";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { TokenPill } from "./TokenPill";
 import { InheritedBadge, LockedRemoveButton } from "./ProtectionBadge";
@@ -10,8 +10,8 @@ interface SkillSelectorProps {
   skills: string[];
   /** All available skills to pick from */
   availableSkills: string[];
-  /** Called when a skill is added */
-  onAdd: (skill: string) => void;
+  /** Called with the skills picked in the library modal. Must save them in one update. */
+  onAddMany: (skills: string[]) => void | Promise<void>;
   /** Called when a skill is removed by index */
   onRemove: (index: number) => void;
   /** Optional label override (default: "Skills") */
@@ -37,13 +37,13 @@ interface SkillSelectorProps {
  * Renders:
  *   - A section header with an "Add from Library" trigger
  *   - The current list of skills as compact rows
- *   - A floating searchable dropdown when adding
+ *   - A library modal (search, collections, skill details) when adding
  *   - (optional) Inline skill preview with "View in library" and "Fork" actions
  */
 export function SkillSelector({
   skills,
   availableSkills,
-  onAdd,
+  onAddMany,
   onRemove,
   label = "Skills",
   emptyMessage = "No skills configured.",
@@ -54,8 +54,7 @@ export function SkillSelector({
   lockedSkills = [],
   lockedLabel,
 }: SkillSelectorProps) {
-  const [adding, setAdding] = useState(false);
-  const [search, setSearch] = useState("");
+  const [libraryOpen, setLibraryOpen] = useState(false);
 
   // Expanded skill preview state
   const [expandedSkill, setExpandedSkill] = useState<string | null>(null);
@@ -70,12 +69,6 @@ export function SkillSelector({
     .map((skill, idx) => ({ skill, idx }))
     .sort((a, b) => a.skill.localeCompare(b.skill, undefined, { sensitivity: "base" }));
 
-  const unaddedSkills = availableSkills
-    .filter((s) => !skills.includes(s) && s !== "automatic")
-    .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
-  const filteredSkills = search.trim()
-    ? unaddedSkills.filter((s) => s.toLowerCase().includes(search.toLowerCase()))
-    : unaddedSkills;
 
   useEffect(() => {
     if (!onReadSkill || skills.length === 0) return;
@@ -105,12 +98,6 @@ export function SkillSelector({
       cancelled = true;
     };
   }, [onReadSkill, skillContentCache, skills]);
-
-  function handleAdd(skill: string) {
-    onAdd(skill);
-    setAdding(false);
-    setSearch("");
-  }
 
   async function handleToggleExpand(skill: string) {
     if (!onReadSkill) return;
@@ -158,12 +145,6 @@ export function SkillSelector({
     return match ? match[1]!.trimStart() : raw;
   }
 
-  const emptyDropdownMessage = availableSkills.length === 0
-    ? "No skills in the library yet."
-    : unaddedSkills.length === 0
-      ? "All skills already added."
-      : "No skills match.";
-
   return (
     <div>
       {/* Header */}
@@ -179,56 +160,26 @@ export function SkillSelector({
             </span>
           )}
         </div>
-        <div className="relative">
-          <button
-            onClick={(e) => { e.stopPropagation(); setAdding(!adding); }}
-            className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors font-medium"
-          >
-            <Plus size={12} /> Add from Library
-          </button>
-          {adding && (
-            <DropdownMenu className="absolute right-0 w-72 bg-bg-sidebar border border-border-strong rounded-lg shadow-xl z-50 max-h-72 overflow-y-auto">
-              <div className="p-2 border-b border-border-strong/40">
-                <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") { setAdding(false); setSearch(""); }
-                    if (e.key === "Enter" && filteredSkills.length === 1) handleAdd(filteredSkills[0]!);
-                  }}
-                  placeholder="Search skills..."
-                  autoFocus
-                  className="w-full bg-bg-input border border-border-strong/40 focus:border-brand rounded px-2 py-1 text-[12px] text-text-base placeholder-text-muted/50 outline-none"
-                />
-              </div>
-              <div className="py-1">
-                {filteredSkills.length === 0 ? (
-                  <div className="px-3 py-2 text-[12px] text-text-muted italic">
-                    {emptyDropdownMessage}
-                  </div>
-                ) : (
-                  filteredSkills.map((s) => (
-                    <button
-                      key={s}
-                      onClick={() => handleAdd(s)}
-                      className="w-full flex items-center gap-2 px-3 py-2 hover:bg-bg-input text-left transition-colors"
-                    >
-                      <Code size={14} className="text-text-muted flex-shrink-0" />
-                      <div className="min-w-0">
-                        <div className="text-[12px] font-medium text-text-base truncate">{s}</div>
-                      </div>
-                    </button>
-                  ))
-                )}
-              </div>
-            </DropdownMenu>
-          )}
-        </div>
+        <button
+          onClick={() => setLibraryOpen(true)}
+          className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors font-medium"
+        >
+          <Plus size={12} /> Add from Library
+        </button>
       </div>
 
+      {libraryOpen && (
+        <SkillLibraryModal
+          availableSkills={availableSkills}
+          selectedSkills={skills}
+          onAddMany={onAddMany}
+          onReadSkill={onReadSkill}
+          onClose={() => setLibraryOpen(false)}
+        />
+      )}
+
       {/* Empty state */}
-      {skills.length === 0 && !adding && (
+      {skills.length === 0 && (
         <p className="text-[12px] text-text-muted italic pl-1">{emptyMessage}</p>
       )}
 

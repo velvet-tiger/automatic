@@ -276,6 +276,9 @@ pub struct SkillEntry {
     /// License from the SKILL.md frontmatter `license:` field, if present.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
+    /// One-line summary from the SKILL.md frontmatter `description:` field, if present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// When set, this skill is owned by a plugin and cannot be deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_id: Option<String>,

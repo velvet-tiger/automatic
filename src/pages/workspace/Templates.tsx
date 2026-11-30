@@ -561,6 +561,14 @@ export default function Templates({
     updateField(key, [...template[key], item.trim()]);
   };
 
+  const addSkills = (names: string[]) => {
+    if (!template) return;
+    const existing = new Set(template.skills);
+    const fresh = [...new Set(names.map((n) => n.trim()).filter((n) => n && !existing.has(n)))];
+    if (fresh.length === 0) return;
+    updateField("skills", [...template.skills, ...fresh]);
+  };
+
   const removeItem = (key: ListField, idx: number) => {
     if (!template) return;
     updateField(key, template[key].filter((_, i) => i !== idx));
@@ -1107,7 +1115,7 @@ export default function Templates({
                 <SkillSelector
                   skills={template.skills}
                   availableSkills={availableSkills}
-                  onAdd={(s) => addItem("skills", s)}
+                  onAddMany={addSkills}
                   onRemove={(idx) => removeItem("skills", idx)}
                   showRemoveButtonAlways
                 />

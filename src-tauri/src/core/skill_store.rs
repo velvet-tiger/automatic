@@ -111,6 +111,12 @@ pub fn extract_frontmatter_license(content: &str) -> Option<String> {
     extract_frontmatter_field(content, "license")
 }
 
+/// Reads the `description:` frontmatter field. Only single-line scalars are
+/// supported, matching `extract_frontmatter_field`; block scalars yield `None`.
+pub fn extract_frontmatter_description(content: &str) -> Option<String> {
+    extract_frontmatter_field(content, "description")
+}
+
 /// Blobless shallow clone of `source` (owner/repo) followed by a local tree
 /// walk to find every `SKILL.md` path in the repository. Used as a
 /// last-resort discovery mechanism when a skill isn't found at any of the
@@ -1128,6 +1134,16 @@ pub struct ImportedSkillFromRepo {
 mod tests {
     use super::*;
     use crate::core::paths::with_test_home;
+
+    #[test]
+    fn extract_frontmatter_description_reads_scalar_and_ignores_body() {
+        let content = "---\nname: demo\ndescription: Lints the thing\n---\n\ndescription: not frontmatter\n";
+        assert_eq!(
+            extract_frontmatter_description(content).as_deref(),
+            Some("Lints the thing")
+        );
+        assert_eq!(extract_frontmatter_description("# no frontmatter\n"), None);
+    }
 
     const SOURCE: &str = "example/skills";
     const ORIGINAL: &str = "---\nname: demo\ndescription: Fixture\n---\n\n# Demo v1\n";

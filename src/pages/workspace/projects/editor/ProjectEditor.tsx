@@ -3051,6 +3051,18 @@ export function ProjectEditor({
     return true;
   };
 
+  const addSkills = async (names: string[]): Promise<boolean> => {
+    if (!project) return false;
+    const existing = new Set(project.skills);
+    const fresh = [...new Set(names.map((n) => n.trim()).filter((n) => n && !existing.has(n)))];
+    if (fresh.length === 0) return true;
+    const newList = [...project.skills, ...fresh];
+    setListField("skills", newList);
+    const pLabel = isCreating ? newName.trim() : project.name;
+    for (const name of fresh) trackProjectSkillAdded(pLabel, name);
+    return await saveProjectSnapshot({ ...project, skills: newList });
+  };
+
   const removeItem = (key: ListField, idx: number) => {
     if (!project) return;
     const removed = project[key][idx];
@@ -4512,6 +4524,7 @@ export function ProjectEditor({
                     pluginLockedSkills={pluginLockedSkills}
                     profileLocks={profileLocks}
                     addItem={addItem}
+                    addSkills={addSkills}
                     removeItem={removeItem}
                     loadAvailableSkills={loadAvailableSkills}
                     notifyProjectUpdated={notifyProjectUpdated}
