@@ -2791,6 +2791,32 @@ mod tests {
         assert!(problem.solution.iter().any(|s| s.contains("was not written")), "{problem:?}");
     }
 
+    #[test]
+    fn project_problems_note_an_sse_server_left_out_of_antigravity() {
+        let _home = crate::core::temp_test_home();
+        let raw = serde_json::json!({ "type": "sse", "url": "https://example.com/sse" });
+        crate::core::save_mcp_server_config("legacy", &raw.to_string()).unwrap();
+        let dir = tempdir().unwrap();
+        let project = Project {
+            name: "antigravity-sse".to_string(),
+            directory: dir.path().display().to_string(),
+            agents: vec!["antigravity".to_string()],
+            mcp_servers: vec!["legacy".to_string()],
+            ..Default::default()
+        };
+
+        let report = check_project_problems(&project).expect("problems");
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.contains("Antigravity") && n.contains("`legacy`") && n.contains("SSE")),
+            "{:?}",
+            report.notes
+        );
+        assert!(!report.has_problems, "notes are not problems: {:?}", report.problems);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_refused_copy_sync_cannot_remove_is_reported_and_sync_goes_on() {
