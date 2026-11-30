@@ -74,8 +74,8 @@ pub struct Settings {
     /// installed version is left alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_version: Option<String>,
-    /// The release version the user last viewed in the "What's New" section.
-    /// Used to determine whether a badge/indicator should be shown.
+    /// The app version whose release notes were last shown, or recorded
+    /// silently on a fresh install. See `core::whats_new`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whats_new_seen_version: Option<String>,
     /// Master toggle for in-app AI features (Settings > Agents).
