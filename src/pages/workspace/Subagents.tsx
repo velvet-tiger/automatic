@@ -36,6 +36,7 @@ import {
   warningFindings,
 } from "../../lib/assetSecurity";
 import SecurityScanBar from "../../components/SecurityScanBar";
+import { ShowOnDiskButton } from "../../components/ShowOnDiskButton";
 
 interface SubagentEntry {
   id: string;
@@ -873,6 +874,9 @@ export default function Subagents() {
                 <ReadOnlyBadge
                   tooltip={isCodexAgent(selectedId) ? "Codex OpenAI agent — editing is disabled. Duplicate to create a local copy." : "Bundled agent provided by Automatic — editing is disabled. Duplicate to create a local copy."}
                 />
+              )}
+              {!isEditing && selectedId && selectedEntry && !isCodexAgent(selectedId) && selectedEntry.source !== "codex" && (
+                <ShowOnDiskButton kind="subagent" name={selectedId} onError={setError} />
               )}
               {!isEditing && selectedId && (
                 <button

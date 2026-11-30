@@ -131,6 +131,36 @@ pub async fn read_third_party_licences(
     core::read_third_party_licences(&resource_dir.join(core::LICENCES_DIR))
 }
 
+// ── Show on Disk ──────────────────────────────────────────────────────────────
+
+/// Show a library skill, sub-agent or command in the system file manager
+/// (Finder, Explorer, or the Linux file manager). `kind` is `skill`,
+/// `subagent` or `command`. The path is resolved in the backend from the
+/// name, so the frontend never passes a path.
+#[tauri::command]
+pub fn reveal_library_item(app: tauri::AppHandle, kind: String, name: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let kind = core::LibraryItemKind::parse(&kind)?;
+    let path = core::resolve_library_item_path(kind, &name)?;
+    app.opener()
+        .reveal_item_in_dir(&path)
+        .map_err(|e| format!("the file manager could not open it: {}", e))
+}
+
+/// Open one skill's folder in a named skill source, for the Skills page
+/// source badges. The backend resolves the path from the source id and name.
+#[tauri::command]
+pub fn open_skill_source_dir(app: tauri::AppHandle, source: String, name: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let dir = core::resolve_skill_source_dir(&source, &name)?;
+    let dir = dir
+        .to_str()
+        .ok_or_else(|| format!("the folder path for '{}' is not valid UTF-8", name))?;
+    app.opener()
+        .open_path(dir, None::<&str>)
+        .map_err(|e| format!("the file manager could not open it: {}", e))
+}
+
 // ── Directory / File Pickers ──────────────────────────────────────────────────
 
 /// Open a native folder-picker dialog and return the selected path.

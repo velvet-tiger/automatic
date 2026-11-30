@@ -398,6 +398,8 @@ pub fn run() {
             track_event,
             restart_app,
             read_third_party_licences,
+            reveal_library_item,
+            open_skill_source_dir,
             open_directory_dialog,
             open_file_dialog,
             subscribe_newsletter,
