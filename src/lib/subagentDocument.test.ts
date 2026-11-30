@@ -171,8 +171,11 @@ describe("subagentMachineName", () => {
     expect(subagentMachineName("   ")).toBe("agent");
   });
 
-  it("never claims a read-only prefix", () => {
-    expect(subagentMachineName("Automatic Reviewer")).toBe("reviewer");
+  it("keeps an automatic- prefix, which does not mark an agent as bundled", () => {
+    expect(subagentMachineName("Automatic Reviewer")).toBe("automatic-reviewer");
+  });
+
+  it("never claims the Codex read-only pattern", () => {
     expect(subagentMachineName("Codex Helper OpenAI")).toBe("codex-helper-openai-agent");
   });
 });
@@ -188,9 +191,9 @@ describe("duplicateSubagentIdentity", () => {
       .toEqual({ id: "planner-copy", name: "planner-copy" });
   });
 
-  it("drops the bundled prefix from the machine name", () => {
+  it("copies a bundled agent under a new, unused machine name", () => {
     expect(duplicateSubagentIdentity(existing[0]!, existing))
-      .toEqual({ id: "code-reviewer-copy", name: "code-reviewer-copy" });
+      .toEqual({ id: "automatic-code-reviewer-copy", name: "code-reviewer-copy" });
   });
 
   it("counts up when a copy already exists", () => {

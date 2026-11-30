@@ -57,15 +57,16 @@ interface ProjectRef {
   local_key?: string;
 }
 
-/** Default bundled agents have machine names starting with "automatic-".
+/** Bundled agents are the ones the backend reports with `source: "automatic"`.
+ *  The name is never used, so a user agent may be called "automatic-*".
  *  Codex OpenAI agents start with "codex-" and end with "-openai".
  */
-const isBundledAgent = (id: string) => id.startsWith("automatic-");
+const isBundledAgent = (entry: SubagentEntry | undefined) => entry?.source === "automatic";
 const isCodexAgent = (id: string) => id.startsWith("codex-") && id.endsWith("-openai");
-const isDeletable = (entry: SubagentEntry) => !isBundledAgent(entry.id) && !isCodexAgent(entry.id);
+const isDeletable = (entry: SubagentEntry) => !isBundledAgent(entry) && !isCodexAgent(entry.id);
 
 const originLabel = (entry: SubagentEntry): { label: string; className: string; title?: string } => {
-  if (isBundledAgent(entry.id) || entry.source === "automatic") {
+  if (isBundledAgent(entry)) {
     return { label: "Automatic", className: "text-text-muted", title: "Bundled with Automatic" };
   }
   if (isCodexAgent(entry.id) || entry.source === "codex") {
@@ -862,13 +863,13 @@ export default function Subagents() {
 
             <div className="flex items-center gap-2 flex-shrink-0">
               <TokenPill text={editedContent} />
-              {selectedId && isBundledAgent(selectedId) && !isEditing && <BuiltInBadge />}
+              {isBundledAgent(selectedEntry) && !isEditing && <BuiltInBadge />}
               {selectedId && isCodexAgent(selectedId) && !isEditing && (
                 <span className="text-[10px] font-semibold text-success tracking-wider uppercase px-2 py-1 rounded-full bg-success/10 border border-success/20">
                   OpenAI
                 </span>
               )}
-              {selectedId && (isBundledAgent(selectedId) || isCodexAgent(selectedId)) && !isEditing && (
+              {selectedId && (isBundledAgent(selectedEntry) || isCodexAgent(selectedId)) && !isEditing && (
                 <ReadOnlyBadge
                   tooltip={isCodexAgent(selectedId) ? "Codex OpenAI agent — editing is disabled. Duplicate to create a local copy." : "Bundled agent provided by Automatic — editing is disabled. Duplicate to create a local copy."}
                 />
@@ -882,7 +883,7 @@ export default function Subagents() {
                   <Copy size={12} /> Duplicate
                 </button>
               )}
-              {!isEditing && selectedId && !isBundledAgent(selectedId) && !isCodexAgent(selectedId) && (
+              {!isEditing && selectedId && !isBundledAgent(selectedEntry) && !isCodexAgent(selectedId) && (
                 <button
                   onClick={() => setIsEditing(true)}
                   className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
@@ -939,7 +940,7 @@ export default function Subagents() {
                           ? { type: "provider", name: "OpenAI", url: "https://openai.com" }
                           : selectedEntry?.source === "github" && selectedEntry.source_repo
                             ? { type: "github", repo: selectedEntry.source_repo }
-                          : selectedEntry?.source === "automatic" || (selectedId && isBundledAgent(selectedId))
+                          : isBundledAgent(selectedEntry)
                             ? { type: "provider", name: "Automatic", url: "https://automatic.computer" }
                             : { type: "local" }
                       }

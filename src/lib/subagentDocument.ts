@@ -355,9 +355,9 @@ export function subagentMachineName(name: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
-  // `automatic-` marks bundled, read-only agents; a user agent must not claim it.
-  while (slug.startsWith("automatic-")) slug = slug.slice("automatic-".length);
-  if (slug === "automatic") slug = "";
+  // Bundled agents are known by the bundled library, not by an "automatic-"
+  // prefix, so a user agent may use that prefix. Callers still pick a free id
+  // with `nextAvailableName`, and the backend refuses bundled agent names.
   if (slug === "") return "agent";
   if (!/^[a-z]/.test(slug)) slug = `agent-${slug}`;
   slug = slug.slice(0, 120).replace(/-+$/, "");

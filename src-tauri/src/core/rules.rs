@@ -101,6 +101,11 @@ pub struct RuleEntry {
     /// When set, this rule is owned by a plugin and cannot be deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_id: Option<String>,
+    /// True when Automatic ships this rule (see `is_bundled_rule`). The UI
+    /// locks bundled rules from this flag, never from the machine name, so a
+    /// user rule named `automatic-*` stays editable.
+    #[serde(default)]
+    pub bundled: bool,
 }
 
 /// Validate a rule machine name: lowercase alphanumeric + hyphens only,
@@ -159,6 +164,7 @@ pub fn list_rules() -> Result<Vec<RuleEntry>, String> {
                                     id: stem.to_string(),
                                     name: rule.name,
                                     plugin_id: rule.plugin_id,
+                                    bundled: is_bundled_rule(stem),
                                 });
                             }
                         }
@@ -1114,6 +1120,30 @@ mod tests {
         let beta = read_rule_from_dir(&rules_dir, "rule-beta");
         assert_eq!(alpha.name, "Alpha");
         assert_eq!(beta.name, "Beta");
+    }
+
+    #[test]
+    fn list_rules_flags_bundled_by_origin_not_name_prefix() {
+        with_temp_home(|_| {
+            let rules_dir = get_rules_dir().expect("rules dir");
+            fs::create_dir_all(&rules_dir).expect("create rules dir");
+            let (bundled_name, _, _) = APP_BUNDLED_RULES[0];
+            write_rule(&rules_dir, bundled_name, "Bundled", "Shipped rule.");
+            write_rule(&rules_dir, "automatic-my-own", "Mine", "A user rule.");
+            write_rule(&rules_dir, "plain-rule", "Plain", "Another user rule.");
+
+            let rules = list_rules().expect("list rules");
+            let bundled_of = |id: &str| {
+                rules
+                    .iter()
+                    .find(|r| r.id == id)
+                    .unwrap_or_else(|| panic!("missing rule {}", id))
+                    .bundled
+            };
+            assert!(bundled_of(bundled_name));
+            assert!(!bundled_of("automatic-my-own"));
+            assert!(!bundled_of("plain-rule"));
+        });
     }
 
     #[test]

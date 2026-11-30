@@ -30,6 +30,8 @@ interface RuleEntry {
   id: string;
   name: string;
   plugin_id?: string;
+  /** Set by the backend when Automatic ships this rule. Never inferred from the id. */
+  bundled?: boolean;
 }
 
 interface Rule {
@@ -56,12 +58,12 @@ interface RuleProjectStatus {
 // "read-only"  = project is read-only on this machine and is never updated.
 type SyncState = "needs-sync" | "syncing" | "synced" | "error" | "read-only";
 
-/** Default rules are those shipped with the app — machine names start with "automatic-". */
-const isDefaultRule = (id: string) => id.startsWith("automatic-");
-const isDeletable = (entry: RuleEntry) => !isDefaultRule(entry.id) && !entry.plugin_id;
+/** Default rules are those Automatic ships, as reported by the backend. A user rule may use any name, including "automatic-*". */
+const isDefaultRule = (entry: RuleEntry | undefined) => entry?.bundled === true;
+const isDeletable = (entry: RuleEntry) => !isDefaultRule(entry) && !entry.plugin_id;
 
 const originLabel = (entry: RuleEntry): { label: string; className: string; title?: string } => {
-  if (isDefaultRule(entry.id)) {
+  if (isDefaultRule(entry)) {
     return { label: "Automatic", className: "text-text-muted", title: "Default rule provided by Automatic" };
   }
   if (entry.plugin_id) {
@@ -199,6 +201,11 @@ export default function Rules() {
       const id = newMachineName.trim();
       const name = newDisplayName.trim();
       if (!id || !name) return;
+      // Creating must never replace an existing rule, bundled ones included.
+      if (rules.some(r => r.id === id)) {
+        setError(`A rule with the machine name "${id}" already exists. Choose another name.`);
+        return;
+      }
       try {
         const scan = await scanAssetContent("rule", ruleContent);
         if (scan.blocked) {
@@ -210,7 +217,7 @@ export default function Rules() {
         await invoke("save_rule", { machineName: id, name, content: ruleContent });
         // Insert into the list in-place (sorted), then select — no
         // loadRules() call so there is no async gap that could lose selection.
-        const newEntry: RuleEntry = { id, name };
+        const newEntry: RuleEntry = { id, name, bundled: false };
         setRules(prev =>
           [...prev.filter(r => r.id !== id), newEntry].sort((a, b) =>
             a.name.localeCompare(b.name)
@@ -461,7 +468,7 @@ export default function Rules() {
           ) : (
             <LockCell
               tooltip={
-                isDefaultRule(entry.id)
+                isDefaultRule(entry)
                   ? "Default rule provided by Automatic — cannot be deleted. Duplicate to create a local copy."
                   : `Plugin-provided (${entry.plugin_id}) — cannot be deleted.`
               }
@@ -691,8 +698,8 @@ export default function Rules() {
 
             <div className="flex items-center gap-2 flex-shrink-0">
               <TokenPill text={ruleContent} />
-              {selectedId && isDefaultRule(selectedId) && !isEditing && <BuiltInBadge />}
-              {selectedId && isDefaultRule(selectedId) && !isEditing && (
+              {isDefaultRule(selectedEntry) && !isEditing && <BuiltInBadge />}
+              {isDefaultRule(selectedEntry) && !isEditing && (
                 <ReadOnlyBadge tooltip="Default rule provided by Automatic — editing is disabled. Duplicate to create a local copy." />
               )}
               {!isEditing && selectedId && (
@@ -704,7 +711,7 @@ export default function Rules() {
                   <Copy size={12} /> Duplicate
                 </button>
               )}
-              {!isEditing && selectedId && !isDefaultRule(selectedId) && (
+              {!isEditing && selectedId && !isDefaultRule(selectedEntry) && (
                 <button
                   onClick={() => setIsEditing(true)}
                   className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-bg-sidebar text-text-muted hover:text-text-base rounded text-[12px] font-medium transition-colors"
@@ -765,7 +772,7 @@ export default function Rules() {
                       descriptor={
                         ruleAuthor
                           ? ruleAuthor
-                          : selectedId && isDefaultRule(selectedId)
+                          : isDefaultRule(selectedEntry)
                           ? { type: "provider", name: "Automatic", url: "https://automatic.computer" }
                           : { type: "local" }
                       }

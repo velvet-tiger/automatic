@@ -26,6 +26,14 @@ pub fn save_subagent(machine_name: String, name: String, content: String) -> Res
         return Err("Cannot modify Codex OpenAI agents. Duplicate to create a local copy.".into());
     }
 
+    // Bundled agents are reinstalled and refreshed by Automatic, so a user
+    // write would be lost. Matched by the bundled library, not by name prefix.
+    if core::is_bundled_agent(&machine_name) {
+        return Err(format!(
+            "'{machine_name}' is a bundled agent provided by Automatic and cannot be modified. Duplicate to create a local copy."
+        ));
+    }
+
     if !core::is_valid_agent_machine_name(&machine_name) {
         return Err(
             "Invalid sub-agent machine name. Use lowercase letters, digits, and hyphens only."
