@@ -25,6 +25,11 @@ export const inputClass =
 export const smallInputClass =
   "flex-1 bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-1.5 text-[13px] text-text-base placeholder-text-muted/40 outline-none font-mono transition-colors";
 
+// Dropdowns show names and labels, so they keep the app font. The input classes
+// above use font-mono for keys, commands and values (VEL-476, VEL-455).
+export const smallSelectClass =
+  "flex-1 bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-1.5 text-[13px] text-text-base outline-none transition-colors";
+
 export const addBtnClass =
   "px-3 py-1.5 bg-bg-sidebar hover:bg-surface text-text-base text-[12px] font-medium rounded border border-surface-hover transition-colors disabled:opacity-30 disabled:cursor-not-allowed";
 
