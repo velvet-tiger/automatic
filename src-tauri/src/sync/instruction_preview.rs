@@ -106,9 +106,20 @@ pub fn preview_instruction_files(project: &Project) -> Result<InstructionPreview
 }
 
 /// Read an instruction file as sync sees it at the instruction step: after
-/// `clean_project_file` has removed any legacy skills section.
-fn read_cleaned(root: &Path, path: &Path) -> Result<Option<String>, String> {
-    Ok(read_project_text(root, path)?.map(|raw| strip_legacy_skills_section(&raw).unwrap_or(raw)))
+/// `clean_project_file` has removed any legacy skills section and
+/// `inject_groups_into_project_file` has rewritten it.  Unified mode hashes
+/// this text, so a step that changes it can turn a match into a conflict.
+fn read_as_synced(
+    project: &Project,
+    write_dir: &str,
+    groups: &[crate::core::ProjectGroup],
+    root: &Path,
+    path: &Path,
+) -> Result<Option<String>, String> {
+    Ok(read_project_text(root, path)?.map(|raw| {
+        let cleaned = strip_legacy_skills_section(&raw).unwrap_or(raw);
+        crate::core::compose_with_groups(&cleaned, &project.name, write_dir, groups)
+    }))
 }
 
 fn preview_unified(
@@ -118,8 +129,9 @@ fn preview_unified(
     targets: &[InstructionTarget],
     skip_custom_rules: &HashSet<String>,
 ) -> Vec<InstructionFilePreview> {
-    let shared =
-        resolve_unified_instruction_content(effective_dir, project, targets, &read_cleaned);
+    let groups = crate::core::joined_groups(project).unwrap_or_default();
+    let read = |root: &Path, path: &Path| read_as_synced(project, write_dir, &groups, root, path);
+    let shared = resolve_unified_instruction_content(effective_dir, project, targets, &read);
     targets
         .iter()
         .map(|t| {
@@ -432,5 +444,58 @@ mod tests {
         };
         assert!(preview_instruction_files(&project).is_err());
         assert!(preview_instruction_files(&Project::default()).is_err());
+    }
+
+    #[test]
+    fn unified_preview_matches_sync_when_an_old_groups_block_breaks_the_hash() {
+        // Sync strips the groups block before it hashes the files, so the
+        // stored hash no longer matches and sync leaves both files alone.
+        let _home = crate::core::temp_test_home();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let text =
+            "Shared.\n\n<!-- automatic:groups:start -->\nold\n<!-- automatic:groups:end -->\n";
+        fs::write(dir.path().join("CLAUDE.md"), text).expect("seed");
+        fs::write(dir.path().join("AGENTS.md"), text).expect("seed");
+        let mut project = project_in(dir.path(), &["claude", "codex"]);
+        project.instruction_mode = "unified".to_string();
+        for name in ["CLAUDE.md", "AGENTS.md"] {
+            project
+                .instruction_file_hashes
+                .insert(name.to_string(), crate::core::compute_content_hash(text));
+        }
+
+        let preview = preview_instruction_files(&project).expect("preview");
+        for file in &preview.files {
+            assert!(
+                file.content.is_none(),
+                "sync leaves {} alone",
+                file.filename
+            );
+            assert_eq!(file.reason.as_deref(), Some(UNIFIED_SKIPPED));
+        }
+        for (_, synced) in synced_files(&project) {
+            assert!(!synced.contains("automatic:rules:start"));
+        }
+    }
+
+    #[test]
+    fn unified_preview_matches_sync_when_only_trailing_space_differs() {
+        // Sync rewrites the file through the groups step before hashing,
+        // which trims trailing blank lines back to the stored text.
+        let _home = crate::core::temp_test_home();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut project = project_in(dir.path(), &["claude", "codex"]);
+        project.instruction_mode = "unified".to_string();
+        fs::write(dir.path().join("CLAUDE.md"), USER_TEXT).expect("seed");
+        fs::write(dir.path().join("AGENTS.md"), USER_TEXT).expect("seed");
+        let mut synced = project.clone();
+        crate::sync::sync_project_without_autodetect(&mut synced).expect("first sync");
+        for name in ["CLAUDE.md", "AGENTS.md"] {
+            let path = dir.path().join(name);
+            let text = fs::read_to_string(&path).expect("read");
+            fs::write(&path, format!("{text}\n\n")).expect("pad");
+        }
+
+        assert_preview_matches_sync(&synced);
     }
 }
