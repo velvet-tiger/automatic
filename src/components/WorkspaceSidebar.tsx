@@ -4,6 +4,7 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { ChevronDown, ChevronRight, Layers, LayoutGrid, Lock, Plus, ShieldAlert, Trash2 } from "lucide-react";
 import { trackProjectDeleted } from "../lib/analytics";
 import { resolveGroupDrop, UNGROUPED_DROP_TARGET } from "../lib/groupDrop";
+import { groupRenamedIn } from "../lib/groupEvents";
 import {
   loadProjectSummaries,
   membersWithoutProject,
@@ -135,6 +136,28 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
   }, []);
 
   useEffect(() => { loadData(); }, [loadData]);
+
+  // A renamed group keeps its collapsed state.
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const renamed = groupRenamedIn(event);
+      if (!renamed) return;
+      setCollapsedGroups((prev) => {
+        if (!prev.has(renamed.from)) return prev;
+        const next = new Set(prev);
+        next.delete(renamed.from);
+        next.add(renamed.to);
+        try {
+          localStorage.setItem("automatic.collapsedGroups", JSON.stringify([...next]));
+        } catch {
+          // Storage can be unavailable. The state still follows the rename.
+        }
+        return next;
+      });
+    };
+    window.addEventListener("groups-updated", handler);
+    return () => window.removeEventListener("groups-updated", handler);
+  }, []);
 
   // Reload when any component signals a group change
   useEffect(() => {

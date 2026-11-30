@@ -10,6 +10,7 @@ import {
   type ProjectLabel,
 } from "../../lib/projectIdentity";
 import { ProjectNameLabel } from "../../components/ProjectNameLabel";
+import { emitGroupsUpdated } from "../../lib/groupEvents";
 import type { ProjectSummary } from "./projects/types";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { Plus, X, Edit2, Check, Layers, FolderOpen } from "lucide-react";
@@ -64,6 +65,10 @@ export function groupSavePayload(group: ProjectGroup): string {
   return JSON.stringify(rest);
 }
 
+/** The names this page accepts for a new or renamed group. `rename_group` applies the same rule. */
+const GROUP_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9 _-]*$/;
+const GROUP_NAME_RULE = "Name may only contain letters, numbers, spaces, hyphens, and underscores.";
+
 /** What deleting a group does, including the profiles its projects lose. */
 function deleteGroupWarning(profiles: string[]): string {
   const base = "This will not delete the projects themselves.";
@@ -105,6 +110,10 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
   // Edit state
   const [isEditing, setIsEditing] = useState(false);
   const [editDescription, setEditDescription] = useState("");
+
+  // Rename state
+  const [isRenaming, setIsRenaming] = useState(false);
+  const [renameValue, setRenameValue] = useState("");
 
   // Create state
   const [isCreating, setIsCreating] = useState(false);
@@ -190,6 +199,7 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
       if (!keepEdit) {
         setEditDescription(g.description);
         setIsEditing(false);
+        setIsRenaming(false);
       }
       setError(null);
     } catch (err: any) {
@@ -251,8 +261,8 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
       setError("Group name is required.");
       return;
     }
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9 _-]*$/.test(name)) {
-      setError("Name may only contain letters, numbers, spaces, hyphens, and underscores.");
+    if (!GROUP_NAME_PATTERN.test(name)) {
+      setError(GROUP_NAME_RULE);
       return;
     }
     setIsSaving(true);
@@ -272,6 +282,56 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
       window.dispatchEvent(new CustomEvent("groups-updated"));
     } catch (err: any) {
       setError(`Failed to create group: ${err}`);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  // ── Rename group ──────────────────────────────────────────────────────────
+
+  const handleStartRename = () => {
+    if (!group) return;
+    setRenameValue(group.name);
+    setIsRenaming(true);
+    setError(null);
+  };
+
+  const handleRenameGroup = async () => {
+    if (!group) return;
+    const oldName = group.name;
+    const name = renameValue.trim();
+    if (!name) {
+      setError("Enter a name for the group.");
+      return;
+    }
+    if (name === oldName) {
+      setIsRenaming(false);
+      return;
+    }
+    if (!GROUP_NAME_PATTERN.test(name)) {
+      setError(GROUP_NAME_RULE);
+      return;
+    }
+    // The backend refuses this too. Checking here gives the reason without a round trip.
+    const clash = groups.find((g) => g !== oldName && g.toLowerCase() === name.toLowerCase());
+    if (clash !== undefined) {
+      setError(`A group named "${clash}" already exists.`);
+      return;
+    }
+    setIsSaving(true);
+    try {
+      await invoke("rename_group", { oldName, newName: name });
+      // Set before the event, so the listener reloads the renamed group.
+      selectedNameRef.current = name;
+      setIsRenaming(false);
+      setError(null);
+      await loadGroups();
+      await loadGroup(name, true);
+      emitGroupsUpdated({ from: oldName, to: name });
+      // Project editors show which group provides a profile.
+      if ((group.profiles ?? []).length > 0) notifyProjectProfilesChanged();
+    } catch (err: any) {
+      setError(`Failed to rename group: ${err}`);
     } finally {
       setIsSaving(false);
     }
@@ -515,10 +575,53 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
           <div className="p-6 space-y-6 max-w-2xl">
             {/* Header */}
             <div className="flex items-start justify-between">
-              <div className="flex items-center gap-2">
-                <Layers size={18} className="text-text-muted shrink-0" />
-                <h2 className="text-[16px] font-semibold text-text-base">{group.name}</h2>
-              </div>
+              {isRenaming ? (
+                <div className="flex-1 space-y-2 mr-3">
+                  <label htmlFor="rename-group" className="block text-[12px] font-medium text-text-muted">
+                    Group name
+                  </label>
+                  <input
+                    id="rename-group"
+                    type="text"
+                    value={renameValue}
+                    onChange={(e) => setRenameValue(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-md bg-bg-input border border-border-strong/50 text-text-base text-[13px] focus:outline-none focus:border-brand/60"
+                    autoFocus
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") handleRenameGroup();
+                      if (e.key === "Escape") setIsRenaming(false);
+                    }}
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      onClick={handleRenameGroup}
+                      disabled={isSaving || !renameValue.trim()}
+                      className="flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-50"
+                    >
+                      <Check size={11} />
+                      Rename
+                    </button>
+                    <button
+                      onClick={() => setIsRenaming(false)}
+                      className="px-2.5 py-1 rounded text-[11px] text-text-muted hover:text-text-base transition-colors"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <Layers size={18} className="text-text-muted shrink-0" />
+                  <h2 className="text-[16px] font-semibold text-text-base">{group.name}</h2>
+                  <button
+                    onClick={handleStartRename}
+                    className="text-text-muted hover:text-text-base transition-colors"
+                    title="Rename group"
+                  >
+                    <Edit2 size={12} />
+                  </button>
+                </div>
+              )}
               <button
                 onClick={() => handleDeleteGroup(group.name)}
                 className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-red-500/10 hover:text-red-400 transition-colors"

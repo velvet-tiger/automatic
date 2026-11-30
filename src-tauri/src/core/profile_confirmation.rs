@@ -880,6 +880,22 @@ pub fn rename_profile_decisions(old: &str, new: &str) -> Vec<(String, String)> {
     })
 }
 
+/// Carry every checkout's joins of group `old` over to `new`. A join or
+/// departure already recorded under `new` belongs to an earlier group of that
+/// name, so it is dropped: the renamed group must reach only the checkouts
+/// that joined it. Run with the names swapped to undo it.
+pub fn rename_group_decisions(old: &str, new: &str) -> Vec<(String, String)> {
+    edit_all_decisions(|decisions| {
+        for names in [&mut decisions.groups, &mut decisions.departed] {
+            let had_old = names.iter().any(|name| name == old);
+            names.retain(|name| name != old && name != new);
+            if had_old {
+                add_name(names, new);
+            }
+        }
+    })
+}
+
 // ── Migration ────────────────────────────────────────────────────────────────
 
 fn migration_marker_path() -> Result<PathBuf, String> {

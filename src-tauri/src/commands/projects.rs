@@ -2052,6 +2052,24 @@ pub(crate) fn rename_profile_in_projects(
     }
 }
 
+/// Move each project's group-provided records from group `old_name` to
+/// `new_name`. Content is unchanged, so no sync is needed. A read-only
+/// project keeps its records under the old name. Its next reconcile moves
+/// them, because the old name is no longer a group it joined.
+pub(crate) fn rename_group_in_projects(old_name: &str, new_name: &str, progress: &SweepProgress) {
+    if old_name == new_name {
+        return;
+    }
+    sweep_project_changes(
+        all_project_idents(progress),
+        progress,
+        Unreadable::Report,
+        "group rename",
+        |_, project| core::rename_group_in_project(project, old_name, new_name),
+        |_, _| Ok(()),
+    );
+}
+
 pub(crate) fn prune_hook_from_projects(machine_name: &str, progress: &SweepProgress) {
     sweep_project_changes(
         all_project_idents(progress),
@@ -5738,6 +5756,174 @@ fn detach_profile_from_projects_removes_provided_entries() {
 
             assert!(read_back("project-a").user_agents.is_empty());
             assert!(read_profile("delete-profile").user_agents.is_empty());
+        });
+    }
+
+    // ── Group rename (VEL-475) ──────────────────────────────────────────────
+
+    /// Two joined members of group "team", which provides a profile and a
+    /// context. Returns the members' keys.
+    fn make_team_with_profile_and_context() -> (Vec<tempfile::TempDir>, Vec<String>) {
+        save_profile_with_rule("baseline", "profile-rule");
+        let (keep_a, _) = make_project("project-a", |_| {});
+        let (keep_b, _) = make_project("project-b", |_| {});
+        let keys = vec![read_back("project-a").local_key, read_back("project-b").local_key];
+        let group = core::ProjectGroup {
+            name: "team".to_string(),
+            description: "Shared services".to_string(),
+            projects: keys.clone(),
+            profiles: vec!["baseline".to_string()],
+            contexts: vec!["private".to_string()],
+            ..Default::default()
+        };
+        let data = serde_json::to_string(&group).expect("group json");
+        super::super::groups::save_group("team", &data, Some(keys.clone())).expect("save group");
+        (vec![keep_a, keep_b], keys)
+    }
+
+    fn assert_member_of(key: &str, group: &str) {
+        let p = read_back(key);
+        assert_eq!(p.local_confirmed_groups, vec![group], "{key} joins");
+        assert_eq!(p.profiles, vec!["baseline"], "{key} profiles");
+        assert_eq!(p.contexts, vec!["private"], "{key} contexts");
+        assert_eq!(
+            p.group_profile_contributions.keys().collect::<Vec<_>>(),
+            vec![group],
+            "{key} profile records"
+        );
+        assert_eq!(p.group_profile_contributions[group], vec!["baseline"]);
+        assert_eq!(
+            p.group_context_contributions.keys().collect::<Vec<_>>(),
+            vec![group],
+            "{key} context records"
+        );
+        assert_eq!(p.group_context_contributions[group], vec!["private"]);
+        assert_eq!(p.file_rules["_project"], vec!["profile-rule"], "{key} profile entries");
+        assert_eq!(super::super::groups::groups_for_project(key).unwrap(), vec![group]);
+        assert_eq!(offered_contexts(key), vec!["private"], "{key} offered contexts");
+    }
+
+    #[test]
+    fn rename_group_keeps_members_joins_profiles_and_contexts() {
+        with_temp_home(|_| {
+            let (_keep, keys) = make_team_with_profile_and_context();
+            let before = read_group_back("team");
+
+            super::super::groups::rename_group("team", "crew").expect("rename");
+
+            assert_eq!(core::list_groups().unwrap(), vec!["crew"]);
+            let after = read_group_back("crew");
+            assert_eq!(after.name, "crew");
+            assert_eq!(after.projects, before.projects);
+            assert_eq!(after.profiles, before.profiles);
+            assert_eq!(after.contexts, before.contexts);
+            assert_eq!(after.description, before.description);
+            for key in &keys {
+                assert_member_of(key, "crew");
+                assert_eq!(
+                    core::joined_groups(&read_back(key)).unwrap().iter().map(|g| g.name.clone()).collect::<Vec<_>>(),
+                    vec!["crew"],
+                    "related-projects lookup"
+                );
+            }
+            // A group-provided profile is still removed only at the group.
+            let refused =
+                super::super::project_profiles::detach_profile_from_project(&keys[0], "baseline")
+                    .expect_err("group-provided");
+            assert!(refused.contains("group 'crew'"), "{refused}");
+
+            // Changes to the renamed group still reach the members.
+            super::super::groups::detach_profile_from_group("crew", "baseline").expect("detach");
+            let a = read_back(&keys[0]);
+            assert!(a.profiles.is_empty());
+            assert!(a.group_profile_contributions.is_empty());
+            assert!(a.file_rules.is_empty());
+        });
+    }
+
+    #[test]
+    fn rename_group_refuses_bad_or_taken_names_and_changes_nothing() {
+        with_temp_home(|_| {
+            let (_keep, keys) = make_team_with_profile_and_context();
+            save_group_command("other", &[], &[]);
+
+            for bad in ["", "   ", "other", "OTHER", "Other", "a/b", " lead", "trailing ", "café"] {
+                let result = super::super::groups::rename_group("team", bad);
+                assert!(result.is_err(), "'{bad}' must be refused");
+            }
+            assert!(super::super::groups::rename_group("missing", "fresh").is_err());
+
+            assert_eq!(core::list_groups().unwrap(), vec!["other", "team"]);
+            for key in &keys {
+                assert_member_of(key, "team");
+            }
+        });
+    }
+
+    #[test]
+    fn rename_group_allows_a_case_only_change_of_its_own_name() {
+        with_temp_home(|_| {
+            let (_keep, keys) = make_team_with_profile_and_context();
+
+            super::super::groups::rename_group("team", "Team").expect("rename");
+
+            assert_eq!(core::list_groups().unwrap(), vec!["Team"]);
+            assert_eq!(read_group_back("Team").name, "Team");
+            for key in &keys {
+                assert_member_of(key, "Team");
+            }
+        });
+    }
+
+    /// Something already at the new file's path stops the rename after the
+    /// joins moved. They move back, and the old group stays as it was.
+    #[test]
+    fn rename_group_failure_leaves_the_old_group_and_joins_intact() {
+        with_temp_home(|_| {
+            let (_keep, keys) = make_team_with_profile_and_context();
+            let groups_dir = core::get_groups_dir().expect("groups dir");
+            let old_file = std::fs::read(groups_dir.join("team.json")).expect("read group");
+            std::fs::create_dir(groups_dir.join("crew.json")).expect("blocker");
+
+            let error = super::super::groups::rename_group("team", "crew").expect_err("blocked");
+            assert!(error.contains("already exists"), "{error}");
+
+            assert_eq!(std::fs::read(groups_dir.join("team.json")).expect("read group"), old_file);
+            assert!(groups_dir.join("crew.json").is_dir(), "the blocker is not replaced");
+            // A folder at a group path makes membership unknown, so clear it
+            // before reading membership back.
+            std::fs::remove_dir(groups_dir.join("crew.json")).expect("remove blocker");
+            for key in &keys {
+                assert_member_of(key, "team");
+            }
+        });
+    }
+
+    /// A read-only member's folder is not written, so its records keep the old
+    /// name. Its join moves, so the next reconcile moves the records and keeps
+    /// what the group provides.
+    #[test]
+    fn rename_group_read_only_member_catches_up_on_its_next_reconcile() {
+        with_temp_home(|_| {
+            let (_keep, keys) = make_team_with_profile_and_context();
+            let read_only = keys[0].clone();
+            core::set_project_read_only(&read_only, true).expect("read-only");
+
+            super::super::groups::rename_group("team", "crew").expect("rename");
+
+            let p = read_back(&read_only);
+            assert_eq!(p.local_confirmed_groups, vec!["crew"]);
+            assert!(p.group_profile_contributions.contains_key("team"));
+            assert_member_of(&keys[1], "crew");
+
+            core::set_project_read_only(&read_only, false).expect("writable");
+            core::reconcile_group_contexts_for_projects(std::slice::from_ref(&read_only))
+                .expect("contexts");
+            reconcile_group_profiles_for_projects(
+                std::slice::from_ref(&read_only),
+                &SweepProgress::silent(),
+            );
+            assert_member_of(&read_only, "crew");
         });
     }
 }
