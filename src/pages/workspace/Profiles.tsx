@@ -23,6 +23,7 @@ import { McpSelector } from "../../components/McpSelector";
 import { SubAgentSelector } from "../../components/SubAgentSelector";
 import { CommandSelector } from "../../components/CommandSelector";
 import { HookSelector } from "../../components/HookSelector";
+import { ContextSelector } from "../../components/ContextSelector";
 import { AssetTable } from "../../components/AssetTable";
 import { AssetDrawer } from "../../components/AssetDrawer";
 import { useBulkSelection } from "../../lib/useBulkSelection";
@@ -38,6 +39,7 @@ import {
 import { ProjectNameLabel } from "../../components/ProjectNameLabel";
 import type { ProjectSummary } from "./projects/types";
 import { normaliseProfile } from "./projects/helpers";
+import type { Context } from "./contexts/types";
 
 // ── Profiles ──────────────────────────────────────────────────────────────────
 //
@@ -70,6 +72,7 @@ function emptyProfile(name: string): ProjectProfile {
     user_commands: [],
     hooks: [],
     rules: ["automatic-service"],
+    contexts: [],
   };
 }
 
@@ -87,6 +90,7 @@ function summarise(p: ProjectProfile | undefined): string {
   push(p.mcp_servers.length, "server", "servers");
   push(p.rules.length, "rule", "rules");
   push(p.hooks.length, "hook", "hooks");
+  push(p.contexts.length, "context", "contexts");
   push(p.agents.length, "agent", "agents");
   return parts.join(" · ");
 }
@@ -124,6 +128,7 @@ export default function Profiles({
   const [availableSkills, setAvailableSkills] = useState<string[]>([]);
   const [availableMcpServers, setAvailableMcpServers] = useState<string[]>([]);
   const [availableRules, setAvailableRules] = useState<{ id: string; name: string }[]>([]);
+  const [availableContexts, setAvailableContexts] = useState<Context[]>([]);
 
   const [referencingProjects, setReferencingProjects] = useState<ProjectRef[]>([]);
   /** Names of the project groups that provide this profile to their projects. */
@@ -198,6 +203,12 @@ export default function Profiles({
       quietly(async () => {
         const result: { id: string; name: string }[] = await invoke("get_rules");
         setAvailableRules([...result].sort((a, b) => a.name.localeCompare(b.name)));
+      }),
+      quietly(async () => {
+        const result: Context[] = await invoke("list_contexts");
+        setAvailableContexts(
+          [...result].sort((a, b) => (a.display_name || a.slug).localeCompare(b.display_name || b.slug)),
+        );
       }),
     ]);
   };
@@ -648,8 +659,8 @@ export default function Profiles({
             </div>
             <h2 className="text-[15px] font-medium text-text-base mb-2">No profiles yet</h2>
             <p className="text-[13px] text-text-muted leading-relaxed max-w-xs mb-6">
-              A profile bundles skills, MCP servers, rules, hooks, sub-agents, commands and agents,
-              and keeps every project that attaches it in step.
+              A profile bundles skills, MCP servers, rules, contexts, hooks, sub-agents, commands and
+              agents, and keeps every project that attaches it in step.
             </p>
             <button
               onClick={startCreate}
@@ -850,6 +861,12 @@ export default function Profiles({
                     </p>
                   )}
                 </div>
+
+                <ContextSelector
+                  selected={profile.contexts}
+                  available={availableContexts}
+                  onChange={(next) => updateField("contexts", next)}
+                />
 
                 <SkillSelector
                   skills={profile.skills}

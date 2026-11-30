@@ -132,8 +132,11 @@ export function ContextEditor({
     } catch {
       // The confirmation still works without the count.
     }
-    const uses = refs.projects.length + refs.groups.length;
-    const usedNote = uses > 0 ? ` It will be detached from ${uses} project${uses === 1 ? "" : "s"} or group${uses === 1 ? "" : "s"}.` : "";
+    const uses = refs.projects.length + refs.groups.length + (refs.profiles?.length ?? 0);
+    const usedNote =
+      uses > 0
+        ? ` It will be removed from ${uses} ${uses === 1 ? "project, group or profile" : "projects, groups and profiles"}.`
+        : "";
     const confirmed = await ask(
       `Delete "${context.display_name || context.slug}"?${usedNote} Its pages are deleted too. Linked folders, files and web pages aren't touched. This can't be undone.`,
       { title: "Delete context", kind: "warning" },

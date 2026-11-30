@@ -189,10 +189,13 @@ export function emptyProject(name: string): Project {
 /**
  * Fill in array fields the Rust serializer omits when empty
  * (`skip_serializing_if = "Vec::is_empty"` on hooks, rules, user_agents,
- * user_commands). Call this after `JSON.parse` of `read_project_profile`.
+ * user_commands, contexts). Call this after `JSON.parse` of
+ * `read_project_profile`. Unknown fields are kept, so saving the result does
+ * not drop them.
  */
 export function normaliseProfile(name: string, parsed: Partial<ProjectProfile>): ProjectProfile {
   return {
+    ...parsed,
     name: parsed.name || name,
     description: parsed.description || "",
     skills: parsed.skills || [],
@@ -203,6 +206,7 @@ export function normaliseProfile(name: string, parsed: Partial<ProjectProfile>):
     user_commands: parsed.user_commands || [],
     hooks: parsed.hooks || [],
     rules: parsed.rules || [],
+    contexts: parsed.contexts || [],
     _author: parsed._author,
   };
 }

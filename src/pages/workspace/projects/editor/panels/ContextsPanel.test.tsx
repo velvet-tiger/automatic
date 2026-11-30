@@ -54,6 +54,21 @@ describe("ContextsPanel", () => {
     expect(screen.getByLabelText("Remove Own")).toBeInTheDocument();
   });
 
+  it("marks profile-provided contexts and does not let you remove them here", async () => {
+    renderPanel({
+      project: {
+        ...project(),
+        contexts: ["own", "shared", "extra"],
+        profiles: ["baseline"],
+        profile_contributions: { baseline: { contexts: ["extra"] } },
+      },
+    });
+    await screen.findByText("Profile: baseline");
+    expect(screen.queryByLabelText("Remove Extra")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Provided by profile baseline. Edit the profile to remove it.")).toBeDisabled();
+    expect(screen.getAllByTitle("Remove from this project")).toHaveLength(1);
+  });
+
   it("attaches through the backend when the project is saved and clean", async () => {
     const props = renderPanel();
     fireEvent.click(await screen.findByText("Attach a context"));

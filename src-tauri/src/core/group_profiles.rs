@@ -41,6 +41,7 @@ pub fn reconcile_group_profiles(project: &mut Project, member_groups: &[ProjectG
         &mut project.group_profile_contributions,
         &joined,
         group_profiles,
+        &[],
     )
 }
 

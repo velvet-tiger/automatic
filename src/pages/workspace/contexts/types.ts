@@ -83,6 +83,8 @@ export interface ContextReferences {
   groups: string[];
   /** The same projects with their folder and `local_key`. */
   project_refs?: ContextProjectRef[];
+  /** Profiles that list the context. Projects that use one offer it to their agents. */
+  profiles?: string[];
 }
 
 /** Matches `core::ContextTarget` (`{"type": "project", "name": "..."}`). */

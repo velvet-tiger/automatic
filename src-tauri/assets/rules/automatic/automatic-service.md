@@ -43,20 +43,21 @@ Hooks are event-triggered handlers (e.g. on session start, before a tool call) s
 
 ## Profiles
 
-Profiles are live bundles of library references (skills, MCP servers, providers, agents, sub-agents, commands, hooks, rules) shared across projects. Saving a profile brings every attached project back in step. A profile owns every entry it lists on an attached project, including entries the project had before the profile was attached. Entries no attached profile lists stay the project's own.
+Profiles are live bundles of library references (skills, MCP servers, providers, agents, sub-agents, commands, hooks, rules, contexts) shared across projects. Saving a profile brings every attached project back in step. A profile owns every entry it lists on an attached project, including entries the project had before the profile was attached. Entries no attached profile lists stay the project's own.
 
 - `automatic_list_profiles` — list every profile in the library (name, description).
 - `automatic_read_profile` — read a profile's full contents by name.
 - `automatic_attach_profile` / `automatic_detach_profile` — attach or detach a profile. Detaching removes every entry the profile provides, including entries the project had before it was attached. Neither call syncs to disk on its own — call `automatic_sync_project` afterwards.
 - Pass `group` instead of `project` to attach or detach a profile for a whole project group this project joined. Every member project receives the profile, and those calls sync the members themselves. A profile a group provides cannot be detached from a member project. Detach it from the group.
 - `automatic_read_project` reports `profiles`, `profile_contributions` and `group_profile_contributions` (which profiles each group provides). An entry listed under `profile_contributions` belongs to that profile: detaching it with `automatic_detach_rule` or `automatic_detach_hook` is undone on the project's next save. Edit or detach the profile instead.
+- An agent can attach a profile only when this project can already read every context it lists. The user attaches any other profile in the Automatic app.
 
 ## Contexts
 
 Contexts hold what the user wants agents to know about this project. Before you decide on conventions, architecture, product behaviour, or wording, check whether an attached context covers it. The context wins over your assumptions and over general best practice.
 
-- `automatic_list_contexts` — lists the contexts attached to this project. The library cannot be listed. Each attached context carries `group` when a project group provides it.
-- Read on demand: `automatic_read_context` shows a context's sources. `automatic_list_context_entries` lists a source's entries. Pages can sit in folders, so paths look like `guides/setup.md`. `automatic_read_context_entry` reads one entry. Read only what the task needs. Only contexts this project confirmed, or that a group it joined lists, can be read. A slug the committed `contexts` names waits for the user to attach it in the Automatic app.
+- `automatic_list_contexts` — lists the contexts attached to this project. The library cannot be listed. Each attached context carries `group` when a project group provides it, and `profile` when an attached profile does.
+- Read on demand: `automatic_read_context` shows a context's sources. `automatic_list_context_entries` lists a source's entries. Pages can sit in folders, so paths look like `guides/setup.md`. `automatic_read_context_entry` reads one entry. Read only what the task needs. Only contexts this project confirmed, or that a group it joined or a profile it applies lists, can be read. A slug the committed `contexts` names waits for the user to attach it in the Automatic app.
 - If a context and the code disagree, say so to the user. Don't silently pick one.
 - If a read fails (for example, a cloud context when the user is signed out), tell the user and carry on without it.
 - `automatic_attach_context` / `automatic_detach_context` — attach or detach contexts only when the user asks. These act on this project, or on a group it joined. You can attach a context this project can already read, or one this server process created. The user attaches any other context in the Automatic app. A context a group provides must be detached from the group.

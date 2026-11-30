@@ -22,7 +22,9 @@ use super::*;
 // Projects attach contexts by slug in `Project::contexts`. Groups attach them
 // in `ProjectGroup::contexts`, and `reconcile_group_contexts` copies a
 // group's contexts into each member project with provenance, the same way
-// profiles materialise their entries.
+// profiles materialise their entries. Profiles list contexts too, and
+// `reconcile_project_profiles` records them in `Project::profile_contributions`.
+// Neither kind of provider removes a slug the other still holds.
 
 /// Slug grammar shared with the webapp's library and context slugs.
 pub const CONTEXT_SLUG_MAX_LENGTH: usize = 128;
@@ -1183,14 +1185,20 @@ pub fn attach_context_to_project(project: &mut Project, slug: &str) -> bool {
     true
 }
 
-/// Detach a context from a project. Refused while a group provides it,
-/// because the next reconcile would put it back. Returns `true` when the
-/// list changed.
+/// Detach a context from a project. Refused while a group or an applied
+/// profile provides it, because the next reconcile would put it back.
+/// Returns `true` when the list changed.
 pub fn detach_context_from_project(project: &mut Project, slug: &str) -> Result<bool, String> {
     if let Some(group) = group_providing(project, slug) {
         return Err(format!(
             "Context '{}' is provided by group '{}'. Detach it from the group instead.",
             slug, group
+        ));
+    }
+    if let Some(profile) = profile_providing_context(project, slug) {
+        return Err(format!(
+            "Context '{}' is provided by profile '{}'. Remove it from the profile or detach the profile instead.",
+            slug, profile
         ));
     }
     let before = project.contexts.len();
@@ -1284,7 +1292,9 @@ pub fn detach_context(target: &ContextTarget, slug: &str) -> Result<bool, String
             let ident = &canonical_project_ident(ident)?;
             let mut project = read_project_parsed(ident)?;
             reconcile_group_contexts(&mut project, &groups_listing(ident)?);
-            if group_providing(&project, slug).is_none() {
+            if group_providing(&project, slug).is_none()
+                && profile_providing_context(&project, slug).is_none()
+            {
                 // First, so a failure after this leaves the slug not trusted.
                 ensure_project_writable(&project)?;
                 forget_project_context(ident, slug)?;
@@ -1350,6 +1360,9 @@ pub fn delete_group_reconciling_contexts(name: &str) -> Result<Vec<String>, Stri
 /// group is released like a departed group's. The worst a forged record can do
 /// is remove a slug from that project's own list.
 ///
+/// A slug an attached profile records stays when a group releases it: the
+/// profile reconcile decides about it.
+///
 /// Only touches the in-memory project. Returns `true` when anything changed.
 pub fn reconcile_group_contexts(project: &mut Project, member_groups: &[ProjectGroup]) -> bool {
     let joined: Vec<ProjectGroup> = member_groups
@@ -1357,11 +1370,13 @@ pub fn reconcile_group_contexts(project: &mut Project, member_groups: &[ProjectG
         .filter(|group| project.local_confirmed_groups.contains(&group.name))
         .cloned()
         .collect();
+    let held = profile_recorded_contexts(project);
     reconcile_group_provided(
         &mut project.contexts,
         &mut project.group_context_contributions,
         &joined,
         group_contexts,
+        &held,
     )
 }
 
@@ -1423,6 +1438,10 @@ pub struct ContextReferences {
     /// a name.
     #[serde(default)]
     pub project_refs: Vec<ProjectRef>,
+    /// Profiles that list the context, sorted. Every project that applies
+    /// one of them offers the context to its agents.
+    #[serde(default)]
+    pub profiles: Vec<String>,
 }
 
 impl ContextReferences {
@@ -1441,6 +1460,7 @@ impl ContextReferences {
             .sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.directory.cmp(&b.directory)));
         self.projects = self.project_refs.iter().map(|p| p.name.clone()).collect();
         self.groups.sort();
+        self.profiles.sort();
         self
     }
 }
@@ -1455,6 +1475,13 @@ fn rewrite_context_references(
     pending: &[String],
 ) -> Result<ContextReferences, String> {
     let mut changes = ContextReferences::default();
+
+    // Profiles first, so a project saved below is not handed the old slug
+    // back by its profile's reconcile.
+    changes.profiles = match new_slug {
+        Some(new_slug) => rename_asset_in_profiles(ProfileResourceKind::Context, old_slug, new_slug),
+        None => prune_asset_from_profiles(ProfileResourceKind::Context, old_slug),
+    };
 
     for name in list_groups()? {
         let mut group = match read_group(&name)
@@ -1497,6 +1524,10 @@ fn rewrite_context_references(
         project
             .group_context_contributions
             .retain(|_, slugs| !slugs.is_empty());
+        changed |= match new_slug {
+            Some(new_slug) => rename_contribution(&mut project, ProfileResourceKind::Context, old_slug, new_slug),
+            None => strip_contribution(&mut project, ProfileResourceKind::Context, old_slug),
+        };
         if !changed {
             continue;
         }
@@ -1538,10 +1569,17 @@ fn rewrite_slug_list(list: &mut Vec<String>, old: &str, new: Option<&str>) -> bo
     true
 }
 
-/// Every project and group that lists `slug`. Read-only; unreadable files
-/// are skipped.
+/// Every project, group and profile that lists `slug`. Read-only;
+/// unreadable files are skipped.
 pub fn find_context_references(slug: &str) -> Result<ContextReferences, String> {
     let mut refs = ContextReferences::default();
+    for name in list_project_profiles()? {
+        let listed = read_project_profile_parsed(&name)
+            .is_ok_and(|profile| profile.contexts.iter().any(|c| c == slug));
+        if listed {
+            refs.profiles.push(name);
+        }
+    }
     for name in list_groups()? {
         let listed = read_group(&name)
             .ok()
@@ -1587,32 +1625,54 @@ fn write_project(name: &str, project: &Project) -> Result<(), String> {
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct ProjectContextEntry {
     pub slug: String,
-    /// Group that provides the context, or `None` for the project's own.
+    /// Group that provides the context, or `None`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// Applied profile that provides the context, or `None`. Both `None`
+    /// means the project's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 /// The contexts offered to this checkout's agents. `contexts` is committed, so
 /// holding a slug grants nothing. A slug is offered only if a group this
-/// checkout joined lists it, or this checkout confirmed it. A record is not
-/// enough, because a stale one can outlive the group's listing. Anything else
-/// is pending, and the committed list is left as it is.
+/// checkout joined lists it, a profile this checkout applies lists it, or this
+/// checkout confirmed it. A record is not enough, because a stale one can
+/// outlive the group's or profile's listing, and a repository can commit one.
+/// Anything else is pending, and the committed list is left as it is.
+///
+/// A profile is applied once this checkout confirmed it or a joined group
+/// provides it (see `core::profile_confirmation`). Its file lives in this
+/// machine's library, so its list is the user's choice, like a group's.
 ///
 /// An unreadable group is an error, because it might decide what is offered.
+/// An unreadable profile grants nothing.
 pub fn project_context_entries(project: &Project) -> Result<Vec<ProjectContextEntry>, String> {
     let joined: Vec<ProjectGroup> = groups_listing(project_ident(project))?
         .into_iter()
         .filter(|group| project.local_confirmed_groups.contains(&group.name))
         .collect();
+    let profiles = applied_profiles(project);
     let group_grants =
         |slug: &String| joined.iter().any(|group| group.contexts.contains(slug));
+    let profile_grant = |slug: &String| {
+        profiles
+            .iter()
+            .find(|profile| profile.contexts.contains(slug))
+            .map(|profile| profile.name.clone())
+    };
     Ok(project
         .contexts
         .iter()
-        .filter(|slug| project.local_confirmed_contexts.contains(slug) || group_grants(slug))
+        .filter(|slug| {
+            project.local_confirmed_contexts.contains(slug)
+                || group_grants(slug)
+                || profile_grant(slug).is_some()
+        })
         .map(|slug| ProjectContextEntry {
             slug: slug.clone(),
             group: group_providing(project, slug),
+            profile: profile_grant(slug),
         })
         .collect())
 }

@@ -32,6 +32,7 @@ export const KIND_LABELS: Record<(typeof PROFILE_RESOURCE_KINDS)[number], [strin
   user_commands: ["command", "commands"],
   hooks: ["hook", "hooks"],
   rules: ["rule", "rules"],
+  contexts: ["context", "contexts"],
 };
 
 /** "2 skills · 1 rule", or an explanation when the profile provides nothing. */

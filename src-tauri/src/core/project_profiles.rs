@@ -9,8 +9,8 @@ use super::*;
 //
 // A profile is the live counterpart of a project template. It holds the same
 // library references a template holds (skills, MCP servers, providers, agents,
-// sub-agents, commands, hooks, rules) but stays attached: saving it brings
-// every attached project back in step. Stored as JSON files in
+// sub-agents, commands, hooks, rules) plus contexts, but stays attached:
+// saving it brings every attached project back in step. Stored as JSON files in
 // `~/.automatic/library/profiles/{name}.json`.
 //
 // Profiles write their references into a project's own lists in
@@ -24,6 +24,12 @@ use super::*;
 // The lists are committed but the record is not. Teammates can hold different
 // profiles under one name, and each one's record covers only their own
 // version, so the committed lists settle on the union of those versions.
+//
+// Contexts follow the same rules, with two additions. A slug in
+// `Project::contexts` is only offered to agents when this checkout applies a
+// profile that lists it (see `core::project_context_entries`), so a committed
+// slug grants nothing by itself. And groups also provide contexts, so a slug
+// either kind of provider still holds is never removed by the other.
 
 /// The canonical `file_rules` key. Profile rules are attached here, the same
 /// key the Rules tab and `apply_templates_to_project` use.
@@ -55,9 +61,16 @@ pub struct ProjectProfile {
     /// Rule machine names, attached to `file_rules["_project"]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<String>,
+    /// Context slugs, added to `Project::contexts`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contexts: Vec<String>,
     /// Author/provider metadata for profiles installed from a remote source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub _author: Option<serde_json::Value>,
+    /// Fields this version does not know, kept so a save from here does not
+    /// drop what a newer version wrote.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 // ── Default profile ──────────────────────────────────────────────────────────
@@ -287,10 +300,11 @@ pub enum ProfileResourceKind {
     UserCommand,
     Hook,
     Rule,
+    Context,
 }
 
 impl ProfileResourceKind {
-    pub const ALL: [ProfileResourceKind; 8] = [
+    pub const ALL: [ProfileResourceKind; 9] = [
         ProfileResourceKind::Skill,
         ProfileResourceKind::McpServer,
         ProfileResourceKind::Provider,
@@ -299,6 +313,7 @@ impl ProfileResourceKind {
         ProfileResourceKind::UserCommand,
         ProfileResourceKind::Hook,
         ProfileResourceKind::Rule,
+        ProfileResourceKind::Context,
     ];
 
     fn profile_list<'a>(&self, profile: &'a ProjectProfile) -> &'a Vec<String> {
@@ -311,6 +326,7 @@ impl ProfileResourceKind {
             Self::UserCommand => &profile.user_commands,
             Self::Hook => &profile.hooks,
             Self::Rule => &profile.rules,
+            Self::Context => &profile.contexts,
         }
     }
 
@@ -324,6 +340,7 @@ impl ProfileResourceKind {
             Self::UserCommand => &mut profile.user_commands,
             Self::Hook => &mut profile.hooks,
             Self::Rule => &mut profile.rules,
+            Self::Context => &mut profile.contexts,
         }
     }
 
@@ -337,6 +354,7 @@ impl ProfileResourceKind {
             Self::UserCommand => &c.user_commands,
             Self::Hook => &c.hooks,
             Self::Rule => &c.rules,
+            Self::Context => &c.contexts,
         }
     }
 
@@ -350,6 +368,7 @@ impl ProfileResourceKind {
             Self::UserCommand => &mut c.user_commands,
             Self::Hook => &mut c.hooks,
             Self::Rule => &mut c.rules,
+            Self::Context => &mut c.contexts,
         }
     }
 
@@ -364,6 +383,7 @@ impl ProfileResourceKind {
             Self::UserAgent => &mut project.user_agents,
             Self::UserCommand => &mut project.user_commands,
             Self::Hook => &mut project.hooks,
+            Self::Context => &mut project.contexts,
             Self::Rule => project
                 .file_rules
                 .entry(PROJECT_RULES_KEY.to_string())
@@ -565,7 +585,8 @@ pub fn release_profile(project: &mut Project, name: &str) -> bool {
 
 /// Drop `item` from the project because `from` no longer provides it. When
 /// another attached profile still lists the item it stays, and the record
-/// moves to that profile.
+/// moves to that profile. A context a group records also stays: the group
+/// reconcile decides about it. Keeping a slug grants nothing.
 fn release_item(
     project: &mut Project,
     loaded: &[ProjectProfile],
@@ -587,9 +608,52 @@ fn release_item(
         }
         return;
     }
+    if kind == ProfileResourceKind::Context && group_records_context(project, item) {
+        return;
+    }
 
     let list = kind.project_list_mut(project);
     list.retain(|x| !kind.same(x, item));
+}
+
+fn group_records_context(project: &Project, slug: &str) -> bool {
+    project
+        .group_context_contributions
+        .values()
+        .any(|slugs| slugs.iter().any(|s| s == slug))
+}
+
+/// Context slugs the profiles in `project.profiles` provide on this checkout,
+/// as recorded. Used by the group reconcile, which must not remove them.
+pub(crate) fn profile_recorded_contexts(project: &Project) -> Vec<String> {
+    project
+        .profile_contributions
+        .iter()
+        .filter(|(name, _)| project.profiles.contains(name))
+        .flat_map(|(_, contribution)| contribution.contexts.iter().cloned())
+        .collect()
+}
+
+/// Profiles this checkout applies, read from the library, in attach order.
+/// A name that is pending (see `core::profile_confirmation`) or whose file
+/// cannot be read is left out, so it grants nothing.
+pub(crate) fn applied_profiles(project: &Project) -> Vec<ProjectProfile> {
+    let unconfirmed = unconfirmed_profiles(project);
+    project
+        .profiles
+        .iter()
+        .filter(|name| !unconfirmed.contains(name))
+        .filter_map(|name| read_project_profile_parsed(name).ok())
+        .collect()
+}
+
+/// The first applied profile that lists context `slug`. The profile's
+/// library file decides, not the record: a repository can commit a record.
+pub fn profile_providing_context(project: &Project, slug: &str) -> Option<String> {
+    applied_profiles(project)
+        .into_iter()
+        .find(|profile| profile.contexts.iter().any(|c| c == slug))
+        .map(|profile| profile.name)
 }
 
 // ── Library maintenance ──────────────────────────────────────────────────────
@@ -748,6 +812,24 @@ mod tests {
             name: name.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_profile_without_contexts_reads_as_empty_and_keeps_unknown_fields() {
+        let temp = tempfile::tempdir().expect("home");
+        with_test_home(temp.path().to_path_buf(), || {
+            let raw = r#"{"name":"old","skills":["a"],"later":{"x":1}}"#;
+            save_project_profile("old", raw).expect("save");
+            let profile = read_project_profile_parsed("old").expect("read");
+            assert!(profile.contexts.is_empty());
+            assert_eq!(profile.extra["later"], serde_json::json!({"x": 1}));
+
+            let written = serde_json::to_string(&profile).expect("serialise");
+            assert!(!written.contains("\"contexts\""), "empty list is omitted: {written}");
+            save_project_profile("old", &written).expect("save again");
+            let again = read_project_profile_parsed("old").expect("read");
+            assert_eq!(again.extra["later"], serde_json::json!({"x": 1}));
+        });
     }
 
     fn rules(project: &Project) -> Vec<String> {

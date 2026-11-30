@@ -124,7 +124,7 @@ name?: string  — defaults to the current project
 
 ### `automatic_list_profiles`
 
-List every profile in the library. A profile is a live bundle of library references (skills, MCP servers, providers, agents, sub-agents, commands, hooks, rules). Saving a profile keeps every attached project in step.
+List every profile in the library. A profile is a live bundle of library references (skills, MCP servers, providers, agents, sub-agents, commands, hooks, rules, contexts). Saving a profile keeps every attached project in step.
 
 **When to use:** When the user wants a shared baseline applied to several projects, or asks which profiles exist.
 

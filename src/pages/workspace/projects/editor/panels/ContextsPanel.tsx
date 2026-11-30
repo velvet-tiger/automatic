@@ -2,6 +2,8 @@ import { useEffect, useState, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertTriangle, BookMarked, Check, Cloud, Layers, Plus, Search, X } from "lucide-react";
 import type { Project } from "../../types";
+import { profileLockMap } from "../../helpers";
+import { InheritedBadge, LockedRemoveButton } from "../../../../../components/ProtectionBadge";
 import { providingGroup, summariseContext, type Context, type ContextTarget } from "../../../contexts/types";
 import {
   ContextDialog,
@@ -61,8 +63,8 @@ function ContextIcon({ context, size = 15 }: { context: Context | undefined; siz
 }
 
 /**
- * The contexts this project's agents can read. Contexts a project group
- * provides show which group, and are removed from the group, not here.
+ * The contexts this project's agents can read. Contexts a project group or
+ * an attached profile provides show which one, and are removed there, not here.
  */
 export function ContextsPanel({
   project, setProject, dirty, setDirty, isCreating, selectedKey, reloadProject, onUnsavedAttach, onNavigateToGroup, onNavigateToContexts,
@@ -90,6 +92,7 @@ export function ContextsPanel({
 
   const attached = project.contexts ?? [];
   const contributions = project.group_context_contributions ?? {};
+  const profileContexts = profileLockMap(project).contexts;
   const bySlug = new Map(library.map((c) => [c.slug, c]));
 
   // A clean, saved project goes through the backend so the change lands at
@@ -164,8 +167,8 @@ export function ContextsPanel({
         <div>
           <h3 className="text-[14px] font-medium text-text-base">Contexts</h3>
           <p className="text-[12px] text-text-muted mt-0.5">
-            Reference material for this project. Agents can read a context once you attach it here or a group this
-            project joined provides it. Nothing is copied into the project.
+            Reference material for this project. Agents can read a context once you attach it here, or a group this
+            project joined or a profile it uses provides it. Nothing is copied into the project.
           </p>
         </div>
         <button onClick={() => setPicking(true)} disabled={busy} className={`${PRIMARY_BUTTON_CLASS} flex-shrink-0`}>
@@ -204,6 +207,7 @@ export function ContextsPanel({
           {attached.map((slug) => {
             const context = bySlug.get(slug);
             const group = providingGroup(contributions, slug);
+            const profile = profileContexts[slug];
             const missing = library.length > 0 && !context;
             const isPending = pending.includes(slug);
             const isIgnored = isPending && ignored.includes(slug);
@@ -235,6 +239,7 @@ export function ContextsPanel({
                     </button>
                   </>
                 )}
+                {profile && <InheritedBadge profile={profile} />}
                 {group ? (
                   <button
                     onClick={() => onNavigateToGroup?.(group)}
@@ -243,6 +248,8 @@ export function ContextsPanel({
                   >
                     <Layers size={10} /> From group: {group}
                   </button>
+                ) : profile ? (
+                  <LockedRemoveButton profile={profile} padding="p-1" />
                 ) : (
                   <button
                     onClick={() => void detach(slug)}

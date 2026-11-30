@@ -326,7 +326,7 @@ pub(crate) fn pending_profile_names(project: &Project) -> Vec<String> {
 }
 
 /// Slugs in `project.contexts` that this checkout has not confirmed and that
-/// no group it joined lists. Like [`unconfirmed_profiles`], this
+/// no group it joined or profile it applies lists. Like [`unconfirmed_profiles`], this
 /// reads the groups leniently, for a notice. What agents are offered comes
 /// from `project_context_entries`, which fails closed.
 pub(crate) fn pending_context_slugs(project: &Project) -> Vec<String> {
@@ -342,6 +342,8 @@ pub(crate) fn pending_context_slugs(project: &Project) -> Vec<String> {
     // Unknown groups grant nothing, so the slugs stay pending.
     let groups = joined_groups(project).unwrap_or_default();
     slugs.retain(|slug| !groups.iter().any(|group| group.contexts.contains(slug)));
+    let profiles = applied_profiles(project);
+    slugs.retain(|slug| !profiles.iter().any(|profile| profile.contexts.contains(slug)));
     slugs.retain(|slug| read_context(slug).is_ok());
     slugs
 }
