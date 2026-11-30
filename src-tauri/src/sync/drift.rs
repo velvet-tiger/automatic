@@ -2694,6 +2694,100 @@ mod tests {
         );
     }
 
+    /// A local server's `cwd` must be written and read back the same way, so
+    /// a synced OpenCode or Kilo project shows no drift.  Before VEL-483 the
+    /// writer dropped `cwd`.
+    ///
+    /// Kilo is seeded with a root `kilo.json`, because `collect_mcp_drift`
+    /// does not look inside `.kilo/`.
+    #[test]
+    fn opencode_dialect_drift_is_quiet_for_a_local_server_with_cwd() {
+        use crate::agent::{KiloCode, OpenCode};
+
+        let mut servers = Map::new();
+        servers.insert(
+            "local-tool".to_string(),
+            serde_json::json!({
+                "type": "stdio",
+                "command": "node",
+                "args": ["server.js"],
+                "cwd": "./tools/mcp"
+            }),
+        );
+
+        let opencode: &dyn agent::Agent = &OpenCode;
+        let kilo: &dyn agent::Agent = &KiloCode;
+        for agent_instance in [opencode, kilo] {
+            let project_dir = tempdir().unwrap();
+            if agent_instance.id() == KiloCode.id() {
+                fs::write(project_dir.path().join("kilo.json"), "{}\n").unwrap();
+            }
+            let prepared = agent::prepare_mcp_servers(agent_instance, &servers, project_dir.path());
+            let written = agent_instance
+                .write_mcp_config(project_dir.path(), &prepared)
+                .expect("write_mcp_config should succeed");
+            let on_disk = fs::read_to_string(&written).unwrap();
+            assert!(
+                on_disk.contains("\"cwd\": \"./tools/mcp\""),
+                "{}: cwd must be written:\n{on_disk}",
+                agent_instance.id()
+            );
+
+            let mut files: Vec<DriftedFile> = Vec::new();
+            collect_mcp_drift(
+                agent_instance,
+                &project_dir.path().to_path_buf(),
+                &servers,
+                &mut files,
+            );
+            assert!(
+                files.is_empty(),
+                "{}: expected no MCP drift after sync, got: {:?}",
+                agent_instance.id(),
+                files
+                    .iter()
+                    .map(|f| format!("{} ({})", f.path, f.reason))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    /// A hand-edited `cwd` is a real change and must still drift.
+    #[test]
+    fn opencode_dialect_drift_reports_a_changed_cwd() {
+        use crate::agent::OpenCode;
+
+        let mut servers = Map::new();
+        servers.insert(
+            "local-tool".to_string(),
+            serde_json::json!({ "type": "stdio", "command": "node", "cwd": "./tools/mcp" }),
+        );
+
+        let project_dir = tempdir().unwrap();
+        let prepared = agent::prepare_mcp_servers(&OpenCode, &servers, project_dir.path());
+        let written = OpenCode
+            .write_mcp_config(project_dir.path(), &prepared)
+            .expect("write_mcp_config should succeed");
+        let on_disk = fs::read_to_string(&written).unwrap();
+        fs::write(&written, on_disk.replace("./tools/mcp", "./elsewhere")).unwrap();
+
+        let mut files: Vec<DriftedFile> = Vec::new();
+        collect_mcp_drift(
+            &OpenCode,
+            &project_dir.path().to_path_buf(),
+            &servers,
+            &mut files,
+        );
+        assert!(
+            files.iter().any(|f| f.reason == "modified"),
+            "a changed cwd must drift, got: {:?}",
+            files
+                .iter()
+                .map(|f| format!("{} ({})", f.path, f.reason))
+                .collect::<Vec<_>>()
+        );
+    }
+
     fn pi_family_project(agent_id: &str, dir: &Path, content: &str) -> Project {
         Project {
             name: "pi-family".to_string(),
