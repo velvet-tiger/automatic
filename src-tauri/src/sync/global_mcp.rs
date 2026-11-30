@@ -582,6 +582,25 @@ mod tests {
     }
 
     #[test]
+    fn sse_server_is_rejected_for_antigravity_with_a_reason() {
+        let tmp = TempDir::new().unwrap();
+        with_test_home(tmp.path().to_path_buf(), || {
+            let raw = serde_json::json!({ "type": "sse", "url": "https://example.com/sse" });
+            crate::core::save_mcp_server_config("legacy", &raw.to_string()).unwrap();
+
+            let report =
+                apply_global_mcp("antigravity", vec!["legacy".to_string()]).expect("apply");
+
+            assert!(report.write.written.is_empty());
+            assert_eq!(report.rejected.len(), 1);
+            assert!(report.rejected[0].reason.contains("SSE"));
+            let status = global_mcp_status("antigravity").expect("status");
+            assert!(status.missing.is_empty(), "a rejected server is not missing");
+            assert!(!status.in_sync, "a rejected server must not read as in sync");
+        });
+    }
+
+    #[test]
     fn apply_persists_selection_and_populates_managed() {
         let tmp = TempDir::new().unwrap();
         with_test_home(tmp.path().to_path_buf(), || {

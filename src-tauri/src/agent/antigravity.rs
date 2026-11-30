@@ -29,7 +29,10 @@ use super::{discover_mcp_servers_from_json, Agent};
 ///
 /// Workspace skills: `<project>/.agents/skills/<name>/SKILL.md` ✓
 /// Global (user-installed) skills: `~/.gemini/config/skills/<name>/SKILL.md`
-///                   (not synced by Automatic — managed globally)
+///                   and, since CLI 1.5.16 / App 2.36.0, the shared
+///                   `~/.agents/skills/<name>/SKILL.md`.  When both hold a
+///                   skill of the same name, the `~/.gemini` copy wins.
+///                   (Neither is synced by Automatic — managed globally.)
 /// Built-in skills ship from `~/.gemini/antigravity/builtin/skills/` (IDE)
 /// and `~/.gemini/antigravity-cli/builtin/skills/` (CLI) — Automatic never
 /// touches either.
@@ -45,9 +48,15 @@ use super::{discover_mcp_servers_from_json, Agent};
 ///   Antigravity CLI)
 ///
 /// Both files use the `mcpServers` root key.  Stdio entries are the standard
-/// `{command, args, env}` shape with no explicit `type`.  Remote entries use
-/// **`serverUrl`** (not `url` or `httpUrl`) and may carry `headers`,
-/// `authProviderType`, `oauth`, `disabled`, and `disabledTools`.
+/// `{command, args, env}` shape with no explicit `type`.  Remote entries put
+/// the endpoint in **`serverUrl`** (the docs also accept `url`, but not
+/// `httpUrl`) and may carry `headers`, `authProviderType`, `oauth`,
+/// `disabled`, and `disabledTools`.  Automatic writes `serverUrl` and reads
+/// both.
+///
+/// Remote servers must use Streamable HTTP.  The legacy HTTP+SSE transport is
+/// not supported, so every writer leaves SSE servers out and
+/// `mcp_unsupported_reason` tells the user why.
 ///
 /// ```json
 /// {
@@ -71,6 +80,22 @@ pub struct Antigravity;
 /// Project-scope MCP config file: `<project>/.agents/mcp_config.json`.
 fn project_mcp_config_path(dir: &Path) -> PathBuf {
     dir.join(".agents").join("mcp_config.json")
+}
+
+fn is_sse(server: &Value) -> bool {
+    server.get("type").and_then(|v| v.as_str()) == Some("sse")
+}
+
+/// Render a server map into Antigravity's shape, leaving out SSE servers.
+///
+/// Antigravity reads every remote entry as Streamable HTTP, so a server that
+/// offers only SSE would be written and then fail to connect.
+fn render_antigravity_servers(servers: &Map<String, Value>) -> Map<String, Value> {
+    servers
+        .iter()
+        .filter(|(_, config)| !is_sse(config))
+        .map(|(name, config)| (name.clone(), render_antigravity_entry(config)))
+        .collect()
 }
 
 /// Render one canonical MCP entry into Antigravity's shape.
@@ -97,7 +122,8 @@ fn render_antigravity_entry(config: &Value) -> Value {
         obj.remove("enabled");
         obj.remove("timeout");
     } else {
-        // http / sse — Antigravity does not use `type`; `serverUrl` marks it.
+        // http — Antigravity does not use `type`; `serverUrl` marks it.
+        // SSE never reaches here: `render_antigravity_servers` leaves it out.
         obj.remove("type");
         obj.remove("enabled");
         obj.remove("timeout");
@@ -111,14 +137,18 @@ fn render_antigravity_entry(config: &Value) -> Value {
 
 /// Normalise one Antigravity entry back into the canonical Automatic shape.
 ///
-/// `serverUrl` → `url` with `type: "http"` (Antigravity does not distinguish
-/// http vs sse in the shape; http is the safe default).
+/// `serverUrl` → `url`, and a remote entry with no `type` gets
+/// `type: "http"`.  Antigravity accepts `url` as well as `serverUrl`, and it
+/// speaks only Streamable HTTP, so either key marks an http server.  When both
+/// keys are present, `serverUrl` wins.
 fn normalise_antigravity_entry(config: Value) -> Value {
     let Value::Object(mut obj) = config else {
         return config;
     };
     if let Some(server_url) = obj.remove("serverUrl") {
         obj.insert("url".to_string(), server_url);
+    }
+    if obj.contains_key("url") {
         obj.entry("type".to_string())
             .or_insert(Value::String("http".to_string()));
     }
@@ -162,7 +192,9 @@ impl Agent for Antigravity {
     fn mcp_note(&self) -> Option<&'static str> {
         Some(
             "Antigravity reads project MCP from .agents/mcp_config.json and global MCP from \
-             ~/.gemini/config/mcp_config.json. Environment variable interpolation is not \
+             ~/.gemini/config/mcp_config.json. Automatic leaves out legacy SSE servers because \
+             Antigravity supports only Streamable HTTP for remote servers. Environment variable \
+             interpolation is not \
              documented for either file, so any ${VAR} placeholder Automatic writes may reach \
              the child server as a literal string \u{2014} verify server env after sync.",
         )
@@ -194,6 +226,14 @@ impl Agent for Antigravity {
 
     // ── Config writing ──────────────────────────────────────────────────
 
+    fn mcp_unsupported_reason(&self, server: &Value) -> Option<String> {
+        is_sse(server).then(|| {
+            "Antigravity does not support the legacy SSE transport. Use the server's streamable \
+             HTTP URL."
+                .to_string()
+        })
+    }
+
     fn write_mcp_config(&self, dir: &Path, servers: &Map<String, Value>) -> Result<String, String> {
         let path = project_mcp_config_path(dir);
 
@@ -204,12 +244,7 @@ impl Agent for Antigravity {
             }
         }
 
-        let mut rendered = Map::new();
-        for (name, config) in servers {
-            rendered.insert(name.clone(), render_antigravity_entry(config));
-        }
-
-        let output = json!({ "mcpServers": Value::Object(rendered) });
+        let output = json!({ "mcpServers": Value::Object(render_antigravity_servers(servers)) });
         let content =
             serde_json::to_string_pretty(&output).map_err(|e| format!("JSON error: {}", e))?;
         fs::write(&path, content)
@@ -238,13 +273,10 @@ impl Agent for Antigravity {
         };
 
         // Mirror the project writer's dialect: strip type/enabled/timeout for
-        // stdio, drop `type` and rename `url` → `serverUrl` for remote.  The
-        // shared merge helper preserves every user-authored entry outside
-        // Automatic's previously-managed set.
-        let mut rendered = Map::new();
-        for (name, config) in desired {
-            rendered.insert(name.clone(), render_antigravity_entry(config));
-        }
+        // stdio, drop `type` and rename `url` → `serverUrl` for remote, and
+        // leave SSE out.  The shared merge helper preserves every
+        // user-authored entry outside Automatic's previously-managed set.
+        let rendered = render_antigravity_servers(desired);
 
         super::merge_global_mcp_entries_json(&target.path, "mcpServers", &rendered, previously_managed)
     }
@@ -436,6 +468,97 @@ mod tests {
         assert_eq!(servers["remote"]["url"].as_str().unwrap(), "https://example/mcp");
         assert_eq!(servers["remote"]["type"].as_str().unwrap(), "http");
         assert!(servers["remote"].get("serverUrl").is_none());
+    }
+
+    #[test]
+    fn test_discover_reads_url_as_an_http_server() {
+        // The docs accept `url` as well as `serverUrl`.  A hand-written `url`
+        // entry must be read as remote, not as a stdio entry with no command.
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".agents")).unwrap();
+        fs::write(
+            dir.path().join(".agents/mcp_config.json"),
+            r#"{
+              "mcpServers": {
+                "plain": { "url": "https://example/mcp" },
+                "both":  { "url": "https://ignored/mcp", "serverUrl": "https://kept/mcp" }
+              }
+            }"#,
+        )
+        .unwrap();
+
+        let servers = Antigravity.discover_mcp_servers(dir.path());
+        assert_eq!(servers["plain"]["url"].as_str().unwrap(), "https://example/mcp");
+        assert_eq!(servers["plain"]["type"].as_str().unwrap(), "http");
+        assert_eq!(servers["both"]["url"].as_str().unwrap(), "https://kept/mcp");
+        assert_eq!(servers["both"]["type"].as_str().unwrap(), "http");
+    }
+
+    #[test]
+    fn test_discover_leaves_stdio_entries_without_a_type() {
+        let entry = normalise_antigravity_entry(json!({"command": "srv"}));
+        assert!(entry.get("type").is_none());
+        assert!(entry.get("url").is_none());
+    }
+
+    #[test]
+    fn test_sse_server_is_unsupported_with_a_reason() {
+        let reason = Antigravity
+            .mcp_unsupported_reason(&json!({"type": "sse", "url": "https://example/sse"}))
+            .expect("SSE must be refused");
+        assert!(reason.contains("SSE"), "{reason}");
+
+        assert!(Antigravity
+            .mcp_unsupported_reason(&json!({"type": "http", "url": "https://example/mcp"}))
+            .is_none());
+        assert!(Antigravity
+            .mcp_unsupported_reason(&json!({"command": "srv"}))
+            .is_none());
+    }
+
+    #[test]
+    fn test_project_write_leaves_sse_servers_out() {
+        let dir = tempdir().unwrap();
+        let mut servers = Map::new();
+        servers.insert(
+            "legacy".to_string(),
+            json!({"type": "sse", "url": "https://example/sse"}),
+        );
+        servers.insert(
+            "modern".to_string(),
+            json!({"type": "http", "url": "https://example/mcp"}),
+        );
+
+        Antigravity.write_mcp_config(dir.path(), &servers).unwrap();
+
+        let content = fs::read_to_string(dir.path().join(".agents/mcp_config.json")).unwrap();
+        let parsed: Value = serde_json::from_str(&content).unwrap();
+        assert!(parsed["mcpServers"].get("legacy").is_none(), "{content}");
+        assert_eq!(
+            parsed["mcpServers"]["modern"]["serverUrl"].as_str().unwrap(),
+            "https://example/mcp"
+        );
+    }
+
+    #[test]
+    fn test_global_write_leaves_sse_servers_out() {
+        let _home = crate::core::temp_test_home();
+        let mut desired = Map::new();
+        desired.insert(
+            "legacy".to_string(),
+            json!({"type": "sse", "url": "https://example/sse"}),
+        );
+        desired.insert("local".to_string(), json!({"command": "srv"}));
+
+        let report = Antigravity
+            .write_global_mcp_config(&desired, &[])
+            .expect("global write");
+        assert!(!report.written.contains(&"legacy".to_string()), "{report:?}");
+
+        let path = Antigravity.global_mcp_target().unwrap().path;
+        let parsed: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        assert!(parsed["mcpServers"].get("legacy").is_none());
+        assert_eq!(parsed["mcpServers"]["local"]["command"].as_str().unwrap(), "srv");
     }
 
     #[test]
