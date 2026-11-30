@@ -147,6 +147,20 @@ pub fn reveal_library_item(app: tauri::AppHandle, kind: String, name: String) ->
         .map_err(|e| format!("the file manager could not open it: {}", e))
 }
 
+/// Open one skill's folder in a named skill source, for the Skills page
+/// source badges. The backend resolves the path from the source id and name.
+#[tauri::command]
+pub fn open_skill_source_dir(app: tauri::AppHandle, source: String, name: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let dir = core::resolve_skill_source_dir(&source, &name)?;
+    let dir = dir
+        .to_str()
+        .ok_or_else(|| format!("the folder path for '{}' is not valid UTF-8", name))?;
+    app.opener()
+        .open_path(dir, None::<&str>)
+        .map_err(|e| format!("the file manager could not open it: {}", e))
+}
+
 // ── Directory / File Pickers ──────────────────────────────────────────────────
 
 /// Open a native folder-picker dialog and return the selected path.

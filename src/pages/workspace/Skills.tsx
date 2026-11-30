@@ -7,7 +7,6 @@ import { LineNumberedTextarea } from "../../components/LineNumberedTextarea";
 import { AuthorSection, type AuthorDescriptor } from "../../components/AuthorPanel";
 import { handleExternalLinkClick } from "../../lib/externalLinks";
 import { invoke } from "@tauri-apps/api/core";
-import { openPath } from "@tauri-apps/plugin-opener";
 import { ask } from "@tauri-apps/plugin-dialog";
 import {
   trackSkillCreated,
@@ -1135,14 +1134,9 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                     onClick={async (e) => {
                       e.stopPropagation();
                       try {
-                        const sources = await invoke<{ id: string; path: string }[]>("list_skill_directories");
-                        const source = sources.find(s => s.id === src);
-                        if (source) {
-                          const skillDir = `${source.path}/${skill.name}`;
-                          await openPath(skillDir);
-                        }
-                      } catch (err) {
-                        console.error("Failed to open skill directory:", err);
+                        await invoke("open_skill_source_dir", { source: src, name: skill.name });
+                      } catch (err: unknown) {
+                        setError(`Could not open the ${label} folder for '${skill.name}': ${String(err)}`);
                       }
                     }}
                     className="px-1.5 py-0.5 rounded bg-bg-base/50 text-[10px] text-text-muted hover:bg-brand/20 hover:text-brand transition-colors"

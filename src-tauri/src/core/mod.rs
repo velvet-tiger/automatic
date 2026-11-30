@@ -104,7 +104,7 @@ pub use groups::*;
 pub use hooks::*;
 pub use instructions::*;
 pub use integrations::*;
-pub use library_item_paths::{resolve_library_item_path, LibraryItemKind};
+pub use library_item_paths::{resolve_library_item_path, resolve_skill_source_dir, LibraryItemKind};
 pub use mcp_docker::*;
 pub use mcp_scope::*;
 pub use mcp_usage::*;

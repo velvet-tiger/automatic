@@ -62,6 +62,23 @@ fn resolve_skill_dir(name: &str) -> Result<PathBuf, String> {
     Err(format!("Skill '{}' was not found on disk", name))
 }
 
+/// Return a skill's folder inside one named skill source (`library`,
+/// `agents`, `claude`, or an agent id from `get_all_skill_sources`). Used by
+/// the Skills page source badges, which open one specific copy. Errors when
+/// the name is invalid, the source is unknown, or that source has no copy.
+pub fn resolve_skill_source_dir(source_id: &str, name: &str) -> Result<PathBuf, String> {
+    if !is_valid_skill_name(name) {
+        return Err(format!("Invalid skill name '{}'", name));
+    }
+    for source in get_all_skill_sources().iter().filter(|s| s.id == source_id) {
+        let dir = contained_child(&PathBuf::from(&source.path), name)?;
+        if dir.join("SKILL.md").exists() {
+            return Ok(dir);
+        }
+    }
+    Err(format!("Skill '{}' was not found in source '{}'", name, source_id))
+}
+
 fn resolve_subagent_file(name: &str) -> Result<PathBuf, String> {
     if !is_valid_agent_machine_name(name) {
         return Err(format!("Invalid agent name '{}'", name));
@@ -143,6 +160,23 @@ mod tests {
 
         let resolved = resolve_library_item_path(LibraryItemKind::Skill, "ext-skill").unwrap();
         assert_eq!(resolved, dir);
+    }
+
+    #[test]
+    fn resolves_a_skill_in_the_named_source_only() {
+        let _home = temp_test_home();
+        let lib = get_library_skills_dir().unwrap().join("both");
+        write(&lib.join("SKILL.md"), "---\nname: both\n---\n");
+        let ext = crate::core::paths::get_agents_skills_dir().unwrap().join("both");
+        write(&ext.join("SKILL.md"), "---\nname: both\n---\n");
+
+        assert_eq!(resolve_skill_source_dir("library", "both").unwrap(), lib);
+        assert_eq!(resolve_skill_source_dir("agents", "both").unwrap(), ext);
+        assert!(resolve_skill_source_dir("claude", "both").is_err());
+        assert!(resolve_skill_source_dir("nope", "both").is_err());
+        for name in ["../both", "..", "/etc", "a/b", "a\\b", ".hidden"] {
+            assert!(resolve_skill_source_dir("library", name).is_err(), "'{}'", name);
+        }
     }
 
     #[test]
