@@ -358,6 +358,7 @@ const CLAUDE_CODE_EVENTS: &[&str] = &[
     "SessionEnd",
     "UserPromptSubmit",
     "UserPromptExpansion",
+    "PreSkillShellCommand",
     "Stop",
     "StopFailure",
     "PreToolUse",
@@ -442,13 +443,17 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn hook_events_declares_all_thirty_three_events_including_message_display_and_model_switch() {
+    fn hook_events_declares_all_thirty_four_events_including_pre_skill_shell_command() {
         let events = ClaudeCode.hook_events();
         assert_eq!(
             events.len(),
-            33,
-            "expected 33 documented Claude Code hook events, found {}",
+            34,
+            "expected 34 documented Claude Code hook events, found {}",
             events.len()
+        );
+        assert!(
+            events.contains(&"PreSkillShellCommand"),
+            "PreSkillShellCommand is documented but missing from CLAUDE_CODE_EVENTS"
         );
         assert!(
             events.contains(&"MessageDisplay"),
