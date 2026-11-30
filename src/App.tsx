@@ -41,6 +41,7 @@ import TaskLog from "./components/TaskLog";
 import { UpdateProvider } from "./contexts/UpdateContext";
 import UpdateToast from "./components/UpdateToast";
 import SettingsFileBanner from "./components/SettingsFileBanner";
+import WhatsNewModal from "./components/WhatsNewModal";
 import RemoteInstallDialog from "./components/RemoteInstallDialog";
 import WorkspaceSidebar from "./components/WorkspaceSidebar";
 import Featured from "./pages/community/Featured";
@@ -467,6 +468,7 @@ function App() {
         onCancel={wizardIsReopen ? () => { setShowWizard(false); setWizardIsReopen(false); } : undefined}
       />
     )}
+    <WhatsNewModal enabled={showWizard === false} />
     <RemoteInstallDialog
       isOpen={deepLinkInstall !== null}
       repo={deepLinkInstall?.repo ?? ""}
