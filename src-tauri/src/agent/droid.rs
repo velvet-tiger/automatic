@@ -17,8 +17,9 @@ use super::{discover_mcp_servers_from_json, Agent};
 ///
 /// Project-level MCP servers are stored in `.factory/mcp.json` under the
 /// `mcpServers` key.  User-level servers live in `~/.factory/mcp.json`.
-/// Each entry explicitly includes `"type": "stdio"` or `"type": "http"` —
-/// unlike most other agents which omit `type` for stdio entries.
+/// Each entry explicitly includes `"type": "stdio"`, `"type": "http"` or
+/// `"type": "sse"`, unlike most other agents which omit `type` for stdio
+/// entries.
 ///
 /// Format example:
 /// ```json
@@ -112,23 +113,7 @@ impl Agent for Droid {
         let mut droid_servers = Map::new();
 
         for (name, config) in servers {
-            let transport = config
-                .get("type")
-                .and_then(|v| v.as_str())
-                .unwrap_or("stdio");
-
-            let mut server = config.clone();
-            if let Some(obj) = server.as_object_mut() {
-                // Droid distinguishes stdio vs http via "type" field
-                if transport == "stdio" {
-                    obj.insert("type".to_string(), json!("stdio"));
-                    obj.remove("enabled");
-                    obj.remove("timeout");
-                } else {
-                    obj.insert("type".to_string(), json!("http"));
-                }
-            }
-            droid_servers.insert(name.clone(), server);
+            droid_servers.insert(name.clone(), render_droid_server(config));
         }
 
         let output = json!({ "mcpServers": Value::Object(droid_servers) });
@@ -165,26 +150,9 @@ impl Agent for Droid {
             return Err("Home directory not available for Droid global MCP write".to_string());
         };
 
-        // Mirror the project writer: Droid distinguishes transports with an
-        // explicit `"type": "stdio"` or `"type": "http"` on every entry.
         let mut rendered = Map::new();
         for (name, config) in desired {
-            let transport = config
-                .get("type")
-                .and_then(|v| v.as_str())
-                .unwrap_or("stdio");
-
-            let mut server = config.clone();
-            if let Some(obj) = server.as_object_mut() {
-                if transport == "stdio" {
-                    obj.insert("type".to_string(), json!("stdio"));
-                    obj.remove("enabled");
-                    obj.remove("timeout");
-                } else {
-                    obj.insert("type".to_string(), json!("http"));
-                }
-            }
-            rendered.insert(name.clone(), server);
+            rendered.insert(name.clone(), render_droid_server(config));
         }
 
         super::merge_global_mcp_entries_json(&target.path, "mcpServers", &rendered, previously_managed)
@@ -224,10 +192,97 @@ impl Agent for Droid {
     }
 }
 
-/// Normalise Droid's explicit "type" field to Automatic's canonical format.
-/// Droid uses `"type": "stdio"` and `"type": "http"` explicitly.
-fn normalise_import(config: Value) -> Value {
-    // Droid's format is close to canonical — just pass through.
+/// Render one canonical server entry in Droid's `mcp.json` form.
+///
+/// Droid documents `type` as `"stdio" | "http" | "sse"`
+/// (<https://docs.factory.com/cli/configuration/mcp>).  `sse` is the legacy
+/// HTTP+SSE transport and must stay `sse`: a server that offers only the SSE
+/// endpoint fails to connect when written as Streamable HTTP.  Every other
+/// remote transport is written as `http`.  Every entry carries an explicit
+/// `type`, although Droid would default a missing one to `stdio`.
+fn render_droid_server(config: &Value) -> Value {
+    let transport = config
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("stdio");
+
+    let mut server = config.clone();
+    if let Some(obj) = server.as_object_mut() {
+        match transport {
+            "stdio" => {
+                obj.insert("type".to_string(), json!("stdio"));
+                obj.remove("enabled");
+                obj.remove("timeout");
+            }
+            "sse" => {
+                obj.insert("type".to_string(), json!("sse"));
+                write_droid_oauth_scopes(obj);
+            }
+            _ => {
+                obj.insert("type".to_string(), json!("http"));
+                write_droid_oauth_scopes(obj);
+            }
+        }
+    }
+    server
+}
+
+/// Rename Automatic's canonical `oauth.scope` to Droid's `oauth.scopes`.
+///
+/// Automatic stores the RFC 6749 space-separated `scope` string.  Droid
+/// documents `oauth.scopes` as `string[]`, so the string is split on
+/// whitespace.  A blank scope writes no `scopes` key.  `clientId`,
+/// `clientSecret` and `callbackPort` share Droid's spelling and pass through.
+///
+/// Droid also requires `oauth.authorizationServerIssuer` whenever `clientId`
+/// or `clientSecret` is set.  Automatic's canonical form has no such field,
+/// so nothing is written for it: a value the user adds by hand in the
+/// registry entry passes through unchanged.
+fn write_droid_oauth_scopes(server: &mut Map<String, Value>) {
+    let Some(Value::Object(oauth)) = server.get_mut("oauth") else {
+        return;
+    };
+    let Some(scope) = oauth.remove("scope") else {
+        return;
+    };
+    let Some(scope) = scope.as_str() else {
+        // Not the canonical string form; keep it rather than guess.
+        oauth.insert("scope".to_string(), scope);
+        return;
+    };
+    let scopes: Vec<Value> = scope
+        .split_whitespace()
+        .map(|s| Value::String(s.to_string()))
+        .collect();
+    if !scopes.is_empty() {
+        oauth.insert("scopes".to_string(), Value::Array(scopes));
+    }
+}
+
+/// Normalise a Droid entry to Automatic's canonical format.
+///
+/// Droid's `type` values (`stdio`, `http`, `sse`) are already canonical.  The
+/// only rename is [`write_droid_oauth_scopes`] undone: an `oauth.scopes`
+/// array of strings becomes the space-separated `oauth.scope`.  The sync
+/// engine saves discovered entries over the registry, so without this the
+/// next sync would store Droid's spelling and other writers would lose the
+/// scope.  Any other `scopes` shape is not Droid's documented form and is
+/// left as found.
+fn normalise_import(mut config: Value) -> Value {
+    let Some(Value::Object(oauth)) = config.get_mut("oauth") else {
+        return config;
+    };
+    let joined: Option<Vec<String>> = match oauth.get("scopes") {
+        Some(Value::Array(items)) if !items.is_empty() => items
+            .iter()
+            .map(|v| v.as_str().map(str::to_string))
+            .collect(),
+        _ => None,
+    };
+    if let Some(scopes) = joined {
+        oauth.remove("scopes");
+        oauth.insert("scope".to_string(), Value::String(scopes.join(" ")));
+    }
     config
 }
 
@@ -352,6 +407,113 @@ mod tests {
         assert_eq!(
             parsed["mcpServers"]["linear"]["type"].as_str().unwrap(),
             "http"
+        );
+    }
+
+    #[test]
+    fn test_write_sse_keeps_sse_type() {
+        let mut servers = Map::new();
+        servers.insert(
+            "legacy".to_string(),
+            json!({"type":"sse","url":"https://example.com/sse"}),
+        );
+        let dir = tempdir().unwrap();
+        Droid.write_mcp_config(dir.path(), &servers).unwrap();
+
+        let content = fs::read_to_string(dir.path().join(".factory/mcp.json")).unwrap();
+        let parsed: Value = serde_json::from_str(&content).unwrap();
+        assert_eq!(parsed["mcpServers"]["legacy"]["type"], "sse");
+    }
+
+    #[test]
+    fn test_sse_round_trips_through_discovery() {
+        let mut servers = Map::new();
+        servers.insert(
+            "legacy".to_string(),
+            json!({"type":"sse","url":"https://example.com/sse"}),
+        );
+        let dir = tempdir().unwrap();
+        Droid.write_mcp_config(dir.path(), &servers).unwrap();
+
+        let discovered = Droid.discover_mcp_servers(dir.path());
+        assert_eq!(discovered["legacy"], servers["legacy"]);
+    }
+
+    fn oauth_servers() -> Map<String, Value> {
+        let mut s = Map::new();
+        s.insert(
+            "remote".to_string(),
+            json!({"type":"http","url":"https://api.example.com/mcp","oauth":{"clientId":"c","scope":"read write","callbackPort":8787}}),
+        );
+        s
+    }
+
+    #[test]
+    fn test_oauth_scope_written_as_scopes_array() {
+        let dir = tempdir().unwrap();
+        Droid.write_mcp_config(dir.path(), &oauth_servers()).unwrap();
+
+        let content = fs::read_to_string(dir.path().join(".factory/mcp.json")).unwrap();
+        let parsed: Value = serde_json::from_str(&content).unwrap();
+        assert_eq!(
+            parsed["mcpServers"]["remote"]["oauth"],
+            json!({"clientId":"c","scopes":["read","write"],"callbackPort":8787})
+        );
+    }
+
+    #[test]
+    fn test_oauth_scope_round_trips_to_canonical_scope() {
+        let dir = tempdir().unwrap();
+        Droid.write_mcp_config(dir.path(), &oauth_servers()).unwrap();
+
+        let discovered = Droid.discover_mcp_servers(dir.path());
+        assert_eq!(discovered["remote"], oauth_servers()["remote"]);
+    }
+
+    #[test]
+    fn test_sse_oauth_scope_written_as_scopes_array() {
+        let mut servers = Map::new();
+        servers.insert(
+            "legacy".to_string(),
+            json!({"type":"sse","url":"https://example.com/sse","oauth":{"scope":"read"}}),
+        );
+        let dir = tempdir().unwrap();
+        Droid.write_mcp_config(dir.path(), &servers).unwrap();
+
+        let content = fs::read_to_string(dir.path().join(".factory/mcp.json")).unwrap();
+        let parsed: Value = serde_json::from_str(&content).unwrap();
+        assert_eq!(parsed["mcpServers"]["legacy"]["oauth"], json!({"scopes":["read"]}));
+    }
+
+    #[test]
+    fn test_blank_oauth_scope_writes_no_scopes() {
+        let mut servers = Map::new();
+        servers.insert(
+            "remote".to_string(),
+            json!({"type":"http","url":"https://x/mcp","oauth":{"clientId":"c","scope":"  "}}),
+        );
+        let dir = tempdir().unwrap();
+        Droid.write_mcp_config(dir.path(), &servers).unwrap();
+
+        let content = fs::read_to_string(dir.path().join(".factory/mcp.json")).unwrap();
+        let parsed: Value = serde_json::from_str(&content).unwrap();
+        assert_eq!(parsed["mcpServers"]["remote"]["oauth"], json!({"clientId":"c"}));
+    }
+
+    #[test]
+    fn test_hand_written_scopes_array_is_read_as_canonical() {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".factory")).unwrap();
+        fs::write(
+            dir.path().join(".factory/mcp.json"),
+            r#"{"mcpServers":{"remote":{"type":"http","url":"https://x/mcp","oauth":{"clientId":"c","authorizationServerIssuer":"https://auth.x","scopes":["a","b"]}}}}"#,
+        )
+        .unwrap();
+
+        let discovered = Droid.discover_mcp_servers(dir.path());
+        assert_eq!(
+            discovered["remote"]["oauth"],
+            json!({"clientId":"c","authorizationServerIssuer":"https://auth.x","scope":"a b"})
         );
     }
 
