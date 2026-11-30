@@ -321,6 +321,7 @@ pub fn run() {
             list_groups,
             read_group,
             save_group,
+            rename_group,
             join_group,
             delete_group,
             set_group_agents_edit_across_group,

@@ -2,8 +2,9 @@ use crate::core;
 
 use super::project_sweeps::{
     ensure_not_being_deleted, hold_library_writes, queue_sweep, run_delete_and_wait,
+    run_sweep_and_wait,
 };
-use super::projects::reconcile_group_profiles_for_projects;
+use super::projects::{reconcile_group_profiles_for_projects, rename_group_in_projects};
 use super::writable_folders::refresh_writable_folders;
 
 // ── Project Groups ────────────────────────────────────────────────────────────
@@ -79,6 +80,31 @@ pub fn delete_group(name: &str) -> Result<(), String> {
             Ok(())
         },
     )
+}
+
+/// Rename a group. Every checkout that joined it stays joined, and the
+/// contexts and profiles it provides stay with its members. Refused for an
+/// empty name or one another group has, ignoring case. A failure before the
+/// group file moves leaves the old group as it was.
+#[tauri::command(async)]
+pub fn rename_group(old_name: &str, new_name: &str) -> Result<(), String> {
+    ensure_not_being_deleted(&format!("group:{old_name}"), old_name)?;
+    let (old, new) = (old_name.to_string(), new_name.to_string());
+    run_sweep_and_wait(format!("renamed group {new}"), move |progress| {
+        let members = core::group_member_idents(&old);
+        core::rename_group(&old, &new)?;
+        rename_group_in_projects(&old, &new, progress);
+        // The records already moved, so these change nothing unless a member
+        // was out of step before the rename.
+        let writes = hold_library_writes();
+        if let Err(e) = core::reconcile_group_contexts_for_projects(&members) {
+            progress.report_failure(&format!("group {new}"), e);
+        }
+        drop(writes);
+        reconcile_group_profiles_for_projects(&members, progress);
+        refresh_writable_folders(&members, progress);
+        Ok(())
+    })
 }
 
 /// Join a group that already lists this checkout through a shared `id`, so

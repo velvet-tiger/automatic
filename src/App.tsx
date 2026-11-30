@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import { applyTheme, getStoredTheme } from "./lib/theme";
+import { groupRenamedIn } from "./lib/groupEvents";
 import { SidebarThemeSwitcher } from "./components/SidebarThemeSwitcher";
 import { ProfileProvider } from "./contexts/ProfileContext";
 import { useCurrentUser } from "./contexts/ProfileContext";
@@ -210,6 +211,17 @@ function App() {
 
   // ── Group filter for Projects page ────────────────────────────────────────
   const [activeGroupFilter, setActiveGroupFilter] = useState<string | null>(null);
+
+  // A renamed group stays the active filter under its new name.
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const renamed = groupRenamedIn(event);
+      if (!renamed) return;
+      setActiveGroupFilter((current) => (current === renamed.from ? renamed.to : current));
+    };
+    window.addEventListener("groups-updated", handler);
+    return () => window.removeEventListener("groups-updated", handler);
+  }, []);
 
   // ── Currently open project (drives sidebar active-project highlighting) ────
   // Holds the project's local_key; names are display-only.

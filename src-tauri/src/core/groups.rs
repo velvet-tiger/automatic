@@ -171,6 +171,168 @@ pub fn delete_group(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `name` can be given to a group by a rename: ASCII letters, digits,
+/// spaces, hyphens and underscores, starting with a letter or digit and not
+/// ending in a space. This is the rule the group editor applies on create.
+/// ASCII only, so the case-insensitive clash check in [`rename_group`] finds
+/// every name a case-folding filesystem would treat as the same file.
+pub fn is_valid_new_group_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let starts_well = chars.next().is_some_and(|c| c.is_ascii_alphanumeric());
+    starts_well
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+        && !name.ends_with(' ')
+}
+
+/// Rename group `old` to `new`: its file, and every checkout's record that
+/// it joined the group. Group members are stored by project `id`, so the
+/// member list does not change. The group-provided records inside each
+/// project are moved by [`rename_group_in_project`], which the caller runs
+/// over the projects afterwards.
+///
+/// Refused for a name that fails [`is_valid_new_group_name`], and for a name
+/// another group already has, ignoring case. A case-only rename of the group
+/// itself is allowed. If any step fails, the joins are moved back and the
+/// old group file is left as it was.
+pub fn rename_group(old: &str, new: &str) -> Result<(), String> {
+    if !is_valid_name(old) {
+        return Err("Invalid group name".into());
+    }
+    if new.trim().is_empty() {
+        return Err("Enter a name for the group.".into());
+    }
+    if !is_valid_new_group_name(new) {
+        return Err(
+            "A group name may only contain letters, numbers, spaces, hyphens and underscores, \
+             and must start with a letter or number."
+                .into(),
+        );
+    }
+    if old == new {
+        return Ok(());
+    }
+
+    let _writes = super::hold_library_writes();
+    let groups_dir = get_groups_dir()?;
+    let old_path = group_path(&groups_dir, old);
+    if fs::symlink_metadata(&old_path).is_err() {
+        return Err(format!("Group '{}' not found", old));
+    }
+    // Members stay as stored (project ids), not as display keys.
+    let mut group = read_stored_group(&old_path, old)?;
+    if let Some(existing) = list_groups()?
+        .into_iter()
+        .find(|name| name != old && name.eq_ignore_ascii_case(new))
+    {
+        return Err(format!("A group named '{}' already exists", existing));
+    }
+    group.name = new.to_string();
+    group.updated_at = chrono::Utc::now().to_rfc3339();
+
+    let failures = rename_group_decisions(old, new);
+    if !failures.is_empty() {
+        undo_group_decisions(old, new);
+        let failed: Vec<String> =
+            failures.iter().map(|(project, error)| format!("'{}': {}", project, error)).collect();
+        return Err(format!(
+            "Group '{}' was not renamed. Could not update the group joins of {}",
+            old,
+            failed.join("; ")
+        ));
+    }
+    if let Err(e) = move_group_file(&groups_dir, old, &group) {
+        undo_group_decisions(old, new);
+        return Err(format!("Group '{}' was not renamed: {}", old, e));
+    }
+    Ok(())
+}
+
+/// Move the joins back after a rename step failed. A pointer that cannot be
+/// moved back names a group that does not exist, which grants nothing.
+fn undo_group_decisions(old: &str, new: &str) {
+    for (project, error) in rename_group_decisions(new, old) {
+        eprintln!("groups rename: could not restore the group joins of '{}': {}", project, error);
+    }
+}
+
+/// Write `group` under its new name and remove the file for `old`. The new
+/// file is created only if nothing is at its path, so a name a case-folding
+/// filesystem treats as an existing file is refused, not overwritten. A
+/// case-only rename of the same group renames the file in place instead.
+fn move_group_file(groups_dir: &PathBuf, old: &str, group: &ProjectGroup) -> Result<(), String> {
+    use std::io::Write;
+
+    let old_path = group_path(groups_dir, old);
+    let new_path = group_path(groups_dir, &group.name);
+    let pretty = serde_json::to_string_pretty(group).map_err(|e| e.to_string())?;
+
+    if old.eq_ignore_ascii_case(&group.name) {
+        fs::rename(&old_path, &new_path)
+            .map_err(|e| format!("Could not rename the group file: {}", e))?;
+        if let Err(e) = fs::write(&new_path, &pretty) {
+            if let Err(back) = fs::rename(&new_path, &old_path) {
+                eprintln!("groups rename: could not move '{}' back: {}", old, back);
+            }
+            return Err(format!("Could not write the group file: {}", e));
+        }
+        return Ok(());
+    }
+
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&new_path)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                format!("A group named '{}' already exists", group.name)
+            }
+            _ => format!("Could not create the group file: {}", e),
+        })?;
+    let written = file.write_all(pretty.as_bytes()).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(e) = written {
+        remove_new_group_file(&new_path);
+        return Err(format!("Could not write the group file: {}", e));
+    }
+    if let Err(e) = fs::remove_file(&old_path) {
+        remove_new_group_file(&new_path);
+        return Err(format!("Could not remove the old group file: {}", e));
+    }
+    Ok(())
+}
+
+fn remove_new_group_file(path: &std::path::Path) {
+    if let Err(e) = fs::remove_file(path) {
+        eprintln!("groups rename: could not remove {}: {}", path.display(), e);
+    }
+}
+
+/// Move what `project` records under group `old` to `new`: the contexts and
+/// profiles the group provides. An entry `new` already records is kept once.
+/// Only touches the in-memory project. Returns `true` when anything changed.
+pub fn rename_group_in_project(project: &mut Project, old: &str, new: &str) -> bool {
+    if old == new {
+        return false;
+    }
+    let mut changed = false;
+    for records in [
+        &mut project.group_context_contributions,
+        &mut project.group_profile_contributions,
+    ] {
+        let Some(entries) = records.remove(old) else {
+            continue;
+        };
+        let target = records.entry(new.to_string()).or_default();
+        for entry in entries {
+            if !target.contains(&entry) {
+                target.push(entry);
+            }
+        }
+        changed = true;
+    }
+    changed
+}
+
 /// Return all groups that contain the project `ident` names (a `local_key`,
 /// an `id`, or a name only one project has), with members as stored
 /// (project ids). A group lists the project when it holds its `id`, or a
@@ -656,6 +818,34 @@ mod tests {
     }
 
     // ── remove_project_from_all_groups ───────────────────────────────────────
+
+    #[test]
+    fn rename_in_project_moves_and_merges_group_records() {
+        let mut project = Project::default();
+        project.group_context_contributions.insert("old".into(), vec!["a".into(), "b".into()]);
+        project.group_context_contributions.insert("new".into(), vec!["b".into()]);
+        project.group_profile_contributions.insert("old".into(), vec!["p".into()]);
+        project.group_profile_contributions.insert("other".into(), vec!["q".into()]);
+
+        assert!(rename_group_in_project(&mut project, "old", "new"));
+
+        assert_eq!(project.group_context_contributions.len(), 1);
+        assert_eq!(project.group_context_contributions["new"], vec!["b", "a"]);
+        assert_eq!(project.group_profile_contributions["new"], vec!["p"]);
+        assert_eq!(project.group_profile_contributions["other"], vec!["q"]);
+        assert!(!rename_group_in_project(&mut project, "old", "new"), "nothing left to move");
+        assert!(!rename_group_in_project(&mut project, "new", "new"));
+    }
+
+    #[test]
+    fn new_group_names_follow_the_editor_rule() {
+        for good in ["team", "Team 2", "a-b_c", "9lives"] {
+            assert!(is_valid_new_group_name(good), "{good}");
+        }
+        for bad in ["", " team", "team ", "-team", "a/b", "a.b", "caf\u{e9}", "po\u{17f}t"] {
+            assert!(!is_valid_new_group_name(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn remove_strips_project_from_every_group_that_lists_it() {
