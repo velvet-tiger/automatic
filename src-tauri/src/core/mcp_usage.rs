@@ -210,26 +210,74 @@ pub fn mcp_server_connection_of(config: &Value) -> McpServerConnection {
 /// log line; the editor reports it when it is opened. A file that cannot be
 /// read at all is an error.
 pub fn list_mcp_server_connections() -> Result<BTreeMap<String, McpServerConnection>, String> {
-    let dir = get_mcp_servers_dir()?;
+    Ok(list_raw_mcp_server_configs()?
+        .into_iter()
+        .map(|(name, config)| (name, mcp_server_connection_of(&config)))
+        .collect())
+}
+
+/// Every stored server config as written on disk, keyed by name. Env values
+/// stay encrypted. Errors and left-out files are as for
+/// [`list_mcp_server_connections`].
+pub fn list_raw_mcp_server_configs() -> Result<BTreeMap<String, Value>, String> {
     let mut out = BTreeMap::new();
     for name in list_mcp_server_configs()? {
         if !is_valid_name(&name) {
             continue;
         }
-        let path = dir.join(format!("{}.json", name));
-        let raw = match std::fs::read_to_string(&path) {
-            Ok(raw) => raw,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(format!("MCP server '{}' could not be read: {}", name, e)),
-        };
-        match serde_json::from_str::<Value>(&raw) {
-            Ok(config) => {
-                out.insert(name, mcp_server_connection_of(&config));
+        match read_raw_mcp_server_config(&name) {
+            Ok(Some(config)) => {
+                out.insert(name, config);
             }
-            Err(e) => eprintln!("[automatic] MCP server '{name}' was left out of the connection list: {e}"),
+            Ok(None) => {}
+            Err(RawReadError::Unreadable(e)) => return Err(e),
+            Err(RawReadError::InvalidJson(e)) => {
+                eprintln!("[automatic] MCP server '{name}' was left out of the connection list: {e}")
+            }
         }
     }
     Ok(out)
+}
+
+/// Why a stored server config could not be read raw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RawReadError {
+    /// The file is there and could not be read.
+    Unreadable(String),
+    /// The file is not valid JSON.
+    InvalidJson(String),
+}
+
+impl std::fmt::Display for RawReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RawReadError::Unreadable(e) | RawReadError::InvalidJson(e) => f.write_str(e),
+        }
+    }
+}
+
+/// One stored server config as written on disk, or `None` when no config is
+/// stored under `name`. Env values stay encrypted, so the keychain is never
+/// asked for the key.
+pub fn read_raw_mcp_server_config(name: &str) -> Result<Option<Value>, RawReadError> {
+    if !is_valid_name(name) {
+        return Err(RawReadError::Unreadable(format!("Invalid server name '{}'", name)));
+    }
+    let dir = get_mcp_servers_dir().map_err(RawReadError::Unreadable)?;
+    let path = dir.join(format!("{}.json", name));
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(RawReadError::Unreadable(format!(
+                "MCP server '{}' could not be read: {}",
+                name, e
+            )))
+        }
+    };
+    serde_json::from_str::<Value>(&raw)
+        .map(Some)
+        .map_err(|e| RawReadError::InvalidJson(format!("MCP server '{}' is not valid JSON: {}", name, e)))
 }
 
 #[cfg(test)]

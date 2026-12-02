@@ -279,6 +279,8 @@ pub fn run() {
             list_accepted_mcp_scope_ids,
             get_mcp_server_usage,
             list_mcp_server_connections,
+            list_mcp_server_local_status,
+            check_mcp_server_connections,
             attach_mcp_server_to_project,
             detach_mcp_server_from_project,
             add_mcp_server_to_profile,
