@@ -23,8 +23,10 @@ pub struct McpOAuthTokenStatus {
 /// that reference this server so the proxy config is written immediately.
 #[tauri::command]
 pub async fn authorize_mcp_server(server_name: String, mcp_url: String) -> Result<String, String> {
-    let token = crate::oauth::authorize_server(&server_name, &mcp_url).await?;
+    let token = crate::oauth::authorize_server(&server_name, &mcp_url).await;
+    // A failed sign-in may still have changed what is stored.
     core::invalidate_connection_status(&server_name);
+    let token = token?;
     // Storing a token flips the rendered config from direct-entry to a
     // local `mcp-proxy` stub, so global assignments must re-emit too.
     crate::commands::mcp_servers::queue_mcp_server_sweep(&server_name);
@@ -126,10 +128,13 @@ fn token_status_of(outcome: &core::ProbeOutcome) -> McpOAuthTokenStatus {
 #[tauri::command]
 pub fn revoke_mcp_oauth_token(server_name: String) -> Result<(), String> {
     let url = saved_url(&server_name)?;
+    let revoked = crate::proxy::delete_legacy_oauth_secrets(&server_name)
+        .and_then(|()| crate::proxy::delete_oauth_credentials(&server_name, &url))
+        .and_then(|()| crate::proxy::delete_oauth_token(&server_name, &url));
+    // After the deletes, whether or not they all worked, so a list check that
+    // read the token before them cannot keep its "Signed in".
     core::invalidate_connection_status(&server_name);
-    crate::proxy::delete_legacy_oauth_secrets(&server_name)?;
-    crate::proxy::delete_oauth_credentials(&server_name, &url)?;
-    crate::proxy::delete_oauth_token(&server_name, &url)
+    revoked
 }
 
 /// The saved URL of a server, which its OAuth secrets are filed under.
@@ -316,6 +321,30 @@ mod tests {
             assert!(crate::proxy::load_oauth_credentials(server, URL).is_err());
             assert_eq!(crate::proxy::has_oauth_token(server, URL), Ok(false));
         });
+    }
+
+    #[test]
+    fn revoke_drops_the_cached_connection_status_whether_or_not_it_works() {
+        let server = "revoke-test-status-fixture";
+        with_saved_server(server, || {
+            let cached = || core::cached_connection_statuses().contains_key(server);
+
+            crate::proxy::store_oauth_token(server, URL, "access-token").unwrap();
+            core::remember_test_connection_status(server);
+            revoke_mcp_oauth_token(server.to_string()).unwrap();
+            assert!(!cached(), "after a revoke that worked");
+
+            // Nothing is stored now, so this revoke fails after its deletes.
+            core::remember_test_connection_status(server);
+            assert!(revoke_mcp_oauth_token(server.to_string()).is_err());
+            assert!(!cached(), "after a revoke that failed");
+        });
+    }
+
+    #[test]
+    fn a_redirect_does_not_validate_the_token() {
+        let status = token_status_of(&outcome(302, ""));
+        assert!(!status.valid && !status.revoked);
     }
 
     #[test]

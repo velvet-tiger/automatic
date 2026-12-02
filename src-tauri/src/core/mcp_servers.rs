@@ -715,9 +715,6 @@ pub fn rename_mcp_server_config(old_name: &str, new_name: &str) -> Result<Vec<St
     if is_builtin_mcp_server(old_name) {
         return Err("Built-in servers cannot be renamed".into());
     }
-    super::invalidate_connection_status(old_name);
-    super::invalidate_connection_status(new_name);
-
     let dir = get_mcp_servers_dir()?;
     let old_path = dir.join(format!("{}.json", old_name));
     let new_path = dir.join(format!("{}.json", new_name));
@@ -755,6 +752,10 @@ pub fn rename_mcp_server_config(old_name: &str, new_name: &str) -> Result<Vec<St
     if let StoredUrl::Known(Some(url)) = url {
         crate::proxy::move_oauth_secrets(old_name, new_name, &url);
     }
+    // After the file and the secrets have moved, so a check that ran in
+    // between cannot keep its answer.
+    super::invalidate_connection_status(old_name);
+    super::invalidate_connection_status(new_name);
 
     remove_recently_added("mcp_servers", old_name);
 

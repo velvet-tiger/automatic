@@ -18,6 +18,11 @@ struct StatusEvent<'a> {
     result: &'a McpConnectionStatus,
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct DoneEvent {
+    run_id: u64,
+}
+
 /// What [`check_mcp_server_connections`] returns at once.
 #[derive(Debug, Serialize)]
 pub struct McpConnectionCheck {
@@ -26,6 +31,9 @@ pub struct McpConnectionCheck {
     /// The servers being checked now. Each gets a `mcp-connection-status`
     /// event, unless it changes while it is checked.
     pub checking: Vec<String>,
+    /// The run that checks them. Its `mcp-connection-status-done` event
+    /// carries this id. `None` when nothing is checked.
+    pub run_id: Option<u64>,
 }
 
 /// The status of every stored server that the list can show at once.
@@ -43,9 +51,9 @@ pub fn list_mcp_server_local_status() -> Result<BTreeMap<String, McpConnectionSt
 /// server when `force` is set.
 ///
 /// Results arrive as `mcp-connection-status` events with `{ name, result }`,
-/// then one `mcp-connection-status-done`. Only one run happens at a time. A
-/// call during a run asks that run to go round again for what is due, so a
-/// server invalidated by a sign-in during the run is still checked.
+/// then one `mcp-connection-status-done` with `{ run_id }`. Only one run
+/// happens at a time. A call during a run asks that run to go round again,
+/// forced if this call is, and gets that run's id.
 #[tauri::command]
 pub async fn check_mcp_server_connections(
     app: AppHandle,
@@ -58,33 +66,46 @@ pub async fn check_mcp_server_connections(
         return Ok(McpConnectionCheck {
             statuses,
             checking: Vec::new(),
+            run_id: None,
         });
     }
 
-    let Some(run) = core::connection_check_runs().try_start() else {
-        core::request_connection_check_rerun();
-        return Ok(McpConnectionCheck {
-            statuses,
-            checking: due,
-        });
+    let runs = core::connection_check_runs();
+    let run = match core::admit_connection_check(runs, force) {
+        core::CheckAdmission::Started(run) => run,
+        core::CheckAdmission::Joined { run_id } => {
+            return Ok(McpConnectionCheck {
+                statuses,
+                checking: due,
+                run_id: Some(run_id),
+            })
+        }
     };
 
+    let run_id = run.id();
     let checking = due.clone();
     let result_app = app.clone();
     tauri::async_runtime::spawn(core::run_connection_check_rounds(
-        due,
+        runs,
         run,
+        due,
+        core::probe_server_check(),
+        core::connection_checks_due,
         move |name, result| {
             if let Err(e) = result_app.emit(STATUS_EVENT, StatusEvent { name, result }) {
                 eprintln!("[automatic] could not report the status of MCP server '{name}': {e}");
             }
         },
-        move || {
-            if let Err(e) = app.emit(DONE_EVENT, ()) {
+        move |run_id| {
+            if let Err(e) = app.emit(DONE_EVENT, DoneEvent { run_id }) {
                 eprintln!("[automatic] could not report the end of the MCP server checks: {e}");
             }
         },
     ));
 
-    Ok(McpConnectionCheck { statuses, checking })
+    Ok(McpConnectionCheck {
+        statuses,
+        checking,
+        run_id: Some(run_id),
+    })
 }

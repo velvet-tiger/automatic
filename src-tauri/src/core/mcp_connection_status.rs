@@ -14,7 +14,10 @@
 //! tested without a network or a keychain.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -44,6 +47,9 @@ pub const MAX_CONCURRENT_PROBES: usize = 4;
 
 /// The most response body a probe keeps, in characters.
 const BODY_SNIPPET_CHARS: usize = 2000;
+
+/// The most response body a probe reads, in bytes.
+const BODY_READ_LIMIT: usize = 8 * 1024;
 
 /// What the list says about one server's connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -207,10 +213,13 @@ pub fn has_authorization_header(config: &Value) -> bool {
 
 /// The status a probe's response stands for.
 ///
-/// `has_refresh_token` matters only when the server refused a bearer token:
-/// the proxy refreshes the token on its next use, so the token counts as
-/// expired, not rejected. A server error or an unexpected status never
-/// counts as "sign in needed". The probe could not tell.
+/// `has_refresh_token` matters only when the server refused a bearer token
+/// with 401 or 403: the proxy refreshes the token on its next use after
+/// those, so the token counts as expired, not rejected. A refusal that only
+/// the body states comes with another status, which the proxy does not
+/// refresh on, so it counts as rejected. A server error, a redirect or an
+/// unexpected status never counts as "sign in needed". The probe could not
+/// tell.
 pub fn classify_probe(
     outcome: &ProbeOutcome,
     auth: ProbeAuth,
@@ -227,26 +236,38 @@ pub fn classify_probe(
         return match auth {
             ProbeAuth::Bearer => live(S::SignedIn, "The server accepted the stored OAuth token."),
             ProbeAuth::ConfiguredHeader => {
-                live(S::ApiKey, "The server accepted the configured Authorization header.")
+                live(S::ApiKey, "The server accepted the configured headers.")
             }
             ProbeAuth::Anonymous => live(S::Open, "The server answered without credentials."),
         };
     }
 
-    let refused = code == 401 || code == 403 || (auth == ProbeAuth::Bearer && body_says_token_refused(&outcome.body));
+    if (300..400).contains(&code) {
+        return McpConnectionStatus::live(
+            S::CheckFailed,
+            Some(format!(
+                "The server answered with a redirect (HTTP {}). Automatic does not follow it, so the credentials stay with this URL. Check the server's URL.",
+                code
+            )),
+            checked_at,
+        );
+    }
+
+    let status_refused = code == 401 || code == 403;
+    let refused = status_refused || (auth == ProbeAuth::Bearer && body_says_token_refused(&outcome.body));
     if refused {
         return match auth {
-            ProbeAuth::Bearer if has_refresh_token => live(
+            ProbeAuth::Bearer if has_refresh_token && status_refused => live(
                 S::TokenExpired,
                 "The server refused the stored token. The proxy refreshes it the next time an agent connects.",
             ),
             ProbeAuth::Bearer => live(
                 S::TokenRejected,
-                "The server refused the stored token, and there is no refresh token. Sign in again.",
+                "The server refused the stored token, and the proxy will not refresh it. Sign in again.",
             ),
             ProbeAuth::ConfiguredHeader => live(
                 S::TokenRejected,
-                "The server refused the configured Authorization header.",
+                "The server refused the configured headers.",
             ),
             ProbeAuth::Anonymous if code == 401 && outcome.www_authenticate => {
                 live(S::SignInNeeded, "The server asks for sign-in.")
@@ -340,9 +361,10 @@ pub fn bearer_header(token: &str) -> Result<HeaderMap, String> {
 /// Send one MCP `initialize` request to `url` (or open the event stream of a
 /// legacy SSE server) and report what came back.
 ///
-/// `headers` are sent as given, so they carry any credentials. A success body
-/// is not read: it may be an event stream that never ends. An error body is
-/// read, up to [`BODY_SNIPPET_CHARS`].
+/// `headers` are sent as given, so they carry any credentials. Redirects are
+/// not followed, so they reach `url` only. A success body is not read: it
+/// may be an event stream that never ends. An error body is read, up to
+/// [`BODY_READ_LIMIT`] bytes and [`BODY_SNIPPET_CHARS`] characters.
 ///
 /// A response that opened a session is followed by a best-effort `DELETE`
 /// with the session id, so the probe does not leave a session open on the
@@ -356,8 +378,12 @@ pub async fn probe_mcp_endpoint(
     headers: HeaderMap,
     timeout: Duration,
 ) -> Result<ProbeOutcome, String> {
+    // Redirects are not followed. The headers carry credentials, and a
+    // redirect could hand them to another host. The same client sends the
+    // session DELETE.
     let client = reqwest::Client::builder()
         .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| format!("failed to build HTTP client: {}", e))?;
 
@@ -383,8 +409,7 @@ pub async fn probe_mcp_endpoint(
         drop(response);
         String::new()
     } else {
-        let text = response.text().await.unwrap_or_default();
-        text.chars().take(BODY_SNIPPET_CHARS).collect()
+        read_body_snippet(response).await
     };
 
     if let Some(session_id) = &session_id {
@@ -397,6 +422,26 @@ pub async fn probe_mcp_endpoint(
         body,
         session_id,
     })
+}
+
+/// The start of a response body, read chunk by chunk and never more than
+/// [`BODY_READ_LIMIT`] bytes, so a server cannot make a probe buffer a large
+/// body. A read that fails part way keeps what arrived.
+async fn read_body_snippet(mut response: reqwest::Response) -> String {
+    let mut bytes: Vec<u8> = Vec::new();
+    while bytes.len() < BODY_READ_LIMIT {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let room = BODY_READ_LIMIT - bytes.len();
+                bytes.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            }
+            Ok(None) | Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&bytes)
+        .chars()
+        .take(BODY_SNIPPET_CHARS)
+        .collect()
 }
 
 fn initialize_request() -> Value {
@@ -536,6 +581,13 @@ fn remember_connection_status(name: &str, generation: u64, status: &McpConnectio
         .unwrap_or(false)
 }
 
+/// Test support: leave a live "Open" result cached for `name`.
+#[cfg(test)]
+pub(crate) fn remember_test_connection_status(name: &str) {
+    let status = McpConnectionStatus::live(McpConnectionState::Open, None, unix_now());
+    assert!(remember_connection_status(name, status_generation(name), &status));
+}
+
 /// Drop the live result for `name`, so the next list check probes it again.
 /// Call it whenever a server's config or credentials change.
 pub fn invalidate_connection_status(name: &str) {
@@ -544,54 +596,118 @@ pub fn invalidate_connection_status(name: &str) {
     }
 }
 
-/// Allows one run of live checks at a time.
+/// Runs of live checks: one at a time, each with an id, and the requests
+/// that arrive while one is in progress.
 #[derive(Debug, Default)]
-pub struct CheckRunGuard {
+pub struct CheckRuns {
     running: AtomicBool,
+    rerun: AtomicBool,
+    rerun_force: AtomicBool,
+    current_id: AtomicU64,
+    next_id: AtomicU64,
 }
 
 /// Held while a run of live checks is in progress. Dropping it ends the run.
 #[derive(Debug)]
 pub struct CheckRun<'a> {
-    guard: &'a CheckRunGuard,
+    runs: &'a CheckRuns,
+    id: u64,
 }
 
-impl CheckRunGuard {
+impl CheckRun<'_> {
+    /// The id the run's results and its done event carry.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+}
+
+impl CheckRuns {
     pub const fn new() -> Self {
         Self {
             running: AtomicBool::new(false),
+            rerun: AtomicBool::new(false),
+            rerun_force: AtomicBool::new(false),
+            current_id: AtomicU64::new(0),
+            next_id: AtomicU64::new(0),
         }
     }
 
-    /// Start a run, or `None` when one is already in progress.
+    /// Start a run with a new id, or `None` when one is already in progress.
     pub fn try_start(&self) -> Option<CheckRun<'_>> {
+        let id = self.next_id.fetch_add(1, Ordering::AcqRel) + 1;
+        self.resume(id)
+    }
+
+    /// Take the run up again as `id`, or `None` when another run holds it.
+    fn resume(&self, id: u64) -> Option<CheckRun<'_>> {
         self.running
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .ok()
-            .map(|_| CheckRun { guard: self })
+            .ok()?;
+        self.current_id.store(id, Ordering::Release);
+        Some(CheckRun { runs: self, id })
+    }
+
+    /// The id of the run in progress, or of the last one.
+    pub fn current_id(&self) -> u64 {
+        self.current_id.load(Ordering::Acquire)
+    }
+
+    /// Ask the run in progress to go round again before it ends. A forced
+    /// request makes that round check every remote server.
+    pub fn request_rerun(&self, force: bool) {
+        if force {
+            self.rerun_force.store(true, Ordering::Release);
+        }
+        self.rerun.store(true, Ordering::Release);
+    }
+
+    /// Whether a rerun was asked for, and if so whether it is forced. Clears
+    /// the request.
+    fn take_rerun(&self) -> Option<bool> {
+        self.rerun
+            .swap(false, Ordering::AcqRel)
+            .then(|| self.rerun_force.swap(false, Ordering::AcqRel))
     }
 }
 
 impl Drop for CheckRun<'_> {
     fn drop(&mut self) {
-        self.guard.running.store(false, Ordering::Release);
+        self.runs.running.store(false, Ordering::Release);
     }
 }
 
-/// The guard for the app's own runs of live checks.
-pub fn connection_check_runs() -> &'static CheckRunGuard {
-    static GUARD: CheckRunGuard = CheckRunGuard::new();
-    &GUARD
+/// The app's own runs of live checks.
+pub fn connection_check_runs() -> &'static CheckRuns {
+    static RUNS: CheckRuns = CheckRuns::new();
+    &RUNS
 }
 
-/// Set when a check was asked for while a run was in progress. The run
-/// then goes round again for whatever is due, so a server invalidated by a
-/// sign-in during the run is checked before the run ends.
-static RERUN_REQUESTED: AtomicBool = AtomicBool::new(false);
+/// What became of a request for a live check.
+#[derive(Debug)]
+pub enum CheckAdmission {
+    /// No run was in progress. The caller starts this one.
+    Started(CheckRun<'static>),
+    /// A run was in progress. It goes round again for the request before
+    /// it ends, and its done event carries `run_id`.
+    Joined { run_id: u64 },
+}
 
-/// Ask the run in progress to go round again before it ends.
-pub fn request_connection_check_rerun() {
-    RERUN_REQUESTED.store(true, Ordering::Release);
+/// Start a run, or hand the request to the run in progress.
+///
+/// The run may end between the first attempt and the request, so a second
+/// attempt follows it. Without that, a request made just as a run ended
+/// would never be served.
+pub fn admit_connection_check(runs: &'static CheckRuns, force: bool) -> CheckAdmission {
+    if let Some(run) = runs.try_start() {
+        return CheckAdmission::Started(run);
+    }
+    runs.request_rerun(force);
+    match runs.try_start() {
+        Some(run) => CheckAdmission::Started(run),
+        None => CheckAdmission::Joined {
+            run_id: runs.current_id(),
+        },
+    }
 }
 
 fn unix_now() -> u64 {
@@ -688,45 +804,77 @@ pub fn connection_checks_due(force: bool) -> Result<Vec<String>, String> {
 
 // ── Running live checks ──────────────────────────────────────────────────────
 
+/// Checks one server: its live status, or `None` to report nothing.
+pub type ServerCheck =
+    Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Option<McpConnectionStatus>> + Send>> + Send + Sync>;
+
+/// The real check: a probe of the server as stored now.
+pub fn probe_server_check() -> ServerCheck {
+    Arc::new(|name: String| Box::pin(async move { check_server(&name).await }))
+}
+
 /// Check `first`, then go round again while a rerun was asked for, and call
-/// `on_done` once at the end. `run` is held until then, so no other run
-/// starts.
-pub async fn run_connection_check_rounds<F, D>(
-    first: Vec<String>,
+/// `on_done` with the run's id once at the end. `due` gives the names for
+/// each later round; its argument says whether the request was forced.
+///
+/// The run is released before the last look for a request, and taken up
+/// again if one came in. A request made between the last round and the
+/// release would otherwise be lost: it found the run still going, so it
+/// started nothing itself.
+pub async fn run_connection_check_rounds<Due, F, D>(
+    runs: &'static CheckRuns,
     run: CheckRun<'static>,
+    first: Vec<String>,
+    check: ServerCheck,
+    due: Due,
     on_result: F,
     on_done: D,
 ) where
+    Due: Fn(bool) -> Result<Vec<String>, String> + Send,
     F: Fn(&str, &McpConnectionStatus) + Send + Sync + 'static,
-    D: FnOnce() + Send + 'static,
+    D: FnOnce(u64) + Send + 'static,
 {
-    let on_result = std::sync::Arc::new(on_result);
+    let id = run.id();
+    let on_result = Arc::new(on_result);
+    let mut held = Some(run);
     let mut names = first;
     loop {
-        run_connection_checks(names, on_result.clone()).await;
-        if !RERUN_REQUESTED.swap(false, Ordering::AcqRel) {
-            break;
-        }
-        names = match connection_checks_due(false) {
-            Ok(names) if !names.is_empty() => names,
-            Ok(_) => break,
-            Err(e) => {
-                eprintln!("[automatic] MCP connection checks stopped: {e}");
-                break;
+        run_connection_checks(names, check.clone(), on_result.clone()).await;
+        let force = match runs.take_rerun() {
+            Some(force) => force,
+            None => {
+                drop(held.take());
+                match runs.take_rerun() {
+                    None => break,
+                    Some(force) => match runs.resume(id) {
+                        Some(run) => {
+                            held.replace(run);
+                            force
+                        }
+                        None => {
+                            // Another run started and will serve it.
+                            runs.request_rerun(force);
+                            break;
+                        }
+                    },
+                }
             }
         };
+        names = due(force).unwrap_or_else(|e| {
+            eprintln!("[automatic] MCP connection checks could not list the servers: {e}");
+            Vec::new()
+        });
     }
-    drop(run);
-    on_done();
+    drop(held);
+    on_done(id);
 }
 
-/// Probe each server in `names`, at most [`MAX_CONCURRENT_PROBES`] at once,
+/// Check each server in `names`, at most [`MAX_CONCURRENT_PROBES`] at once,
 /// store each result, and pass it to `on_result` as it arrives.
 ///
-/// Keychain and file reads run on the blocking pool. A server that was
-/// deleted or changed to stdio since `names` was made is skipped. So is a
-/// result for a server that changed while it was being checked.
-pub async fn run_connection_checks<F>(names: Vec<String>, on_result: std::sync::Arc<F>)
+/// A server for which `check` reports nothing is skipped. So is a result for
+/// a server that changed while it was being checked.
+pub async fn run_connection_checks<F>(names: Vec<String>, check: ServerCheck, on_result: Arc<F>)
 where
     F: Fn(&str, &McpConnectionStatus) + Send + Sync + 'static,
 {
@@ -736,9 +884,10 @@ where
         while running.len() < MAX_CONCURRENT_PROBES {
             let Some(name) = pending.next() else { break };
             let on_result = on_result.clone();
+            let check = check.clone();
             running.spawn(async move {
                 let generation = status_generation(&name);
-                if let Some(status) = check_server(&name).await {
+                if let Some(status) = check(name.clone()).await {
                     if remember_connection_status(&name, generation, &status) {
                         on_result(&name, &status);
                     }
@@ -820,6 +969,9 @@ fn plan_probe(name: &str) -> Result<Option<ProbePlan>, String> {
 
     let token_present = crate::proxy::oauth_token_presence(name, &url, StoreRead::Background)
         .map_err(|e| format!("Could not check the keychain for a token: {}", e))?;
+    // With a token, sync routes the server through the OAuth proxy, which
+    // sends the bearer token and nothing else. The probe sends what the
+    // agents will send.
     let (auth, headers) = if token_present {
         match crate::proxy::load_oauth_token_if_present(name, &url)
             .map_err(|e| format!("Could not read the stored token: {}", e))?
@@ -827,8 +979,8 @@ fn plan_probe(name: &str) -> Result<Option<ProbePlan>, String> {
             Some(token) => (ProbeAuth::Bearer, bearer_header(&token)?),
             None => (ProbeAuth::Anonymous, HeaderMap::new()),
         }
-    } else if has_authorization_header(&raw) {
-        (ProbeAuth::ConfiguredHeader, configured_headers(name)?)
+    } else if has_configured_headers(&raw) {
+        (ProbeAuth::ConfiguredHeader, configured_headers(name, &raw)?)
     } else {
         (ProbeAuth::Anonymous, HeaderMap::new())
     };
@@ -840,23 +992,59 @@ fn plan_probe(name: &str) -> Result<Option<ProbePlan>, String> {
     }))
 }
 
-/// A server's configured headers, with `${NAME}` references filled in from
-/// its env values and then from this process's environment.
+/// Whether a stored config sets any header. Any header may carry a
+/// credential, such as `X-API-Key`, so the probe sends them all.
+pub fn has_configured_headers(config: &Value) -> bool {
+    config
+        .get("headers")
+        .and_then(Value::as_object)
+        .is_some_and(|headers| headers.values().any(Value::is_string))
+}
+
+/// A server's configured headers, filled in as [`fill_configured_headers`]
+/// does.
 ///
-/// The config is read with its env values decrypted, so this is only done
-/// for a server that sends its own `Authorization` header. A reference that
-/// cannot be filled is an error: sending the header half-filled would make
-/// the server refuse it, and the list would wrongly call the key rejected.
-fn configured_headers(name: &str) -> Result<HeaderMap, String> {
-    let raw = super::read_mcp_server_config(name)?;
-    let config: Value =
-        serde_json::from_str(&raw).map_err(|e| format!("Invalid config for '{}': {}", name, e))?;
+/// `raw` is the config as stored. Env values are encrypted there, so when a
+/// header references one the config is read again with its env values
+/// decrypted. That needs the env-encryption key, so it is done only then.
+fn configured_headers(name: &str, raw: &Value) -> Result<HeaderMap, String> {
+    if !headers_reference_env(raw) {
+        return fill_configured_headers(raw);
+    }
+    let decrypted = super::read_mcp_server_config(name)?;
+    let config: Value = serde_json::from_str(&decrypted)
+        .map_err(|e| format!("Invalid config for '{}': {}", name, e))?;
+    fill_configured_headers(&config)
+}
+
+fn headers_reference_env(config: &Value) -> bool {
+    use crate::agent::HeaderValuePart;
+    config
+        .get("headers")
+        .and_then(Value::as_object)
+        .is_some_and(|headers| {
+            headers.values().filter_map(Value::as_str).any(|value| {
+                crate::agent::parse_header_value(value)
+                    .iter()
+                    .any(|part| matches!(part, HeaderValuePart::EnvReference(_)))
+            })
+        })
+}
+
+/// The headers of `config`, with each `${NAME}` reference filled in from the
+/// config's own `env` values.
+///
+/// Nothing is filled from this process's environment. That holds whatever
+/// the app was started with, and none of it is meant for the server. A
+/// reference the config's env does not set is an error, reported as "Not
+/// checked": agents fill it from their own shell, which Automatic cannot
+/// see, and a half-filled header would make the server refuse it.
+pub fn fill_configured_headers(config: &Value) -> Result<HeaderMap, String> {
     let env = config.get("env").and_then(Value::as_object);
     let lookup = |var: &str| -> Option<String> {
         env.and_then(|env| env.get(var))
             .and_then(Value::as_str)
             .map(str::to_string)
-            .or_else(|| std::env::var(var).ok())
     };
 
     let mut headers = HeaderMap::new();
@@ -867,7 +1055,7 @@ fn configured_headers(name: &str) -> Result<HeaderMap, String> {
         let Some(value) = value.as_str() else { continue };
         let filled = fill_header_value(value, &lookup).map_err(|var| {
             format!(
-                "Not checked: the '{}' header uses ${{{}}}, which Automatic cannot read. Agents read it from your shell.",
+                "Not checked: the '{}' header uses ${{{}}}, which is not set in this server's env. Agents read it from your shell.",
                 key, var
             )
         })?;
@@ -984,6 +1172,14 @@ mod tests {
             (405, false, "", ConfiguredHeader, false, S::CheckFailed),
             // A body that mentions a bad token only counts for a bearer token.
             (400, false, "invalid_token", Anonymous, false, S::CheckFailed),
+            // The proxy refreshes only on 401 or 403, so a refusal stated in
+            // the body alone is rejected even with a refresh token.
+            (400, false, "invalid_token", Bearer, true, S::TokenRejected),
+            (403, false, "", ConfiguredHeader, false, S::TokenRejected),
+            // A redirect is not followed and says nothing about sign-in.
+            (302, true, "", Anonymous, false, S::CheckFailed),
+            (307, false, "", Bearer, true, S::CheckFailed),
+            (301, false, "", ConfiguredHeader, false, S::CheckFailed),
         ];
         for (i, (code, www, body, auth, refresh, want)) in cases.into_iter().enumerate() {
             let status = classify_probe(&outcome(code, www, body), auth, refresh, 42);
@@ -1017,6 +1213,38 @@ mod tests {
         assert!(has_authorization_header(&with));
         assert!(!has_authorization_header(&other));
         assert!(!has_authorization_header(&serde_json::json!({})));
+    }
+
+    #[test]
+    fn any_configured_header_is_sent() {
+        let api_key = serde_json::json!({ "headers": { "X-Api-Key": "k", "X-Other": "o" } });
+        assert!(has_configured_headers(&api_key));
+        assert!(!has_configured_headers(&serde_json::json!({ "headers": {} })));
+        assert!(!has_configured_headers(&serde_json::json!({})));
+
+        let headers = fill_configured_headers(&api_key).expect("headers");
+        assert_eq!(headers.get("x-api-key").unwrap(), "k");
+        assert_eq!(headers.get("x-other").unwrap(), "o");
+    }
+
+    #[test]
+    fn header_references_fill_only_from_the_servers_env() {
+        let config = serde_json::json!({
+            "headers": { "X-Api-Key": "${API_KEY}" },
+            "env": { "API_KEY": "from-env" }
+        });
+        let headers = fill_configured_headers(&config).expect("headers");
+        assert_eq!(headers.get("x-api-key").unwrap(), "from-env");
+
+        // HOME is set in this process, and must not be sent to a server.
+        assert!(std::env::var("HOME").is_ok());
+        let leaky = serde_json::json!({ "headers": { "Authorization": "Bearer ${HOME}" } });
+        let err = fill_configured_headers(&leaky).expect_err("not filled from the process");
+        assert!(err.starts_with("Not checked"), "{err}");
+        assert!(err.contains("${HOME}"), "{err}");
+
+        assert!(headers_reference_env(&leaky));
+        assert!(!headers_reference_env(&serde_json::json!({ "headers": { "A": "plain" } })));
     }
 
     #[test]
@@ -1118,8 +1346,166 @@ mod tests {
     }
 
     #[test]
+    fn a_request_during_a_run_joins_it_and_a_later_one_starts_a_run() {
+        static RUNS: CheckRuns = CheckRuns::new();
+        let run = match admit_connection_check(&RUNS, false) {
+            CheckAdmission::Started(run) => run,
+            CheckAdmission::Joined { .. } => panic!("nothing was running"),
+        };
+        let id = run.id();
+        match admit_connection_check(&RUNS, true) {
+            CheckAdmission::Joined { run_id } => assert_eq!(run_id, id),
+            CheckAdmission::Started(_) => panic!("a run is in progress"),
+        }
+        assert_eq!(RUNS.take_rerun(), Some(true), "the forced request is kept");
+        assert_eq!(RUNS.take_rerun(), None);
+        drop(run);
+
+        match admit_connection_check(&RUNS, false) {
+            CheckAdmission::Started(next) => assert!(next.id() > id),
+            CheckAdmission::Joined { .. } => panic!("the first run ended"),
+        }
+    }
+
+    /// A check that records how many run at once and answers `Open`.
+    fn counting_check(
+        current: Arc<std::sync::atomic::AtomicUsize>,
+        peak: Arc<std::sync::atomic::AtomicUsize>,
+        seen: Arc<Mutex<Vec<String>>>,
+    ) -> ServerCheck {
+        Arc::new(move |name: String| {
+            let (current, peak, seen) = (current.clone(), peak.clone(), seen.clone());
+            Box::pin(async move {
+                let now = current.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                seen.lock().unwrap().push(name);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                current.fetch_sub(1, Ordering::SeqCst);
+                Some(McpConnectionStatus::live(S::Open, None, 1))
+            })
+        })
+    }
+
+    #[tokio::test]
+    async fn checks_run_at_most_four_at_a_time() {
+        use std::sync::atomic::AtomicUsize;
+        let (current, peak) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let reported = Arc::new(Mutex::new(Vec::new()));
+        let names: Vec<String> = (0..10).map(|i| format!("rounds-limit-fixture-{i}")).collect();
+
+        let sink = reported.clone();
+        run_connection_checks(
+            names.clone(),
+            counting_check(current, peak.clone(), seen.clone()),
+            Arc::new(move |name: &str, _: &McpConnectionStatus| sink.lock().unwrap().push(name.to_string())),
+        )
+        .await;
+
+        assert_eq!(peak.load(Ordering::SeqCst), MAX_CONCURRENT_PROBES);
+        let mut reported = reported.lock().unwrap().clone();
+        reported.sort();
+        let mut expected = names;
+        expected.sort();
+        assert_eq!(reported, expected);
+    }
+
+    #[tokio::test]
+    async fn a_rerun_requested_during_a_round_runs_before_done() {
+        use std::sync::atomic::AtomicUsize;
+        static RUNS: CheckRuns = CheckRuns::new();
+        let run = RUNS.try_start().expect("start");
+        let id = run.id();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let check = counting_check(
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+            seen.clone(),
+        );
+        // The first server's check asks for a forced rerun, as a "Check now"
+        // during the run would.
+        let request: ServerCheck = Arc::new(move |name: String| {
+            if name == "rounds-rerun-fixture-a" {
+                assert!(matches!(
+                    admit_connection_check(&RUNS, true),
+                    CheckAdmission::Joined { .. }
+                ));
+            }
+            check(name)
+        });
+        let due_calls = Arc::new(Mutex::new(Vec::new()));
+        let due_log = due_calls.clone();
+        let done = Arc::new(Mutex::new(Vec::new()));
+        let done_log = done.clone();
+
+        run_connection_check_rounds(
+            &RUNS,
+            run,
+            vec!["rounds-rerun-fixture-a".to_string()],
+            request,
+            move |force| {
+                due_log.lock().unwrap().push(force);
+                Ok(vec!["rounds-rerun-fixture-b".to_string()])
+            },
+            |_: &str, _: &McpConnectionStatus| {},
+            move |run_id| done_log.lock().unwrap().push(run_id),
+        )
+        .await;
+
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec!["rounds-rerun-fixture-a".to_string(), "rounds-rerun-fixture-b".to_string()]
+        );
+        assert_eq!(*due_calls.lock().unwrap(), vec![true], "the rerun keeps the force");
+        assert_eq!(*done.lock().unwrap(), vec![id], "one done event, for this run");
+        assert!(RUNS.try_start().is_some(), "the run was released");
+    }
+
+    #[test]
+    fn a_released_run_resumes_only_when_no_other_run_started() {
+        static RUNS: CheckRuns = CheckRuns::new();
+        let first = RUNS.try_start().expect("start");
+        let id = first.id();
+        drop(first);
+        let other = RUNS.try_start().expect("another run");
+        assert!(RUNS.resume(id).is_none());
+        drop(other);
+        let resumed = RUNS.resume(id).expect("resume");
+        assert_eq!(RUNS.current_id(), id);
+        drop(resumed);
+    }
+
+    #[test]
+    fn saving_renaming_and_deleting_a_server_drop_its_status() {
+        let home = tempfile::tempdir().expect("tempdir");
+        crate::core::with_test_home(home.path().to_path_buf(), || {
+            let config = serde_json::json!({ "type": "http", "url": "https://inv.example/mcp" }).to_string();
+            let remember = |name: &str| {
+                assert!(remember_connection_status(name, status_generation(name), &live(S::Open, 1)));
+            };
+            let cached = |name: &str| cached_connection_statuses().contains_key(name);
+
+            crate::core::save_mcp_server_config("invalidate-save-fixture", &config).expect("save");
+            remember("invalidate-save-fixture");
+            crate::core::save_mcp_server_config("invalidate-save-fixture", &config).expect("save again");
+            assert!(!cached("invalidate-save-fixture"), "save");
+
+            remember("invalidate-save-fixture");
+            remember("invalidate-renamed-fixture");
+            crate::core::rename_mcp_server_config("invalidate-save-fixture", "invalidate-renamed-fixture")
+                .expect("rename");
+            assert!(!cached("invalidate-save-fixture"), "rename, old name");
+            assert!(!cached("invalidate-renamed-fixture"), "rename, new name");
+
+            remember("invalidate-renamed-fixture");
+            crate::core::delete_mcp_server_config("invalidate-renamed-fixture").expect("delete");
+            assert!(!cached("invalidate-renamed-fixture"), "delete");
+        });
+    }
+
+    #[test]
     fn only_one_run_at_a_time() {
-        let guard = CheckRunGuard::new();
+        let guard = CheckRuns::new();
         let first = guard.try_start().expect("first run starts");
         assert!(guard.try_start().is_none(), "a second run is refused");
         drop(first);
@@ -1292,6 +1678,56 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(3));
         assert!(error.contains("did not answer in time"), "{error}");
         assert_eq!(unreachable_status(&error, 0).state, S::Unreachable);
+    }
+
+    #[tokio::test]
+    async fn probe_does_not_follow_a_redirect() {
+        let elsewhere = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let target = format!("http://{}/steal", elsewhere.local_addr().expect("addr"));
+        let response: &'static str = Box::leak(
+            format!("HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\n\r\n").into_boxed_str(),
+        );
+        let (url, _server) = serve_once(response).await;
+
+        let outcome = probe(&url, bearer_header("secret").unwrap()).await.expect("outcome");
+        assert_eq!(outcome.status, 302);
+        let visited = tokio::time::timeout(Duration::from_millis(200), elsewhere.accept()).await;
+        assert!(visited.is_err(), "the redirect target was not contacted");
+        assert_eq!(
+            classify_probe(&outcome, ProbeAuth::Bearer, true, 0).state,
+            S::CheckFailed
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_reads_only_the_start_of_an_endless_error_body() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let _server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            read_request(&mut stream).await;
+            let _ = stream
+                .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 100000000\r\n\r\n")
+                .await;
+            let chunk = vec![b'x'; 4096];
+            while stream.write_all(&chunk).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        });
+
+        let started = std::time::Instant::now();
+        let outcome = probe_mcp_endpoint(
+            &format!("http://{}/mcp", addr),
+            McpTransport::Http,
+            probe_headers(McpTransport::Http, HeaderMap::new()),
+            Duration::from_secs(3),
+        )
+        .await
+        .expect("outcome");
+        assert_eq!(outcome.status, 500);
+        assert_eq!(outcome.body.chars().count(), BODY_SNIPPET_CHARS);
+        assert!(started.elapsed() < Duration::from_secs(2), "it stopped reading early");
     }
 
     #[tokio::test]
