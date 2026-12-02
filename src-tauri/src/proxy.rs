@@ -750,18 +750,8 @@ pub fn move_oauth_secrets(old_name: &str, new_name: &str, url: &str) {
         }
     };
 
-    let stored = [(&new.credentials, &credentials), (&new.token, &token)]
-        .into_iter()
-        .try_for_each(|(entry, secret)| match secret {
-            Some(secret) => secret_store::store_secret(entry, secret),
-            None => {
-                let gone = discard_secret(entry, "a leftover OAuth secret", new_name);
-                if entry == &new.token {
-                    remember_discarded_token(entry, gone);
-                }
-                Ok(())
-            }
-        });
+    let started = begin_token_store(&new.token);
+    let stored = write_moved_secrets(&new, new_name, credentials.as_deref(), token.as_deref());
     if let Err(e) = stored {
         eprintln!(
             "warning: could not store the OAuth secrets of MCP server '{}' under '{}', so it is signed out: {}",
@@ -773,11 +763,39 @@ pub fn move_oauth_secrets(old_name: &str, new_name: &str, url: &str) {
         remember_discarded_token(&new.token, gone);
         return;
     }
-    if token.is_some() {
-        set_cached_token_presence(&new.token, true);
+    if let Some(token) = &token {
+        // Through the store guard: a revoke of `new_name` that ran since
+        // `started` wins, and nothing is cached for it.
+        finish_token_store(&new.token, started, token);
     }
 
     forget_oauth_secrets(old_name, url);
+}
+
+/// Write the secrets moved from another name to `new`. A secret that is
+/// `None` is deleted under `new` instead, so nothing left there pairs with
+/// the moved ones.
+///
+/// The caller has called [`begin_token_store`] for `new.token`, and calls
+/// [`finish_token_store`] once a token is written.
+fn write_moved_secrets(
+    new: &OAuthEntries,
+    new_name: &str,
+    credentials: Option<&str>,
+    token: Option<&str>,
+) -> Result<(), String> {
+    [(&new.credentials, credentials), (&new.token, token)]
+        .into_iter()
+        .try_for_each(|(entry, secret)| match secret {
+            Some(secret) => secret_store::store_secret(entry, secret),
+            None => {
+                let gone = discard_secret(entry, "a leftover OAuth secret", new_name);
+                if entry == &new.token {
+                    remember_discarded_token(entry, gone);
+                }
+                Ok(())
+            }
+        })
 }
 
 // ── Server config helpers ────────────────────────────────────────────────────
@@ -1575,6 +1593,28 @@ mod tests {
     }
 
     #[test]
+    fn a_revoke_of_the_new_name_during_a_move_is_not_undone() {
+        let new = "move-test-revoke-race-new-fixture";
+        let new_entries = entries(new, URL);
+
+        // The steps of `move_oauth_secrets` after the old secrets are read,
+        // with a whole revoke of the new name between the store write and
+        // the cache update.
+        let started = begin_token_store(&new_entries.token);
+        write_moved_secrets(&new_entries, new, Some(CREDENTIALS), Some("token")).unwrap();
+        delete_oauth_token(new, URL).unwrap();
+        finish_token_store(&new_entries.token, started, "token");
+
+        assert_eq!(cached_token_value(&new_entries.token), None);
+        assert_ne!(
+            token_presence_cache().lock().unwrap().get(&new_entries.token).copied(),
+            Some(true)
+        );
+        assert_eq!(load_oauth_token_if_present(new, URL), Ok(None));
+        assert_eq!(has_oauth_token(new, URL), Ok(false));
+    }
+
+    #[test]
     fn move_with_no_secrets_leaves_none_under_either_name() {
         let (old, new) = ("move-test-empty-old-fixture", "move-test-empty-new-fixture");
         // Secrets left under the new name by a server that no longer exists.
@@ -1657,6 +1697,31 @@ mod tests {
             assert_eq!(load_oauth_credentials(server, URL).unwrap(), CREDENTIALS);
             assert_eq!(stored(&legacy.token), None);
             assert_eq!(stored(&legacy.credentials), None);
+        });
+    }
+
+    #[test]
+    fn a_revoke_during_an_adoption_is_not_undone_by_the_cache() {
+        let server = "legacy-test-adopt-revoke-race-fixture";
+        with_server_from_an_older_version(server, URL, || {
+            seed_legacy_secrets(server);
+            let entries = entries(server, URL);
+
+            // The steps of `oauth_token_presence`, with a whole revoke between
+            // the adoption's store write and the cache update.
+            let generation = token_generation(&entries.token);
+            let lookup = look_for_oauth_token(server, URL, &entries).unwrap();
+            assert_eq!(lookup.token.as_deref(), Some("old-token"));
+            delete_oauth_token(server, URL).unwrap();
+            assert!(!remember_read_if_current(
+                &entries.token,
+                generation,
+                Some(true),
+                lookup.token.as_deref(),
+            ));
+
+            assert_eq!(cached_token_value(&entries.token), None);
+            assert_eq!(has_oauth_token(server, URL), Ok(false));
         });
     }
 
