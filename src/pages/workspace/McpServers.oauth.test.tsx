@@ -24,7 +24,7 @@ function routes(hasToken: () => boolean, tokenValid = true) {
     list_accepted_mcp_scope_ids: {},
     list_mcp_server_connections: {},
     list_mcp_server_local_status: {},
-    check_mcp_server_connections: { statuses: {}, checking: [] },
+    check_mcp_server_connections: { statuses: {}, checking: [], run_id: null },
     get_mcp_server_usage: { projects: [], profiles: [] },
     get_project_profiles: [],
     get_recently_added_items: [],

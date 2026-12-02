@@ -24,6 +24,36 @@ export interface McpConnectionStatusEvent {
   result: McpConnectionStatus;
 }
 
+/** Payload of the `mcp-connection-status-done` event, sent once per run. */
+export interface McpConnectionStatusDoneEvent {
+  run_id: number;
+}
+
+/**
+ * Merge a snapshot of the cached live results into the results already
+ * shown. The snapshot was taken when the request started, so an event that
+ * arrived while the request was out can be newer:
+ * - a server in both keeps the result with the later `checked_at`;
+ * - a server only shown keeps its result if it was checked at or after
+ *   `requestedAt` (unix seconds), and is dropped otherwise, because the
+ *   backend forgot it when the server changed.
+ */
+export function mergeLiveStatus(
+  shown: Record<string, McpConnectionStatus>,
+  snapshot: Record<string, McpConnectionStatus>,
+  requestedAt: number,
+): Record<string, McpConnectionStatus> {
+  const merged: Record<string, McpConnectionStatus> = { ...snapshot };
+  for (const [name, status] of Object.entries(shown)) {
+    if (status.checked_at === null) continue;
+    const cached = merged[name];
+    if (cached ? (cached.checked_at ?? 0) < status.checked_at : status.checked_at >= requestedAt) {
+      merged[name] = status;
+    }
+  }
+  return merged;
+}
+
 export const MCP_CONNECTION_STATUS_EVENT = "mcp-connection-status";
 export const MCP_CONNECTION_STATUS_DONE_EVENT = "mcp-connection-status-done";
 

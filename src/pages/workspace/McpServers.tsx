@@ -21,9 +21,11 @@ import { McpServerIcon } from "../../components/McpServerIcon";
 import {
   McpConnectionBadge,
   MCP_CONNECTION_STATUS_DONE_EVENT,
+  mergeLiveStatus,
   MCP_CONNECTION_STATUS_EVENT,
   type McpConnectionStatus,
   type McpConnectionStatusEvent,
+  type McpConnectionStatusDoneEvent,
 } from "../../components/McpConnectionBadge";
 import { matchDiscoverEntry, tokenLinksFor, type SavedMcpConnection } from "../../lib/discoverMcpMatch";
 import { McpServerProjectsTab } from "./mcp/McpServerProjectsTab";
@@ -95,10 +97,12 @@ function hasAuthorizationHeader(headers: Record<string, string>): boolean {
 type TransportType = "stdio" | "http" | "sse";
 
 /** What `check_mcp_server_connections` returns at once: every cached live
- *  result, and the servers a background check is now probing. */
+ *  result, the servers a background check is now probing, and the id of the
+ *  run that probes them (null when none is). */
 interface McpConnectionCheck {
   statuses: Record<string, McpConnectionStatus>;
   checking: string[];
+  run_id: number | null;
 }
 
 /** Metadata stored alongside config in Automatic's own JSON. Not written to agent files. */
@@ -747,8 +751,13 @@ export default function McpServers({
   // the last live check, which wins where both exist.
   const [localStatus, setLocalStatus] = useState<Record<string, McpConnectionStatus>>({});
   const [liveStatus, setLiveStatus] = useState<Record<string, McpConnectionStatus>>({});
-  // Servers a live check is probing now.
-  const [checkingNames, setCheckingNames] = useState<ReadonlySet<string>>(new Set());
+  // Servers a live check is probing now, by the id of the run probing them.
+  // A run's done event clears only its own servers.
+  const [checkingRuns, setCheckingRuns] = useState<Record<number, string[]>>({});
+  // Runs whose done event has arrived. A check request can return after its
+  // run ended, and its servers must not then wait for a done that came first.
+  const finishedRuns = useRef<Set<number>>(new Set());
+  const checkingNames: ReadonlySet<string> = new Set(Object.values(checkingRuns).flat());
   // Set once the status events are subscribed. A check started before then
   // could finish unheard.
   const statusListening = useRef(false);
@@ -772,14 +781,22 @@ export default function McpServers({
     const subscribe = async () => {
       const onStatus = await listen<McpConnectionStatusEvent>(MCP_CONNECTION_STATUS_EVENT, ({ payload }) => {
         setLiveStatus((prev) => ({ ...prev, [payload.name]: payload.result }));
-        setCheckingNames((prev) => {
-          if (!prev.has(payload.name)) return prev;
-          const next = new Set(prev);
-          next.delete(payload.name);
+        setCheckingRuns((prev) => {
+          const next: Record<number, string[]> = {};
+          for (const [runId, names] of Object.entries(prev)) {
+            next[Number(runId)] = names.filter((name) => name !== payload.name);
+          }
           return next;
         });
       });
-      const onDone = await listen(MCP_CONNECTION_STATUS_DONE_EVENT, () => setCheckingNames(new Set()));
+      const onDone = await listen<McpConnectionStatusDoneEvent>(MCP_CONNECTION_STATUS_DONE_EVENT, ({ payload }) => {
+        finishedRuns.current.add(payload.run_id);
+        setCheckingRuns((prev) => {
+          const next = { ...prev };
+          delete next[payload.run_id];
+          return next;
+        });
+      });
       unlisteners.push(onStatus, onDone);
       if (!active) {
         unlisteners.forEach((unlisten) => unlisten());
@@ -836,10 +853,15 @@ export default function McpServers({
    *  missing or stale, or of every remote server when `force` is set. */
   const runConnectionCheck = async (force: boolean) => {
     try {
+      const requestedAt = Math.floor(Date.now() / 1000);
       const result = await invoke<McpConnectionCheck>("check_mcp_server_connections", { force });
-      setLiveStatus(result.statuses);
-      if (result.checking.length > 0) {
-        setCheckingNames((prev) => new Set([...prev, ...result.checking]));
+      setLiveStatus((prev) => mergeLiveStatus(prev, result.statuses, requestedAt));
+      const runId = result.run_id;
+      if (runId !== null && result.checking.length > 0 && !finishedRuns.current.has(runId)) {
+        setCheckingRuns((prev) => ({
+          ...prev,
+          [runId]: [...new Set([...(prev[runId] ?? []), ...result.checking])],
+        }));
       }
     } catch (err: unknown) {
       setError(`Failed to check server connections: ${err}`);
