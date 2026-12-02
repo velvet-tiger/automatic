@@ -341,6 +341,44 @@ mod tests {
         });
     }
 
+    fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+            .block_on(future)
+    }
+
+    #[test]
+    fn a_failed_sign_in_drops_the_cached_connection_status() {
+        let server = "authorize-test-status-fixture";
+        with_saved_server(server, || {
+            core::remember_test_connection_status(server);
+
+            // Sign-in is refused before any request for a URL that is not
+            // the saved one.
+            let result = block_on(authorize_mcp_server(server.to_string(), OTHER_URL.to_string()));
+
+            assert!(result.is_err());
+            assert!(!core::cached_connection_statuses().contains_key(server));
+        });
+    }
+
+    #[test]
+    fn a_failed_refresh_drops_the_cached_connection_status() {
+        let server = "refresh-test-status-fixture";
+        with_saved_server(server, || {
+            core::remember_test_connection_status(server);
+
+            // No credentials are stored, so the refresh fails before any
+            // request.
+            let result = block_on(refresh_mcp_oauth_token(server.to_string()));
+
+            assert!(result.is_err());
+            assert!(!core::cached_connection_statuses().contains_key(server));
+        });
+    }
+
     #[test]
     fn a_redirect_does_not_validate_the_token() {
         let status = token_status_of(&outcome(302, ""));
