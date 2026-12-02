@@ -230,19 +230,15 @@ pub(crate) fn forget_cached_oauth_token_value(server_name: &str, url: &str) {
 
 /// Record what this process just did to the token under `token_entry`:
 /// `Some(present)` when the store confirmed it, `None` when the outcome is
-/// not known and the next check must read the store. `value` is the token
-/// just stored, if any.
+/// not known and the next check must read the store.
 ///
-/// The generation bump, the presence and the value are written under the
-/// value lock in one step, so no other change can come between them.
-fn record_token_change(token_entry: &str, present: Option<bool>, value: Option<&str>) {
+/// The generation bump and the presence are written under the value lock in
+/// one step, so no other change can come between them.
+fn record_token_change(token_entry: &str, present: Option<bool>) {
     let Ok(mut values) = token_value_cache().lock() else {
         return;
     };
     values.invalidate(token_entry);
-    if let Some(value) = value {
-        values.values.insert(token_entry.to_string(), value.to_string());
-    }
     if let Ok(mut cache) = token_presence_cache().lock() {
         match present {
             Some(present) => {
@@ -256,7 +252,7 @@ fn record_token_change(token_entry: &str, present: Option<bool>, value: Option<&
 }
 
 fn set_cached_token_presence(token_entry: &str, present: bool) {
-    record_token_change(token_entry, Some(present), None);
+    record_token_change(token_entry, Some(present));
 }
 
 /// Remember what a discard left of the token under `token_entry`.
@@ -265,20 +261,58 @@ fn set_cached_token_presence(token_entry: &str, present: bool) {
 /// gone. After a discard that failed, the token may still be stored, so no
 /// answer is kept and the next check reads the store.
 fn remember_discarded_token(token_entry: &str, gone: bool) {
-    record_token_change(token_entry, gone.then_some(false), None);
+    record_token_change(token_entry, gone.then_some(false));
 }
 
 /// Store the OAuth bearer token issued to a server for `url`.
 pub fn store_oauth_token(server_name: &str, url: &str, token: &str) -> Result<(), String> {
     let entries = oauth_entries(server_name, url)?;
-    // Whatever was remembered is out of date once the store is asked to
-    // change, even if the store then fails.
-    drop_cached_token_value(&entries.token);
+    let started = begin_token_store(&entries.token);
     secret_store::store_secret(&entries.token, token)?;
-    // One step under one lock: a revoke cannot land between the bump and
-    // the insert and have its delete followed by this token.
-    record_token_change(&entries.token, Some(true), Some(token));
+    finish_token_store(&entries.token, started, token);
     Ok(())
+}
+
+/// Drop what is remembered under `token_entry` before a store write, and
+/// return the generation the write starts from.
+///
+/// The remembered value is out of date once the store is asked to change,
+/// even if the store then fails.
+fn begin_token_store(token_entry: &str) -> u64 {
+    let Ok(mut values) = token_value_cache().lock() else {
+        return 0;
+    };
+    values.invalidate(token_entry);
+    values.generation(token_entry)
+}
+
+/// Remember `token` as stored under `token_entry`, unless the entry changed
+/// since the write began at `started`.
+///
+/// A revoke can run whole between the store write and this call. Its delete
+/// may then have removed this token, so the order of the two in the store is
+/// unknown. In that case nothing is remembered for the entry, and the next
+/// check reads the store. Otherwise the generation bump, the presence and the
+/// value are written in one step under the value lock, which also turns away
+/// a read that began before the write finished.
+fn finish_token_store(token_entry: &str, started: u64, token: &str) {
+    let Ok(mut values) = token_value_cache().lock() else {
+        return;
+    };
+    let unchanged = values.generation(token_entry) == started;
+    values.invalidate(token_entry);
+    if unchanged {
+        values
+            .values
+            .insert(token_entry.to_string(), token.to_string());
+    }
+    if let Ok(mut cache) = token_presence_cache().lock() {
+        if unchanged {
+            cache.insert(token_entry.to_string(), true);
+        } else {
+            cache.remove(token_entry);
+        }
+    }
 }
 
 /// Load the OAuth bearer token issued to a server for `url`.
@@ -1213,6 +1247,26 @@ mod tests {
         // A revoke after the store leaves nothing to serve.
         delete_oauth_token(server, URL).unwrap();
         assert_eq!(cached_token_value(&entry), None);
+        assert_eq!(load_oauth_token_if_present(server, URL), Ok(None));
+    }
+
+    #[test]
+    fn a_revoke_between_the_store_write_and_the_cache_update_is_not_undone() {
+        let server = "proxy-test-value-store-revoke-race-fixture";
+        let entry = oauth_token_entry(server, URL);
+
+        // The steps of `store_oauth_token`, with a whole revoke between the
+        // store write and the cache update.
+        let started = begin_token_store(&entry);
+        secret_store::store_secret(&entry, "raced").unwrap();
+        delete_oauth_token(server, URL).unwrap();
+        finish_token_store(&entry, started, "raced");
+
+        assert_eq!(cached_token_value(&entry), None);
+        assert_ne!(
+            token_presence_cache().lock().unwrap().get(&entry).copied(),
+            Some(true)
+        );
         assert_eq!(load_oauth_token_if_present(server, URL), Ok(None));
     }
 
