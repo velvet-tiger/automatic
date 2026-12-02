@@ -395,7 +395,7 @@ pub async fn probe_mcp_endpoint(
         .headers(headers.clone())
         .send()
         .await
-        .map_err(|e| describe_request_error(&e))?;
+        .map_err(describe_request_error)?;
 
     let status = response.status();
     let www_authenticate = response.headers().contains_key(reqwest::header::WWW_AUTHENTICATE);
@@ -476,13 +476,28 @@ async fn close_session(client: &reqwest::Client, url: &str, mut headers: HeaderM
         .await;
 }
 
-fn describe_request_error(error: &reqwest::Error) -> String {
+/// What went wrong with a request, without its URL. reqwest appends the full
+/// URL, which can carry credentials in its userinfo or query string, and the
+/// message reaches the list and the RPC output. The server's name already
+/// says which URL it was.
+fn describe_request_error(error: reqwest::Error) -> String {
+    let error = error.without_url();
     if error.is_timeout() {
         "it did not answer in time".to_string()
     } else if error.is_builder() {
         format!("the URL is not valid ({})", error)
     } else {
-        error.to_string()
+        // reqwest's own text is generic ("error sending request"). Its
+        // causes say what failed, such as a refused connection, and carry
+        // no URL.
+        let mut text = error.to_string();
+        let mut cause = std::error::Error::source(&error);
+        while let Some(inner) = cause {
+            text.push_str(": ");
+            text.push_str(&inner.to_string());
+            cause = inner.source();
+        }
+        text
     }
 }
 
@@ -1728,6 +1743,15 @@ mod tests {
         assert_eq!(outcome.status, 500);
         assert_eq!(outcome.body.chars().count(), BODY_SNIPPET_CHARS);
         assert!(started.elapsed() < Duration::from_secs(2), "it stopped reading early");
+    }
+
+    #[tokio::test]
+    async fn a_failed_probe_does_not_repeat_credentials_in_the_url() {
+        let error = probe("http://user:secretpass@127.0.0.1:1/mcp?api_key=topsecret", HeaderMap::new())
+            .await
+            .expect_err("nothing listens there");
+        assert!(!error.contains("secretpass"), "{error}");
+        assert!(!error.contains("topsecret"), "{error}");
     }
 
     #[tokio::test]
