@@ -123,7 +123,58 @@ fn failed_token_reads() -> &'static FailedReads {
     FAILED.get_or_init(FailedReads::default)
 }
 
+/// Remembers OAuth token values, per token entry, for the life of the
+/// process.
+///
+/// The MCP server list checks every signed-in server in the background, and
+/// the detail panel checks one again when it opens. On macOS each keychain
+/// read is a separate access check that can raise its own password dialog,
+/// so reading the token on every check would prompt over and over. A value is
+/// read from the store once per run and kept here.
+///
+/// Every place that changes what [`token_presence_cache`] knows also drops
+/// the value here: a store, a delete, a discard, a rename and a refresh, all
+/// of which go through [`set_cached_token_presence`] or
+/// [`remember_discarded_token`]. A store then puts the new value back. A token
+/// another process changes is not seen until restart, as for presence, except
+/// that a check the server refuses drops the value through
+/// [`forget_cached_oauth_token_value`]. Only this process's memory holds the
+/// values. They are never written anywhere.
+fn token_value_cache() -> &'static Mutex<HashMap<String, String>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cached_token_value(token_entry: &str) -> Option<String> {
+    token_value_cache()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(token_entry).cloned())
+}
+
+fn set_cached_token_value(token_entry: &str, token: &str) {
+    if let Ok(mut cache) = token_value_cache().lock() {
+        cache.insert(token_entry.to_string(), token.to_string());
+    }
+}
+
+fn drop_cached_token_value(token_entry: &str) {
+    if let Ok(mut cache) = token_value_cache().lock() {
+        cache.remove(token_entry);
+    }
+}
+
+/// Drop the remembered token value of a server at `url`, so the next read
+/// asks the store. For a check the server refused: another process, such as
+/// an agent's proxy, may have refreshed the token since this one read it.
+pub(crate) fn forget_cached_oauth_token_value(server_name: &str, url: &str) {
+    if let Ok(entries) = oauth_entries(server_name, url) {
+        drop_cached_token_value(&entries.token);
+    }
+}
+
 fn set_cached_token_presence(token_entry: &str, present: bool) {
+    drop_cached_token_value(token_entry);
     if let Ok(mut cache) = token_presence_cache().lock() {
         cache.insert(token_entry.to_string(), present);
     }
@@ -135,6 +186,7 @@ fn set_cached_token_presence(token_entry: &str, present: bool) {
 /// gone. After a discard that failed, the token may still be stored, so no
 /// answer is kept and the next check reads the store.
 fn remember_discarded_token(token_entry: &str, gone: bool) {
+    drop_cached_token_value(token_entry);
     if gone {
         set_cached_token_presence(token_entry, false);
     } else if let Ok(mut cache) = token_presence_cache().lock() {
@@ -145,8 +197,12 @@ fn remember_discarded_token(token_entry: &str, gone: bool) {
 /// Store the OAuth bearer token issued to a server for `url`.
 pub fn store_oauth_token(server_name: &str, url: &str, token: &str) -> Result<(), String> {
     let entries = oauth_entries(server_name, url)?;
+    // Whatever was remembered is out of date once the store is asked to
+    // change, even if the store then fails.
+    drop_cached_token_value(&entries.token);
     secret_store::store_secret(&entries.token, token)?;
     set_cached_token_presence(&entries.token, true);
+    set_cached_token_value(&entries.token, token);
     Ok(())
 }
 
@@ -183,7 +239,14 @@ fn find_oauth_token(
     url: &str,
     entries: &OAuthEntries,
 ) -> Result<Option<String>, String> {
-    look_for_oauth_token(server_name, url, entries).map(|lookup| lookup.token)
+    if let Some(token) = cached_token_value(&entries.token) {
+        return Ok(Some(token));
+    }
+    let token = look_for_oauth_token(server_name, url, entries)?.token;
+    if let Some(token) = &token {
+        set_cached_token_value(&entries.token, token);
+    }
+    Ok(token)
 }
 
 fn look_for_oauth_token(
@@ -288,6 +351,7 @@ fn adopt_legacy_secrets(
 /// on that.
 pub fn delete_oauth_token(server_name: &str, url: &str) -> Result<(), String> {
     let entries = oauth_entries(server_name, url)?;
+    drop_cached_token_value(&entries.token);
     secret_store::delete_secret(&entries.token)?;
     set_cached_token_presence(&entries.token, false);
     Ok(())
@@ -350,6 +414,9 @@ pub(crate) fn oauth_token_presence(
     if lookup.settled {
         set_cached_token_presence(&entries.token, present);
     }
+    if let Some(token) = &lookup.token {
+        set_cached_token_value(&entries.token, token);
+    }
     Ok(present)
 }
 
@@ -360,6 +427,20 @@ pub fn store_oauth_credentials(
     credentials_json: &str,
 ) -> Result<(), String> {
     secret_store::store_secret(&oauth_entries(server_name, url)?.credentials, credentials_json)
+}
+
+/// Whether refresh credentials with a refresh token are stored for a server
+/// at `url`. Anything that cannot be read or parsed counts as no.
+pub(crate) fn has_oauth_refresh_token(server_name: &str, url: &str) -> bool {
+    let Ok(entries) = oauth_entries(server_name, url) else {
+        return false;
+    };
+    let Ok(Some(json)) = secret_store::load_secret_if_present(&entries.credentials) else {
+        return false;
+    };
+    serde_json::from_str::<crate::oauth::StoredOAuthCredentials>(&json)
+        .map(|creds| creds.refresh_token.is_some_and(|t| !t.is_empty()))
+        .unwrap_or(false)
 }
 
 /// Load the stored OAuth credentials JSON for a server at `url`.
@@ -979,6 +1060,76 @@ mod tests {
 
         delete_oauth_token(server, URL).unwrap();
         assert_eq!(has_oauth_token(server, URL), Ok(false));
+    }
+
+    #[test]
+    fn a_token_value_is_read_from_the_store_once() {
+        let server = "proxy-test-value-cache-fixture";
+        let entry = oauth_token_entry(server, URL);
+        secret_store::store_secret(&entry, "token").unwrap();
+
+        assert_eq!(load_oauth_token(server, URL).unwrap(), "token");
+        // A store that now fails is not asked again.
+        set_test_fault(&entry, Some(TestFault::Unreadable));
+        let again = load_oauth_token_if_present(server, URL);
+        set_test_fault(&entry, None);
+        assert_eq!(again, Ok(Some("token".to_string())));
+    }
+
+    #[test]
+    fn the_token_value_cache_follows_store_delete_and_refusal() {
+        let server = "proxy-test-value-invalidation-fixture";
+        let entry = oauth_token_entry(server, URL);
+
+        store_oauth_token(server, URL, "first").unwrap();
+        assert_eq!(load_oauth_token(server, URL).unwrap(), "first");
+
+        // A refresh stores the new token, which replaces the cached one.
+        store_oauth_token(server, URL, "second").unwrap();
+        assert_eq!(load_oauth_token(server, URL).unwrap(), "second");
+
+        // Another process changed the token. A refused check drops the
+        // cached value, so the next read sees the store.
+        secret_store::store_secret(&entry, "third").unwrap();
+        assert_eq!(load_oauth_token(server, URL).unwrap(), "second");
+        forget_cached_oauth_token_value(server, URL);
+        assert_eq!(load_oauth_token(server, URL).unwrap(), "third");
+
+        // A revoke deletes the token, and the cached value goes with it.
+        delete_oauth_token(server, URL).unwrap();
+        assert_eq!(load_oauth_token_if_present(server, URL), Ok(None));
+
+        // So does a discard, as on delete or a URL change.
+        store_oauth_token(server, URL, "fourth").unwrap();
+        forget_oauth_secrets(server, URL);
+        assert_eq!(load_oauth_token_if_present(server, URL), Ok(None));
+    }
+
+    #[test]
+    fn a_refresh_token_is_found_in_the_stored_credentials() {
+        let server = "proxy-test-refresh-token-fixture";
+        assert!(!has_oauth_refresh_token(server, URL));
+        let creds = serde_json::json!({
+            "client_id": "c",
+            "client_secret": null,
+            "access_token": "a",
+            "refresh_token": "r",
+            "token_endpoint": "https://auth.example/token",
+            "expires_in": null,
+            "acquired_at": 0
+        });
+        store_oauth_credentials(server, URL, &creds.to_string()).unwrap();
+        assert!(has_oauth_refresh_token(server, URL));
+
+        let without = serde_json::json!({
+            "client_id": "c",
+            "access_token": "a",
+            "token_endpoint": "https://auth.example/token",
+            "acquired_at": 0
+        });
+        store_oauth_credentials(server, URL, &without.to_string()).unwrap();
+        assert!(!has_oauth_refresh_token(server, URL));
+        delete_oauth_credentials(server, URL).unwrap();
     }
 
     #[test]
