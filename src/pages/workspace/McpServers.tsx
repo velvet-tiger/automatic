@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useRecentlyAdded } from "../../lib/useRecentlyAdded";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { trackMcpServerCreated, trackMcpServerUpdated, trackMcpServerDeleted } from "../../lib/analytics";
@@ -17,6 +18,13 @@ import { encryptedPrefixMessage, envKeysWithEncryptedPrefix } from "../../lib/en
 import { McpConfigFindings } from "../../components/McpConfigFindings";
 import { UrlTemplateFields } from "../../components/UrlTemplateFields";
 import { McpServerIcon } from "../../components/McpServerIcon";
+import {
+  McpConnectionBadge,
+  MCP_CONNECTION_STATUS_DONE_EVENT,
+  MCP_CONNECTION_STATUS_EVENT,
+  type McpConnectionStatus,
+  type McpConnectionStatusEvent,
+} from "../../components/McpConnectionBadge";
 import { matchDiscoverEntry, tokenLinksFor, type SavedMcpConnection } from "../../lib/discoverMcpMatch";
 import { McpServerProjectsTab } from "./mcp/McpServerProjectsTab";
 import { McpCatalogueCard } from "./mcp/McpCatalogueCard";
@@ -53,6 +61,7 @@ import {
   ExternalLink,
   Search,
   Compass,
+  RefreshCw,
 } from "lucide-react";
 import { ICONS } from "../../lib/icons";
 
@@ -84,6 +93,13 @@ function hasAuthorizationHeader(headers: Record<string, string>): boolean {
 }
 
 type TransportType = "stdio" | "http" | "sse";
+
+/** What `check_mcp_server_connections` returns at once: every cached live
+ *  result, and the servers a background check is now probing. */
+interface McpConnectionCheck {
+  statuses: Record<string, McpConnectionStatus>;
+  checking: string[];
+}
 
 /** Metadata stored alongside config in Automatic's own JSON. Not written to agent files. */
 interface McpAuthorMeta {
@@ -310,12 +326,15 @@ function OAuthSection({
   offerSignIn,
   dirty,
   savedRevision,
+  onCredentialsChanged,
 }: {
   serverName: string;
   url: string;
   offerSignIn: boolean;
   dirty: boolean;
   savedRevision: number;
+  /** Called after a sign-in or a revoke, so the list can show the new status. */
+  onCredentialsChanged: () => void;
 }) {
   const [hasToken, setHasToken] = useState(false);
   const [tokenStatus, setTokenStatus] = useState<McpOAuthTokenStatus | null>(null);
@@ -418,6 +437,7 @@ function OAuthSection({
     setError(null);
     try {
       await invoke("authorize_mcp_server", { serverName, mcpUrl: url });
+      onCredentialsChanged();
       if (!cancelledRef.current) setHasToken(true);
       if (!cancelledRef.current) setPresenceError(null);
       if (!cancelledRef.current) setTokenStatus(null);
@@ -440,6 +460,7 @@ function OAuthSection({
     setError(null);
     try {
       await invoke("revoke_mcp_oauth_token", { serverName });
+      onCredentialsChanged();
       setHasToken(false);
       setTokenStatus(null);
     } catch (e) {
@@ -722,15 +743,57 @@ export default function McpServers({
   const [scopeBusy, setScopeBusy] = useState(false);
   // What each stored server connects to, for its catalogue logo in the list.
   const [connections, setConnections] = useState<Record<string, SavedMcpConnection>>({});
+  // Connection status per server: the instant local answer, and the result of
+  // the last live check, which wins where both exist.
+  const [localStatus, setLocalStatus] = useState<Record<string, McpConnectionStatus>>({});
+  const [liveStatus, setLiveStatus] = useState<Record<string, McpConnectionStatus>>({});
+  // Servers a live check is probing now.
+  const [checkingNames, setCheckingNames] = useState<ReadonlySet<string>>(new Set());
+  // Set once the status events are subscribed. A check started before then
+  // could finish unheard.
+  const statusListening = useRef(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("projects");
   const reportError = useCallback((message: string) => setError(message), []);
 
 
   useEffect(() => {
-    loadServers();
+    // The status effect below starts the first live check.
+    loadServers(false);
     if (localStorage.getItem(OPENCODE_WARNING_DISMISSED_KEY) !== "true") {
       checkOpencodeProjects();
     }
+  }, []);
+
+  // Live connection checks run in the background and report one server at a
+  // time. Subscribe first, then ask for a check, so no result is missed.
+  useEffect(() => {
+    let active = true;
+    const unlisteners: UnlistenFn[] = [];
+    const subscribe = async () => {
+      const onStatus = await listen<McpConnectionStatusEvent>(MCP_CONNECTION_STATUS_EVENT, ({ payload }) => {
+        setLiveStatus((prev) => ({ ...prev, [payload.name]: payload.result }));
+        setCheckingNames((prev) => {
+          if (!prev.has(payload.name)) return prev;
+          const next = new Set(prev);
+          next.delete(payload.name);
+          return next;
+        });
+      });
+      const onDone = await listen(MCP_CONNECTION_STATUS_DONE_EVENT, () => setCheckingNames(new Set()));
+      unlisteners.push(onStatus, onDone);
+      if (!active) {
+        unlisteners.forEach((unlisten) => unlisten());
+        return;
+      }
+      statusListening.current = true;
+      await runConnectionCheck(false);
+    };
+    subscribe().catch((err: unknown) => setError(`Failed to check server connections: ${err}`));
+    return () => {
+      active = false;
+      statusListening.current = false;
+      unlisteners.forEach((unlisten) => unlisten());
+    };
   }, []);
 
   // When navigated here from another page (e.g. Projects), auto-select the
@@ -742,7 +805,9 @@ export default function McpServers({
     }
   }, [initialServer, servers]);
 
-  const loadServers = async () => {
+  /** `recheck` starts a live check of what changed. The first load leaves it
+   *  to the status effect, which subscribes to the results first. */
+  const loadServers = async (recheck = true) => {
     try {
       const result: string[] = await invoke("list_mcp_server_configs");
       setServers(result.sort());
@@ -753,6 +818,39 @@ export default function McpServers({
     await loadScopes();
     await loadStoredFindings();
     await loadConnections();
+    await loadLocalStatus();
+    // A save, rename, delete or import drops that server's live result, so a
+    // check now probes only what changed.
+    if (recheck && statusListening.current) await runConnectionCheck(false);
+  };
+
+  const loadLocalStatus = async () => {
+    try {
+      setLocalStatus(await invoke<Record<string, McpConnectionStatus>>("list_mcp_server_local_status"));
+    } catch (err: unknown) {
+      setError(`Failed to read server connection status: ${err}`);
+    }
+  };
+
+  /** Show the cached live results, and start a background check of what is
+   *  missing or stale, or of every remote server when `force` is set. */
+  const runConnectionCheck = async (force: boolean) => {
+    try {
+      const result = await invoke<McpConnectionCheck>("check_mcp_server_connections", { force });
+      setLiveStatus(result.statuses);
+      if (result.checking.length > 0) {
+        setCheckingNames((prev) => new Set([...prev, ...result.checking]));
+      }
+    } catch (err: unknown) {
+      setError(`Failed to check server connections: ${err}`);
+    }
+  };
+
+  /** After a sign-in or revoke: that server's live result was dropped, so a
+   *  check that is not forced probes it again. */
+  const refreshConnectionStatus = () => {
+    void loadLocalStatus();
+    void runConnectionCheck(false);
   };
 
   const loadConnections = async () => {
@@ -1232,6 +1330,10 @@ export default function McpServers({
                 <AlertTriangle size={13} />
               </span>
             )}
+            <McpConnectionBadge
+              status={liveStatus[name] ?? localStatus[name]}
+              checking={checkingNames.has(name)}
+            />
             {recentIds.has(name) && (
               <span className="shrink-0 px-1.5 py-0.5 rounded bg-brand/15 text-brand text-[9px] font-semibold uppercase tracking-wider">New</span>
             )}
@@ -1289,6 +1391,18 @@ export default function McpServers({
                 </button>
               )}
             </div>
+
+            <button
+              onClick={() => {
+                void loadLocalStatus();
+                void runConnectionCheck(true);
+              }}
+              disabled={checkingNames.size > 0}
+              className="flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-border-strong/50 bg-bg-input hover:bg-bg-sidebar text-[12px] text-text-base transition-colors disabled:opacity-50"
+              title="Check the connection and sign-in status of every remote server"
+            >
+              <RefreshCw size={12} className={checkingNames.size > 0 ? "animate-spin" : ""} /> Check now
+            </button>
 
             <button
               onClick={() => setImportOpen(true)}
@@ -1939,6 +2053,7 @@ export default function McpServers({
                         offerSignIn={!hasAuthorizationHeader(config.headers || {})}
                         dirty={dirty}
                         savedRevision={savedRevision}
+                        onCredentialsChanged={refreshConnectionStatus}
                       />
                     )}
                   </>

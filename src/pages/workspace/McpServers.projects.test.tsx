@@ -27,6 +27,8 @@ function routes(saved: Record<string, unknown>, overrides: Record<string, unknow
     list_mcp_server_scopes: {},
     list_accepted_mcp_scope_ids: { "app-key": "p-1" },
     list_mcp_server_connections: { "aikido-security": saved },
+    list_mcp_server_local_status: {},
+    check_mcp_server_connections: { statuses: {}, checking: [] },
     get_recently_added_items: [],
     get_project_profiles: ["base", "security"],
     get_mcp_server_usage: {
