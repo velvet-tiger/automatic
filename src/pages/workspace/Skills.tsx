@@ -38,6 +38,7 @@ import { TokenPill } from "../../components/TokenPill";
 import SkillImportDialog from "../../components/SkillImportDialog";
 import { AssetTable } from "../../components/AssetTable";
 import { AssetDrawer } from "../../components/AssetDrawer";
+import { DrawerSidePanes } from "../../components/DrawerSidePanes";
 import { BuiltInBadge, ReadOnlyBadge, LockCell } from "../../components/ProtectionBadge";
 import { useBulkSelection } from "../../lib/useBulkSelection";
 import {
@@ -1697,8 +1698,63 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                   </div>
                 </>
               ) : skillContent ? (
-                /* Rich preview — skill content + right "Used By" sidebar */
-                <div className="flex h-full min-h-0">
+                /* Rich preview: skill content, with the "Used By" column beside it when wide */
+                <DrawerSidePanes
+                  panes={
+                    skillUsedBy && (skillUsedBy.projects.length > 0 || skillUsedBy.templates.length > 0) ? (
+                      <div>
+                        <div className="px-3 py-2.5 border-b border-border-strong/40 shrink-0">
+                          <p className="text-[10px] font-semibold text-text-muted tracking-wider uppercase">Used By</p>
+                        </div>
+
+                        <div className="py-1">
+                          {/* Projects section */}
+                          {skillUsedBy.projects.length > 0 && (
+                            <div>
+                              <p className="px-3 pt-2 pb-1 text-[10px] font-semibold text-text-muted/70 tracking-wider uppercase">
+                                Projects
+                              </p>
+                              {skillUsedBy.projects.map(({ key, label }) => (
+                                <button
+                                  key={`project-${key}`}
+                                  onClick={() => onNavigateToProject?.(key)}
+                                  className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-bg-sidebar/60 transition-colors group"
+                                  title={`Open project: ${projectLabelText(label)}`}
+                                >
+                                  <FolderOpen size={12} className="shrink-0 text-brand" />
+                                  <ProjectNameLabel
+                                    label={label}
+                                    className="flex-1 text-[12px] text-text-base truncate group-hover:text-brand transition-colors"
+                                  />
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          {/* Templates section */}
+                          {skillUsedBy.templates.length > 0 && (
+                            <div className={skillUsedBy.projects.length > 0 ? "mt-1" : ""}>
+                              <p className="px-3 pt-2 pb-1 text-[10px] font-semibold text-text-muted/70 tracking-wider uppercase">
+                                Templates
+                              </p>
+                              {skillUsedBy.templates.map(name => (
+                                <button
+                                  key={`template-${name}`}
+                                  onClick={() => onNavigateToTemplate?.(name)}
+                                  className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-bg-sidebar/60 transition-colors group"
+                                  title={`Open template: ${name}`}
+                                >
+                                  <LayoutTemplate size={12} className="shrink-0 text-accent" />
+                                  <span className="flex-1 text-[12px] text-text-base truncate group-hover:text-accent transition-colors">{name}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ) : null
+                  }
+                >
                   {/* Main scrollable content */}
                   <div className="flex-1 overflow-y-auto custom-scrollbar min-w-0">
                     <SkillPreview
@@ -1715,61 +1771,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                       }}
                     />
                   </div>
-
-                  {/* ── Right "Used By" sidebar ─────────────────────────── */}
-                  {skillUsedBy && (skillUsedBy.projects.length > 0 || skillUsedBy.templates.length > 0) && (
-                    <div className="w-52 flex-shrink-0 border-l border-border-strong/40 bg-bg-input/40 flex flex-col overflow-y-auto custom-scrollbar">
-                      <div className="px-3 py-2.5 border-b border-border-strong/40 shrink-0">
-                        <p className="text-[10px] font-semibold text-text-muted tracking-wider uppercase">Used By</p>
-                      </div>
-
-                      <div className="flex-1 py-1">
-                        {/* Projects section */}
-                        {skillUsedBy.projects.length > 0 && (
-                          <div>
-                            <p className="px-3 pt-2 pb-1 text-[10px] font-semibold text-text-muted/70 tracking-wider uppercase">
-                              Projects
-                            </p>
-                            {skillUsedBy.projects.map(({ key, label }) => (
-                              <button
-                                key={`project-${key}`}
-                                onClick={() => onNavigateToProject?.(key)}
-                                className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-bg-sidebar/60 transition-colors group"
-                                title={`Open project: ${projectLabelText(label)}`}
-                              >
-                                <FolderOpen size={12} className="shrink-0 text-brand" />
-                                <ProjectNameLabel
-                                  label={label}
-                                  className="flex-1 text-[12px] text-text-base truncate group-hover:text-brand transition-colors"
-                                />
-                              </button>
-                            ))}
-                          </div>
-                        )}
-
-                        {/* Templates section */}
-                        {skillUsedBy.templates.length > 0 && (
-                          <div className={skillUsedBy.projects.length > 0 ? "mt-1" : ""}>
-                            <p className="px-3 pt-2 pb-1 text-[10px] font-semibold text-text-muted/70 tracking-wider uppercase">
-                              Templates
-                            </p>
-                            {skillUsedBy.templates.map(name => (
-                              <button
-                                key={`template-${name}`}
-                                onClick={() => onNavigateToTemplate?.(name)}
-                                className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-bg-sidebar/60 transition-colors group"
-                                title={`Open template: ${name}`}
-                              >
-                                <LayoutTemplate size={12} className="shrink-0 text-accent" />
-                                <span className="flex-1 text-[12px] text-text-base truncate group-hover:text-accent transition-colors">{name}</span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
+                </DrawerSidePanes>
               ) : (
                 <div className="h-full flex items-center justify-center">
                   <span className="text-[13px] text-text-muted italic">This skill is empty. Click Edit to add instructions.</span>
