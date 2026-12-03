@@ -424,14 +424,23 @@ fn first_warning_about_url_record(server_name: &str) -> bool {
 /// old token is still stored, and the next call tries again. Old credentials
 /// that cannot be read stop the adoption: going on would delete them unread,
 /// and the token could then never refresh.
+///
+/// The adoption runs under [`lock_oauth_secrets`]. A revoke between the read
+/// of the old token and the write of the new one would otherwise delete
+/// both, and the write would then put the token back.
 fn adopt_legacy_secrets(
     server_name: &str,
     entries: &OAuthEntries,
 ) -> Result<Option<String>, String> {
+    let _lock = lock_oauth_secrets()?;
     let legacy = legacy_oauth_entries(server_name);
     let Some(token) = secret_store::load_secret_if_present(&legacy.token)? else {
-        return Ok(None);
+        // Another process may have adopted the token while this one waited
+        // for the lock. Its caller read the new entry before that.
+        return secret_store::load_secret_if_present(&entries.token);
     };
+    #[cfg(test)]
+    tests::pause_adoption_if_asked(server_name);
     let credentials = secret_store::load_secret_if_present(&legacy.credentials).map_err(|e| {
         format!(
             "the OAuth credentials an older version stored for MCP server '{}' could not be read, so its token was not used: {}",
@@ -453,6 +462,71 @@ fn adopt_legacy_secrets(
     }
     discard_secret(&legacy.credentials, "the old OAuth credentials", server_name);
     Ok(Some(token))
+}
+
+/// The file [`lock_oauth_secrets`] locks, in the Automatic config folder.
+const OAUTH_SECRETS_LOCK_FILE: &str = "oauth-secrets.lock";
+
+thread_local! {
+    static OAUTH_SECRETS_LOCK_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// An exclusive hold on the OAuth secrets lock. Dropping it releases the lock.
+struct OAuthSecretsLock {
+    // Closing the file releases the lock.
+    _file: std::fs::File,
+}
+
+impl Drop for OAuthSecretsLock {
+    fn drop(&mut self) {
+        OAUTH_SECRETS_LOCK_HELD.with(|held| held.set(false));
+    }
+}
+
+/// Take the lock that serialises the adoption of an older version's secrets
+/// against the deletes that revoke or forget a server's secrets.
+///
+/// An adoption reads the old token, then writes it under the new entry. It
+/// can run in the GUI and in each agent's `mcp-proxy` at once, so an
+/// in-process mutex is not enough. The lock is advisory and lives on its own
+/// file, as `with_collections_lock` in `core::discover_data` does. A nested
+/// call on the same thread would wait on itself forever, so it is refused
+/// with an error instead.
+fn lock_oauth_secrets() -> Result<OAuthSecretsLock, String> {
+    if OAUTH_SECRETS_LOCK_HELD.with(|held| held.get()) {
+        return Err("the OAuth secrets lock is already held on this thread".to_string());
+    }
+    let dir = crate::core::get_automatic_dir()?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Failed to create {}: {}", dir.display(), e))?;
+    let lock_path = dir.join(OAUTH_SECRETS_LOCK_FILE);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|e| format!("Failed to open {}: {}", lock_path.display(), e))?;
+    file.lock()
+        .map_err(|e| format!("Failed to lock {}: {}", lock_path.display(), e))?;
+    OAUTH_SECRETS_LOCK_HELD.with(|held| held.set(true));
+    Ok(OAuthSecretsLock { _file: file })
+}
+
+/// Delete every OAuth secret of a server, for a revoke.
+///
+/// The secrets are the ones filed under `url`, and any an older version
+/// stored under the server's name alone. The token for `url` goes last, so a
+/// failure leaves it in place for a retry. Returns an error when no token is
+/// stored for `url`, after removing everything else.
+///
+/// The deletes run under [`lock_oauth_secrets`], so an adoption running at
+/// the same time finishes first and its token is then deleted, or starts
+/// after and finds nothing to adopt.
+pub fn revoke_oauth_secrets(server_name: &str, url: &str) -> Result<(), String> {
+    let _lock = lock_oauth_secrets()?;
+    delete_legacy_oauth_secrets(server_name)?;
+    delete_oauth_credentials(server_name, url)?;
+    delete_oauth_token(server_name, url)
 }
 
 /// Delete the OAuth bearer token issued to a server for `url`.
@@ -662,6 +736,17 @@ pub fn forget_oauth_secrets(server_name: &str, url: &str) {
 /// the store would not delete.
 pub fn forget_oauth_secrets_reporting(server_name: &str, url: &str) -> Vec<String> {
     let mut problems = Vec::new();
+    // Taken for the reason `revoke_oauth_secrets` gives. Forgetting is
+    // tidying, so a lock that cannot be taken is logged and the deletes go
+    // ahead without it.
+    let _lock = lock_oauth_secrets()
+        .map_err(|e| {
+            eprintln!(
+                "warning: deleting the OAuth secrets of MCP server '{}' without the secrets lock: {}",
+                server_name, e
+            );
+        })
+        .ok();
     if let Ok(entries) = oauth_entries(server_name, url) {
         problems.extend(discard_secret_reporting(
             &entries.credentials,
@@ -1170,12 +1255,18 @@ mod tests {
     fn with_server_from_an_older_version(server: &str, url: &str, test: impl FnOnce()) {
         let home = tempfile::tempdir().expect("tempdir");
         with_test_home(home.path().to_path_buf(), || {
-            let dir = crate::core::get_mcp_servers_dir().expect("dir");
-            std::fs::create_dir_all(&dir).expect("create the registry");
-            let config = serde_json::json!({ "type": "http", "url": url }).to_string();
-            std::fs::write(dir.join(format!("{}.json", server)), config).expect("write");
+            leave_server_from_an_older_version(server, url);
             test();
         });
+    }
+
+    /// Write the server file of [`with_server_from_an_older_version`] in the
+    /// current test home.
+    fn leave_server_from_an_older_version(server: &str, url: &str) {
+        let dir = crate::core::get_mcp_servers_dir().expect("dir");
+        std::fs::create_dir_all(&dir).expect("create the registry");
+        let config = serde_json::json!({ "type": "http", "url": url }).to_string();
+        std::fs::write(dir.join(format!("{}.json", server)), config).expect("write");
     }
 
     #[test]
@@ -1682,6 +1773,102 @@ mod tests {
         secret_store::store_secret(&legacy.token, "old-token").unwrap();
         secret_store::store_secret(&legacy.credentials, CREDENTIALS).unwrap();
         legacy
+    }
+
+    type AdoptionPause = Box<dyn FnOnce() + Send>;
+
+    /// Pauses to run once, by server name, between an adoption's read of the
+    /// old token and its write of the new one.
+    fn adoption_pauses() -> &'static Mutex<HashMap<String, AdoptionPause>> {
+        static PAUSES: OnceLock<Mutex<HashMap<String, AdoptionPause>>> = OnceLock::new();
+        PAUSES.get_or_init(Default::default)
+    }
+
+    /// Run the pause a test set for `server_name`, if any. The pause is taken
+    /// out of the map first, so the map is not locked while it runs.
+    pub(super) fn pause_adoption_if_asked(server_name: &str) {
+        let pause = adoption_pauses()
+            .lock()
+            .expect("adoption pauses")
+            .remove(server_name);
+        if let Some(pause) = pause {
+            pause();
+        }
+    }
+
+    #[test]
+    fn a_revoke_during_an_adoption_leaves_no_token_behind() {
+        use std::sync::mpsc;
+        use std::thread;
+        use std::time::Duration;
+
+        let server = "legacy-test-adopt-revoke-race-fixture";
+        // Each thread installs this home. The test home is per thread.
+        let home_dir = tempfile::tempdir().expect("tempdir");
+        let home = home_dir.path().to_path_buf();
+        with_test_home(home.clone(), || {
+            leave_server_from_an_older_version(server, URL);
+            let legacy = seed_legacy_secrets(server);
+
+            let (read_tx, read_rx) = mpsc::channel::<()>();
+            let (resume_tx, resume_rx) = mpsc::channel::<()>();
+            adoption_pauses().lock().expect("adoption pauses").insert(
+                server.to_string(),
+                Box::new(move || {
+                    read_tx.send(()).expect("tell the test the old token was read");
+                    resume_rx.recv().expect("wait for the test");
+                }),
+            );
+
+            let adopter = thread::spawn({
+                let home = home.clone();
+                move || with_test_home(home, || load_oauth_token_if_present(server, URL))
+            });
+            read_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the adoption read the old token");
+
+            let revoker =
+                thread::spawn(move || with_test_home(home, || revoke_oauth_secrets(server, URL)));
+            // Without the lock, the revoke runs to the end in this time,
+            // before the adoption writes the new entries.
+            thread::sleep(Duration::from_millis(300));
+            resume_tx.send(()).expect("let the adoption go on");
+
+            let adopted = adopter.join().expect("the adoption thread");
+            let revoked = revoker.join().expect("the revoke thread");
+            assert_eq!(adopted, Ok(Some("old-token".to_string())));
+            assert_eq!(revoked, Ok(()), "the revoke found the adopted token");
+            let new = entries(server, URL);
+            assert_eq!(stored(&new.token), None, "the token is not written back");
+            assert_eq!(stored(&new.credentials), None);
+            assert_eq!(stored(&legacy.token), None);
+            assert_eq!(stored(&legacy.credentials), None);
+        });
+    }
+
+    #[test]
+    fn an_adoption_waiting_on_another_finds_the_token_it_adopted() {
+        let server = "legacy-test-adopted-while-waiting-fixture";
+        with_server_from_an_older_version(server, URL, || {
+            let new = entries(server, URL);
+            // As another process leaves it: the old entries gone, the token
+            // under the new one.
+            secret_store::store_secret(&new.token, "old-token").unwrap();
+
+            assert_eq!(adopt_legacy_secrets(server, &new), Ok(Some("old-token".to_string())));
+        });
+    }
+
+    #[test]
+    fn the_oauth_secrets_lock_refuses_a_nested_hold() {
+        let home = tempfile::tempdir().expect("tempdir");
+        with_test_home(home.path().to_path_buf(), || {
+            let held = lock_oauth_secrets().expect("first hold");
+            assert!(lock_oauth_secrets().is_err(), "a nested hold would deadlock");
+            drop(held);
+            lock_oauth_secrets().expect("free again once released");
+        });
     }
 
     #[test]

@@ -128,9 +128,7 @@ fn token_status_of(outcome: &core::ProbeOutcome) -> McpOAuthTokenStatus {
 #[tauri::command]
 pub fn revoke_mcp_oauth_token(server_name: String) -> Result<(), String> {
     let url = saved_url(&server_name)?;
-    let revoked = crate::proxy::delete_legacy_oauth_secrets(&server_name)
-        .and_then(|()| crate::proxy::delete_oauth_credentials(&server_name, &url))
-        .and_then(|()| crate::proxy::delete_oauth_token(&server_name, &url));
+    let revoked = crate::proxy::revoke_oauth_secrets(&server_name, &url);
     // After the deletes, whether or not they all worked, so a list check that
     // read the token before them cannot keep its "Signed in".
     core::invalidate_connection_status(&server_name);
