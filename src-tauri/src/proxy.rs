@@ -1802,7 +1802,7 @@ mod tests {
         use std::thread;
         use std::time::Duration;
 
-        let server = "legacy-test-adopt-revoke-race-fixture";
+        let server = "legacy-test-adopt-revoke-lock-fixture";
         // Each thread installs this home. The test home is per thread.
         let home_dir = tempfile::tempdir().expect("tempdir");
         let home = home_dir.path().to_path_buf();
