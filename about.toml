@@ -292,7 +292,7 @@ checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
 license = "MIT OR Apache-2.0"
 
 [[tauri.clarify.files]]
-path = "LICENSE_MIT"
+path = "LICENSE-MIT"
 license = "MIT"
 checksum = "9dd42ea92cff2ede5cd477cbfcce051b2d0115c0ac7f368ee88cb545055dff1d"
 
@@ -300,7 +300,7 @@ checksum = "9dd42ea92cff2ede5cd477cbfcce051b2d0115c0ac7f368ee88cb545055dff1d"
 license = "MIT OR Apache-2.0"
 
 [[tauri-build.clarify.files]]
-path = "LICENSE_MIT"
+path = "LICENSE-MIT"
 license = "MIT"
 checksum = "9dd42ea92cff2ede5cd477cbfcce051b2d0115c0ac7f368ee88cb545055dff1d"
 
@@ -308,7 +308,7 @@ checksum = "9dd42ea92cff2ede5cd477cbfcce051b2d0115c0ac7f368ee88cb545055dff1d"
 license = "MIT OR Apache-2.0"
 
 [[tauri-codegen.clarify.files]]
-path = "LICENSE_MIT"
+path = "LICENSE-MIT"
 license = "MIT"
 checksum = "9dd42ea92cff2ede5cd477cbfcce051b2d0115c0ac7f368ee88cb545055dff1d"
 
@@ -316,7 +316,7 @@ checksum = "9dd42ea92cff2ede5cd477cbfcce051b2d0115c0ac7f368ee88cb545055dff1d"
 license = "MIT OR Apache-2.0"
 
 [[tauri-macros.clarify.files]]
-path = "LICENSE_MIT"
+path = "LICENSE-MIT"
 license = "MIT"
 checksum = "9dd42ea92cff2ede5cd477cbfcce051b2d0115c0ac7f368ee88cb545055dff1d"
 
@@ -364,7 +364,7 @@ checksum = "89ff9689dcf9dd53968785d05a26f7898bb169dbfcada8d032b3e68cf0d55607"
 license = "MIT OR Apache-2.0"
 
 [[tauri-runtime.clarify.files]]
-path = "LICENSE_MIT"
+path = "LICENSE-MIT"
 license = "MIT"
 checksum = "9dd42ea92cff2ede5cd477cbfcce051b2d0115c0ac7f368ee88cb545055dff1d"
 
@@ -372,7 +372,7 @@ checksum = "9dd42ea92cff2ede5cd477cbfcce051b2d0115c0ac7f368ee88cb545055dff1d"
 license = "MIT OR Apache-2.0"
 
 [[tauri-runtime-wry.clarify.files]]
-path = "LICENSE_MIT"
+path = "LICENSE-MIT"
 license = "MIT"
 checksum = "9dd42ea92cff2ede5cd477cbfcce051b2d0115c0ac7f368ee88cb545055dff1d"
 
@@ -380,7 +380,7 @@ checksum = "9dd42ea92cff2ede5cd477cbfcce051b2d0115c0ac7f368ee88cb545055dff1d"
 license = "MIT OR Apache-2.0"
 
 [[tauri-utils.clarify.files]]
-path = "LICENSE_MIT"
+path = "LICENSE-MIT"
 license = "MIT"
 checksum = "9dd42ea92cff2ede5cd477cbfcce051b2d0115c0ac7f368ee88cb545055dff1d"
 
