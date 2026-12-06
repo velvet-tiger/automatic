@@ -72,7 +72,7 @@ The app uses the system's libdbus and does not build it in. The Linux AppImage c
 
 ## Microsoft WebView2 loader (Windows only)
 
-`webview2-com-sys` 0.38.2 links `WebView2LoaderStatic.lib` from the Microsoft WebView2 SDK 1.0.3650.58 into `Automatic.exe` and `automatic-cli.exe`. The SDK's licence:
+`webview2-com-sys` 0.39.1 links `WebView2LoaderStatic.lib` from the Microsoft WebView2 SDK 1.0.3800.47 into `Automatic.exe` and `automatic-cli.exe`. The SDK's licence:
 
 ```text
 Copyright (C) Microsoft Corporation. All rights reserved.
