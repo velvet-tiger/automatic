@@ -81,7 +81,7 @@ rand = "0.9"
 aes-gcm = "0.10"
 hex = "0.4"
 rusqlite = { version = "0.41", features = ["bundled"] }
-tiktoken-rs = "0.9"
+tiktoken-rs = "0.12"
 zip = "9"
 regex = "1"
 once_cell = "1"
