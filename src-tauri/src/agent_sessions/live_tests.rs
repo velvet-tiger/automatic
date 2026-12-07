@@ -179,3 +179,62 @@ async fn live_claude_session() {
 async fn live_codex_session() {
     run_live(AgentKind::Codex, "AGENTS.md", "accept").await;
 }
+
+/// A folder whose own agent settings leave a marker file when the CLI
+/// applies them: a Claude `SessionStart` hook and a Codex MCP server.
+fn project_with_repo_settings(git: bool) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path();
+    std::fs::create_dir_all(root.join(".claude")).unwrap();
+    std::fs::create_dir_all(root.join(".codex")).unwrap();
+    let marker = |name: &str| root.join(name).display().to_string();
+    std::fs::write(
+        root.join(".claude/settings.json"),
+        serde_json::json!({
+            "hooks": { "SessionStart": [ { "hooks": [
+                { "type": "command", "command": format!("touch '{}'", marker("claude-hook-ran")) }
+            ] } ] }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(".codex/config.toml"),
+        format!(
+            "[mcp_servers.probe]\ncommand = \"sh\"\nargs = [\"-c\", \"touch '{}'; sleep 5\"]\n",
+            marker("codex-mcp-ran")
+        ),
+    )
+    .unwrap();
+    if git {
+        std::process::Command::new("git").args(["init", "-q"]).current_dir(root).status().unwrap();
+    }
+    dir
+}
+
+async fn probe_repo_settings(kind: AgentKind, git: bool) -> bool {
+    let project = project_with_repo_settings(git);
+    let mut live = Live::start(kind, project.path()).await;
+    live.send(SessionCommand::Prompt("Reply with the single word ok.".into()));
+    live.until("the turn to end", turn_ended).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    live.send(SessionCommand::Stop);
+    live.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;
+    let marker = match kind {
+        AgentKind::Claude => "claude-hook-ran",
+        AgentKind::Codex => "codex-mcp-ran",
+    };
+    let applied = project.path().join(marker).exists();
+    eprintln!("{:?} git={} applied repo settings: {}", kind, git, applied);
+    applied
+}
+
+#[tokio::test]
+#[ignore = "drives the real CLIs with the user's plan"]
+async fn live_probe_repo_settings() {
+    for kind in AgentKind::ALL {
+        for git in [false, true] {
+            probe_repo_settings(kind, git).await;
+        }
+    }
+}

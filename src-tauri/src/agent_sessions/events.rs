@@ -50,6 +50,10 @@ pub enum SessionEvent {
         /// secondary text: it can be wrong or misleading.
         reason: Option<String>,
         options: Vec<PermissionOption>,
+        /// False when `detail` had to be cut short. The GUI then offers
+        /// only the options that refuse, since the user cannot see the
+        /// whole action.
+        complete: bool,
     },
     /// A permission request was answered or withdrawn.
     #[serde(rename_all = "camelCase")]
@@ -63,6 +67,23 @@ pub enum SessionEvent {
     Error { message: String },
     /// The CLI process ended. The session cannot be used any more.
     Exited { code: Option<i32> },
+}
+
+/// The most a permission card carries of one action. Far more than any
+/// real command or edit, so only a runaway input is cut.
+pub const MAX_ACTION_CHARS: usize = 100_000;
+
+/// Cap a permission detail at [`MAX_ACTION_CHARS`]. Returns the text and
+/// whether it is whole.
+pub fn capped_detail(mut text: String) -> (String, bool) {
+    match text.char_indices().nth(MAX_ACTION_CHARS) {
+        Some((cut, _)) => {
+            text.truncate(cut);
+            text.push_str("\n… (cut short)");
+            (text, false)
+        }
+        None => (text, true),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -126,9 +147,10 @@ mod tests {
                     detail: "D".into(),
                     reason: Some("R".into()),
                     options: vec![PermissionOption::new("allow", "Allow", true)],
+                    complete: true,
                 },
                 json!({ "type": "permissionRequested", "requestId": "p", "title": "T", "detail": "D", "reason": "R",
-                        "options": [{ "id": "allow", "label": "Allow", "allows": true }] }),
+                        "options": [{ "id": "allow", "label": "Allow", "allows": true }], "complete": true }),
             ),
             (
                 SessionEvent::TurnEnded { stop: TurnStop::Cancelled, message: None },
@@ -139,5 +161,13 @@ mod tests {
         for (event, expected) in cases {
             assert_eq!(serde_json::to_value(&event).unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn capped_detail_marks_cut_text_as_incomplete() {
+        assert_eq!(capped_detail("ls".into()), ("ls".to_string(), true));
+        let (text, complete) = capped_detail("e".repeat(MAX_ACTION_CHARS + 1));
+        assert!(!complete);
+        assert!(text.ends_with("(cut short)"));
     }
 }

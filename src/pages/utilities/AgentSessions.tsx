@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { AlertCircle, Brain, CircleCheck, CircleSlash, CircleX, Loader2, Play, Send, Square, Terminal } from "lucide-react";
 import {
   AGENT_SESSION_EVENT,
+  answerableOptions,
   applyEvent,
   cancelTurn,
   EMPTY_SESSION,
@@ -376,8 +377,13 @@ function PermissionCard({
           <span className="font-medium">The agent says:</span> {permission.reason}
         </p>
       )}
+      {!permission.complete && (
+        <p className="text-[11px] text-red-400">
+          This action is too long to show in full, so it can only be denied.
+        </p>
+      )}
       <div className="flex flex-wrap gap-2">
-        {permission.options.map((option) => (
+        {answerableOptions(permission).map((option) => (
           <button
             key={option.id}
             onClick={() => onAnswer(option.id)}

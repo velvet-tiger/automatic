@@ -30,7 +30,9 @@ use std::collections::HashMap;
 
 use serde_json::{json, Value};
 
-use super::events::{PermissionOption, SessionEvent, ToolStatus, TurnStop};
+use super::events::{capped_detail, PermissionOption, SessionEvent, ToolStatus, TurnStop};
+#[cfg(test)]
+use super::events::MAX_ACTION_CHARS;
 use super::session::{AgentProtocol, Step};
 
 /// The arguments that start Claude Code in this protocol.
@@ -211,7 +213,7 @@ impl ClaudeProtocol {
                 // The detail comes from the input Claude will run with. The
                 // description is the model's own words, so it is only the
                 // reason, never a stand-in for the action.
-                let detail = describe_action(&input);
+                let (detail, complete) = capped_detail(describe_action(&input));
                 let reason = str_at(request, "description")
                     .or_else(|| str_at(&input, "description"))
                     .map(str::to_string);
@@ -225,6 +227,7 @@ impl ClaudeProtocol {
                         PermissionOption::new(ALLOW, "Allow", true),
                         PermissionOption::new(DENY, "Deny", false),
                     ],
+                    complete,
                 })
             }
             // A request this code does not handle must still get an answer,
@@ -353,35 +356,49 @@ fn result_text(content: &Value) -> String {
     }
 }
 
-/// A one-line summary of a tool's input: the first of the fields a person
-/// recognises, else nothing.
-/// The most a permission card shows of one tool input.
-const MAX_ACTION_CHARS: usize = 4000;
-
 /// What a tool call will do, from its input alone: the command, or the
-/// target and the content written there, or else the whole input.
+/// target and the content written there, or else the whole input. Every
+/// input field the summary does not show is listed after it, so a flag
+/// such as `dangerouslyDisableSandbox` or a `MultiEdit`'s `edits` is never
+/// hidden. `description` is left out: it is the model's own words, shown
+/// as the reason.
 fn describe_action(input: &Value) -> String {
-    let text = if let Some(command) = str_at(input, "command") {
-        command.to_string()
-    } else if let Some(target) = ["file_path", "notebook_path", "path", "url"].iter().find_map(|k| str_at(input, k)) {
-        let content = ["content", "new_string", "new_source"].iter().find_map(|k| str_at(input, k));
+    let (summary, shown): (String, Vec<&str>) = if let Some(command) = str_at(input, "command") {
+        (command.to_string(), vec!["command"])
+    } else if let Some((target_key, target)) = ["file_path", "notebook_path", "path", "url"]
+        .iter()
+        .find_map(|k| str_at(input, k).map(|v| (*k, v)))
+    {
+        let content = ["content", "new_string", "new_source"]
+            .iter()
+            .find_map(|k| str_at(input, k).map(|v| (*k, v)));
         match (str_at(input, "old_string"), content) {
-            (Some(old), Some(new)) => format!("{}\n\n--- replace\n{}\n--- with\n{}", target, old, new),
-            (None, Some(new)) => format!("{}\n\n{}", target, new),
-            _ => target.to_string(),
+            (Some(old), Some((key, new))) => (
+                format!("{}\n\n--- replace\n{}\n--- with\n{}", target, old, new),
+                vec![target_key, "old_string", key],
+            ),
+            (None, Some((key, new))) => (format!("{}\n\n{}", target, new), vec![target_key, key]),
+            _ => (target.to_string(), vec![target_key]),
         }
     } else {
-        serde_json::to_string_pretty(input).unwrap_or_default()
+        return serde_json::to_string_pretty(input).unwrap_or_default();
     };
-    truncate(text, MAX_ACTION_CHARS)
-}
-
-fn truncate(mut text: String, max: usize) -> String {
-    if let Some((cut, _)) = text.char_indices().nth(max) {
-        text.truncate(cut);
-        text.push_str("\n… (cut short)");
+    let rest: serde_json::Map<String, Value> = input
+        .as_object()
+        .map(|fields| {
+            fields
+                .iter()
+                .filter(|(key, _)| key.as_str() != "description" && !shown.contains(&key.as_str()))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if rest.is_empty() {
+        summary
+    } else {
+        let rest = serde_json::to_string_pretty(&Value::Object(rest)).unwrap_or_default();
+        format!("{}\n\nOther input:\n{}", summary, rest)
     }
-    text
 }
 
 /// A short label for a tool row. Prefers what the tool acts on over the
@@ -556,8 +573,33 @@ mod tests {
     fn permission_detail_shows_an_edit_in_full() {
         let detail = describe_action(&json!({ "file_path": "a.rs", "old_string": "x", "new_string": "y" }));
         assert_eq!(detail, "a.rs\n\n--- replace\nx\n--- with\ny");
-        let long = describe_action(&json!({ "command": "e".repeat(MAX_ACTION_CHARS + 10) }));
-        assert!(long.ends_with("(cut short)"));
+    }
+
+    #[test]
+    fn permission_detail_lists_every_field_the_summary_leaves_out() {
+        let detail = describe_action(&json!({ "command": "ls", "description": "List",
+            "dangerouslyDisableSandbox": true, "run_in_background": true }));
+        assert!(detail.starts_with("ls\n\nOther input:\n"), "{}", detail);
+        assert!(detail.contains("\"dangerouslyDisableSandbox\": true"));
+        assert!(detail.contains("\"run_in_background\": true"));
+        assert!(!detail.contains("List"));
+
+        let multi = describe_action(&json!({ "file_path": "a.rs",
+            "edits": [{ "old_string": "x", "new_string": "y" }] }));
+        assert!(multi.contains("\"edits\""), "{}", multi);
+        assert!(multi.contains("\"new_string\": \"y\""));
+    }
+
+    #[test]
+    fn an_oversized_input_is_marked_incomplete() {
+        let mut claude = ClaudeProtocol::new();
+        let step = claude.on_message(&json!({ "type": "control_request", "request_id": "p1",
+            "request": { "subtype": "can_use_tool", "tool_name": "Bash",
+                         "input": { "command": "e".repeat(MAX_ACTION_CHARS + 10) } } }));
+        let [SessionEvent::PermissionRequested { complete, .. }] = step.events.as_slice() else {
+            panic!("expected one permission request")
+        };
+        assert!(!complete);
     }
 
     #[test]

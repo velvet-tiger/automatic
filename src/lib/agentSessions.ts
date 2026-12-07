@@ -48,6 +48,8 @@ export type SessionEvent =
       /** The model's own explanation. Secondary: it can be wrong. */
       reason: string | null;
       options: PermissionOption[];
+      /** False when `detail` was cut short. Only refusing options are offered then. */
+      complete: boolean;
     }
   | { type: "permissionResolved"; requestId: string }
   | { type: "turnEnded"; stop: TurnStop; message: string | null }
@@ -110,6 +112,15 @@ export interface PendingPermission {
   detail: string;
   reason: string | null;
   options: PermissionOption[];
+  complete: boolean;
+}
+
+/**
+ * The answers a permission card offers. When the action was cut short the
+ * user cannot see all of it, so only the options that refuse remain.
+ */
+export function answerableOptions(permission: PendingPermission): PermissionOption[] {
+  return permission.complete ? permission.options : permission.options.filter((o) => !o.allows);
 }
 
 export interface SessionView {
@@ -170,7 +181,14 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         ...view,
         permissions: [
           ...view.permissions.filter((p) => p.requestId !== event.requestId),
-          { requestId: event.requestId, title: event.title, detail: event.detail, reason: event.reason, options: event.options },
+          {
+            requestId: event.requestId,
+            title: event.title,
+            detail: event.detail,
+            reason: event.reason,
+            options: event.options,
+            complete: event.complete,
+          },
         ],
       };
     case "permissionResolved":

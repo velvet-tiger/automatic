@@ -24,7 +24,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
-use super::events::{PermissionOption, SessionEvent, ToolStatus, TurnStop};
+use super::events::{capped_detail, PermissionOption, SessionEvent, ToolStatus, TurnStop};
 use super::session::{AgentProtocol, Step};
 use super::AgentKind;
 
@@ -238,7 +238,13 @@ impl CodexProtocol {
         let (title, action, decisions) = match method {
             "item/commandExecution/requestApproval" => (
                 "Run this command?".to_string(),
-                str_at(params, "command").map(str::to_string).or(item_action),
+                str_at(params, "command")
+                    .map(str::to_string)
+                    .or(item_action)
+                    .map(|command| match str_at(params, "cwd") {
+                        Some(cwd) => format!("{}\n\nin {}", command, cwd),
+                        None => command,
+                    }),
                 COMMAND_DECISIONS,
             ),
             "item/fileChange/requestApproval" => {
@@ -272,12 +278,14 @@ impl CodexProtocol {
         let detail = action.unwrap_or_else(|| {
             "Codex did not say exactly what this will do. Deny it unless you expected it.".to_string()
         });
+        let (detail, complete) = capped_detail(detail);
         Step::event(SessionEvent::PermissionRequested {
             request_id,
             title,
-            detail: truncate(detail, MAX_ACTION_CHARS),
+            detail,
             reason: str_at(params, "reason").map(str::to_string),
             options: decisions.iter().map(|d| decision_option(d)).collect(),
+            complete,
         })
     }
 
@@ -516,9 +524,6 @@ fn tool_update(item: &Value) -> Option<SessionEvent> {
     })
 }
 
-/// The most a permission card shows of one action.
-const MAX_ACTION_CHARS: usize = 4000;
-
 /// What a command or file change item will do: the command, or each
 /// changed path with its diff.
 fn item_action(item: &Value) -> Option<String> {
@@ -541,14 +546,6 @@ fn item_action(item: &Value) -> Option<String> {
         }
         _ => None,
     }
-}
-
-fn truncate(mut text: String, max: usize) -> String {
-    if let Some((cut, _)) = text.char_indices().nth(max) {
-        text.truncate(cut);
-        text.push_str("\n… (cut short)");
-    }
-    text
 }
 
 fn changed_paths(item: &Value) -> String {

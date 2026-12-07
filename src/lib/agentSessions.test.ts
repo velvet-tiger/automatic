@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyEvent, EMPTY_SESSION, withUserPrompt, type SessionEvent, type SessionView } from "./agentSessions";
+import { answerableOptions, applyEvent, EMPTY_SESSION, withUserPrompt, type SessionEvent, type SessionView } from "./agentSessions";
 
 function replay(events: SessionEvent[], start: SessionView = EMPTY_SESSION): SessionView {
   return events.reduce(applyEvent, start);
@@ -31,7 +31,7 @@ describe("applyEvent", () => {
     const asking = replay([
       { type: "turnStarted" },
       { type: "toolCall", toolCallId: "t1", name: "Bash", title: "touch spike.txt" },
-      { type: "permissionRequested", requestId: "p1", title: "Run?", detail: "touch spike.txt", reason: null, options },
+      { type: "permissionRequested", requestId: "p1", title: "Run?", detail: "touch spike.txt", reason: null, options, complete: true },
     ]);
     expect(asking.permissions).toHaveLength(1);
     expect(asking.entries[0]).toMatchObject({ kind: "tool", status: "running" });
@@ -52,7 +52,7 @@ describe("applyEvent", () => {
     const view = replay([
       { type: "turnStarted" },
       { type: "turnEnded", stop: "cancelled", message: null },
-      { type: "permissionRequested", requestId: "p1", title: "Run?", detail: "", reason: null, options },
+      { type: "permissionRequested", requestId: "p1", title: "Run?", detail: "", reason: null, options, complete: true },
       { type: "exited", code: 0 },
     ]);
     expect(view.entries.map((e) => (e.kind === "notice" ? e.text : e.kind))).toEqual([
@@ -61,5 +61,17 @@ describe("applyEvent", () => {
     ]);
     expect(view.permissions).toEqual([]);
     expect(view.exited).toBe(true);
+  });
+});
+
+describe("answerableOptions", () => {
+  it("offers only refusing options when the action was cut short", () => {
+    const options = [
+      { id: "allow", label: "Allow", allows: true },
+      { id: "deny", label: "Deny", allows: false },
+    ];
+    const base = { requestId: "p", title: "T", detail: "D", reason: null, options };
+    expect(answerableOptions({ ...base, complete: true }).map((o) => o.id)).toEqual(["allow", "deny"]);
+    expect(answerableOptions({ ...base, complete: false }).map((o) => o.id)).toEqual(["deny"]);
   });
 });
