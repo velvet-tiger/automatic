@@ -24,6 +24,7 @@ export default function AgentSessions() {
     open,
     projectName,
     agentLabel,
+    projectFilter,
   } = useAgentSessions();
 
   const act = (action: () => Promise<void>) => {
@@ -69,6 +70,7 @@ export default function AgentSessions() {
           <NewSession
             agents={agents}
             projects={projects}
+            preferredProject={projectFilter}
             onRecheck={refreshAgents}
             onStarted={(id, sendError) => {
               // Open it once the list has it, so the chat replaces this pane.
