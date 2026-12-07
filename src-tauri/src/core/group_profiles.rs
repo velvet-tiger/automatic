@@ -45,6 +45,43 @@ pub fn reconcile_group_profiles(project: &mut Project, member_groups: &[ProjectG
     )
 }
 
+/// [`reconcile_group_profiles`] for a save of `project`, a copy the editor
+/// may have held since before the project left a group.
+///
+/// Such a copy still lists the group's profiles and records them under the
+/// group. The checkout no longer joins that group, so the record is dropped
+/// as unearned and the names would stay in `profiles` as pending (VEL-603).
+/// A name that only an unearned record vouched for, that this checkout never
+/// confirmed, and that `stored` does not list, came from that stale copy, so
+/// it is removed. A name `stored` lists stays: a record committed with the
+/// project changes no committed list.
+///
+/// With no `stored` project (a new one) this is [`reconcile_group_profiles`].
+/// Returns `true` when anything changed.
+pub fn reconcile_saved_group_profiles(
+    project: &mut Project,
+    member_groups: &[ProjectGroup],
+    stored: Option<&Project>,
+) -> bool {
+    let recorded: Vec<String> =
+        project.group_profile_contributions.values().flatten().cloned().collect();
+    let changed = reconcile_group_profiles(project, member_groups);
+    let Some(stored) = stored else {
+        return changed;
+    };
+    let stale: Vec<String> = recorded
+        .into_iter()
+        .filter(|name| {
+            !project.group_profile_contributions.values().flatten().any(|n| n == name)
+                && !stored.profiles.contains(name)
+                && !is_confirmed(&project.local_confirmed_profiles, name)
+        })
+        .collect();
+    let before = project.profiles.len();
+    project.profiles.retain(|name| !stale.contains(name));
+    changed || project.profiles.len() != before
+}
+
 /// Remove names from the group records without releasing them, unless this
 /// checkout has a decision behind them. A joined group's record keeps what the
 /// group lists or was marked as releasing. A group left on this checkout keeps
@@ -310,6 +347,40 @@ mod tests {
         assert_eq!(group_providing_profile(&p, "own"), None);
 
         assert!(!reconcile_group_profiles(&mut p, &[group("team", &["base"])]), "settles");
+    }
+
+    /// A copy held from before the project left `team` still lists and
+    /// records its profile. The save drops it and keeps the project's own.
+    fn stale_copy_of_a_departed_member() -> Project {
+        let mut p = project(&["own", "base"]);
+        p.local_confirmed_groups.clear();
+        p.local_releasing_profiles.clear();
+        p.local_confirmed_profiles = vec!["own".into()];
+        p.group_profile_contributions.insert("team".into(), vec!["base".into()]);
+        p
+    }
+
+    #[test]
+    fn a_saved_stale_copy_loses_the_profiles_of_a_group_it_left() {
+        let mut p = stale_copy_of_a_departed_member();
+        let stored = project(&["own"]);
+        assert!(reconcile_saved_group_profiles(&mut p, &[], Some(&stored)));
+        assert_eq!(p.profiles, vec!["own"]);
+        assert!(p.group_profile_contributions.is_empty());
+    }
+
+    #[test]
+    fn a_saved_record_keeps_a_name_the_stored_project_lists() {
+        // A record committed with the project removes nothing from its list.
+        let mut p = stale_copy_of_a_departed_member();
+        let stored = project(&["own", "base"]);
+        reconcile_saved_group_profiles(&mut p, &[], Some(&stored));
+        assert_eq!(p.profiles, vec!["own", "base"]);
+        assert!(p.group_profile_contributions.is_empty());
+
+        let mut p = stale_copy_of_a_departed_member();
+        reconcile_saved_group_profiles(&mut p, &[], None);
+        assert_eq!(p.profiles, vec!["own", "base"], "no stored project, nothing to compare");
     }
 
     #[test]
