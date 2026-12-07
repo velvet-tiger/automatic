@@ -646,7 +646,7 @@ export function ProjectEditor({
     },
   ];
 
-  // Project controls — rendered in a secondary bar above the title area, right-aligned.
+  // Project controls: secondary views (Configuration, Insights, Activity, Memory) opened from the controls bar.
   const PROJECT_CONTROLS: {
     id: ProjectGroup;
     label: string;
@@ -777,10 +777,19 @@ export function ProjectEditor({
     }
   }
 
+  /**
+   * True when a group with these tabs renders a sub-tab bar. The sub-tab bar
+   * and the secondary close button both use this rule, so a secondary view
+   * always has exactly one close button.
+   */
+  function showsSubTabBar(tabs: readonly { id: ProjectTab }[]): boolean {
+    return tabs.length > 1;
+  }
+
   /** True when a secondary group has more than one sub-tab, so it renders a sub-tab bar. */
   function secondaryGroupHasSubTabs(group: ProjectGroup): boolean {
     const controls = PROJECT_CONTROLS.find((c) => c.id === group);
-    return controls !== undefined && controls.tabs.length > 1;
+    return controls !== undefined && showsSubTabBar(controls.tabs);
   }
 
   /** Close button for a secondary view. It sits at the end of the sub-tab bar, or in a thin bar of its own. */
@@ -4280,7 +4289,7 @@ export function ProjectEditor({
               const activeGroup =
                 PROJECT_GROUPS.find((g) => g.id === projectGroup) ??
                 PROJECT_CONTROLS.find((g) => g.id === projectGroup);
-              if (!activeGroup || activeGroup.tabs.length <= 1) return null;
+              if (!activeGroup || !showsSubTabBar(activeGroup.tabs)) return null;
               return (
                 <div className="flex flex-shrink-0 items-center gap-0 border-b border-border-strong/20 bg-bg-input/20 px-6">
                   {activeGroup.tabs.map((tab) => (
