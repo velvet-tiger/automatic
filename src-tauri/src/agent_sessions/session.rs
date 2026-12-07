@@ -1,0 +1,285 @@
+//! Runs one agent session over a pair of byte streams.
+//!
+//! [`run_session`] is the only place that does session I/O. It reads the
+//! CLI's output line by line, hands each message to the [`AgentProtocol`],
+//! writes the protocol's replies, and applies commands from the GUI. It is
+//! generic over the streams so tests can drive it with in-memory pipes.
+
+use serde_json::Value;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::mpsc;
+
+use super::events::SessionEvent;
+use super::jsonl::{write_json, JsonLineReader, Line};
+
+/// What a protocol wants done after handling an input: events for the GUI
+/// and messages for the CLI, in order.
+#[derive(Debug, Default, PartialEq)]
+pub struct Step {
+    pub events: Vec<SessionEvent>,
+    pub send: Vec<Value>,
+}
+
+impl Step {
+    pub fn event(event: SessionEvent) -> Self {
+        Self {
+            events: vec![event],
+            send: Vec::new(),
+        }
+    }
+
+    pub fn send(message: Value) -> Self {
+        Self {
+            events: Vec::new(),
+            send: vec![message],
+        }
+    }
+}
+
+/// One agent CLI's protocol, with no I/O. Every method returns what to emit
+/// and what to write; [`run_session`] does both.
+pub trait AgentProtocol: Send {
+    /// Messages to send as soon as the process starts.
+    fn start(&mut self) -> Step;
+    /// The user sent a message.
+    fn prompt(&mut self, text: &str) -> Result<Step, String>;
+    /// The user asked to stop the current turn.
+    fn cancel(&mut self) -> Step;
+    /// The user answered a permission request.
+    fn respond_permission(&mut self, request_id: &str, option_id: &str) -> Result<Step, String>;
+    /// The CLI sent a message.
+    fn on_message(&mut self, message: &Value) -> Step;
+}
+
+/// A command from the GUI to a running session.
+#[derive(Debug)]
+pub enum SessionCommand {
+    Prompt(String),
+    Cancel,
+    RespondPermission { request_id: String, option_id: String },
+    /// Close the CLI's input and end the session loop.
+    Stop,
+}
+
+/// How long one write to the CLI may take before the session fails.
+const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Why [`run_session`] returned.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SessionEnd {
+    /// The CLI closed its output, usually because it exited.
+    OutputClosed,
+    /// The GUI sent [`SessionCommand::Stop`] or dropped its sender.
+    Stopped,
+    /// Reading or writing failed.
+    Failed(String),
+}
+
+/// Drive `protocol` until the CLI's output ends or the GUI stops the
+/// session. `emit` receives every event in order.
+pub async fn run_session<P, R, W, E>(
+    mut protocol: P,
+    output: R,
+    mut input: W,
+    mut commands: mpsc::Receiver<SessionCommand>,
+    emit: E,
+) -> SessionEnd
+where
+    P: AgentProtocol,
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+    E: Fn(SessionEvent),
+{
+    let mut reader = JsonLineReader::new(output);
+
+    if let Err(e) = apply(protocol.start(), &mut input, &emit).await {
+        return SessionEnd::Failed(e);
+    }
+
+    loop {
+        tokio::select! {
+            line = reader.next() => match line {
+                Ok(Some(Line::Json(message))) => {
+                    if let Err(e) = apply(protocol.on_message(&message), &mut input, &emit).await {
+                        return SessionEnd::Failed(e);
+                    }
+                }
+                Ok(Some(Line::Text(text))) => {
+                    // A CLI printed something that is not protocol output.
+                    // Log it for diagnosis; the GUI has no use for it.
+                    eprintln!("[automatic] agent session: ignoring non-JSON output: {}", text);
+                }
+                Ok(None) => return SessionEnd::OutputClosed,
+                Err(e) => return SessionEnd::Failed(format!("could not read the agent's output: {}", e)),
+            },
+            command = commands.recv() => {
+                let step = match command {
+                    Some(SessionCommand::Prompt(text)) => protocol.prompt(&text),
+                    Some(SessionCommand::Cancel) => Ok(protocol.cancel()),
+                    Some(SessionCommand::RespondPermission { request_id, option_id }) => {
+                        protocol.respond_permission(&request_id, &option_id)
+                    }
+                    Some(SessionCommand::Stop) | None => return SessionEnd::Stopped,
+                };
+                let step = step.unwrap_or_else(|message| Step::event(SessionEvent::Error { message }));
+                if let Err(e) = apply(step, &mut input, &emit).await {
+                    return SessionEnd::Failed(e);
+                }
+            }
+        }
+    }
+}
+
+async fn apply<W, E>(step: Step, input: &mut W, emit: &E) -> Result<(), String>
+where
+    W: AsyncWrite + Unpin,
+    E: Fn(SessionEvent),
+{
+    for event in step.events {
+        emit(event);
+    }
+    for message in &step.send {
+        // A CLI that stopped reading would otherwise block the loop, and
+        // with it every command, Stop included.
+        tokio::time::timeout(WRITE_TIMEOUT, write_json(input, message))
+            .await
+            .map_err(|_| "the agent stopped reading its input".to_string())?
+            .map_err(|e| format!("could not write to the agent: {}", e))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_sessions::claude::ClaudeProtocol;
+    use crate::agent_sessions::events::TurnStop;
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{duplex, split};
+
+    async fn next_json<R: AsyncRead + Unpin>(lines: &mut JsonLineReader<R>) -> Value {
+        match lines.next().await.unwrap() {
+            Some(Line::Json(v)) => v,
+            other => panic!("expected JSON, got {:?}", other),
+        }
+    }
+
+    /// A scripted Claude: answers `initialize`, asks permission for one
+    /// tool on the first user message, then ends the turn.
+    async fn fake_claude(stream: tokio::io::DuplexStream) -> Value {
+        let (read, mut write) = split(stream);
+        let mut lines = JsonLineReader::new(read);
+        assert_eq!(next_json(&mut lines).await["request"]["subtype"], "initialize");
+        write_json(&mut write, &json!({ "type": "system", "subtype": "init", "session_id": "s1", "model": "m" }))
+            .await
+            .unwrap();
+        assert_eq!(next_json(&mut lines).await["type"], "user");
+        write_json(
+            &mut write,
+            &json!({ "type": "control_request", "request_id": "p1",
+                     "request": { "subtype": "can_use_tool", "tool_name": "Bash", "input": { "command": "ls" } } }),
+        )
+        .await
+        .unwrap();
+        let answer = next_json(&mut lines).await;
+        write_json(
+            &mut write,
+            &json!({ "type": "result", "subtype": "success", "is_error": false, "terminal_reason": "completed" }),
+        )
+        .await
+        .unwrap();
+        // Stay up, like a real CLI, until the session closes our input.
+        assert_eq!(lines.next().await.unwrap(), None);
+        answer
+    }
+
+    #[tokio::test]
+    async fn drives_a_permission_round_trip_over_streams() {
+        let (ours, theirs) = duplex(64 * 1024);
+        let cli = tokio::spawn(fake_claude(theirs));
+        let (read, write) = split(ours);
+        let (commands, receiver) = mpsc::channel(8);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&events);
+        let gui = Arc::clone(&events);
+
+        // The GUI: send a prompt, wait for the permission request, allow
+        // it, wait for the turn to end, then stop.
+        let driver = tokio::spawn(async move {
+            commands.send(SessionCommand::Prompt("hi".into())).await.unwrap();
+            loop {
+                let request = gui.lock().unwrap().iter().find_map(|e: &SessionEvent| match e {
+                    SessionEvent::PermissionRequested { request_id, .. } => Some(request_id.clone()),
+                    _ => None,
+                });
+                if let Some(request_id) = request {
+                    commands
+                        .send(SessionCommand::RespondPermission { request_id, option_id: "allow".into() })
+                        .await
+                        .unwrap();
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            loop {
+                if gui.lock().unwrap().iter().any(|e| matches!(e, SessionEvent::TurnEnded { .. })) {
+                    commands.send(SessionCommand::Stop).await.unwrap();
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+        });
+
+        let end = run_session(ClaudeProtocol::new(), read, write, receiver, move |e| {
+            seen.lock().unwrap().push(e)
+        })
+        .await;
+        driver.await.unwrap();
+        let answer = cli.await.unwrap();
+
+        assert_eq!(end, SessionEnd::Stopped);
+        assert_eq!(answer["response"]["response"]["behavior"], "allow");
+        assert_eq!(answer["response"]["response"]["updatedInput"], json!({ "command": "ls" }));
+        let events = events.lock().unwrap();
+        // `Started` and `TurnStarted` race (init can arrive before or after
+        // the prompt is sent), so check order only within the turn.
+        let started = events.iter().position(|e| matches!(e, SessionEvent::TurnStarted));
+        let ended = events
+            .iter()
+            .position(|e| *e == SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None });
+        assert!(started.is_some() && ended.is_some() && started < ended, "events: {:?}", events);
+    }
+
+    #[tokio::test]
+    async fn ends_when_the_cli_closes_its_output() {
+        let (ours, theirs) = duplex(1024);
+        drop(theirs);
+        let (read, write) = split(ours);
+        let (_commands, receiver) = mpsc::channel(1);
+        let end = run_session(ClaudeProtocol::new(), read, write, receiver, |_| {}).await;
+        // Writing `initialize` to a closed pipe fails first.
+        assert!(matches!(end, SessionEnd::Failed(_) | SessionEnd::OutputClosed));
+    }
+
+    #[tokio::test]
+    async fn a_bad_command_becomes_an_error_event_not_an_exit() {
+        let (ours, theirs) = duplex(64 * 1024);
+        let (read, write) = split(ours);
+        let (commands, receiver) = mpsc::channel(4);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&events);
+        commands
+            .send(SessionCommand::RespondPermission { request_id: "nope".into(), option_id: "allow".into() })
+            .await
+            .unwrap();
+        commands.send(SessionCommand::Stop).await.unwrap();
+        let end = run_session(ClaudeProtocol::new(), read, write, receiver, move |e| {
+            seen.lock().unwrap().push(e)
+        })
+        .await;
+        drop(theirs);
+        assert_eq!(end, SessionEnd::Stopped);
+        assert!(matches!(events.lock().unwrap().as_slice(), [SessionEvent::Error { .. }]));
+    }
+}

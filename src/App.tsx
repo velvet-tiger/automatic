@@ -29,6 +29,7 @@ import LibraryGenerator from "./pages/tools/LibraryGenerator";
 import McpSetup from "./pages/tools/McpSetup";
 import TokenEstimator from "./pages/utilities/TokenEstimator";
 import AiPlayground from "./pages/utilities/AiPlayground";
+import AgentSessions from "./pages/utilities/AgentSessions";
 import Recommendations from "./pages/Recommendations";
 import Settings from "./pages/Settings";
 import Library from "./pages/library/Library";
@@ -49,7 +50,7 @@ import Featured from "./pages/community/Featured";
 import DevServersOverview from "./plugins/dev-servers/DevServersOverview";
 import MaildevOverview from "./plugins/maildev/MaildevOverview";
 import { usePlugin } from "./plugins/usePlugin";
-import { ClipboardList, Code, Server, ServerCog, LayoutTemplate, Bot, Layers, BookMarked, Library as LibraryIcon, Store, Settings as SettingsIcon, ScrollText, Sparkles, PackageOpen, Puzzle, Lightbulb, List, Wrench, MessagesSquare, Terminal, Webhook, PanelLeft, Star, RefreshCw, Hash, FlaskConical, Mail } from "lucide-react";
+import { ClipboardList, Code, Server, ServerCog, LayoutTemplate, Bot, Layers, BookMarked, Library as LibraryIcon, Store, Settings as SettingsIcon, ScrollText, Sparkles, PackageOpen, Puzzle, Lightbulb, List, Wrench, MessagesSquare, Terminal, Webhook, PanelLeft, Star, RefreshCw, Hash, FlaskConical, Mail, SquareTerminal } from "lucide-react";
 import { flag } from "./lib/flags";
 import { migrateSavedSection, migrateSavedTab } from "./lib/savedNavigation";
 import CloudSync from "./pages/CloudSync";
@@ -64,7 +65,7 @@ const SECTION_TABS: Record<Section, string[]> = {
   workspace: ["projects", "project-groups"],
   library: ["library-home", "templates", "profiles", "contexts", "instructions", "rules", "subagents", "commands", "hooks", "skills", "mcp", "providers", "tools"],
   discover: ["discover-home", "community-featured", "discover-collections", "discover-templates", "skill-store", "discover-mcp"],
-  tools: ["tools-home", "library-generator", "token-estimator", "ai-playground", "recommendations", "mcp-setup", "dev-servers", "maildev"],
+  tools: ["tools-home", "library-generator", "token-estimator", "ai-playground", "agent-sessions", "recommendations", "mcp-setup", "dev-servers", "maildev"],
 };
 
 const DEFAULT_TAB: Record<Section, string> = {
@@ -666,6 +667,9 @@ function App() {
               {flag("ai_playground") && (
                 <NavItem id="ai-playground" icon={FlaskConical} label="AI Playground" />
               )}
+              {flag("agent_sessions") && (
+                <NavItem id="agent-sessions" icon={SquareTerminal} label="Agent Sessions" />
+              )}
               <NavItem id="recommendations" icon={Lightbulb} label="Insights" />
               <NavItem id="mcp-setup" icon={Puzzle} label="MCP Setup" />
               {devServersEnabled && (
@@ -802,6 +806,11 @@ function App() {
           {flag("ai_playground") && activeTab === "ai-playground" && (
             <div className="flex-1 h-full">
               <AiPlayground />
+            </div>
+          )}
+          {flag("agent_sessions") && activeTab === "agent-sessions" && (
+            <div className="flex-1 h-full">
+              <AgentSessions />
             </div>
           )}
           {devServersEnabled && activeTab === "dev-servers" && (

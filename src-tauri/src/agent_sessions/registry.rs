@@ -1,0 +1,248 @@
+//! The live agent sessions and the processes behind them.
+//!
+//! [`prepare_launch`] finds and checks the CLI; it blocks, so callers run it
+//! off the async runtime. [`SessionRegistry::start`] spawns the process and
+//! a task that runs [`run_session`] over its stdio until the session ends.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::Serialize;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::sync::mpsc;
+
+use super::claude::ClaudeProtocol;
+use super::codex::CodexProtocol;
+use super::events::SessionEvent;
+use super::launch::{self, LaunchSpec};
+use super::session::{run_session, AgentProtocol, SessionCommand, SessionEnd};
+use super::AgentKind;
+
+/// How long a CLI gets to exit after its input closes before its process
+/// group is signalled.
+const EXIT_GRACE: Duration = Duration::from_secs(3);
+/// Commands queued for one session before `send` reports it as busy.
+const COMMAND_QUEUE: usize = 32;
+/// How long to wait for the rest of stderr after the CLI exits.
+const STDERR_DRAIN: Duration = Duration::from_secs(1);
+/// Stderr lines kept for the "process ended" message.
+const STDERR_TAIL: usize = 20;
+
+/// Whether an agent CLI can run a session on this machine.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentAvailability {
+    pub agent: AgentKind,
+    pub label: &'static str,
+    pub version: Option<String>,
+    /// Why it cannot be used, or `None` when it can.
+    pub problem: Option<String>,
+}
+
+/// Find `kind`'s CLI on the login shell's `PATH` and check its version.
+/// Blocks: it can re-probe the login shell and runs `--version`.
+pub fn check_agent(kind: AgentKind) -> AgentAvailability {
+    let (version, problem) = match find_and_check(kind) {
+        Ok((_, version)) => (Some(version), None),
+        Err(problem) => (None, Some(problem)),
+    };
+    AgentAvailability {
+        agent: kind,
+        label: kind.label(),
+        version,
+        problem,
+    }
+}
+
+/// The launch for a session of `kind` in `project_dir`. Blocks.
+pub fn prepare_launch(kind: AgentKind, project_dir: &Path) -> Result<LaunchSpec, String> {
+    if !project_dir.is_dir() {
+        return Err(format!("The project folder '{}' does not exist", project_dir.display()));
+    }
+    let (program, _) = find_and_check(kind)?;
+    Ok(launch::launch_spec(kind, program, project_dir))
+}
+
+fn find_and_check(kind: AgentKind) -> Result<(std::path::PathBuf, String), String> {
+    let program = crate::core::tools::find_binary_on_path_or_reprobe(kind.binary()).ok_or_else(|| {
+        format!(
+            "{} was not found on your PATH. Install it, then try again.",
+            kind.label()
+        )
+    })?;
+    let output = launch::read_version(&program)?;
+    let (major, minor, patch) = launch::check_version(kind, &output)?;
+    Ok((program, format!("{}.{}.{}", major, minor, patch)))
+}
+
+/// Receives every event of every session, tagged with the session id.
+pub type EventSink = Arc<dyn Fn(&str, SessionEvent) + Send + Sync>;
+
+struct SessionHandle {
+    commands: mpsc::Sender<SessionCommand>,
+    pid: Option<u32>,
+}
+
+/// The live sessions, by Automatic's session id. Held in Tauri state.
+#[derive(Default)]
+pub struct SessionRegistry {
+    sessions: Arc<Mutex<HashMap<String, SessionHandle>>>,
+}
+
+impl SessionRegistry {
+    /// Start the CLI described by `spec` and return the new session's id.
+    /// Must run inside a tokio runtime.
+    pub fn start(&self, kind: AgentKind, spec: &LaunchSpec, sink: EventSink) -> Result<String, String> {
+        let protocol: Box<dyn AgentProtocol> = match kind {
+            AgentKind::Claude => Box::new(ClaudeProtocol::new()),
+            AgentKind::Codex => Box::new(CodexProtocol::new(spec.cwd.clone())),
+        };
+
+        let mut child = launch::spawn_cli(spec)?;
+        let pid = child.id();
+        let stdin = child.stdin.take().ok_or("The agent's input was not piped")?;
+        let stdout = child.stdout.take().ok_or("The agent's output was not piped")?;
+        let stderr = child.stderr.take().ok_or("The agent's error output was not piped")?;
+
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let (commands, receiver) = mpsc::channel(COMMAND_QUEUE);
+        self.sessions
+            .lock()
+            .unwrap()
+            .insert(session_id.clone(), SessionHandle { commands, pid });
+
+        let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
+        let stderr_task = tokio::spawn(collect_stderr(stderr, Arc::clone(&stderr_tail), kind));
+
+        let sessions = Arc::clone(&self.sessions);
+        let id = session_id.clone();
+        tokio::spawn(async move {
+            let emit_sink = Arc::clone(&sink);
+            let emit_id = id.clone();
+            let session = run_session(protocol, stdout, stdin, receiver, move |event| {
+                emit_sink(&emit_id, event)
+            });
+            // The CLI can exit while a process it started still holds its
+            // output open, so its exit ends the session too.
+            let end = tokio::select! {
+                end = session => end,
+                _ = child.wait() => SessionEnd::OutputClosed,
+            };
+            // The session has dropped the CLI's stdin, so a CLI waiting for
+            // input sees end of file and exits by itself.
+            if let SessionEnd::Failed(message) = &end {
+                sink(&id, SessionEvent::Error { message: message.clone() });
+            }
+            let code = wait_or_terminate(&mut child, pid).await;
+            // Let the last stderr lines arrive before reading the tail. A
+            // leftover process can hold stderr open, hence the timeout.
+            let _ = tokio::time::timeout(STDERR_DRAIN, stderr_task).await;
+            // After a requested stop a non-zero exit is expected (Claude
+            // exits 1 when its input closes mid-session), so only report
+            // the CLI's last error line when it ended by itself.
+            if end != SessionEnd::Stopped && code.is_some_and(|c| c != 0) {
+                if let Some(line) = stderr_tail.lock().unwrap().back().cloned() {
+                    sink(&id, SessionEvent::Error { message: line });
+                }
+            }
+            sessions.lock().unwrap().remove(&id);
+            sink(&id, SessionEvent::Exited { code });
+        });
+
+        Ok(session_id)
+    }
+
+    /// Queue `command` for a session.
+    pub fn send(&self, session_id: &str, command: SessionCommand) -> Result<(), String> {
+        let sessions = self.sessions.lock().unwrap();
+        let handle = sessions
+            .get(session_id)
+            .ok_or_else(|| format!("No running session '{}'", session_id))?;
+        handle
+            .commands
+            .try_send(command)
+            .map_err(|e| format!("The session could not take the command: {}", e))
+    }
+
+    /// Ask every session to stop. For a GUI that lost track of its
+    /// sessions, such as after a webview reload.
+    pub fn stop_all(&self) {
+        for handle in self.sessions.lock().unwrap().values() {
+            // A full queue means the session is already stopping or stuck;
+            // app exit still signals its group.
+            let _ = handle.commands.try_send(SessionCommand::Stop);
+        }
+    }
+
+    /// Signal every session's process group. For app exit, where there is
+    /// no time to close sessions one by one.
+    pub fn terminate_all(&self) {
+        for handle in self.sessions.lock().unwrap().values() {
+            if let Some(pid) = handle.pid {
+                launch::terminate_group(pid);
+            }
+        }
+    }
+}
+
+impl AgentProtocol for Box<dyn AgentProtocol> {
+    fn start(&mut self) -> super::session::Step {
+        (**self).start()
+    }
+    fn prompt(&mut self, text: &str) -> Result<super::session::Step, String> {
+        (**self).prompt(text)
+    }
+    fn cancel(&mut self) -> super::session::Step {
+        (**self).cancel()
+    }
+    fn respond_permission(&mut self, request_id: &str, option_id: &str) -> Result<super::session::Step, String> {
+        (**self).respond_permission(request_id, option_id)
+    }
+    fn on_message(&mut self, message: &serde_json::Value) -> super::session::Step {
+        (**self).on_message(message)
+    }
+}
+
+/// Wait for the CLI to exit, then signal its group so children such as MCP
+/// servers end too. A CLI that does not exit in time is killed.
+async fn wait_or_terminate(child: &mut tokio::process::Child, pid: Option<u32>) -> Option<i32> {
+    let status = match tokio::time::timeout(EXIT_GRACE, child.wait()).await {
+        Ok(status) => status.ok(),
+        Err(_) => {
+            if let Some(pid) = pid {
+                launch::terminate_group(pid);
+            }
+            match tokio::time::timeout(EXIT_GRACE, child.wait()).await {
+                Ok(status) => status.ok(),
+                Err(_) => {
+                    let _ = child.kill().await;
+                    child.wait().await.ok()
+                }
+            }
+        }
+    };
+    // The CLI has exited; anything left in its group is an orphan.
+    if let Some(pid) = pid {
+        launch::terminate_group(pid);
+    }
+    status.and_then(|s| s.code())
+}
+
+/// Log the CLI's stderr and keep the last lines for error messages.
+async fn collect_stderr(
+    stderr: tokio::process::ChildStderr,
+    tail: Arc<Mutex<VecDeque<String>>>,
+    kind: AgentKind,
+) {
+    let mut lines = BufReader::new(stderr).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        eprintln!("[automatic] {} stderr: {}", kind.id(), line);
+        let mut tail = tail.lock().unwrap();
+        if tail.len() == STDERR_TAIL {
+            tail.pop_front();
+        }
+        tail.push_back(line);
+    }
+}

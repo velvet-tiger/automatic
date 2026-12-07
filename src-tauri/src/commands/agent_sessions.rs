@@ -1,0 +1,100 @@
+// ── Agent session commands ───────────────────────────────────────────────────
+//
+// Thin wrappers over `crate::agent_sessions`. Every session event reaches the
+// frontend as one `agent-session-event` with `{ sessionId, event }`.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, State};
+
+use crate::agent_sessions::events::SessionEvent;
+use crate::agent_sessions::registry::{self, AgentAvailability, EventSink, SessionRegistry};
+use crate::agent_sessions::session::SessionCommand;
+use crate::agent_sessions::AgentKind;
+
+const SESSION_EVENT: &str = "agent-session-event";
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct SessionEventPayload<'a> {
+    session_id: &'a str,
+    event: SessionEvent,
+}
+
+/// Whether each supported agent CLI is installed and new enough.
+#[tauri::command]
+pub async fn agent_session_list_agents() -> Result<Vec<AgentAvailability>, String> {
+    tauri::async_runtime::spawn_blocking(|| AgentKind::ALL.iter().map(|k| registry::check_agent(*k)).collect())
+        .await
+        .map_err(|e| format!("could not check the agent CLIs: {}", e))
+}
+
+/// Start a session of `agent` in `project`'s folder and return its id.
+#[tauri::command]
+pub async fn agent_session_start(
+    app: AppHandle,
+    sessions: State<'_, SessionRegistry>,
+    project: String,
+    agent: String,
+) -> Result<String, String> {
+    let kind = AgentKind::parse(&agent)?;
+    let directory = crate::core::project_directory(&project)?
+        .ok_or_else(|| format!("Project '{}' has no folder set", project))?;
+    let spec = tauri::async_runtime::spawn_blocking(move || {
+        registry::prepare_launch(kind, &PathBuf::from(directory))
+    })
+    .await
+    .map_err(|e| format!("could not prepare the agent: {}", e))??;
+
+    let sink: EventSink = Arc::new(move |session_id: &str, event: SessionEvent| {
+        if let Err(e) = app.emit(SESSION_EVENT, SessionEventPayload { session_id, event }) {
+            eprintln!("[automatic] could not send an agent session event: {}", e);
+        }
+    });
+    sessions.start(kind, &spec, sink)
+}
+
+#[tauri::command]
+pub fn agent_session_prompt(
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+    text: String,
+) -> Result<(), String> {
+    sessions.send(&session_id, SessionCommand::Prompt(text))
+}
+
+#[tauri::command]
+pub fn agent_session_cancel(sessions: State<'_, SessionRegistry>, session_id: String) -> Result<(), String> {
+    sessions.send(&session_id, SessionCommand::Cancel)
+}
+
+#[tauri::command]
+pub fn agent_session_respond_permission(
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+    request_id: String,
+    option_id: String,
+) -> Result<(), String> {
+    sessions.send(
+        &session_id,
+        SessionCommand::RespondPermission {
+            request_id,
+            option_id,
+        },
+    )
+}
+
+/// End a session. Its `exited` event follows once the CLI has stopped.
+#[tauri::command]
+pub fn agent_session_stop(sessions: State<'_, SessionRegistry>, session_id: String) -> Result<(), String> {
+    sessions.send(&session_id, SessionCommand::Stop)
+}
+
+/// End every session. The panel calls this when it opens, so a session
+/// whose page was reloaded or closed mid-start does not keep running.
+#[tauri::command]
+pub fn agent_session_stop_all(sessions: State<'_, SessionRegistry>) {
+    sessions.stop_all();
+}
