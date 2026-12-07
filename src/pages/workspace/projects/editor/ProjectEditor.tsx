@@ -12,6 +12,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import { handleExternalLinkClick } from "../../../../lib/externalLinks";
 import { useProjectNavLayout } from "../../../../lib/projectNavLayout";
+import { useProjectSweepFinished } from "../../../../lib/projectSweeps";
 import {
   loadProjectSummaries,
   projectLabelFor,
@@ -1666,6 +1667,14 @@ export function ProjectEditor({
       console.warn(`Could not refresh '${projectKey}' after a group change:`, err);
     }
   };
+
+  // A group save changes its members' profiles in a background update, after
+  // the save returns. Without this the editor keeps the old profiles and a
+  // later save would bring a left group's profiles back (VEL-603).
+  useProjectSweepFinished(() => {
+    if (isCreating || !selectedKey) return;
+    void refreshAfterGroupChange(selectedKey);
+  });
 
   /** A save took the list, so the attaches it holds are saved. A later one is not. */
   const noteContextsSaved = (contexts: string[] | undefined) => {

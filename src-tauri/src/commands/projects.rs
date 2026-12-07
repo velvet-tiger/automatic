@@ -375,9 +375,13 @@ fn save_reconciled_project(
     // the bad file may have nothing to do with this project and failing
     // would block every project's autosave.
     let member_groups = core::groups_listing(name);
-    let stored = core::read_project(name)
+    // Read once: the group reconcile, the new-project check and the agent
+    // diff below all compare against the project as stored before this save.
+    let stored_raw = core::read_project(name);
+    let stored = stored_raw
+        .as_ref()
         .ok()
-        .and_then(|raw| serde_json::from_str::<core::Project>(&raw).ok());
+        .and_then(|raw| serde_json::from_str::<core::Project>(raw).ok());
     if let Err(e) = &member_groups {
         eprintln!("Skipping the group reconcile for '{}': {}", name, e);
         if let Some(stored) = &stored {
@@ -407,7 +411,7 @@ fn save_reconciled_project(
     }
 
     // Detect whether this is a brand-new project (no existing registry entry).
-    let is_new = core::read_project(name).is_err();
+    let is_new = stored_raw.is_err();
 
     if is_new {
         // ── Case 1: Project is being added for the first time ─────────────
@@ -455,9 +459,7 @@ fn save_reconciled_project(
         // config files (if any) to discover MCP servers it already has
         // configured, and merge those into the project so they are not
         // silently discarded when Automatic writes its own config.
-        let existing_project = core::read_project(name)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<core::Project>(&raw).ok());
+        let existing_project = stored;
 
         let mut enriched = incoming.clone();
 

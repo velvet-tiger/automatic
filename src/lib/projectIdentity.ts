@@ -10,7 +10,7 @@
  * See automatic-meta/general/plans/projects/project-identity.md, stage 3b.
  */
 import { invoke } from "@tauri-apps/api/core";
-import type { ProjectSummary } from "../pages/workspace/projects/types";
+import type { ProfileContribution, ProjectSummary } from "../pages/workspace/projects/types";
 import { migrateProjectStorageOnce } from "./projectStorageMigration";
 
 /**
@@ -85,6 +85,9 @@ interface CheckoutDecisions {
   pending_contexts?: string[];
   contexts?: string[];
   group_context_contributions?: Record<string, string[]>;
+  profiles?: string[];
+  group_profile_contributions?: Record<string, string[]>;
+  profile_contributions?: Record<string, ProfileContribution>;
   local_awaiting_confirmation?: boolean;
   local_writable_folders?: string[];
   local_writable_folders_notice_hidden?: boolean;
@@ -110,9 +113,31 @@ export function mergeContexts(held: string[], fresh: string[], base: string[]): 
 }
 
 /**
+ * `fresh`'s profile records, plus `held`'s record of each profile `fresh` no
+ * longer attaches. The held lists still hold that profile's entries, and the
+ * kept record lets the next save release them instead of adopting them as the
+ * project's own.
+ */
+export function mergeProfileContributions(
+  held: Record<string, ProfileContribution>,
+  fresh: Record<string, ProfileContribution>,
+  freshProfiles: string[],
+): Record<string, ProfileContribution> {
+  const released = Object.entries(held).filter(
+    ([profile]) => !freshProfiles.includes(profile) && !(profile in fresh),
+  );
+  return { ...Object.fromEntries(released), ...fresh };
+}
+
+/**
  * `held` with the per-checkout decisions of `fresh`. For an editor holding
  * unsaved edits, which a full reload would discard. `base` is the stored
  * `contexts` at the last read.
+ *
+ * Attached profiles come from `fresh`: a saved project changes them only
+ * through backend commands, and a group sweep changes them in storage. A held
+ * copy from before the project left a group would otherwise save them back
+ * (VEL-603).
  */
 export function withCheckoutDecisions<T extends CheckoutDecisions>(
   held: T,
@@ -128,6 +153,13 @@ export function withCheckoutDecisions<T extends CheckoutDecisions>(
     pending_contexts: fresh.pending_contexts ?? [],
     contexts: mergeContexts(held.contexts ?? [], fresh.contexts ?? [], base),
     group_context_contributions: fresh.group_context_contributions ?? {},
+    profiles: fresh.profiles ?? [],
+    group_profile_contributions: fresh.group_profile_contributions ?? {},
+    profile_contributions: mergeProfileContributions(
+      held.profile_contributions ?? {},
+      fresh.profile_contributions ?? {},
+      fresh.profiles ?? [],
+    ),
     local_awaiting_confirmation: fresh.local_awaiting_confirmation === true,
     local_writable_folders: fresh.local_writable_folders ?? [],
     local_writable_folders_notice_hidden: fresh.local_writable_folders_notice_hidden === true,

@@ -73,7 +73,7 @@ pub fn reconcile_saved_group_profiles(
         .into_iter()
         .filter(|name| {
             !project.group_profile_contributions.values().flatten().any(|n| n == name)
-                && !stored.profiles.contains(name)
+                && !is_confirmed(&stored.profiles, name)
                 && !is_confirmed(&project.local_confirmed_profiles, name)
         })
         .collect();
@@ -381,6 +381,35 @@ mod tests {
         let mut p = stale_copy_of_a_departed_member();
         reconcile_saved_group_profiles(&mut p, &[], None);
         assert_eq!(p.profiles, vec!["own", "base"], "no stored project, nothing to compare");
+    }
+
+    #[test]
+    fn a_saved_name_another_joined_group_lists_stays_with_that_group() {
+        let mut p = stale_copy_of_a_departed_member();
+        p.local_confirmed_groups = vec!["alpha".into()];
+        let stored = project(&["own"]);
+        reconcile_saved_group_profiles(&mut p, &[group("alpha", &["base"])], Some(&stored));
+        assert_eq!(p.profiles, vec!["own", "base"]);
+        assert_eq!(record(&p, "alpha"), vec!["base"]);
+        assert!(record(&p, "team").is_empty());
+    }
+
+    /// A confirmed name keeps its record, so `reconcile_group_profiles`
+    /// releases it with the departed group. The stale-copy check must not
+    /// change that outcome either way.
+    #[test]
+    fn a_confirmed_name_in_a_departed_record_follows_the_group_reconcile() {
+        let mut p = stale_copy_of_a_departed_member();
+        p.local_confirmed_profiles.push("base".into());
+        p.group_profile_contributions.clear();
+        p.group_profile_contributions.insert("gone".into(), vec!["base".into()]);
+        let recorded = p.clone();
+        let stored = project(&["own"]);
+        let mut plain = recorded.clone();
+        reconcile_group_profiles(&mut plain, &[]);
+        reconcile_saved_group_profiles(&mut p, &[], Some(&stored));
+        assert_eq!(p.profiles, plain.profiles, "the stored-project check adds nothing");
+        assert_eq!(p.profiles, vec!["own"], "the departed group releases what it provided");
     }
 
     #[test]
