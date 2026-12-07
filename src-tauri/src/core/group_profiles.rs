@@ -73,7 +73,7 @@ pub fn reconcile_saved_group_profiles(
         .into_iter()
         .filter(|name| {
             !project.group_profile_contributions.values().flatten().any(|n| n == name)
-                && !is_confirmed(&stored.profiles, name)
+                && !stored.profiles.iter().any(|listed| same_profile(listed, name))
                 && !is_confirmed(&project.local_confirmed_profiles, name)
         })
         .collect();

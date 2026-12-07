@@ -259,7 +259,8 @@ pub(crate) fn joined_groups(project: &Project) -> Result<Vec<ProjectGroup>, Stri
     Ok(groups)
 }
 
-fn same_profile(a: &str, b: &str) -> bool {
+/// True when `a` and `b` name the same profile file on a case-insensitive filesystem.
+pub(crate) fn same_profile(a: &str, b: &str) -> bool {
     fold_name(a) == fold_name(b)
 }
 
