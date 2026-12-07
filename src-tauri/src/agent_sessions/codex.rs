@@ -1,0 +1,865 @@
+//! Codex's app-server protocol.
+//!
+//! Started as `codex app-server`: JSON-RPC 2.0, one message per line. The
+//! full protocol exports with `codex app-server generate-json-schema --out
+//! DIR`; `codex --help` marks it experimental. The shapes used here were
+//! recorded from Codex CLI 0.172.0. The fixtures under `fixtures/codex_*`
+//! are those recordings with private data removed.
+//!
+//! The session:
+//! 1. `initialize`, then the `initialized` notification.
+//! 2. `account/read`. A null `account` with `requiresOpenaiAuth` means the
+//!    user is not signed in, and the session stops there.
+//! 3. `thread/start` in the project folder, or `thread/resume` to continue
+//!    a saved thread. A prompt sent before the thread exists waits for it.
+//! 4. `turn/start` per prompt. `turn/interrupt` cancels.
+//!
+//! Codex asks for approval with server requests
+//! (`item/commandExecution/requestApproval`,
+//! `item/fileChange/requestApproval`), answered with `{decision}`. Every
+//! other server request gets an error reply, so Codex never waits on one.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use serde_json::{json, Value};
+
+use super::events::{capped_detail, PermissionOption, SessionEvent, ToolStatus, TurnStop};
+use super::session::{AgentProtocol, Step};
+use super::AgentKind;
+
+/// The arguments that start Codex in this protocol.
+pub fn codex_args() -> Vec<String> {
+    vec!["app-server".to_string()]
+}
+
+/// The approval policy for new threads. `untrusted` asks before anything
+/// Codex does not know to be safe, so the user sees every command. The
+/// sandbox still confines writes to the project.
+const APPROVAL_POLICY: &str = "untrusted";
+const SANDBOX: &str = "workspace-write";
+
+/// JSON-RPC "method not found".
+const METHOD_NOT_FOUND: i64 = -32601;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    Initialize,
+    AccountRead,
+    ThreadStart,
+    TurnStart,
+    TurnInterrupt,
+}
+
+/// An approval Codex is waiting on.
+struct OpenApproval {
+    /// The JSON-RPC id to answer, exactly as Codex sent it.
+    rpc_id: Value,
+    decisions: &'static [&'static str],
+}
+
+const COMMAND_DECISIONS: &[&str] = &["accept", "acceptForSession", "decline"];
+const FILE_DECISIONS: &[&str] = &["accept", "acceptForSession", "decline"];
+
+/// Codex app-server protocol state. See the module docs.
+pub struct CodexProtocol {
+    cwd: PathBuf,
+    next_id: u64,
+    pending: HashMap<u64, Pending>,
+    thread_id: Option<String>,
+    /// Set from the `turn/start` reply or `turn/started`, cleared at
+    /// `turn/completed`.
+    turn_id: Option<String>,
+    /// A turn was requested and has not completed.
+    turn_active: bool,
+    /// Cancel was pressed before the turn id was known.
+    interrupt_when_known: bool,
+    /// A prompt sent before the thread existed.
+    queued_prompt: Option<String>,
+    /// Open approvals, by the request id shown to the GUI.
+    approvals: HashMap<String, OpenApproval>,
+    /// What each started command or file change will do, by item id.
+    /// Approval requests name the item but may not repeat its details.
+    item_actions: HashMap<String, String>,
+    /// The user is not signed in; nothing more will be sent.
+    blocked: bool,
+    /// The thread to continue, instead of starting one.
+    resume_thread: Option<String>,
+}
+
+impl CodexProtocol {
+    /// `resume_thread` continues that thread instead of starting one.
+    pub fn new(cwd: PathBuf, resume_thread: Option<String>) -> Self {
+        Self {
+            cwd,
+            next_id: 0,
+            pending: HashMap::new(),
+            thread_id: None,
+            turn_id: None,
+            turn_active: false,
+            interrupt_when_known: false,
+            queued_prompt: None,
+            approvals: HashMap::new(),
+            item_actions: HashMap::new(),
+            blocked: false,
+            resume_thread,
+        }
+    }
+
+    fn request(&mut self, kind: Pending, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        self.pending.insert(self.next_id, kind);
+        json!({ "jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params })
+    }
+
+    fn turn_start(&mut self, thread_id: &str, text: &str) -> Value {
+        self.request(
+            Pending::TurnStart,
+            "turn/start",
+            json!({ "threadId": thread_id, "input": [{ "type": "text", "text": text }] }),
+        )
+    }
+
+    fn interrupt(&mut self) -> Option<Value> {
+        let thread_id = self.thread_id.clone()?;
+        let turn_id = self.turn_id.clone()?;
+        Some(self.request(
+            Pending::TurnInterrupt,
+            "turn/interrupt",
+            json!({ "threadId": thread_id, "turnId": turn_id }),
+        ))
+    }
+
+    fn on_response(&mut self, id: u64, message: &Value) -> Step {
+        let Some(kind) = self.pending.remove(&id) else {
+            return Step::default();
+        };
+        if let Some(error) = message.get("error") {
+            let text = str_at(error, "message").unwrap_or("unknown error").to_string();
+            return self.on_error_response(kind, text);
+        }
+        let result = message.get("result").unwrap_or(&Value::Null);
+        match kind {
+            Pending::Initialize => {
+                let mut step = Step::send(json!({ "jsonrpc": "2.0", "method": "initialized" }));
+                step.send.push(self.request(Pending::AccountRead, "account/read", json!({})));
+                step
+            }
+            Pending::AccountRead => {
+                let signed_out = result.get("account").is_none_or(Value::is_null)
+                    && result.get("requiresOpenaiAuth").and_then(Value::as_bool).unwrap_or(false);
+                if signed_out {
+                    let mut events = vec![SessionEvent::AuthRequired {
+                        hint: AgentKind::Codex.login_hint().to_string(),
+                    }];
+                    events.extend(self.block("Codex is not signed in"));
+                    return Step { events, send: Vec::new() };
+                }
+                let cwd = self.cwd.to_string_lossy().into_owned();
+                // Resuming sets the same approval policy and sandbox, so a
+                // resumed thread is no looser than a new one. Its turns are
+                // left out: Automatic shows its own saved transcript.
+                let (method, params) = match &self.resume_thread {
+                    Some(thread_id) => (
+                        "thread/resume",
+                        json!({ "threadId": thread_id, "cwd": cwd, "approvalPolicy": APPROVAL_POLICY,
+                                "sandbox": SANDBOX, "excludeTurns": true }),
+                    ),
+                    None => (
+                        "thread/start",
+                        json!({ "cwd": cwd, "approvalPolicy": APPROVAL_POLICY, "sandbox": SANDBOX }),
+                    ),
+                };
+                Step::send(self.request(Pending::ThreadStart, method, params))
+            }
+            Pending::ThreadStart => {
+                let Some(thread_id) = result.pointer("/thread/id").and_then(Value::as_str) else {
+                    let message = "Codex started a thread without an id";
+                    let mut events = vec![SessionEvent::Error { message: message.into() }];
+                    events.extend(self.block(message));
+                    return Step { events, send: Vec::new() };
+                };
+                self.thread_id = Some(thread_id.to_string());
+                let mut step = Step::event(SessionEvent::Started {
+                    agent_session_id: thread_id.to_string(),
+                    model: str_at(result, "model").map(str::to_string),
+                });
+                if let Some(text) = self.queued_prompt.take() {
+                    let thread_id = thread_id.to_string();
+                    step.send.push(self.turn_start(&thread_id, &text));
+                }
+                step
+            }
+            Pending::TurnStart => {
+                if let Some(turn_id) = result.pointer("/turn/id").and_then(Value::as_str) {
+                    self.turn_id = Some(turn_id.to_string());
+                }
+                if self.interrupt_when_known {
+                    self.interrupt_when_known = false;
+                    if let Some(message) = self.interrupt() {
+                        return Step::send(message);
+                    }
+                }
+                Step::default()
+            }
+            Pending::TurnInterrupt => Step::default(),
+        }
+    }
+
+    /// Without a thread there is nothing to prompt: refuse further prompts,
+    /// drop a prompt waiting for the thread, and end the turn it started.
+    fn block(&mut self, reason: &str) -> Vec<SessionEvent> {
+        self.blocked = true;
+        self.queued_prompt = None;
+        self.interrupt_when_known = false;
+        if !self.turn_active {
+            return Vec::new();
+        }
+        self.turn_active = false;
+        vec![SessionEvent::TurnEnded {
+            stop: TurnStop::Failed,
+            message: Some(reason.to_string()),
+        }]
+    }
+
+    fn on_error_response(&mut self, kind: Pending, text: String) -> Step {
+        let mut events = vec![SessionEvent::Error {
+            message: format!("Codex refused {}: {}", describe(kind), text),
+        }];
+        if kind == Pending::TurnStart {
+            self.turn_active = false;
+            // A cancel pressed before this reply belongs to the failed
+            // turn, not to the next one.
+            self.interrupt_when_known = false;
+            self.turn_id = None;
+            events.push(SessionEvent::TurnEnded {
+                stop: TurnStop::Failed,
+                message: Some(text),
+            });
+        } else if matches!(kind, Pending::Initialize | Pending::AccountRead | Pending::ThreadStart) {
+            events.extend(self.block(&text));
+        }
+        Step {
+            events,
+            send: Vec::new(),
+        }
+    }
+
+    fn on_server_request(&mut self, rpc_id: &Value, method: &str, params: &Value) -> Step {
+        // The detail is the concrete action, from the request or the item
+        // it names. `reason` is the model's own words and only explains.
+        let item_action = str_at(params, "itemId").and_then(|id| self.item_actions.get(id)).cloned();
+        let (title, action, decisions) = match method {
+            "item/commandExecution/requestApproval" => (
+                "Run this command?".to_string(),
+                str_at(params, "command")
+                    .map(str::to_string)
+                    .or(item_action)
+                    .map(|command| match str_at(params, "cwd") {
+                        Some(cwd) => format!("{}\n\nin {}", command, cwd),
+                        None => command,
+                    }),
+                COMMAND_DECISIONS,
+            ),
+            "item/fileChange/requestApproval" => {
+                let grant = str_at(params, "grantRoot")
+                    .map(|root| format!("Write access to everything under {} for the rest of this session", root));
+                let action = match (grant, item_action) {
+                    (Some(grant), Some(changes)) => Some(format!("{}\n\n{}", grant, changes)),
+                    (grant, changes) => grant.or(changes),
+                };
+                ("Allow these file changes?".to_string(), action, FILE_DECISIONS)
+            }
+            other => {
+                return Step::send(json!({
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "error": {
+                        "code": METHOD_NOT_FOUND,
+                        "message": format!("Automatic does not support '{}'", other),
+                    },
+                }));
+            }
+        };
+        let request_id = request_key(rpc_id);
+        self.approvals.insert(
+            request_id.clone(),
+            OpenApproval {
+                rpc_id: rpc_id.clone(),
+                decisions,
+            },
+        );
+        let detail = action.unwrap_or_else(|| {
+            "Codex did not say exactly what this will do. Deny it unless you expected it.".to_string()
+        });
+        let detail = match other_params(params) {
+            Some(rest) => format!("{}\n\nOther input:\n{}", detail, rest),
+            None => detail,
+        };
+        let (detail, complete) = capped_detail(detail);
+        Step::event(SessionEvent::PermissionRequested {
+            request_id,
+            title,
+            detail,
+            reason: str_at(params, "reason").map(str::to_string),
+            options: decisions.iter().map(|d| decision_option(d)).collect(),
+            complete,
+        })
+    }
+
+    fn on_notification(&mut self, method: &str, params: &Value) -> Step {
+        match method {
+            "turn/started" => {
+                if let Some(turn_id) = params.pointer("/turn/id").and_then(Value::as_str) {
+                    self.turn_id = Some(turn_id.to_string());
+                }
+                Step::default()
+            }
+            "item/agentMessage/delta" => chunk(params, |text| SessionEvent::MessageChunk { text }),
+            "item/reasoning/textDelta" | "item/reasoning/summaryTextDelta" => {
+                chunk(params, |text| SessionEvent::ThoughtChunk { text })
+            }
+            "item/started" => {
+                let Some(item) = params.get("item") else {
+                    return Step::default();
+                };
+                if let (Some(id), Some(action)) = (str_at(item, "id"), item_action(item)) {
+                    self.item_actions.insert(id.to_string(), action);
+                }
+                tool_call(item).map(Step::event).unwrap_or_default()
+            }
+            "item/completed" => {
+                let Some(item) = params.get("item") else {
+                    return Step::default();
+                };
+                if let Some(id) = str_at(item, "id") {
+                    self.item_actions.remove(id);
+                }
+                tool_update(item).map(Step::event).unwrap_or_default()
+            }
+            "serverRequest/resolved" => {
+                let key = params.get("requestId").map(request_key).unwrap_or_default();
+                match self.approvals.remove(&key) {
+                    Some(_) => Step::event(SessionEvent::PermissionResolved { request_id: key }),
+                    None => Step::default(),
+                }
+            }
+            "turn/completed" => {
+                self.turn_active = false;
+                self.turn_id = None;
+                self.interrupt_when_known = false;
+                self.item_actions.clear();
+                let mut events: Vec<SessionEvent> = self
+                    .approvals
+                    .drain()
+                    .map(|(request_id, _)| SessionEvent::PermissionResolved { request_id })
+                    .collect();
+                events.push(turn_ended(params.get("turn").unwrap_or(&Value::Null)));
+                Step {
+                    events,
+                    send: Vec::new(),
+                }
+            }
+            "error" => {
+                let message = params
+                    .pointer("/error/message")
+                    .or_else(|| params.get("message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("Codex reported an error")
+                    .to_string();
+                Step::event(SessionEvent::Error { message })
+            }
+            _ => Step::default(),
+        }
+    }
+}
+
+impl AgentProtocol for CodexProtocol {
+    fn start(&mut self) -> Step {
+        Step::send(self.request(
+            Pending::Initialize,
+            "initialize",
+            json!({ "clientInfo": { "name": "automatic", "title": "Automatic", "version": env!("CARGO_PKG_VERSION") } }),
+        ))
+    }
+
+    fn prompt(&mut self, text: &str) -> Result<Step, String> {
+        if text.trim().is_empty() {
+            return Err("The message is empty".into());
+        }
+        if self.blocked {
+            return Err("This Codex session cannot take messages. Start a new one.".into());
+        }
+        if self.turn_active {
+            return Err("Codex is still working on the last message. Wait for it, or cancel it.".into());
+        }
+        self.turn_active = true;
+        let mut step = Step::event(SessionEvent::TurnStarted);
+        match self.thread_id.clone() {
+            Some(thread_id) => step.send.push(self.turn_start(&thread_id, text)),
+            None => self.queued_prompt = Some(text.to_string()),
+        }
+        Ok(step)
+    }
+
+    fn cancel(&mut self) -> Step {
+        if !self.turn_active {
+            return Step::default();
+        }
+        if self.thread_id.is_none() {
+            // The turn never reached Codex.
+            self.queued_prompt = None;
+            self.turn_active = false;
+            return Step::event(SessionEvent::TurnEnded {
+                stop: TurnStop::Cancelled,
+                message: None,
+            });
+        }
+        match self.interrupt() {
+            Some(message) => Step::send(message),
+            None => {
+                self.interrupt_when_known = true;
+                Step::default()
+            }
+        }
+    }
+
+    fn respond_permission(&mut self, request_id: &str, option_id: &str) -> Result<Step, String> {
+        let approval = self
+            .approvals
+            .get(request_id)
+            .ok_or_else(|| format!("No open permission request '{}'", request_id))?;
+        if !approval.decisions.contains(&option_id) {
+            return Err(format!("Unknown permission option '{}'", option_id));
+        }
+        let approval = self.approvals.remove(request_id).expect("checked above");
+        Ok(Step {
+            events: vec![SessionEvent::PermissionResolved {
+                request_id: request_id.to_string(),
+            }],
+            send: vec![json!({
+                "jsonrpc": "2.0",
+                "id": approval.rpc_id,
+                "result": { "decision": option_id },
+            })],
+        })
+    }
+
+    fn on_message(&mut self, message: &Value) -> Step {
+        let method = str_at(message, "method");
+        let id = message.get("id");
+        match (method, id) {
+            (Some(method), Some(id)) => {
+                let params = message.get("params").unwrap_or(&Value::Null);
+                self.on_server_request(id, method, params)
+            }
+            (Some(method), None) => {
+                let params = message.get("params").unwrap_or(&Value::Null);
+                self.on_notification(method, params)
+            }
+            (None, Some(id)) => match id.as_u64() {
+                Some(id) => self.on_response(id, message),
+                None => Step::default(),
+            },
+            (None, None) => Step::default(),
+        }
+    }
+}
+
+fn describe(kind: Pending) -> &'static str {
+    match kind {
+        Pending::Initialize => "to start",
+        Pending::AccountRead => "to read the account",
+        Pending::ThreadStart => "to start a thread",
+        Pending::TurnStart => "the message",
+        Pending::TurnInterrupt => "to cancel",
+    }
+}
+
+/// A JSON-RPC id as a string key. Codex uses numbers; strings pass through.
+fn request_key(id: &Value) -> String {
+    match id {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn decision_option(decision: &str) -> PermissionOption {
+    match decision {
+        "accept" => PermissionOption::new(decision, "Allow", true),
+        "acceptForSession" => PermissionOption::new(decision, "Allow for this session", true),
+        _ => PermissionOption::new(decision, "Deny", false),
+    }
+}
+
+fn chunk(params: &Value, make: impl Fn(String) -> SessionEvent) -> Step {
+    match str_at(params, "delta") {
+        Some(text) if !text.is_empty() => Step::event(make(text.to_string())),
+        _ => Step::default(),
+    }
+}
+
+/// A tool-like item starting: a command, a file change, an MCP tool call or
+/// a web search. Messages and reasoning arrive as deltas instead.
+fn tool_call(item: &Value) -> Option<SessionEvent> {
+    let id = str_at(item, "id")?.to_string();
+    let (name, title) = match str_at(item, "type")? {
+        "commandExecution" => ("Shell".to_string(), str_at(item, "command").unwrap_or_default().to_string()),
+        "fileChange" => ("Edit files".to_string(), changed_paths(item)),
+        "mcpToolCall" => (
+            str_at(item, "tool").unwrap_or("MCP tool").to_string(),
+            str_at(item, "server").unwrap_or_default().to_string(),
+        ),
+        "webSearch" => ("Web search".to_string(), str_at(item, "query").unwrap_or_default().to_string()),
+        _ => return None,
+    };
+    Some(SessionEvent::ToolCall {
+        tool_call_id: id,
+        name,
+        title,
+    })
+}
+
+fn tool_update(item: &Value) -> Option<SessionEvent> {
+    let kind = str_at(item, "type")?;
+    if !matches!(kind, "commandExecution" | "fileChange" | "mcpToolCall" | "webSearch") {
+        return None;
+    }
+    let status = match str_at(item, "status") {
+        Some("declined") => ToolStatus::Declined,
+        Some("failed") => ToolStatus::Failed,
+        _ if item.get("exitCode").and_then(Value::as_i64).is_some_and(|c| c != 0) => ToolStatus::Failed,
+        _ => ToolStatus::Completed,
+    };
+    let output = str_at(item, "aggregatedOutput")
+        .map(str::to_string)
+        .or_else(|| item.get("exitCode").and_then(Value::as_i64).map(|c| format!("exit code {}", c)))
+        .unwrap_or_default();
+    Some(SessionEvent::ToolCallUpdate {
+        tool_call_id: str_at(item, "id")?.to_string(),
+        status,
+        output,
+    })
+}
+
+/// What a command or file change item will do: the command, or each
+/// changed path with its diff.
+fn item_action(item: &Value) -> Option<String> {
+    match str_at(item, "type")? {
+        "commandExecution" => str_at(item, "command").map(str::to_string),
+        "fileChange" => {
+            let changes = item.get("changes")?.as_array()?;
+            let text = changes
+                .iter()
+                .map(|c| {
+                    let path = str_at(c, "path").unwrap_or("(no path)");
+                    match str_at(c, "diff") {
+                        Some(diff) if !diff.is_empty() => format!("{}\n{}", path, diff),
+                        _ => path.to_string(),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            (!text.is_empty()).then_some(text)
+        }
+        _ => None,
+    }
+}
+
+/// Approval request fields the card shows already, or that only identify
+/// or time the request. `commandActions` restates `command`;
+/// `availableDecisions` and `proposedExecpolicyAmendment` describe answers
+/// Automatic does not offer (it offers only [`COMMAND_DECISIONS`] and
+/// [`FILE_DECISIONS`]); `reason` is shown as the reason.
+const APPROVAL_FIELDS_SHOWN: &[&str] = &[
+    "command",
+    "cwd",
+    "grantRoot",
+    "reason",
+    "commandActions",
+    "availableDecisions",
+    "proposedExecpolicyAmendment",
+    "threadId",
+    "turnId",
+    "itemId",
+    "kind",
+    "startedAtMs",
+    "environmentId",
+];
+
+/// Every other field of an approval request, pretty-printed, so a field
+/// Codex adds later is shown rather than approved unseen.
+fn other_params(params: &Value) -> Option<String> {
+    let rest: serde_json::Map<String, Value> = params
+        .as_object()?
+        .iter()
+        .filter(|(key, _)| !APPROVAL_FIELDS_SHOWN.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    (!rest.is_empty()).then(|| serde_json::to_string_pretty(&Value::Object(rest)).unwrap_or_default())
+}
+
+fn changed_paths(item: &Value) -> String {
+    item.get("changes")
+        .and_then(Value::as_array)
+        .map(|changes| {
+            changes
+                .iter()
+                .filter_map(|c| str_at(c, "path"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default()
+}
+
+fn turn_ended(turn: &Value) -> SessionEvent {
+    let (stop, message) = match str_at(turn, "status") {
+        Some("interrupted") => (TurnStop::Cancelled, None),
+        Some("failed") => (
+            TurnStop::Failed,
+            Some(
+                turn.pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("The turn failed")
+                    .to_string(),
+            ),
+        ),
+        _ => (TurnStop::Completed, None),
+    };
+    SessionEvent::TurnEnded { stop, message }
+}
+
+fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Replay a recording. Starts the protocol and sends `prompt` first, as
+    /// the recorder did, so request ids line up with the recorded replies.
+    fn replay(fixture: &str, prompt: &str) -> (CodexProtocol, Vec<SessionEvent>, Vec<Value>) {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None);
+        let mut events = Vec::new();
+        let mut sent = protocol.start().send;
+        let step = protocol.prompt(prompt).unwrap();
+        events.extend(step.events);
+        sent.extend(step.send);
+        for line in fixture.lines() {
+            let message: Value = serde_json::from_str(line).expect("fixture line is JSON");
+            let step = protocol.on_message(&message);
+            events.extend(step.events);
+            sent.extend(step.send);
+        }
+        (protocol, events, sent)
+    }
+
+    fn text_of(events: &[SessionEvent]) -> String {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::MessageChunk { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn methods(sent: &[Value]) -> Vec<&str> {
+        sent.iter().filter_map(|m| str_at(m, "method")).collect()
+    }
+
+    #[test]
+    fn accepted_command_runs_through_the_whole_session() {
+        let (protocol, events, sent) = replay(include_str!("fixtures/codex_accept.jsonl"), "go");
+        assert_eq!(
+            methods(&sent),
+            vec!["initialize", "initialized", "account/read", "thread/start", "turn/start"]
+        );
+        assert_eq!(sent[3]["params"]["cwd"], "/work/proj");
+        assert!(matches!(&events[1], SessionEvent::Started { model: Some(_), .. }));
+        let permission = events.iter().find_map(|e| match e {
+            SessionEvent::PermissionRequested { detail, options, .. } => Some((detail, options)),
+            _ => None,
+        });
+        let (detail, options) = permission.expect("a command approval");
+        assert!(detail.contains("touch codex.txt"));
+        assert_eq!(options.len(), 3);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            SessionEvent::ToolCallUpdate { status: ToolStatus::Completed, .. }
+        )));
+        assert!(text_of(&events).ends_with("done"));
+        assert_eq!(
+            events.last(),
+            Some(&SessionEvent::TurnEnded {
+                stop: TurnStop::Completed,
+                message: None
+            })
+        );
+        assert!(protocol.approvals.is_empty(), "the resolved notice closed the approval");
+        assert!(!protocol.turn_active);
+    }
+
+    #[test]
+    fn declined_command_is_reported_as_declined() {
+        let (_, events, _) = replay(include_str!("fixtures/codex_decline.jsonl"), "go");
+        assert!(events.iter().any(|e| matches!(
+            e,
+            SessionEvent::ToolCallUpdate { status: ToolStatus::Declined, .. }
+        )));
+        assert!(text_of(&events).ends_with("blocked"));
+    }
+
+    #[test]
+    fn interrupted_turn_ends_as_cancelled() {
+        let (_, events, _) = replay(include_str!("fixtures/codex_interrupt.jsonl"), "go");
+        assert_eq!(
+            events.last(),
+            Some(&SessionEvent::TurnEnded {
+                stop: TurnStop::Cancelled,
+                message: None
+            })
+        );
+    }
+
+    #[test]
+    fn signed_out_account_stops_the_session_with_a_login_hint() {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None);
+        protocol.start();
+        protocol.on_message(&json!({ "id": 1, "result": {} }));
+        let step = protocol.on_message(&json!({
+            "id": 2,
+            "result": { "account": null, "userId": null, "requiresOpenaiAuth": true, "workspaceRouting": null },
+        }));
+        assert!(matches!(step.events.as_slice(), [SessionEvent::AuthRequired { .. }]));
+        assert!(step.send.is_empty());
+        assert!(protocol.prompt("hi").is_err());
+    }
+
+    fn approval_detail(step: &Step) -> (String, Option<String>) {
+        match step.events.as_slice() {
+            [SessionEvent::PermissionRequested { detail, reason, .. }] => (detail.clone(), reason.clone()),
+            other => panic!("expected one permission request, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn file_change_approval_shows_paths_and_diffs_not_just_the_reason() {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None);
+        protocol.on_message(&json!({ "method": "item/started", "params": { "item": {
+            "type": "fileChange", "id": "i1", "status": "inProgress",
+            "changes": [{ "path": "src/a.rs", "kind": { "type": "update" }, "diff": "-x\n+y" }] } } }));
+        let step = protocol.on_message(&json!({ "id": 3, "method": "item/fileChange/requestApproval",
+            "params": { "itemId": "i1", "threadId": "t", "turnId": "u", "reason": "tidy up", "startedAtMs": 1 } }));
+        assert_eq!(approval_detail(&step), ("src/a.rs\n-x\n+y".to_string(), Some("tidy up".to_string())));
+    }
+
+    #[test]
+    fn an_approval_with_no_concrete_action_says_so() {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None);
+        let step = protocol.on_message(&json!({ "id": 4, "method": "item/commandExecution/requestApproval",
+            "params": { "itemId": "unknown", "threadId": "t", "turnId": "u", "reason": "harmless", "startedAtMs": 1 } }));
+        let (detail, reason) = approval_detail(&step);
+        assert!(detail.starts_with("Codex did not say"), "{}", detail);
+        assert_eq!(reason.as_deref(), Some("harmless"));
+    }
+
+    #[test]
+    fn a_prompt_waiting_for_the_thread_fails_when_signed_out() {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None);
+        protocol.start();
+        protocol.prompt("hi").unwrap();
+        protocol.on_message(&json!({ "id": 1, "result": {} }));
+        let step = protocol.on_message(&json!({ "id": 2, "result": { "account": null, "requiresOpenaiAuth": true } }));
+        assert!(matches!(
+            step.events.as_slice(),
+            [SessionEvent::AuthRequired { .. }, SessionEvent::TurnEnded { stop: TurnStop::Failed, .. }]
+        ));
+        assert!(protocol.queued_prompt.is_none());
+    }
+
+    #[test]
+    fn a_cancel_does_not_carry_over_after_turn_start_fails() {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None);
+        protocol.thread_id = Some("t".into());
+        protocol.prompt("one").unwrap();
+        protocol.cancel();
+        protocol.on_message(&json!({ "id": 1, "error": { "code": -1, "message": "busy" } }));
+        protocol.prompt("two").unwrap();
+        let step = protocol.on_message(&json!({ "id": 2, "result": { "turn": { "id": "u2" } } }));
+        assert!(step.send.is_empty(), "the second turn must not be interrupted");
+    }
+
+    #[test]
+    fn approval_answer_echoes_the_rpc_id_and_checks_the_option() {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None);
+        protocol.on_message(&json!({
+            "id": 0,
+            "method": "item/commandExecution/requestApproval",
+            "params": { "command": "ls", "itemId": "i", "threadId": "t", "turnId": "u", "startedAtMs": 1 },
+        }));
+        assert!(protocol.respond_permission("0", "allow").is_err(), "not a Codex decision");
+        let step = protocol.respond_permission("0", "decline").unwrap();
+        assert_eq!(step.send, vec![json!({ "jsonrpc": "2.0", "id": 0, "result": { "decision": "decline" } })]);
+        assert!(protocol.respond_permission("0", "decline").is_err(), "answered once only");
+    }
+
+    #[test]
+    fn unsupported_server_request_gets_an_error_reply() {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None);
+        let step = protocol.on_message(&json!({ "id": 7, "method": "item/tool/requestUserInput", "params": {} }));
+        assert_eq!(step.send[0]["id"], 7);
+        assert_eq!(step.send[0]["error"]["code"], METHOD_NOT_FOUND);
+    }
+
+    #[test]
+    fn cancel_before_the_turn_id_is_known_interrupts_once_it_arrives() {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None);
+        protocol.thread_id = Some("t".into());
+        protocol.prompt("hi").unwrap();
+        assert_eq!(protocol.cancel(), Step::default());
+        let step = protocol.on_message(&json!({ "id": 1, "result": { "turn": { "id": "u" } } }));
+        assert_eq!(methods(&step.send), vec!["turn/interrupt"]);
+        assert_eq!(step.send[0]["params"], json!({ "threadId": "t", "turnId": "u" }));
+    }
+
+    #[test]
+    fn one_turn_at_a_time() {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None);
+        protocol.prompt("first").unwrap();
+        assert!(protocol.prompt("second").is_err());
+        // Cancelling before the thread exists drops the queued prompt.
+        assert!(matches!(
+            protocol.cancel().events.as_slice(),
+            [SessionEvent::TurnEnded { stop: TurnStop::Cancelled, .. }]
+        ));
+        assert!(protocol.prompt("third").is_ok());
+    }
+
+    #[test]
+    fn approval_fields_the_card_does_not_show_are_listed() {
+        let params = json!({ "command": "ls", "cwd": "/p", "threadId": "t", "itemId": "i",
+            "commandActions": [], "networkAccess": true });
+        assert_eq!(other_params(&params).as_deref(), Some("{\n  \"networkAccess\": true\n}"));
+        assert_eq!(other_params(&json!({ "command": "ls", "cwd": "/p" })), None);
+    }
+
+    #[test]
+    fn a_resumed_session_continues_its_thread_with_the_same_policy() {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), Some("thread-9".into()));
+        protocol.start();
+        protocol.on_message(&json!({ "id": 1, "result": {} }));
+        let step = protocol.on_message(&json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } }));
+        assert_eq!(methods(&step.send), vec!["thread/resume"]);
+        let params = &step.send[0]["params"];
+        assert_eq!(params["threadId"], "thread-9");
+        assert_eq!(params["approvalPolicy"], APPROVAL_POLICY);
+        assert_eq!(params["sandbox"], SANDBOX);
+        let started = protocol.on_message(&json!({ "id": 3, "result": { "thread": { "id": "thread-9" }, "model": "m" } }));
+        assert_eq!(
+            started.events,
+            vec![SessionEvent::Started { agent_session_id: "thread-9".into(), model: Some("m".into()) }]
+        );
+    }
+}

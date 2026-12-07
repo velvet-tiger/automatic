@@ -1,0 +1,222 @@
+//! Build and start an agent CLI process.
+//!
+//! [`launch_spec`] and [`check_version`] are pure. [`read_version`] and
+//! [`spawn_cli`] run processes.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use super::{claude, codex, AgentKind};
+
+/// Variables removed from the CLI's environment.
+///
+/// - API keys: with one set, Claude Code and Codex bill the API instead of
+///   the user's plan, which is the reason this feature runs the CLIs at all.
+/// - Provider switches: a base URL or a Bedrock, Vertex or Foundry switch
+///   sends the session to another host or billing account.
+/// - Claude Code's own markers: set when Automatic itself was started from
+///   a Claude Code session, they make the child think it is nested.
+pub const REMOVED_ENV: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "OPENAI_API_KEY",
+    "CODEX_API_KEY",
+    "ANTHROPIC_BASE_URL",
+    "OPENAI_BASE_URL",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SSE_PORT",
+];
+
+/// Everything needed to start one agent CLI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchSpec {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub removed_env: &'static [&'static str],
+    /// The CLI's own session (Claude) or thread (Codex) to continue.
+    pub resume: Option<String>,
+}
+
+/// The launch for `kind`, run from `program`, in `project_dir`,
+/// continuing the CLI's session `resume` when given.
+pub fn launch_spec(
+    kind: AgentKind,
+    program: PathBuf,
+    project_dir: &Path,
+    resume: Option<&str>,
+) -> Result<LaunchSpec, String> {
+    let args = match kind {
+        AgentKind::Claude => {
+            let mut args = claude::claude_args();
+            if let Some(id) = resume {
+                // Claude session ids are UUIDs. Checking keeps a damaged
+                // record from passing an option in its place.
+                uuid::Uuid::parse_str(id).map_err(|_| format!("'{}' is not a Claude Code session id", id))?;
+                args.push("--resume".into());
+                args.push(id.to_string());
+            }
+            args
+        }
+        // Codex resumes over the protocol, with `thread/resume`.
+        AgentKind::Codex => codex::codex_args(),
+    };
+    Ok(LaunchSpec {
+        program,
+        args,
+        cwd: project_dir.to_path_buf(),
+        removed_env: REMOVED_ENV,
+        resume: resume.map(str::to_string),
+    })
+}
+
+/// The first `major.minor.patch` in `text`, such as `--version` output.
+pub fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
+    text.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .find_map(|token| {
+            let mut parts = token.split('.');
+            let major = parts.next()?.parse().ok()?;
+            let minor = parts.next()?.parse().ok()?;
+            let patch = parts.next()?.parse().ok()?;
+            Some((major, minor, patch))
+        })
+}
+
+/// Refuse a CLI older than the version the protocol was tested against.
+pub fn check_version(kind: AgentKind, version_output: &str) -> Result<(u32, u32, u32), String> {
+    let version = parse_version(version_output).ok_or_else(|| {
+        format!(
+            "Could not read the {} version from '{}'",
+            kind.label(),
+            version_output.trim()
+        )
+    })?;
+    let minimum = kind.minimum_version();
+    if version < minimum {
+        return Err(format!(
+            "{} {}.{}.{} is too old. Update it to {}.{}.{} or later.",
+            kind.label(),
+            version.0,
+            version.1,
+            version.2,
+            minimum.0,
+            minimum.1,
+            minimum.2
+        ));
+    }
+    Ok(version)
+}
+
+/// Run `program --version` and return what it printed. Blocks.
+pub fn read_version(program: &Path) -> Result<String, String> {
+    let output = crate::spawn_safe::safe_command_captured(program)
+        .arg("--version")
+        .output()
+        .map_err(|e| format!("Could not run '{}': {}", program.display(), e))?;
+    if !output.status.success() {
+        return Err(format!("'{} --version' failed", program.display()));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Start the CLI with piped stdio.
+///
+/// It runs in a session of its own (`setsid`), so it cannot reach the
+/// terminal Automatic was started from, and its pid is the id of a process
+/// group that [`terminate_group`] can end with every child it started, such
+/// as MCP servers. `kill_on_drop` covers the case where the session task is
+/// dropped without a clean stop.
+pub fn spawn_cli(spec: &LaunchSpec) -> Result<tokio::process::Child, String> {
+    let mut command = crate::spawn_safe::safe_command_captured(&spec.program);
+    command
+        .args(&spec.args)
+        .current_dir(&spec.cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for name in spec.removed_env {
+        command.env_remove(name);
+    }
+    let mut command = tokio::process::Command::from(command);
+    command.kill_on_drop(true);
+    command
+        .spawn()
+        .map_err(|e| format!("Could not start '{}': {}", spec.program.display(), e))
+}
+
+/// Ask the process group led by `pid` to end.
+#[cfg(unix)]
+pub fn terminate_group(pid: u32) {
+    // Negative pid: the whole group. A failure means it already ended.
+    let _ = std::process::Command::new("kill")
+        .args(["-TERM", &format!("-{}", pid)])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(not(unix))]
+pub fn terminate_group(_pid: u32) {
+    // TODO(agent-sessions): Windows is out of scope for the spike. The
+    // child's `kill_on_drop` still ends the CLI itself.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_spec_routes_permissions_to_the_host_and_strips_api_keys() {
+        let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/work/proj"), None).unwrap();
+        assert_eq!(spec.cwd, PathBuf::from("/work/proj"));
+        let args = spec.args.join(" ");
+        assert!(args.contains("--input-format stream-json"));
+        assert!(args.contains("--permission-prompt-tool stdio"));
+        assert!(args.contains("--setting-sources user,project,local"));
+        for key in ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY", "CLAUDECODE"] {
+            assert!(spec.removed_env.contains(&key), "{} is removed", key);
+        }
+    }
+
+    #[test]
+    fn codex_spec_runs_the_app_server() {
+        let spec = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/work/proj"), None).unwrap();
+        assert_eq!(spec.args.first().map(String::as_str), Some("app-server"));
+    }
+
+    #[test]
+    fn parses_versions_from_cli_output() {
+        assert_eq!(parse_version("2.1.332 (Claude Code)\n"), Some((2, 1, 332)));
+        assert_eq!(parse_version("codex-cli 0.172.0"), Some((0, 172, 0)));
+        assert_eq!(parse_version("no version here"), None);
+    }
+
+    #[test]
+    fn refuses_old_versions_and_accepts_newer_ones() {
+        assert!(check_version(AgentKind::Claude, "2.1.200 (Claude Code)").is_err());
+        assert!(check_version(AgentKind::Claude, "2.1.332 (Claude Code)").is_ok());
+        assert!(check_version(AgentKind::Claude, "3.0.0 (Claude Code)").is_ok());
+        assert!(check_version(AgentKind::Codex, "codex-cli 0.171.9").is_err());
+        assert!(check_version(AgentKind::Codex, "garbage").is_err());
+    }
+
+    #[test]
+    fn claude_resumes_only_a_real_session_id() {
+        let id = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+        let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), Some(id)).unwrap();
+        assert_eq!(spec.args[spec.args.len() - 2..], ["--resume".to_string(), id.to_string()]);
+        assert!(launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), Some("--dangerously-skip-permissions")).is_err());
+    }
+
+    #[test]
+    fn codex_resume_keeps_the_same_command_line() {
+        let spec = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/p"), Some("thread-1")).unwrap();
+        assert_eq!(spec.args, codex::codex_args());
+        assert_eq!(spec.resume.as_deref(), Some("thread-1"));
+    }
+}

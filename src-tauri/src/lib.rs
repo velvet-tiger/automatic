@@ -23,6 +23,7 @@
 pub mod account;
 pub mod activity;
 pub mod agent;
+pub mod agent_sessions;
 pub mod bootstrap;
 pub mod cli;
 pub mod context;
@@ -56,6 +57,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_deep_link::init())
         .on_window_event(handle_window_event)
+        .manage(agent_sessions::registry::SessionRegistry::default())
         .setup(|app| {
             // ── Deep-link handler ────────────────────────────���────────────
             // Listens for automatic:// URLs from the OS and emits a Tauri
@@ -481,6 +483,17 @@ pub fn run() {
             start_maildev,
             stop_maildev,
             get_maildev_status,
+            agent_session_list_agents,
+            agent_session_start,
+            agent_session_folder_trust,
+            agent_session_trust_folder,
+            agent_session_prompt,
+            agent_session_cancel,
+            agent_session_respond_permission,
+            agent_session_stop,
+            agent_session_resume,
+            agent_session_list,
+            agent_session_transcript,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -510,6 +523,7 @@ fn handle_window_event(_window: &tauri::Window, _event: &tauri::WindowEvent) {}
 /// app-reopen convention.
 #[cfg(target_os = "macos")]
 fn handle_run_event(app_handle: &tauri::AppHandle, event: tauri::RunEvent) {
+    end_agent_sessions_on_exit(app_handle, &event);
     if let tauri::RunEvent::Reopen {
         has_visible_windows,
         ..
@@ -526,4 +540,17 @@ fn handle_run_event(app_handle: &tauri::AppHandle, event: tauri::RunEvent) {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn handle_run_event(_app_handle: &tauri::AppHandle, _event: tauri::RunEvent) {}
+fn handle_run_event(app_handle: &tauri::AppHandle, event: tauri::RunEvent) {
+    end_agent_sessions_on_exit(app_handle, &event);
+}
+
+/// Agent CLIs run in process groups of their own, so they would outlive
+/// the app. Signal them as it exits.
+fn end_agent_sessions_on_exit(app_handle: &tauri::AppHandle, event: &tauri::RunEvent) {
+    if let tauri::RunEvent::Exit = event {
+        use tauri::Manager;
+        app_handle
+            .state::<agent_sessions::registry::SessionRegistry>()
+            .terminate_all();
+    }
+}

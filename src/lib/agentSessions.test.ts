@@ -1,0 +1,158 @@
+import { describe, expect, it } from "vitest";
+import {
+  answerableOptions,
+  applyEvent,
+  EMPTY_SESSION,
+  newFeed,
+  settingFiles,
+  sortTrustSettings,
+  whenLabel,
+  withLiveEvent,
+  withTranscript,
+  type RepoSetting,
+  type SessionEvent,
+  type SessionView,
+} from "./agentSessions";
+
+function replay(events: SessionEvent[], start: SessionView = EMPTY_SESSION): SessionView {
+  return events.reduce(applyEvent, start);
+}
+
+describe("applyEvent", () => {
+  it("joins streamed chunks into one reply and keeps thoughts apart", () => {
+    const view = replay(
+      [
+        { type: "turnStarted" },
+        { type: "thoughtChunk", text: "Look" },
+        { type: "thoughtChunk", text: "ing" },
+        { type: "messageChunk", text: "PELI" },
+        { type: "messageChunk", text: "CAN" },
+        { type: "turnEnded", stop: "completed", message: null },
+      ],
+      replay([{ type: "userPrompt", text: "codeword?" }]),
+    );
+    expect(view.entries).toEqual([
+      { kind: "user", text: "codeword?" },
+      { kind: "thought", text: "Looking" },
+      { kind: "assistant", text: "PELICAN" },
+    ]);
+    expect(view.turnActive).toBe(false);
+  });
+
+  it("tracks a tool call through a permission round trip", () => {
+    const options = [{ id: "allow", label: "Allow", allows: true }];
+    const asking = replay([
+      { type: "turnStarted" },
+      { type: "toolCall", toolCallId: "t1", name: "Bash", title: "touch spike.txt" },
+      { type: "permissionRequested", requestId: "p1", title: "Run?", detail: "touch spike.txt", reason: null, options, complete: true },
+    ]);
+    expect(asking.permissions).toHaveLength(1);
+    expect(asking.entries[0]).toMatchObject({ kind: "tool", status: "running" });
+
+    const done = replay(
+      [
+        { type: "permissionResolved", requestId: "p1" },
+        { type: "toolCallUpdate", toolCallId: "t1", status: "completed", output: "exit code 0" },
+      ],
+      asking,
+    );
+    expect(done.permissions).toEqual([]);
+    expect(done.entries[0]).toMatchObject({ kind: "tool", status: "completed", output: "exit code 0" });
+  });
+
+  it("notes a cancelled turn and an exit, and drops open permissions on exit", () => {
+    const options = [{ id: "allow", label: "Allow", allows: true }];
+    const view = replay([
+      { type: "turnStarted" },
+      { type: "turnEnded", stop: "cancelled", message: null },
+      { type: "permissionRequested", requestId: "p1", title: "Run?", detail: "", reason: null, options, complete: true },
+      { type: "exited", code: 0 },
+    ]);
+    expect(view.entries.map((e) => (e.kind === "notice" ? e.text : e.kind))).toEqual([
+      "Stopped.",
+      "The session has ended.",
+    ]);
+    expect(view.permissions).toEqual([]);
+    expect(view.exited).toBe(true);
+  });
+});
+
+describe("answerableOptions", () => {
+  it("offers only refusing options when the action was cut short", () => {
+    const options = [
+      { id: "allow", label: "Allow", allows: true },
+      { id: "deny", label: "Deny", allows: false },
+    ];
+    const base = { requestId: "p", title: "T", detail: "D", reason: null, options };
+    expect(answerableOptions({ ...base, complete: true }).map((o) => o.id)).toEqual(["allow", "deny"]);
+    expect(answerableOptions({ ...base, complete: false }).map((o) => o.id)).toEqual(["deny"]);
+  });
+});
+
+describe("session feed", () => {
+  const live = (seq: number, event: SessionEvent) => ({ sessionId: "s1", seq, event });
+
+  it("applies the transcript, then only the live events after it", () => {
+    let feed = newFeed("s1");
+    // Live events arrive while the transcript loads; seq 2 is in both.
+    feed = withLiveEvent(feed, live(2, { type: "messageChunk", text: "B" }));
+    feed = withLiveEvent(feed, live(3, { type: "messageChunk", text: "C" }));
+    expect(feed.view.entries).toEqual([]);
+    feed = withTranscript(feed, [
+      { seq: 1, event: { type: "userPrompt", text: "hi" } },
+      { seq: 2, event: { type: "messageChunk", text: "B" } },
+    ]);
+    expect(feed.lastSeq).toBe(3);
+    expect(feed.view.entries).toEqual([
+      { kind: "user", text: "hi" },
+      { kind: "assistant", text: "BC" },
+    ]);
+    feed = withLiveEvent(feed, live(3, { type: "messageChunk", text: "C" }));
+    feed = withLiveEvent(feed, live(4, { type: "messageChunk", text: "D" }));
+    expect(feed.view.entries[1]).toEqual({ kind: "assistant", text: "BCD" });
+  });
+
+  it("ignores other sessions' events", () => {
+    const feed = withTranscript(newFeed("s1"), []);
+    expect(withLiveEvent(feed, { sessionId: "s2", seq: 1, event: { type: "turnStarted" } })).toBe(feed);
+  });
+
+  it("shows a resumed session as running again", () => {
+    const ended = replay([{ type: "exited", code: 0 }]);
+    expect(applyEvent(ended, { type: "started", agentSessionId: "a", model: null }).exited).toBe(false);
+  });
+});
+
+describe("trust settings", () => {
+  const setting = (kind: RepoSetting["kind"], file: string, addedByAutomatic = false): RepoSetting => ({
+    file,
+    kind,
+    detail: kind,
+    addedByAutomatic,
+  });
+
+  it("puts riskier settings first and never hides hooks marked as Automatic's", () => {
+    const sorted = sortTrustSettings([
+      setting("other", ".claude/settings.json"),
+      setting("mcpServer", ".mcp.json"),
+      setting("hook", ".claude/settings.json", true),
+      setting("allowedTool", ".claude/settings.json"),
+    ]);
+    expect(sorted.map((s) => s.kind)).toEqual(["hook", "allowedTool", "mcpServer", "other"]);
+  });
+
+  it("names each file once", () => {
+    expect(settingFiles([setting("hook", "a"), setting("env", "b"), setting("other", "a")])).toEqual(["a", "b"]);
+  });
+});
+
+describe("whenLabel", () => {
+  const now = new Date("2026-12-07T12:00:00Z");
+  it("uses short relative labels", () => {
+    expect(whenLabel("2026-12-07T11:59:40Z", now)).toBe("just now");
+    expect(whenLabel("2026-12-07T11:55:00Z", now)).toBe("5 min ago");
+    expect(whenLabel("2026-12-07T09:00:00Z", now)).toBe("3 h ago");
+    expect(whenLabel("2026-12-06T09:00:00Z", now)).toBe("yesterday");
+    expect(whenLabel("not a date", now)).toBe("");
+  });
+});

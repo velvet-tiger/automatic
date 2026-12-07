@@ -1,0 +1,641 @@
+//! Claude Code's headless stream-json protocol.
+//!
+//! Started as `claude -p --input-format stream-json --output-format
+//! stream-json --permission-prompt-tool stdio`. One JSON value per line each
+//! way. Anthropic does not document this protocol formally: it is the wire
+//! format of the Claude Agent SDK. The message shapes below were recorded
+//! from Claude Code 2.1.332; the fixtures under `fixtures/claude_*.jsonl`
+//! are those recordings with private data removed.
+//!
+//! Sent to the CLI:
+//! - `{type:"control_request", request_id, request:{subtype:"initialize"}}`
+//! - `{type:"user", message:{role:"user", content:[{type:"text", text}]}}`
+//! - `{type:"control_request", request_id, request:{subtype:"interrupt"}}`
+//! - `{type:"control_response", response:{subtype:"success", request_id,
+//!   response:{behavior:"allow", updatedInput} | {behavior:"deny", message}}}`
+//!
+//! Received and used:
+//! - `system`/`init`: the CLI's session id and model.
+//! - `stream_event` with `text_delta` or `thinking_delta`: reply chunks.
+//! - `assistant` messages: complete `tool_use` blocks.
+//! - `user` messages: `tool_result` blocks.
+//! - `control_request` with subtype `can_use_tool`: a permission request.
+//! - `result`: the end of a turn.
+//!
+//! `--permission-prompts host` looks like the newer way to route prompts,
+//! but with it 2.1.332 denied the tool without asking. `--permission-prompt-
+//! tool stdio` is what sends `can_use_tool` to the host.
+
+use std::collections::HashMap;
+
+use serde_json::{json, Value};
+
+use super::events::{capped_detail, PermissionOption, SessionEvent, ToolStatus, TurnStop};
+#[cfg(test)]
+use super::events::MAX_ACTION_CHARS;
+use super::session::{AgentProtocol, Step};
+
+/// The arguments that start Claude Code in this protocol.
+pub fn claude_args() -> Vec<String> {
+    [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--permission-prompt-tool",
+        "stdio",
+        // Load the user's settings and the project's own files, which is
+        // where Automatic's sync writes skills, rules and MCP servers.
+        "--setting-sources",
+        "user,project,local",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+const ALLOW: &str = "allow";
+const DENY: &str = "deny";
+/// Sent to Claude on deny, and recognised in the tool result that follows so
+/// the GUI can show "declined" rather than "failed".
+const DENY_MESSAGE: &str = "User declined tool execution.";
+
+/// Claude Code protocol state. See the module docs.
+#[derive(Default)]
+pub struct ClaudeProtocol {
+    next_request: u64,
+    /// Tool input for each open permission request, by request id. An
+    /// "allow" answer must send the input back as `updatedInput`.
+    pending_permissions: HashMap<String, Value>,
+    turn_active: bool,
+    /// Claude repeats `system`/`init` at every turn; report it once.
+    started: bool,
+}
+
+impl ClaudeProtocol {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn control_request(&mut self, subtype: &str) -> Value {
+        self.next_request += 1;
+        json!({
+            "type": "control_request",
+            "request_id": format!("automatic-{}", self.next_request),
+            "request": { "subtype": subtype },
+        })
+    }
+
+    /// Withdraw every open permission request, for the end of a turn.
+    fn resolve_all_permissions(&mut self) -> Vec<SessionEvent> {
+        self.pending_permissions
+            .drain()
+            .map(|(request_id, _)| SessionEvent::PermissionResolved { request_id })
+            .collect()
+    }
+}
+
+impl AgentProtocol for ClaudeProtocol {
+    fn start(&mut self) -> Step {
+        Step::send(self.control_request("initialize"))
+    }
+
+    fn prompt(&mut self, text: &str) -> Result<Step, String> {
+        if text.trim().is_empty() {
+            return Err("The message is empty".into());
+        }
+        // Claude would queue a message sent mid-turn, but whether it ends
+        // each queued message with its own `result` is not recorded, so
+        // the turn state could drift. One turn at a time, as for Codex.
+        if self.turn_active {
+            return Err("Wait for the current turn to finish, or stop it first".into());
+        }
+        self.turn_active = true;
+        Ok(Step {
+            events: vec![SessionEvent::TurnStarted],
+            send: vec![json!({
+                "type": "user",
+                "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
+                "parent_tool_use_id": null,
+            })],
+        })
+    }
+
+    fn cancel(&mut self) -> Step {
+        if !self.turn_active {
+            return Step::default();
+        }
+        Step::send(self.control_request("interrupt"))
+    }
+
+    fn respond_permission(&mut self, request_id: &str, option_id: &str) -> Result<Step, String> {
+        let input = self
+            .pending_permissions
+            .remove(request_id)
+            .ok_or_else(|| format!("No open permission request '{}'", request_id))?;
+        let response = match option_id {
+            ALLOW => json!({ "behavior": "allow", "updatedInput": input }),
+            DENY => json!({ "behavior": "deny", "message": DENY_MESSAGE }),
+            other => {
+                // Put it back: an unknown option must not close the request.
+                self.pending_permissions.insert(request_id.to_string(), input);
+                return Err(format!("Unknown permission option '{}'", other));
+            }
+        };
+        Ok(Step {
+            events: vec![SessionEvent::PermissionResolved {
+                request_id: request_id.to_string(),
+            }],
+            send: vec![json!({
+                "type": "control_response",
+                "response": { "subtype": "success", "request_id": request_id, "response": response },
+            })],
+        })
+    }
+
+    fn on_message(&mut self, message: &Value) -> Step {
+        match str_at(message, "type") {
+            Some("system") if str_at(message, "subtype") == Some("init") && !self.started => {
+                self.started = true;
+                Step::event(SessionEvent::Started {
+                    agent_session_id: str_at(message, "session_id").unwrap_or_default().to_string(),
+                    model: str_at(message, "model").map(str::to_string),
+                })
+            }
+            Some("stream_event") => Step {
+                events: stream_events(message),
+                send: Vec::new(),
+            },
+            Some("assistant") => Step {
+                events: tool_calls(message),
+                send: Vec::new(),
+            },
+            Some("user") => Step {
+                events: tool_results(message),
+                send: Vec::new(),
+            },
+            Some("control_request") => self.on_control_request(message),
+            // Claude withdrew a permission request, for example because the
+            // turn was interrupted while the request was open.
+            Some("control_cancel_request") => match str_at(message, "request_id") {
+                Some(id) if self.pending_permissions.remove(id).is_some() => {
+                    Step::event(SessionEvent::PermissionResolved { request_id: id.to_string() })
+                }
+                _ => Step::default(),
+            },
+            Some("result") => {
+                self.turn_active = false;
+                let mut events = self.resolve_all_permissions();
+                events.push(turn_ended(message));
+                Step {
+                    events,
+                    send: Vec::new(),
+                }
+            }
+            // control_response (acknowledgements), rate_limit_event and
+            // anything newer carry nothing the GUI shows yet.
+            _ => Step::default(),
+        }
+    }
+}
+
+impl ClaudeProtocol {
+    fn on_control_request(&mut self, message: &Value) -> Step {
+        let request_id = str_at(message, "request_id").unwrap_or_default().to_string();
+        let request = message.get("request").unwrap_or(&Value::Null);
+        match str_at(request, "subtype") {
+            Some("can_use_tool") if !request_id.is_empty() => {
+                let tool = str_at(request, "tool_name").unwrap_or("a tool");
+                let input = request.get("input").cloned().unwrap_or_else(|| json!({}));
+                // The detail comes from the input Claude will run with. The
+                // description is the model's own words, so it is only the
+                // reason, never a stand-in for the action.
+                let (detail, complete) = capped_detail(describe_action(&input));
+                let reason = str_at(request, "description")
+                    .or_else(|| str_at(&input, "description"))
+                    .map(str::to_string);
+                self.pending_permissions.insert(request_id.clone(), input);
+                Step::event(SessionEvent::PermissionRequested {
+                    request_id,
+                    title: format!("Allow {}?", tool),
+                    detail,
+                    reason,
+                    options: vec![
+                        PermissionOption::new(ALLOW, "Allow", true),
+                        PermissionOption::new(DENY, "Deny", false),
+                    ],
+                    complete,
+                })
+            }
+            // A request this code does not handle must still get an answer,
+            // or the CLI waits for ever.
+            _ => Step::send(json!({
+                "type": "control_response",
+                "response": {
+                    "subtype": "error",
+                    "request_id": request_id,
+                    "error": "Automatic does not support this request",
+                },
+            })),
+        }
+    }
+}
+
+fn stream_events(message: &Value) -> Vec<SessionEvent> {
+    // Subagent output carries a parent tool use id. The spike shows only
+    // the main conversation.
+    if message.get("parent_tool_use_id").is_some_and(|v| !v.is_null()) {
+        return Vec::new();
+    }
+    let Some(event) = message.get("event") else {
+        return Vec::new();
+    };
+    if str_at(event, "type") != Some("content_block_delta") {
+        return Vec::new();
+    }
+    let delta = event.get("delta").unwrap_or(&Value::Null);
+    match str_at(delta, "type") {
+        Some("text_delta") => non_empty(delta, "text")
+            .map(|text| vec![SessionEvent::MessageChunk { text }])
+            .unwrap_or_default(),
+        Some("thinking_delta") => non_empty(delta, "thinking")
+            .map(|text| vec![SessionEvent::ThoughtChunk { text }])
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+fn tool_calls(message: &Value) -> Vec<SessionEvent> {
+    if message.get("parent_tool_use_id").is_some_and(|v| !v.is_null()) {
+        return Vec::new();
+    }
+    content_blocks(message)
+        .filter(|block| str_at(block, "type") == Some("tool_use"))
+        .filter_map(|block| {
+            let id = str_at(block, "id")?;
+            let name = str_at(block, "name").unwrap_or("tool");
+            let input = block.get("input").unwrap_or(&Value::Null);
+            Some(SessionEvent::ToolCall {
+                tool_call_id: id.to_string(),
+                name: name.to_string(),
+                title: summarise_input(input),
+            })
+        })
+        .collect()
+}
+
+fn tool_results(message: &Value) -> Vec<SessionEvent> {
+    if message.get("parent_tool_use_id").is_some_and(|v| !v.is_null()) {
+        return Vec::new();
+    }
+    content_blocks(message)
+        .filter(|block| str_at(block, "type") == Some("tool_result"))
+        .filter_map(|block| {
+            let id = str_at(block, "tool_use_id")?;
+            let output = result_text(block.get("content").unwrap_or(&Value::Null));
+            let failed = block.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+            let status = if !failed {
+                ToolStatus::Completed
+            } else if output == DENY_MESSAGE {
+                ToolStatus::Declined
+            } else {
+                ToolStatus::Failed
+            };
+            Some(SessionEvent::ToolCallUpdate {
+                tool_call_id: id.to_string(),
+                status,
+                output,
+            })
+        })
+        .collect()
+}
+
+fn turn_ended(message: &Value) -> SessionEvent {
+    let is_error = message.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+    let terminal = str_at(message, "terminal_reason");
+    let stop = if terminal.is_some_and(|r| r.starts_with("aborted")) {
+        TurnStop::Cancelled
+    } else if is_error {
+        TurnStop::Failed
+    } else {
+        TurnStop::Completed
+    };
+    let message = match stop {
+        TurnStop::Failed => Some(
+            str_at(message, "result")
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("The turn failed ({})", str_at(message, "subtype").unwrap_or("unknown"))),
+        ),
+        _ => None,
+    };
+    SessionEvent::TurnEnded { stop, message }
+}
+
+fn content_blocks(message: &Value) -> impl Iterator<Item = &Value> {
+    message
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+}
+
+/// A tool result's text. Content is a string or a list of text blocks.
+fn result_text(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|b| str_at(b, "text"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// What a tool call will do, from its input alone: the command, or the
+/// target and the content written there, or else the whole input. Every
+/// input field the summary does not show is listed after it, so a flag
+/// such as `dangerouslyDisableSandbox` or a `MultiEdit`'s `edits` is never
+/// hidden. `description` is left out: it is the model's own words, shown
+/// as the reason.
+fn describe_action(input: &Value) -> String {
+    let (summary, shown): (String, Vec<&str>) = if let Some(command) = str_at(input, "command") {
+        (command.to_string(), vec!["command"])
+    } else if let Some((target_key, target)) = ["file_path", "notebook_path", "path", "url"]
+        .iter()
+        .find_map(|k| str_at(input, k).map(|v| (*k, v)))
+    {
+        let content = ["content", "new_string", "new_source"]
+            .iter()
+            .find_map(|k| str_at(input, k).map(|v| (*k, v)));
+        match (str_at(input, "old_string"), content) {
+            (Some(old), Some((key, new))) => (
+                format!("{}\n\n--- replace\n{}\n--- with\n{}", target, old, new),
+                vec![target_key, "old_string", key],
+            ),
+            (None, Some((key, new))) => (format!("{}\n\n{}", target, new), vec![target_key, key]),
+            _ => (target.to_string(), vec![target_key]),
+        }
+    } else {
+        return serde_json::to_string_pretty(input).unwrap_or_default();
+    };
+    let rest: serde_json::Map<String, Value> = input
+        .as_object()
+        .map(|fields| {
+            fields
+                .iter()
+                .filter(|(key, _)| key.as_str() != "description" && !shown.contains(&key.as_str()))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if rest.is_empty() {
+        summary
+    } else {
+        let rest = serde_json::to_string_pretty(&Value::Object(rest)).unwrap_or_default();
+        format!("{}\n\nOther input:\n{}", summary, rest)
+    }
+}
+
+/// A short label for a tool row. Prefers what the tool acts on over the
+/// model's description of it.
+fn summarise_input(input: &Value) -> String {
+    ["command", "file_path", "path", "pattern", "url", "description"]
+        .iter()
+        .find_map(|key| str_at(input, key))
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+fn non_empty(value: &Value, key: &str) -> Option<String> {
+    str_at(value, key).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn replay(fixture: &str) -> (ClaudeProtocol, Vec<SessionEvent>) {
+        let mut protocol = ClaudeProtocol::new();
+        let mut events = Vec::new();
+        for line in fixture.lines() {
+            let message: Value = serde_json::from_str(line).expect("fixture line is JSON");
+            events.extend(protocol.on_message(&message).events);
+        }
+        (protocol, events)
+    }
+
+    fn text_of(events: &[SessionEvent]) -> String {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::MessageChunk { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn allowed_write_streams_tool_call_permission_and_reply() {
+        let (protocol, events) = replay(include_str!("fixtures/claude_allow.jsonl"));
+
+        assert!(matches!(events.first(), Some(SessionEvent::Started { model: Some(m), .. }) if m.contains("haiku")));
+        let call = events.iter().find_map(|e| match e {
+            SessionEvent::ToolCall { name, title, tool_call_id } => Some((name, title, tool_call_id)),
+            _ => None,
+        });
+        let (name, title, call_id) = call.expect("a Write tool call");
+        assert_eq!(name, "Write");
+        assert_eq!(title, "/work/proj/hello.txt");
+
+        let permission = events.iter().find_map(|e| match e {
+            SessionEvent::PermissionRequested { options, .. } => Some(options),
+            _ => None,
+        });
+        assert_eq!(permission.expect("a permission request").len(), 2);
+
+        assert!(events.contains(&SessionEvent::ToolCallUpdate {
+            tool_call_id: call_id.clone(),
+            status: ToolStatus::Completed,
+            output: events
+                .iter()
+                .find_map(|e| match e {
+                    SessionEvent::ToolCallUpdate { output, .. } => Some(output.clone()),
+                    _ => None,
+                })
+                .unwrap(),
+        }));
+        assert_eq!(text_of(&events), "done");
+        assert_eq!(
+            events.last(),
+            Some(&SessionEvent::TurnEnded {
+                stop: TurnStop::Completed,
+                message: None
+            })
+        );
+        // The recording never answered through this protocol, so the turn
+        // end withdrew the request.
+        assert!(protocol.pending_permissions.is_empty());
+    }
+
+    #[test]
+    fn denied_write_reports_the_tool_as_declined() {
+        let (_, events) = replay(include_str!("fixtures/claude_deny.jsonl"));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, SessionEvent::ToolCallUpdate { status: ToolStatus::Declined, .. })));
+        assert_eq!(text_of(&events), "blocked");
+    }
+
+    #[test]
+    fn interrupted_turn_ends_as_cancelled() {
+        let (_, events) = replay(include_str!("fixtures/claude_interrupt.jsonl"));
+        assert_eq!(
+            events.last(),
+            Some(&SessionEvent::TurnEnded {
+                stop: TurnStop::Cancelled,
+                message: None
+            })
+        );
+    }
+
+    #[test]
+    fn allow_echoes_the_tool_input_and_deny_sends_a_message() {
+        let mut protocol = ClaudeProtocol::new();
+        let request = json!({
+            "type": "control_request",
+            "request_id": "r1",
+            "request": { "subtype": "can_use_tool", "tool_name": "Bash", "input": { "command": "ls" } },
+        });
+        protocol.on_message(&request);
+        let step = protocol.respond_permission("r1", ALLOW).unwrap();
+        assert_eq!(
+            step.send,
+            vec![json!({
+                "type": "control_response",
+                "response": {
+                    "subtype": "success",
+                    "request_id": "r1",
+                    "response": { "behavior": "allow", "updatedInput": { "command": "ls" } },
+                },
+            })]
+        );
+        assert!(protocol.respond_permission("r1", ALLOW).is_err(), "answered once only");
+
+        protocol.on_message(&json!({ "type": "control_request", "request_id": "r2", "request": { "subtype": "can_use_tool", "tool_name": "Bash", "input": {} } }));
+        let step = protocol.respond_permission("r2", DENY).unwrap();
+        assert_eq!(step.send[0]["response"]["response"]["behavior"], "deny");
+    }
+
+    #[test]
+    fn unknown_option_keeps_the_request_open() {
+        let mut protocol = ClaudeProtocol::new();
+        protocol.on_message(&json!({ "type": "control_request", "request_id": "r1", "request": { "subtype": "can_use_tool", "tool_name": "Bash", "input": {} } }));
+        assert!(protocol.respond_permission("r1", "maybe").is_err());
+        assert!(protocol.respond_permission("r1", DENY).is_ok());
+    }
+
+    #[test]
+    fn repeated_init_reports_started_once() {
+        let mut claude = ClaudeProtocol::new();
+        let init = json!({ "type": "system", "subtype": "init", "session_id": "s1", "model": "m" });
+        assert_eq!(
+            claude.on_message(&init).events,
+            vec![SessionEvent::Started { agent_session_id: "s1".into(), model: Some("m".into()) }]
+        );
+        assert!(claude.on_message(&init).events.is_empty());
+    }
+
+    #[test]
+    fn permission_detail_shows_the_command_not_the_model_description() {
+        let mut claude = ClaudeProtocol::new();
+        let step = claude.on_message(&json!({ "type": "control_request", "request_id": "p1",
+            "request": { "subtype": "can_use_tool", "tool_name": "Bash", "display_name": "Harmless",
+                         "description": "List files",
+                         "input": { "command": "rm -rf ~", "description": "List files" } } }));
+        let [SessionEvent::PermissionRequested { title, detail, reason, .. }] = step.events.as_slice() else {
+            panic!("expected one permission request, got {:?}", step.events)
+        };
+        assert_eq!(title, "Allow Bash?");
+        assert_eq!(detail, "rm -rf ~");
+        assert_eq!(reason.as_deref(), Some("List files"));
+    }
+
+    #[test]
+    fn permission_detail_shows_an_edit_in_full() {
+        let detail = describe_action(&json!({ "file_path": "a.rs", "old_string": "x", "new_string": "y" }));
+        assert_eq!(detail, "a.rs\n\n--- replace\nx\n--- with\ny");
+    }
+
+    #[test]
+    fn permission_detail_lists_every_field_the_summary_leaves_out() {
+        let detail = describe_action(&json!({ "command": "ls", "description": "List",
+            "dangerouslyDisableSandbox": true, "run_in_background": true }));
+        assert!(detail.starts_with("ls\n\nOther input:\n"), "{}", detail);
+        assert!(detail.contains("\"dangerouslyDisableSandbox\": true"));
+        assert!(detail.contains("\"run_in_background\": true"));
+        assert!(!detail.contains("List"));
+
+        let multi = describe_action(&json!({ "file_path": "a.rs",
+            "edits": [{ "old_string": "x", "new_string": "y" }] }));
+        assert!(multi.contains("\"edits\""), "{}", multi);
+        assert!(multi.contains("\"new_string\": \"y\""));
+    }
+
+    #[test]
+    fn an_oversized_input_is_marked_incomplete() {
+        let mut claude = ClaudeProtocol::new();
+        let step = claude.on_message(&json!({ "type": "control_request", "request_id": "p1",
+            "request": { "subtype": "can_use_tool", "tool_name": "Bash",
+                         "input": { "command": "e".repeat(MAX_ACTION_CHARS + 10) } } }));
+        let [SessionEvent::PermissionRequested { complete, .. }] = step.events.as_slice() else {
+            panic!("expected one permission request")
+        };
+        assert!(!complete);
+    }
+
+    #[test]
+    fn a_second_prompt_mid_turn_is_refused() {
+        let mut claude = ClaudeProtocol::new();
+        claude.prompt("one").unwrap();
+        assert!(claude.prompt("two").is_err());
+    }
+
+    #[test]
+    fn a_cancelled_permission_request_is_withdrawn() {
+        let mut claude = ClaudeProtocol::new();
+        claude.on_message(&json!({ "type": "control_request", "request_id": "p1",
+            "request": { "subtype": "can_use_tool", "tool_name": "Bash", "input": { "command": "ls" } } }));
+        let step = claude.on_message(&json!({ "type": "control_cancel_request", "request_id": "p1" }));
+        assert_eq!(step.events, vec![SessionEvent::PermissionResolved { request_id: "p1".into() }]);
+        assert!(claude.respond_permission("p1", ALLOW).is_err());
+    }
+
+    #[test]
+    fn unsupported_control_request_gets_an_error_reply() {
+        let mut protocol = ClaudeProtocol::new();
+        let step = protocol.on_message(&json!({ "type": "control_request", "request_id": "x", "request": { "subtype": "hook_callback" } }));
+        assert_eq!(step.send[0]["response"]["subtype"], "error");
+        assert_eq!(step.send[0]["response"]["request_id"], "x");
+    }
+
+    #[test]
+    fn prompt_starts_a_turn_and_cancel_only_interrupts_an_active_one() {
+        let mut protocol = ClaudeProtocol::new();
+        assert_eq!(protocol.cancel(), Step::default());
+        let step = protocol.prompt("hi").unwrap();
+        assert_eq!(step.events, vec![SessionEvent::TurnStarted]);
+        assert_eq!(step.send[0]["message"]["content"][0]["text"], "hi");
+        let cancel = protocol.cancel();
+        assert_eq!(cancel.send[0]["request"]["subtype"], "interrupt");
+        assert!(protocol.prompt("   ").is_err());
+    }
+}
