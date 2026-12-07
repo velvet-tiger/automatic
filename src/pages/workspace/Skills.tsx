@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef } from "react";
-import { escapeYamlDoubleQuoted } from "../../lib/yaml";
 import { validateLibraryName } from "../../lib/libraryNames";
 import { useRecentlyAdded } from "../../lib/useRecentlyAdded";
 import { MarkdownPreview } from "../../components/MarkdownPreview";
@@ -62,7 +61,7 @@ import {
 } from "../../lib/assetSecurity";
 import SecurityScanBar from "../../components/SecurityScanBar";
 import { ShowOnDiskButton } from "../../components/ShowOnDiskButton";
-import { parseFrontmatter } from "../../lib/frontmatter";
+import { buildFrontmatter, parseFrontmatter } from "../../lib/frontmatter";
 
 interface SkillSource {
   source: string; // "owner/repo"
@@ -472,16 +471,6 @@ function validateSkillDescription(value: string): string | null {
   if (XML_TAG_RE.test(value)) return "Description must not contain XML tags.";
   return null;
 }
-
-/** Build the YAML frontmatter block from name + description. */
-function buildFrontmatter(name: string, description: string): string {
-  // Quote the description when plain YAML would misread it: a colon, a
-  // ` #` comment marker, or a leading quote or `#`.
-  const needsQuotes = description.includes(":") || /(^|\s)#/.test(description) || /^["']/.test(description);
-  const safeDesc = needsQuotes ? `"${escapeYamlDoubleQuoted(description)}"` : description;
-  return `---\nname: ${name}\ndescription: ${safeDesc}\n---\n`;
-}
-
 
 // ── Default template for new skills ──────────────────────────────────────────
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseFrontmatter } from "./frontmatter";
+import { buildFrontmatter, parseFrontmatter } from "./frontmatter";
 
 describe("parseFrontmatter", () => {
   it("reads fields and the body", () => {
@@ -43,5 +43,44 @@ describe("parseFrontmatter", () => {
 
   it("keeps newlines in a `|` block scalar", () => {
     expect(parseFrontmatter("---\ndescription: |\n  line one\n  line two\n---\n").meta.description).toBe("line one\nline two");
+  });
+});
+
+describe("buildFrontmatter", () => {
+  const cases: [string, string][] = [
+    ["multi-line with a colon", "two: lines\nhere"],
+    ["CRLF line breaks", "one\r\ntwo"],
+    ["leading and trailing spaces", "  padded  "],
+    ["a list marker", "- item"],
+    ["a block quote marker", "> quote"],
+    ["a flow sequence", "[x]"],
+    ["backslashes", "C:\\path\\to\\file \\n not a newline"],
+    ["a leading hash", "#1"],
+    ["a URL with a fragment", "See https://example.com/docs#frag and # more"],
+    ["quotes", `He said "hi" and 'bye'`],
+    ["an empty description", ""],
+  ];
+
+  it.each(cases)("round-trips %s", (_label, description) => {
+    const { meta, body } = parseFrontmatter(buildFrontmatter("my-skill", description) + "\nBody");
+    expect(meta.name).toBe("my-skill");
+    expect(meta.description).toBe(description);
+    expect(body).toBe("Body");
+  });
+
+  it("keeps saving the same text on repeated saves", () => {
+    let description = 'two: lines\nwith "quotes"';
+    for (let i = 0; i < 3; i++) {
+      description = parseFrontmatter(buildFrontmatter("s", description)).meta.description ?? "";
+    }
+    expect(description).toBe('two: lines\nwith "quotes"');
+  });
+});
+
+describe("parseFrontmatter with existing unquoted descriptions", () => {
+  it("reads them as before", () => {
+    expect(parseFrontmatter("---\nname: s\ndescription: Use when deploying the app\n---\n").meta.description)
+      .toBe("Use when deploying the app");
+    expect(parseFrontmatter('---\nname: s\ndescription: "Old: quoted"\n---\n').meta.description).toBe("Old: quoted");
   });
 });

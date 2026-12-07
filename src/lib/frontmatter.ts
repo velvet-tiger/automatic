@@ -1,3 +1,5 @@
+import { escapeYamlDoubleQuoted } from "./yaml";
+
 /** Flat key/value view of a markdown file's YAML frontmatter. */
 export interface Frontmatter {
   name?: string;
@@ -5,15 +7,19 @@ export interface Frontmatter {
   [key: string]: string | undefined;
 }
 
+/** Escape sequences unescaped inside a double-quoted value. */
+const DOUBLE_QUOTED_ESCAPES: Record<string, string> = { n: "\n", r: "\r", t: "\t" };
+
 /**
  * Parse a scalar value written on the same line as its key.
  * A value wrapped in matching quotes keeps everything inside them, with
- * `\"` and `\\` unescaped in double quotes and `''` in single quotes.
+ * `\n`, `\r`, `\t`, `\"` and `\\` unescaped in double quotes, and `''`
+ * unescaped in single quotes.
  * An unquoted value drops a trailing ` # comment`, as YAML does.
  */
 function parseInlineValue(rest: string): string {
   const double = rest.match(/^"((?:[^"\\]|\\.)*)"(?:\s+#.*)?$/);
-  if (double) return double[1]!.replace(/\\(["\\])/g, "$1");
+  if (double) return double[1]!.replace(/\\([nrt"\\])/g, (_, c: string) => DOUBLE_QUOTED_ESCAPES[c] ?? c);
   const single = rest.match(/^'((?:[^']|'')*)'(?:\s+#.*)?$/);
   if (single) return single[1]!.replace(/''/g, "'");
   return rest.replace(/\s+#.*$/, "").trim();
@@ -61,4 +67,18 @@ export function parseFrontmatter(raw: string): { meta: Frontmatter; body: string
   }
 
   return { meta, body: match[2]!.trimStart() };
+}
+
+/**
+ * Build a skill's frontmatter block from its machine name and description.
+ *
+ * The description is always written as a double-quoted scalar, with
+ * backslashes, quotes and line breaks escaped, so any text the user types
+ * reads back unchanged through parseFrontmatter and stays valid YAML.
+ */
+export function buildFrontmatter(name: string, description: string): string {
+  const escaped = escapeYamlDoubleQuoted(description)
+    .replace(/\r/g, "\\r")
+    .replace(/\n/g, "\\n");
+  return `---\nname: ${name}\ndescription: "${escaped}"\n---\n`;
 }
