@@ -62,6 +62,7 @@ import {
 } from "../../lib/assetSecurity";
 import SecurityScanBar from "../../components/SecurityScanBar";
 import { ShowOnDiskButton } from "../../components/ShowOnDiskButton";
+import { parseFrontmatter } from "../../lib/frontmatter";
 
 interface SkillSource {
   source: string; // "owner/repo"
@@ -123,49 +124,6 @@ interface ResourceDir {
 interface SkillResources {
   dirs: ResourceDir[];
   root_files: ResourceFile[];
-}
-
-// ── Frontmatter parser (same as SkillStore) ──────────────────────────────────
-
-interface Frontmatter {
-  name?: string;
-  description?: string;
-  [key: string]: string | undefined;
-}
-
-function parseFrontmatter(raw: string): { meta: Frontmatter; body: string } {
-  const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-  if (!match) return { meta: {}, body: raw };
-
-  const meta: Frontmatter = {};
-  const lines = match[1]!.split("\n");
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i]!;
-    const colonIdx = line.indexOf(":");
-    if (colonIdx === -1) { i++; continue; }
-
-    const key = line.slice(0, colonIdx).trim();
-    const rest = line.slice(colonIdx + 1).trim();
-
-    if (!key) { i++; continue; }
-
-    // YAML block scalar: `key: >`, `key: >-`, `key: |`, `key: |-`
-    if (rest === ">" || rest === ">-" || rest === "|" || rest === "|-") {
-      i++;
-      const blockLines: string[] = [];
-      while (i < lines.length && (lines[i]!.startsWith(" ") || lines[i]!.startsWith("\t"))) {
-        blockLines.push(lines[i]!.trim());
-        i++;
-      }
-      meta[key] = blockLines.join(rest.startsWith("|") ? "\n" : " ");
-    } else {
-      meta[key] = rest.replace(/^["']|["']$/g, "");
-      i++;
-    }
-  }
-
-  return { meta, body: match[2]!.trimStart() };
 }
 
 // ── Remote update badge ───────────────────────────────────────────────────────
@@ -517,8 +475,10 @@ function validateSkillDescription(value: string): string | null {
 
 /** Build the YAML frontmatter block from name + description. */
 function buildFrontmatter(name: string, description: string): string {
-  // Wrap description in quotes if it contains a colon, to be safe YAML
-  const safeDesc = description.includes(":") ? `"${escapeYamlDoubleQuoted(description)}"` : description;
+  // Quote the description when plain YAML would misread it: a colon, a
+  // ` #` comment marker, or a leading quote or `#`.
+  const needsQuotes = description.includes(":") || /(^|\s)#/.test(description) || /^["']/.test(description);
+  const safeDesc = needsQuotes ? `"${escapeYamlDoubleQuoted(description)}"` : description;
   return `---\nname: ${name}\ndescription: ${safeDesc}\n---\n`;
 }
 
