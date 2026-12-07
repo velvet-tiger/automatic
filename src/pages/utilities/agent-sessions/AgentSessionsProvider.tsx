@@ -37,6 +37,9 @@ export interface AgentSessionsState {
   showNew: () => void;
   projectName: (key: string) => string;
   agentLabel: (id: string) => string;
+  /** The project key the session list is narrowed to, or null for all. */
+  projectFilter: string | null;
+  setProjectFilter: (key: string | null) => void;
 }
 
 const AgentSessionsContext = createContext<AgentSessionsState | null>(null);
@@ -55,6 +58,7 @@ export function AgentSessionsProvider({ active, children }: { active: boolean; c
   const [error, setError] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [projectFilter, setProjectFilter] = useState<string | null>(null);
   // The listener reads the open session id without re-subscribing.
   const openId = useRef<string | null>(null);
 
@@ -139,6 +143,8 @@ export function AgentSessionsProvider({ active, children }: { active: boolean; c
     showNew,
     projectName: (key) => projects.find((p) => p.key === key)?.name ?? key,
     agentLabel: (id) => agents.find((a) => a.agent === id)?.label ?? id,
+    projectFilter,
+    setProjectFilter,
   };
 
   return <AgentSessionsContext.Provider value={value}>{children}</AgentSessionsContext.Provider>;

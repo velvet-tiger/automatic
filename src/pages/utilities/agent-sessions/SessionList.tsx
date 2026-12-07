@@ -5,15 +5,17 @@ import { useAgentSessions } from "./AgentSessionsProvider";
 /**
  * The Workspace sidebar: a button to start a session, then the saved
  * sessions, running ones first. Selecting one opens it in the main pane.
+ * When a project is selected in the project column, only its sessions show.
  */
 export default function SessionList({ onShowSessions }: {
   /** Shows the Agent Sessions pane, for when another tab is in front. */
   onShowSessions: () => void;
 }) {
-  const { sessions, feed, open, showNew, projectName, agentLabel } = useAgentSessions();
+  const { sessions, feed, open, showNew, projectName, agentLabel, projectFilter } = useAgentSessions();
   const selectedId = feed?.sessionId ?? null;
-  const running = sessions.filter((s) => s.running);
-  const earlier = sessions.filter((s) => !s.running);
+  const visible = projectFilter === null ? sessions : sessions.filter((s) => s.project === projectFilter);
+  const running = visible.filter((s) => s.running);
+  const earlier = visible.filter((s) => !s.running);
 
   const row = (session: SessionSummary) => (
     <li key={session.id}>
@@ -65,6 +67,9 @@ export default function SessionList({ onShowSessions }: {
           <p className="px-3 mb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted">Earlier</p>
           <ul className="space-y-0.5">{earlier.map(row)}</ul>
         </div>
+      )}
+      {projectFilter !== null && visible.length === 0 && (
+        <p className="px-3 text-[12px] text-text-muted">No sessions in this project</p>
       )}
     </div>
   );

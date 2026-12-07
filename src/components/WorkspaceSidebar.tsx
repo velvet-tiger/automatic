@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { ChevronDown, ChevronRight, Layers, LayoutGrid, Lock, Plus, ShieldAlert, Trash2 } from "lucide-react";
@@ -6,7 +6,6 @@ import { trackProjectDeleted } from "../lib/analytics";
 import { resolveGroupDrop, UNGROUPED_DROP_TARGET } from "../lib/groupDrop";
 import { groupRenamedIn } from "../lib/groupEvents";
 import {
-  loadProjectSummaries,
   membersWithoutProject,
   isHeldProject,
   projectKeyOf,
@@ -16,7 +15,7 @@ import {
   projectNameForKey,
 } from "../lib/projectIdentity";
 import { ProjectNameLabel } from "./ProjectNameLabel";
-import type { ProjectSummary } from "../pages/workspace/projects/types";
+import { useProjectGroups } from "../lib/useProjectGroups";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -29,12 +28,6 @@ interface ProjectGroup {
   profiles?: string[];
   created_at: string;
   updated_at: string;
-}
-
-interface SidebarGroup {
-  name: string;
-  /** Member project local_keys, as `read_group` returns them. */
-  projects: string[];
 }
 
 interface WorkspaceSidebarProps {
@@ -80,10 +73,7 @@ function NavItem({ id, icon: Icon, label, isActive, onClick }: {
 
 export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToProject, activeGroupFilter, onFilterByGroup, activeProjectKey }: WorkspaceSidebarProps) {
   // ── Project + group data ─────────────────────────────────────────────────
-  /** Project local_keys, sorted by display name. */
-  const [projects, setProjects] = useState<string[]>([]);
-  const [summaries, setSummaries] = useState<ProjectSummary[]>([]);
-  const [groups, setGroups] = useState<SidebarGroup[]>([]);
+  const { summaries, projects, groups, reload: loadData } = useProjectGroups();
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => {
     try {
       const saved = localStorage.getItem("automatic.collapsedGroups");
@@ -101,41 +91,6 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
   // ── Drag state ───────────────────────────────────────────────────────────
   const [dragGhost, setDragGhost] = useState<{ name: string; x: number; y: number; fromGroup: boolean; adding: boolean } | null>(null);
   const [dragOverGroup, setDragOverGroup] = useState<string | null>(null);
-
-  // ── Load data ────────────────────────────────────────────────────────────
-  const loadData = useCallback(async () => {
-    try {
-      const loadedSummaries = await loadProjectSummaries();
-      const sorted = [...loadedSummaries].sort((a, b) => a.name.localeCompare(b.name));
-      const sortedKeys = sorted.map(projectKeyOf);
-      setSummaries(sorted);
-      setProjects(sortedKeys);
-
-      const groupNames: string[] = await invoke("list_groups");
-      const loaded: SidebarGroup[] = [];
-      for (const name of groupNames.sort((a, b) => a.localeCompare(b))) {
-        try {
-          const raw: string = await invoke("read_group", { name });
-          const g = JSON.parse(raw);
-          // Members are local_keys. A value no registered project has (a
-          // deleted project) has no row to show, so it is left out here;
-          // the group file keeps it until the group is edited elsewhere.
-          const known = new Set(sortedKeys);
-          loaded.push({
-            name: g.name,
-            projects: ((g.projects ?? []) as string[]).filter((member) => known.has(member)),
-          });
-        } catch {
-          // Skip unreadable groups
-        }
-      }
-      setGroups(loaded);
-    } catch {
-      // Non-fatal
-    }
-  }, []);
-
-  useEffect(() => { loadData(); }, [loadData]);
 
   // A renamed group keeps its collapsed state.
   useEffect(() => {
@@ -158,21 +113,6 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
     window.addEventListener("groups-updated", handler);
     return () => window.removeEventListener("groups-updated", handler);
   }, []);
-
-  // Reload when any component signals a group change
-  useEffect(() => {
-    const handler = () => { loadData(); };
-    window.addEventListener("groups-updated", handler);
-    window.addEventListener("project-removed", handler);
-    window.addEventListener("project-added", handler);
-    window.addEventListener("project-updated", handler);
-    return () => {
-      window.removeEventListener("groups-updated", handler);
-      window.removeEventListener("project-removed", handler);
-      window.removeEventListener("project-added", handler);
-      window.removeEventListener("project-updated", handler);
-    };
-  }, [loadData]);
 
   /** Notify other components that groups changed. */
   const emitGroupsUpdated = () => {

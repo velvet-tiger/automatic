@@ -37,6 +37,9 @@ export interface ProjectOption {
  * then sends the message. The first session in a folder asks the user to
  * trust it first, and keeps the message until they do.
  *
+ * The project follows the project the session list is filtered to, each
+ * time that filter changes. The user can still pick another one here.
+ *
  * The model and effort start as the last ones chosen for the agent. Until
  * the agent's model list arrives, and if it cannot be read, both stay on
  * the CLI's default.
@@ -44,11 +47,14 @@ export interface ProjectOption {
 export default function NewSession({
   agents,
   projects,
+  preferredProject,
   onRecheck,
   onStarted,
 }: {
   agents: AgentSetup[];
   projects: ProjectOption[];
+  /** The project the session list is filtered to, or null. */
+  preferredProject: string | null;
   onRecheck: () => Promise<void>;
   /** The session started. `sendError` says why its first message failed, if it did. */
   onStarted: (sessionId: string, sendError: string | null) => void;
@@ -63,6 +69,10 @@ export default function NewSession({
   /** Each agent's models, once read. Missing: still loading, or failed. */
   const [models, setModels] = useState<Partial<Record<AgentId, ModelOption[]>>>({});
   const [choices, setChoices] = useState<Partial<Record<AgentId, ModelChoice>>>({});
+
+  useEffect(() => {
+    if (preferredProject !== null) setProject(preferredProject);
+  }, [preferredProject]);
 
   useEffect(() => {
     if (models[agent] !== undefined) return;
@@ -89,7 +99,8 @@ export default function NewSession({
     saveChoice(agent, fitted);
   };
 
-  const chosenProject = project || projects[0]?.key || "";
+  // A filtered project without a folder is not in `projects`; fall back.
+  const chosenProject = (projects.some((p) => p.key === project) ? project : "") || projects[0]?.key || "";
   const setup = agents.find((a) => a.agent === agent);
   const canSend = review === null && chosenProject !== "" && setup !== undefined && canStartWith(setup);
 

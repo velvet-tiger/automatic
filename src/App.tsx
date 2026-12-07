@@ -32,6 +32,7 @@ import AiPlayground from "./pages/utilities/AiPlayground";
 import AgentSessions from "./pages/utilities/AgentSessions";
 import { AgentSessionsProvider } from "./pages/utilities/agent-sessions/AgentSessionsProvider";
 import SessionList from "./pages/utilities/agent-sessions/SessionList";
+import ProjectColumn from "./pages/utilities/agent-sessions/ProjectColumn";
 import Recommendations from "./pages/Recommendations";
 import Settings from "./pages/Settings";
 import Library from "./pages/library/Library";
@@ -176,6 +177,8 @@ function App() {
   });
 
   const sidebarCollapsed = sidebarBySection[activeSection] ?? false;
+  /** The Workspace sidebar holds two columns: projects, then sessions. */
+  const sessionsTwoColumn = agentSessionsEnabled === true && activeSection === "sessions";
 
   const setSidebarCollapsed = useCallback((valueOrFn: boolean | ((prev: boolean) => boolean)) => {
     setSidebarBySection((prev) => {
@@ -589,10 +592,10 @@ function App() {
       {/* ── Sidebar + Main content ────────────────────────────────────── */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
       {/* ── Sidebar ─────────────────────────────────────────────────────── */}
-      <aside className={`flex-shrink-0 bg-bg-input border-r border-border-strong/40 flex flex-col transition-all duration-200 overflow-hidden ${sidebarCollapsed || activeTab === "settings" || activeTab === "sync" ? "w-0 border-r-0" : "w-[270px]"}`}>
+      <aside className={`flex-shrink-0 bg-bg-input border-r border-border-strong/40 flex flex-col transition-all duration-200 overflow-hidden ${sidebarCollapsed || activeTab === "settings" || activeTab === "sync" ? "w-0 border-r-0" : sessionsTwoColumn ? "w-[480px]" : "w-[270px]"}`}>
 
         {/* Section-specific navigation */}
-        <nav className="flex-1 min-h-0 flex flex-col overflow-y-auto py-3 px-3 custom-scrollbar">
+        <nav className={`flex-1 min-h-0 flex flex-col ${sessionsTwoColumn ? "" : "overflow-y-auto py-3 px-3 custom-scrollbar"}`}>
 
           {/* ── Projects sidebar ───────────────────────────────────────── */}
           {activeSection === "projects" && (
@@ -606,9 +609,16 @@ function App() {
             />
           )}
 
-          {/* ── Workspace sidebar: agent sessions ───────────────────────── */}
+          {/* ── Workspace sidebar: projects column, then agent sessions ──── */}
           {agentSessionsEnabled === true && activeSection === "sessions" && (
-            <SessionList onShowSessions={() => handleTabClick("agent-sessions")} />
+            <div className="flex flex-1 min-h-0">
+              <div className="w-[210px] shrink-0 overflow-y-auto custom-scrollbar border-r border-border-strong/40 py-3 px-3">
+                <ProjectColumn onShowSessions={() => handleTabClick("agent-sessions")} />
+              </div>
+              <div className="flex-1 min-w-0 overflow-y-auto custom-scrollbar py-3 px-3">
+                <SessionList onShowSessions={() => handleTabClick("agent-sessions")} />
+              </div>
+            </div>
           )}
 
           {/* ── Library sidebar ─────────────────────────────────────────── */}
