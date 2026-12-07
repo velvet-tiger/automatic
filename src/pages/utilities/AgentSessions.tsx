@@ -1,119 +1,36 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { AlertCircle, Terminal } from "lucide-react";
-import {
-  AGENT_SESSION_EVENT,
-  cancelTurn,
-  listAgents,
-  listSessions,
-  loadTranscript,
-  newFeed,
-  respondPermission,
-  resumeSession,
-  sendPrompt,
-  stopSession,
-  withLiveEvent,
-  withTranscript,
-  type AgentSetup,
-  type SessionEventPayload,
-  type SessionFeed,
-  type SessionSummary,
-} from "../../lib/agentSessions";
-import { loadProjectSummaries, projectKeyOf } from "../../lib/projectIdentity";
-import NewSession, { type ProjectOption } from "./agent-sessions/NewSession";
-import SessionList from "./agent-sessions/SessionList";
+import { cancelTurn, respondPermission, resumeSession, sendPrompt, stopSession } from "../../lib/agentSessions";
+import { useAgentSessions } from "./agent-sessions/AgentSessionsProvider";
+import NewSession from "./agent-sessions/NewSession";
 import SessionPanel from "./agent-sessions/SessionPanel";
-
-/** Events after which the session list is read again. */
-const LIST_CHANGING_EVENTS = new Set(["started", "userPrompt", "exited"]);
 
 /**
  * Agent sessions: chat with the user's own Claude Code or Codex CLI in a
- * project's folder. Sessions keep running when this page closes; opening
- * one reads its saved transcript and follows its live events.
+ * project's folder. The session list sits in the Workspace sidebar; this
+ * pane shows the open session, or the form to start one. Sessions keep
+ * running when the user leaves the section.
  */
 export default function AgentSessions() {
-  const [agents, setAgents] = useState<AgentSetup[]>([]);
-  const [projects, setProjects] = useState<ProjectOption[]>([]);
-  const [sessions, setSessions] = useState<SessionSummary[]>([]);
-  const [feed, setFeed] = useState<SessionFeed | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [sessionError, setSessionError] = useState<string | null>(null);
-  // The listener reads the open session id without re-subscribing.
-  const openId = useRef<string | null>(null);
-
-  const refreshSessions = useCallback(async () => {
-    try {
-      setSessions(await listSessions());
-    } catch (e: unknown) {
-      setError(`Could not list the sessions: ${String(e)}`);
-    }
-  }, []);
-
-  const refreshAgents = useCallback(async () => {
-    try {
-      setAgents(await listAgents());
-    } catch (e: unknown) {
-      setError(`Could not check the agent CLIs: ${String(e)}`);
-    }
-  }, []);
-
-  useEffect(() => {
-    void refreshAgents();
-    void refreshSessions();
-    loadProjectSummaries()
-      .then((summaries) =>
-        setProjects(summaries.filter((s) => s.directory).map((s) => ({ key: projectKeyOf(s), name: s.name }))),
-      )
-      .catch((e: unknown) => setError(`Could not load projects: ${String(e)}`));
-  }, [refreshAgents, refreshSessions]);
-
-  useEffect(() => {
-    let active = true;
-    let unlisten: UnlistenFn | null = null;
-    listen<SessionEventPayload>(AGENT_SESSION_EVENT, ({ payload }) => {
-      if (payload.sessionId === openId.current) {
-        setFeed((prev) => (prev ? withLiveEvent(prev, payload) : prev));
-      }
-      if (LIST_CHANGING_EVENTS.has(payload.event.type)) void refreshSessions();
-    })
-      .then((fn) => {
-        if (active) unlisten = fn;
-        else fn();
-      })
-      .catch((e: unknown) => setError(`Could not listen for session events: ${String(e)}`));
-    return () => {
-      active = false;
-      unlisten?.();
-    };
-  }, [refreshSessions]);
-
-  /** Open a session: follow its live events, then read what was saved. */
-  const open = useCallback(async (sessionId: string) => {
-    openId.current = sessionId;
-    setSessionError(null);
-    setFeed(newFeed(sessionId));
-    try {
-      const saved = await loadTranscript(sessionId);
-      setFeed((prev) => (prev && prev.sessionId === sessionId ? withTranscript(prev, saved) : prev));
-    } catch (e: unknown) {
-      setSessionError(`Could not load the conversation: ${String(e)}`);
-      setFeed((prev) => (prev && prev.sessionId === sessionId ? withTranscript(prev, []) : prev));
-    }
-  }, []);
-
-  const showNew = () => {
-    openId.current = null;
-    setFeed(null);
-  };
+  const {
+    agents,
+    projects,
+    sessions,
+    feed,
+    error,
+    sessionError,
+    setSessionError,
+    refreshAgents,
+    refreshSessions,
+    open,
+    projectName,
+    agentLabel,
+  } = useAgentSessions();
 
   const act = (action: () => Promise<void>) => {
     setSessionError(null);
     action().catch((e: unknown) => setSessionError(String(e)));
   };
 
-  const projectName = (key: string) => projects.find((p) => p.key === key)?.name ?? key;
-  const agentLabel = (id: string) => agents.find((a) => a.agent === id)?.label ?? id;
   const openSession = feed ? sessions.find((s) => s.id === feed.sessionId) : undefined;
 
   return (
@@ -129,14 +46,6 @@ export default function AgentSessions() {
         </div>
       )}
       <div className="flex-1 flex min-h-0">
-        <SessionList
-          sessions={sessions}
-          agents={agents}
-          selectedId={feed?.sessionId ?? null}
-          projectName={projectName}
-          onSelect={(id) => void open(id)}
-          onNew={showNew}
-        />
         {feed && openSession ? (
           <SessionPanel
             key={openSession.id}

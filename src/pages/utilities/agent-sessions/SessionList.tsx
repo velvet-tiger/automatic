@@ -1,65 +1,71 @@
 import { Plus } from "lucide-react";
-import { whenLabel, type AgentSetup, type SessionSummary } from "../../../lib/agentSessions";
+import { whenLabel, type SessionSummary } from "../../../lib/agentSessions";
+import { useAgentSessions } from "./AgentSessionsProvider";
 
 /**
- * The saved sessions, running ones first, with a button to start a new one.
+ * The Workspace sidebar: a button to start a session, then the saved
+ * sessions, running ones first. Selecting one opens it in the main pane.
  */
-export default function SessionList({
-  sessions,
-  agents,
-  selectedId,
-  projectName,
-  onSelect,
-  onNew,
-}: {
-  sessions: SessionSummary[];
-  agents: AgentSetup[];
-  /** The open session, or null while the new-session pane shows. */
-  selectedId: string | null;
-  projectName: (key: string) => string;
-  onSelect: (id: string) => void;
-  onNew: () => void;
+export default function SessionList({ onShowSessions }: {
+  /** Shows the Agent Sessions pane, for when another tab is in front. */
+  onShowSessions: () => void;
 }) {
+  const { sessions, feed, open, showNew, projectName, agentLabel } = useAgentSessions();
+  const selectedId = feed?.sessionId ?? null;
   const running = sessions.filter((s) => s.running);
   const earlier = sessions.filter((s) => !s.running);
-  const agentLabel = (id: string) => agents.find((a) => a.agent === id)?.label ?? id;
 
   const row = (session: SessionSummary) => (
-    <button
-      key={session.id}
-      onClick={() => onSelect(session.id)}
-      className={`w-full text-left px-2.5 py-2 rounded-md transition-colors ${
-        session.id === selectedId ? "bg-surface-active" : "hover:bg-surface-hover"
-      }`}
-    >
-      <div className="text-[12px] text-text-base truncate">{session.title ?? "New session"}</div>
-      <div className="text-[11px] text-text-muted truncate">
-        {session.running && <span className="text-success mr-1">●</span>}
-        {agentLabel(session.agent)} · {projectName(session.project)}
-        {!session.running && ` · ${whenLabel(session.updatedAt)}`}
-      </div>
-    </button>
+    <li key={session.id}>
+      <button
+        onClick={() => {
+          onShowSessions();
+          void open(session.id);
+        }}
+        className={`w-full text-left px-3 py-1.5 rounded-md transition-colors ${
+          session.id === selectedId ? "bg-bg-sidebar" : "hover:bg-bg-sidebar"
+        }`}
+      >
+        <div className="text-[13px] font-medium text-text-base truncate">{session.title ?? "New session"}</div>
+        <div className="text-[11px] text-text-muted truncate">
+          {session.running && <span className="text-success mr-1">●</span>}
+          {agentLabel(session.agent)} · {projectName(session.project)}
+          {!session.running && ` · ${whenLabel(session.updatedAt)}`}
+        </div>
+      </button>
+    </li>
   );
 
   return (
-    <div className="w-[220px] shrink-0 border-r border-border-strong/40 bg-bg-sidebar flex flex-col">
-      <div className="p-2.5">
-        <button
-          onClick={onNew}
-          className={`w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-[12px] border border-border-strong/40 transition-colors ${
-            selectedId === null ? "bg-surface-active text-text-base" : "bg-bg-input text-text-base hover:bg-surface-hover"
-          }`}
-        >
-          <Plus size={12} />
-          New session
-        </button>
-      </div>
-      <div className="flex-1 overflow-y-auto px-2.5 pb-2.5 space-y-1 custom-scrollbar">
-        {running.length > 0 && <p className="px-1 pt-2 pb-1 text-[11px] text-text-muted">Running</p>}
-        {running.map(row)}
-        {earlier.length > 0 && <p className="px-1 pt-2 pb-1 text-[11px] text-text-muted">Earlier</p>}
-        {earlier.map(row)}
-      </div>
+    <div className="space-y-3">
+      <ul className="space-y-0.5">
+        <li>
+          <button
+            onClick={() => {
+              onShowSessions();
+              showNew();
+            }}
+            className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-md text-[13px] font-medium transition-colors ${
+              selectedId === null ? "bg-bg-sidebar text-text-base" : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
+            }`}
+          >
+            <Plus size={14} className="shrink-0" />
+            <span className="flex-1 text-left">New session</span>
+          </button>
+        </li>
+      </ul>
+      {running.length > 0 && (
+        <div>
+          <p className="px-3 mb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted">Running</p>
+          <ul className="space-y-0.5">{running.map(row)}</ul>
+        </div>
+      )}
+      {earlier.length > 0 && (
+        <div>
+          <p className="px-3 mb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted">Earlier</p>
+          <ul className="space-y-0.5">{earlier.map(row)}</ul>
+        </div>
+      )}
     </div>
   );
 }

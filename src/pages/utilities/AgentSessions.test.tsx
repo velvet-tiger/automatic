@@ -1,11 +1,14 @@
 /**
- * The Agent Sessions page: the trust review before a folder's first session,
- * the setup notice, opening a saved session and resuming it.
+ * The Workspace section's agent sessions: the trust review before a
+ * folder's first session, the setup notice, opening a saved session from
+ * the sidebar and resuming it.
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { mockInvoke, resetInvokeMock, invokeMock, type InvokeRoute } from "../../test/tauriMock";
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import AgentSessions from "./AgentSessions";
+import { AgentSessionsProvider } from "./agent-sessions/AgentSessionsProvider";
+import SessionList from "./agent-sessions/SessionList";
 import type { AgentSetup, FolderTrust, SavedEvent, SessionSummary } from "../../lib/agentSessions";
 
 const SESSION_ID = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
@@ -48,6 +51,16 @@ function routes(over: Record<string, InvokeRoute> = {}): Record<string, InvokeRo
   };
 }
 
+/** The Workspace sidebar list and the session pane, as App renders them. */
+function page(active = true) {
+  return (
+    <AgentSessionsProvider active={active}>
+      <SessionList onShowSessions={() => {}} />
+      <AgentSessions />
+    </AgentSessionsProvider>
+  );
+}
+
 function callsTo(command: string) {
   return invokeMock.mock.calls.filter(([cmd]) => cmd === command);
 }
@@ -80,7 +93,7 @@ describe("AgentSessions", () => {
         agent_session_transcript: [],
       }),
     );
-    render(<AgentSessions />);
+    render(page());
 
     fireEvent.click(await screen.findByRole("button", { name: /Start session/ }));
     expect(await screen.findByText("Trust this folder?")).toBeTruthy();
@@ -104,7 +117,7 @@ describe("AgentSessions", () => {
         agent_session_start: SESSION_ID,
       }),
     );
-    render(<AgentSessions />);
+    render(page());
     fireEvent.click(await screen.findByRole("button", { name: /Start session/ }));
     await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
     expect(screen.queryByText("Trust this folder?")).toBeNull();
@@ -126,7 +139,7 @@ describe("AgentSessions", () => {
         ],
       }),
     );
-    render(<AgentSessions />);
+    render(page());
     expect(await screen.findByText("Claude Code is not signed in.")).toBeTruthy();
     expect(screen.getByText("claude auth login")).toBeTruthy();
     const start = screen.getByRole("button", { name: /Start session/ }) as HTMLButtonElement;
@@ -135,7 +148,7 @@ describe("AgentSessions", () => {
 
   it("opens a saved session from its transcript and resumes it", async () => {
     mockInvoke(routes({ agent_session_list: [summary()] }));
-    render(<AgentSessions />);
+    render(page());
     fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
     expect(await screen.findByText("Done, the build passes.")).toBeTruthy();
     expect(screen.getByText("The session has ended.")).toBeTruthy();
@@ -154,10 +167,23 @@ describe("AgentSessions", () => {
         },
       }),
     );
-    render(<AgentSessions />);
+    render(page());
     fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
     fireEvent.click(await screen.findByRole("button", { name: /Resume/ }));
     expect(await screen.findByText(/Trust the folder/)).toBeTruthy();
     await waitFor(() => expect((screen.getByRole("button", { name: /Resume/ }) as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  it("checks the agent CLIs only once the Workspace section opens", async () => {
+    mockInvoke(routes());
+    const { rerender } = render(page(false));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(callsTo("agent_session_list_agents")).toHaveLength(0);
+
+    rerender(page(true));
+    await waitFor(() => expect(callsTo("agent_session_list_agents")).toHaveLength(1));
+    rerender(page(false));
+    rerender(page(true));
+    expect(callsTo("agent_session_list_agents")).toHaveLength(1);
   });
 });

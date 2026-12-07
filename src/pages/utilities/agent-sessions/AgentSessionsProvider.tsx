@@ -1,0 +1,154 @@
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import {
+  AGENT_SESSION_EVENT,
+  listAgents,
+  listSessions,
+  loadTranscript,
+  newFeed,
+  withLiveEvent,
+  withTranscript,
+  type AgentSetup,
+  type SessionEventPayload,
+  type SessionFeed,
+  type SessionSummary,
+} from "../../../lib/agentSessions";
+import { loadProjectSummaries, projectKeyOf } from "../../../lib/projectIdentity";
+import type { ProjectOption } from "./NewSession";
+
+/** Events after which the session list is read again. */
+const LIST_CHANGING_EVENTS = new Set(["started", "userPrompt", "exited"]);
+
+/** What the Workspace sidebar and the session pane share. */
+export interface AgentSessionsState {
+  agents: AgentSetup[];
+  projects: ProjectOption[];
+  sessions: SessionSummary[];
+  /** The open session's feed, or null while the new-session form shows. */
+  feed: SessionFeed | null;
+  /** A failure to load the page's data. */
+  error: string | null;
+  /** A failure in the open session. */
+  sessionError: string | null;
+  setSessionError: (message: string | null) => void;
+  refreshAgents: () => Promise<void>;
+  refreshSessions: () => Promise<void>;
+  /** Open a session: follow its live events, then read what was saved. */
+  open: (sessionId: string) => Promise<void>;
+  /** Close the open session and show the new-session form. */
+  showNew: () => void;
+  projectName: (key: string) => string;
+  agentLabel: (id: string) => string;
+}
+
+const AgentSessionsContext = createContext<AgentSessionsState | null>(null);
+
+/**
+ * Holds the agent sessions state for the Workspace section, so the sidebar
+ * list and the session pane stay in step. It stays mounted while the user
+ * is in other sections, so the open session is kept. It reads the agent
+ * CLIs and projects the first time `active` is true, not at app start.
+ */
+export function AgentSessionsProvider({ active, children }: { active: boolean; children: ReactNode }) {
+  const [agents, setAgents] = useState<AgentSetup[]>([]);
+  const [projects, setProjects] = useState<ProjectOption[]>([]);
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [feed, setFeed] = useState<SessionFeed | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  // The listener reads the open session id without re-subscribing.
+  const openId = useRef<string | null>(null);
+
+  const refreshSessions = useCallback(async () => {
+    try {
+      setSessions(await listSessions());
+    } catch (e: unknown) {
+      setError(`Could not list the sessions: ${String(e)}`);
+    }
+  }, []);
+
+  const refreshAgents = useCallback(async () => {
+    try {
+      setAgents(await listAgents());
+    } catch (e: unknown) {
+      setError(`Could not check the agent CLIs: ${String(e)}`);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!active || loaded) return;
+    setLoaded(true);
+    void refreshAgents();
+    void refreshSessions();
+    loadProjectSummaries()
+      .then((summaries) =>
+        setProjects(summaries.filter((s) => s.directory).map((s) => ({ key: projectKeyOf(s), name: s.name }))),
+      )
+      .catch((e: unknown) => setError(`Could not load projects: ${String(e)}`));
+  }, [active, loaded, refreshAgents, refreshSessions]);
+
+  useEffect(() => {
+    let subscribed = true;
+    let unlisten: UnlistenFn | null = null;
+    listen<SessionEventPayload>(AGENT_SESSION_EVENT, ({ payload }) => {
+      if (payload.sessionId === openId.current) {
+        setFeed((prev) => (prev ? withLiveEvent(prev, payload) : prev));
+      }
+      if (LIST_CHANGING_EVENTS.has(payload.event.type)) void refreshSessions();
+    })
+      .then((fn) => {
+        if (subscribed) unlisten = fn;
+        else fn();
+      })
+      .catch((e: unknown) => setError(`Could not listen for session events: ${String(e)}`));
+    return () => {
+      subscribed = false;
+      unlisten?.();
+    };
+  }, [refreshSessions]);
+
+  const open = useCallback(async (sessionId: string) => {
+    openId.current = sessionId;
+    setSessionError(null);
+    setFeed(newFeed(sessionId));
+    try {
+      const saved = await loadTranscript(sessionId);
+      setFeed((prev) => (prev && prev.sessionId === sessionId ? withTranscript(prev, saved) : prev));
+    } catch (e: unknown) {
+      setSessionError(`Could not load the conversation: ${String(e)}`);
+      setFeed((prev) => (prev && prev.sessionId === sessionId ? withTranscript(prev, []) : prev));
+    }
+  }, []);
+
+  const showNew = useCallback(() => {
+    openId.current = null;
+    setSessionError(null);
+    setFeed(null);
+  }, []);
+
+  const value: AgentSessionsState = {
+    agents,
+    projects,
+    sessions,
+    feed,
+    error,
+    sessionError,
+    setSessionError,
+    refreshAgents,
+    refreshSessions,
+    open,
+    showNew,
+    projectName: (key) => projects.find((p) => p.key === key)?.name ?? key,
+    agentLabel: (id) => agents.find((a) => a.agent === id)?.label ?? id,
+  };
+
+  return <AgentSessionsContext.Provider value={value}>{children}</AgentSessionsContext.Provider>;
+}
+
+/** The shared agent sessions state. Throws outside `AgentSessionsProvider`. */
+export function useAgentSessions(): AgentSessionsState {
+  const state = useContext(AgentSessionsContext);
+  if (!state) throw new Error("useAgentSessions must be used inside AgentSessionsProvider");
+  return state;
+}

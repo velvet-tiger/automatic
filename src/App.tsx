@@ -30,6 +30,8 @@ import McpSetup from "./pages/tools/McpSetup";
 import TokenEstimator from "./pages/utilities/TokenEstimator";
 import AiPlayground from "./pages/utilities/AiPlayground";
 import AgentSessions from "./pages/utilities/AgentSessions";
+import { AgentSessionsProvider } from "./pages/utilities/agent-sessions/AgentSessionsProvider";
+import SessionList from "./pages/utilities/agent-sessions/SessionList";
 import Recommendations from "./pages/Recommendations";
 import Settings from "./pages/Settings";
 import Library from "./pages/library/Library";
@@ -50,49 +52,18 @@ import Featured from "./pages/community/Featured";
 import DevServersOverview from "./plugins/dev-servers/DevServersOverview";
 import MaildevOverview from "./plugins/maildev/MaildevOverview";
 import { usePlugin } from "./plugins/usePlugin";
-import { ClipboardList, Code, Server, ServerCog, LayoutTemplate, Bot, Layers, BookMarked, Library as LibraryIcon, Store, Settings as SettingsIcon, ScrollText, Sparkles, PackageOpen, Puzzle, Lightbulb, List, Wrench, MessagesSquare, Terminal, Webhook, PanelLeft, Star, RefreshCw, Hash, FlaskConical, Mail, SquareTerminal } from "lucide-react";
+import { ClipboardList, Code, Server, ServerCog, LayoutTemplate, Bot, Layers, BookMarked, Library as LibraryIcon, Store, Settings as SettingsIcon, ScrollText, Sparkles, PackageOpen, Puzzle, Lightbulb, List, Wrench, MessagesSquare, Terminal, Webhook, PanelLeft, Star, RefreshCw, Hash, FlaskConical, Mail } from "lucide-react";
 import { flag } from "./lib/flags";
-import { migrateSavedSection, migrateSavedTab } from "./lib/savedNavigation";
+import { migrateSavedSection, migrateSavedTab, migrateSidebarStates } from "./lib/savedNavigation";
+import { DEFAULT_TAB, SECTION_LABELS, knownTabs, sectionForTab, shownSections, type Section } from "./lib/sections";
 import CloudSync from "./pages/CloudSync";
 import graphLogo from "../logos/graph_5.svg";
 import "./App.css";
 
 // ── Section / Tab mapping ────────────────────────────────────────────────────
 
-type Section = "workspace" | "library" | "discover" | "tools";
-
-const SECTION_TABS: Record<Section, string[]> = {
-  workspace: ["projects", "project-groups"],
-  library: ["library-home", "templates", "profiles", "contexts", "instructions", "rules", "subagents", "commands", "hooks", "skills", "mcp", "providers", "tools"],
-  discover: ["discover-home", "community-featured", "discover-collections", "discover-templates", "skill-store", "discover-mcp"],
-  tools: ["tools-home", "library-generator", "token-estimator", "ai-playground", "agent-sessions", "recommendations", "mcp-setup", "dev-servers", "maildev"],
-};
-
-const DEFAULT_TAB: Record<Section, string> = {
-  workspace: "projects",
-  library: "library-home",
-  discover: "discover-home",
-  tools: "tools-home",
-};
-
-const SECTIONS = Object.keys(SECTION_TABS) as Section[];
-
-/** Every tab id the content area renders: the section tabs plus the two that sit outside any section. */
-const KNOWN_TABS: ReadonlySet<string> = new Set([...Object.values(SECTION_TABS).flat(), "settings", "sync"]);
-
-const SECTION_LABELS: Record<Section, string> = {
-  workspace: "Workspace",
-  library: "Library",
-  discover: "Discover",
-  tools: "Tools",
-};
-
-function sectionForTab(tabId: string): Section {
-  for (const [section, tabs] of Object.entries(SECTION_TABS)) {
-    if (tabs.includes(tabId)) return section as Section;
-  }
-  return "workspace";
-}
+const SECTIONS = shownSections(flag("agent_sessions"));
+const KNOWN_TABS = knownTabs(SECTIONS);
 
 // ── Small helper components ──────────────────────────────────────────────────
 
@@ -170,7 +141,8 @@ function App() {
 
   // ── Per-section sidebar collapsed state ────────────────────────────────────
   const SIDEBAR_COLLAPSED_DEFAULTS: Record<Section, boolean> = {
-    workspace: false,
+    projects: false,
+    sessions: false,
     library: false,
     discover: false,
     tools: false,
@@ -182,16 +154,14 @@ function App() {
       if (saved) {
         const parsed = JSON.parse(saved) as Record<string, boolean>;
         // Merge with defaults so new sections get their default value.
-        // The legacy "community" and "start" keys are intentionally dropped via destructure.
-        const { community: _community, start: _start, ...rest } = parsed;
-        return { ...SIDEBAR_COLLAPSED_DEFAULTS, ...rest } as Record<Section, boolean>;
+        return { ...SIDEBAR_COLLAPSED_DEFAULTS, ...migrateSidebarStates(parsed, SECTIONS) };
       }
     } catch { /* ignore parse errors */ }
     // Migrate legacy single-value setting
     const legacy = localStorage.getItem("automatic.sidebarCollapsed");
     if (legacy !== null) {
       const val = legacy === "true";
-      return { workspace: val, library: val, discover: val, tools: val };
+      return { projects: val, sessions: val, library: val, discover: val, tools: val };
     }
     return { ...SIDEBAR_COLLAPSED_DEFAULTS };
   });
@@ -440,7 +410,7 @@ function App() {
   const handleSectionClick = (section: Section) => {
     const tab = DEFAULT_TAB[section];
     // If we're already on the destination tab, reset its internal state so
-    // e.g. clicking "Workspace" while inside a project returns to the project
+    // e.g. clicking "Projects" while inside a project returns to the project
     // list rather than no-opping.
     if (section === activeSection && activeTab === tab) {
       REFRESHABLE_TABS[tab]?.();
@@ -474,12 +444,12 @@ function App() {
     );
   };
 
-  // ── Compute grouped projects for workspace sidebar ───────────────────────
   // ── Render ───────────────────────────────────────────────────────────────
   return (
     <UpdateProvider>
     <TaskLogProvider>
     <ProfileProvider>
+    <AgentSessionsProvider active={activeSection === "sessions" && activeTab === "agent-sessions"}>
     <AnalyticsBootstrap />
     {showWizard === true && (
       <FirstRunWizard
@@ -522,7 +492,7 @@ function App() {
         {/* Center: section toggle pill */}
         <div className="absolute left-0 right-0 flex items-center justify-center pointer-events-none z-0">
           <div className="flex items-center bg-bg-input border border-border-strong/40 rounded-lg p-0.5 pointer-events-auto">
-            {(["workspace", "library", "discover", "tools"] as const).map((section) => {
+            {SECTIONS.map((section) => {
               const isActive = activeSection === section && activeTab !== "settings" && activeTab !== "sync";
               return (
                 <button
@@ -608,8 +578,8 @@ function App() {
         {/* Section-specific navigation */}
         <nav className="flex-1 min-h-0 flex flex-col overflow-y-auto py-3 px-3 custom-scrollbar">
 
-          {/* ── Workspace sidebar ──────────────────────────────────────── */}
-          {activeSection === "workspace" && (
+          {/* ── Projects sidebar ───────────────────────────────────────── */}
+          {activeSection === "projects" && (
             <WorkspaceSidebar
               activeTab={activeTab}
               onTabClick={handleTabClick}
@@ -618,6 +588,11 @@ function App() {
               onFilterByGroup={setActiveGroupFilter}
               activeProjectKey={activeProjectKey}
             />
+          )}
+
+          {/* ── Workspace sidebar: agent sessions ───────────────────────── */}
+          {activeSection === "sessions" && (
+            <SessionList onShowSessions={() => handleTabClick("agent-sessions")} />
           )}
 
           {/* ── Library sidebar ─────────────────────────────────────────── */}
@@ -666,9 +641,6 @@ function App() {
               <NavItem id="token-estimator" icon={Hash} label="Token Estimator" />
               {flag("ai_playground") && (
                 <NavItem id="ai-playground" icon={FlaskConical} label="AI Playground" />
-              )}
-              {flag("agent_sessions") && (
-                <NavItem id="agent-sessions" icon={SquareTerminal} label="Agent Sessions" />
               )}
               <NavItem id="recommendations" icon={Lightbulb} label="Insights" />
               <NavItem id="mcp-setup" icon={Puzzle} label="MCP Setup" />
@@ -948,6 +920,7 @@ function App() {
       <TaskLog />
     </div>{/* end sidebar+main flex wrapper */}
     </div>
+    </AgentSessionsProvider>
     </ProfileProvider>
     </TaskLogProvider>
     </UpdateProvider>

@@ -1,6 +1,8 @@
-# Workspace UI Design Rules
+# Projects UI Design Rules
 
-Rules for the Automatic desktop Workspace: project overview, sidebar, and project editor. They come from the 2026-08 quieting pass (Cursor-inspired hierarchy, less chrome). Follow them when changing those surfaces.
+Rules for the Automatic desktop Projects section: project overview, sidebar, and project editor. They come from the 2026-08 quieting pass (Cursor-inspired hierarchy, less chrome). Follow them when changing those surfaces.
+
+The Projects section was called Workspace until 2026-12. Workspace is now the section for agent sessions, shown only with the `agent_sessions` flag. Its sidebar lists the sessions, and the main pane shows the open session. The section list lives in `src/lib/sections.ts`. Code paths such as `src/pages/workspace/` and `WorkspaceSidebar.tsx` keep the old name and belong to Projects.
 
 Use existing tokens from `src/App.css` / Tailwind theme (`bg-bg-base`, `bg-bg-input`, `bg-bg-sidebar`, `border-border-strong`, `text-text-base`, `text-text-muted`, `brand`, health vars). Do not invent a new palette.
 
@@ -10,7 +12,7 @@ Use existing tokens from `src/App.css` / Tailwind theme (`bg-bg-base`, `bg-bg-in
 2. **Quiet by default.** Normal states are muted. Color is for exception (drifted, missing, danger), not for “synced” or “healthy.”
 3. **Attention first, inventory second.** Gaps and actions that need a decision sit above counts and catalogs.
 4. **One job per strip.** A toolbar, title block, or metric line should not also be a dashboard.
-5. **Match density across Workspace.** Overview cards, Summary, and the project header should feel like one product.
+5. **Match density across Projects.** Overview cards, Summary, and the project header should feel like one product.
 
 ## Borders and surfaces
 
@@ -55,7 +57,7 @@ Use existing tokens from `src/App.css` / Tailwind theme (`bg-bg-base`, `bg-bg-in
 - Primary tabs: about **12px**, quieter inactive color (`text-text-muted/70`). Active indicator is a **thin** brand line (`h-px`, inset), not a thick full-width bar.
 - Secondary sub-tabs follow the same language, slightly softer.
 
-## Sidebar (Workspace)
+## Sidebar (Projects)
 
 - Top action is **View All** (clears group filter, opens full projects list). Do not put Add Project in the sidebar; keep create on the overview toolbar.
 - Section label **Projects** + create-group control.
@@ -80,7 +82,7 @@ Complete Setup keeps the checklist. It loses gradient, tinted package wells, and
 |---|---|
 | Overview cards / Show Groups | `src/pages/workspace/projects/overview/ProjectsOverview.tsx` |
 | Overview mockup (Before/After) | `src/pages/workspace/projects/overview/workspace-overview-mockup.html` |
-| Workspace sidebar | `src/components/WorkspaceSidebar.tsx` |
+| Projects sidebar | `src/components/WorkspaceSidebar.tsx` |
 | Project Summary | `src/pages/workspace/projects/editor/panels/SummaryPanel.tsx`, `SummaryMetricCard.tsx` |
 | Project header / tabs | `src/pages/workspace/projects/editor/ProjectEditor.tsx` |
 

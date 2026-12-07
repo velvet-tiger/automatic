@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { FALLBACK_SECTION, FALLBACK_TAB, migrateSavedSection, migrateSavedTab } from "./savedNavigation";
+import { FALLBACK_SECTION, FALLBACK_TAB, migrateSavedSection, migrateSavedTab, migrateSidebarStates } from "./savedNavigation";
 
 const KNOWN_TABS = new Set(["projects", "skills", "skill-store", "settings", "sync"]);
-const SECTIONS = ["workspace", "library", "discover", "tools"] as const;
+const SECTIONS = ["projects", "sessions", "library", "discover", "tools"] as const;
 
 describe("migrateSavedTab", () => {
   it("keeps a tab the app still renders", () => {
@@ -34,8 +34,13 @@ describe("migrateSavedSection", () => {
     expect(migrateSavedSection("library", SECTIONS)).toBe("library");
   });
 
-  it("sends the removed Start section to Workspace", () => {
-    expect(migrateSavedSection("start", SECTIONS)).toBe("workspace");
+  it("sends the removed Start section to Projects", () => {
+    expect(migrateSavedSection("start", SECTIONS)).toBe("projects");
+  });
+
+  it("sends the old Workspace section, now called Projects, to Projects", () => {
+    expect(migrateSavedSection("workspace", SECTIONS)).toBe("projects");
+    expect(migrateSavedSection("sessions", SECTIONS)).toBe("sessions");
   });
 
   it("sends the old Marketplace and Community sections to Discover", () => {
@@ -43,13 +48,31 @@ describe("migrateSavedSection", () => {
     expect(migrateSavedSection("community", SECTIONS)).toBe("discover");
   });
 
-  it("falls back to Workspace for a missing or unknown section", () => {
+  it("falls back to Projects for a missing or unknown section", () => {
     expect(migrateSavedSection(null, SECTIONS)).toBe(FALLBACK_SECTION);
     expect(migrateSavedSection("nowhere", SECTIONS)).toBe(FALLBACK_SECTION);
     expect(migrateSavedSection("constructor", SECTIONS)).toBe(FALLBACK_SECTION);
   });
 
   it("throws when the fallback section is not known", () => {
-    expect(() => migrateSavedSection("start", ["library"] as const)).toThrow(/workspace/);
+    expect(() => migrateSavedSection("start", ["library"] as const)).toThrow(/projects/);
+  });
+});
+
+describe("migrateSidebarStates", () => {
+  it("moves the old Workspace sidebar state to Projects", () => {
+    expect(migrateSidebarStates({ workspace: true, library: false }, SECTIONS)).toEqual({
+      projects: true,
+      library: false,
+    });
+  });
+
+  it("prefers a value already saved under the new id", () => {
+    expect(migrateSidebarStates({ workspace: true, projects: false }, SECTIONS)).toEqual({ projects: false });
+  });
+
+  it("drops ids that are not sections and values that are not booleans", () => {
+    const saved = { start: true, nowhere: true, tools: "yes" } as unknown as Record<string, boolean>;
+    expect(migrateSidebarStates(saved, SECTIONS)).toEqual({ projects: true });
   });
 });
