@@ -777,6 +777,25 @@ export function ProjectEditor({
     }
   }
 
+  /** True when a secondary group has more than one sub-tab, so it renders a sub-tab bar. */
+  function secondaryGroupHasSubTabs(group: ProjectGroup): boolean {
+    const controls = PROJECT_CONTROLS.find((c) => c.id === group);
+    return controls !== undefined && controls.tabs.length > 1;
+  }
+
+  /** Close button for a secondary view. It sits at the end of the sub-tab bar, or in a thin bar of its own. */
+  const secondaryCloseButton = (
+    <button
+      type="button"
+      onClick={closeSecondaryView}
+      aria-label="Close and return to previous view"
+      title="Close"
+      className="p-1 text-text-muted hover:text-text-base transition-colors"
+    >
+      <X size={14} />
+    </button>
+  );
+
   const { selectedMemories, loadingMemories, memoriesLoadFailed, loadMemories } = useProjectMemories(selectedKey, setError);
 
 
@@ -4202,19 +4221,13 @@ export function ProjectEditor({
 
             {/* Tab bar + content (hidden while in new-project setup) */}
             {!isCreating && <>
-            {/* When a secondary (controls bar) view is active, replace the primary tab strip
-                with a thin bar containing only the close button. */}
-            {activeToolName === null && isSecondaryGroup(projectGroup) && (
+            {/* A secondary (controls bar) view replaces the primary tab strip. When the view
+                has sub-tabs, the close button sits at the end of that sub-tab bar (VEL-503).
+                A single-tab view has no sub-tab bar, so it keeps a thin bar holding only the
+                close button. */}
+            {activeToolName === null && isSecondaryGroup(projectGroup) && !secondaryGroupHasSubTabs(projectGroup) && (
               <div className="flex items-center justify-end px-6 py-1 border-b border-border-strong/40 bg-bg-input/20 flex-shrink-0">
-                <button
-                  type="button"
-                  onClick={closeSecondaryView}
-                  aria-label="Close and return to previous view"
-                  title="Close"
-                  className="p-1 text-text-muted hover:text-text-base transition-colors"
-                >
-                  <X size={14} />
-                </button>
+                {secondaryCloseButton}
               </div>
             )}
             {/* Primary group tabs — hidden when a secondary (controls bar) view is active, or when using sidebar layout. */}
@@ -4286,6 +4299,9 @@ export function ProjectEditor({
                       )}
                     </button>
                   ))}
+                  {isSecondaryActive && (
+                    <div className="ml-auto flex items-center">{secondaryCloseButton}</div>
+                  )}
                 </div>
               );
             })()}
