@@ -4,6 +4,8 @@ import { SkillLibraryModal } from "./SkillLibraryModal";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { TokenPill } from "./TokenPill";
 import { InheritedBadge, LockedRemoveButton } from "./ProtectionBadge";
+import { SkillLabel } from "./SkillLabel";
+import { skillDisplayName } from "../lib/skillDisplayName";
 
 interface SkillSelectorProps {
   /** Currently selected skills */
@@ -26,6 +28,8 @@ interface SkillSelectorProps {
   onForkSkill?: (skill: string, content: string) => Promise<void>;
   /** Keep remove buttons visible instead of only showing them on hover. */
   showRemoveButtonAlways?: boolean;
+  /** Label each row with the skill's frontmatter name, and its machine name beneath. Needs onReadSkill. */
+  showDisplayNames?: boolean;
   /** Skill names that cannot be removed (e.g. provided by a plugin). */
   lockedSkills?: string[];
   /** Name of the profile that provides a skill, when one does. Renders a badge. */
@@ -51,6 +55,7 @@ export function SkillSelector({
   onNavigateToSkill,
   onForkSkill,
   showRemoveButtonAlways = false,
+  showDisplayNames = false,
   lockedSkills = [],
   lockedLabel,
 }: SkillSelectorProps) {
@@ -190,6 +195,11 @@ export function SkillSelector({
           const isClickable = !!onReadSkill;
           const inheritedFrom = lockedLabel?.(skill);
           const isLocked = lockedSkills.includes(skill) || skill === "automatic" || !!inheritedFrom;
+          const nameLabel = showDisplayNames ? (
+            <SkillLabel machineName={skill} displayName={skillDisplayName(skillContentCache[skill] ?? "", skill)} />
+          ) : (
+            <div className="text-[13px] font-medium text-text-base truncate">{skill}</div>
+          );
 
           return (
             <div
@@ -209,7 +219,7 @@ export function SkillSelector({
                     onClick={() => handleToggleExpand(skill)}
                   >
                     <div className="flex-1 min-w-0">
-                      <div className="text-[13px] font-medium text-text-base truncate">{skill}</div>
+                      {nameLabel}
                     </div>
                     <ChevronRight
                       size={12}
@@ -217,9 +227,7 @@ export function SkillSelector({
                     />
                   </button>
                 ) : (
-                  <div className="flex-1 min-w-0">
-                    <div className="text-[13px] font-medium text-text-base truncate">{skill}</div>
-                  </div>
+                  <div className="flex-1 min-w-0">{nameLabel}</div>
                 )}
 
                 <TokenPill text={skillContentCache[skill] ?? ""} />
