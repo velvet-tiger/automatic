@@ -38,20 +38,40 @@ pub struct LaunchSpec {
     pub args: Vec<String>,
     pub cwd: PathBuf,
     pub removed_env: &'static [&'static str],
+    /// The CLI's own session (Claude) or thread (Codex) to continue.
+    pub resume: Option<String>,
 }
 
-/// The launch for `kind`, run from `program`, in `project_dir`.
-pub fn launch_spec(kind: AgentKind, program: PathBuf, project_dir: &Path) -> LaunchSpec {
+/// The launch for `kind`, run from `program`, in `project_dir`,
+/// continuing the CLI's session `resume` when given.
+pub fn launch_spec(
+    kind: AgentKind,
+    program: PathBuf,
+    project_dir: &Path,
+    resume: Option<&str>,
+) -> Result<LaunchSpec, String> {
     let args = match kind {
-        AgentKind::Claude => claude::claude_args(),
+        AgentKind::Claude => {
+            let mut args = claude::claude_args();
+            if let Some(id) = resume {
+                // Claude session ids are UUIDs. Checking keeps a damaged
+                // record from passing an option in its place.
+                uuid::Uuid::parse_str(id).map_err(|_| format!("'{}' is not a Claude Code session id", id))?;
+                args.push("--resume".into());
+                args.push(id.to_string());
+            }
+            args
+        }
+        // Codex resumes over the protocol, with `thread/resume`.
         AgentKind::Codex => codex::codex_args(),
     };
-    LaunchSpec {
+    Ok(LaunchSpec {
         program,
         args,
         cwd: project_dir.to_path_buf(),
         removed_env: REMOVED_ENV,
-    }
+        resume: resume.map(str::to_string),
+    })
 }
 
 /// The first `major.minor.patch` in `text`, such as `--version` output.
@@ -152,7 +172,7 @@ mod tests {
 
     #[test]
     fn claude_spec_routes_permissions_to_the_host_and_strips_api_keys() {
-        let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/work/proj"));
+        let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/work/proj"), None).unwrap();
         assert_eq!(spec.cwd, PathBuf::from("/work/proj"));
         let args = spec.args.join(" ");
         assert!(args.contains("--input-format stream-json"));
@@ -165,7 +185,7 @@ mod tests {
 
     #[test]
     fn codex_spec_runs_the_app_server() {
-        let spec = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/work/proj"));
+        let spec = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/work/proj"), None).unwrap();
         assert_eq!(spec.args.first().map(String::as_str), Some("app-server"));
     }
 
@@ -183,5 +203,20 @@ mod tests {
         assert!(check_version(AgentKind::Claude, "3.0.0 (Claude Code)").is_ok());
         assert!(check_version(AgentKind::Codex, "codex-cli 0.171.9").is_err());
         assert!(check_version(AgentKind::Codex, "garbage").is_err());
+    }
+
+    #[test]
+    fn claude_resumes_only_a_real_session_id() {
+        let id = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+        let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), Some(id)).unwrap();
+        assert_eq!(spec.args[spec.args.len() - 2..], ["--resume".to_string(), id.to_string()]);
+        assert!(launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), Some("--dangerously-skip-permissions")).is_err());
+    }
+
+    #[test]
+    fn codex_resume_keeps_the_same_command_line() {
+        let spec = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/p"), Some("thread-1")).unwrap();
+        assert_eq!(spec.args, codex::codex_args());
+        assert_eq!(spec.resume.as_deref(), Some("thread-1"));
     }
 }

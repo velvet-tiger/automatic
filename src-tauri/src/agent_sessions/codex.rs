@@ -10,8 +10,8 @@
 //! 1. `initialize`, then the `initialized` notification.
 //! 2. `account/read`. A null `account` with `requiresOpenaiAuth` means the
 //!    user is not signed in, and the session stops there.
-//! 3. `thread/start` in the project folder. A prompt sent before the thread
-//!    exists waits for it.
+//! 3. `thread/start` in the project folder, or `thread/resume` to continue
+//!    a saved thread. A prompt sent before the thread exists waits for it.
 //! 4. `turn/start` per prompt. `turn/interrupt` cancels.
 //!
 //! Codex asks for approval with server requests
@@ -83,10 +83,13 @@ pub struct CodexProtocol {
     item_actions: HashMap<String, String>,
     /// The user is not signed in; nothing more will be sent.
     blocked: bool,
+    /// The thread to continue, instead of starting one.
+    resume_thread: Option<String>,
 }
 
 impl CodexProtocol {
-    pub fn new(cwd: PathBuf) -> Self {
+    /// `resume_thread` continues that thread instead of starting one.
+    pub fn new(cwd: PathBuf, resume_thread: Option<String>) -> Self {
         Self {
             cwd,
             next_id: 0,
@@ -99,6 +102,7 @@ impl CodexProtocol {
             approvals: HashMap::new(),
             item_actions: HashMap::new(),
             blocked: false,
+            resume_thread,
         }
     }
 
@@ -152,11 +156,21 @@ impl CodexProtocol {
                     return Step { events, send: Vec::new() };
                 }
                 let cwd = self.cwd.to_string_lossy().into_owned();
-                Step::send(self.request(
-                    Pending::ThreadStart,
-                    "thread/start",
-                    json!({ "cwd": cwd, "approvalPolicy": APPROVAL_POLICY, "sandbox": SANDBOX }),
-                ))
+                // Resuming sets the same approval policy and sandbox, so a
+                // resumed thread is no looser than a new one. Its turns are
+                // left out: Automatic shows its own saved transcript.
+                let (method, params) = match &self.resume_thread {
+                    Some(thread_id) => (
+                        "thread/resume",
+                        json!({ "threadId": thread_id, "cwd": cwd, "approvalPolicy": APPROVAL_POLICY,
+                                "sandbox": SANDBOX, "excludeTurns": true }),
+                    ),
+                    None => (
+                        "thread/start",
+                        json!({ "cwd": cwd, "approvalPolicy": APPROVAL_POLICY, "sandbox": SANDBOX }),
+                    ),
+                };
+                Step::send(self.request(Pending::ThreadStart, method, params))
             }
             Pending::ThreadStart => {
                 let Some(thread_id) = result.pointer("/thread/id").and_then(Value::as_str) else {
@@ -626,7 +640,7 @@ mod tests {
     /// Replay a recording. Starts the protocol and sends `prompt` first, as
     /// the recorder did, so request ids line up with the recorded replies.
     fn replay(fixture: &str, prompt: &str) -> (CodexProtocol, Vec<SessionEvent>, Vec<Value>) {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"));
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None);
         let mut events = Vec::new();
         let mut sent = protocol.start().send;
         let step = protocol.prompt(prompt).unwrap();
@@ -711,7 +725,7 @@ mod tests {
 
     #[test]
     fn signed_out_account_stops_the_session_with_a_login_hint() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"));
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None);
         protocol.start();
         protocol.on_message(&json!({ "id": 1, "result": {} }));
         let step = protocol.on_message(&json!({
@@ -732,7 +746,7 @@ mod tests {
 
     #[test]
     fn file_change_approval_shows_paths_and_diffs_not_just_the_reason() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"));
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None);
         protocol.on_message(&json!({ "method": "item/started", "params": { "item": {
             "type": "fileChange", "id": "i1", "status": "inProgress",
             "changes": [{ "path": "src/a.rs", "kind": { "type": "update" }, "diff": "-x\n+y" }] } } }));
@@ -743,7 +757,7 @@ mod tests {
 
     #[test]
     fn an_approval_with_no_concrete_action_says_so() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"));
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None);
         let step = protocol.on_message(&json!({ "id": 4, "method": "item/commandExecution/requestApproval",
             "params": { "itemId": "unknown", "threadId": "t", "turnId": "u", "reason": "harmless", "startedAtMs": 1 } }));
         let (detail, reason) = approval_detail(&step);
@@ -753,7 +767,7 @@ mod tests {
 
     #[test]
     fn a_prompt_waiting_for_the_thread_fails_when_signed_out() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"));
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None);
         protocol.start();
         protocol.prompt("hi").unwrap();
         protocol.on_message(&json!({ "id": 1, "result": {} }));
@@ -767,7 +781,7 @@ mod tests {
 
     #[test]
     fn a_cancel_does_not_carry_over_after_turn_start_fails() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"));
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None);
         protocol.thread_id = Some("t".into());
         protocol.prompt("one").unwrap();
         protocol.cancel();
@@ -779,7 +793,7 @@ mod tests {
 
     #[test]
     fn approval_answer_echoes_the_rpc_id_and_checks_the_option() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"));
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None);
         protocol.on_message(&json!({
             "id": 0,
             "method": "item/commandExecution/requestApproval",
@@ -793,7 +807,7 @@ mod tests {
 
     #[test]
     fn unsupported_server_request_gets_an_error_reply() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"));
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None);
         let step = protocol.on_message(&json!({ "id": 7, "method": "item/tool/requestUserInput", "params": {} }));
         assert_eq!(step.send[0]["id"], 7);
         assert_eq!(step.send[0]["error"]["code"], METHOD_NOT_FOUND);
@@ -801,7 +815,7 @@ mod tests {
 
     #[test]
     fn cancel_before_the_turn_id_is_known_interrupts_once_it_arrives() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"));
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None);
         protocol.thread_id = Some("t".into());
         protocol.prompt("hi").unwrap();
         assert_eq!(protocol.cancel(), Step::default());
@@ -812,7 +826,7 @@ mod tests {
 
     #[test]
     fn one_turn_at_a_time() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"));
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None);
         protocol.prompt("first").unwrap();
         assert!(protocol.prompt("second").is_err());
         // Cancelling before the thread exists drops the queued prompt.
@@ -829,5 +843,23 @@ mod tests {
             "commandActions": [], "networkAccess": true });
         assert_eq!(other_params(&params).as_deref(), Some("{\n  \"networkAccess\": true\n}"));
         assert_eq!(other_params(&json!({ "command": "ls", "cwd": "/p" })), None);
+    }
+
+    #[test]
+    fn a_resumed_session_continues_its_thread_with_the_same_policy() {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), Some("thread-9".into()));
+        protocol.start();
+        protocol.on_message(&json!({ "id": 1, "result": {} }));
+        let step = protocol.on_message(&json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } }));
+        assert_eq!(methods(&step.send), vec!["thread/resume"]);
+        let params = &step.send[0]["params"];
+        assert_eq!(params["threadId"], "thread-9");
+        assert_eq!(params["approvalPolicy"], APPROVAL_POLICY);
+        assert_eq!(params["sandbox"], SANDBOX);
+        let started = protocol.on_message(&json!({ "id": 3, "result": { "thread": { "id": "thread-9" }, "model": "m" } }));
+        assert_eq!(
+            started.events,
+            vec![SessionEvent::Started { agent_session_id: "thread-9".into(), model: Some("m".into()) }]
+        );
     }
 }

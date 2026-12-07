@@ -15,10 +15,12 @@
 //!   and the GUI's commands into messages for the CLI.
 //! - [`launch`] builds and starts the CLI process.
 //! - [`setup`] checks each CLI is installed, new enough and signed in.
+//! - [`transcript`] saves each session's events, for the session list,
+//!   for pages that reattach, and for resume.
 //! - [`trust`] keeps the folders the user trusts. A session starts only in
 //!   a trusted folder, because the CLIs apply a folder's own settings.
 //!
-//! Spike status: behind the `agent_sessions` frontend flag. See
+//! Behind the `agent_sessions` frontend flag until it is released. See
 //! automatic-meta/general/plans/harness/exploration.md for the findings.
 
 pub mod claude;
@@ -31,12 +33,13 @@ mod live_tests;
 pub mod registry;
 pub mod session;
 pub mod setup;
+pub mod transcript;
 pub mod trust;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// The agent CLIs Automatic can run a session with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentKind {
     Claude,

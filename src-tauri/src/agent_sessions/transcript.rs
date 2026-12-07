@@ -1,0 +1,356 @@
+//! Saved conversations.
+//!
+//! Every session event is appended to `<id>.jsonl` with a sequence number,
+//! and a small `<id>.json` record holds what the session list and resume
+//! need. Both live in `<automatic dir>/agent-sessions/transcripts/`.
+//!
+//! The sequence number lets a page that reattaches to a running session
+//! read the saved events, then apply only the live events after them.
+//!
+//! [`TranscriptStore`] does the file I/O. [`Recorder`] numbers and saves
+//! one session's events as they happen.
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+
+use super::events::SessionEvent;
+use super::AgentKind;
+
+/// The longest title kept from a session's first message, in characters.
+const TITLE_CHARS: usize = 80;
+
+/// What the session list shows and what resume needs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRecord {
+    pub id: String,
+    pub agent: AgentKind,
+    /// The project's local key or name, as the GUI passed it.
+    pub project: String,
+    /// The folder the CLI ran in.
+    pub folder: String,
+    /// The start of the first message, once there is one.
+    pub title: Option<String>,
+    /// The CLI's own session (Claude) or thread (Codex) id, used to resume.
+    pub agent_session_id: Option<String>,
+    /// RFC 3339.
+    pub started_at: String,
+    /// RFC 3339. Set when the user sends a message.
+    pub updated_at: String,
+}
+
+/// One saved event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedEvent {
+    pub seq: u64,
+    pub event: SessionEvent,
+}
+
+/// Reads and writes saved conversations in one folder.
+#[derive(Debug, Clone)]
+pub struct TranscriptStore {
+    dir: PathBuf,
+}
+
+impl TranscriptStore {
+    pub fn at(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    /// `<automatic dir>/agent-sessions/transcripts`.
+    pub fn default_location() -> Result<Self, String> {
+        let dir = crate::core::get_automatic_dir()?;
+        Ok(Self::at(dir.join("agent-sessions").join("transcripts")))
+    }
+
+    /// A session id is a UUID Automatic made. Checking it keeps an id from
+    /// the GUI from naming a file outside the folder.
+    fn file(&self, id: &str, extension: &str) -> Result<PathBuf, String> {
+        uuid::Uuid::parse_str(id).map_err(|_| format!("'{}' is not a session id", id))?;
+        Ok(self.dir.join(format!("{}.{}", id, extension)))
+    }
+
+    /// Write a session's record. Writes a temporary file and renames it.
+    pub fn save_record(&self, record: &SessionRecord) -> Result<(), String> {
+        let path = self.file(&record.id, "json")?;
+        fs::create_dir_all(&self.dir).map_err(|e| format!("Could not create {}: {}", self.dir.display(), e))?;
+        let text = serde_json::to_string_pretty(record).map_err(|e| format!("Could not encode the record: {}", e))?;
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, text).map_err(|e| format!("Could not write {}: {}", tmp.display(), e))?;
+        fs::rename(&tmp, &path).map_err(|e| format!("Could not save {}: {}", path.display(), e))
+    }
+
+    pub fn load_record(&self, id: &str) -> Result<SessionRecord, String> {
+        let path = self.file(id, "json")?;
+        let text = fs::read_to_string(&path).map_err(|e| format!("Could not read the session {}: {}", id, e))?;
+        serde_json::from_str(&text).map_err(|e| format!("The session record {} is damaged: {}", id, e))
+    }
+
+    /// Every saved session, most recently used first. A damaged record is
+    /// logged and left out, so one bad file does not hide the others.
+    pub fn list_records(&self) -> Result<Vec<SessionRecord>, String> {
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(format!("Could not read {}: {}", self.dir.display(), e)),
+        };
+        let mut records = Vec::new();
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(id) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+            match self.load_record(id) {
+                Ok(record) => records.push(record),
+                Err(e) => eprintln!("[automatic] skipping a saved agent session: {}", e),
+            }
+        }
+        records.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        Ok(records)
+    }
+
+    /// Append one event to a session's transcript.
+    pub fn append_event(&self, id: &str, saved: &SavedEvent) -> Result<(), String> {
+        let path = self.file(id, "jsonl")?;
+        fs::create_dir_all(&self.dir).map_err(|e| format!("Could not create {}: {}", self.dir.display(), e))?;
+        let mut line = serde_json::to_string(saved).map_err(|e| format!("Could not encode an event: {}", e))?;
+        line.push('\n');
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .and_then(|mut file| file.write_all(line.as_bytes()))
+            .map_err(|e| format!("Could not save to {}: {}", path.display(), e))
+    }
+
+    /// A session's saved events, in order. A line that cannot be read,
+    /// such as one cut short by a crash, is logged and skipped.
+    pub fn read_events(&self, id: &str) -> Result<Vec<SavedEvent>, String> {
+        let path = self.file(id, "jsonl")?;
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(format!("Could not read {}: {}", path.display(), e)),
+        };
+        Ok(text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .filter_map(|line| match serde_json::from_str(line) {
+                Ok(saved) => Some(saved),
+                Err(e) => {
+                    eprintln!("[automatic] skipping a saved agent session event in {}: {}", id, e);
+                    None
+                }
+            })
+            .collect())
+    }
+
+    /// The highest sequence number saved for a session, or 0.
+    pub fn last_seq(&self, id: &str) -> Result<u64, String> {
+        Ok(self.read_events(id)?.last().map(|e| e.seq).unwrap_or(0))
+    }
+}
+
+impl SessionRecord {
+    /// A new session's record, before anything has happened in it.
+    pub fn new(id: &str, agent: AgentKind, project: &str, folder: &str, now: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            agent,
+            project: project.to_string(),
+            folder: folder.to_string(),
+            title: None,
+            agent_session_id: None,
+            started_at: now.to_string(),
+            updated_at: now.to_string(),
+        }
+    }
+}
+
+/// The record after `event`, or `None` when the event does not change it.
+pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -> Option<SessionRecord> {
+    match event {
+        SessionEvent::Started { agent_session_id, .. }
+            if record.agent_session_id.as_deref() != Some(agent_session_id) =>
+        {
+            Some(SessionRecord {
+                agent_session_id: Some(agent_session_id.clone()),
+                ..record.clone()
+            })
+        }
+        SessionEvent::UserPrompt { text } => Some(SessionRecord {
+            title: record.title.clone().or_else(|| Some(title_from(text))),
+            updated_at: now.to_string(),
+            ..record.clone()
+        }),
+        _ => None,
+    }
+}
+
+/// A one-line title from a message.
+fn title_from(text: &str) -> String {
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    match line.char_indices().nth(TITLE_CHARS) {
+        Some((cut, _)) => format!("{}…", &line[..cut]),
+        None => line.to_string(),
+    }
+}
+
+/// Numbers and saves one session's events as they happen.
+pub struct Recorder {
+    store: TranscriptStore,
+    state: Mutex<RecorderState>,
+}
+
+struct RecorderState {
+    record: SessionRecord,
+    next_seq: u64,
+    /// A save failed already. The user is told once, not per event.
+    save_failed: bool,
+}
+
+/// What [`Recorder::record`] did with an event.
+pub struct Recorded {
+    pub seq: u64,
+    /// Set the first time a save fails, for the GUI to show.
+    pub save_error: Option<String>,
+}
+
+impl Recorder {
+    /// Record into `record`'s transcript, after sequence `last_seq`.
+    pub fn new(store: TranscriptStore, record: SessionRecord, last_seq: u64) -> Self {
+        Self {
+            store,
+            state: Mutex::new(RecorderState {
+                record,
+                next_seq: last_seq + 1,
+                save_failed: false,
+            }),
+        }
+    }
+
+    /// Number `event`, append it to the transcript, and update the record
+    /// when the event changes it. The session goes on if saving fails.
+    pub fn record(&self, event: &SessionEvent) -> Recorded {
+        let mut state = self.state.lock().unwrap();
+        let seq = state.next_seq;
+        state.next_seq += 1;
+        let id = state.record.id.clone();
+        let mut result = self.store.append_event(&id, &SavedEvent { seq, event: event.clone() });
+        if result.is_ok() {
+            if let Some(next) = updated_record(&state.record, event, &chrono::Utc::now().to_rfc3339()) {
+                result = self.store.save_record(&next);
+                state.record = next;
+            }
+        }
+        let save_error = match result {
+            Err(e) if !state.save_failed => {
+                state.save_failed = true;
+                eprintln!("[automatic] could not save agent session {}: {}", id, e);
+                Some(format!("This conversation is not being saved: {}", e))
+            }
+            _ => None,
+        };
+        Recorded { seq, save_error }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+
+    fn record() -> SessionRecord {
+        SessionRecord {
+            id: ID.into(),
+            agent: AgentKind::Claude,
+            project: "proj".into(),
+            folder: "/work/proj".into(),
+            title: None,
+            agent_session_id: None,
+            started_at: "2026-12-07T00:00:00Z".into(),
+            updated_at: "2026-12-07T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn records_and_events_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().join("transcripts"));
+        store.save_record(&record()).unwrap();
+        let recorder = Recorder::new(store.clone(), record(), 0);
+        recorder.record(&SessionEvent::Started { agent_session_id: "cli-1".into(), model: None });
+        recorder.record(&SessionEvent::UserPrompt { text: "Fix the build\nplease".into() });
+        let third = recorder.record(&SessionEvent::TurnStarted);
+        assert_eq!(third.seq, 3);
+        assert!(third.save_error.is_none());
+
+        let events = store.read_events(ID).unwrap();
+        assert_eq!(events.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert_eq!(events[2].event, SessionEvent::TurnStarted);
+        let saved = store.load_record(ID).unwrap();
+        assert_eq!(saved.agent_session_id.as_deref(), Some("cli-1"));
+        assert_eq!(saved.title.as_deref(), Some("Fix the build"));
+        assert_eq!(store.last_seq(ID).unwrap(), 3);
+        assert_eq!(store.list_records().unwrap(), vec![saved]);
+    }
+
+    #[test]
+    fn a_resumed_session_continues_the_numbering_and_keeps_its_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let mut first = record();
+        first.title = Some("First".into());
+        let recorder = Recorder::new(store.clone(), first, 7);
+        assert_eq!(recorder.record(&SessionEvent::UserPrompt { text: "Second".into() }).seq, 8);
+        assert_eq!(store.load_record(ID).unwrap().title.as_deref(), Some("First"));
+    }
+
+    #[test]
+    fn ids_that_are_not_uuids_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        assert!(store.read_events("../../etc/passwd").is_err());
+        assert!(store.load_record("x").is_err());
+    }
+
+    #[test]
+    fn a_cut_short_line_is_skipped_and_the_rest_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        store.append_event(ID, &SavedEvent { seq: 1, event: SessionEvent::TurnStarted }).unwrap();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(dir.path().join(format!("{}.jsonl", ID)))
+            .unwrap()
+            .write_all(b"{\"seq\":2,\"ev")
+            .unwrap();
+        assert_eq!(store.read_events(ID).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_failed_save_is_reported_once() {
+        let dir = tempfile::tempdir().unwrap();
+        // A file where the folder should be makes every save fail.
+        let blocked = dir.path().join("blocked");
+        fs::write(&blocked, "").unwrap();
+        let recorder = Recorder::new(TranscriptStore::at(blocked), record(), 0);
+        assert!(recorder.record(&SessionEvent::TurnStarted).save_error.is_some());
+        assert!(recorder.record(&SessionEvent::TurnStarted).save_error.is_none());
+    }
+
+    #[test]
+    fn long_first_messages_make_short_titles() {
+        assert_eq!(title_from("\n  hello  \nworld"), "hello");
+        let long = title_from(&"a".repeat(200));
+        assert_eq!(long.chars().count(), TITLE_CHARS + 1);
+        assert!(long.ends_with('…'));
+    }
+}

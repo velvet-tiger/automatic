@@ -36,17 +36,22 @@ struct Live {
 
 impl Live {
     async fn start(kind: AgentKind, project: &Path) -> Self {
+        Self::start_resuming(kind, project, None).await
+    }
+
+    async fn start_resuming(kind: AgentKind, project: &Path, resume: Option<&str>) -> Self {
         // The test trusts its own throwaway folder in a throwaway list.
         let trust_dir = tempfile::tempdir().expect("temp dir");
         let trust = TrustStore::at(trust_dir.path().join("trusted-folders.json"));
         trust
             .trust(project, &super::trust::settings_fingerprint(project))
             .expect("folder trusted");
-        let spec = prepare_launch(kind, project, &trust).expect("agent is installed and new enough");
+        let spec = prepare_launch(kind, project, &trust, resume).expect("agent is installed and new enough");
         let registry = SessionRegistry::default();
         let (tx, events) = mpsc::unbounded_channel();
-        let id = registry
-            .start(kind, &spec, Arc::new(move |_, event| {
+        let id = uuid::Uuid::new_v4().to_string();
+        registry
+            .start(kind, &spec, &id, Arc::new(move |_, event| {
                 let _ = tx.send(event);
             }))
             .expect("session starts");
@@ -254,4 +259,39 @@ fn live_setup_reports_signed_in_clis_as_ready() {
         eprintln!("{:?}", setup);
         assert_eq!(setup.state, super::setup::SetupState::Ready, "{:?}", setup);
     }
+}
+
+/// Start, say a word, stop, resume with the CLI's own id, and ask for the
+/// word back.
+async fn run_resume(kind: AgentKind) {
+    let project = project_with("README.md");
+    let mut first = Live::start(kind, project.path()).await;
+    first.send(SessionCommand::Prompt("Remember the word ZEBRA-8812. Reply with the single word ok.".into()));
+    let started = first
+        .until("the session to start", |e| matches!(e, SessionEvent::Started { .. }))
+        .await;
+    let SessionEvent::Started { agent_session_id, .. } = started else { unreachable!() };
+    first.until("the first turn to end", turn_ended).await;
+    first.send(SessionCommand::Stop);
+    first.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;
+
+    let mut second = Live::start_resuming(kind, project.path(), Some(&agent_session_id)).await;
+    second.send(SessionCommand::Prompt("What word did I ask you to remember? Reply with the word only.".into()));
+    second.until("the resumed turn to end", turn_ended).await;
+    let reply = second.last_reply();
+    assert!(reply.contains("ZEBRA-8812"), "reply was {:?}", reply);
+    second.send(SessionCommand::Stop);
+    second.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;
+}
+
+#[tokio::test]
+#[ignore = "drives the real Claude Code CLI with the user's plan"]
+async fn live_claude_resume() {
+    run_resume(AgentKind::Claude).await;
+}
+
+#[tokio::test]
+#[ignore = "drives the real Codex CLI with the user's plan"]
+async fn live_codex_resume() {
+    run_resume(AgentKind::Codex).await;
 }

@@ -3,11 +3,11 @@
 //! The frontend sees only these. Each protocol module turns its CLI's own
 //! messages into them, so the GUI does not know which agent it is showing.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Something that happened in a session, sent to the frontend as the
 /// `event` field of an `agent-session-event`.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum SessionEvent {
     /// The CLI is up and has a session of its own.
@@ -16,6 +16,8 @@ pub enum SessionEvent {
         agent_session_id: String,
         model: Option<String>,
     },
+    /// The user sent a message, which the agent took.
+    UserPrompt { text: String },
     /// The agent is working on a turn.
     TurnStarted,
     /// A piece of the agent's reply text.
@@ -86,7 +88,7 @@ pub fn capped_detail(mut text: String) -> (String, bool) {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ToolStatus {
     Completed,
@@ -94,7 +96,7 @@ pub enum ToolStatus {
     Declined,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TurnStop {
     Completed,
@@ -103,7 +105,7 @@ pub enum TurnStop {
 }
 
 /// One answer the user can give to a permission request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionOption {
     /// Sent back unchanged in `agent_session_respond_permission`.

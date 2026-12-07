@@ -491,7 +491,9 @@ pub fn run() {
             agent_session_cancel,
             agent_session_respond_permission,
             agent_session_stop,
-            agent_session_stop_all,
+            agent_session_resume,
+            agent_session_list,
+            agent_session_transcript,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

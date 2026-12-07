@@ -114,7 +114,12 @@ where
             },
             command = commands.recv() => {
                 let step = match command {
-                    Some(SessionCommand::Prompt(text)) => protocol.prompt(&text),
+                    // The prompt is an event too, so the transcript and a
+                    // page that reattaches both see it.
+                    Some(SessionCommand::Prompt(text)) => protocol.prompt(&text).map(|mut step| {
+                        step.events.insert(0, SessionEvent::UserPrompt { text });
+                        step
+                    }),
                     Some(SessionCommand::Cancel) => Ok(protocol.cancel()),
                     Some(SessionCommand::RespondPermission { request_id, option_id }) => {
                         protocol.respond_permission(&request_id, &option_id)

@@ -18,6 +18,7 @@ use super::events::SessionEvent;
 use super::launch::{self, LaunchSpec};
 use super::session::{run_session, AgentProtocol, SessionCommand, SessionEnd};
 use super::setup;
+use super::transcript::Recorder;
 use super::trust::TrustStore;
 use super::AgentKind;
 
@@ -35,7 +36,12 @@ const STDERR_TAIL: usize = 20;
 ///
 /// Refuses a folder the user has not trusted in `trust`: the CLI would
 /// apply that folder's own hooks, MCP servers and permissions at once.
-pub fn prepare_launch(kind: AgentKind, project_dir: &Path, trust: &TrustStore) -> Result<LaunchSpec, String> {
+pub fn prepare_launch(
+    kind: AgentKind,
+    project_dir: &Path,
+    trust: &TrustStore,
+    resume: Option<&str>,
+) -> Result<LaunchSpec, String> {
     if !project_dir.is_dir() {
         return Err(format!("The project folder '{}' does not exist", project_dir.display()));
     }
@@ -46,7 +52,7 @@ pub fn prepare_launch(kind: AgentKind, project_dir: &Path, trust: &TrustStore) -
         ));
     }
     let program = setup::ready_program(kind)?;
-    Ok(launch::launch_spec(kind, program, project_dir))
+    launch::launch_spec(kind, program, project_dir, resume)
 }
 
 /// Receives every event of every session, tagged with the session id.
@@ -57,6 +63,24 @@ struct SessionHandle {
     pid: Option<u32>,
 }
 
+/// Sends one numbered event to the GUI: session id, sequence, event.
+pub type Emit = Arc<dyn Fn(&str, u64, SessionEvent) + Send + Sync>;
+
+/// A sink that saves each event with `recorder`, then sends it on with
+/// its sequence number. A failed save is told to the user once, as an
+/// error event, and the session goes on.
+pub fn recording_sink(recorder: Arc<Recorder>, emit: Emit) -> EventSink {
+    Arc::new(move |session_id: &str, event: SessionEvent| {
+        let recorded = recorder.record(&event);
+        emit(session_id, recorded.seq, event);
+        if let Some(message) = recorded.save_error {
+            let error = SessionEvent::Error { message };
+            let seq = recorder.record(&error).seq;
+            emit(session_id, seq, error);
+        }
+    })
+}
+
 /// The live sessions, by Automatic's session id. Held in Tauri state.
 #[derive(Default)]
 pub struct SessionRegistry {
@@ -64,12 +88,15 @@ pub struct SessionRegistry {
 }
 
 impl SessionRegistry {
-    /// Start the CLI described by `spec` and return the new session's id.
-    /// Must run inside a tokio runtime.
-    pub fn start(&self, kind: AgentKind, spec: &LaunchSpec, sink: EventSink) -> Result<String, String> {
+    /// Start the CLI described by `spec` as session `session_id`. Must run
+    /// inside a tokio runtime. Refuses an id that is already running.
+    pub fn start(&self, kind: AgentKind, spec: &LaunchSpec, session_id: &str, sink: EventSink) -> Result<(), String> {
+        if self.is_running(session_id) {
+            return Err("This session is already running".into());
+        }
         let protocol: Box<dyn AgentProtocol> = match kind {
             AgentKind::Claude => Box::new(ClaudeProtocol::new()),
-            AgentKind::Codex => Box::new(CodexProtocol::new(spec.cwd.clone())),
+            AgentKind::Codex => Box::new(CodexProtocol::new(spec.cwd.clone(), spec.resume.clone())),
         };
 
         let mut child = launch::spawn_cli(spec)?;
@@ -78,7 +105,7 @@ impl SessionRegistry {
         let stdout = child.stdout.take().ok_or("The agent's output was not piped")?;
         let stderr = child.stderr.take().ok_or("The agent's error output was not piped")?;
 
-        let session_id = uuid::Uuid::new_v4().to_string();
+        let session_id = session_id.to_string();
         let (commands, receiver) = mpsc::channel(COMMAND_QUEUE);
         self.sessions
             .lock()
@@ -123,7 +150,16 @@ impl SessionRegistry {
             sink(&id, SessionEvent::Exited { code });
         });
 
-        Ok(session_id)
+        Ok(())
+    }
+
+    pub fn is_running(&self, session_id: &str) -> bool {
+        self.sessions.lock().unwrap().contains_key(session_id)
+    }
+
+    /// The ids of the running sessions.
+    pub fn running(&self) -> Vec<String> {
+        self.sessions.lock().unwrap().keys().cloned().collect()
     }
 
     /// Queue `command` for a session.
@@ -136,16 +172,6 @@ impl SessionRegistry {
             .commands
             .try_send(command)
             .map_err(|e| format!("The session could not take the command: {}", e))
-    }
-
-    /// Ask every session to stop. For a GUI that lost track of its
-    /// sessions, such as after a webview reload.
-    pub fn stop_all(&self) {
-        for handle in self.sessions.lock().unwrap().values() {
-            // A full queue means the session is already stopping or stuck;
-            // app exit still signals its group.
-            let _ = handle.commands.try_send(SessionCommand::Stop);
-        }
     }
 
     /// Signal every session's process group. For app exit, where there is
@@ -228,7 +254,7 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         let trust = TrustStore::at(data.path().join("trusted-folders.json"));
-        let err = prepare_launch(AgentKind::Claude, project.path(), &trust).unwrap_err();
+        let err = prepare_launch(AgentKind::Claude, project.path(), &trust, None).unwrap_err();
         assert!(err.contains("Trust the folder"), "{}", err);
     }
 }
