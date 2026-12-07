@@ -4,6 +4,36 @@ All notable changes to Automatic are documented here.
 
 ## [Unreleased]
 
+## [1.46.0] - 2026-12-08
+
+### Added
+
+- Workspace (beta) runs Claude Code and Codex sessions inside the app. Turn it on in Settings > Workspace > Enable agents. You choose the model and effort for a new session, and the first message starts it. Sessions keep running, save their transcripts and can be resumed. A trust review shows a project's hooks before a session starts.
+- The project page has a Sessions tab that lists the project's Workspace sessions. The Workspace sidebar can filter sessions by project.
+- MCP server list shows a connection status badge for each library server, and a Check button runs a connection check.
+- Drawers show a Used in pane beside their content when the window is wide.
+- Claude Code: the Interrupt hook event is supported.
+- Codex: the PreModelRequest and PostModelRequest hook events are supported.
+- The Workspace overview links to group settings. Projects are checked for drift at most every 5 minutes.
+- A dev server's name defaults to its command.
+
+### Changed
+
+- The Workspace navigation item is now called Projects. The new Workspace section is for agent sessions.
+- The add-skills modal uses skill collections and explains an empty collections list.
+- Project skills are labelled by name, with the machine name beneath.
+- Dependencies: security fixes.
+
+### Fixed
+
+- Skill and command descriptions are always double-quoted in frontmatter, and quoted values are read back correctly. Command descriptions stay on one index line.
+- OAuth: token values are cached in memory for the process lifetime. Revoking a token, renaming a server or refreshing a token at the same time no longer brings back a revoked token.
+- MCP connection check errors no longer include the server URL.
+- Newer drift results are no longer replaced by older sweep replies.
+- Groups: a stale project save no longer restores a departed group's profiles. The editor refreshes its profiles after a group update. Profile names keep their case when a group name is kept.
+- Markdown list bullets line up with the first line in previews.
+- The Projects top bar controls share one size and style, the focus ring shows on filled buttons, and the project configuration close button sits at the end of the sub-tab bar.
+
 ## [1.45.0] - 2026-11-30
 
 ### Added
