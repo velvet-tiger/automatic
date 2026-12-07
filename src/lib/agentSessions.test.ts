@@ -2,13 +2,18 @@ import { describe, expect, it } from "vitest";
 import {
   answerableOptions,
   applyEvent,
+  effortLabel,
+  effortsFor,
   EMPTY_SESSION,
+  fitChoice,
+  savedChoice,
   newFeed,
   settingFiles,
   sortTrustSettings,
   whenLabel,
   withLiveEvent,
   withTranscript,
+  type ModelOption,
   type RepoSetting,
   type SessionEvent,
   type SessionView,
@@ -154,5 +159,40 @@ describe("whenLabel", () => {
     expect(whenLabel("2026-12-07T09:00:00Z", now)).toBe("3 h ago");
     expect(whenLabel("2026-12-06T09:00:00Z", now)).toBe("yesterday");
     expect(whenLabel("not a date", now)).toBe("");
+  });
+});
+
+describe("model choice", () => {
+  const opus: ModelOption = { id: "opus", label: "Opus", efforts: ["low", "high"], isDefault: false };
+  const haiku: ModelOption = { id: "haiku", label: "Haiku", efforts: ["low"], isDefault: false };
+  const gpt: ModelOption = { id: "gpt", label: "GPT", efforts: ["ultra"], isDefault: true };
+
+  it("offers the chosen model's efforts, or the default model's", () => {
+    expect(effortsFor([opus, haiku], "opus")).toEqual(["low", "high"]);
+    expect(effortsFor([opus, gpt], null)).toEqual(["ultra"]);
+    // No default named: only the efforts every model accepts.
+    expect(effortsFor([opus, haiku], null)).toEqual(["low"]);
+    expect(effortsFor([], null)).toEqual([]);
+    expect(effortsFor([opus], "gone")).toEqual([]);
+  });
+
+  it("resets the parts of a choice the models no longer offer", () => {
+    expect(fitChoice({ model: "opus", effort: "high" }, [opus, haiku])).toEqual({ model: "opus", effort: "high" });
+    expect(fitChoice({ model: "gone", effort: "low" }, [opus, haiku])).toEqual({ model: null, effort: "low" });
+    expect(fitChoice({ model: "haiku", effort: "high" }, [opus, haiku])).toEqual({ model: "haiku", effort: null });
+    expect(fitChoice({ model: "opus", effort: "high" }, [])).toEqual({ model: null, effort: null });
+  });
+
+  it("reads a damaged saved choice as the defaults", () => {
+    localStorage.setItem("automatic.agentSessions.choice.codex", "not json");
+    expect(savedChoice("codex")).toEqual({ model: null, effort: null });
+    localStorage.setItem("automatic.agentSessions.choice.codex", JSON.stringify({ model: 3, effort: "low" }));
+    expect(savedChoice("codex")).toEqual({ model: null, effort: "low" });
+    localStorage.clear();
+  });
+
+  it("labels efforts", () => {
+    expect(effortLabel("xhigh")).toBe("XHigh");
+    expect(effortLabel("medium")).toBe("Medium");
   });
 });

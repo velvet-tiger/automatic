@@ -5,12 +5,14 @@
 // is saved to the session's transcript first.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
+use crate::agent_sessions::choice::{self, ModelChoice, ModelOption};
 use crate::agent_sessions::events::SessionEvent;
+use crate::agent_sessions::model_list;
 use crate::agent_sessions::registry::{self, Emit, SessionRegistry};
 use crate::agent_sessions::session::SessionCommand;
 use crate::agent_sessions::setup::{self, AgentSetup};
@@ -75,15 +77,44 @@ pub async fn agent_session_trust_folder(project: String, fingerprint: String) ->
         .map_err(|e| format!("could not trust the folder: {}", e))?
 }
 
+/// Codex's model list, kept after the first successful read until the
+/// app restarts. A failed read is not kept, so the next call tries again.
+static CODEX_MODELS: Mutex<Option<Vec<ModelOption>>> = Mutex::new(None);
+
+/// The models a session of `agent` can choose, with the effort levels each
+/// accepts. Codex is asked once per app run; Claude Code's list is fixed.
+#[tauri::command]
+pub async fn agent_session_models(agent: String) -> Result<Vec<ModelOption>, String> {
+    match AgentKind::parse(&agent)? {
+        AgentKind::Claude => Ok(choice::claude_models()),
+        AgentKind::Codex => {
+            if let Some(models) = CODEX_MODELS.lock().unwrap().clone() {
+                return Ok(models);
+            }
+            let program = tauri::async_runtime::spawn_blocking(|| setup::ready_program(AgentKind::Codex))
+                .await
+                .map_err(|e| format!("could not find Codex: {}", e))??;
+            let models = model_list::read_codex_models(program).await?;
+            *CODEX_MODELS.lock().unwrap() = Some(models.clone());
+            Ok(models)
+        }
+    }
+}
+
 /// Start a session of `agent` in `project`'s folder and return its id.
+/// `model` and `effort` are optional; `None` keeps the CLI's own setting.
 #[tauri::command]
 pub async fn agent_session_start(
     app: AppHandle,
     sessions: State<'_, SessionRegistry>,
     project: String,
     agent: String,
+    model: Option<String>,
+    effort: Option<String>,
 ) -> Result<String, String> {
     let kind = AgentKind::parse(&agent)?;
+    let choice = ModelChoice { model, effort };
+    choice.check(kind)?;
     let folder = project_folder(&project)?;
     let id = uuid::Uuid::new_v4().to_string();
     let record = SessionRecord::new(
@@ -91,13 +122,15 @@ pub async fn agent_session_start(
         kind,
         &project,
         &folder.to_string_lossy(),
+        &choice,
         &chrono::Utc::now().to_rfc3339(),
     );
     launch(app, &sessions, record, None).await?;
     Ok(id)
 }
 
-/// Continue a saved session that is not running, in the same transcript.
+/// Continue a saved session that is not running, in the same transcript,
+/// with the model and effort it started with.
 #[tauri::command]
 pub async fn agent_session_resume(
     app: AppHandle,
@@ -131,7 +164,7 @@ async fn launch(
     // Checks the folder's trust and the CLI, then saves the record, so a
     // refused start leaves nothing behind.
     let (spec, recorder) = tauri::async_runtime::spawn_blocking(move || {
-        let spec = registry::prepare_launch(kind, Path::new(&record.folder), &trust, resume.as_deref())?;
+        let spec = registry::prepare_launch(kind, Path::new(&record.folder), &trust, resume.as_deref(), &record.choice())?;
         let last_seq = store.last_seq(&record.id)?;
         store.save_record(&record)?;
         Ok::<_, String>((spec, Recorder::new(store, record, last_seq)))

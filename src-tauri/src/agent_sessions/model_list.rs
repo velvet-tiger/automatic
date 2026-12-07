@@ -1,0 +1,119 @@
+//! Ask Codex which models the signed-in account can use.
+//!
+//! [`read_codex_models`] starts `codex app-server` in the system temporary
+//! folder, sends `initialize` and `model/list`, and ends the process. It
+//! never starts a thread, so no project's settings are loaded.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+use super::choice::{codex_models, ModelChoice, ModelOption};
+use super::codex::codex_args;
+use super::launch::{self, LaunchSpec, REMOVED_ENV};
+
+/// How long the whole exchange may take.
+const LIST_TIMEOUT: Duration = Duration::from_secs(15);
+const INITIALIZE_ID: u64 = 1;
+const LIST_ID: u64 = 2;
+
+/// The models Codex at `program` offers. Errors when Codex does not
+/// answer in time or answers `model/list` with an error.
+pub async fn read_codex_models(program: PathBuf) -> Result<Vec<ModelOption>, String> {
+    let spec = LaunchSpec {
+        program,
+        args: codex_args(),
+        cwd: std::env::temp_dir(),
+        removed_env: REMOVED_ENV,
+        resume: None,
+        choice: ModelChoice::default(),
+    };
+    let mut child = launch::spawn_cli(&spec)?;
+    let pid = child.id();
+    let result = tokio::time::timeout(LIST_TIMEOUT, exchange(&mut child, &spec.program)).await;
+    if let Some(pid) = pid {
+        launch::terminate_group(pid);
+    }
+    // `kill_on_drop` ends the CLI itself if the group signal missed it.
+    drop(child);
+    match result {
+        Ok(result) => result,
+        Err(_) => Err("Codex did not list its models in time".into()),
+    }
+}
+
+async fn exchange(child: &mut tokio::process::Child, program: &Path) -> Result<Vec<ModelOption>, String> {
+    let mut stdin = child.stdin.take().ok_or("Codex's input was not piped")?;
+    let stdout = child.stdout.take().ok_or("Codex's output was not piped")?;
+    let mut lines = BufReader::new(stdout).lines();
+    let write = |message: Value| {
+        let mut line = message.to_string();
+        line.push('\n');
+        line
+    };
+    let initialize = json!({ "jsonrpc": "2.0", "id": INITIALIZE_ID, "method": "initialize",
+        "params": { "clientInfo": { "name": "automatic", "title": "Automatic", "version": env!("CARGO_PKG_VERSION") } } });
+    stdin
+        .write_all(write(initialize).as_bytes())
+        .await
+        .map_err(|e| format!("Could not write to {}: {}", program.display(), e))?;
+    loop {
+        let line = lines
+            .next_line()
+            .await
+            .map_err(|e| format!("Could not read from {}: {}", program.display(), e))?
+            .ok_or("Codex closed its output before listing its models")?;
+        // Codex also sends notifications and requests; only the two
+        // replies matter here. A line that is not JSON is skipped.
+        let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+        match reply_id(&message) {
+            Some(INITIALIZE_ID) => {
+                reply_result(&message)?;
+                let next = write(json!({ "jsonrpc": "2.0", "method": "initialized" }))
+                    + &write(json!({ "jsonrpc": "2.0", "id": LIST_ID, "method": "model/list", "params": {} }));
+                stdin
+                    .write_all(next.as_bytes())
+                    .await
+                    .map_err(|e| format!("Could not write to {}: {}", program.display(), e))?;
+            }
+            Some(LIST_ID) => return Ok(codex_models(reply_result(&message)?)),
+            _ => {}
+        }
+    }
+}
+
+/// The id of a reply. Requests from Codex carry a method and are not replies.
+fn reply_id(message: &Value) -> Option<u64> {
+    if message.get("method").is_some() {
+        return None;
+    }
+    message.get("id").and_then(Value::as_u64)
+}
+
+fn reply_result(message: &Value) -> Result<&Value, String> {
+    if let Some(error) = message.get("error") {
+        let text = error.get("message").and_then(Value::as_str).unwrap_or("unknown error");
+        return Err(format!("Codex could not list its models: {}", text));
+    }
+    Ok(message.get("result").unwrap_or(&Value::Null))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_replies_have_a_reply_id() {
+        assert_eq!(reply_id(&json!({ "id": 2, "result": {} })), Some(2));
+        assert_eq!(reply_id(&json!({ "id": 2, "method": "item/fileChange/requestApproval" })), None);
+        assert_eq!(reply_id(&json!({ "method": "thread/started" })), None);
+    }
+
+    #[test]
+    fn an_error_reply_is_an_error() {
+        assert!(reply_result(&json!({ "id": 2, "error": { "message": "nope" } })).is_err());
+        assert!(reply_result(&json!({ "id": 2, "result": { "data": [] } })).is_ok());
+    }
+}

@@ -4,12 +4,12 @@
  * the sidebar and resuming it.
  */
 import { describe, it, expect, beforeEach } from "vitest";
-import { mockInvoke, resetInvokeMock, invokeMock, type InvokeRoute } from "../../test/tauriMock";
+import { mockInvoke, resetInvokeMock, invokeMock, type InvokeArgs, type InvokeRoute } from "../../test/tauriMock";
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import AgentSessions from "./AgentSessions";
 import { AgentSessionsProvider } from "./agent-sessions/AgentSessionsProvider";
 import SessionList from "./agent-sessions/SessionList";
-import type { AgentSetup, FolderTrust, SavedEvent, SessionSummary } from "../../lib/agentSessions";
+import type { AgentSetup, FolderTrust, ModelOption, SavedEvent, SessionSummary } from "../../lib/agentSessions";
 
 const SESSION_ID = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
 
@@ -41,9 +41,20 @@ const transcript: SavedEvent[] = [
   { seq: 3, event: { type: "exited", code: 0 } },
 ];
 
+const model = (id: string, label: string, efforts: string[], isDefault = false): ModelOption => ({
+  id,
+  label,
+  efforts,
+  isDefault,
+});
+
+const CLAUDE_MODELS = [model("opus", "Opus", ["low", "high", "xhigh"]), model("haiku", "Haiku", ["low", "high", "xhigh"])];
+const CODEX_MODELS = [model("gpt-a", "GPT A", ["low", "ultra"], true), model("gpt-b", "GPT B", ["medium"])];
+
 function routes(over: Record<string, InvokeRoute> = {}): Record<string, InvokeRoute> {
   return {
     agent_session_list_agents: [ready("claude", "Claude Code"), ready("codex", "Codex")],
+    agent_session_models: (args: InvokeArgs) => (args?.agent === "codex" ? CODEX_MODELS : CLAUDE_MODELS),
     agent_session_list: [],
     get_project_summaries: [{ name: "App", local_key: "key-app", directory: "/work/app" }],
     agent_session_transcript: transcript,
@@ -75,6 +86,7 @@ function callsTo(command: string) {
 describe("AgentSessions", () => {
   beforeEach(() => {
     resetInvokeMock();
+    localStorage.clear();
   });
 
   it("asks to trust a folder, listing its own settings, before the first session", async () => {
@@ -120,6 +132,57 @@ describe("AgentSessions", () => {
     await waitFor(() => expect(callsTo("agent_session_prompt")).toHaveLength(1));
     expect(callsTo("agent_session_prompt")[0][1]).toEqual({ sessionId: SESSION_ID, text: "Fix the build" });
     expect(await screen.findByRole("button", { name: /End session/ })).toBeTruthy();
+  });
+
+  it("starts with the chosen model and effort, and remembers them for the agent", async () => {
+    const trusted = { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] };
+    mockInvoke(routes({ agent_session_folder_trust: trusted, agent_session_start: SESSION_ID, agent_session_prompt: null }));
+    const { unmount } = render(page());
+    await screen.findByRole("option", { name: "Opus" });
+    fireEvent.change(screen.getByRole("combobox", { name: "Model" }), { target: { value: "opus" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Effort" }), { target: { value: "xhigh" } });
+    typeAndSend("Hello");
+    await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
+    expect(callsTo("agent_session_start")[0][1]).toEqual({ project: "key-app", agent: "claude", model: "opus", effort: "xhigh" });
+    unmount();
+
+    // A new chat starts from the last choice.
+    render(page());
+    await screen.findByRole("option", { name: "Opus" });
+    expect((screen.getByRole("combobox", { name: "Model" }) as HTMLSelectElement).value).toBe("opus");
+    expect((screen.getByRole("combobox", { name: "Effort" }) as HTMLSelectElement).value).toBe("xhigh");
+  });
+
+  it("offers the efforts of the chosen model, and drops one it does not accept", async () => {
+    mockInvoke(routes());
+    render(page());
+    await screen.findByRole("option", { name: "Codex" });
+    fireEvent.change(screen.getByRole("combobox", { name: "Agent" }), { target: { value: "codex" } });
+    // With no model chosen, the efforts are those of Codex's default model.
+    await screen.findByRole("option", { name: "GPT A" });
+    expect(screen.getByRole("option", { name: "Ultra" })).toBeTruthy();
+    fireEvent.change(screen.getByRole("combobox", { name: "Effort" }), { target: { value: "ultra" } });
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Model" }), { target: { value: "gpt-b" } });
+    expect(screen.queryByRole("option", { name: "Ultra" })).toBeNull();
+    expect((screen.getByRole("combobox", { name: "Effort" }) as HTMLSelectElement).value).toBe("");
+  });
+
+  it("starts on the defaults when the model list cannot be read", async () => {
+    localStorage.setItem("automatic.agentSessions.choice.claude", JSON.stringify({ model: "opus", effort: "high" }));
+    mockInvoke(
+      routes({
+        agent_session_models: () => Promise.reject(new Error("Claude Code is not installed")),
+        agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] },
+        agent_session_start: SESSION_ID,
+        agent_session_prompt: null,
+      }),
+    );
+    render(page());
+    await screen.findByRole("option", { name: "Claude Code" });
+    typeAndSend("Hello");
+    await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
+    expect(callsTo("agent_session_start")[0][1]).toEqual({ project: "key-app", agent: "claude", model: null, effort: null });
   });
 
   it("starts at once in a trusted folder", async () => {

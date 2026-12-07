@@ -17,6 +17,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
+use super::choice::ModelChoice;
 use super::events::SessionEvent;
 use super::AgentKind;
 
@@ -41,6 +42,13 @@ pub struct SessionRecord {
     pub started_at: String,
     /// RFC 3339. Set when the user sends a message.
     pub updated_at: String,
+    /// The model chosen at the start. `None`: the CLI's default. Records
+    /// saved before the choice existed have neither field.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// The effort chosen at the start. `None`: the CLI's default.
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
 /// One saved event.
@@ -159,7 +167,7 @@ impl TranscriptStore {
 
 impl SessionRecord {
     /// A new session's record, before anything has happened in it.
-    pub fn new(id: &str, agent: AgentKind, project: &str, folder: &str, now: &str) -> Self {
+    pub fn new(id: &str, agent: AgentKind, project: &str, folder: &str, choice: &ModelChoice, now: &str) -> Self {
         Self {
             id: id.to_string(),
             agent,
@@ -169,6 +177,16 @@ impl SessionRecord {
             agent_session_id: None,
             started_at: now.to_string(),
             updated_at: now.to_string(),
+            model: choice.model.clone(),
+            effort: choice.effort.clone(),
+        }
+    }
+
+    /// The model and effort to start the CLI with.
+    pub fn choice(&self) -> ModelChoice {
+        ModelChoice {
+            model: self.model.clone(),
+            effort: self.effort.clone(),
         }
     }
 }
@@ -277,7 +295,29 @@ mod tests {
             agent_session_id: None,
             started_at: "2026-12-07T00:00:00Z".into(),
             updated_at: "2026-12-07T00:00:00Z".into(),
+            model: None,
+            effort: None,
         }
+    }
+
+    #[test]
+    fn records_saved_before_the_model_choice_load_with_the_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let old = serde_json::json!({ "id": ID, "agent": "claude", "project": "proj", "folder": "/work/proj",
+            "title": null, "agentSessionId": "cli-1", "startedAt": "t", "updatedAt": "t" });
+        fs::write(dir.path().join(format!("{}.json", ID)), old.to_string()).unwrap();
+        assert_eq!(store.load_record(ID).unwrap().choice(), ModelChoice::default());
+    }
+
+    #[test]
+    fn a_record_keeps_the_model_choice_for_resume() {
+        let choice = ModelChoice { model: Some("opus".into()), effort: Some("high".into()) };
+        let record = SessionRecord::new(ID, AgentKind::Claude, "proj", "/work/proj", &choice, "t");
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        store.save_record(&record).unwrap();
+        assert_eq!(store.load_record(ID).unwrap().choice(), choice);
     }
 
     #[test]

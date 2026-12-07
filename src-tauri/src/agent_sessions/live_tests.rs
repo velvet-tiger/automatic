@@ -46,7 +46,7 @@ impl Live {
         trust
             .trust(project, &super::trust::settings_fingerprint(project))
             .expect("folder trusted");
-        let spec = prepare_launch(kind, project, &trust, resume).expect("agent is installed and new enough");
+        let spec = prepare_launch(kind, project, &trust, resume, &super::choice::ModelChoice::default()).expect("agent is installed and new enough");
         let registry = SessionRegistry::default();
         let (tx, events) = mpsc::unbounded_channel();
         let id = uuid::Uuid::new_v4().to_string();
@@ -294,4 +294,15 @@ async fn live_claude_resume() {
 #[ignore = "drives the real Codex CLI with the user's plan"]
 async fn live_codex_resume() {
     run_resume(AgentKind::Codex).await;
+}
+
+/// Listing models uses no plan quota: Codex answers from its catalogue.
+#[tokio::test]
+#[ignore = "runs the real Codex CLI"]
+async fn codex_lists_its_models() {
+    let program = super::setup::ready_program(AgentKind::Codex).expect("Codex is installed and signed in");
+    let models = super::model_list::read_codex_models(program).await.expect("Codex lists its models");
+    eprintln!("{:#?}", models);
+    assert!(!models.is_empty());
+    assert!(models.iter().any(|m| !m.efforts.is_empty()));
 }

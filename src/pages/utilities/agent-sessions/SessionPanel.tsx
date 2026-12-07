@@ -3,6 +3,7 @@ import { AlertCircle, Brain, CircleCheck, CircleSlash, CircleX, Folder, Loader2,
 import { MarkdownPreview } from "../../../components/MarkdownPreview";
 import {
   answerableOptions,
+  effortLabel,
   type PendingPermission,
   type SessionSummary,
   type SessionView,
@@ -153,6 +154,7 @@ export default function SessionPanel({
               <FooterLabel>
                 {agentLabel}
                 {view.model ? ` · ${view.model}` : ""}
+                {session.effort ? ` · ${effortLabel(session.effort)} effort` : ""}
               </FooterLabel>
             }
           />
