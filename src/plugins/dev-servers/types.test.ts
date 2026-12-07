@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyDetectedPackageManager,
   describeServerCommand,
+  describeServerDetails,
   packageManagerBadge,
   packageManagerLabel,
   serverDisplayName,
@@ -49,5 +50,18 @@ describe("serverDisplayName", () => {
   it("falls back to the command line when the name is blank", () => {
     expect(serverDisplayName({ name: "", package_manager: "npm", script: "dev" })).toBe("npm run dev");
     expect(serverDisplayName({ name: "  ", package_manager: "command", script: "make serve" })).toBe("make serve");
+  });
+});
+
+describe("describeServerDetails", () => {
+  const base = { package_manager: "npm" as const, script: "dev", subdirectory: "apps/web" };
+
+  it("shows the command, subdirectory and pid for a named server", () => {
+    expect(describeServerDetails({ ...base, name: "web" }, 42)).toBe("npm run dev — apps/web — pid 42");
+  });
+
+  it("leaves out the command when the name already is the command", () => {
+    expect(describeServerDetails({ ...base, name: "npm run dev" }, 42)).toBe("apps/web — pid 42");
+    expect(describeServerDetails({ ...base, name: "npm run dev", subdirectory: "" })).toBe("");
   });
 });

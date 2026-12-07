@@ -22,7 +22,7 @@ import {
   formatServerUrlLabel,
   PACKAGE_MANAGERS,
   applyDetectedPackageManager,
-  describeServerCommand,
+  describeServerDetails,
   packageManagerBadge,
   packageManagerLabel,
   serverDisplayName,
@@ -503,6 +503,10 @@ function ServerRow({
   // tree alive after the real server dies, so `running` alone would show
   // green. The backend reports the crash line separately.
   const crashed = running && lastError !== null;
+  const details = describeServerDetails(
+    { ...config, name: serverDisplayName(config) },
+    running ? status?.pid : null
+  );
   const logScrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
   const [copied, setCopied] = useState(false);
@@ -571,11 +575,7 @@ function ServerRow({
               {packageManagerBadge(config.package_manager)}
             </span>
           </div>
-          <p className="text-[11px] text-text-muted truncate mt-0.5">
-            {describeServerCommand(config)}
-            {config.subdirectory ? ` — ${config.subdirectory}` : ""}
-            {running && status?.pid ? ` — pid ${status.pid}` : ""}
-          </p>
+          {details && <p className="text-[11px] text-text-muted truncate mt-0.5">{details}</p>}
           {lastError && (
             <p className="text-[11px] text-warning truncate mt-0.5" title={lastError}>
               {lastError}
