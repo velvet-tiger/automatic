@@ -1239,24 +1239,35 @@ pub(crate) fn parse_frontmatter(content: &str) -> (HashMap<String, String>, &str
     };
 
     for line in content[span.start..span.end].lines() {
-        if let Some((key, value)) = parse_frontmatter_line(line) {
-            frontmatter.insert(key.to_string(), value.to_string());
+        if let Some((key, raw)) = split_frontmatter_line(line) {
+            frontmatter.insert(
+                key.to_string(),
+                crate::core::frontmatter_scalar::unquote_yaml_scalar(raw),
+            );
         }
     }
 
     (frontmatter, body)
 }
 
-/// Read one frontmatter line as a key and value: both trimmed, with one layer
-/// of matching quotes stripped from the value.  There is no unescaping.
-/// Returns `None` for a comment, a blank line, or a line with no colon.
-fn parse_frontmatter_line(line: &str) -> Option<(&str, &str)> {
+/// Split one frontmatter line into a trimmed key and its raw trimmed value,
+/// quotes included.  Returns `None` for a comment, a blank line, or a line
+/// with no colon.
+fn split_frontmatter_line(line: &str) -> Option<(&str, &str)> {
     let line = line.trim();
     if line.is_empty() || line.starts_with('#') {
         return None;
     }
     let (key, value) = line.split_once(':')?;
-    let mut value = value.trim();
+    Some((key.trim(), value.trim()))
+}
+
+/// Read one frontmatter line as a key and value: both trimmed, with one layer
+/// of matching quotes stripped from the value.  There is no unescaping; use
+/// [`parse_frontmatter`] for the unescaped value.  Returns `None` for a
+/// comment, a blank line, or a line with no colon.
+fn parse_frontmatter_line(line: &str) -> Option<(&str, &str)> {
+    let (key, mut value) = split_frontmatter_line(line)?;
     if value.len() >= 2 {
         for quote in ['"', '\''] {
             if value.starts_with(quote) && value.ends_with(quote) {
@@ -4128,6 +4139,15 @@ mod tests {
             set_frontmatter_value("---\r\n---\r\nBody.\r\n", "a", Some("one")).unwrap(),
             "---\r\na: one\r\n---\r\nBody.\r\n"
         );
+    }
+
+    #[test]
+    fn parse_frontmatter_unescapes_quoted_values() {
+        let content = "---\nname: 'it''s'\ndescription: \"two: lines\\nhere \\\"q\\\"\"\nplain: C:\\path\n---\nBody.\n";
+        let (frontmatter, _) = parse_frontmatter(content);
+        assert_eq!(frontmatter["name"], "it's");
+        assert_eq!(frontmatter["description"], "two: lines\nhere \"q\"");
+        assert_eq!(frontmatter["plain"], "C:\\path");
     }
 
     #[test]

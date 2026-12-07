@@ -31,6 +31,7 @@ mod discover_data;
 mod editors;
 mod env_crypto;
 mod flags;
+pub(crate) mod frontmatter_scalar;
 pub mod git_activity;
 pub(crate) mod git_guard;
 pub mod gitignore;

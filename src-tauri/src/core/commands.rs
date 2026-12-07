@@ -170,13 +170,7 @@ fn extract_frontmatter_field(content: &str, field: &str) -> Option<String> {
     for line in yaml_str.lines() {
         let line = line.trim();
         if let Some(value) = line.strip_prefix(&format!("{field}:")) {
-            return Some(
-                value
-                    .trim()
-                    .trim_matches('"')
-                    .trim_matches('\'')
-                    .to_string(),
-            );
+            return Some(super::frontmatter_scalar::unquote_yaml_scalar(value));
         }
     }
 
@@ -188,6 +182,19 @@ mod tests {
     use super::*;
     use crate::core::paths::with_test_home;
     use std::path::Path;
+
+    #[test]
+    fn extract_frontmatter_field_unescapes_quoted_descriptions() {
+        let content = "---\ndescription: \"Run C:\\\\tools\\nthen \\\"check\\\"\"\n---\n\nBody";
+        assert_eq!(
+            extract_frontmatter_field(content, "description").as_deref(),
+            Some("Run C:\\tools\nthen \"check\"")
+        );
+        assert_eq!(
+            extract_frontmatter_field("---\ndescription: Review the diff\n---\n", "description").as_deref(),
+            Some("Review the diff")
+        );
+    }
 
     fn with_temp_home<T>(test: impl FnOnce(&Path) -> T) -> T {
         let temp = tempfile::tempdir().expect("tempdir");
