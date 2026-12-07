@@ -2,7 +2,7 @@
 
 Rules for the Automatic desktop Projects section: project overview, sidebar, and project editor. They come from the 2026-08 quieting pass (Cursor-inspired hierarchy, less chrome). Follow them when changing those surfaces.
 
-The Projects section was called Workspace until 2026-12. Workspace is now the section for agent sessions, shown only with the `agent_sessions` flag. Its sidebar lists the sessions, and the main pane shows the open session. The section list lives in `src/lib/sections.ts`. Code paths such as `src/pages/workspace/` and `WorkspaceSidebar.tsx` keep the old name and belong to Projects.
+The Projects section was called Workspace until 2026-12. Workspace is now the section for agent sessions, a beta shown only when the user ticks Settings > Workspace > Enable agents (`agent_sessions_enabled` in settings.json). Its sidebar lists the sessions, and the main pane shows the open session. The section list lives in `src/lib/sections.ts`. Code paths such as `src/pages/workspace/` and `WorkspaceSidebar.tsx` keep the old name and belong to Projects.
 
 Use existing tokens from `src/App.css` / Tailwind theme (`bg-bg-base`, `bg-bg-input`, `bg-bg-sidebar`, `border-border-strong`, `text-text-base`, `text-text-muted`, `brand`, health vars). Do not invent a new palette.
 

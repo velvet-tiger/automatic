@@ -20,7 +20,7 @@
 //! - [`trust`] keeps the folders the user trusts. A session starts only in
 //!   a trusted folder, because the CLIs apply a folder's own settings.
 //!
-//! Behind the `agent_sessions` frontend flag until it is released. See
+//! Shown only when the user turns on the beta `agent_sessions_enabled` setting. See
 //! automatic-meta/general/plans/harness/exploration.md for the findings.
 
 pub mod claude;

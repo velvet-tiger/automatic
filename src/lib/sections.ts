@@ -38,7 +38,7 @@ export const SECTION_LABELS: Record<Section, string> = {
 
 /**
  * The sections to show, in pill order. Workspace holds only agent sessions,
- * so it shows only when `agentSessions` (the agent_sessions flag) is on.
+ * so it shows only when `agentSessions` (the Enable agents setting) is on.
  */
 export function shownSections(agentSessions: boolean): readonly Section[] {
   return ALL_SECTIONS.filter((s) => s !== "sessions" || agentSessions);

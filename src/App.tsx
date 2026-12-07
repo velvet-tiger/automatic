@@ -54,6 +54,7 @@ import MaildevOverview from "./plugins/maildev/MaildevOverview";
 import { usePlugin } from "./plugins/usePlugin";
 import { ClipboardList, Code, Server, ServerCog, LayoutTemplate, Bot, Layers, BookMarked, Library as LibraryIcon, Store, Settings as SettingsIcon, ScrollText, Sparkles, PackageOpen, Puzzle, Lightbulb, List, Wrench, MessagesSquare, Terminal, Webhook, PanelLeft, Star, RefreshCw, Hash, FlaskConical, Mail } from "lucide-react";
 import { flag } from "./lib/flags";
+import { useAgentSessionsEnabled } from "./lib/agentSessionsSetting";
 import { migrateSavedSection, migrateSavedTab, migrateSidebarStates } from "./lib/savedNavigation";
 import { DEFAULT_TAB, SECTION_LABELS, knownTabs, sectionForTab, shownSections, type Section } from "./lib/sections";
 import CloudSync from "./pages/CloudSync";
@@ -62,8 +63,13 @@ import "./App.css";
 
 // ── Section / Tab mapping ────────────────────────────────────────────────────
 
-const SECTIONS = shownSections(flag("agent_sessions"));
-const KNOWN_TABS = knownTabs(SECTIONS);
+/**
+ * Every section, Workspace included. Saved navigation is read against these,
+ * because the Enable agents setting loads after the first render; Workspace
+ * is hidden once the setting reads as off.
+ */
+const ALL_SECTIONS = shownSections(true);
+const ALL_TABS = knownTabs(ALL_SECTIONS);
 
 // ── Small helper components ──────────────────────────────────────────────────
 
@@ -117,6 +123,9 @@ function AnalyticsBootstrap() {
 
 function App() {
   const devServersEnabled = usePlugin("dev-servers");
+  // null until settings.json is read.
+  const agentSessionsEnabled = useAgentSessionsEnabled();
+  const sections = shownSections(agentSessionsEnabled === true);
   const maildevEnabled = usePlugin("maildev");
 
   // ── Active tab + section state ───────────────────────────────────────────
@@ -128,13 +137,13 @@ function App() {
       localStorage.removeItem("nexus.activeTab");
     }
     const saved = localStorage.getItem("automatic.activeTab") || legacy;
-    return migrateSavedTab(saved, KNOWN_TABS);
+    return migrateSavedTab(saved, ALL_TABS);
   });
 
   const [activeSection, setActiveSection] = useState<Section>(() => {
     if (activeTab === "settings") {
       // When settings is active, restore last real section for the sidebar
-      return migrateSavedSection(localStorage.getItem("automatic.activeSection"), SECTIONS);
+      return migrateSavedSection(localStorage.getItem("automatic.activeSection"), ALL_SECTIONS);
     }
     return sectionForTab(activeTab);
   });
@@ -154,7 +163,7 @@ function App() {
       if (saved) {
         const parsed = JSON.parse(saved) as Record<string, boolean>;
         // Merge with defaults so new sections get their default value.
-        return { ...SIDEBAR_COLLAPSED_DEFAULTS, ...migrateSidebarStates(parsed, SECTIONS) };
+        return { ...SIDEBAR_COLLAPSED_DEFAULTS, ...migrateSidebarStates(parsed, ALL_SECTIONS) };
       }
     } catch { /* ignore parse errors */ }
     // Migrate legacy single-value setting
@@ -299,6 +308,13 @@ function App() {
   useEffect(() => {
     localStorage.setItem("automatic.activeSection", activeSection);
   }, [activeSection, activeTab]);
+
+  // Agents turned off (or off at launch): leave Workspace for Projects.
+  useEffect(() => {
+    if (agentSessionsEnabled !== false) return;
+    if (activeSection === "sessions") setActiveSection("projects");
+    if (activeTab === "agent-sessions") setActiveTab("projects");
+  }, [agentSessionsEnabled, activeSection, activeTab]);
 
   // ── Section-aware tab setter ─────────────────────────────────────────────
   const setActiveTabWithSection = useCallback((tabId: string) => {
@@ -449,7 +465,7 @@ function App() {
     <UpdateProvider>
     <TaskLogProvider>
     <ProfileProvider>
-    <AgentSessionsProvider active={activeSection === "sessions" && activeTab === "agent-sessions"}>
+    <AgentSessionsProvider active={agentSessionsEnabled === true && activeSection === "sessions" && activeTab === "agent-sessions"}>
     <AnalyticsBootstrap />
     {showWizard === true && (
       <FirstRunWizard
@@ -492,7 +508,7 @@ function App() {
         {/* Center: section toggle pill */}
         <div className="absolute left-0 right-0 flex items-center justify-center pointer-events-none z-0">
           <div className="flex items-center bg-bg-input border border-border-strong/40 rounded-lg p-0.5 pointer-events-auto">
-            {SECTIONS.map((section) => {
+            {sections.map((section) => {
               const isActive = activeSection === section && activeTab !== "settings" && activeTab !== "sync";
               return (
                 <button
@@ -591,7 +607,7 @@ function App() {
           )}
 
           {/* ── Workspace sidebar: agent sessions ───────────────────────── */}
-          {activeSection === "sessions" && (
+          {agentSessionsEnabled === true && activeSection === "sessions" && (
             <SessionList onShowSessions={() => handleTabClick("agent-sessions")} />
           )}
 
@@ -780,7 +796,7 @@ function App() {
               <AiPlayground />
             </div>
           )}
-          {flag("agent_sessions") && activeTab === "agent-sessions" && (
+          {agentSessionsEnabled === true && activeTab === "agent-sessions" && (
             <div className="flex-1 h-full">
               <AgentSessions />
             </div>
