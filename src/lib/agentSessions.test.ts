@@ -5,7 +5,7 @@ import {
   EMPTY_SESSION,
   newFeed,
   settingFiles,
-  splitTrustSettings,
+  sortTrustSettings,
   whenLabel,
   withLiveEvent,
   withTranscript,
@@ -131,15 +131,14 @@ describe("trust settings", () => {
     addedByAutomatic,
   });
 
-  it("puts riskier settings first and Automatic's own apart", () => {
-    const { own, automatic } = splitTrustSettings([
+  it("puts riskier settings first and never hides hooks marked as Automatic's", () => {
+    const sorted = sortTrustSettings([
       setting("other", ".claude/settings.json"),
       setting("mcpServer", ".mcp.json"),
       setting("hook", ".claude/settings.json", true),
       setting("allowedTool", ".claude/settings.json"),
     ]);
-    expect(own.map((s) => s.kind)).toEqual(["allowedTool", "mcpServer", "other"]);
-    expect(automatic.map((s) => s.kind)).toEqual(["hook"]);
+    expect(sorted.map((s) => s.kind)).toEqual(["hook", "allowedTool", "mcpServer", "other"]);
   });
 
   it("names each file once", () => {

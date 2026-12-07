@@ -5,7 +5,7 @@ import {
   folderTrust,
   settingFiles,
   settingLabel,
-  splitTrustSettings,
+  sortTrustSettings,
   startSession,
   trustFolder,
   type AgentId,
@@ -225,7 +225,7 @@ function TrustReview({
   onTrust: () => void;
   onCancel: () => void;
 }) {
-  const { own, automatic } = splitTrustSettings(trust.settings);
+  const settings = sortTrustSettings(trust.settings);
   return (
     <div className="rounded-lg border border-border-strong/40 bg-bg-input p-4 space-y-3">
       <div className="flex items-center gap-2 text-[13px] font-medium text-text-base">
@@ -238,27 +238,14 @@ function TrustReview({
       </p>
       <p className="font-mono text-[11px] text-text-muted break-all">{trust.folder}</p>
 
-      {own.length === 0 ? (
+      {settings.length === 0 ? (
         <p className="text-[12px] text-text-base">This folder has no agent settings of its own.</p>
       ) : (
         <div className="rounded-md border border-border-strong/40 divide-y divide-border-strong/40 max-h-72 overflow-y-auto custom-scrollbar">
-          {own.map((setting, i) => (
+          {settings.map((setting, i) => (
             <SettingRow key={i} setting={setting} />
           ))}
         </div>
-      )}
-
-      {automatic.length > 0 && (
-        <details className="text-[12px] text-text-muted">
-          <summary className="cursor-pointer select-none">
-            Added by Automatic: {automatic.length} {automatic.length === 1 ? "hook" : "hooks"}
-          </summary>
-          <div className="mt-2 rounded-md border border-border-strong/40 divide-y divide-border-strong/40">
-            {automatic.map((setting, i) => (
-              <SettingRow key={i} setting={setting} />
-            ))}
-          </div>
-        </details>
       )}
 
       {trust.settings.length > 0 && (
@@ -292,7 +279,12 @@ function SettingRow({ setting }: { setting: RepoSetting }) {
   return (
     <div className="flex gap-3 px-3 py-1.5 text-[12px]">
       <span className={`shrink-0 w-[120px] ${TONE_CLASS[tone]}`}>{label}</span>
-      <span className="font-mono text-[11px] text-text-base break-all">{setting.detail}</span>
+      <span className="font-mono text-[11px] text-text-base break-all">
+        {setting.detail}
+        {setting.addedByAutomatic && (
+          <span className="ml-2 font-sans text-text-muted">(marked as written by Automatic)</span>
+        )}
+      </span>
     </div>
   );
 }

@@ -88,7 +88,9 @@ pub struct RepoSetting {
     /// What it does, such as the command it runs. Environment variable
     /// values are never included: they can be secrets.
     pub detail: String,
-    /// True for a hook Automatic's own sync wrote and tagged.
+    /// True for a hook tagged `_managedBy: "automatic"`, as Automatic's
+    /// sync tags the hooks it writes. The folder can write that tag too, so
+    /// the GUI shows it as a hint and never hides a tagged hook.
     pub added_by_automatic: bool,
 }
 

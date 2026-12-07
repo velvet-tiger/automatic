@@ -86,7 +86,9 @@ describe("AgentSessions", () => {
     expect(await screen.findByText("Trust this folder?")).toBeTruthy();
     expect(screen.getByText("Runs without asking: Bash(*)")).toBeTruthy();
     expect(screen.getByText("github: npx gh")).toBeTruthy();
-    expect(screen.getByText(/Added by Automatic: 1 hook/)).toBeTruthy();
+    // A hook marked as Automatic's is still listed: the folder can set the mark.
+    expect(screen.getByText("On Stop: ./ours.sh")).toBeTruthy();
+    expect(screen.getByText("(marked as written by Automatic)")).toBeTruthy();
     expect(callsTo("agent_session_start")).toHaveLength(0);
 
     fireEvent.click(screen.getByRole("button", { name: /Trust and start/ }));

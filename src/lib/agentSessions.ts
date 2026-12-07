@@ -51,6 +51,10 @@ export interface RepoSetting {
   file: string;
   kind: SettingKind;
   detail: string;
+  /**
+   * The file marks this hook as written by Automatic's sync. The folder can
+   * set that marker too, so it is a hint, never a reason to hide the hook.
+   */
   addedByAutomatic: boolean;
 }
 
@@ -378,17 +382,16 @@ export function settingLabel(kind: SettingKind): { label: string; tone: SettingT
 }
 
 /**
- * The folder's own settings, and the ones Automatic's sync wrote, which are
- * shown apart. Most riskful first, in the order found within a tone.
+ * Every setting, riskiest first, in the order found within a tone. Hooks
+ * marked as Automatic's stay in the list: the marker is in the folder's
+ * own file, so the folder could set it on any hook.
  */
-export function splitTrustSettings(settings: RepoSetting[]): { own: RepoSetting[]; automatic: RepoSetting[] } {
+export function sortTrustSettings(settings: RepoSetting[]): RepoSetting[] {
   const rank: Record<SettingTone, number> = { danger: 0, warning: 1, neutral: 2 };
-  const own = settings
-    .filter((s) => !s.addedByAutomatic)
+  return settings
     .map((s, i) => ({ s, i }))
     .sort((a, b) => rank[settingLabel(a.s.kind).tone] - rank[settingLabel(b.s.kind).tone] || a.i - b.i)
     .map(({ s }) => s);
-  return { own, automatic: settings.filter((s) => s.addedByAutomatic) };
 }
 
 /** The files a folder's settings came from, each once, in order. */
