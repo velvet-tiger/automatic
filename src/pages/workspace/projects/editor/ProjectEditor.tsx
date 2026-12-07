@@ -104,6 +104,8 @@ import { DocsFilesPanel } from "./panels/DocsFilesPanel";
 import { DocsLinksPanel } from "./panels/DocsLinksPanel";
 import { DocsNotesPanel } from "./panels/DocsNotesPanel";
 import { SummaryPanel } from "./panels/SummaryPanel";
+import { SessionsPanel } from "./panels/SessionsPanel";
+import { useAgentSessionsEnabled } from "../../../../lib/agentSessionsSetting";
 import { useProjectActivity } from "./useProjectActivity";
 import { AgentsPanel } from "./panels/AgentsPanel";
 import { SkillsPanel } from "./panels/SkillsPanel";
@@ -229,6 +231,8 @@ interface ProjectEditorProps {
   onNavigateToRule?: (ruleId: string) => void;
   /** Opens Library → Contexts, where contexts are created. */
   onNavigateToContexts?: () => void;
+  /** Shows the Workspace session pane, for opening a session from the Sessions tab. */
+  onShowAgentSessions?: () => void;
 }
 
 export function ProjectEditor({
@@ -255,6 +259,7 @@ export function ProjectEditor({
   onNavigateToCommand,
   onNavigateToRule,
   onNavigateToContexts,
+  onShowAgentSessions,
 }: ProjectEditorProps) {
   const { userId } = useCurrentUser();
   const { log, update } = useTaskLog();
@@ -617,10 +622,12 @@ export function ProjectEditor({
   const [availableRules, setAvailableRules] = useState<{ id: string; name: string }[]>([]);
 
   const navLayout = useProjectNavLayout();
+  // The Sessions tab lists Workspace agent sessions, so it follows the beta setting.
+  const agentSessionsEnabled = useAgentSessionsEnabled();
 
   // Tab navigation within a project
-  type ProjectTab = "summary" | "agents" | "commands" | "hooks" | "custom_agents" | "skills" | "mcp_servers" | "groups" | "profiles" | "contexts" | "project_file" | "rules" | "docs_files" | "docs_links" | "docs_notes" | "memory" | "activity" | "recommendations" | "tools" | "settings";
-  type ProjectGroup = "summary" | "project_file" | "rules" | "skills" | "mcp_servers" | "custom_agents" | "commands" | "hooks" | "contexts" | "configuration" | "documentation" | "memory" | "activity" | "insights";
+  type ProjectTab = "summary" | "sessions" | "agents" | "commands" | "hooks" | "custom_agents" | "skills" | "mcp_servers" | "groups" | "profiles" | "contexts" | "project_file" | "rules" | "docs_files" | "docs_links" | "docs_notes" | "memory" | "activity" | "recommendations" | "tools" | "settings";
+  type ProjectGroup = "summary" | "sessions" | "project_file" | "rules" | "skills" | "mcp_servers" | "custom_agents" | "commands" | "hooks" | "contexts" | "configuration" | "documentation" | "memory" | "activity" | "insights";
 
   const PROJECT_GROUPS: {
     id: ProjectGroup;
@@ -628,6 +635,7 @@ export function ProjectEditor({
     tabs: { id: ProjectTab; label: string }[];
   }[] = [
     { id: "summary", label: "Summary", tabs: [] },
+    { id: "sessions", label: "Sessions", tabs: [{ id: "sessions", label: "Sessions" }] },
     { id: "project_file", label: "Instructions", tabs: [{ id: "project_file", label: "Instructions" }] },
     { id: "rules", label: "Rules", tabs: [{ id: "rules", label: "Rules" }] },
     { id: "skills", label: "Skills", tabs: [{ id: "skills", label: "Skills" }] },
@@ -668,6 +676,11 @@ export function ProjectEditor({
     { id: "activity", label: "Activity", tabs: [{ id: "activity", label: "Activity" }] },
     { id: "memory", label: "Memory", tabs: [{ id: "memory", label: "Memory" }] },
   ];
+
+  /** The primary nav groups, without Sessions while agents are turned off. */
+  const shownGroups = agentSessionsEnabled === true
+    ? PROJECT_GROUPS
+    : PROJECT_GROUPS.filter((g) => g.id !== "sessions");
 
   /** Derive the group for a given tab id */
   function groupForTab(tab: ProjectTab): ProjectGroup {
@@ -1023,10 +1036,16 @@ export function ProjectEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedKey]);
 
+  // Agents turned off while the Sessions tab is open: fall back to Summary.
+  useEffect(() => {
+    if (agentSessionsEnabled === false && projectGroup === "sessions") selectGroup("summary");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agentSessionsEnabled, projectGroup]);
+
   // After a project is selected via the router, switch to the requested tab.
   useEffect(() => {
     if (!initialProjectTab) return;
-    const validTabs = ["summary", "agents", "skills", "mcp_servers", "commands", "hooks", "custom_agents", "groups", "profiles", "contexts", "project_file", "rules", "memory", "activity", "recommendations", "settings"] as const;
+    const validTabs = ["summary", "sessions", "agents", "skills", "mcp_servers", "commands", "hooks", "custom_agents", "groups", "profiles", "contexts", "project_file", "rules", "memory", "activity", "recommendations", "settings"] as const;
     type ProjectTab = typeof validTabs[number];
     if (validTabs.includes(initialProjectTab as ProjectTab)) {
       selectTab(initialProjectTab as ProjectTab);
@@ -4251,7 +4270,7 @@ export function ProjectEditor({
             {/* Primary group tabs — hidden when a secondary (controls bar) view is active, or when using sidebar layout. */}
             {navLayout === "horizontal" && !(activeToolName === null && isSecondaryGroup(projectGroup)) && (
             <div className="flex flex-shrink-0 items-center gap-0 border-b border-border-strong/35 px-6">
-              {PROJECT_GROUPS.map((group) => (
+              {shownGroups.map((group) => (
                 <button
                   key={group.id}
                   onClick={() => selectGroup(group.id)}
@@ -4520,6 +4539,15 @@ export function ProjectEditor({
                     availableAgents={availableAgents}
                     selectTab={selectTab}
                     updateField={updateField}
+                  />
+                )}
+
+                {/* ── Sessions tab ─────────────────────────────────────── */}
+                {projectTab === "sessions" && agentSessionsEnabled === true && project && selectedKey && (
+                  <SessionsPanel
+                    projectKey={selectedKey}
+                    projectName={project.name}
+                    onShowSessions={() => onShowAgentSessions?.()}
                   />
                 )}
 
@@ -4793,7 +4821,7 @@ export function ProjectEditor({
                   <div className="flex-1 flex min-h-0">
                     <aside className="w-[168px] flex-shrink-0 border-r border-border-strong/35 bg-bg-input/10 py-2 overflow-y-auto">
                       <nav className="flex flex-col gap-0.5 px-2">
-                        {PROJECT_GROUPS.map((group) => (
+                        {shownGroups.map((group) => (
                           <button
                             key={group.id}
                             onClick={() => selectGroup(group.id)}

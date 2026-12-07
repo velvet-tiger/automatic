@@ -14,6 +14,9 @@ import { invoke } from "@tauri-apps/api/core";
 /** The event name every session event arrives on. */
 export const AGENT_SESSION_EVENT = "agent-session-event";
 
+/** Session events after which a session list should be read again. */
+export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set(["started", "userPrompt", "exited"]);
+
 export type AgentId = "claude" | "codex";
 
 /** Mirrors `SetupState` in `agent_sessions/setup.rs`. */

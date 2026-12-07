@@ -39,6 +39,8 @@ interface ProjectsProps {
   onNavigateToCommand?: (commandId: string) => void;
   onNavigateToRule?: (ruleId: string) => void;
   onNavigateToContexts?: () => void;
+  /** Shows the Workspace session pane, for opening a session from a project's Sessions tab. */
+  onShowAgentSessions?: () => void;
   /** When set, opens the new project wizard at step 3 with this template pre-selected. */
   initialCreateWithTemplate?: string | null;
   onInitialCreateWithTemplateConsumed?: () => void;
@@ -87,6 +89,7 @@ export default function Projects({
   onNavigateToCommand,
   onNavigateToRule,
   onNavigateToContexts,
+  onShowAgentSessions,
   initialCreateWithTemplate = null,
   onInitialCreateWithTemplateConsumed,
   filterGroup = null,
@@ -388,6 +391,7 @@ export default function Projects({
       onNavigateToCommand={onNavigateToCommand}
       onNavigateToRule={onNavigateToRule}
       onNavigateToContexts={onNavigateToContexts}
+      onShowAgentSessions={onShowAgentSessions}
     />
   );
 }

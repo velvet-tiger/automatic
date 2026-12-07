@@ -709,6 +709,7 @@ function App() {
                 onNavigateToCommand={navigateToCommand}
                 onNavigateToRule={navigateToRule}
                 onNavigateToContexts={() => setActiveTabWithSection("contexts")}
+                onShowAgentSessions={() => setActiveTabWithSection("agent-sessions")}
                 initialCreateWithTemplate={pendingCreateWithTemplate}
                 onInitialCreateWithTemplateConsumed={() => setPendingCreateWithTemplate(null)}
                 filterGroup={activeGroupFilter}
