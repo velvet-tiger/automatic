@@ -273,7 +273,7 @@ fn status_from_config(project: &str, config: &ServerConfig) -> DevServerStatus {
         id: config.id.clone(),
         project: project.to_string(),
         local_key: None,
-        name: config.name.clone(),
+        name: config.display_name(),
         package_manager: config.package_manager,
         script: config.script.clone(),
         subdirectory: config.subdirectory.clone(),
@@ -298,7 +298,7 @@ fn status_from_running(id: &str, running: &mut RunningServer) -> DevServerStatus
         id: id.to_string(),
         project: running.project.clone(),
         local_key: None,
-        name: running.config.name.clone(),
+        name: running.config.display_name(),
         package_manager: running.config.package_manager,
         script: running.config.script.clone(),
         subdirectory: running.config.subdirectory.clone(),
@@ -373,7 +373,7 @@ fn start_with_grace(
     let mut map = processes().lock().unwrap();
     if let Some(existing) = map.get_mut(&config.id) {
         if matches!(existing.child.try_wait(), Ok(None)) {
-            return Err(format!("'{}' is already running", config.name));
+            return Err(format!("'{}' is already running", config.display_name()));
         }
     }
 
@@ -385,7 +385,7 @@ fn start_with_grace(
         if port_accepts_connections(port) {
             return Err(format!(
                 "Port {} is already in use. Stop whatever is listening on it before starting '{}'.",
-                port, config.name
+                port, config.display_name()
             ));
         }
     }
@@ -408,7 +408,7 @@ fn start_with_grace(
 
     let mut child = command
         .spawn()
-        .map_err(|e| format!("Failed to start '{}': {}", config.name, e))?;
+        .map_err(|e| format!("Failed to start '{}': {}", config.display_name(), e))?;
     let pid = child.id();
 
     let log: Arc<Mutex<VecDeque<LogLine>>> = Arc::new(Mutex::new(VecDeque::new()));
@@ -466,11 +466,11 @@ fn start_with_grace(
         let crash = watched_error.lock().unwrap().clone();
         if let Some(line) = crash {
             let _ = stop(&config.id);
-            return Err(format!("'{}' failed to start: {}", config.name, line));
+            return Err(format!("'{}' failed to start: {}", config.display_name(), line));
         }
         if let Some(reason) = failed_exit(&config.id) {
             record_failed_start(&config.id, &reason);
-            return Err(format!("'{}' failed to start: {}", config.name, reason));
+            return Err(format!("'{}' failed to start: {}", config.display_name(), reason));
         }
         if !watched_urls.lock().unwrap().is_empty() || Instant::now() >= deadline {
             break;
@@ -481,7 +481,7 @@ fn start_with_grace(
     let mut map = processes().lock().unwrap();
     let running = map
         .get_mut(&config.id)
-        .ok_or_else(|| format!("'{}' was forgotten while starting", config.name))?;
+        .ok_or_else(|| format!("'{}' was forgotten while starting", config.display_name()))?;
     Ok(status_from_running(&config.id, running))
 }
 

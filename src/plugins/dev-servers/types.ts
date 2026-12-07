@@ -34,6 +34,15 @@ export function describeServerCommand(server: { package_manager: PackageManager;
   return server.package_manager === "command" ? server.script : `${server.package_manager} run ${server.script}`;
 }
 
+/**
+ * The name shown for a server: its own name, or its command line when the
+ * name is blank (VEL-508). Mirrors `ServerConfig::display_name` in Rust.
+ */
+export function serverDisplayName(server: { name: string; package_manager: PackageManager; script: string }): string {
+  const name = server.name.trim();
+  return name || describeServerCommand({ package_manager: server.package_manager, script: server.script.trim() });
+}
+
 export interface ServerConfig {
   id: string;
   name: string;

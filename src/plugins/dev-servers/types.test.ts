@@ -4,6 +4,7 @@ import {
   describeServerCommand,
   packageManagerBadge,
   packageManagerLabel,
+  serverDisplayName,
 } from "./types";
 
 describe("describeServerCommand", () => {
@@ -37,5 +38,16 @@ describe("applyDetectedPackageManager", () => {
 
   it("takes the detected package manager otherwise", () => {
     expect(applyDetectedPackageManager("npm", "yarn")).toBe("yarn");
+  });
+});
+
+describe("serverDisplayName", () => {
+  it("uses the server's own name when it has one", () => {
+    expect(serverDisplayName({ name: " web ", package_manager: "npm", script: "dev" })).toBe("web");
+  });
+
+  it("falls back to the command line when the name is blank", () => {
+    expect(serverDisplayName({ name: "", package_manager: "npm", script: "dev" })).toBe("npm run dev");
+    expect(serverDisplayName({ name: "  ", package_manager: "command", script: "make serve" })).toBe("make serve");
   });
 });

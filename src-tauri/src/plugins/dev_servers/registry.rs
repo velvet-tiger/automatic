@@ -50,10 +50,12 @@ pub fn find_config(project: &str, id: &str) -> Result<ServerConfig, String> {
 /// Create or update a server config. When `config.id` is empty, a new id is
 /// generated and the config is appended; otherwise the existing entry with
 /// a matching id is replaced.
+///
+/// A blank name is stored as empty, so the server is shown by its command
+/// line (`ServerConfig::display_name`) and stays in step if the command
+/// changes later.
 pub fn save_config(project: &str, mut config: ServerConfig) -> Result<ServerConfig, String> {
-    if config.name.trim().is_empty() {
-        return Err("Server name cannot be empty".into());
-    }
+    config.name = config.name.trim().to_string();
     if config.script.trim().is_empty() {
         return Err(match config.package_manager {
             PackageManager::Command => "Command cannot be empty".into(),
@@ -337,6 +339,19 @@ mod tests {
             let mut script = sample();
             script.script = String::new();
             assert_eq!(save_config("demo", script).unwrap_err(), "Script cannot be empty");
+        });
+    }
+
+    #[test]
+    fn save_keeps_a_blank_name_empty_so_the_command_shows() {
+        let tmp = tmp();
+        with_test_home(tmp.path().to_path_buf(), || {
+            let mut config = sample();
+            config.name = "  ".into();
+            let saved = save_config("demo", config).unwrap();
+            assert_eq!(saved.name, "");
+            assert_eq!(saved.display_name(), "npm run dev");
+            assert_eq!(list_configs("demo").unwrap()[0].name, "");
         });
     }
 
