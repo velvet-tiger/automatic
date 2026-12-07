@@ -293,7 +293,11 @@ export function SkillLibraryModal({
                 );
               })}
             {!loading && tab === "collections" && collectionRows.length === 0 && (
-              <p className="p-4 text-[12px] text-text-muted">No collections match.</p>
+              <p className="p-4 text-[12px] text-text-muted">
+                {needle
+                  ? "No collections match."
+                  : "No skill collections in your library. Skills imported from a repository are grouped here."}
+              </p>
             )}
             {!loading && tab === "collections" &&
               collectionRows.map(({ collection, inLibrary, toAdd }) => (
