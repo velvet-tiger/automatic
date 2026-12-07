@@ -10,30 +10,18 @@ const librarySkills = [
   { name: "gamma", sources: ["library"], has_resources: false },
 ];
 
-// "delta" is in the collection but not in the library. It must be skipped, never imported.
-const catalogue = [
-  {
-    id: "c1",
-    name: "Starter Pack",
-    slug: "starter",
-    description: "Starter skills",
-    author: { type: "provider", name: "Automatic" },
-    icon: null,
-    tags: [],
-    skills: [
-      { name: "alpha", display_name: "Alpha", description: "", source: "bundled", id: "alpha", kind: "bundled" },
-      { name: "beta", display_name: "Beta", description: "", source: "bundled", id: "beta", kind: "bundled" },
-      { name: "delta", display_name: "Delta", description: "", source: "bundled", id: "delta", kind: "bundled" },
-    ],
-    mcp_servers: [],
-    templates: [],
-  },
+// Skill collections group library skills by source, usually a GitHub
+// repository. "delta" is in the collection but not in the library. It must be
+// skipped, never imported. "gone/repo" names only deleted skills, so it is hidden.
+const skillCollections = [
+  { name: "acme/starter-skills", skills: ["alpha", "beta", "delta"] },
+  { name: "gone/repo", skills: ["omega"] },
 ];
 
 function setup(selected: string[] = []) {
   mockInvoke({
     get_skills: librarySkills,
-    search_collections: JSON.stringify(catalogue),
+    get_skill_collections: skillCollections,
     read_skill: "---\nname: alpha\n---\n\n# Alpha body\n",
   });
   const onAddMany = vi.fn();
@@ -87,13 +75,32 @@ describe("SkillLibraryModal", () => {
   it("adds only library skills from a collection and reports the rest", async () => {
     const { onAddMany } = setup(["alpha"]);
     await userEvent.click(await screen.findByRole("button", { name: /collections/i }));
-    await userEvent.click(await screen.findByText("Starter Pack"));
+    await userEvent.click(await screen.findByText("acme/starter-skills"));
 
     expect(await screen.findByText(/1 skill is not in your library and will be skipped/)).toBeInTheDocument();
     const addButton = screen.getByRole("button", { name: /Add 1 skill$/ });
     await userEvent.click(addButton);
     expect(onAddMany).toHaveBeenCalledWith(["beta"]);
     expect(onAddMany).not.toHaveBeenCalledWith(expect.arrayContaining(["delta"]));
+  });
+
+  it("lists skill collections, not Discover collections, and hides empty ones", async () => {
+    setup();
+    const tab = await screen.findByRole("button", { name: "Collections (1)" });
+    await userEvent.click(tab);
+    expect(await screen.findByText("acme/starter-skills")).toBeInTheDocument();
+    expect(screen.queryByText("gone/repo")).not.toBeInTheDocument();
+  });
+
+  it("finds a collection by the name of a skill in it", async () => {
+    setup();
+    await userEvent.click(await screen.findByRole("button", { name: /collections/i }));
+    await screen.findByText("acme/starter-skills");
+    await userEvent.type(screen.getByPlaceholderText(/search collections/i), "beta");
+    expect(screen.getByText("acme/starter-skills")).toBeInTheDocument();
+    await userEvent.clear(screen.getByPlaceholderText(/search collections/i));
+    await userEvent.type(screen.getByPlaceholderText(/search collections/i), "nomatch");
+    expect(screen.queryByText("acme/starter-skills")).not.toBeInTheDocument();
   });
 
   it("closes on Escape", async () => {
