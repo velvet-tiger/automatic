@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AgentIcon } from "../../../../components/AgentIcon";
 import {
-  AlertCircle, ChevronDown, FolderOpen, FolderSearch, Layers, LayoutGrid, Plus, RefreshCw, Search, Table2,
+  AlertCircle, ChevronDown, FolderOpen, FolderSearch, Layers, LayoutGrid, Plus, RefreshCw, Search, Settings, Table2,
 } from "lucide-react";
 import { isCheckFailed, isDrifted, isInSync, relativeTime } from "../helpers";
 import type { Project, ProjectDriftState, ProjectSummary } from "../types";
@@ -50,6 +50,8 @@ interface ProjectsOverviewProps {
   syncAllStatus?: "idle" | "syncing";
   /** When set, only show projects belonging to this group. */
   filterGroup?: string | null;
+  /** Opens a project group's settings page. Shown as a button when a group is selected (VEL-507). */
+  onOpenGroupSettings?: (groupName: string) => void;
 }
 
 /** Read-only on this machine, on its own or through a read-only parent folder. */
@@ -327,7 +329,7 @@ function GroupSectionHeader({
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-export function ProjectsOverview({ projects, summaries, projectsLoading, projectDetails, driftByProject, onSelect, onCreate, onFindProjects, onSyncAll, syncAllStatus, filterGroup = null }: ProjectsOverviewProps) {
+export function ProjectsOverview({ projects, summaries, projectsLoading, projectDetails, driftByProject, onSelect, onCreate, onFindProjects, onSyncAll, syncAllStatus, filterGroup = null, onOpenGroupSettings }: ProjectsOverviewProps) {
   const nameByKey = new Map(summaries.map((s) => [projectKeyOf(s), s.name] as const));
   const displayName = (key: string): string => nameByKey.get(key) ?? key;
   const labels = useMemo(() => projectLabels(summaries), [summaries]);
@@ -634,9 +636,21 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
     <div className="flex-1 h-full overflow-y-auto custom-scrollbar bg-bg-base">
       {/* Top bar */}
       <div className="px-6 py-3 border-b border-border-strong/40 flex items-center justify-between bg-bg-base/50 flex-shrink-0">
-        <span className="text-[13px] font-semibold text-text-muted tracking-wide uppercase">
-          {filterGroup === "__ungrouped__" ? "Other Projects" : filterGroup ? filterGroup : "Projects"}
-        </span>
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate text-[13px] font-semibold text-text-muted tracking-wide uppercase">
+            {filterGroup === "__ungrouped__" ? "Other Projects" : filterGroup ? filterGroup : "Projects"}
+          </span>
+          {/* "__ungrouped__" is the Other Projects view, not a group, so it has no settings. */}
+          {onOpenGroupSettings && filterGroup && filterGroup !== "__ungrouped__" && (
+            <button
+              onClick={() => onOpenGroupSettings(filterGroup)}
+              title={`Open the settings for ${filterGroup}`}
+              className={toolbarButton()}
+            >
+              <Settings size={TOOLBAR_ICON_SIZE} /> Group Settings
+            </button>
+          )}
+        </div>
         <div className="flex items-center gap-2">
           <div className="relative">
             <Search size={TOOLBAR_ICON_SIZE} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-text-muted" />

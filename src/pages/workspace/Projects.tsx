@@ -380,6 +380,7 @@ export default function Projects({
           onSyncAll={handleSyncAll}
           syncAllStatus={syncAllStatus}
           filterGroup={filterGroup}
+          onOpenGroupSettings={onNavigateToGroup}
         />
         <ProjectDiscoveryDialog
           isOpen={showDiscovery}
