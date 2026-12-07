@@ -52,7 +52,7 @@ interface ProjectsOverviewProps {
   onRefreshChecks?: () => void;
   /** True while a check of every project runs. */
   checksRunning?: boolean;
-  /** Epoch milliseconds when the last finished check of every project started, or null. */
+  /** Epoch milliseconds when the last check of every project finished, or null. */
   lastCheckedAt?: number | null;
   /** When set, only show projects belonging to this group. */
   filterGroup?: string | null;

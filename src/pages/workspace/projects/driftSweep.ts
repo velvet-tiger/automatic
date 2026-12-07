@@ -11,7 +11,8 @@ import type { ProjectDriftState } from "./types";
 export const DRIFT_SWEEP_INTERVAL_MS = 5 * 60_000;
 
 /**
- * Milliseconds until the next automatic sweep is due. Returns 0 when no sweep
+ * Milliseconds until the next automatic sweep is due, counted from when the
+ * last one finished. Returns 0 when no sweep
  * has finished yet, or when the interval has already passed.
  * `lastSweepAt` and `now` are epoch milliseconds.
  */
@@ -24,7 +25,7 @@ export function msUntilSweepDue(
   return Math.max(0, lastSweepAt + interval - now);
 }
 
-/** True when an automatic sweep may run now. */
+/** True when an automatic sweep may run now. `lastSweepAt` is when the last one finished. */
 export function isSweepDue(
   lastSweepAt: number | null,
   now: number,
@@ -44,4 +45,20 @@ export function projectsWithoutResult(
   readOnlyKeys: ReadonlySet<string>,
 ): string[] {
   return projects.filter((key) => !(key in results) && !readOnlyKeys.has(key));
+}
+
+/**
+ * `results` without entries for projects no longer in `projects`. Returns the
+ * same object when nothing was removed.
+ */
+export function resultsFor(
+  results: Record<string, ProjectDriftState>,
+  projects: readonly string[],
+): Record<string, ProjectDriftState> {
+  const keep = new Set(projects);
+  const stale = Object.keys(results).filter((key) => !keep.has(key));
+  if (stale.length === 0) return results;
+  const kept = { ...results };
+  for (const key of stale) delete kept[key];
+  return kept;
 }

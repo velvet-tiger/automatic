@@ -2,13 +2,13 @@ import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateA
 import { invoke } from "@tauri-apps/api/core";
 import type { DriftReport, ProjectDriftState } from "./types";
 import { driftChecked, driftCheckFailed } from "./helpers";
-import { isSweepDue, msUntilSweepDue, projectsWithoutResult } from "./driftSweep";
+import { isSweepDue, msUntilSweepDue, projectsWithoutResult, resultsFor } from "./driftSweep";
 
 /** Pause between two projects in a sweep, so a long list does not flood the backend. */
 const PAUSE_BETWEEN_CHECKS_MS = 200;
 
 /**
- * The last results and the start time of the last finished full sweep. Kept for the
+ * The last results and the time the last full sweep finished. Kept for the
  * life of the window, so opening the Workspace again shows the last answers
  * at once instead of "checking…", and the throttle holds across remounts.
  */
@@ -39,7 +39,7 @@ export interface DriftSweep {
   setDriftByProject: Dispatch<SetStateAction<Record<string, ProjectDriftState>>>;
   /** True while a full sweep runs. */
   sweeping: boolean;
-  /** Epoch milliseconds when the last finished full sweep started, or null. */
+  /** Epoch milliseconds when the last full sweep finished, or null. */
   lastSweepAt: number | null;
   /** Checks every project now, ignoring the throttle. */
   refresh: () => void;
@@ -96,19 +96,20 @@ export function useDriftSweep(projects: string[], readOnlyKeys: ReadonlySet<stri
           setDriftByProject((prev) => withoutKey(prev, key));
           continue;
         }
+        // A sync or save may write this project's result while the check
+        // runs. That result is newer than the reply, so the reply is dropped.
+        const before = cache.results[key];
+        const write = (state: ProjectDriftState) =>
+          setDriftByProject((prev) => (prev[key] === before ? { ...prev, [key]: state } : prev));
         try {
           const raw: string = await invoke("check_project_drift", { name: key });
           const report = JSON.parse(raw) as DriftReport;
-          if (isCurrent()) {
-            setDriftByProject((prev) => ({ ...prev, [key]: driftChecked(report.drifted) }));
-          }
+          if (isCurrent()) write(driftChecked(report.drifted));
         } catch (e) {
           // The check could not run, so the last answer may be out of date.
           // Replace it with the failure: the card then says the check failed
           // and why, never "in sync".
-          if (isCurrent()) {
-            setDriftByProject((prev) => ({ ...prev, [key]: driftCheckFailed(e) }));
-          }
+          if (isCurrent()) write(driftCheckFailed(e));
         }
         await new Promise((res) => setTimeout(res, PAUSE_BETWEEN_CHECKS_MS));
       }
@@ -122,15 +123,16 @@ export function useDriftSweep(projects: string[], readOnlyKeys: ReadonlySet<stri
     const generation = ++sweepGeneration.current;
     const isCurrent = () => mounted.current && sweepGeneration.current === generation;
     const { projects: keys, readOnlyKeys: readOnly } = latest.current;
-    const startedAt = Date.now();
     sweepRunning.current = true;
     setSweeping(true);
     try {
       // Only a sweep that reached every project counts, so a stopped one
-      // leaves the next sweep due. The interval runs from its start.
+      // leaves the next sweep due. The interval runs from its end, so a
+      // long sweep is never followed straight away by another.
       if (await checkProjects(keys, readOnly, isCurrent)) {
-        cache.lastSweepAt = startedAt;
-        setLastSweepAt(startedAt);
+        const finishedAt = Date.now();
+        cache.lastSweepAt = finishedAt;
+        setLastSweepAt(finishedAt);
       }
     } finally {
       if (isCurrent()) {
@@ -146,6 +148,12 @@ export function useDriftSweep(projects: string[], readOnlyKeys: ReadonlySet<stri
   const readOnlyKeyList = [...readOnlyKeys].sort().join("\n");
   useEffect(() => {
     if (projects.length === 0) return;
+    // Forget removed projects, so one added again under the same key is checked.
+    const kept = resultsFor(cache.results, projects);
+    if (kept !== cache.results) {
+      cache.results = kept;
+      setDriftByProject((prev) => resultsFor(prev, projects));
+    }
     if (isSweepDue(cache.lastSweepAt, Date.now())) {
       void sweepAll();
       return;

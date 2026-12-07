@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs } from "../../../test/tauriMock";
-import { DRIFT_SWEEP_INTERVAL_MS, isSweepDue, msUntilSweepDue, projectsWithoutResult } from "./driftSweep";
+import { DRIFT_SWEEP_INTERVAL_MS, isSweepDue, msUntilSweepDue, projectsWithoutResult, resultsFor } from "./driftSweep";
 import { clearDriftSweepCache, useDriftSweep } from "./useDriftSweep";
 import { driftChecked } from "./helpers";
 
@@ -11,7 +11,7 @@ describe("drift sweep throttle rules (VEL-505)", () => {
     expect(msUntilSweepDue(null, 1_000)).toBe(0);
   });
 
-  it("waits five minutes after the last sweep started", () => {
+  it("waits five minutes after the last sweep finished", () => {
     expect(DRIFT_SWEEP_INTERVAL_MS).toBe(300_000);
     expect(isSweepDue(0, DRIFT_SWEEP_INTERVAL_MS - 1)).toBe(false);
     expect(msUntilSweepDue(0, 60_000)).toBe(DRIFT_SWEEP_INTERVAL_MS - 60_000);
@@ -23,6 +23,12 @@ describe("drift sweep throttle rules (VEL-505)", () => {
     expect(
       projectsWithoutResult(["a", "b", "c", "d"], { a: driftChecked(false) }, new Set(["c"])),
     ).toEqual(["b", "d"]);
+  });
+
+  it("drops results for projects no longer listed, and keeps the object when none are", () => {
+    const results = { a: driftChecked(false), b: driftChecked(true) };
+    expect(resultsFor(results, ["a"])).toEqual({ a: driftChecked(false) });
+    expect(resultsFor(results, ["a", "b", "c"])).toBe(results);
   });
 });
 
@@ -146,6 +152,60 @@ describe("useDriftSweep (VEL-505)", () => {
     act(() => result.current.refresh());
     await settle();
     expect(checked()).toEqual(["a", "b", "a"]);
+  });
+
+  it("never lets an older reply overwrite a result a sync wrote while the check ran", async () => {
+    let answer: (raw: string) => void = () => undefined;
+    invokeMock.mockImplementation(
+      (cmd: string) =>
+        cmd === "check_project_drift"
+          ? new Promise<string>((resolve) => {
+              answer = resolve;
+            })
+          : Promise.resolve(undefined),
+    );
+    const { result } = renderHook(() => useDriftSweep(["a"], noReadOnly));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(checked()).toEqual(["a"]);
+    // The sync finishes and writes its result before the check replies.
+    act(() => result.current.setDriftByProject((prev) => ({ ...prev, a: driftChecked(false) })));
+    await act(async () => answer(JSON.stringify({ drifted: true, agents: [] })));
+    await settle();
+    expect(result.current.driftByProject).toEqual({ a: driftChecked(false) });
+  });
+
+  it("checks a project removed and added again under the same key", async () => {
+    const { rerender } = renderHook(({ projects }) => useDriftSweep(projects, noReadOnly), {
+      initialProps: { projects: ["a", "b"] },
+    });
+    await settle();
+    rerender({ projects: ["a"] });
+    await settle();
+    rerender({ projects: ["a", "b"] });
+    await settle();
+    expect(checked()).toEqual(["a", "b", "b"]);
+  });
+
+  it("counts the five minutes from when a long sweep finishes", async () => {
+    let calls = 0;
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd !== "check_project_drift") return Promise.resolve(undefined);
+      calls += 1;
+      // The first sweep's check takes two minutes.
+      return calls === 1
+        ? new Promise<string>((resolve) => setTimeout(() => resolve(JSON.stringify({ drifted: false })), 120_000))
+        : Promise.resolve(JSON.stringify({ drifted: false }));
+    });
+    renderHook(() => useDriftSweep(["a"], noReadOnly));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000 + DRIFT_SWEEP_INTERVAL_MS - 1_000);
+    });
+    expect(checked()).toEqual(["a"]);
+    await settle();
+    await settle();
+    expect(checked()).toEqual(["a", "a"]);
   });
 
   it("keeps results written directly, such as after a sync", async () => {
