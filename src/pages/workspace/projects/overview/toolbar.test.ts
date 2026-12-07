@@ -24,7 +24,7 @@ describe("projects overview toolbar classes (VEL-506)", () => {
 
   it("keeps a visible keyboard focus ring on every control", () => {
     for (const item of [TOOLBAR_FIELD, ...variants.map(toolbarButton), toolbarSegment(true), toolbarSegment(false)]) {
-      expect(classes(item)).toContain("focus-visible:ring-1");
+      expect(classes(item)).toContain("focus-visible:ring-2");
     }
   });
 

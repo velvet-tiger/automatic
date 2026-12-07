@@ -8,8 +8,11 @@
 /** Icon size, in pixels, for every icon in the top bar. */
 export const TOOLBAR_ICON_SIZE = 12;
 
+// ring-2 with an offset stays visible on the filled primary button and the
+// brand-bordered active toggle. outline-hidden (not outline-none) keeps a
+// focus indicator in forced-colors mode, where box-shadow rings are dropped.
 const FOCUS_RING =
-  "focus:outline-none focus-visible:ring-1 focus-visible:ring-brand/60";
+  "focus:outline-hidden focus-visible:ring-2 focus-visible:ring-brand/50 focus-visible:ring-offset-1 focus-visible:ring-offset-bg-base";
 
 const ITEM_BASE = `h-7 rounded-md border text-[12px] transition-colors ${FOCUS_RING}`;
 
