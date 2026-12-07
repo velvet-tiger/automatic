@@ -3,7 +3,8 @@
  * Automatic. Mirrors `src-tauri/src/agent_sessions/events.rs` and the
  * commands in `src-tauri/src/commands/agent_sessions.rs`.
  *
- * Behind the `agent_sessions` flag until it is released. See
+ * Shown only when the user ticks Settings > Workspace > Enable agents
+ * (`src/lib/agentSessionsSetting.ts`), a beta. See
  * automatic-meta/general/plans/harness/exploration.md.
  */
 import { invoke } from "@tauri-apps/api/core";

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { knownTabs, SECTION_LABELS, sectionForTab, shownSections } from "./sections";
 
 describe("sections", () => {
-  it("shows Workspace second, and only with the agent sessions flag", () => {
+  it("shows Workspace second, and only when agents are enabled", () => {
     expect(shownSections(true).map((s) => SECTION_LABELS[s])).toEqual([
       "Projects",
       "Workspace",
