@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   AGENT_SESSION_EVENT,
+  LIST_CHANGING_EVENTS,
   listAgents,
   listSessions,
   loadTranscript,
@@ -15,9 +16,6 @@ import {
 } from "../../../lib/agentSessions";
 import { loadProjectSummaries, projectKeyOf } from "../../../lib/projectIdentity";
 import type { ProjectOption } from "./NewSession";
-
-/** Events after which the session list is read again. */
-const LIST_CHANGING_EVENTS = new Set(["started", "userPrompt", "exited"]);
 
 /** What the Workspace sidebar and the session pane share. */
 export interface AgentSessionsState {
