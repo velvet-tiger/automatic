@@ -48,6 +48,12 @@ interface ProjectsOverviewProps {
   onFindProjects?: () => void;
   onSyncAll?: () => void;
   syncAllStatus?: "idle" | "syncing";
+  /** Checks every project for drift now, ignoring the 5-minute throttle. */
+  onRefreshChecks?: () => void;
+  /** True while a check of every project runs. */
+  checksRunning?: boolean;
+  /** Epoch milliseconds when the last finished check of every project started, or null. */
+  lastCheckedAt?: number | null;
   /** When set, only show projects belonging to this group. */
   filterGroup?: string | null;
   /** Opens a project group's settings page. Shown as a button when a group is selected (VEL-507). */
@@ -208,9 +214,21 @@ interface ProjectsHealthBarProps {
   driftByProject: Record<string, ProjectDriftState>;
   /** Optional label shown on the left (group name or "Projects"). */
   label?: string;
+  /** Runs the check now. The Refresh button is hidden without it. */
+  onRefresh?: () => void;
+  refreshing?: boolean;
+  lastCheckedAt?: number | null;
 }
 
-function ProjectsHealthBar({ projects, projectDetails, driftByProject, label }: ProjectsHealthBarProps) {
+function ProjectsHealthBar({
+  projects,
+  projectDetails,
+  driftByProject,
+  label,
+  onRefresh,
+  refreshing = false,
+  lastCheckedAt = null,
+}: ProjectsHealthBarProps) {
   if (projects.length === 0) return null;
 
   const total = projects.length;
@@ -278,6 +296,22 @@ function ProjectsHealthBar({ projects, projectDetails, driftByProject, label }: 
           <span>{total - fullyConfigured} unconfigured</span>
         )}
       </div>
+
+      {onRefresh && (
+        <button
+          onClick={onRefresh}
+          disabled={refreshing}
+          title={
+            lastCheckedAt === null
+              ? "Check every project for changes now"
+              : `Last checked at ${new Date(lastCheckedAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}. Check every project for changes now.`
+          }
+          className={`${toolbarButton()} ml-auto`}
+        >
+          <RefreshCw size={TOOLBAR_ICON_SIZE} className={refreshing ? "animate-spin" : ""} />
+          {refreshing ? "Checking…" : "Refresh"}
+        </button>
+      )}
     </div>
   );
 }
@@ -329,7 +363,7 @@ function GroupSectionHeader({
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-export function ProjectsOverview({ projects, summaries, projectsLoading, projectDetails, driftByProject, onSelect, onCreate, onFindProjects, onSyncAll, syncAllStatus, filterGroup = null, onOpenGroupSettings }: ProjectsOverviewProps) {
+export function ProjectsOverview({ projects, summaries, projectsLoading, projectDetails, driftByProject, onSelect, onCreate, onFindProjects, onSyncAll, syncAllStatus, onRefreshChecks, checksRunning = false, lastCheckedAt = null, filterGroup = null, onOpenGroupSettings }: ProjectsOverviewProps) {
   const nameByKey = new Map(summaries.map((s) => [projectKeyOf(s), s.name] as const));
   const displayName = (key: string): string => nameByKey.get(key) ?? key;
   const labels = useMemo(() => projectLabels(summaries), [summaries]);
@@ -737,6 +771,9 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
           projectDetails={projectDetails}
           driftByProject={driftByProject}
           label={filterGroup === "__ungrouped__" ? "Other Projects" : filterGroup ? filterGroup : "Projects"}
+          onRefresh={onRefreshChecks}
+          refreshing={checksRunning}
+          lastCheckedAt={lastCheckedAt}
         />
       )}
 

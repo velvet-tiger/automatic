@@ -11,6 +11,8 @@ import { renderProjects } from "../../test/renderProjects";
 import Projects, { addProjectsToGroup } from "./Projects";
 import { screen, waitFor, act, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { clearDriftSweepCache } from "./projects/useDriftSweep";
+import { DRIFT_SWEEP_INTERVAL_MS } from "./projects/driftSweep";
 
 // Minimal Project shape (only fields the overview/editor read at render time)
 function emptyProject(name: string) {
@@ -109,6 +111,7 @@ describe("Projects — characterization", () => {
   beforeEach(() => {
     resetInvokeMock();
     localStorage.clear();
+    clearDriftSweepCache();
   });
 
   it("B1: list renders project names from get_project_summaries", async () => {
@@ -418,10 +421,12 @@ describe("Projects — characterization", () => {
         );
         renderProjects();
         expect(await screen.findByText("Check failed")).toBeInTheDocument();
+        // Let the first sweep finish, so the next one is scheduled.
+        await screen.findByRole("button", { name: "Refresh" });
         driftFails = false;
-        // The sweep runs every 60 seconds.
+        // The sweep runs again once the throttle interval has passed.
         await act(async () => {
-          await vi.advanceTimersByTimeAsync(60_000);
+          await vi.advanceTimersByTimeAsync(DRIFT_SWEEP_INTERVAL_MS);
         });
       } finally {
         vi.useRealTimers();
@@ -547,6 +552,53 @@ describe("Projects — characterization", () => {
         ).toBe(true),
       );
       expect(await screen.findByText(/Failed to adopt custom skill/)).toBeInTheDocument();
+    });
+  });
+
+  describe("drift check throttle (VEL-505)", () => {
+    const driftCalls = () => invokeMock.mock.calls.filter((c) => c[0] === "check_project_drift").length;
+
+    it("B19: reopening the Workspace within 5 minutes shows the last results without checking again", async () => {
+      mockInvoke(
+        baselineRoutes({
+          get_project_summaries: [summary("alpha"), summary("beta")],
+          check_project_drift: JSON.stringify({ drifted: false, agents: [] }),
+        }),
+      );
+      const first = renderProjects();
+      await waitFor(() => expect(screen.getByText("2 synced")).toBeInTheDocument());
+      await waitFor(() => expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled());
+      const callsAfterFirstVisit = driftCalls();
+      expect(callsAfterFirstVisit).toBe(2);
+      first.unmount();
+
+      renderProjects();
+      // The cached results show at once, with nothing left "checking".
+      expect(await screen.findByText("2 synced")).toBeInTheDocument();
+      expect(screen.queryByText(/checking…/)).toBeNull();
+      await waitFor(() => expect(invokeMock.mock.calls.some((c) => c[0] === "read_project")).toBe(true));
+      expect(driftCalls()).toBe(callsAfterFirstVisit);
+    });
+
+    it("B20: Refresh checks every project at once and shows that it is busy", async () => {
+      let drifted = false;
+      mockInvoke(
+        baselineRoutes({
+          get_project_summaries: [summary("alpha")],
+          check_project_drift: () => JSON.stringify({ drifted, agents: [] }),
+        }),
+      );
+      renderProjects();
+      expect(await screen.findByText("Synced")).toBeInTheDocument();
+      // Wait for the first sweep to end: the button reads Checking… until then.
+      const refresh = await screen.findByRole("button", { name: "Refresh" });
+      expect(refresh).toBeEnabled();
+
+      drifted = true;
+      await userEvent.click(refresh);
+      expect(screen.getByRole("button", { name: "Checking…" })).toBeDisabled();
+      expect(await screen.findByText("Drifted")).toBeInTheDocument();
+      await waitFor(() => expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled());
     });
   });
 
