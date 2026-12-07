@@ -1,0 +1,161 @@
+/**
+ * The Agent Sessions page: the trust review before a folder's first session,
+ * the setup notice, opening a saved session and resuming it.
+ */
+import { describe, it, expect, beforeEach } from "vitest";
+import { mockInvoke, resetInvokeMock, invokeMock, type InvokeRoute } from "../../test/tauriMock";
+import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import AgentSessions from "./AgentSessions";
+import type { AgentSetup, FolderTrust, SavedEvent, SessionSummary } from "../../lib/agentSessions";
+
+const SESSION_ID = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+
+const ready = (agent: "claude" | "codex", label: string): AgentSetup => ({
+  agent,
+  label,
+  state: "ready",
+  version: "1.0.0",
+  message: null,
+  fix: null,
+});
+
+const summary = (over: Partial<SessionSummary> = {}): SessionSummary => ({
+  id: SESSION_ID,
+  agent: "claude",
+  project: "key-app",
+  folder: "/work/app",
+  title: "Fix the build",
+  agentSessionId: "cli-1",
+  startedAt: "2026-12-07T00:00:00Z",
+  updatedAt: "2026-12-07T00:00:00Z",
+  running: false,
+  ...over,
+});
+
+const transcript: SavedEvent[] = [
+  { seq: 1, event: { type: "userPrompt", text: "Fix the build" } },
+  { seq: 2, event: { type: "messageChunk", text: "Done, the build passes." } },
+  { seq: 3, event: { type: "exited", code: 0 } },
+];
+
+function routes(over: Record<string, InvokeRoute> = {}): Record<string, InvokeRoute> {
+  return {
+    agent_session_list_agents: [ready("claude", "Claude Code"), ready("codex", "Codex")],
+    agent_session_list: [],
+    get_project_summaries: [{ name: "App", local_key: "key-app", directory: "/work/app" }],
+    agent_session_transcript: transcript,
+    ...over,
+  };
+}
+
+function callsTo(command: string) {
+  return invokeMock.mock.calls.filter(([cmd]) => cmd === command);
+}
+
+describe("AgentSessions", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+  });
+
+  it("asks to trust a folder, listing its own settings, before the first session", async () => {
+    const untrusted: FolderTrust = {
+      folder: "/work/app",
+      trusted: false,
+      fingerprint: "fp-1",
+      settings: [
+        { file: ".mcp.json", kind: "mcpServer", detail: "github: npx gh", addedByAutomatic: false },
+        { file: ".claude/settings.json", kind: "allowedTool", detail: "Runs without asking: Bash(*)", addedByAutomatic: false },
+        { file: ".claude/settings.json", kind: "hook", detail: "On Stop: ./ours.sh", addedByAutomatic: true },
+      ],
+    };
+    let sessions: SessionSummary[] = [];
+    mockInvoke(
+      routes({
+        agent_session_folder_trust: untrusted,
+        agent_session_start: () => {
+          sessions = [summary({ running: true })];
+          return SESSION_ID;
+        },
+        agent_session_list: () => sessions,
+        agent_session_transcript: [],
+      }),
+    );
+    render(<AgentSessions />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Start session/ }));
+    expect(await screen.findByText("Trust this folder?")).toBeTruthy();
+    expect(screen.getByText("Runs without asking: Bash(*)")).toBeTruthy();
+    expect(screen.getByText("github: npx gh")).toBeTruthy();
+    expect(screen.getByText(/Added by Automatic: 1 hook/)).toBeTruthy();
+    expect(callsTo("agent_session_start")).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: /Trust and start/ }));
+    await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
+    expect(callsTo("agent_session_trust_folder")[0][1]).toEqual({ project: "key-app", fingerprint: "fp-1" });
+    expect(await screen.findByRole("button", { name: /End session/ })).toBeTruthy();
+  });
+
+  it("starts at once in a trusted folder", async () => {
+    mockInvoke(
+      routes({
+        agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] },
+        agent_session_start: SESSION_ID,
+      }),
+    );
+    render(<AgentSessions />);
+    fireEvent.click(await screen.findByRole("button", { name: /Start session/ }));
+    await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
+    expect(screen.queryByText("Trust this folder?")).toBeNull();
+    expect(callsTo("agent_session_trust_folder")).toHaveLength(0);
+  });
+
+  it("shows the fix for a signed-out agent and keeps Start off", async () => {
+    mockInvoke(
+      routes({
+        agent_session_list_agents: [
+          {
+            agent: "claude",
+            label: "Claude Code",
+            state: "signedOut",
+            version: "2.1.332",
+            message: "Claude Code is not signed in.",
+            fix: "claude auth login",
+          },
+        ],
+      }),
+    );
+    render(<AgentSessions />);
+    expect(await screen.findByText("Claude Code is not signed in.")).toBeTruthy();
+    expect(screen.getByText("claude auth login")).toBeTruthy();
+    const start = screen.getByRole("button", { name: /Start session/ }) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+  });
+
+  it("opens a saved session from its transcript and resumes it", async () => {
+    mockInvoke(routes({ agent_session_list: [summary()] }));
+    render(<AgentSessions />);
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    expect(await screen.findByText("Done, the build passes.")).toBeTruthy();
+    expect(screen.getByText("The session has ended.")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Resume/ }));
+    await waitFor(() => expect(callsTo("agent_session_resume")).toHaveLength(1));
+    expect(callsTo("agent_session_resume")[0][1]).toEqual({ sessionId: SESSION_ID });
+  });
+
+  it("shows why a resume failed and lets the user try again", async () => {
+    mockInvoke(
+      routes({
+        agent_session_list: [summary()],
+        agent_session_resume: () => {
+          throw new Error("Trust the folder '/work/app' before starting a session there");
+        },
+      }),
+    );
+    render(<AgentSessions />);
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Resume/ }));
+    expect(await screen.findByText(/Trust the folder/)).toBeTruthy();
+    await waitFor(() => expect((screen.getByRole("button", { name: /Resume/ }) as HTMLButtonElement).disabled).toBe(false));
+  });
+});

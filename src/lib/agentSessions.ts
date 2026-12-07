@@ -3,7 +3,7 @@
  * Automatic. Mirrors `src-tauri/src/agent_sessions/events.rs` and the
  * commands in `src-tauri/src/commands/agent_sessions.rs`.
  *
- * Spike, behind the `agent_sessions` flag. See
+ * Behind the `agent_sessions` flag until it is released. See
  * automatic-meta/general/plans/harness/exploration.md.
  */
 import { invoke } from "@tauri-apps/api/core";
@@ -74,6 +74,7 @@ export interface PermissionOption {
 export type SessionEvent =
   | { type: "started"; agentSessionId: string; model: string | null }
   | { type: "turnStarted" }
+  | { type: "userPrompt"; text: string }
   | { type: "messageChunk"; text: string }
   | { type: "thoughtChunk"; text: string }
   | { type: "toolCall"; toolCallId: string; name: string; title: string }
@@ -98,7 +99,30 @@ export type SessionEvent =
 
 export interface SessionEventPayload {
   sessionId: string;
+  /** Increases by one per event in a session, across resumes. */
+  seq: number;
   event: SessionEvent;
+}
+
+/** One event as saved in a session's transcript. */
+export interface SavedEvent {
+  seq: number;
+  event: SessionEvent;
+}
+
+/** A saved session. Mirrors `SessionSummary` in `commands/agent_sessions.rs`. */
+export interface SessionSummary {
+  id: string;
+  agent: AgentId;
+  /** The project's local key or name. */
+  project: string;
+  folder: string;
+  title: string | null;
+  /** The CLI's own id. A session without one cannot be resumed. */
+  agentSessionId: string | null;
+  startedAt: string;
+  updatedAt: string;
+  running: boolean;
 }
 
 // ── Commands ─────────────────────────────────────────────────────────────────
@@ -138,9 +162,19 @@ export function stopSession(sessionId: string): Promise<void> {
   return invoke<void>("agent_session_stop", { sessionId });
 }
 
-/** End every running session, including ones this page lost track of. */
-export function stopAllSessions(): Promise<void> {
-  return invoke<void>("agent_session_stop_all");
+/** Continue a saved session that is not running. */
+export function resumeSession(sessionId: string): Promise<void> {
+  return invoke<void>("agent_session_resume", { sessionId });
+}
+
+/** Every saved session, most recently used first. */
+export function listSessions(): Promise<SessionSummary[]> {
+  return invoke<SessionSummary[]>("agent_session_list");
+}
+
+/** A session's saved events, in order. */
+export function loadTranscript(sessionId: string): Promise<SavedEvent[]> {
+  return invoke<SavedEvent[]>("agent_session_transcript", { sessionId });
 }
 
 // ── Transcript state ─────────────────────────────────────────────────────────
@@ -188,11 +222,6 @@ export const EMPTY_SESSION: SessionView = {
   permissions: [],
 };
 
-/** Add the user's own prompt to the transcript. */
-export function withUserPrompt(view: SessionView, text: string): SessionView {
-  return { ...view, entries: [...view.entries, { kind: "user", text }] };
-}
-
 /**
  * Apply one session event to the view. Pure: returns a new view.
  * Text and thought chunks join the entry before them when it is the same
@@ -201,7 +230,10 @@ export function withUserPrompt(view: SessionView, text: string): SessionView {
 export function applyEvent(view: SessionView, event: SessionEvent): SessionView {
   switch (event.type) {
     case "started":
-      return { ...view, model: event.model };
+      // A resumed session starts again after its earlier end.
+      return { ...view, model: event.model, exited: false };
+    case "userPrompt":
+      return { ...view, entries: [...view.entries, { kind: "user", text: event.text }] };
     case "turnStarted":
       return { ...view, turnActive: true };
     case "messageChunk":
@@ -274,4 +306,107 @@ function appendText(entries: TranscriptEntry[], kind: "assistant" | "thought", t
 function turnEndNotice(stop: "cancelled" | "failed", message: string | null): TranscriptEntry {
   if (stop === "cancelled") return { kind: "notice", tone: "info", text: "Stopped." };
   return { kind: "notice", tone: "error", text: message ?? "The turn failed." };
+}
+
+// ── Following one session ────────────────────────────────────────────────────
+
+/**
+ * The page's view of one session. Live events can arrive while its saved
+ * transcript is still loading, so they wait in `buffer`. Once loaded, an
+ * event applies only if its `seq` is past the last one applied, so the
+ * overlap between the transcript and the live events counts once.
+ */
+export interface SessionFeed {
+  sessionId: string;
+  loaded: boolean;
+  lastSeq: number;
+  buffer: SessionEventPayload[];
+  view: SessionView;
+}
+
+export function newFeed(sessionId: string): SessionFeed {
+  return { sessionId, loaded: false, lastSeq: 0, buffer: [], view: EMPTY_SESSION };
+}
+
+function applyNumbered(feed: SessionFeed, seq: number, event: SessionEvent): SessionFeed {
+  if (seq <= feed.lastSeq) return feed;
+  return { ...feed, lastSeq: seq, view: applyEvent(feed.view, event) };
+}
+
+/** Apply the saved transcript, then every buffered live event after it. */
+export function withTranscript(feed: SessionFeed, saved: SavedEvent[]): SessionFeed {
+  const fromSaved = saved.reduce((f, e) => applyNumbered(f, e.seq, e.event), feed);
+  const fromBuffer = [...feed.buffer]
+    .sort((a, b) => a.seq - b.seq)
+    .reduce((f, p) => applyNumbered(f, p.seq, p.event), fromSaved);
+  return { ...fromBuffer, loaded: true, buffer: [] };
+}
+
+/** Take one live event. Events for other sessions leave the feed as it is. */
+export function withLiveEvent(feed: SessionFeed, payload: SessionEventPayload): SessionFeed {
+  if (payload.sessionId !== feed.sessionId) return feed;
+  if (!feed.loaded) return { ...feed, buffer: [...feed.buffer, payload] };
+  return applyNumbered(feed, payload.seq, payload.event);
+}
+
+// ── Folder trust ─────────────────────────────────────────────────────────────
+
+export type SettingTone = "danger" | "warning" | "neutral";
+
+/** A short label and a tone for one kind of folder setting. */
+export function settingLabel(kind: SettingKind): { label: string; tone: SettingTone } {
+  switch (kind) {
+    case "hook":
+      return { label: "Runs a command", tone: "danger" };
+    case "helper":
+      return { label: "Runs a command", tone: "danger" };
+    case "allowedTool":
+      return { label: "Skips approval", tone: "danger" };
+    case "permissionMode":
+      return { label: "Changes approvals", tone: "danger" };
+    case "providerSwitch":
+      return { label: "Changes billing", tone: "danger" };
+    case "mcpServer":
+      return { label: "Starts a server", tone: "warning" };
+    case "env":
+      return { label: "Sets a variable", tone: "warning" };
+    case "unreadable":
+      return { label: "Could not read", tone: "warning" };
+    case "other":
+      return { label: "Other settings", tone: "neutral" };
+  }
+}
+
+/**
+ * The folder's own settings, and the ones Automatic's sync wrote, which are
+ * shown apart. Most riskful first, in the order found within a tone.
+ */
+export function splitTrustSettings(settings: RepoSetting[]): { own: RepoSetting[]; automatic: RepoSetting[] } {
+  const rank: Record<SettingTone, number> = { danger: 0, warning: 1, neutral: 2 };
+  const own = settings
+    .filter((s) => !s.addedByAutomatic)
+    .map((s, i) => ({ s, i }))
+    .sort((a, b) => rank[settingLabel(a.s.kind).tone] - rank[settingLabel(b.s.kind).tone] || a.i - b.i)
+    .map(({ s }) => s);
+  return { own, automatic: settings.filter((s) => s.addedByAutomatic) };
+}
+
+/** The files a folder's settings came from, each once, in order. */
+export function settingFiles(settings: RepoSetting[]): string[] {
+  return [...new Set(settings.map((s) => s.file))];
+}
+
+// ── Labels ───────────────────────────────────────────────────────────────────
+
+/** "just now", "5 min ago", "3 h ago", "yesterday", or a date. */
+export function whenLabel(iso: string, now: Date = new Date()): string {
+  const then = new Date(iso);
+  const minutes = Math.floor((now.getTime() - then.getTime()) / 60_000);
+  if (Number.isNaN(minutes)) return "";
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  if (hours < 48) return "yesterday";
+  return then.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
