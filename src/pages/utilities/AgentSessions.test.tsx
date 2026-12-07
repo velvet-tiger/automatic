@@ -266,6 +266,24 @@ describe("AgentSessions", () => {
     expect(callsTo("agent_session_list_agents")).toHaveLength(1);
   });
 
+  it("lists a project added after the section first opened", async () => {
+    let summaries = [{ name: "App", local_key: "key-app", directory: "/work/app" }];
+    mockInvoke(routes({ get_project_summaries: () => summaries }));
+    const { rerender } = render(page());
+    await screen.findByRole("option", { name: "App" });
+
+    // Added in the Projects page while the section is open.
+    summaries = [...summaries, { name: "Site", local_key: "key-site", directory: "/work/site" }];
+    window.dispatchEvent(new CustomEvent("project-added", { detail: { name: "Site", local_key: "key-site" } }));
+    expect(await screen.findByRole("option", { name: "Site" })).toBeTruthy();
+
+    // Registered by an agent, which sends no event: seen on the next visit.
+    summaries = [...summaries, { name: "Docs", local_key: "key-docs", directory: "/work/docs" }];
+    rerender(page(false));
+    rerender(page(true));
+    expect(await screen.findByRole("option", { name: "Docs" })).toBeTruthy();
+  });
+
   it("starts a new line on Shift+Enter instead of sending", async () => {
     mockInvoke(routes({ agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] } }));
     render(page());
