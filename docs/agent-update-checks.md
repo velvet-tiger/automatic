@@ -12,25 +12,83 @@ Global MCP discovery paths were corrected 2026-08-26.
 
 | Agent | Last checked | Findings |
 |---|---|---|
-| Claude Code | 2026-11-15 | v2.1.321 to v2.1.325 (Nov 9-13): `.mcp.json` approvals match exact server name, `subagentStatusLine` removed, plugin `agent` setting deprecated, sandbox refuses writes to `.claude` config in added dirs. Automatic writes no approval entries or plugin `agent`. No relevant change.
-| Codex CLI | 2026-11-15 | rust-v0.167.1 to v0.169.0 (Nov 10-13): `codex exec` ignores project config and MCP in untrusted folders (#60041), `multi_agent` flag deprecated for `agents.enabled`. Behavioral, VEL-424. Automatic writes neither flag.
-| Cursor | 2026-11-15 | No changelog entries after Nov 6. No relevant change.
-| Kiro | 2026-11-15 | CLI 3.2.0 to 3.3.0, IDE 1.4.154/1.4.178 (Nov 10-12): MCP sign-in without an `oauth` block, workspace `cli.json` compaction override, V2-to-V3 allow-rule fix. VEL-400 still covers V3. No new divergence.
-| Gemini CLI | 2026-11-15 | v0.68.0 stable, v0.69.0-preview.0 (Nov 10): `SubagentStop` mapping in hook migrate only. No relevant change.
-| GitHub Copilot | 2026-11-15 | VS Code 1.146 (Nov 11): `.vscode/mcp.json` is Local-harness only, deprecated, removal Feb 2027; native destinations are workspace-root `.mcp.json` and `~/.copilot/mcp-config.json` (`mcpServers`). Behavioral, VEL-423. Copilot changelog Nov 9-13: models and seats only.
-| Cline | 2026-11-15 | No releases since Oct 26. MCP docs unchanged (global file only). No relevant change.
-| Kilo Code | 2026-11-15 | Only JetBrains v7.2.1 release candidates since v7.8.28. No relevant change.
-| Junie | 2026-11-15 | Docs index returned an empty page again; release notes and MCP page not read. Unverified.
-| Kimi Code | 2026-11-15 | 2.5.3 (Nov 10), 2.6.0 (Nov 12): Windows stdio fix, persisted permission rules in `.kimi-code/local.toml`. `.kimi-code/mcp.json` + `mcpServers` confirmed. No relevant change.
-| Warp | 2026-11-15 | No changelog entries after 2026.11.05. No relevant change.
-| Goose | 2026-11-15 | v1.58.0 to v1.59.1 (Nov 9-14): GDK hook operations, deferred MCP tools, subagent resume. Docs pages read do not show the config reference. No relevant change.
-| OpenCode | 2026-11-15 | v2.2.7, v2.3.0 (Nov 10-13): subagents run in background by default, experimental `mcp_events` flag, MCP OAuth refresh fixes. No config change. No relevant change.
-| Droid | 2026-11-15 | CLI/Desktop v1.6.0 to v1.12.0 (Nov 7-14): hook result semantics unified, invalid hook entries no longer disable the file, custom Droid fixes. No path or key changes. No relevant change.
-| Antigravity | 2026-11-15 | CLI 1.5.4 to 1.5.9 (Nov 10-14): hook input gains `hookEventName`/`cwd`/`toolCall.id`, Stop `continuation_active`, default Agent Mode Auto, MCP header redirect fix. No path change. No relevant change.
-| Z Code | 2026-11-15 | 3.18.2 (Nov 13): subagent description fix, new settings toggles. No MCP, skills or rules change. No relevant change.
-| ThinkRail | 2026-11-15 | v0.4.0 (Nov 12), 0.5.0 nightlies: other agents' skills now opt-in, skill_search. Automatic writes `.pi/skills/` via Pi, unaffected. No relevant change.
-| Pi | 2026-11-15 | No `pi-mcp-adapter` release since v7.0.1; Nov 11 commit fixes runtime-registered server discovery. No relevant change.
-| Zed | 2026-11-15 | v1.28.1 (Nov 11), v1.29.1-pre: external agents get user MCP servers, remote project skill fixes. No `context_servers` change. No relevant change.
+| Claude Code | 2026-12-06 | 2.1.333 to 2.1.337 (Nov 30 to Dec 4): `Interrupt` hook event (2.1.335) missing from `CLAUDE_CODE_EVENTS`. Gap, VEL-604. Also `built_in` in hook MCP details, skill `background:` frontmatter, docs call SSE deprecated. No other action.
+| Codex CLI | 2026-12-06 | rust-v0.173.0 (Dec 2), rust-v0.174.0 (Dec 4), note-less alphas: hook `onFailure: block`, shared MCP connections, config-server OAuth discovery. Older: `PreModelRequest`/`PostModelRequest` (0.171.0) missing from `CODEX_SUPPORTED_EVENTS`. Gap, VEL-605. Docs now at learn.chatgpt.com.
+| Cursor | 2026-12-06 | No changelog entries after Nov 6. Docs now redirect to docs.grok.com (Grok Build). `.cursor/` paths still documented, `.grok/` paths and a Grok Build TUI added. Gap and stale links, VEL-606.
+| Kiro | 2026-12-06 | CLI 3.7 (Nov 27, missed last run): hook can stop a prompt, skills from MCP servers. IDE 1.6.8 to 1.6.42, CLI 3.8.1 (Dec 1-4): reviewer `REVIEW.md`/`REVIEW_RULES.yaml`, stricter MCP install links. Automatic writes no Kiro hooks. No relevant change.
+| Gemini CLI | 2026-12-06 | v0.72.0, v0.73.0-preview.2, nightlies (Nov 30 to Dec 6): MCP OAuth origin check, hook command name normalisation. No relevant change.
+| GitHub Copilot | 2026-12-06 | VS Code 1.149 (Dec 2): Local harness deprecation restated. Changelog Nov 30, Dec 4: GitHub OAuth app token rules only. MCP reference unchanged. No relevant change.
+| Cline | 2026-12-06 | No release since Nov 26. Docs say a remote entry without `type` defaults to legacy SSE (covered by VEL-478). No relevant change.
+| Kilo Code | 2026-12-06 | Releases up to v7.8.43 (Dec 3): autocomplete removed; JetBrains rc.10 permission migration fixes. No relevant change. VEL-483 open.
+| Junie | 2026-12-06 | No plugin build after Nov 18. All docs relabelled Dec 4 with no per-page change marks. Docs now name OAuth keys (`clientId`, `callbackPort`, `useHostedCallback`) for VEL-461, and EAP hooks in `~/.junie/config.json` (project hooks ignored by default) for VEL-479. No new ticket.
+| Kimi Code | 2026-12-06 | CLI 2.9.0, Desktop 1.6.0 (Dec 3): MCP tools load on demand by default, managed policy, hook fixes. Behavioral, no action.
+| Warp | 2026-12-06 | 2026.12.03: Factory worker skill and hook loading fixes. No relevant change.
+| Goose | 2026-12-06 | v1.62.0 (Dec 4, empty notes): project-scope agent creation under `.agents/agents` disabled (#12104). Automatic writes no Goose sub-agents. No relevant change.
+| OpenCode | 2026-12-06 | v2.4.3 to v2.4.5 (Nov 29 to Dec 4): optional agent `name` frontmatter, MCP skills approval, `mcp_resilience` flag removed, `~/.config/opencode/.opencode` loads. Docs show V2 `mcp.servers`; migrate-v1 confirms the V1 `mcp.<name>` shape still loads. No relevant change.
+| Droid | 2026-12-06 | v1.24.0 to v1.28.0 (Dec 1-4): PreCompact hook output guides compaction, MCP sign-in fixes, skills in repo folders. Docs moved to docs.factory.com. No relevant change. VEL-481, VEL-491 open.
+| Antigravity | 2026-12-06 | App v2.37.0, v2.38.0 (Nov 30, Dec 3): fixes for dropped MCP servers and hook confirmation bypass. MCP docs unchanged. No relevant change. VEL-480 open.
+| Z Code | 2026-12-06 | 4.1.2 (Dec 1): MCP shared-process toggle, background sub-agents. Docs: `.zcode` config beats `.agents/mcp.json` in the same scope, which matches `zcode.rs`. No relevant change.
+| ThinkRail | 2026-12-06 | v0.6.0-nightly.1 to .5 (Nov 28 to Dec 2): bundled host skills, sub-agent model aliases. Nightly only. No action.
+| Pi | 2026-12-06 | pi v1.8.0 (Dec 3): `$schema`, `protocol`, user-level `auth` key, Windows embedded-args quoting. SSE still rejected, matching `pi.rs`. No `pi-mcp-adapter` change since Nov 21. No relevant change.
+| Zed | 2026-12-06 | v1.31.0 (Dec 2), v1.32.0-pre: remote-host `~/.agents/skills` loading. No `context_servers` change. No relevant change.
+
+## Run 2026-12-06 (window 2026-11-29 to 2026-12-06)
+
+Tickets: **VEL-604** (new, Claude Code `Interrupt` hook event, Low), **VEL-605** (new, Codex `PreModelRequest`/`PostModelRequest` and `onFailure`, Low), **VEL-606** (new, Cursor docs moved to Grok Build, Low). The Codex model request events date from 0.171.0 (Nov 20) and are an older mismatch found while checking.
+
+Comment candidates, not posted because this routine only creates tickets: **VEL-461** (Junie docs now name `oauth.clientId`, `oauth.callbackPort`, `useHostedCallback`), **VEL-479** (Junie EAP hooks in `~/.junie/config.json`, project hooks ignored by default), **VEL-400** (Kiro CLI 3.7 hook can stop a prompt), **VEL-496** (skills over MCP in Kiro CLI 3.7 and OpenCode 2.4.3/2.4.4).
+
+## Spec corrections needed, 2026-12-06
+
+- `automatic-meta/general/agents/cursor.md` and the task source list: Cursor docs are now at `docs.grok.com/build/agents-window/` (VEL-606).
+- `automatic-meta/general/agents/junie.md`: record OAuth keys and the EAP hooks location.
+- Task source list: Codex docs are at `learn.chatgpt.com/docs`; Droid docs at `docs.factory.com`; Goose releases at `aaif-goose/goose`; Z Code changelog at `zcode.z.ai/en/changelog`; Pi MCP docs at `earendil-works/pi` `packages/coding-agent/docs/mcp.md`.
+
+## Sources unreachable or limited, 2026-12-06
+
+- Research used `gh api` release bodies, the raw Claude Code CHANGELOG, raw docs source where available (OpenCode, Pi, VS Code), and WebFetch summaries elsewhere. Key claims were re-checked by grep against code and raw pages.
+- Not read or truncated: Claude Code docs pages past 100K, Codex alphas (no notes) and some release pages (HTTP 502), Antigravity CLI/SDK/IDE changelog sections, Droid changelog past 100K (in-window entries were in the first part), Copilot "November 2026 releases" post body, goose-docs.ai config syntax, Kilo docs (no file paths shown), Cline docs repo.
+- Junie docs carry one uniform 2026-12-04 date, so no page change could be dated.
+- agent-config.com Week 49 (Nov 30) items predate this window and were covered by the last run.
+
+## Run 2026-11-29 (window 2026-11-22 to 2026-11-29)
+
+Tickets: **VEL-478** (new, Cline `http` vs `streamableHttp`, Medium), **VEL-479** (new, Junie loads `.agents/commands/` as subagents, Medium), **VEL-480** (new, Antigravity SSE and `url` handling, Low), **VEL-481** (new, Droid SSE rewritten as `http`, Low), **VEL-482** (new, Claude Code `PreSkillShellCommand`, Low), **VEL-483** (new, Kilo/OpenCode `cwd` dropped, Low). VEL-478, VEL-480 and VEL-481 are older mismatches found while checking, not changes from this window.
+
+Comment candidates, not posted because this routine only creates tickets: **VEL-400** (Kiro CLI 3.6.0 adds V3 `SubagentStop` hook), **VEL-166** (Z Code 4.0.0 `/workflow` prompting).
+
+## Spec corrections needed, 2026-11-29
+
+- `automatic-meta/general/agents/junie.md`: native skills, subagents, commands and EAP hooks are now documented (VEL-479).
+- `automatic-meta/general/agents/antigravity.md` and the `antigravity.rs` doc comment: `~/.agents/skills` global discovery, `url` alias, SSE unsupported (VEL-480).
+- `automatic-meta/general/agents/droid.md`: record `sse` type and `oauth` keys (VEL-481).
+- `automatic-meta/general/agents/pi.md`: name the agent repo (earendil-works/pi) and the 1.x version line; it still cites Pi 0.99.
+- Task source list: Warp MCP docs are at `docs.warp.dev/agents/capabilities/mcp/`; Antigravity changelog is `antigravity.google/docs/changelog`; Junie pages via `junie.jetbrains.com/docs/sitemap.xml`; Kimi via the docs changelogs (`MoonshotAI/kimi-cli` is a different product); add `gh api repos/earendil-works/pi/releases`.
+
+## Sources unreachable or limited, 2026-11-29
+
+- Research used `gh api` release bodies, npm publish dates for Claude Code, and WebFetch summaries (not verbatim). Key code claims were re-checked by grep.
+- Not read or truncated: Codex MCP docs (404), Codex alpha builds (no notes), Claude Code hooks/MCP/skills pages past 100K, Warp changelog past 100K of 212K, Junie release notes (none published) and blog (403), Copilot post bodies, goose-docs.ai, OpenCode docs, Kiro MCP page.
+- agent-config.com Week 48 (Nov 23) items are dated Nov 16-20 and were covered by the last run.
+
+## Run 2026-11-22 (window 2026-11-15 to 2026-11-22)
+
+Tickets: **VEL-442** (new, Codex `sandbox_mode` ignored in sub-agent files, Medium), **VEL-443** (new, Claude Code `oauth.scope` vs `scopes`, Low), **VEL-444** (new, Copilot enterprise `strictPluginOnlyCustomization`, Low). VEL-442 and VEL-443 come from current vendor docs and cannot be dated to this window.
+
+VEL-423 was closed on 2026-11-16 as a research pass. Automatic still writes `.vscode/mcp.json` by design. VS Code's workspace-root `.mcp.json` remains behind the experimental `chat.mcp.workspaceRootConfig.enabled` setting.
+
+## Spec corrections needed, 2026-11-22
+
+- `automatic-meta/general/agents/opencode.md` line 176: V2.3.1 restores the `CLAUDE.md` fallback (per directory without `AGENTS.md`, and `~/.claude/CLAUDE.md` globally; off with `OPENCODE_DISABLE_CLAUDE_CODE*`).
+- `automatic-meta/general/agents/codex-cli.md` line 52: `sandbox_mode` is not honoured in custom agent files (VEL-442).
+- `automatic-meta/general/agents/antigravity.md`: record that the MCP docs call `httpUrl` and legacy HTTP+SSE unsupported, then check what `antigravity.rs` should do with SSE servers.
+- Task source list: Warp changelog is `https://docs.warp.dev/changelog/2026`; Goose releases are at `aaif-goose/goose`; Codex subagents docs redirect to `learn.chatgpt.com/docs/agent-configuration/subagents`.
+
+## Sources unreachable or limited, 2026-11-22
+
+- Research used `gh api` release bodies, the raw Claude Code CHANGELOG, and WebFetch summaries (not verbatim).
+- Not read: Junie version history (docs index empty, whatsnew 404, plugin page title only), second third of the Claude Code MCP page, OpenCode and Warp MCP docs, Kiro MCP config page, Antigravity changelog past 100K of 505K, Copilot post bodies other than the two customization posts.
+- agent-config.com Week 47 (Nov 16) is new. Its items match what earlier runs and this run already covered.
 
 ## Run 2026-11-15 (window 2026-11-08 to 2026-11-15)
 

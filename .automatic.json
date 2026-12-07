@@ -1,8 +1,7 @@
 {
   "agents": [
     "claude",
-    "cursor",
-    "codex"
+    "cursor"
   ],
   "contexts": [
     "automatic"
@@ -23,16 +22,14 @@
   "file_rules": {
     "_project": [
       "automatic-service",
-      "automatic-general",
-      "automatic-process",
-      "automatic-prose",
-      "thinking-effort",
-      "automatic-code",
       "local-git-rules",
-      "automatic-workflow",
       "local-rules",
-      "local-long-running-work",
-      "ethics"
+      "automatic-choosing-subagents",
+      "compact-process",
+      "compact-code",
+      "compact-general",
+      "compact-prose",
+      "thinking-effort"
     ]
   },
   "id": "4afb60f2-72af-4cac-9a12-20f001816a51",
@@ -41,13 +38,14 @@
   "manage_gitignore": true,
   "mcp_servers": [
     "automatic",
-    "sentry-aura",
     "linear-vt",
-    "github"
+    "github",
+    "aikido-security"
   ],
   "name": "automatic-app",
   "profiles": [
-    "General"
+    "General",
+    "Velvet Tiger"
   ],
   "providers": [],
   "skills": [
@@ -63,7 +61,9 @@
     "automatic-debugging",
     "dev-automatic-marketplace-authoring",
     "automatic-code-review",
-    "automatic-testing"
+    "automatic-testing",
+    "subagent-coding-workflow",
+    "upgrade-dependencies"
   ],
   "tools": [
     "dev-servers"
