@@ -9,7 +9,6 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde::Serialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
 
@@ -18,6 +17,7 @@ use super::codex::CodexProtocol;
 use super::events::SessionEvent;
 use super::launch::{self, LaunchSpec};
 use super::session::{run_session, AgentProtocol, SessionCommand, SessionEnd};
+use super::setup;
 use super::trust::TrustStore;
 use super::AgentKind;
 
@@ -30,32 +30,6 @@ const COMMAND_QUEUE: usize = 32;
 const STDERR_DRAIN: Duration = Duration::from_secs(1);
 /// Stderr lines kept for the "process ended" message.
 const STDERR_TAIL: usize = 20;
-
-/// Whether an agent CLI can run a session on this machine.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentAvailability {
-    pub agent: AgentKind,
-    pub label: &'static str,
-    pub version: Option<String>,
-    /// Why it cannot be used, or `None` when it can.
-    pub problem: Option<String>,
-}
-
-/// Find `kind`'s CLI on the login shell's `PATH` and check its version.
-/// Blocks: it can re-probe the login shell and runs `--version`.
-pub fn check_agent(kind: AgentKind) -> AgentAvailability {
-    let (version, problem) = match find_and_check(kind) {
-        Ok((_, version)) => (Some(version), None),
-        Err(problem) => (None, Some(problem)),
-    };
-    AgentAvailability {
-        agent: kind,
-        label: kind.label(),
-        version,
-        problem,
-    }
-}
 
 /// The launch for a session of `kind` in `project_dir`. Blocks.
 ///
@@ -71,20 +45,8 @@ pub fn prepare_launch(kind: AgentKind, project_dir: &Path, trust: &TrustStore) -
             project_dir.display()
         ));
     }
-    let (program, _) = find_and_check(kind)?;
+    let program = setup::ready_program(kind)?;
     Ok(launch::launch_spec(kind, program, project_dir))
-}
-
-fn find_and_check(kind: AgentKind) -> Result<(std::path::PathBuf, String), String> {
-    let program = crate::core::tools::find_binary_on_path_or_reprobe(kind.binary()).ok_or_else(|| {
-        format!(
-            "{} was not found on your PATH. Install it, then try again.",
-            kind.label()
-        )
-    })?;
-    let output = launch::read_version(&program)?;
-    let (major, minor, patch) = launch::check_version(kind, &output)?;
-    Ok((program, format!("{}.{}.{}", major, minor, patch)))
 }
 
 /// Receives every event of every session, tagged with the session id.

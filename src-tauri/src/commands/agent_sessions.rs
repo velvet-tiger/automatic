@@ -10,7 +10,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::agent_sessions::events::SessionEvent;
-use crate::agent_sessions::registry::{self, AgentAvailability, EventSink, SessionRegistry};
+use crate::agent_sessions::registry::{self, EventSink, SessionRegistry};
+use crate::agent_sessions::setup::{self, AgentSetup};
 use crate::agent_sessions::session::SessionCommand;
 use crate::agent_sessions::trust::{FolderTrust, TrustStore};
 use crate::agent_sessions::AgentKind;
@@ -24,10 +25,11 @@ struct SessionEventPayload<'a> {
     event: SessionEvent,
 }
 
-/// Whether each supported agent CLI is installed and new enough.
+/// Whether each supported agent CLI is installed, new enough and signed
+/// in, with the command that fixes it when not.
 #[tauri::command]
-pub async fn agent_session_list_agents() -> Result<Vec<AgentAvailability>, String> {
-    tauri::async_runtime::spawn_blocking(|| AgentKind::ALL.iter().map(|k| registry::check_agent(*k)).collect())
+pub async fn agent_session_list_agents() -> Result<Vec<AgentSetup>, String> {
+    tauri::async_runtime::spawn_blocking(|| AgentKind::ALL.iter().map(|k| setup::check_agent(*k)).collect())
         .await
         .map_err(|e| format!("could not check the agent CLIs: {}", e))
 }
@@ -74,11 +76,12 @@ pub async fn agent_session_folder_trust(project: String) -> Result<FolderTrust, 
 }
 
 /// Trust `project`'s folder for agent sessions on this machine.
+/// `fingerprint` is the one `agent_session_folder_trust` returned.
 #[tauri::command]
-pub async fn agent_session_trust_folder(project: String) -> Result<(), String> {
+pub async fn agent_session_trust_folder(project: String, fingerprint: String) -> Result<(), String> {
     let folder = project_folder(&project)?;
     let trust = TrustStore::default_location()?;
-    tauri::async_runtime::spawn_blocking(move || trust.trust(&folder))
+    tauri::async_runtime::spawn_blocking(move || trust.trust(&folder, &fingerprint))
         .await
         .map_err(|e| format!("could not trust the folder: {}", e))?
 }

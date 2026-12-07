@@ -14,6 +14,7 @@
 //!   with no I/O: it turns the CLI's messages into [`events::SessionEvent`]s
 //!   and the GUI's commands into messages for the CLI.
 //! - [`launch`] builds and starts the CLI process.
+//! - [`setup`] checks each CLI is installed, new enough and signed in.
 //! - [`trust`] keeps the folders the user trusts. A session starts only in
 //!   a trusted folder, because the CLIs apply a folder's own settings.
 //!
@@ -29,6 +30,7 @@ pub mod launch;
 mod live_tests;
 pub mod registry;
 pub mod session;
+pub mod setup;
 pub mod trust;
 
 use serde::Serialize;

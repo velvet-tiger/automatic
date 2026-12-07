@@ -39,7 +39,9 @@ impl Live {
         // The test trusts its own throwaway folder in a throwaway list.
         let trust_dir = tempfile::tempdir().expect("temp dir");
         let trust = TrustStore::at(trust_dir.path().join("trusted-folders.json"));
-        trust.trust(project).expect("folder trusted");
+        trust
+            .trust(project, &super::trust::settings_fingerprint(project))
+            .expect("folder trusted");
         let spec = prepare_launch(kind, project, &trust).expect("agent is installed and new enough");
         let registry = SessionRegistry::default();
         let (tx, events) = mpsc::unbounded_channel();
@@ -241,5 +243,15 @@ async fn live_probe_repo_settings() {
         for git in [false, true] {
             probe_repo_settings(kind, git).await;
         }
+    }
+}
+
+#[test]
+#[ignore = "runs the real CLIs' version and sign-in checks (no plan quota)"]
+fn live_setup_reports_signed_in_clis_as_ready() {
+    for kind in AgentKind::ALL {
+        let setup = super::setup::check_agent(kind);
+        eprintln!("{:?}", setup);
+        assert_eq!(setup.state, super::setup::SetupState::Ready, "{:?}", setup);
     }
 }

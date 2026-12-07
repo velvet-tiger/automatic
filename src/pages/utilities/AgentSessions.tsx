@@ -5,6 +5,7 @@ import {
   AGENT_SESSION_EVENT,
   answerableOptions,
   applyEvent,
+  canStartWith,
   cancelTurn,
   EMPTY_SESSION,
   listAgents,
@@ -14,7 +15,7 @@ import {
   stopAllSessions,
   stopSession,
   withUserPrompt,
-  type AgentAvailability,
+  type AgentSetup,
   type AgentId,
   type PendingPermission,
   type SessionEventPayload,
@@ -38,7 +39,7 @@ const SELECT_CLASS =
  * a project's folder. Behind the `agent_sessions` flag.
  */
 export default function AgentSessions() {
-  const [agents, setAgents] = useState<AgentAvailability[]>([]);
+  const [agents, setAgents] = useState<AgentSetup[]>([]);
   const [agent, setAgent] = useState<AgentId>("claude");
   const [projects, setProjects] = useState<ProjectOption[]>([]);
   const [project, setProject] = useState("");
@@ -112,7 +113,7 @@ export default function AgentSessions() {
   }, [view.entries, view.permissions]);
 
   const selectedAgent = agents.find((a) => a.agent === agent);
-  const canStart = !sessionId && !starting && project !== "" && selectedAgent !== undefined && selectedAgent.problem === null;
+  const canStart = !sessionId && !starting && project !== "" && selectedAgent !== undefined && canStartWith(selectedAgent);
 
   const start = async () => {
     setError(null);
@@ -171,7 +172,7 @@ export default function AgentSessions() {
             <option key={a.agent} value={a.agent}>
               {a.label}
               {a.version ? ` ${a.version}` : ""}
-              {a.problem ? " (unavailable)" : ""}
+              {canStartWith(a) ? "" : " (unavailable)"}
             </option>
           ))}
         </select>
@@ -215,9 +216,10 @@ export default function AgentSessions() {
         </div>
       </div>
 
-      {selectedAgent?.problem && !sessionId && (
+      {selectedAgent?.message && !sessionId && (
         <div className="px-5 py-2 text-[12px] text-amber-400 border-b border-border-strong/40 bg-bg-base">
-          {selectedAgent.problem}
+          {selectedAgent.message}
+          {selectedAgent.fix && <code className="ml-2 font-mono">{selectedAgent.fix}</code>}
         </div>
       )}
 

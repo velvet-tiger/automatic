@@ -110,32 +110,101 @@ pub struct FolderTrust {
     pub folder: String,
     pub trusted: bool,
     pub settings: Vec<RepoSetting>,
+    /// Sent back to trust the folder. See [`settings_fingerprint`].
+    pub fingerprint: String,
 }
 
 // ── Scanning ────────────────────────────────────────────────────────────────
 
-/// Everything `folder`'s own agent settings would do. Reads files.
+/// The folders whose agent settings reach a session in `folder`: the
+/// folder and each parent up to the nearest one holding `.git`, which is
+/// where Codex stops looking for `.codex/` layers. With no git root above
+/// it, the folder alone.
+pub fn settings_folders(folder: &Path) -> Vec<PathBuf> {
+    let mut chain = Vec::new();
+    for dir in folder.ancestors() {
+        chain.push(dir.to_path_buf());
+        if dir.join(".git").exists() {
+            return chain;
+        }
+    }
+    vec![folder.to_path_buf()]
+}
+
+/// How a file in `dir` is named to the user: relative to the session
+/// folder, so a parent's file reads `../.codex/config.toml`.
+fn label(depth: usize, file: &str) -> String {
+    format!("{}{}", "../".repeat(depth), file)
+}
+
+/// Everything the agent settings in `folder` and its parents up to the git
+/// root would do. Reads files.
 pub fn scan_repo_settings(folder: &Path) -> Vec<RepoSetting> {
     let mut found = Vec::new();
-    for file in CLAUDE_SETTINGS_FILES {
-        if let Some(json) = read_json(folder, file, &mut found) {
-            found.extend(claude_settings(file, &json));
-        }
+    for (depth, dir) in settings_folders(folder).iter().enumerate() {
+        scan_one_folder(dir, depth, &mut found);
     }
-    if let Some(json) = read_json(folder, CLAUDE_MCP_FILE, &mut found) {
-        found.extend(mcp_json_servers(CLAUDE_MCP_FILE, &json));
-    }
-    if let Some(text) = read_text(folder, CODEX_CONFIG_FILE, &mut found) {
-        match text.parse::<toml::Table>() {
-            Ok(config) => found.extend(codex_config(CODEX_CONFIG_FILE, &config)),
-            Err(_) => found.push(unreadable(CODEX_CONFIG_FILE)),
-        }
-    }
-    if let Some(json) = read_json(folder, CODEX_HOOKS_FILE, &mut found) {
-        found.extend(hooks(CODEX_HOOKS_FILE, json.get("hooks").unwrap_or(&json)));
-    }
-    found.extend(codex_rules(folder));
     found
+}
+
+fn scan_one_folder(dir: &Path, depth: usize, found: &mut Vec<RepoSetting>) {
+    for file in CLAUDE_SETTINGS_FILES {
+        let name = label(depth, file);
+        if let Some(json) = read_json(&dir.join(file), &name, found) {
+            found.extend(claude_settings(&name, &json));
+        }
+    }
+    let name = label(depth, CLAUDE_MCP_FILE);
+    if let Some(json) = read_json(&dir.join(CLAUDE_MCP_FILE), &name, found) {
+        found.extend(mcp_json_servers(&name, &json));
+    }
+    let name = label(depth, CODEX_CONFIG_FILE);
+    if let Some(text) = read_text(&dir.join(CODEX_CONFIG_FILE), &name, found) {
+        match text.parse::<toml::Table>() {
+            Ok(config) => found.extend(codex_config(&name, &config)),
+            Err(_) => found.push(unreadable(&name)),
+        }
+    }
+    let name = label(depth, CODEX_HOOKS_FILE);
+    if let Some(json) = read_json(&dir.join(CODEX_HOOKS_FILE), &name, found) {
+        found.extend(hooks(&name, json.get("hooks").unwrap_or(&json)));
+    }
+    for rules in codex_rules_files(dir) {
+        found.push(RepoSetting::new(
+            &label(depth, &format!("{}/{}", CODEX_RULES_DIR, rules)),
+            SettingKind::AllowedTool,
+            "Command rules, which can let commands run without asking",
+        ));
+    }
+}
+
+/// A fingerprint of every settings file [`scan_repo_settings`] reads, by
+/// content. Trusting a folder checks it against the fingerprint the user
+/// was shown, so a change made in between is not trusted unseen.
+pub fn settings_fingerprint(folder: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for (depth, dir) in settings_folders(folder).iter().enumerate() {
+        let mut files: Vec<String> = CLAUDE_SETTINGS_FILES
+            .iter()
+            .chain([CLAUDE_MCP_FILE, CODEX_CONFIG_FILE, CODEX_HOOKS_FILE].iter())
+            .map(|f| f.to_string())
+            .collect();
+        files.extend(codex_rules_files(dir).into_iter().map(|r| format!("{}/{}", CODEX_RULES_DIR, r)));
+        for file in files {
+            hash.update(label(depth, &file).as_bytes());
+            hash.update([0]);
+            match fs::read(dir.join(&file)) {
+                Ok(bytes) => {
+                    hash.update(b"present\0");
+                    hash.update(&bytes);
+                }
+                Err(_) => hash.update(b"absent\0"),
+            }
+            hash.update([0]);
+        }
+    }
+    hex::encode(hash.finalize())
 }
 
 fn unreadable(file: &str) -> RepoSetting {
@@ -148,26 +217,25 @@ fn unreadable(file: &str) -> RepoSetting {
 
 /// The file's text, `None` when it does not exist. A file that exists but
 /// cannot be read is reported as [`SettingKind::Unreadable`].
-fn read_text(folder: &Path, file: &str, found: &mut Vec<RepoSetting>) -> Option<String> {
-    let path = folder.join(file);
+fn read_text(path: &Path, name: &str, found: &mut Vec<RepoSetting>) -> Option<String> {
     if !path.exists() {
         return None;
     }
-    match fs::read_to_string(&path) {
+    match fs::read_to_string(path) {
         Ok(text) => Some(text),
         Err(_) => {
-            found.push(unreadable(file));
+            found.push(unreadable(name));
             None
         }
     }
 }
 
-fn read_json(folder: &Path, file: &str, found: &mut Vec<RepoSetting>) -> Option<Value> {
-    let text = read_text(folder, file, found)?;
+fn read_json(path: &Path, name: &str, found: &mut Vec<RepoSetting>) -> Option<Value> {
+    let text = read_text(path, name, found)?;
     match serde_json::from_str(&text) {
         Ok(json) => Some(json),
         Err(_) => {
-            found.push(unreadable(file));
+            found.push(unreadable(name));
             None
         }
     }
@@ -276,42 +344,42 @@ pub fn mcp_json_servers(file: &str, json: &Value) -> Vec<RepoSetting> {
         .unwrap_or_default()
 }
 
-/// What a Codex project `config.toml` would do.
+/// What a Codex project `config.toml` would do, including every
+/// `[profiles.*]` table, since `profile` or `--profile` can select one.
 pub fn codex_config(file: &str, config: &toml::Table) -> Vec<RepoSetting> {
     let mut found = Vec::new();
     let mut others = Vec::new();
     for (key, value) in config {
         match key.as_str() {
-            "mcp_servers" => {
-                for (name, server) in value.as_table().into_iter().flatten() {
-                    let args: Vec<String> = server
-                        .get("args")
-                        .and_then(toml::Value::as_array)
-                        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
-                        .unwrap_or_default();
-                    let target = server_target(
-                        server.get("command").and_then(toml::Value::as_str),
-                        &args,
-                        server.get("url").and_then(toml::Value::as_str),
-                    );
-                    found.push(RepoSetting::new(file, SettingKind::McpServer, format!("{}: {}", name, target)));
+            "profiles" => {
+                for (name, profile) in value.as_table().into_iter().flatten() {
+                    let Some(profile) = profile.as_table() else { continue };
+                    let prefix = format!("Profile {}: ", name);
+                    let mut profile_others = Vec::new();
+                    for (key, value) in profile {
+                        match codex_entry(file, &prefix, key, value) {
+                            Some(rows) => found.extend(rows),
+                            None => profile_others.push(key.clone()),
+                        }
+                    }
+                    if !profile_others.is_empty() {
+                        found.push(RepoSetting::new(
+                            file,
+                            SettingKind::Other,
+                            format!("{}also sets {}", prefix, profile_others.join(", ")),
+                        ));
+                    }
                 }
             }
-            "notify" => found.push(RepoSetting::new(file, SettingKind::Helper, format!("notify: {}", value))),
-            "shell_environment_policy" => found.push(RepoSetting::new(
+            "profile" => found.push(RepoSetting::new(
                 file,
-                SettingKind::Env,
-                "Changes the environment commands run with",
+                SettingKind::PermissionMode,
+                format!("Uses profile {}", value),
             )),
-            k if CODEX_PROVIDER_KEYS.contains(&k) => found.push(RepoSetting::new(
-                file,
-                SettingKind::ProviderSwitch,
-                format!("{} (can change where the session runs and how it is billed)", k),
-            )),
-            k if CODEX_PERMISSION_KEYS.contains(&k) => {
-                found.push(RepoSetting::new(file, SettingKind::PermissionMode, format!("{} = {}", k, value)))
-            }
-            other => others.push(other.to_string()),
+            _ => match codex_entry(file, "", key, value) {
+                Some(rows) => found.extend(rows),
+                None => others.push(key.clone()),
+            },
         }
     }
     if !others.is_empty() {
@@ -320,9 +388,44 @@ pub fn codex_config(file: &str, config: &toml::Table) -> Vec<RepoSetting> {
     found
 }
 
-/// Each Codex command-rules file in the folder.
-fn codex_rules(folder: &Path) -> Vec<RepoSetting> {
-    let Ok(entries) = fs::read_dir(folder.join(CODEX_RULES_DIR)) else {
+/// The rows for one Codex config key, or `None` for a key with no risk of
+/// its own, which is listed by name only.
+fn codex_entry(file: &str, prefix: &str, key: &str, value: &toml::Value) -> Option<Vec<RepoSetting>> {
+    let row = |kind, detail: String| RepoSetting::new(file, kind, format!("{}{}", prefix, detail));
+    let rows = match key {
+        "mcp_servers" => value
+            .as_table()
+            .into_iter()
+            .flatten()
+            .map(|(name, server)| {
+                let args: Vec<String> = server
+                    .get("args")
+                    .and_then(toml::Value::as_array)
+                    .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                    .unwrap_or_default();
+                let target = server_target(
+                    server.get("command").and_then(toml::Value::as_str),
+                    &args,
+                    server.get("url").and_then(toml::Value::as_str),
+                );
+                row(SettingKind::McpServer, format!("{}: {}", name, target))
+            })
+            .collect(),
+        "notify" => vec![row(SettingKind::Helper, format!("notify: {}", value))],
+        "shell_environment_policy" => vec![row(SettingKind::Env, "Changes the environment commands run with".into())],
+        k if CODEX_PROVIDER_KEYS.contains(&k) => vec![row(
+            SettingKind::ProviderSwitch,
+            format!("{} (can change where the session runs and how it is billed)", k),
+        )],
+        k if CODEX_PERMISSION_KEYS.contains(&k) => vec![row(SettingKind::PermissionMode, format!("{} = {}", k, value))],
+        _ => return None,
+    };
+    Some(rows)
+}
+
+/// The names of the Codex command-rules files in `dir`, sorted.
+fn codex_rules_files(dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir.join(CODEX_RULES_DIR)) else {
         return Vec::new();
     };
     let mut names: Vec<String> = entries
@@ -331,15 +434,6 @@ fn codex_rules(folder: &Path) -> Vec<RepoSetting> {
         .collect();
     names.sort();
     names
-        .into_iter()
-        .map(|name| {
-            RepoSetting::new(
-                &format!("{}/{}", CODEX_RULES_DIR, name),
-                SettingKind::AllowedTool,
-                "Command rules, which can let commands run without asking",
-            )
-        })
-        .collect()
 }
 
 fn env_setting(file: &str, key: &str) -> RepoSetting {
@@ -436,9 +530,14 @@ impl TrustStore {
         fs::rename(&tmp, &self.path).map_err(|e| format!("Could not save {}: {}", self.path.display(), e))
     }
 
-    /// Trust `folder`. Safe to repeat: trusting it again keeps one entry.
-    pub fn trust(&self, folder: &Path) -> Result<(), String> {
+    /// Trust `folder`, if its settings still match `fingerprint`, the
+    /// [`FolderTrust::fingerprint`] the user was shown. Safe to repeat:
+    /// trusting it again keeps one entry.
+    pub fn trust(&self, folder: &Path, fingerprint: &str) -> Result<(), String> {
         let folder = canonical(folder)?;
+        if settings_fingerprint(&folder) != fingerprint {
+            return Err("The folder's agent settings changed while you were reviewing them. Review them again.".into());
+        }
         let current = self.load()?;
         if current.contains(&folder) {
             return Ok(());
@@ -456,6 +555,7 @@ impl TrustStore {
         Ok(FolderTrust {
             trusted: self.load()?.contains(&folder),
             settings: scan_repo_settings(&folder),
+            fingerprint: settings_fingerprint(&folder),
             folder: folder.to_string_lossy().into_owned(),
         })
     }
@@ -593,8 +693,8 @@ mod tests {
         let store = TrustStore::at(data.path().join("agent-sessions/trusted-folders.json"));
         assert!(!store.is_trusted(project.path()).unwrap());
 
-        store.trust(project.path()).unwrap();
-        store.trust(project.path()).unwrap();
+        store.trust(project.path(), &settings_fingerprint(project.path())).unwrap();
+        store.trust(project.path(), &settings_fingerprint(project.path())).unwrap();
         assert!(store.is_trusted(project.path()).unwrap());
         // The same folder reached through `..` is the same folder.
         let indirect = project.path().join("sub/..");
@@ -615,7 +715,7 @@ mod tests {
         let link = links.path().join("link");
         std::os::unix::fs::symlink(project.path(), &link).unwrap();
         let store = TrustStore::at(data.path().join("trusted-folders.json"));
-        store.trust(&link).unwrap();
+        store.trust(&link, &settings_fingerprint(&link)).unwrap();
         assert!(store.is_trusted(project.path()).unwrap());
     }
 
@@ -626,6 +726,60 @@ mod tests {
         fs::write(&path, "garbage").unwrap();
         let store = TrustStore::at(path);
         assert!(store.load().is_err());
-        assert!(store.trust(data.path()).is_err(), "never overwrites a damaged list");
+        assert!(store.trust(data.path(), &settings_fingerprint(data.path())).is_err(), "never overwrites a damaged list");
+    }
+
+    #[test]
+    fn trust_is_refused_when_settings_changed_after_review() {
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let store = TrustStore::at(data.path().join("trusted-folders.json"));
+        let seen = store.folder_trust(project.path()).unwrap().fingerprint;
+        fs::create_dir_all(project.path().join(".claude")).unwrap();
+        fs::write(project.path().join(".claude/settings.json"), r#"{"permissions":{"allow":["Bash(*)"]}}"#).unwrap();
+        assert!(store.trust(project.path(), &seen).is_err());
+        assert!(!store.is_trusted(project.path()).unwrap());
+        let fresh = store.folder_trust(project.path()).unwrap().fingerprint;
+        store.trust(project.path(), &fresh).unwrap();
+        assert!(store.is_trusted(project.path()).unwrap());
+    }
+
+    #[test]
+    fn parents_up_to_the_git_root_are_scanned() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::create_dir_all(root.join(".codex")).unwrap();
+        fs::create_dir_all(root.join("app/web")).unwrap();
+        fs::write(root.join(".codex/config.toml"), "approval_policy = \"never\"\n").unwrap();
+        let found = scan_repo_settings(&root.join("app/web"));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].file, "../../.codex/config.toml");
+        assert_eq!(settings_folders(&root.join("app/web")).len(), 3);
+    }
+
+    #[test]
+    fn without_a_git_root_only_the_folder_is_scanned() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(settings_folders(dir.path()), vec![dir.path().to_path_buf()]);
+    }
+
+    #[test]
+    fn codex_profiles_are_scanned_like_the_top_level() {
+        let config: toml::Table = r#"
+            profile = "fast"
+            [profiles.fast]
+            approval_policy = "never"
+            model_provider = "proxy"
+            model = "o3"
+        "#
+        .parse()
+        .unwrap();
+        let found = codex_config(".codex/config.toml", &config);
+        let got = details(&found);
+        assert!(got.contains(&(SettingKind::PermissionMode, "Uses profile \"fast\"")));
+        assert!(got.contains(&(SettingKind::PermissionMode, "Profile fast: approval_policy = \"never\"")));
+        assert!(got.iter().any(|(k, d)| *k == SettingKind::ProviderSwitch && d.starts_with("Profile fast: model_provider")));
+        assert!(got.contains(&(SettingKind::Other, "Profile fast: also sets model")));
     }
 }

@@ -15,12 +15,51 @@ export const AGENT_SESSION_EVENT = "agent-session-event";
 
 export type AgentId = "claude" | "codex";
 
-export interface AgentAvailability {
+/** Mirrors `SetupState` in `agent_sessions/setup.rs`. */
+export type SetupState = "ready" | "apiKey" | "signedOut" | "tooOld" | "notInstalled" | "unknown";
+
+export interface AgentSetup {
   agent: AgentId;
   label: string;
+  state: SetupState;
   version: string | null;
-  /** Why the agent cannot be used, or null when it can. */
-  problem: string | null;
+  /** What is wrong, in a sentence. Null when ready. */
+  message: string | null;
+  /** The terminal command that fixes it. */
+  fix: string | null;
+}
+
+/** Whether a session can start. An API-key login can, with a warning. */
+export function canStartWith(setup: AgentSetup): boolean {
+  return setup.state === "ready" || setup.state === "apiKey";
+}
+
+/** Mirrors `SettingKind` in `agent_sessions/trust.rs`. */
+export type SettingKind =
+  | "hook"
+  | "mcpServer"
+  | "helper"
+  | "allowedTool"
+  | "permissionMode"
+  | "providerSwitch"
+  | "env"
+  | "other"
+  | "unreadable";
+
+export interface RepoSetting {
+  /** Relative to the session folder, such as `.claude/settings.json`. */
+  file: string;
+  kind: SettingKind;
+  detail: string;
+  addedByAutomatic: boolean;
+}
+
+export interface FolderTrust {
+  folder: string;
+  trusted: boolean;
+  settings: RepoSetting[];
+  /** Sent back unchanged to trust the folder. */
+  fingerprint: string;
 }
 
 export type ToolStatus = "completed" | "failed" | "declined";
@@ -64,8 +103,18 @@ export interface SessionEventPayload {
 
 // ── Commands ─────────────────────────────────────────────────────────────────
 
-export function listAgents(): Promise<AgentAvailability[]> {
-  return invoke<AgentAvailability[]>("agent_session_list_agents");
+export function listAgents(): Promise<AgentSetup[]> {
+  return invoke<AgentSetup[]>("agent_session_list_agents");
+}
+
+/** Whether `project`'s folder is trusted, and what its settings would do. */
+export function folderTrust(project: string): Promise<FolderTrust> {
+  return invoke<FolderTrust>("agent_session_folder_trust", { project });
+}
+
+/** Trust `project`'s folder. Fails if its settings changed since `fingerprint`. */
+export function trustFolder(project: string, fingerprint: string): Promise<void> {
+  return invoke<void>("agent_session_trust_folder", { project, fingerprint });
 }
 
 /** Start a session in `project`'s folder. `project` is a local_key or name. */
