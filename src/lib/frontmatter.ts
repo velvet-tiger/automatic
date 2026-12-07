@@ -70,15 +70,18 @@ export function parseFrontmatter(raw: string): { meta: Frontmatter; body: string
 }
 
 /**
- * Build a skill's frontmatter block from its machine name and description.
- *
- * The description is always written as a double-quoted scalar, with
- * backslashes, quotes and line breaks escaped, so any text the user types
- * reads back unchanged through parseFrontmatter and stays valid YAML.
+ * Write a string as a YAML double-quoted scalar, quotes included.
+ * Backslashes, quotes and line breaks are escaped, so parseFrontmatter reads
+ * back exactly the same text and the result is always valid YAML.
  */
-export function buildFrontmatter(name: string, description: string): string {
-  const escaped = escapeYamlDoubleQuoted(description)
+export function quoteYamlString(value: string): string {
+  const escaped = escapeYamlDoubleQuoted(value)
     .replace(/\r/g, "\\r")
     .replace(/\n/g, "\\n");
-  return `---\nname: ${name}\ndescription: "${escaped}"\n---\n`;
+  return `"${escaped}"`;
+}
+
+/** Build a skill's frontmatter block from its machine name and description. */
+export function buildFrontmatter(name: string, description: string): string {
+  return `---\nname: ${name}\ndescription: ${quoteYamlString(description)}\n---\n`;
 }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { escapeYamlDoubleQuoted } from "../../lib/yaml";
+import { buildCommandContent, parseCommandContent } from "../../lib/commandDocument";
 import { useRecentlyAdded } from "../../lib/useRecentlyAdded";
 import { LineNumberedTextarea } from "../../components/LineNumberedTextarea";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -30,29 +30,6 @@ interface UserCommandEntry {
 // Commands are always user content — none are built-in, bundled, or
 // plugin-provided, so every row is deletable.
 const isDeletable = (_entry: UserCommandEntry) => true;
-
-/** Parse command markdown into frontmatter description + body. */
-function parseCommandContent(raw: string): { description: string; body: string } {
-  const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-  if (!match) return { description: "", body: raw };
-
-  let description = "";
-  for (const line of match[1]!.split("\n")) {
-    const trimmed = line.trim();
-    const value = trimmed.match(/^description:\s*(.*)$/)?.[1];
-    if (value !== undefined) {
-      description = value.replace(/^["']|["']$/g, "");
-    }
-  }
-
-  return { description, body: match[2]!.trimStart() };
-}
-
-/** Rebuild full markdown from description + body. */
-function buildCommandContent(description: string, body: string): string {
-  const safeDesc = description.includes(":") ? `"${escapeYamlDoubleQuoted(description)}"` : description;
-  return `---\ndescription: ${safeDesc}\n---\n\n${body}`;
-}
 
 function validateCommandDescription(value: string): string | null {
   if (!value.trim()) return "Description is required.";
