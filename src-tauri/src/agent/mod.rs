@@ -4403,7 +4403,7 @@ mod tests {
         let events = value["hook_events"]
             .as_array()
             .expect("hook_events must serialise as a JSON array");
-        assert_eq!(events.len(), 12);
+        assert_eq!(events.len(), 14);
         assert!(events.iter().any(|v| v == "SubagentStop"));
         assert!(events.iter().any(|v| v == "Interrupt"));
 

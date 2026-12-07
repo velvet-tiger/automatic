@@ -1289,6 +1289,11 @@ const CODEX_SUPPORTED_EVENTS: &[&str] = &[
     // Codex ignores any `matcher` on this event and limits its timeout to
     // one through three seconds (https://learn.chatgpt.com/docs/hooks).
     "Interrupt",
+    // Diagnostic only: these run for each model request attempt and cannot
+    // block the request. Codex does not support a `matcher` on them
+    // (https://learn.chatgpt.com/docs/hooks).
+    "PreModelRequest",
+    "PostModelRequest",
 ];
 
 fn sync_codex_hooks(
@@ -1781,12 +1786,12 @@ mod tests {
     }
 
     #[test]
-    fn hook_events_declares_twelve_events() {
+    fn hook_events_declares_fourteen_events() {
         let events = CodexCli.hook_events();
         assert_eq!(
             events.len(),
-            12,
-            "expected 12 documented Codex CLI hook events, found {}",
+            14,
+            "expected 14 documented Codex CLI hook events, found {}",
             events.len()
         );
         for event in [
@@ -1802,6 +1807,8 @@ mod tests {
             "SubagentStop",
             "Stop",
             "Interrupt",
+            "PreModelRequest",
+            "PostModelRequest",
         ] {
             assert!(
                 events.contains(&event),
@@ -1982,6 +1989,31 @@ mod tests {
             "a hook without a matcher must not gain one"
         );
         assert_eq!(group["hooks"][0]["command"], "echo interrupted");
+    }
+
+    #[test]
+    fn codex_hook_sync_writes_the_model_request_events() {
+        let dir = tempdir().unwrap();
+        let hooks = vec![
+            codex_cmd_hook("pre", "PreModelRequest", "echo pre"),
+            codex_cmd_hook("post", "PostModelRequest", "echo post"),
+        ];
+        let written = CodexCli.sync_hooks(dir.path(), &hooks).unwrap();
+        assert!(!written.is_empty());
+
+        let raw = fs::read_to_string(dir.path().join(".codex/hooks.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        for (event, command) in [
+            ("PreModelRequest", "echo pre"),
+            ("PostModelRequest", "echo post"),
+        ] {
+            let group = &v["hooks"][event][0];
+            assert!(
+                group.get("matcher").is_none(),
+                "a hook without a matcher must not gain one"
+            );
+            assert_eq!(group["hooks"][0]["command"], command);
+        }
     }
 
     #[test]
