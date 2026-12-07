@@ -91,7 +91,10 @@ impl SessionRegistry {
     /// Start the CLI described by `spec` as session `session_id`. Must run
     /// inside a tokio runtime. Refuses an id that is already running.
     pub fn start(&self, kind: AgentKind, spec: &LaunchSpec, session_id: &str, sink: EventSink) -> Result<(), String> {
-        if self.is_running(session_id) {
+        // Held from the check to the insert, so two starts of one id
+        // cannot both spawn a CLI.
+        let mut live = self.sessions.lock().unwrap();
+        if live.contains_key(session_id) {
             return Err("This session is already running".into());
         }
         let protocol: Box<dyn AgentProtocol> = match kind {
@@ -107,10 +110,8 @@ impl SessionRegistry {
 
         let session_id = session_id.to_string();
         let (commands, receiver) = mpsc::channel(COMMAND_QUEUE);
-        self.sessions
-            .lock()
-            .unwrap()
-            .insert(session_id.clone(), SessionHandle { commands, pid });
+        live.insert(session_id.clone(), SessionHandle { commands, pid });
+        drop(live);
 
         let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
         let stderr_task = tokio::spawn(collect_stderr(stderr, Arc::clone(&stderr_tail), kind));
@@ -256,5 +257,26 @@ mod tests {
         let trust = TrustStore::at(data.path().join("trusted-folders.json"));
         let err = prepare_launch(AgentKind::Claude, project.path(), &trust, None).unwrap_err();
         assert!(err.contains("Trust the folder"), "{}", err);
+    }
+
+    #[tokio::test]
+    async fn a_running_session_cannot_be_started_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        // `cat` stays alive until its input closes, like an idle CLI.
+        let spec = LaunchSpec {
+            program: "/bin/cat".into(),
+            args: Vec::new(),
+            cwd: dir.path().to_path_buf(),
+            removed_env: &[],
+            resume: None,
+        };
+        let sink: EventSink = Arc::new(|_: &str, _: SessionEvent| {});
+        let registry = SessionRegistry::default();
+        registry.start(AgentKind::Claude, &spec, "s1", Arc::clone(&sink)).unwrap();
+
+        let err = registry.start(AgentKind::Claude, &spec, "s1", sink).unwrap_err();
+        assert!(err.contains("already running"), "{}", err);
+        assert_eq!(registry.running(), vec!["s1".to_string()]);
+        registry.send("s1", SessionCommand::Stop).unwrap();
     }
 }
