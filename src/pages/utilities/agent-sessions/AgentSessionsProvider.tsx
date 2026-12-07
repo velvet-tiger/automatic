@@ -41,11 +41,16 @@ export interface AgentSessionsState {
 
 const AgentSessionsContext = createContext<AgentSessionsState | null>(null);
 
+/** Window events the project pages send when the project list changes. */
+const PROJECT_EVENTS = ["project-added", "project-updated", "project-removed"] as const;
+
 /**
  * Holds the agent sessions state for the Workspace section, so the sidebar
  * list and the session pane stay in step. It stays mounted while the user
  * is in other sections, so the open session is kept. It reads the agent
- * CLIs and projects the first time `active` is true, not at app start.
+ * CLIs the first time `active` is true, not at app start. It reads the
+ * projects each time `active` turns true, and again when a project page
+ * reports a change.
  */
 export function AgentSessionsProvider({ active, children }: { active: boolean; children: ReactNode }) {
   const [agents, setAgents] = useState<AgentSetup[]>([]);
@@ -74,17 +79,38 @@ export function AgentSessionsProvider({ active, children }: { active: boolean; c
     }
   }, []);
 
+  // Only projects with a folder can host a session.
+  const refreshProjects = useCallback(async () => {
+    try {
+      const summaries = await loadProjectSummaries();
+      setProjects(summaries.filter((s) => s.directory).map((s) => ({ key: projectKeyOf(s), name: s.name })));
+    } catch (e: unknown) {
+      setError(`Could not load projects: ${String(e)}`);
+    }
+  }, []);
+
   useEffect(() => {
     if (!active || loaded) return;
     setLoaded(true);
     void refreshAgents();
     void refreshSessions();
-    loadProjectSummaries()
-      .then((summaries) =>
-        setProjects(summaries.filter((s) => s.directory).map((s) => ({ key: projectKeyOf(s), name: s.name }))),
-      )
-      .catch((e: unknown) => setError(`Could not load projects: ${String(e)}`));
   }, [active, loaded, refreshAgents, refreshSessions]);
+
+  // Projects are read on every visit, not once: an agent can register one
+  // through the MCP server, which sends no window event.
+  useEffect(() => {
+    if (active) void refreshProjects();
+  }, [active, refreshProjects]);
+
+  // Pick up projects added, renamed or removed elsewhere in the app.
+  useEffect(() => {
+    if (!loaded) return;
+    const handler = () => void refreshProjects();
+    for (const name of PROJECT_EVENTS) window.addEventListener(name, handler);
+    return () => {
+      for (const name of PROJECT_EVENTS) window.removeEventListener(name, handler);
+    };
+  }, [loaded, refreshProjects]);
 
   useEffect(() => {
     let subscribed = true;
