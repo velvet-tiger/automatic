@@ -61,6 +61,13 @@ function page(active = true) {
   );
 }
 
+/** Type a message in the box and press Enter. */
+function typeAndSend(text: string) {
+  const box = screen.getByRole("textbox", { name: "Message" });
+  fireEvent.change(box, { target: { value: text } });
+  fireEvent.keyDown(box, { key: "Enter" });
+}
+
 function callsTo(command: string) {
   return invokeMock.mock.calls.filter(([cmd]) => cmd === command);
 }
@@ -91,11 +98,13 @@ describe("AgentSessions", () => {
         },
         agent_session_list: () => sessions,
         agent_session_transcript: [],
+        agent_session_prompt: null,
       }),
     );
     render(page());
 
-    fireEvent.click(await screen.findByRole("button", { name: /Start session/ }));
+    await screen.findByRole("option", { name: "Claude Code" });
+    typeAndSend("Fix the build");
     expect(await screen.findByText("Trust this folder?")).toBeTruthy();
     expect(screen.getByText("Runs without asking: Bash(*)")).toBeTruthy();
     expect(screen.getByText("github: npx gh")).toBeTruthy();
@@ -107,6 +116,9 @@ describe("AgentSessions", () => {
     fireEvent.click(screen.getByRole("button", { name: /Trust and start/ }));
     await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
     expect(callsTo("agent_session_trust_folder")[0][1]).toEqual({ project: "key-app", fingerprint: "fp-1" });
+    // The message typed before the trust review is the session's first.
+    await waitFor(() => expect(callsTo("agent_session_prompt")).toHaveLength(1));
+    expect(callsTo("agent_session_prompt")[0][1]).toEqual({ sessionId: SESSION_ID, text: "Fix the build" });
     expect(await screen.findByRole("button", { name: /End session/ })).toBeTruthy();
   });
 
@@ -115,11 +127,14 @@ describe("AgentSessions", () => {
       routes({
         agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] },
         agent_session_start: SESSION_ID,
+        agent_session_prompt: null,
       }),
     );
     render(page());
-    fireEvent.click(await screen.findByRole("button", { name: /Start session/ }));
+    await screen.findByRole("option", { name: "Claude Code" });
+    typeAndSend("Hello");
     await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
+    await waitFor(() => expect(callsTo("agent_session_prompt")).toHaveLength(1));
     expect(screen.queryByText("Trust this folder?")).toBeNull();
     expect(callsTo("agent_session_trust_folder")).toHaveLength(0);
   });
@@ -142,8 +157,9 @@ describe("AgentSessions", () => {
     render(page());
     expect(await screen.findByText("Claude Code is not signed in.")).toBeTruthy();
     expect(screen.getByText("claude auth login")).toBeTruthy();
-    const start = screen.getByRole("button", { name: /Start session/ }) as HTMLButtonElement;
-    expect(start.disabled).toBe(true);
+    fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Hello" } });
+    const send = screen.getByRole("button", { name: "Send" }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
   });
 
   it("opens a saved session from its transcript and resumes it", async () => {
@@ -185,5 +201,16 @@ describe("AgentSessions", () => {
     rerender(page(false));
     rerender(page(true));
     expect(callsTo("agent_session_list_agents")).toHaveLength(1);
+  });
+
+  it("starts a new line on Shift+Enter instead of sending", async () => {
+    mockInvoke(routes({ agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] } }));
+    render(page());
+    await screen.findByRole("option", { name: "Claude Code" });
+    const box = screen.getByRole("textbox", { name: "Message" });
+    fireEvent.change(box, { target: { value: "First line" } });
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(callsTo("agent_session_folder_trust")).toHaveLength(0);
   });
 });

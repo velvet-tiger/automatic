@@ -1,4 +1,4 @@
-import { AlertCircle, Terminal } from "lucide-react";
+import { AlertCircle } from "lucide-react";
 import { cancelTurn, respondPermission, resumeSession, sendPrompt, stopSession } from "../../lib/agentSessions";
 import { useAgentSessions } from "./agent-sessions/AgentSessionsProvider";
 import NewSession from "./agent-sessions/NewSession";
@@ -35,10 +35,6 @@ export default function AgentSessions() {
 
   return (
     <div className="flex flex-col h-full">
-      <div className="border-b border-border-strong/40 px-5 py-3 flex items-center gap-2 bg-bg-base shrink-0">
-        <Terminal size={15} className="text-brand" />
-        <span className="text-[13px] font-medium text-text-base">Agent Sessions</span>
-      </div>
       {error && (
         <div className="flex items-start gap-2 px-5 py-2 text-[12px] text-danger border-b border-border-strong/40">
           <AlertCircle size={14} className="mt-0.5 shrink-0" />
@@ -74,9 +70,11 @@ export default function AgentSessions() {
             agents={agents}
             projects={projects}
             onRecheck={refreshAgents}
-            onStarted={(id) => {
+            onStarted={(id, sendError) => {
               // Open it once the list has it, so the chat replaces this pane.
-              void refreshSessions().then(() => open(id));
+              void refreshSessions()
+                .then(() => open(id))
+                .then(() => setSessionError(sendError));
             }}
           />
         )}

@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { AlertCircle, Copy, Loader2, Play, RefreshCw, ShieldAlert } from "lucide-react";
+import { AlertCircle, Copy, Folder, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
 import {
   canStartWith,
   folderTrust,
+  sendPrompt,
   settingFiles,
   settingLabel,
   sortTrustSettings,
@@ -14,6 +15,7 @@ import {
   type RepoSetting,
   type SettingTone,
 } from "../../../lib/agentSessions";
+import Composer, { FooterSelect } from "./Composer";
 
 export interface ProjectOption {
   /** local_key, or the name before a key exists. */
@@ -21,12 +23,11 @@ export interface ProjectOption {
   name: string;
 }
 
-const SELECT_CLASS =
-  "px-2.5 py-1.5 rounded-md text-[12px] text-text-base bg-bg-input border border-border-strong/40 hover:border-border-strong/70 focus:outline-none focus:ring-1 focus:ring-brand";
-
 /**
- * Pick an agent and a project and start a session. The first session in a
- * folder asks the user to trust it, showing what its own settings do.
+ * A new chat: an empty pane with the message box at the bottom. The first
+ * message starts a session in the chosen project with the chosen agent,
+ * then sends the message. The first session in a folder asks the user to
+ * trust it first, and keeps the message until they do.
  */
 export default function NewSession({
   agents,
@@ -37,10 +38,12 @@ export default function NewSession({
   agents: AgentSetup[];
   projects: ProjectOption[];
   onRecheck: () => Promise<void>;
-  onStarted: (sessionId: string) => void;
+  /** The session started. `sendError` says why its first message failed, if it did. */
+  onStarted: (sessionId: string, sendError: string | null) => void;
 }) {
   const [agent, setAgent] = useState<AgentId>("claude");
   const [project, setProject] = useState("");
+  const [text, setText] = useState("");
   const [review, setReview] = useState<FolderTrust | null>(null);
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -48,7 +51,7 @@ export default function NewSession({
 
   const chosenProject = project || projects[0]?.key || "";
   const setup = agents.find((a) => a.agent === agent);
-  const canStart = !busy && chosenProject !== "" && setup !== undefined && canStartWith(setup);
+  const canSend = review === null && chosenProject !== "" && setup !== undefined && canStartWith(setup);
 
   const run = async (action: () => Promise<void>) => {
     setError(null);
@@ -62,11 +65,25 @@ export default function NewSession({
     }
   };
 
-  const begin = () =>
+  /** Start the session, then send the message typed so far. */
+  const startAndSend = async () => {
+    const message = text.trim();
+    const id = await startSession(chosenProject, agent);
+    let sendError: string | null = null;
+    try {
+      await sendPrompt(id, message);
+    } catch (e: unknown) {
+      sendError = `The session started, but the message was not sent: ${String(e)}`;
+    }
+    setText("");
+    onStarted(id, sendError);
+  };
+
+  const send = () =>
     run(async () => {
       const trust = await folderTrust(chosenProject);
       if (trust.trusted) {
-        onStarted(await startSession(chosenProject, agent));
+        await startAndSend();
       } else {
         setReview(trust);
       }
@@ -76,7 +93,7 @@ export default function NewSession({
     run(async () => {
       await trustFolder(chosenProject, trust.fingerprint);
       setReview(null);
-      onStarted(await startSession(chosenProject, agent));
+      await startAndSend();
     });
 
   const recheck = async () => {
@@ -85,79 +102,65 @@ export default function NewSession({
     setChecking(false);
   };
 
+  const locked = review !== null || busy;
+
   return (
-    <div className="flex-1 overflow-y-auto px-6 py-5 custom-scrollbar">
-      <div className="max-w-[560px] space-y-4">
-        <h2 className="text-[15px] font-medium text-text-base">Start a session</h2>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label="Agent"
-            value={agent}
-            disabled={review !== null}
-            onChange={(e) => {
-              const picked = agents.find((a) => a.agent === e.target.value);
-              if (picked) setAgent(picked.agent);
-            }}
-            className={SELECT_CLASS}
-          >
-            {agents.map((a) => (
-              <option key={a.agent} value={a.agent}>
-                {a.label}
-                {a.version ? ` ${a.version}` : ""}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label="Project"
-            value={chosenProject}
-            disabled={review !== null}
-            onChange={(e) => setProject(e.target.value)}
-            className={`${SELECT_CLASS} max-w-[240px]`}
-          >
-            {projects.length === 0 && <option value="">No projects with a folder</option>}
-            {projects.map((p) => (
-              <option key={p.key} value={p.key}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-          {review === null && (
-            <button
-              onClick={() => void begin()}
-              disabled={!canStart}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              {busy ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
-              Start session
-            </button>
+    <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1" />
+      <div className="px-6 pb-5 shrink-0">
+        <div className="max-w-[760px] mx-auto space-y-3">
+          {setup?.message && (
+            <SetupNotice setup={setup} checking={checking} onRecheck={() => void recheck()} />
           )}
-        </div>
 
-        {setup?.message && (
-          <SetupNotice setup={setup} checking={checking} onRecheck={() => void recheck()} />
-        )}
+          {review && (
+            <TrustReview
+              trust={review}
+              busy={busy}
+              onTrust={() => void trustAndStart(review)}
+              onCancel={() => setReview(null)}
+            />
+          )}
 
-        {review && (
-          <TrustReview
-            trust={review}
+          {error && (
+            <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
+              <AlertCircle size={14} className="mt-0.5 shrink-0" />
+              <span className="break-words">{error}</span>
+            </div>
+          )}
+
+          <Composer
+            value={text}
+            onChange={setText}
+            onSubmit={() => void send()}
+            placeholder="Describe a task or ask a question"
+            canSend={canSend}
             busy={busy}
-            onTrust={() => void trustAndStart(review)}
-            onCancel={() => setReview(null)}
+            left={
+              projects.length === 0 ? (
+                <span className="px-1.5 py-1">No projects with a folder</span>
+              ) : (
+                <FooterSelect
+                  label="Project"
+                  icon={<Folder size={13} className="shrink-0" />}
+                  value={chosenProject}
+                  options={projects.map((p) => ({ value: p.key, label: p.name }))}
+                  onChange={setProject}
+                  disabled={locked}
+                />
+              )
+            }
+            right={
+              <FooterSelect
+                label="Agent"
+                value={agent}
+                options={agents.map((a) => ({ value: a.agent, label: a.label }))}
+                onChange={setAgent}
+                disabled={locked}
+              />
+            }
           />
-        )}
-
-        {error && (
-          <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
-            <AlertCircle size={14} className="mt-0.5 shrink-0" />
-            <span className="break-words">{error}</span>
-          </div>
-        )}
-
-        <p className="text-[12px] text-text-muted">
-          Sessions use your own Claude or ChatGPT plan, through the CLI you installed and signed in to. They keep
-          running if you leave this page.
-        </p>
+        </div>
       </div>
     </div>
   );
