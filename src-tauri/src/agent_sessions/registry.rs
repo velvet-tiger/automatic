@@ -18,6 +18,7 @@ use super::codex::CodexProtocol;
 use super::events::SessionEvent;
 use super::launch::{self, LaunchSpec};
 use super::session::{run_session, AgentProtocol, SessionCommand, SessionEnd};
+use super::trust::TrustStore;
 use super::AgentKind;
 
 /// How long a CLI gets to exit after its input closes before its process
@@ -57,9 +58,18 @@ pub fn check_agent(kind: AgentKind) -> AgentAvailability {
 }
 
 /// The launch for a session of `kind` in `project_dir`. Blocks.
-pub fn prepare_launch(kind: AgentKind, project_dir: &Path) -> Result<LaunchSpec, String> {
+///
+/// Refuses a folder the user has not trusted in `trust`: the CLI would
+/// apply that folder's own hooks, MCP servers and permissions at once.
+pub fn prepare_launch(kind: AgentKind, project_dir: &Path, trust: &TrustStore) -> Result<LaunchSpec, String> {
     if !project_dir.is_dir() {
         return Err(format!("The project folder '{}' does not exist", project_dir.display()));
+    }
+    if !trust.is_trusted(project_dir)? {
+        return Err(format!(
+            "Trust the folder '{}' before starting a session there",
+            project_dir.display()
+        ));
     }
     let (program, _) = find_and_check(kind)?;
     Ok(launch::launch_spec(kind, program, project_dir))
@@ -244,5 +254,19 @@ async fn collect_stderr(
             tail.pop_front();
         }
         tail.push_back(line);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_untrusted_folder_is_refused_before_anything_runs() {
+        let project = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let trust = TrustStore::at(data.path().join("trusted-folders.json"));
+        let err = prepare_launch(AgentKind::Claude, project.path(), &trust).unwrap_err();
+        assert!(err.contains("Trust the folder"), "{}", err);
     }
 }

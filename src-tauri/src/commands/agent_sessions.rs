@@ -12,6 +12,7 @@ use tauri::{AppHandle, Emitter, State};
 use crate::agent_sessions::events::SessionEvent;
 use crate::agent_sessions::registry::{self, AgentAvailability, EventSink, SessionRegistry};
 use crate::agent_sessions::session::SessionCommand;
+use crate::agent_sessions::trust::{FolderTrust, TrustStore};
 use crate::agent_sessions::AgentKind;
 
 const SESSION_EVENT: &str = "agent-session-event";
@@ -40,11 +41,9 @@ pub async fn agent_session_start(
     agent: String,
 ) -> Result<String, String> {
     let kind = AgentKind::parse(&agent)?;
-    let directory = crate::core::project_directory(&project)?
-        .ok_or_else(|| format!("Project '{}' has no folder set", project))?;
-    let spec = tauri::async_runtime::spawn_blocking(move || {
-        registry::prepare_launch(kind, &PathBuf::from(directory))
-    })
+    let directory = project_folder(&project)?;
+    let trust = TrustStore::default_location()?;
+    let spec = tauri::async_runtime::spawn_blocking(move || registry::prepare_launch(kind, &directory, &trust))
     .await
     .map_err(|e| format!("could not prepare the agent: {}", e))??;
 
@@ -54,6 +53,34 @@ pub async fn agent_session_start(
         }
     });
     sessions.start(kind, &spec, sink)
+}
+
+/// The project's folder. Errors when the project has none.
+fn project_folder(project: &str) -> Result<PathBuf, String> {
+    crate::core::project_directory(project)?
+        .map(PathBuf::from)
+        .ok_or_else(|| format!("Project '{}' has no folder set", project))
+}
+
+/// Whether `project`'s folder is trusted, and what its own agent settings
+/// would do in a session.
+#[tauri::command]
+pub async fn agent_session_folder_trust(project: String) -> Result<FolderTrust, String> {
+    let folder = project_folder(&project)?;
+    let trust = TrustStore::default_location()?;
+    tauri::async_runtime::spawn_blocking(move || trust.folder_trust(&folder))
+        .await
+        .map_err(|e| format!("could not check the folder: {}", e))?
+}
+
+/// Trust `project`'s folder for agent sessions on this machine.
+#[tauri::command]
+pub async fn agent_session_trust_folder(project: String) -> Result<(), String> {
+    let folder = project_folder(&project)?;
+    let trust = TrustStore::default_location()?;
+    tauri::async_runtime::spawn_blocking(move || trust.trust(&folder))
+        .await
+        .map_err(|e| format!("could not trust the folder: {}", e))?
 }
 
 #[tauri::command]

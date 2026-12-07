@@ -485,6 +485,8 @@ pub fn run() {
             get_maildev_status,
             agent_session_list_agents,
             agent_session_start,
+            agent_session_folder_trust,
+            agent_session_trust_folder,
             agent_session_prompt,
             agent_session_cancel,
             agent_session_respond_permission,

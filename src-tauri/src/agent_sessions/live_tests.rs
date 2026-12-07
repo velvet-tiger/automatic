@@ -21,6 +21,7 @@ use tokio::sync::mpsc;
 use super::events::{SessionEvent, TurnStop};
 use super::registry::{prepare_launch, SessionRegistry};
 use super::session::SessionCommand;
+use super::trust::TrustStore;
 use super::AgentKind;
 
 const CODEWORD: &str = "PELICAN-4217";
@@ -35,7 +36,11 @@ struct Live {
 
 impl Live {
     async fn start(kind: AgentKind, project: &Path) -> Self {
-        let spec = prepare_launch(kind, project).expect("agent is installed and new enough");
+        // The test trusts its own throwaway folder in a throwaway list.
+        let trust_dir = tempfile::tempdir().expect("temp dir");
+        let trust = TrustStore::at(trust_dir.path().join("trusted-folders.json"));
+        trust.trust(project).expect("folder trusted");
+        let spec = prepare_launch(kind, project, &trust).expect("agent is installed and new enough");
         let registry = SessionRegistry::default();
         let (tx, events) = mpsc::unbounded_channel();
         let id = registry

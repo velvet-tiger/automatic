@@ -278,6 +278,10 @@ impl CodexProtocol {
         let detail = action.unwrap_or_else(|| {
             "Codex did not say exactly what this will do. Deny it unless you expected it.".to_string()
         });
+        let detail = match other_params(params) {
+            Some(rest) => format!("{}\n\nOther input:\n{}", detail, rest),
+            None => detail,
+        };
         let (detail, complete) = capped_detail(detail);
         Step::event(SessionEvent::PermissionRequested {
             request_id,
@@ -548,6 +552,39 @@ fn item_action(item: &Value) -> Option<String> {
     }
 }
 
+/// Approval request fields the card shows already, or that only identify
+/// or time the request. `commandActions` restates `command`;
+/// `availableDecisions` and `proposedExecpolicyAmendment` describe answers
+/// Automatic does not offer (it offers only [`COMMAND_DECISIONS`] and
+/// [`FILE_DECISIONS`]); `reason` is shown as the reason.
+const APPROVAL_FIELDS_SHOWN: &[&str] = &[
+    "command",
+    "cwd",
+    "grantRoot",
+    "reason",
+    "commandActions",
+    "availableDecisions",
+    "proposedExecpolicyAmendment",
+    "threadId",
+    "turnId",
+    "itemId",
+    "kind",
+    "startedAtMs",
+    "environmentId",
+];
+
+/// Every other field of an approval request, pretty-printed, so a field
+/// Codex adds later is shown rather than approved unseen.
+fn other_params(params: &Value) -> Option<String> {
+    let rest: serde_json::Map<String, Value> = params
+        .as_object()?
+        .iter()
+        .filter(|(key, _)| !APPROVAL_FIELDS_SHOWN.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    (!rest.is_empty()).then(|| serde_json::to_string_pretty(&Value::Object(rest)).unwrap_or_default())
+}
+
 fn changed_paths(item: &Value) -> String {
     item.get("changes")
         .and_then(Value::as_array)
@@ -784,5 +821,13 @@ mod tests {
             [SessionEvent::TurnEnded { stop: TurnStop::Cancelled, .. }]
         ));
         assert!(protocol.prompt("third").is_ok());
+    }
+
+    #[test]
+    fn approval_fields_the_card_does_not_show_are_listed() {
+        let params = json!({ "command": "ls", "cwd": "/p", "threadId": "t", "itemId": "i",
+            "commandActions": [], "networkAccess": true });
+        assert_eq!(other_params(&params).as_deref(), Some("{\n  \"networkAccess\": true\n}"));
+        assert_eq!(other_params(&json!({ "command": "ls", "cwd": "/p" })), None);
     }
 }

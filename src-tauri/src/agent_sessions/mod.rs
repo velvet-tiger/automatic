@@ -14,6 +14,8 @@
 //!   with no I/O: it turns the CLI's messages into [`events::SessionEvent`]s
 //!   and the GUI's commands into messages for the CLI.
 //! - [`launch`] builds and starts the CLI process.
+//! - [`trust`] keeps the folders the user trusts. A session starts only in
+//!   a trusted folder, because the CLIs apply a folder's own settings.
 //!
 //! Spike status: behind the `agent_sessions` frontend flag. See
 //! automatic-meta/general/plans/harness/exploration.md for the findings.
@@ -27,6 +29,7 @@ pub mod launch;
 mod live_tests;
 pub mod registry;
 pub mod session;
+pub mod trust;
 
 use serde::Serialize;
 
