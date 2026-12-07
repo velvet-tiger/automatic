@@ -71,12 +71,14 @@ export function MarkdownPreview({ content, className }: { content: string; class
     }
 
     if (/^[-*] /.test(line)) {
+      // Native outside markers sit on the first line's baseline, and wrapped
+      // lines hang under the text. A flex-row dot drifts high on the line.
       const items: React.ReactElement[] = [];
       while (i < lines.length && /^[-*] /.test(lines[i]!)) {
-        items.push(<li key={k++} className="flex gap-2 text-[13px] text-text-base leading-relaxed"><span className="mt-1.5 w-1 h-1 rounded-full bg-text-muted flex-shrink-0" /><span>{inlineFormat(lines[i]!.replace(/^[-*] /, ""))}</span></li>);
+        items.push(<li key={k++} className="text-[13px] text-text-base leading-relaxed">{inlineFormat(lines[i]!.replace(/^[-*] /, ""))}</li>);
         i++;
       }
-      elements.push(<ul key={k++} className="my-2 space-y-1.5 pl-1">{items}</ul>);
+      elements.push(<ul key={k++} className="my-2 space-y-1.5 pl-4 list-disc list-outside marker:text-text-muted">{items}</ul>);
       continue;
     }
     if (/^\d+\. /.test(line)) {
