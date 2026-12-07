@@ -1368,9 +1368,11 @@ fn frontmatter_value_needs_quotes(value: &str) -> bool {
 /// `frontmatter_value_is_one_yaml_string` in the tests checks this against a
 /// real YAML 1.2 parser, as well as [`parse_frontmatter`].
 ///
-/// [`parse_frontmatter`] strips one layer of quotes and does not unescape, so
-/// a quoted value must not need escaping.  Single quotes hold anything except
-/// a single quote.  Double quotes also cannot hold a backslash, which YAML
+/// [`parse_frontmatter`] unescapes quoted values, but
+/// [`top_level_frontmatter_value`] and the name checks strip one layer of
+/// quotes and do not.  So a quoted value must not need escaping, and every
+/// reader then sees the same text.  Single quotes hold anything except a
+/// single quote.  Double quotes also cannot hold a backslash, which YAML
 /// would read as an escape.
 pub(crate) fn render_frontmatter_value(value: &str) -> Option<String> {
     if !fits_on_one_frontmatter_line(value) {
@@ -1516,7 +1518,9 @@ fn name_line_reads_the_same(line: &str) -> bool {
 /// to later lines, and any top-level line that is not a plain `key: value`:
 /// `? name`, `{name: x}`, `<<: {name: x}` and `&a name: x` all set a key this
 /// parser never sees.  Quoted keys are compared without unescaping, so one
-/// holding a backslash could spell anything and is reported too.
+/// holding a backslash could spell anything and is reported too.  A quoted
+/// name value with anything to unescape is refused as well, because
+/// [`parse_frontmatter`] unescapes it and the name extractor does not.
 pub(crate) fn frontmatter_key_in_another_form(content: &str) -> Option<&'static str> {
     const NAME: &str = "name";
     const MANAGED: &str = "automatic-managed";
@@ -2185,6 +2189,16 @@ fn write_commands_index(
     commands_dir: &Path,
     entries: &[CommandIndexEntry],
 ) -> Result<std::path::PathBuf, String> {
+    let index_path = commands_index_path(commands_dir);
+    crate::sync::write_project_file(root, &index_path, render_commands_index(entries))?;
+
+    Ok(index_path)
+}
+
+/// The markdown of the commands index, sorted by command name.  A
+/// description can hold line breaks, so each is written on one line with
+/// every run of whitespace collapsed to a single space.
+fn render_commands_index(entries: &[CommandIndexEntry]) -> String {
     let mut sorted_entries: Vec<&CommandIndexEntry> = entries.iter().collect();
     sorted_entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
 
@@ -2194,16 +2208,13 @@ fn write_commands_index(
 
     for entry in sorted_entries {
         content.push_str(&format!("- `{}`\n", entry.name));
-        if !entry.description.is_empty() {
-            content.push_str(&format!("  - Description: {}\n", entry.description));
+        let description = entry.description.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !description.is_empty() {
+            content.push_str(&format!("  - Description: {description}\n"));
         }
         content.push_str(&format!("  - File: `.agents/commands/{}.md`\n", entry.name));
     }
-
-    let index_path = commands_index_path(commands_dir);
-    crate::sync::write_project_file(root, &index_path, content)?;
-
-    Ok(index_path)
+    content
 }
 
 fn commands_index_path(commands_dir: &Path) -> std::path::PathBuf {
@@ -4000,7 +4011,7 @@ mod tests {
         }
     }
 
-    /// The parser does not unescape, so these have no safe quoted form.
+    /// Not every frontmatter reader unescapes, so these have no safe quoted form.
     #[test]
     fn render_frontmatter_value_refuses_a_value_it_cannot_quote() {
         for value in ["\"it's\"", "'both\"", "both: 'and\"", "it's: back\\slash"] {
@@ -4139,6 +4150,21 @@ mod tests {
             set_frontmatter_value("---\r\n---\r\nBody.\r\n", "a", Some("one")).unwrap(),
             "---\r\na: one\r\n---\r\nBody.\r\n"
         );
+    }
+
+    #[test]
+    fn commands_index_writes_each_description_on_one_line() {
+        let entries = vec![
+            CommandIndexEntry {
+                name: "review".into(),
+                description: "two: lines\r\nhere\n\n  and   more ".into(),
+            },
+            CommandIndexEntry { name: "blank".into(), description: " \n ".into() },
+        ];
+        let content = render_commands_index(&entries);
+        assert!(content.contains("- `review`\n  - Description: two: lines here and more\n"));
+        assert!(content.contains("- `blank`\n  - File: `.agents/commands/blank.md`\n"));
+        assert!(!content.contains('\r'));
     }
 
     #[test]
