@@ -127,8 +127,31 @@ export interface SessionSummary {
   agentSessionId: string | null;
   startedAt: string;
   updatedAt: string;
+  /** The model chosen at the start. Null: the CLI's default. */
+  model?: string | null;
+  /** The effort chosen at the start. Null: the CLI's default. */
+  effort?: string | null;
   running: boolean;
 }
+
+/** Mirrors `ModelOption` in `agent_sessions/choice.rs`. */
+export interface ModelOption {
+  /** The value passed to the CLI. */
+  id: string;
+  label: string;
+  /** The effort levels this model accepts. */
+  efforts: string[];
+  /** The CLI uses this model when none is chosen. */
+  isDefault: boolean;
+}
+
+/** The model and effort for a new session. Null keeps the CLI's own setting. */
+export interface ModelChoice {
+  model: string | null;
+  effort: string | null;
+}
+
+export const DEFAULT_CHOICE: ModelChoice = { model: null, effort: null };
 
 // ── Commands ─────────────────────────────────────────────────────────────────
 
@@ -146,9 +169,78 @@ export function trustFolder(project: string, fingerprint: string): Promise<void>
   return invoke<void>("agent_session_trust_folder", { project, fingerprint });
 }
 
-/** Start a session in `project`'s folder. `project` is a local_key or name. */
-export function startSession(project: string, agent: AgentId): Promise<string> {
-  return invoke<string>("agent_session_start", { project, agent });
+/** The models `agent` offers, with the effort levels each accepts. */
+export function listModels(agent: AgentId): Promise<ModelOption[]> {
+  return invoke<ModelOption[]>("agent_session_models", { agent });
+}
+
+/**
+ * Start a session in `project`'s folder. `project` is a local_key or name.
+ * `choice` sets the model and effort; null parts keep the CLI's own.
+ */
+export function startSession(project: string, agent: AgentId, choice: ModelChoice = DEFAULT_CHOICE): Promise<string> {
+  return invoke<string>("agent_session_start", { project, agent, model: choice.model, effort: choice.effort });
+}
+
+/**
+ * The efforts on offer for `model`. With no model chosen, the CLI's default
+ * model's efforts, or when the CLI does not say which that is, only the
+ * efforts every model accepts.
+ */
+export function effortsFor(models: ModelOption[], model: string | null): string[] {
+  if (model !== null) return models.find((m) => m.id === model)?.efforts ?? [];
+  const fallback = models.find((m) => m.isDefault);
+  if (fallback) return fallback.efforts;
+  if (models.length === 0) return [];
+  return models[0].efforts.filter((e) => models.every((m) => m.efforts.includes(e)));
+}
+
+/**
+ * `choice` with any part the models no longer offer reset to the default.
+ * A saved choice can name a model the account has lost.
+ */
+export function fitChoice(choice: ModelChoice, models: ModelOption[]): ModelChoice {
+  const model = choice.model !== null && models.some((m) => m.id === choice.model) ? choice.model : null;
+  const effort = choice.effort !== null && effortsFor(models, model).includes(choice.effort) ? choice.effort : null;
+  return { model, effort };
+}
+
+/** "xhigh" → "XHigh", "medium" → "Medium". */
+export function effortLabel(effort: string): string {
+  if (effort === "xhigh") return "XHigh";
+  return effort.charAt(0).toUpperCase() + effort.slice(1);
+}
+
+const CHOICE_KEY = "automatic.agentSessions.choice";
+
+/** The last model and effort chosen for `agent`, or the defaults. */
+export function savedChoice(agent: AgentId): ModelChoice {
+  try {
+    const raw = localStorage.getItem(`${CHOICE_KEY}.${agent}`);
+    if (raw === null) return DEFAULT_CHOICE;
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null) return DEFAULT_CHOICE;
+    const model = "model" in parsed ? parsed.model : null;
+    const effort = "effort" in parsed ? parsed.effort : null;
+    return {
+      model: typeof model === "string" ? model : null,
+      effort: typeof effort === "string" ? effort : null,
+    };
+  } catch (e: unknown) {
+    // Storage can be unavailable, or the value damaged. The default is
+    // only a preference, so the session still starts.
+    console.warn("[agent-sessions] could not read the saved model choice", e);
+    return DEFAULT_CHOICE;
+  }
+}
+
+/** Remember the model and effort chosen for `agent`. */
+export function saveChoice(agent: AgentId, choice: ModelChoice): void {
+  try {
+    localStorage.setItem(`${CHOICE_KEY}.${agent}`, JSON.stringify(choice));
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not save the model choice", e);
+  }
 }
 
 export function sendPrompt(sessionId: string, text: string): Promise<void> {

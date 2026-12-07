@@ -1,8 +1,14 @@
-import { useState } from "react";
-import { AlertCircle, Copy, Folder, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
+import { useEffect, useState } from "react";
+import { AlertCircle, Copy, Cpu, Folder, Gauge, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
 import {
   canStartWith,
+  effortLabel,
+  effortsFor,
+  fitChoice,
   folderTrust,
+  listModels,
+  saveChoice,
+  savedChoice,
   sendPrompt,
   settingFiles,
   settingLabel,
@@ -12,6 +18,8 @@ import {
   type AgentId,
   type AgentSetup,
   type FolderTrust,
+  type ModelChoice,
+  type ModelOption,
   type RepoSetting,
   type SettingTone,
 } from "../../../lib/agentSessions";
@@ -28,6 +36,10 @@ export interface ProjectOption {
  * message starts a session in the chosen project with the chosen agent,
  * then sends the message. The first session in a folder asks the user to
  * trust it first, and keeps the message until they do.
+ *
+ * The model and effort start as the last ones chosen for the agent. Until
+ * the agent's model list arrives, and if it cannot be read, both stay on
+ * the CLI's default.
  */
 export default function NewSession({
   agents,
@@ -48,6 +60,34 @@ export default function NewSession({
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Each agent's models, once read. Missing: still loading, or failed. */
+  const [models, setModels] = useState<Partial<Record<AgentId, ModelOption[]>>>({});
+  const [choices, setChoices] = useState<Partial<Record<AgentId, ModelChoice>>>({});
+
+  useEffect(() => {
+    if (models[agent] !== undefined) return;
+    let current = true;
+    listModels(agent)
+      .then((list) => {
+        if (current) setModels((m) => ({ ...m, [agent]: list }));
+      })
+      .catch((e: unknown) => {
+        // The session can still start on the CLI's default model.
+        console.warn(`[agent-sessions] could not list the ${agent} models`, e);
+      });
+    return () => {
+      current = false;
+    };
+  }, [agent, models]);
+
+  const agentModels = models[agent] ?? [];
+  const choice = fitChoice(choices[agent] ?? savedChoice(agent), agentModels);
+  const efforts = effortsFor(agentModels, choice.model);
+  const choose = (next: ModelChoice) => {
+    const fitted = fitChoice(next, agentModels);
+    setChoices((c) => ({ ...c, [agent]: fitted }));
+    saveChoice(agent, fitted);
+  };
 
   const chosenProject = project || projects[0]?.key || "";
   const setup = agents.find((a) => a.agent === agent);
@@ -68,7 +108,7 @@ export default function NewSession({
   /** Start the session, then send the message typed so far. */
   const startAndSend = async () => {
     const message = text.trim();
-    const id = await startSession(chosenProject, agent);
+    const id = await startSession(chosenProject, agent, choice);
     let sendError: string | null = null;
     try {
       await sendPrompt(id, message);
@@ -151,13 +191,39 @@ export default function NewSession({
               )
             }
             right={
-              <FooterSelect
-                label="Agent"
-                value={agent}
-                options={agents.map((a) => ({ value: a.agent, label: a.label }))}
-                onChange={setAgent}
-                disabled={locked}
-              />
+              <>
+                <FooterSelect
+                  label="Model"
+                  icon={<Cpu size={13} className="shrink-0" />}
+                  value={choice.model ?? ""}
+                  options={[
+                    { value: "", label: "Default model" },
+                    ...agentModels.map((m) => ({ value: m.id, label: m.label })),
+                  ]}
+                  onChange={(model) => choose({ ...choice, model: model === "" ? null : model })}
+                  disabled={locked}
+                />
+                {efforts.length > 0 && (
+                  <FooterSelect
+                    label="Effort"
+                    icon={<Gauge size={13} className="shrink-0" />}
+                    value={choice.effort ?? ""}
+                    options={[
+                      { value: "", label: "Default effort" },
+                      ...efforts.map((e) => ({ value: e, label: effortLabel(e) })),
+                    ]}
+                    onChange={(effort) => choose({ ...choice, effort: effort === "" ? null : effort })}
+                    disabled={locked}
+                  />
+                )}
+                <FooterSelect
+                  label="Agent"
+                  value={agent}
+                  options={agents.map((a) => ({ value: a.agent, label: a.label }))}
+                  onChange={setAgent}
+                  disabled={locked}
+                />
+              </>
             }
           />
         </div>
