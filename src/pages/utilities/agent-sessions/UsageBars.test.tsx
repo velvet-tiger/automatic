@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import UsageBars from "./UsageBars";
 import type { SessionUsage } from "../../../lib/agentSessions";
 
@@ -42,8 +42,15 @@ describe("UsageBars context breakdown", () => {
   });
 });
 
-const weekly = { label: "Weekly", percent: 84, resetsAt: null, severity: "warning" as const, model: null };
-const fable = { label: "Weekly · Fable", percent: 0, resetsAt: null, severity: "normal" as const, model: "Fable" };
+const weekly = { label: "Weekly", percent: 84, resetsAt: null, windowMinutes: 10080, severity: "warning" as const, model: null };
+const fable = {
+  label: "Weekly · Fable",
+  percent: 0,
+  resetsAt: null,
+  windowMinutes: 10080,
+  severity: "normal" as const,
+  model: "Fable",
+};
 const plan = (limits: SessionUsage["limits"]): SessionUsage => ({ plan: "Max", limits, context: null });
 
 describe("UsageBars plan limits", () => {
@@ -74,5 +81,77 @@ describe("UsageBars plan limits", () => {
   it("shows nothing when the only limit is hidden and there is no context", () => {
     const { container } = render(<UsageBars usage={plan([fable])} selectedModel="haiku" />);
     expect(container.firstChild).toBeNull();
+  });
+});
+
+const WEEK_SECONDS = 7 * 24 * 60 * 60;
+const NOW = new Date(2026, 11, 9, 8, 27);
+
+/** A weekly limit at `percent` used, with `passed` of its window gone at NOW. */
+const weeklyAt = (percent: number, passed: number, overrides: Partial<SessionUsage["limits"][number]> = {}) => ({
+  label: "Weekly",
+  percent,
+  resetsAt: NOW.getTime() / 1000 + (1 - passed) * WEEK_SECONDS,
+  windowMinutes: 10080,
+  severity: "normal" as const,
+  model: null,
+  ...overrides,
+});
+
+function openLimits(limits: SessionUsage["limits"]) {
+  const { container } = render(<UsageBars usage={plan(limits)} selectedModel={null} />);
+  fireEvent.click(screen.getByRole("button", { name: "Plan limits and context use" }));
+  return { container, dialog: screen.getByRole("dialog") };
+}
+
+/** The filled part of the first limit's bar in the button. */
+function firstBar(container: HTMLElement): Element {
+  const bar = container.querySelector("button .block.h-full");
+  if (bar === null) throw new Error("no bar rendered");
+  return bar;
+}
+
+describe("UsageBars even pace", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("shows the even pace and how far under it", () => {
+    const { dialog } = openLimits([weeklyAt(6, 0.11)]);
+    expect(dialog).toHaveTextContent("Even pace 11% · 5 under pace");
+  });
+
+  it("shows how far over the even pace the limit is", () => {
+    const { dialog } = openLimits([weeklyAt(40, 0.11)]);
+    expect(dialog).toHaveTextContent("Even pace 11% · 29 over pace");
+  });
+
+  it("colours the bar green while under pace", () => {
+    const { container } = openLimits([weeklyAt(6, 0.11)]);
+    expect(firstBar(container)).toHaveClass("bg-success");
+  });
+
+  it("colours the bar orange while over pace", () => {
+    const { container } = openLimits([weeklyAt(40, 0.11)]);
+    expect(firstBar(container)).toHaveClass("bg-warning");
+  });
+
+  it("keeps the bar red at danger, even when under pace", () => {
+    const { container } = openLimits([weeklyAt(95, 0.99, { severity: "danger" })]);
+    expect(firstBar(container)).toHaveClass("bg-danger");
+  });
+
+  it("hides the pace when the reset time is unknown", () => {
+    const { dialog } = openLimits([weeklyAt(6, 0.11, { resetsAt: null })]);
+    expect(dialog).not.toHaveTextContent("Even pace");
+  });
+
+  it("hides the pace when the window length is unknown", () => {
+    const { dialog } = openLimits([weeklyAt(6, 0.11, { windowMinutes: null })]);
+    expect(dialog).not.toHaveTextContent("Even pace");
   });
 });

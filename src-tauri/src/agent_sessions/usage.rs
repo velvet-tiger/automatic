@@ -25,6 +25,11 @@ const WARNING_PERCENT: f64 = 75.0;
 /// At or above this percent a limit shows in the danger colour.
 const DANGER_PERCENT: f64 = 90.0;
 
+/// Window lengths in minutes, for the limits whose length is fixed.
+const FIVE_HOUR_MINUTES: u64 = 5 * 60;
+const DAY_MINUTES: u64 = 24 * 60;
+const WEEK_MINUTES: u64 = 7 * DAY_MINUTES;
+
 /// How close a limit is to running out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,6 +71,9 @@ pub struct UsageLimit {
     pub percent: f64,
     /// When the window resets, in Unix seconds.
     pub resets_at: Option<i64>,
+    /// How long the window lasts, in minutes, such as 10080 for a week. `None`
+    /// when the length is not fixed or the CLI did not say.
+    pub window_minutes: Option<u64>,
     pub severity: UsageSeverity,
     /// The model the limit applies to, such as "Fable". `None` for a limit
     /// that covers every model.
@@ -74,13 +82,14 @@ pub struct UsageLimit {
 
 impl UsageLimit {
     /// The severity is the higher of the CLI's own and the percent's.
-    fn new(label: String, percent: f64, resets_at: Option<i64>, cli_severity: Option<&str>) -> Self {
+    fn new(label: String, percent: f64, resets_at: Option<i64>, window_minutes: Option<u64>, cli_severity: Option<&str>) -> Self {
         let percent = percent.clamp(0.0, 100.0);
         let severity = UsageSeverity::from_percent(percent).max(cli_severity.map_or(UsageSeverity::Normal, UsageSeverity::from_cli));
         Self {
             label,
             percent,
             resets_at,
+            window_minutes,
             severity,
             model: None,
         }
@@ -148,12 +157,13 @@ fn claude_limit(limit: &Value) -> Option<UsageLimit> {
         .and_then(Value::as_f64)
         .or_else(|| limit.get("percent").and_then(Value::as_f64))?;
     let window = str_at(limit, "group").or_else(|| str_at(limit, "kind"))?;
-    let base = match window {
-        "weekly" | "weekly_all" => "Weekly".to_string(),
-        "session" | "five_hour" => "5-hour".to_string(),
-        "daily" => "Daily".to_string(),
-        "monthly" => "Monthly".to_string(),
-        other => humanise(other),
+    // A month is not a fixed length, so its window is not timed.
+    let (base, window_minutes) = match window {
+        "weekly" | "weekly_all" => ("Weekly".to_string(), Some(WEEK_MINUTES)),
+        "session" | "five_hour" => ("5-hour".to_string(), Some(FIVE_HOUR_MINUTES)),
+        "daily" => ("Daily".to_string(), Some(DAY_MINUTES)),
+        "monthly" => ("Monthly".to_string(), None),
+        other => (humanise(other), None),
     };
     // Kept apart from the label, so the UI can show the limit only for its model.
     let model = limit
@@ -166,7 +176,7 @@ fn claude_limit(limit: &Value) -> Option<UsageLimit> {
         None => base,
     };
     let resets_at = str_at(limit, "resets_at").and_then(parse_time);
-    let mut usage = UsageLimit::new(label, percent, resets_at, str_at(limit, "severity"));
+    let mut usage = UsageLimit::new(label, percent, resets_at, window_minutes, str_at(limit, "severity"));
     usage.model = model;
     Some(usage)
 }
@@ -174,22 +184,22 @@ fn claude_limit(limit: &Value) -> Option<UsageLimit> {
 /// The raw windows in Claude's `rate_limits`, for a reply with no
 /// `limits` list. Only the windows Automatic can name are read.
 fn claude_windows(rate_limits: &Value) -> Vec<UsageLimit> {
-    const WINDOWS: [(&str, &str); 4] = [
-        ("five_hour", "5-hour"),
-        ("seven_day", "Weekly"),
-        ("seven_day_opus", "Weekly · Opus"),
-        ("seven_day_sonnet", "Weekly · Sonnet"),
+    const WINDOWS: [(&str, &str, u64); 4] = [
+        ("five_hour", "5-hour", FIVE_HOUR_MINUTES),
+        ("seven_day", "Weekly", WEEK_MINUTES),
+        ("seven_day_opus", "Weekly · Opus", WEEK_MINUTES),
+        ("seven_day_sonnet", "Weekly · Sonnet", WEEK_MINUTES),
     ];
     WINDOWS
         .iter()
-        .filter_map(|(key, label)| {
+        .filter_map(|(key, label, minutes)| {
             let window = rate_limits.get(*key)?;
             let percent = window
                 .get("utilization_precise")
                 .and_then(Value::as_f64)
                 .or_else(|| window.get("utilization").and_then(Value::as_f64))?;
             let resets_at = str_at(window, "resets_at").and_then(parse_time);
-            Some(UsageLimit::new(label.to_string(), percent, resets_at, None))
+            Some(UsageLimit::new(label.to_string(), percent, resets_at, Some(*minutes), None))
         })
         .collect()
 }
@@ -238,17 +248,14 @@ pub fn codex_limits(snapshot: &Value) -> Vec<UsageLimit> {
         .filter_map(|key| snapshot.get(*key).filter(|w| !w.is_null()))
         .filter_map(|window| {
             let percent = window.get("usedPercent").and_then(Value::as_f64)?;
-            let base = window
-                .get("windowDurationMins")
-                .and_then(Value::as_u64)
-                .map(window_label)
-                .unwrap_or_else(|| "Limit".to_string());
+            let minutes = window.get("windowDurationMins").and_then(Value::as_u64);
+            let base = minutes.map(window_label).unwrap_or_else(|| "Limit".to_string());
             let label = match &prefix {
                 Some(prefix) => format!("{} · {}", prefix, base),
                 None => base,
             };
             let resets_at = window.get("resetsAt").and_then(Value::as_i64);
-            Some(UsageLimit::new(label, percent, resets_at, None))
+            Some(UsageLimit::new(label, percent, resets_at, minutes, None))
         })
         .collect()
 }
@@ -371,6 +378,7 @@ mod tests {
                     label: "Weekly".into(),
                     percent: 83.5,
                     resets_at: Some(1796695200),
+                    window_minutes: Some(WEEK_MINUTES),
                     severity: UsageSeverity::Warning,
                     model: None,
                 },
@@ -378,6 +386,7 @@ mod tests {
                     label: "Weekly · Fable".into(),
                     percent: 7.8,
                     resets_at: Some(1796695200),
+                    window_minutes: Some(WEEK_MINUTES),
                     severity: UsageSeverity::Normal,
                     model: Some("Fable".into()),
                 },
@@ -395,7 +404,9 @@ mod tests {
         assert_eq!(plan, None);
         assert_eq!(limits[0].label, "5-hour");
         assert_eq!(limits[0].resets_at, None);
+        assert_eq!(limits[0].window_minutes, Some(FIVE_HOUR_MINUTES));
         assert_eq!(limits[1].label, "Monthly extra");
+        assert_eq!(limits[1].window_minutes, None, "a group of unknown length is not timed");
     }
 
     #[test]
@@ -422,15 +433,16 @@ mod tests {
         );
         assert_eq!(limits[0].resets_at, Some(1796695200));
         assert_eq!(limits[0].severity, UsageSeverity::Warning);
+        assert!(limits.iter().all(|limit| limit.window_minutes == Some(WEEK_MINUTES)));
     }
 
     #[test]
     fn severity_is_the_higher_of_the_cli_and_the_percent() {
-        assert_eq!(UsageLimit::new("A".into(), 95.0, None, Some("normal")).severity, UsageSeverity::Danger);
-        assert_eq!(UsageLimit::new("A".into(), 10.0, None, Some("warning")).severity, UsageSeverity::Warning);
-        assert_eq!(UsageLimit::new("A".into(), 10.0, None, Some("blocked")).severity, UsageSeverity::Danger);
-        assert_eq!(UsageLimit::new("A".into(), 75.0, None, None).severity, UsageSeverity::Warning);
-        assert_eq!(UsageLimit::new("A".into(), 140.0, None, None).percent, 100.0);
+        assert_eq!(UsageLimit::new("A".into(), 95.0, None, None, Some("normal")).severity, UsageSeverity::Danger);
+        assert_eq!(UsageLimit::new("A".into(), 10.0, None, None, Some("warning")).severity, UsageSeverity::Warning);
+        assert_eq!(UsageLimit::new("A".into(), 10.0, None, None, Some("blocked")).severity, UsageSeverity::Danger);
+        assert_eq!(UsageLimit::new("A".into(), 75.0, None, None, None).severity, UsageSeverity::Warning);
+        assert_eq!(UsageLimit::new("A".into(), 140.0, None, None, None).percent, 100.0);
     }
 
     fn part(label: &str, tokens: u64, kind: ContextPartKind) -> ContextPart {
@@ -528,6 +540,7 @@ mod tests {
                     label: "5-hour".into(),
                     percent: 1.0,
                     resets_at: Some(1796707602),
+                    window_minutes: Some(FIVE_HOUR_MINUTES),
                     severity: UsageSeverity::Normal,
                     model: None,
                 },
@@ -535,6 +548,7 @@ mod tests {
                     label: "Weekly".into(),
                     percent: 91.0,
                     resets_at: Some(1797070118),
+                    window_minutes: Some(WEEK_MINUTES),
                     severity: UsageSeverity::Danger,
                     model: None,
                 },
@@ -553,7 +567,24 @@ mod tests {
         let limits = codex_limits(&snapshot);
         assert_eq!(limits.len(), 1);
         assert_eq!(limits[0].label, "GPT-X · Daily");
+        assert_eq!(limits[0].window_minutes, Some(DAY_MINUTES));
         assert_eq!(codex_plan(&snapshot), None);
+    }
+
+    #[test]
+    fn codex_limits_without_a_duration_have_no_window_length() {
+        let snapshot = json!({ "limitId": "codex", "primary": { "usedPercent": 3 }, "secondary": null });
+        assert_eq!(
+            codex_limits(&snapshot),
+            vec![UsageLimit {
+                label: "Limit".into(),
+                percent: 3.0,
+                resets_at: None,
+                window_minutes: None,
+                severity: UsageSeverity::Normal,
+                model: None,
+            }]
+        );
     }
 
     #[test]

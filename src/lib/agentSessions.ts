@@ -162,6 +162,8 @@ export interface UsageLimit {
   percent: number;
   /** Unix seconds. */
   resetsAt: number | null;
+  /** How long the window lasts, in minutes. Null: the length is not fixed or was not reported. */
+  windowMinutes: number | null;
   severity: UsageSeverity;
   /** The model the limit applies to, such as "Fable". Null: every model. */
   model: string | null;
@@ -306,6 +308,52 @@ export function resetLabel(resetsAt: number, now: Date = new Date()): string {
   const days = (when.getTime() - now.getTime()) / 86_400_000;
   if (days > 0 && days < 7) return `${when.toLocaleDateString(undefined, { weekday: "short" })} ${time}`;
   return `${when.toLocaleDateString(undefined, { day: "numeric", month: "short" })} ${time}`;
+}
+
+const MINUTE_MS = 60_000;
+
+/** Where a limit stands against an even rate through its window, rounded to whole percents. */
+export interface PaceReading {
+  /** The share of the window already passed. */
+  evenPercent: number;
+  /** The share of the limit used. */
+  usedPercent: number;
+  /** Even pace minus used. Above zero: under pace. Below zero: over pace. */
+  gap: number;
+}
+
+/**
+ * Where a limit stands at an even rate, or null when its reset time or window
+ * length is unknown. A limit saved before the length was recorded has none.
+ */
+export function paceReading(limit: UsageLimit, now: Date = new Date()): PaceReading | null {
+  if (limit.resetsAt === null || typeof limit.windowMinutes !== "number" || limit.windowMinutes <= 0) return null;
+  const windowMs = limit.windowMinutes * MINUTE_MS;
+  const startMs = limit.resetsAt * 1000 - windowMs;
+  const passed = Math.min(1, Math.max(0, (now.getTime() - startMs) / windowMs));
+  const evenPercent = Math.round(passed * 100);
+  const usedPercent = Math.round(limit.percent);
+  return { evenPercent, usedPercent, gap: evenPercent - usedPercent };
+}
+
+/** The pace line under a limit, such as "Even pace 11% · 5 under pace". */
+export function paceLabel(pace: PaceReading): string {
+  let position = "on pace";
+  if (pace.gap > 0) position = `${pace.gap} under pace`;
+  if (pace.gap < 0) position = `${-pace.gap} over pace`;
+  return `Even pace ${pace.evenPercent}% · ${position}`;
+}
+
+/**
+ * The fill of a limit's bar: red at danger, otherwise green when used is on or
+ * under even pace and orange when over it. A limit with no pace keeps the
+ * colour of its severity.
+ */
+export function limitBarClass(limit: UsageLimit, now: Date = new Date()): string {
+  if (limit.severity === "danger") return severityBarClass("danger");
+  const pace = paceReading(limit, now);
+  if (pace === null) return severityBarClass(limit.severity);
+  return pace.gap >= 0 ? "bg-success" : "bg-warning";
 }
 
 export type SessionEvent =
