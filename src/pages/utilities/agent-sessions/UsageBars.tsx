@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { DropdownMenu } from "../../../components/DropdownMenu";
 import {
   contextPercent,
   resetLabel,
@@ -13,7 +12,8 @@ import {
 /**
  * The plan limits and context use of a running session, as small bars that
  * sit above the message box on the right. Clicking them opens the full
- * list: the plan, each limit with its reset time, and the context tokens.
+ * list above the bars, never over the message box: the plan, each limit
+ * with its reset time, and the context tokens.
  * Shows nothing until the agent reports usage.
  */
 export default function UsageBars({ usage }: { usage: SessionUsage | null }) {
@@ -54,7 +54,11 @@ export default function UsageBars({ usage }: { usage: SessionUsage | null }) {
         {context !== null && <Meter label="Context" percent={context} severity={severityOf(context)} />}
       </button>
       {open && (
-        <DropdownMenu className="absolute right-0 z-50 w-[300px] rounded-md bg-bg-input border border-border-strong/40 shadow-lg p-3 text-[12px]">
+        <div
+          role="dialog"
+          aria-label="Plan limits and context use"
+          className="absolute right-0 bottom-full mb-1 z-50 w-[320px] rounded-md bg-bg-input border border-border-strong/40 shadow-lg p-3 text-[12px]"
+        >
           {usage.plan && <p className="text-text-base mb-2">{usage.plan} plan</p>}
           <ul className="space-y-1.5">
             {usage.limits.map((limit) => (
@@ -77,7 +81,7 @@ export default function UsageBars({ usage }: { usage: SessionUsage | null }) {
               </span>
             </div>
           )}
-        </DropdownMenu>
+        </div>
       )}
     </div>
   );
@@ -88,8 +92,9 @@ function Meter({ label, percent, severity }: { label: string; percent: number; s
   return (
     <span className={`flex items-center gap-1.5 whitespace-nowrap ${severityTextClass(severity)}`}>
       {label}
-      <span className="w-7 h-1 rounded-full bg-border-strong/40 overflow-hidden">
-        <span className={`block h-full rounded-full ${severityBarClass(severity)}`} style={{ width: `${percent}%` }} />
+      <span className="w-10 h-1.5 rounded-sm bg-text-muted/25 overflow-hidden">
+        {/* Width is the live percent, so it cannot be a fixed utility class. */}
+        <span className={`block h-full ${severityBarClass(severity)}`} style={{ width: `${percent}%` }} />
       </span>
       {Math.round(percent)}%
     </span>
