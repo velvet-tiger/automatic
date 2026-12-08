@@ -5,6 +5,7 @@ import {
   answerQuestion,
   resumeSession,
   sendPrompt,
+  setChoice,
   setPermissionMode,
   stopSession,
 } from "../../lib/agentSessions";
@@ -63,6 +64,7 @@ export default function AgentSessions() {
             onAnswer={(requestId, optionId) => act(() => respondPermission(openSession.id, requestId, optionId))}
             onAnswerQuestion={(requestId, answers) => act(() => answerQuestion(openSession.id, requestId, answers))}
             onSetMode={(mode) => act(() => setPermissionMode(openSession.id, mode))}
+            onSetChoice={(choice) => act(() => setChoice(openSession.id, choice))}
             onStop={() => act(() => stopSession(openSession.id))}
             onResume={async () => {
               setSessionError(null);

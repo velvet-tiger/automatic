@@ -1,9 +1,7 @@
 import { useEffect, useState } from "react";
-import { AlertCircle, Copy, Cpu, Folder, Gauge, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
+import { AlertCircle, Copy, Folder, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
 import {
   canStartWith,
-  effortLabel,
-  effortsFor,
   fitChoice,
   folderTrust,
   listModels,
@@ -24,6 +22,7 @@ import {
   type RepoSetting,
   type SettingTone,
 } from "../../../lib/agentSessions";
+import ChoiceSelect from "./ChoiceSelect";
 import Composer, { FooterSelect } from "./Composer";
 import ModeSelect from "./ModeSelect";
 
@@ -96,7 +95,6 @@ export default function NewSession({
 
   const agentModels = models[agent] ?? [];
   const choice = fitChoice(choices[agent] ?? savedChoice(agent), agentModels);
-  const efforts = effortsFor(agentModels, choice.model);
   const choose = (next: ModelChoice) => {
     const fitted = fitChoice(next, agentModels);
     setChoices((c) => ({ ...c, [agent]: fitted }));
@@ -208,30 +206,7 @@ export default function NewSession({
             right={
               <>
                 <ModeSelect value={mode} onChange={setMode} disabled={locked} />
-                <FooterSelect
-                  label="Model"
-                  icon={<Cpu size={13} className="shrink-0" />}
-                  value={choice.model ?? ""}
-                  options={[
-                    { value: "", label: "Default model" },
-                    ...agentModels.map((m) => ({ value: m.id, label: m.label })),
-                  ]}
-                  onChange={(model) => choose({ ...choice, model: model === "" ? null : model })}
-                  disabled={locked}
-                />
-                {efforts.length > 0 && (
-                  <FooterSelect
-                    label="Effort"
-                    icon={<Gauge size={13} className="shrink-0" />}
-                    value={choice.effort ?? ""}
-                    options={[
-                      { value: "", label: "Default effort" },
-                      ...efforts.map((e) => ({ value: e, label: effortLabel(e) })),
-                    ]}
-                    onChange={(effort) => choose({ ...choice, effort: effort === "" ? null : effort })}
-                    disabled={locked}
-                  />
-                )}
+                <ChoiceSelect models={agentModels} value={choice} onChange={choose} disabled={locked} />
                 <FooterSelect
                   label="Agent"
                   value={agent}

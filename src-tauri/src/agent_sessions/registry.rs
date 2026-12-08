@@ -116,7 +116,7 @@ impl SessionRegistry {
             return Err("This session is already running".into());
         }
         let protocol: Box<dyn AgentProtocol> = match kind {
-            AgentKind::Claude => Box::new(ClaudeProtocol::with_mode(spec.mode)),
+            AgentKind::Claude => Box::new(ClaudeProtocol::with_mode(spec.mode).with_choice(spec.choice.clone())),
             AgentKind::Codex => Box::new(CodexProtocol::new(
                 spec.cwd.clone(),
                 spec.resume.clone(),
@@ -260,6 +260,9 @@ impl AgentProtocol for Box<dyn AgentProtocol> {
     }
     fn set_mode(&mut self, mode: PermissionMode) -> super::session::Step {
         (**self).set_mode(mode)
+    }
+    fn set_choice(&mut self, choice: ModelChoice) -> Result<super::session::Step, String> {
+        (**self).set_choice(choice)
     }
     fn on_message(&mut self, message: &serde_json::Value) -> super::session::Step {
         (**self).on_message(message)

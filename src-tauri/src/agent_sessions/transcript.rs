@@ -43,11 +43,11 @@ pub struct SessionRecord {
     pub started_at: String,
     /// RFC 3339. Set when the user sends a message.
     pub updated_at: String,
-    /// The model chosen at the start. `None`: the CLI's default. Records
-    /// saved before the choice existed have neither field.
+    /// The model the session last ran with, for resume. `None`: the CLI's
+    /// default. Records saved before the choice existed have neither field.
     #[serde(default)]
     pub model: Option<String>,
-    /// The effort chosen at the start. `None`: the CLI's default.
+    /// The effort the session last ran with. `None`: the CLI's default.
     #[serde(default)]
     pub effort: Option<String>,
     /// The permission mode the session last ran in, for resume. Records
@@ -225,6 +225,13 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
             permission_mode: *mode,
             ..record.clone()
         }),
+        SessionEvent::ChoiceChanged { model, effort, .. } if record.model != *model || record.effort != *effort => {
+            Some(SessionRecord {
+                model: model.clone(),
+                effort: effort.clone(),
+                ..record.clone()
+            })
+        }
         _ => None,
     }
 }
@@ -341,6 +348,16 @@ mod tests {
         let loaded = store.load_record(ID).unwrap();
         assert_eq!(loaded.choice(), choice);
         assert_eq!(loaded.permission_mode, PermissionMode::Plan);
+    }
+
+    #[test]
+    fn a_choice_change_is_saved_for_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let recorder = Recorder::new(store.clone(), record(), 0);
+        recorder.record(&SessionEvent::ChoiceChanged { model: Some("opus".into()), effort: Some("max".into()), next_turn: false });
+        let saved = store.load_record(ID).unwrap();
+        assert_eq!(saved.choice(), ModelChoice { model: Some("opus".into()), effort: Some("max".into()) });
     }
 
     #[test]

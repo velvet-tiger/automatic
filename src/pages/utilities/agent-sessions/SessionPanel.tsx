@@ -10,12 +10,11 @@ import {
   type PendingQuestion,
   type QuestionDraft,
   DEFAULT_MODE,
-  effortShortLabel,
   isEntryVisible,
-  modelShortLabel,
   providerLabel,
   savedVerbosity,
   saveVerbosity,
+  type ModelChoice,
   type PendingPermission,
   type PermissionMode,
   type SessionSummary,
@@ -24,6 +23,7 @@ import {
   type TranscriptEntry,
   type Verbosity,
 } from "../../../lib/agentSessions";
+import ChoiceSelect, { useAgentModels } from "./ChoiceSelect";
 import Composer, { FooterLabel } from "./Composer";
 import ModeSelect from "./ModeSelect";
 import UsageBars from "./UsageBars";
@@ -45,6 +45,7 @@ export default function SessionPanel({
   onAnswer,
   onAnswerQuestion,
   onSetMode,
+  onSetChoice,
   onStop,
   onResume,
 }: {
@@ -60,6 +61,9 @@ export default function SessionPanel({
   onAnswerQuestion: (requestId: string, answers: Answers | null) => void;
   /** The user picked a mode. The view changes once the agent confirms it. */
   onSetMode: (mode: PermissionMode) => void;
+  /** The user picked a model or effort. The view changes once the agent
+   * confirms it. */
+  onSetChoice: (choice: ModelChoice) => void;
   onStop: () => void;
   /** Settles once the resume has started or failed. */
   onResume: () => Promise<void>;
@@ -72,6 +76,8 @@ export default function SessionPanel({
   const turnRunning = running && view.turnActive;
   // The last change in this session's events, else the saved record's.
   const mode = view.mode ?? session.permissionMode ?? DEFAULT_MODE;
+  const choice = view.choice ?? { model: session.model ?? null, effort: session.effort ?? null };
+  const models = useAgentModels(session.agent);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -198,11 +204,17 @@ export default function SessionPanel({
                   disabled={!running}
                   confirmed={session.permissionMode === "allowAll"}
                 />
-                <FooterLabel>
-                  {providerLabel(session.agent)}
-                  {view.model ? ` · ${modelShortLabel(view.model)}` : ""}
-                  {session.effort ? ` · ${effortShortLabel(session.effort)}` : ""}
-                </FooterLabel>
+                <FooterLabel>{providerLabel(session.agent)}</FooterLabel>
+                <ChoiceSelect
+                  models={models}
+                  value={choice}
+                  onChange={onSetChoice}
+                  disabled={!running}
+                  compact
+                  // The model the CLI reported at start is its default only
+                  // when the session started without a chosen model.
+                  reportedModel={view.choice === null && !session.model ? view.model : null}
+                />
               </>
             }
           />

@@ -275,6 +275,19 @@ pub fn agent_session_set_permission_mode(
     sessions.send(&session_id, SessionCommand::SetMode(mode))
 }
 
+/// Change a running session's model and effort. `None` returns that part
+/// to the value the session started with. A `choiceChanged` event follows
+/// once the agent has taken the change.
+#[tauri::command]
+pub fn agent_session_set_choice(
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+    model: Option<String>,
+    effort: Option<String>,
+) -> Result<(), String> {
+    sessions.send(&session_id, SessionCommand::SetChoice(ModelChoice { model, effort }))
+}
+
 /// End a session. Its `exited` event follows once the CLI has stopped.
 /// The transcript stays, so the session can be resumed.
 #[tauri::command]

@@ -250,6 +250,10 @@ export type SessionEvent =
   | { type: "permissionResolved"; requestId: string }
   /** The mode changed. `nextTurn`: it applies from the next message. */
   | { type: "modeChanged"; mode: PermissionMode; nextTurn: boolean }
+  /** The model or effort changed. Both fields hold the whole choice after
+   * the change; null is the value the session started with. `nextTurn`: it
+   * applies from the next message. */
+  | { type: "choiceChanged"; model: string | null; effort: string | null; nextTurn: boolean }
   /** Plan limits or context use. A null field did not change. */
   | {
       type: "usageUpdated";
@@ -287,9 +291,9 @@ export interface SessionSummary {
   agentSessionId: string | null;
   startedAt: string;
   updatedAt: string;
-  /** The model chosen at the start. Null: the CLI's default. */
+  /** The model the session last ran with. Null: the CLI's default. */
   model?: string | null;
-  /** The effort chosen at the start. Null: the CLI's default. */
+  /** The effort the session last ran with. Null: the CLI's default. */
   effort?: string | null;
   /** The mode last in force. Missing in records saved before modes existed. */
   permissionMode?: PermissionMode;
@@ -575,12 +579,20 @@ export function respondPermission(sessionId: string, requestId: string, optionId
   return invoke<void>("agent_session_respond_permission", { sessionId, requestId, optionId });
 }
 
-/** Change a running session's mode. A `modeChanged` event confirms it. */
 /** Answer a question. `answers` null skips it. */
 export function answerQuestion(sessionId: string, requestId: string, answers: Answers | null): Promise<void> {
   return invoke<void>("agent_session_answer_question", { sessionId, requestId, answers });
 }
 
+/**
+ * Change a running session's model and effort. A null part returns to the
+ * value the session started with. A `choiceChanged` event confirms it.
+ */
+export function setChoice(sessionId: string, choice: ModelChoice): Promise<void> {
+  return invoke<void>("agent_session_set_choice", { sessionId, model: choice.model, effort: choice.effort });
+}
+
+/** Change a running session's mode. A `modeChanged` event confirms it. */
 export function setPermissionMode(sessionId: string, mode: PermissionMode): Promise<void> {
   return invoke<void>("agent_session_set_permission_mode", { sessionId, mode });
 }
@@ -681,6 +693,9 @@ export interface SessionView {
   model: string | null;
   /** The mode from the last `modeChanged` event. Null: none seen yet. */
   mode: PermissionMode | null;
+  /** The model and effort from the last `choiceChanged` event. Null: none
+   * seen yet. */
+  choice: ModelChoice | null;
   turnActive: boolean;
   exited: boolean;
   /** Null until the CLI reports usage, and again once it exits: a saved
@@ -694,6 +709,7 @@ export interface SessionView {
 export const EMPTY_SESSION: SessionView = {
   model: null,
   mode: null,
+  choice: null,
   turnActive: false,
   exited: false,
   usage: null,
@@ -768,6 +784,10 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       };
     case "modeChanged":
       return { ...view, mode: event.mode, entries: [...view.entries, modeNotice(event.mode, event.nextTurn)] };
+    case "choiceChanged": {
+      const choice = { model: event.model, effort: event.effort };
+      return { ...view, choice, entries: [...view.entries, choiceNotice(view.choice, choice, event.nextTurn)] };
+    }
     case "usageUpdated": {
       const before = view.usage ?? { plan: null, limits: [], context: null };
       return {
@@ -813,6 +833,19 @@ function appendText(entries: TranscriptEntry[], kind: "assistant" | "thought", t
 function modeNotice(mode: PermissionMode, nextTurn: boolean): TranscriptEntry {
   const when = nextTurn ? " It applies from your next message." : "";
   return { kind: "notice", tone: "info", text: `Permission mode: ${modeLabel(mode)}.${when}` };
+}
+
+/** Names the parts that changed: all of them when `before` is unknown. */
+function choiceNotice(before: ModelChoice | null, after: ModelChoice, nextTurn: boolean): TranscriptEntry {
+  const parts: string[] = [];
+  if (before === null || before.model !== after.model) {
+    parts.push(`Model: ${after.model === null ? "the session's default" : modelShortLabel(after.model)}.`);
+  }
+  if (before === null || before.effort !== after.effort) {
+    parts.push(`Effort: ${after.effort === null ? "the session's default" : effortLabel(after.effort)}.`);
+  }
+  if (nextTurn) parts.push("It applies from your next message.");
+  return { kind: "notice", tone: "info", text: parts.join(" ") };
 }
 
 function turnEndNotice(stop: "cancelled" | "failed", message: string | null): TranscriptEntry {

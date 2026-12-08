@@ -118,6 +118,7 @@ export function FooterSelect<T extends string>({
   onChange,
   disabled = false,
   iconOnly = false,
+  display,
   className = "",
 }: {
   /** Accessible name, such as "Project". Also the tooltip when `iconOnly`. */
@@ -129,10 +130,13 @@ export function FooterSelect<T extends string>({
   disabled?: boolean;
   /** Show only the icon. Needs `icon`. */
   iconOnly?: boolean;
+  /** The text shown for the current value, when shorter than its option
+   * label. The menu still shows the option labels. */
+  display?: string;
   /** Extra classes, such as a text colour. */
   className?: string;
 }) {
-  const current = options.find((o) => o.value === value)?.label ?? value;
+  const current = display ?? options.find((o) => o.value === value)?.label ?? value;
   return (
     <label
       title={iconOnly ? label : undefined}

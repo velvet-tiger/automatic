@@ -264,7 +264,13 @@ describe("AgentSessions", () => {
     );
     render(page());
     fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
-    expect(await screen.findByText("Claude · Opus 5.5 · M")).toBeTruthy();
+    expect(await screen.findByText("Claude")).toBeTruthy();
+    // No model chosen: the picker shows the model the CLI reported.
+    const modelPicker = screen.getByRole("combobox", { name: "Model" }) as HTMLSelectElement;
+    expect(modelPicker.closest("label")?.textContent).toBe("Opus 5.5Default (Opus 5.5)OpusHaiku");
+    const effortPicker = screen.getByRole("combobox", { name: "Effort" }) as HTMLSelectElement;
+    expect(effortPicker.value).toBe("medium");
+    expect(effortPicker.closest("label")?.firstChild?.textContent).toBe("M");
 
     // The verbosity picker shows only its icon; its value is in the menu alone.
     const verbosity = screen.getByRole("combobox", { name: "Verbosity" }) as HTMLSelectElement;
@@ -446,13 +452,47 @@ describe("AgentSessions", () => {
     expect(callsTo("agent_session_answer_question")[1][1]).toEqual({ sessionId: SESSION_ID, requestId: "q1", answers: null });
   });
 
-  it("locks the mode of a session that is not running", async () => {
-    mockInvoke(routes({ agent_session_list: [summary({ permissionMode: "plan" })] }));
+  it("locks the mode, model and effort of a session that is not running", async () => {
+    mockInvoke(routes({ agent_session_list: [summary({ permissionMode: "plan", model: "haiku", effort: "high" })] }));
     render(page());
     fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
     await screen.findByText("Done, the build passes.");
     const picker = screen.getByRole("combobox", { name: "Permission mode" }) as HTMLSelectElement;
     expect(picker.value).toBe("plan");
     expect(picker.disabled).toBe(true);
+    for (const [name, value] of [["Model", "haiku"], ["Effort", "high"]]) {
+      const select = screen.getByRole("combobox", { name }) as HTMLSelectElement;
+      expect(select.value).toBe(value);
+      expect(select.disabled).toBe(true);
+    }
+  });
+
+  it("changes a running session's model and effort", async () => {
+    const running: SavedEvent[] = [
+      { seq: 1, event: { type: "userPrompt", text: "Fix the build" } },
+      { seq: 2, event: { type: "choiceChanged", model: "opus", effort: "xhigh", nextTurn: false } },
+    ];
+    mockInvoke(
+      routes({
+        agent_session_list: [summary({ running: true, activity: "waiting", activitySince: "2026-12-07T00:00:00Z", model: "haiku" })],
+        agent_session_transcript: running,
+        agent_session_set_choice: null,
+      }),
+    );
+    render(page());
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    expect(await screen.findByText("Model: Opus. Effort: XHigh.")).toBeTruthy();
+    // The transcript's change wins over the record's model.
+    const modelPicker = screen.getByRole("combobox", { name: "Model" }) as HTMLSelectElement;
+    expect(modelPicker.value).toBe("opus");
+    expect(modelPicker.disabled).toBe(false);
+
+    fireEvent.change(modelPicker, { target: { value: "haiku" } });
+    await waitFor(() => expect(callsTo("agent_session_set_choice")).toHaveLength(1));
+    expect(callsTo("agent_session_set_choice")[0][1]).toEqual({ sessionId: SESSION_ID, model: "haiku", effort: "xhigh" });
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Effort" }), { target: { value: "" } });
+    await waitFor(() => expect(callsTo("agent_session_set_choice")).toHaveLength(2));
+    expect(callsTo("agent_session_set_choice")[1][1]).toEqual({ sessionId: SESSION_ID, model: "opus", effort: null });
   });
 });
