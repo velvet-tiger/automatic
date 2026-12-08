@@ -11,7 +11,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::agent_sessions::choice::{self, ModelChoice, ModelOption};
-use crate::agent_sessions::events::SessionEvent;
+use crate::agent_sessions::activity::SessionActivity;
+use crate::agent_sessions::events::{Answers, SessionEvent};
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::model_list;
 use crate::agent_sessions::registry::{self, Emit, SessionRegistry};
@@ -31,13 +32,17 @@ struct SessionEventPayload<'a> {
     event: SessionEvent,
 }
 
-/// A saved session and whether it is running now.
+/// A saved session, whether it is running now, and what it is doing.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSummary {
     #[serde(flatten)]
     record: SessionRecord,
     running: bool,
+    /// What a running session is doing. `None` when it is not running.
+    activity: Option<SessionActivity>,
+    /// When `activity` last changed, as RFC 3339.
+    activity_since: Option<String>,
 }
 
 /// Whether each supported agent CLI is installed, new enough and signed
@@ -188,16 +193,21 @@ async fn launch(
 /// running now.
 #[tauri::command]
 pub async fn agent_session_list(sessions: State<'_, SessionRegistry>) -> Result<Vec<SessionSummary>, String> {
-    let running = sessions.running();
+    let mut live = sessions.activities();
     let store = TranscriptStore::default_location()?;
     let records = tauri::async_runtime::spawn_blocking(move || store.list_records())
         .await
         .map_err(|e| format!("could not list the sessions: {}", e))??;
     Ok(records
         .into_iter()
-        .map(|record| SessionSummary {
-            running: running.contains(&record.id),
-            record,
+        .map(|record| {
+            let activity = live.remove(&record.id);
+            SessionSummary {
+                running: activity.is_some(),
+                activity: activity.as_ref().map(|a| a.state),
+                activity_since: activity.map(|a| a.since),
+                record,
+            }
         })
         .collect())
 }
@@ -240,6 +250,18 @@ pub fn agent_session_respond_permission(
             option_id,
         },
     )
+}
+
+/// Answer a question the agent asked. `answers` maps each question id to
+/// the chosen labels or typed text. `None` skips the question.
+#[tauri::command]
+pub fn agent_session_answer_question(
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+    request_id: String,
+    answers: Option<Answers>,
+) -> Result<(), String> {
+    sessions.send(&session_id, SessionCommand::AnswerQuestion { request_id, answers })
 }
 
 /// Change a running session's permission mode. A `modeChanged` event

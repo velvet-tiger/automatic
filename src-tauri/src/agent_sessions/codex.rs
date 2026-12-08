@@ -22,16 +22,30 @@
 //!
 //! Codex asks for approval with server requests
 //! (`item/commandExecution/requestApproval`,
-//! `item/fileChange/requestApproval`), answered with `{decision}`. Every
-//! other server request gets an error reply, so Codex never waits on one.
+//! `item/fileChange/requestApproval`), answered with `{decision}`. It asks
+//! the user questions with `item/tool/requestUserInput` (marked
+//! EXPERIMENTAL in 0.172.0): `{questions:[{id, header, question, options?,
+//! isOther, isSecret}]}`, answered with `{answers:{<id>:{answers:[..]}}}`.
+//! Every other server request gets an error reply, so Codex never waits on
+//! one.
+//!
+//! In a normal session Codex 0.172.0 does not use `requestUserInput`. It
+//! asks in an `agentMessage` item with `delivery: "async"` and `questions:
+//! [{title, options:[..]}]`, sends no `item/agentMessage/delta` for it,
+//! waits a while, then ends the turn. The answer is the user's next
+//! message: sent with `turn/steer` while the turn runs, or as a new turn
+//! after it ends.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
 use super::choice::ModelChoice;
-use super::events::{capped_detail, PermissionOption, SessionEvent, ToolStatus, TurnStop};
+use super::events::{
+    capped_detail, check_answers, Answers, PermissionOption, Question, QuestionOption, SessionEvent, ToolStatus,
+    TurnStop,
+};
 use super::mode::PermissionMode;
 use super::session::{AgentProtocol, Step};
 use super::AgentKind;
@@ -51,6 +65,7 @@ enum Pending {
     ThreadStart,
     TurnStart,
     TurnInterrupt,
+    TurnSteer,
 }
 
 /// An approval Codex is waiting on.
@@ -58,6 +73,13 @@ struct OpenApproval {
     /// The JSON-RPC id to answer, exactly as Codex sent it.
     rpc_id: Value,
     decisions: &'static [&'static str],
+}
+
+/// A question Codex is waiting on.
+struct OpenQuestion {
+    /// The JSON-RPC id to answer, exactly as Codex sent it.
+    rpc_id: Value,
+    questions: Vec<Question>,
 }
 
 const COMMAND_DECISIONS: &[&str] = &["accept", "acceptForSession", "decline"];
@@ -80,6 +102,17 @@ pub struct CodexProtocol {
     queued_prompt: Option<String>,
     /// Open approvals, by the request id shown to the GUI.
     approvals: HashMap<String, OpenApproval>,
+    /// Open questions, by the request id shown to the GUI.
+    questions: HashMap<String, OpenQuestion>,
+    /// Questions Codex asked in an async message, by item id. They stay
+    /// open after the turn ends: the answer is the user's next message.
+    message_questions: HashMap<String, Vec<Question>>,
+    /// Agent messages that streamed deltas, so their completed text is
+    /// not shown twice. Cleared at the end of each turn.
+    streamed_messages: HashSet<String>,
+    /// The answer sent with the open `turn/steer`, to send as a new turn
+    /// if the turn ended first.
+    steer_text: Option<String>,
     /// What each started command or file change will do, by item id.
     /// Approval requests name the item but may not repeat its details.
     item_actions: HashMap<String, String>,
@@ -114,6 +147,10 @@ impl CodexProtocol {
             interrupt_when_known: false,
             queued_prompt: None,
             approvals: HashMap::new(),
+            questions: HashMap::new(),
+            message_questions: HashMap::new(),
+            streamed_messages: HashSet::new(),
+            steer_text: None,
             item_actions: HashMap::new(),
             blocked: false,
             resume_thread,
@@ -238,7 +275,76 @@ impl CodexProtocol {
                 Step::default()
             }
             Pending::TurnInterrupt => Step::default(),
+            Pending::TurnSteer => {
+                self.steer_text = None;
+                Step::default()
+            }
         }
+    }
+
+    /// A completed agent message: its text, when no deltas showed it, and
+    /// a question card for any questions it asks.
+    fn message_completed(&mut self, item: &Value) -> Step {
+        let id = str_at(item, "id").unwrap_or_default().to_string();
+        let mut events = Vec::new();
+        if !self.streamed_messages.remove(&id) {
+            if let Some(text) = str_at(item, "text").filter(|t| !t.trim().is_empty()) {
+                events.push(SessionEvent::MessageChunk { text: text.to_string() });
+            }
+        }
+        if let Some(questions) = message_questions(item) {
+            if !id.is_empty() {
+                self.message_questions.insert(id.clone(), questions.clone());
+                events.push(SessionEvent::QuestionAsked {
+                    request_id: id,
+                    questions,
+                    answer_as_message: true,
+                });
+            }
+        }
+        Step {
+            events,
+            send: Vec::new(),
+        }
+    }
+
+    /// Answer a question Codex asked in a message, as the user's reply. A
+    /// skipped one just closes.
+    fn answer_message_question(&mut self, request_id: &str, answers: Option<Answers>) -> Result<Step, String> {
+        let questions = &self.message_questions[request_id];
+        let Some(answers) = answers else {
+            self.message_questions.remove(request_id);
+            return Ok(Step::event(SessionEvent::PermissionResolved {
+                request_id: request_id.to_string(),
+            }));
+        };
+        check_answers(questions, &answers)?;
+        let text = answer_text(questions, &answers);
+        if !self.turn_active {
+            // `prompt` closes every message question, this one included.
+            let mut step = self.prompt(&text)?;
+            step.events.insert(0, SessionEvent::UserPrompt { text });
+            return Ok(step);
+        }
+        let (Some(thread_id), Some(turn_id)) = (self.thread_id.clone(), self.turn_id.clone()) else {
+            return Err("Codex is still starting the turn. Answer again in a moment.".into());
+        };
+        self.message_questions.remove(request_id);
+        self.steer_text = Some(text.clone());
+        let steer = self.request(
+            Pending::TurnSteer,
+            "turn/steer",
+            json!({ "threadId": thread_id, "expectedTurnId": turn_id, "input": [{ "type": "text", "text": text }] }),
+        );
+        Ok(Step {
+            events: vec![
+                SessionEvent::PermissionResolved {
+                    request_id: request_id.to_string(),
+                },
+                SessionEvent::UserPrompt { text },
+            ],
+            send: vec![steer],
+        })
     }
 
     /// Without a thread there is nothing to prompt: refuse further prompts,
@@ -275,6 +381,14 @@ impl CodexProtocol {
             });
         } else if matches!(kind, Pending::Initialize | Pending::AccountRead | Pending::ThreadStart) {
             events.extend(self.block(&text));
+        } else if kind == Pending::TurnSteer {
+            // The turn usually ended between the answer and the steer.
+            // Then the answer starts the next turn instead.
+            if let (Some(answer), false) = (self.steer_text.take(), self.turn_active) {
+                if let Ok(step) = self.prompt(&answer) {
+                    return step;
+                }
+            }
         }
         Step {
             events,
@@ -307,6 +421,25 @@ impl CodexProtocol {
                 };
                 ("Allow these file changes?".to_string(), action, FILE_DECISIONS)
             }
+            "item/tool/requestUserInput" => match parse_questions(params) {
+                Some(questions) => {
+                    let request_id = request_key(rpc_id);
+                    self.questions.insert(
+                        request_id.clone(),
+                        OpenQuestion {
+                            rpc_id: rpc_id.clone(),
+                            questions: questions.clone(),
+                        },
+                    );
+                    return Step::event(SessionEvent::QuestionAsked {
+                        request_id,
+                        questions,
+                        answer_as_message: false,
+                    });
+                }
+                // Nothing to ask: answer at once so Codex does not wait.
+                None => return Step::send(json!({ "jsonrpc": "2.0", "id": rpc_id, "result": { "answers": {} } })),
+            },
             other => {
                 return Step::send(json!({
                     "jsonrpc": "2.0",
@@ -352,7 +485,12 @@ impl CodexProtocol {
                 }
                 Step::default()
             }
-            "item/agentMessage/delta" => chunk(params, |text| SessionEvent::MessageChunk { text }),
+            "item/agentMessage/delta" => {
+                if let Some(id) = str_at(params, "itemId") {
+                    self.streamed_messages.insert(id.to_string());
+                }
+                chunk(params, |text| SessionEvent::MessageChunk { text })
+            }
             "item/reasoning/textDelta" | "item/reasoning/summaryTextDelta" => {
                 chunk(params, |text| SessionEvent::ThoughtChunk { text })
             }
@@ -372,13 +510,19 @@ impl CodexProtocol {
                 if let Some(id) = str_at(item, "id") {
                     self.item_actions.remove(id);
                 }
+                if str_at(item, "type") == Some("agentMessage") {
+                    return self.message_completed(item);
+                }
                 tool_update(item).map(Step::event).unwrap_or_default()
             }
             "serverRequest/resolved" => {
                 let key = params.get("requestId").map(request_key).unwrap_or_default();
-                match self.approvals.remove(&key) {
-                    Some(_) => Step::event(SessionEvent::PermissionResolved { request_id: key }),
-                    None => Step::default(),
+                let approval = self.approvals.remove(&key).is_some();
+                let question = self.questions.remove(&key).is_some();
+                if approval || question {
+                    Step::event(SessionEvent::PermissionResolved { request_id: key })
+                } else {
+                    Step::default()
                 }
             }
             "turn/completed" => {
@@ -386,10 +530,13 @@ impl CodexProtocol {
                 self.turn_id = None;
                 self.interrupt_when_known = false;
                 self.item_actions.clear();
+                self.streamed_messages.clear();
                 let mut events: Vec<SessionEvent> = self
                     .approvals
                     .drain()
-                    .map(|(request_id, _)| SessionEvent::PermissionResolved { request_id })
+                    .map(|(request_id, _)| request_id)
+                    .chain(self.questions.drain().map(|(request_id, _)| request_id))
+                    .map(|request_id| SessionEvent::PermissionResolved { request_id })
                     .collect();
                 events.push(turn_ended(params.get("turn").unwrap_or(&Value::Null)));
                 Step {
@@ -431,7 +578,17 @@ impl AgentProtocol for CodexProtocol {
             return Err("Codex is still working on the last message. Wait for it, or cancel it.".into());
         }
         self.turn_active = true;
-        let mut step = Step::event(SessionEvent::TurnStarted);
+        // A message the user types answers, or passes over, any question
+        // Codex asked in a message.
+        let mut step = Step {
+            events: self
+                .message_questions
+                .drain()
+                .map(|(request_id, _)| SessionEvent::PermissionResolved { request_id })
+                .collect(),
+            send: Vec::new(),
+        };
+        step.events.push(SessionEvent::TurnStarted);
         match self.thread_id.clone() {
             Some(thread_id) => step.send.push(self.turn_start(&thread_id, text)),
             None => self.queued_prompt = Some(text.to_string()),
@@ -482,6 +639,36 @@ impl AgentProtocol for CodexProtocol {
         })
     }
 
+    /// A skipped question goes back with no answers, which Codex reads as
+    /// the user declining to answer.
+    fn answer_question(&mut self, request_id: &str, answers: Option<Answers>) -> Result<Step, String> {
+        if self.message_questions.contains_key(request_id) {
+            return self.answer_message_question(request_id, answers);
+        }
+        let open = self
+            .questions
+            .get(request_id)
+            .ok_or_else(|| format!("No open question '{}'", request_id))?;
+        if let Some(answers) = &answers {
+            check_answers(&open.questions, answers)?;
+        }
+        let open = self.questions.remove(request_id).expect("checked above");
+        let by_id: serde_json::Map<String, Value> = answers
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, chosen)| {
+                let chosen: Vec<String> = chosen.into_iter().filter(|s| !s.trim().is_empty()).collect();
+                (id, json!({ "answers": chosen }))
+            })
+            .collect();
+        Ok(Step {
+            events: vec![SessionEvent::PermissionResolved {
+                request_id: request_id.to_string(),
+            }],
+            send: vec![json!({ "jsonrpc": "2.0", "id": open.rpc_id, "result": { "answers": by_id } })],
+        })
+    }
+
     /// Codex reads the mode when a turn starts, so the change goes out with
     /// the next `turn/start`. Before the thread exists, it goes out with
     /// `thread/start`.
@@ -524,10 +711,101 @@ fn describe(kind: Pending) -> &'static str {
         Pending::ThreadStart => "to start a thread",
         Pending::TurnStart => "the message",
         Pending::TurnInterrupt => "to cancel",
+        Pending::TurnSteer => "your answer",
     }
 }
 
 /// A JSON-RPC id as a string key. Codex uses numbers; strings pass through.
+/// The questions in an async agent message: `questions: [{title,
+/// options: [label]}]`. Each takes one option or a typed answer.
+fn message_questions(item: &Value) -> Option<Vec<Question>> {
+    let questions: Vec<Question> = item
+        .get("questions")?
+        .as_array()?
+        .iter()
+        .enumerate()
+        .filter_map(|(i, q)| {
+            let options = q
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|options| {
+                    options
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|label| QuestionOption {
+                            label: label.to_string(),
+                            description: None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(Question {
+                id: i.to_string(),
+                header: String::new(),
+                question: str_at(q, "title")?.to_string(),
+                options,
+                multi_select: false,
+                allow_other: true,
+                secret: false,
+            })
+        })
+        .collect();
+    (!questions.is_empty()).then_some(questions)
+}
+
+/// The user's answers as one message: one line per question.
+fn answer_text(questions: &[Question], answers: &Answers) -> String {
+    questions
+        .iter()
+        .filter_map(|q| {
+            let chosen: Vec<&str> = answers.get(&q.id)?.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+            // "Which colour? Blue", but "Colour preference: Blue".
+            let separator = if q.question.trim_end().ends_with(['?', ':']) { " " } else { ": " };
+            Some(format!("{}{}{}", q.question.trim_end(), separator, chosen.join(", ")))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The questions in a `requestUserInput` request, or `None` when it has
+/// none this code can read.
+fn parse_questions(params: &Value) -> Option<Vec<Question>> {
+    let questions: Vec<Question> = params
+        .get("questions")?
+        .as_array()?
+        .iter()
+        .filter_map(|q| {
+            let options = q
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|options| {
+                    options
+                        .iter()
+                        .filter_map(|o| {
+                            Some(QuestionOption {
+                                label: str_at(o, "label")?.to_string(),
+                                description: str_at(o, "description").filter(|d| !d.is_empty()).map(str::to_string),
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let flag = |key: &str| q.get(key).and_then(Value::as_bool).unwrap_or(false);
+            Some(Question {
+                id: str_at(q, "id")?.to_string(),
+                header: str_at(q, "header").unwrap_or_default().to_string(),
+                question: str_at(q, "question")?.to_string(),
+                // A question with no options can only take a typed answer.
+                allow_other: flag("isOther") || options.is_empty(),
+                options,
+                multi_select: false,
+                secret: flag("isSecret"),
+            })
+        })
+        .collect();
+    (!questions.is_empty()).then_some(questions)
+}
+
 fn request_key(id: &Value) -> String {
     match id {
         Value::String(s) => s.clone(),
@@ -859,7 +1137,7 @@ mod tests {
     #[test]
     fn unsupported_server_request_gets_an_error_reply() {
         let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
-        let step = protocol.on_message(&json!({ "id": 7, "method": "item/tool/requestUserInput", "params": {} }));
+        let step = protocol.on_message(&json!({ "id": 7, "method": "mcpServer/elicitation/request", "params": {} }));
         assert_eq!(step.send[0]["id"], 7);
         assert_eq!(step.send[0]["error"]["code"], METHOD_NOT_FOUND);
     }
@@ -1060,5 +1338,201 @@ mod tests {
         assert!(events.iter().any(|e| matches!(e, SessionEvent::ToolCallUpdate { status: ToolStatus::Completed, .. })));
         let ended = events.iter().filter(|e| matches!(e, SessionEvent::TurnEnded { stop: TurnStop::Completed, .. })).count();
         assert_eq!(ended, 2);
+    }
+
+    fn user_input(id: u64) -> Value {
+        json!({ "id": id, "method": "item/tool/requestUserInput", "params": {
+            "threadId": "t", "turnId": "u", "itemId": "i", "isBlocking": true,
+            "questions": [
+                { "id": "colour", "header": "Colour", "question": "Which colour?", "isOther": false, "isSecret": false,
+                  "options": [{ "label": "Red", "description": "Warm" }, { "label": "Blue", "description": "" }] },
+                { "id": "token", "header": "Token", "question": "Paste the token", "isSecret": true, "options": null },
+            ],
+        } })
+    }
+
+    fn answers(pairs: &[(&str, &[&str])]) -> Answers {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.iter().map(|s| s.to_string()).collect())).collect()
+    }
+
+    #[test]
+    fn request_user_input_becomes_a_question_and_answers_go_back_by_id() {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let step = protocol.on_message(&user_input(9));
+        let [SessionEvent::QuestionAsked { request_id, questions, .. }] = step.events.as_slice() else {
+            panic!("expected a question, got {:?}", step.events);
+        };
+        assert_eq!(request_id, "9");
+        assert_eq!(questions[0].id, "colour");
+        assert!(!questions[0].allow_other);
+        assert_eq!(questions[0].options[1].description, None, "an empty description is dropped");
+        assert!(questions[1].secret);
+        assert!(questions[1].allow_other, "a question with no options takes typed text");
+
+        assert!(protocol.answer_question("9", Some(answers(&[("colour", &["Red"])]))).is_err());
+        let step = protocol
+            .answer_question("9", Some(answers(&[("colour", &["Red"]), ("token", &["abc"])])))
+            .unwrap();
+        assert_eq!(step.events, vec![SessionEvent::PermissionResolved { request_id: "9".into() }]);
+        assert_eq!(
+            step.send,
+            vec![json!({ "jsonrpc": "2.0", "id": 9, "result": { "answers": {
+                "colour": { "answers": ["Red"] }, "token": { "answers": ["abc"] } } } })]
+        );
+        assert!(protocol.answer_question("9", None).is_err(), "answered once only");
+    }
+
+    #[test]
+    fn a_skipped_question_goes_back_with_no_answers() {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        protocol.on_message(&user_input(9));
+        let step = protocol.answer_question("9", None).unwrap();
+        assert_eq!(step.send, vec![json!({ "jsonrpc": "2.0", "id": 9, "result": { "answers": {} } })]);
+    }
+
+    #[test]
+    fn questions_close_when_codex_resolves_them_or_the_turn_ends() {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        protocol.on_message(&user_input(9));
+        let step = protocol.on_message(&json!({ "method": "serverRequest/resolved", "params": { "threadId": "t", "requestId": 9 } }));
+        assert_eq!(step.events, vec![SessionEvent::PermissionResolved { request_id: "9".into() }]);
+
+        protocol.on_message(&user_input(10));
+        let step = protocol.on_message(&json!({ "method": "turn/completed", "params": { "turn": { "id": "u", "status": "completed" } } }));
+        assert!(step.events.contains(&SessionEvent::PermissionResolved { request_id: "10".into() }), "{:?}", step.events);
+        assert!(protocol.questions.is_empty());
+    }
+
+    #[test]
+    fn an_empty_question_request_is_answered_at_once() {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let step = protocol.on_message(&json!({ "id": 7, "method": "item/tool/requestUserInput", "params": { "questions": [] } }));
+        assert!(step.events.is_empty());
+        assert_eq!(step.send, vec![json!({ "jsonrpc": "2.0", "id": 7, "result": { "answers": {} } })]);
+    }
+
+    /// The async question Codex 0.172.0 sent in the live test, trimmed.
+    fn asking_message() -> Value {
+        json!({ "method": "item/completed", "params": { "threadId": "t", "turnId": "u", "item": {
+            "type": "agentMessage", "id": "call_1", "text": "Colour preference\n- Red\n- Blue",
+            "phase": "final_answer", "delivery": "async",
+            "questions": [{ "title": "Colour preference", "options": ["Red", "Blue"] }],
+        } } })
+    }
+
+    /// A protocol with a thread and a running turn `u`.
+    fn mid_turn() -> CodexProtocol {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        protocol.thread_id = Some("t".into());
+        protocol.prompt("ask me").unwrap();
+        protocol.on_message(&json!({ "id": 1, "result": { "turn": { "id": "u" } } }));
+        protocol
+    }
+
+    #[test]
+    fn an_async_message_shows_its_text_and_asks_its_questions() {
+        let mut protocol = mid_turn();
+        let step = protocol.on_message(&asking_message());
+        let [SessionEvent::MessageChunk { text }, SessionEvent::QuestionAsked { request_id, questions, answer_as_message }] =
+            step.events.as_slice()
+        else {
+            panic!("expected the text and a question, got {:?}", step.events);
+        };
+        assert_eq!(text, "Colour preference\n- Red\n- Blue");
+        assert_eq!(request_id, "call_1");
+        assert!(answer_as_message);
+        assert_eq!(questions[0].question, "Colour preference");
+        assert_eq!(questions[0].options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Red", "Blue"]);
+        assert!(questions[0].allow_other);
+    }
+
+    #[test]
+    fn a_streamed_message_is_not_shown_twice() {
+        let mut protocol = mid_turn();
+        protocol.on_message(&json!({ "method": "item/agentMessage/delta",
+            "params": { "threadId": "t", "turnId": "u", "itemId": "m1", "delta": "Hello" } }));
+        let step = protocol.on_message(&json!({ "method": "item/completed", "params": { "item": {
+            "type": "agentMessage", "id": "m1", "text": "Hello", "questions": null } } }));
+        assert!(step.events.is_empty(), "{:?}", step.events);
+    }
+
+    #[test]
+    fn an_answer_mid_turn_steers_the_turn() {
+        let mut protocol = mid_turn();
+        protocol.on_message(&asking_message());
+        let step = protocol.answer_question("call_1", Some(answers(&[("0", &["Blue"])]))).unwrap();
+        assert_eq!(
+            step.events,
+            vec![
+                SessionEvent::PermissionResolved { request_id: "call_1".into() },
+                SessionEvent::UserPrompt { text: "Colour preference: Blue".into() },
+            ]
+        );
+        assert_eq!(methods(&step.send), vec!["turn/steer"]);
+        assert_eq!(
+            step.send[0]["params"],
+            json!({ "threadId": "t", "expectedTurnId": "u", "input": [{ "type": "text", "text": "Colour preference: Blue" }] })
+        );
+    }
+
+    #[test]
+    fn the_question_outlives_the_turn_and_the_answer_starts_the_next_one() {
+        let mut protocol = mid_turn();
+        protocol.on_message(&asking_message());
+        let step = protocol.on_message(&json!({ "method": "turn/completed", "params": { "turn": { "id": "u", "status": "completed" } } }));
+        assert!(
+            !step.events.contains(&SessionEvent::PermissionResolved { request_id: "call_1".into() }),
+            "a message question stays open: {:?}",
+            step.events
+        );
+        let step = protocol.answer_question("call_1", Some(answers(&[("0", &["Blue"])]))).unwrap();
+        assert_eq!(step.events[0], SessionEvent::UserPrompt { text: "Colour preference: Blue".into() });
+        assert!(step.events.contains(&SessionEvent::PermissionResolved { request_id: "call_1".into() }));
+        assert!(step.events.contains(&SessionEvent::TurnStarted));
+        assert_eq!(methods(&step.send), vec!["turn/start"]);
+        assert!(protocol.message_questions.is_empty());
+    }
+
+    #[test]
+    fn a_steer_that_misses_the_turn_starts_a_new_one() {
+        let mut protocol = mid_turn();
+        protocol.on_message(&asking_message());
+        let step = protocol.answer_question("call_1", Some(answers(&[("0", &["Blue"])]))).unwrap();
+        let steer_id = step.send[0]["id"].as_u64().unwrap();
+        protocol.on_message(&json!({ "method": "turn/completed", "params": { "turn": { "id": "u", "status": "completed" } } }));
+        let step = protocol.on_message(&json!({ "id": steer_id, "error": { "message": "no active turn" } }));
+        assert_eq!(methods(&step.send), vec!["turn/start"]);
+        assert_eq!(step.send[0]["params"]["input"][0]["text"], "Colour preference: Blue");
+    }
+
+    #[test]
+    fn an_answer_reads_as_a_reply() {
+        let question = |text: &str| Question {
+            id: "0".into(),
+            header: String::new(),
+            question: text.into(),
+            options: Vec::new(),
+            multi_select: false,
+            allow_other: true,
+            secret: false,
+        };
+        let given = answers(&[("0", &["Blue", " Red "])]);
+        assert_eq!(answer_text(&[question("Which colour?")], &given), "Which colour? Blue, Red");
+        assert_eq!(answer_text(&[question("Colour preference")], &given), "Colour preference: Blue, Red");
+    }
+
+    #[test]
+    fn a_typed_message_closes_open_message_questions_and_skip_just_closes() {
+        let mut protocol = mid_turn();
+        protocol.on_message(&asking_message());
+        protocol.on_message(&json!({ "method": "turn/completed", "params": { "turn": { "id": "u", "status": "completed" } } }));
+        let step = protocol.prompt("Something else").unwrap();
+        assert_eq!(step.events[0], SessionEvent::PermissionResolved { request_id: "call_1".into() });
+
+        let mut protocol = mid_turn();
+        protocol.on_message(&asking_message());
+        let step = protocol.answer_question("call_1", None).unwrap();
+        assert_eq!(step.events, vec![SessionEvent::PermissionResolved { request_id: "call_1".into() }]);
+        assert!(step.send.is_empty());
     }
 }

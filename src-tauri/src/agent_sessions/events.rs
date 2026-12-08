@@ -59,7 +59,19 @@ pub enum SessionEvent {
         /// whole action.
         complete: bool,
     },
-    /// A permission request was answered or withdrawn.
+    /// The agent asked the user one or more questions and waits for the
+    /// answers. Answered with `agent_session_answer_question`, closed with
+    /// [`SessionEvent::PermissionResolved`].
+    #[serde(rename_all = "camelCase")]
+    QuestionAsked {
+        request_id: String,
+        questions: Vec<Question>,
+        /// The answer goes back as the user's next message, not as a reply
+        /// to a request. Codex asks this way in its messages. The question
+        /// stays open after the turn ends.
+        answer_as_message: bool,
+    },
+    /// A permission request or question was answered or withdrawn.
     #[serde(rename_all = "camelCase")]
     PermissionResolved { request_id: String },
     /// The session's permission mode changed. Sent once the CLI has taken
@@ -135,6 +147,56 @@ impl PermissionOption {
     }
 }
 
+/// One question the agent asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Question {
+    /// Identifies the question in the answers the GUI sends back.
+    pub id: String,
+    /// A short label for the question. May be empty.
+    pub header: String,
+    pub question: String,
+    /// The choices offered. Empty: the user types the answer.
+    pub options: Vec<QuestionOption>,
+    /// The user may pick more than one option.
+    pub multi_select: bool,
+    /// The user may type an answer of their own instead of an option.
+    pub allow_other: bool,
+    /// The answer is a secret, such as a password. The GUI hides it.
+    pub secret: bool,
+}
+
+/// One choice offered for a [`Question`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionOption {
+    /// Shown to the user and sent back as the answer.
+    pub label: String,
+    pub description: Option<String>,
+}
+
+/// The user's answers, by [`Question::id`]. Each holds the chosen option
+/// labels or the typed text.
+pub type Answers = std::collections::HashMap<String, Vec<String>>;
+
+/// Check `answers` names only questions in `questions`, and that each
+/// question has an answer. Returns an error message for the user.
+pub fn check_answers(questions: &[Question], answers: &Answers) -> Result<(), String> {
+    if let Some(unknown) = answers.keys().find(|id| !questions.iter().any(|q| &q.id == *id)) {
+        return Err(format!("No question '{}' in this request", unknown));
+    }
+    for question in questions {
+        let given = answers.get(&question.id).map(|a| a.iter().any(|s| !s.trim().is_empty()));
+        if given != Some(true) {
+            return Err(format!("Answer the question \"{}\" first", question.question));
+        }
+        if !question.multi_select && answers[&question.id].len() > 1 {
+            return Err(format!("Pick one answer for \"{}\"", question.question));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +235,25 @@ mod tests {
                 SessionEvent::ModeChanged { mode: PermissionMode::AllowAll, next_turn: true },
                 json!({ "type": "modeChanged", "mode": "allowAll", "nextTurn": true }),
             ),
+            (
+                SessionEvent::QuestionAsked {
+                    request_id: "q".into(),
+                    questions: vec![Question {
+                        id: "0".into(),
+                        header: "H".into(),
+                        question: "Q?".into(),
+                        options: vec![QuestionOption { label: "A".into(), description: None }],
+                        multi_select: false,
+                        allow_other: true,
+                        secret: false,
+                    }],
+                    answer_as_message: false,
+                },
+                json!({ "type": "questionAsked", "requestId": "q", "answerAsMessage": false, "questions": [{
+                    "id": "0", "header": "H", "question": "Q?",
+                    "options": [{ "label": "A", "description": null }],
+                    "multiSelect": false, "allowOther": true, "secret": false }] }),
+            ),
             (SessionEvent::Exited { code: Some(0) }, json!({ "type": "exited", "code": 0 })),
         ];
         for (event, expected) in cases {
@@ -186,5 +267,30 @@ mod tests {
         let (text, complete) = capped_detail("e".repeat(MAX_ACTION_CHARS + 1));
         assert!(!complete);
         assert!(text.ends_with("(cut short)"));
+    }
+
+    fn one_question(multi_select: bool) -> Vec<Question> {
+        vec![Question {
+            id: "0".into(),
+            header: String::new(),
+            question: "Which?".into(),
+            options: Vec::new(),
+            multi_select,
+            allow_other: true,
+            secret: false,
+        }]
+    }
+
+    #[test]
+    fn check_answers_needs_every_question_and_no_strangers() {
+        let answers = |pairs: &[(&str, &[&str])]| -> Answers {
+            pairs.iter().map(|(k, v)| (k.to_string(), v.iter().map(|s| s.to_string()).collect())).collect()
+        };
+        assert!(check_answers(&one_question(false), &answers(&[("0", &["A"])])).is_ok());
+        assert!(check_answers(&one_question(false), &answers(&[])).is_err(), "missing");
+        assert!(check_answers(&one_question(false), &answers(&[("0", &["  "])])).is_err(), "blank");
+        assert!(check_answers(&one_question(false), &answers(&[("0", &["A"]), ("1", &["B"])])).is_err(), "unknown id");
+        assert!(check_answers(&one_question(false), &answers(&[("0", &["A", "B"])])).is_err(), "two for single");
+        assert!(check_answers(&one_question(true), &answers(&[("0", &["A", "B"])])).is_ok());
     }
 }

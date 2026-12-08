@@ -2,6 +2,7 @@ import { AlertCircle } from "lucide-react";
 import {
   cancelTurn,
   respondPermission,
+  answerQuestion,
   resumeSession,
   sendPrompt,
   setPermissionMode,
@@ -62,6 +63,7 @@ export default function AgentSessions() {
             onSend={(text) => act(() => sendPrompt(openSession.id, text))}
             onCancel={() => act(() => cancelTurn(openSession.id))}
             onAnswer={(requestId, optionId) => act(() => respondPermission(openSession.id, requestId, optionId))}
+            onAnswerQuestion={(requestId, answers) => act(() => answerQuestion(openSession.id, requestId, answers))}
             onSetMode={(mode) => act(() => setPermissionMode(openSession.id, mode))}
             onStop={() => act(() => stopSession(openSession.id))}
             onResume={async () => {

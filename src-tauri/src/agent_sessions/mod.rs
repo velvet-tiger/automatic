@@ -23,6 +23,7 @@
 //! Shown only when the user turns on the beta `agent_sessions_enabled` setting. See
 //! automatic-meta/general/plans/harness/exploration.md for the findings.
 
+pub mod activity;
 pub mod choice;
 pub mod claude;
 pub mod codex;

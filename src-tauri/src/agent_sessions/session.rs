@@ -9,7 +9,7 @@ use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
-use super::events::SessionEvent;
+use super::events::{Answers, SessionEvent};
 use super::jsonl::{write_json, JsonLineReader, Line};
 use super::mode::PermissionMode;
 
@@ -48,6 +48,8 @@ pub trait AgentProtocol: Send {
     fn cancel(&mut self) -> Step;
     /// The user answered a permission request.
     fn respond_permission(&mut self, request_id: &str, option_id: &str) -> Result<Step, String>;
+    /// The user answered a question request. `None`: the user skipped it.
+    fn answer_question(&mut self, request_id: &str, answers: Option<Answers>) -> Result<Step, String>;
     /// The user picked a permission mode. The protocol reports the change
     /// with [`SessionEvent::ModeChanged`] once it takes effect.
     fn set_mode(&mut self, mode: PermissionMode) -> Step;
@@ -66,6 +68,8 @@ pub enum SessionCommand {
     Prompt(String),
     Cancel,
     RespondPermission { request_id: String, option_id: String },
+    /// `answers` is `None` when the user skipped the question.
+    AnswerQuestion { request_id: String, answers: Option<Answers> },
     SetMode(PermissionMode),
     /// Close the CLI's input and end the session loop.
     Stop,
@@ -136,6 +140,9 @@ where
                     Some(SessionCommand::Cancel) => Ok(protocol.cancel()),
                     Some(SessionCommand::RespondPermission { request_id, option_id }) => {
                         protocol.respond_permission(&request_id, &option_id)
+                    }
+                    Some(SessionCommand::AnswerQuestion { request_id, answers }) => {
+                        protocol.answer_question(&request_id, answers)
                     }
                     Some(SessionCommand::SetMode(mode)) => Ok(protocol.set_mode(mode)),
                     Some(SessionCommand::Stop) | None => return SessionEnd::Stopped,

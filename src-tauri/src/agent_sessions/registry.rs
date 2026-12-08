@@ -12,6 +12,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
 
+use super::activity::{Activity, SessionActivity};
 use super::choice::ModelChoice;
 use super::mode::PermissionMode;
 use super::claude::ClaudeProtocol;
@@ -66,6 +67,18 @@ pub type EventSink = Arc<dyn Fn(&str, SessionEvent) + Send + Sync>;
 struct SessionHandle {
     commands: mpsc::Sender<SessionCommand>,
     pid: Option<u32>,
+    activity: Activity,
+}
+
+/// What one running session is doing, and since when (RFC 3339).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveActivity {
+    pub state: SessionActivity,
+    pub since: String,
+}
+
+fn now() -> String {
+    chrono::Utc::now().to_rfc3339()
 }
 
 /// Sends one numbered event to the GUI: session id, sequence, event.
@@ -120,7 +133,14 @@ impl SessionRegistry {
 
         let session_id = session_id.to_string();
         let (commands, receiver) = mpsc::channel(COMMAND_QUEUE);
-        live.insert(session_id.clone(), SessionHandle { commands, pid });
+        live.insert(
+            session_id.clone(),
+            SessionHandle {
+                commands,
+                pid,
+                activity: Activity::new(&now()),
+            },
+        );
         drop(live);
 
         let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
@@ -131,7 +151,13 @@ impl SessionRegistry {
         tokio::spawn(async move {
             let emit_sink = Arc::clone(&sink);
             let emit_id = id.clone();
+            let tracked = Arc::clone(&sessions);
+            // The activity changes before the GUI hears of the event, so a
+            // list read on that event already shows the new state.
             let session = run_session(protocol, stdout, stdin, receiver, move |event| {
+                if let Some(handle) = tracked.lock().unwrap().get_mut(&emit_id) {
+                    handle.activity.apply(&event, &now());
+                }
                 emit_sink(&emit_id, event)
             });
             // The CLI can exit while a process it started still holds its
@@ -173,6 +199,22 @@ impl SessionRegistry {
         self.sessions.lock().unwrap().keys().cloned().collect()
     }
 
+    /// What each running session is doing, by session id.
+    pub fn activities(&self) -> HashMap<String, LiveActivity> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, handle)| {
+                let activity = LiveActivity {
+                    state: handle.activity.state(),
+                    since: handle.activity.since().to_string(),
+                };
+                (id.clone(), activity)
+            })
+            .collect()
+    }
+
     /// Queue `command` for a session.
     pub fn send(&self, session_id: &str, command: SessionCommand) -> Result<(), String> {
         let sessions = self.sessions.lock().unwrap();
@@ -208,6 +250,13 @@ impl AgentProtocol for Box<dyn AgentProtocol> {
     }
     fn respond_permission(&mut self, request_id: &str, option_id: &str) -> Result<super::session::Step, String> {
         (**self).respond_permission(request_id, option_id)
+    }
+    fn answer_question(
+        &mut self,
+        request_id: &str,
+        answers: Option<super::events::Answers>,
+    ) -> Result<super::session::Step, String> {
+        (**self).answer_question(request_id, answers)
     }
     fn set_mode(&mut self, mode: PermissionMode) -> super::session::Step {
         (**self).set_mode(mode)

@@ -3,13 +3,15 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   AGENT_SESSION_EVENT,
   LIST_CHANGING_EVENTS,
+  groupSessions,
   listSessions,
-  whenLabel,
+  SESSION_GROUPS,
   type AgentId,
   type SessionEventPayload,
   type SessionSummary,
 } from "../../../../../lib/agentSessions";
 import { useAgentSessions } from "../../../../utilities/agent-sessions/AgentSessionsProvider";
+import SessionStatus from "../../../../utilities/agent-sessions/SessionStatus";
 import { SummaryCard } from "../SummaryCharts";
 
 /**
@@ -43,7 +45,8 @@ interface SessionsPanelProps {
 
 /**
  * The project's Sessions tab: the Workspace agent sessions that ran in this
- * project, running ones first. Selecting one opens it in the Workspace.
+ * project, grouped by what they need from the user. Selecting one opens it
+ * in the Workspace.
  *
  * It reads the session list itself, because the shared Workspace state only
  * loads while the Workspace is in front. Session events keep it current.
@@ -98,8 +101,7 @@ export function SessionsPanel({ projectKey, projectName, onShowSessions }: Sessi
     );
   }
 
-  const running = mine.filter((s) => s.running);
-  const earlier = mine.filter((s) => !s.running);
+  const groups = groupSessions(mine);
 
   const row = (session: SessionSummary) => (
     <li key={session.id}>
@@ -112,26 +114,20 @@ export function SessionsPanel({ projectKey, projectName, onShowSessions }: Sessi
         className="w-full text-left px-2 py-1.5 -mx-2 rounded-md hover:bg-bg-sidebar transition-colors"
       >
         <div className="text-[13px] font-medium text-text-base truncate">{session.title ?? "New session"}</div>
-        <div className="text-[11px] text-text-muted truncate">
-          {session.running && <span className="text-success mr-1">●</span>}
-          {AGENT_LABELS[session.agent] ?? session.agent}
-          {!session.running && ` · ${whenLabel(session.updatedAt)}`}
-        </div>
+        <SessionStatus session={session}>{AGENT_LABELS[session.agent] ?? session.agent}</SessionStatus>
       </button>
     </li>
   );
 
   return (
     <div className="space-y-4">
-      {running.length > 0 && (
-        <SummaryCard title="Running" aside={String(running.length)}>
-          <ul className="space-y-0.5">{running.map(row)}</ul>
-        </SummaryCard>
-      )}
-      {earlier.length > 0 && (
-        <SummaryCard title="Earlier" aside={String(earlier.length)}>
-          <ul className="space-y-0.5">{earlier.map(row)}</ul>
-        </SummaryCard>
+      {SESSION_GROUPS.map(
+        ({ key, title }) =>
+          groups[key].length > 0 && (
+            <SummaryCard key={key} title={title} aside={String(groups[key].length)}>
+              <ul className="space-y-0.5">{groups[key].map(row)}</ul>
+            </SummaryCard>
+          ),
       )}
     </div>
   );

@@ -411,3 +411,60 @@ async fn live_codex_mode_changes() {
     live.send(SessionCommand::Stop);
     live.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;
 }
+
+/// Ask the agent to ask a question, check the session shows as waiting on
+/// one, answer it, and check the agent got the answer.
+async fn run_question(kind: AgentKind, record: &str) {
+    use super::activity::SessionActivity;
+    let project = project_with("README.md");
+    let mut live = Live::start_with(kind, project.path(), None, PermissionMode::Ask, Some(record)).await;
+    live.send(SessionCommand::Prompt(
+        "Use your tool for asking the user a multiple-choice question. Ask which colour I prefer, \
+         with exactly two options: Red and Blue. Do not ask in plain text. After I answer, reply \
+         with only the colour I picked, in capitals."
+            .into(),
+    ));
+    let asked = live
+        .until("a question or the end of the turn", |e| {
+            matches!(e, SessionEvent::QuestionAsked { .. }) || turn_ended(e)
+        })
+        .await;
+    let SessionEvent::QuestionAsked { request_id, questions, .. } = asked else {
+        panic!("{:?} ended the turn without asking a question: {:?}", kind, live.last_reply());
+    };
+    let activity = live.registry.activities().remove(&live.id).expect("the session is live");
+    assert_eq!(activity.state, SessionActivity::Question);
+
+    let question = &questions[0];
+    let blue = question
+        .options
+        .iter()
+        .find(|o| o.label.to_lowercase().contains("blue"))
+        .map(|o| o.label.clone())
+        .unwrap_or_else(|| "Blue".into());
+    let answers = questions
+        .iter()
+        .map(|q| (q.id.clone(), vec![if q.id == question.id { blue.clone() } else { "No preference".into() }]))
+        .collect();
+    live.send(SessionCommand::AnswerQuestion { request_id, answers: Some(answers) });
+    live.until("the turn to end", turn_ended).await;
+    let reply = live.last_reply();
+    assert!(reply.contains("BLUE"), "reply was {:?}", reply);
+    let activity = live.registry.activities().remove(&live.id).expect("the session is live");
+    assert_eq!(activity.state, SessionActivity::Waiting);
+
+    live.send(SessionCommand::Stop);
+    live.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;
+}
+
+#[tokio::test]
+#[ignore = "drives the real Claude Code CLI with the user's plan"]
+async fn live_claude_question() {
+    run_question(AgentKind::Claude, "claude_question").await;
+}
+
+#[tokio::test]
+#[ignore = "drives the real Codex CLI with the user's plan"]
+async fn live_codex_question() {
+    run_question(AgentKind::Codex, "codex_question").await;
+}

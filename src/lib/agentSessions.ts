@@ -15,7 +15,17 @@ import { invoke } from "@tauri-apps/api/core";
 export const AGENT_SESSION_EVENT = "agent-session-event";
 
 /** Session events after which a session list should be read again. */
-export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set(["started", "userPrompt", "exited"]);
+export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set([
+  "started",
+  "userPrompt",
+  "exited",
+  // These change what a running session is doing, which the list groups by.
+  "turnStarted",
+  "turnEnded",
+  "permissionRequested",
+  "questionAsked",
+  "permissionResolved",
+]);
 
 export type AgentId = "claude" | "codex";
 
@@ -115,6 +125,30 @@ export interface PermissionOption {
   allows: boolean;
 }
 
+/** One choice offered for a question. Mirrors `QuestionOption` in `events.rs`. */
+export interface QuestionOption {
+  label: string;
+  description: string | null;
+}
+
+/** One question the agent asked. Mirrors `Question` in `events.rs`. */
+export interface Question {
+  id: string;
+  /** A short label. May be empty. */
+  header: string;
+  question: string;
+  /** Empty: the user types the answer. */
+  options: QuestionOption[];
+  multiSelect: boolean;
+  /** The user may type an answer of their own. */
+  allowOther: boolean;
+  /** The answer is a secret. The card hides what the user types. */
+  secret: boolean;
+}
+
+/** The user's answers, by question id. */
+export type Answers = Record<string, string[]>;
+
 export type SessionEvent =
   | { type: "started"; agentSessionId: string; model: string | null }
   | { type: "turnStarted" }
@@ -135,6 +169,14 @@ export type SessionEvent =
       /** False when `detail` was cut short. Only refusing options are offered then. */
       complete: boolean;
     }
+  | {
+      type: "questionAsked";
+      requestId: string;
+      questions: Question[];
+      /** The answer goes back as the user's next message. It stays open after the turn ends. */
+      answerAsMessage: boolean;
+    }
+  /** A permission request or question was answered or withdrawn. */
   | { type: "permissionResolved"; requestId: string }
   /** The mode changed. `nextTurn`: it applies from the next message. */
   | { type: "modeChanged"; mode: PermissionMode; nextTurn: boolean }
@@ -175,6 +217,52 @@ export interface SessionSummary {
   /** The mode last in force. Missing in records saved before modes existed. */
   permissionMode?: PermissionMode;
   running: boolean;
+  /** What a running session is doing. Null when it is not running. */
+  activity: SessionActivity | null;
+  /** When `activity` last changed. Null when it is not running. */
+  activitySince: string | null;
+}
+
+/** What a running session is doing. Mirrors `SessionActivity` in `activity.rs`. */
+export type SessionActivity = "question" | "needsApproval" | "working" | "waiting";
+
+/** The session list, grouped by what each session needs from the user. */
+export interface SessionGroups {
+  /** Running, with a question or approval open. */
+  needsYou: SessionSummary[];
+  /** Running a turn. */
+  working: SessionSummary[];
+  /** Running and waiting for the user's next message. */
+  waiting: SessionSummary[];
+  /** Not running. */
+  earlier: SessionSummary[];
+}
+
+/** Sort sessions into groups. Each group keeps the order it was given. */
+export function groupSessions(sessions: SessionSummary[]): SessionGroups {
+  const groups: SessionGroups = { needsYou: [], working: [], waiting: [], earlier: [] };
+  for (const session of sessions) {
+    if (!session.running) groups.earlier.push(session);
+    else if (session.activity === "question" || session.activity === "needsApproval") groups.needsYou.push(session);
+    else if (session.activity === "working") groups.working.push(session);
+    else groups.waiting.push(session);
+  }
+  return groups;
+}
+
+/** The groups in the order the session lists show them, with their titles. */
+export const SESSION_GROUPS: readonly { key: keyof SessionGroups; title: string }[] = [
+  { key: "needsYou", title: "Needs you" },
+  { key: "working", title: "Working" },
+  { key: "waiting", title: "Waiting" },
+  { key: "earlier", title: "Earlier" },
+];
+
+/** A short label for what a session needs, or null when it needs nothing. */
+export function attentionLabel(activity: SessionActivity | null): string | null {
+  if (activity === "question") return "Question";
+  if (activity === "needsApproval") return "Approval needed";
+  return null;
 }
 
 /** Mirrors `ModelOption` in `agent_sessions/choice.rs`. */
@@ -368,6 +456,11 @@ export function respondPermission(sessionId: string, requestId: string, optionId
 }
 
 /** Change a running session's mode. A `modeChanged` event confirms it. */
+/** Answer a question. `answers` null skips it. */
+export function answerQuestion(sessionId: string, requestId: string, answers: Answers | null): Promise<void> {
+  return invoke<void>("agent_session_answer_question", { sessionId, requestId, answers });
+}
+
 export function setPermissionMode(sessionId: string, mode: PermissionMode): Promise<void> {
   return invoke<void>("agent_session_set_permission_mode", { sessionId, mode });
 }
@@ -412,6 +505,50 @@ export interface PendingPermission {
   complete: boolean;
 }
 
+export interface PendingQuestion {
+  requestId: string;
+  questions: Question[];
+  answerAsMessage: boolean;
+}
+
+/** What the user has picked or typed for one question on a question card. */
+export interface QuestionDraft {
+  chosen: string[];
+  other: string;
+}
+
+/**
+ * The answers to send from a card's drafts, or null while any question is
+ * still unanswered. A typed answer counts alongside chosen options.
+ */
+export function draftAnswers(questions: Question[], drafts: Record<string, QuestionDraft>): Answers | null {
+  const answers: Answers = {};
+  for (const question of questions) {
+    const draft = drafts[question.id];
+    const other = draft?.other.trim() ?? "";
+    const given = [...(draft?.chosen ?? []), ...(other ? [other] : [])];
+    if (given.length === 0) return null;
+    answers[question.id] = given;
+  }
+  return answers;
+}
+
+/** The draft after the user clicks `label` on `question`. */
+export function toggleChoice(question: Question, draft: QuestionDraft, label: string): QuestionDraft {
+  if (!question.multiSelect) {
+    // One answer only: a choice replaces any typed answer too.
+    return { chosen: [label], other: "" };
+  }
+  const chosen = draft.chosen.includes(label) ? draft.chosen.filter((c) => c !== label) : [...draft.chosen, label];
+  return { ...draft, chosen };
+}
+
+/** The draft after the user types `text` as their own answer. */
+export function typeOther(question: Question, draft: QuestionDraft, text: string): QuestionDraft {
+  // One answer only: typing replaces a chosen option.
+  return question.multiSelect ? { ...draft, other: text } : { chosen: [], other: text };
+}
+
 /**
  * The answers a permission card offers. When the action was cut short the
  * user cannot see all of it, so only the options that refuse remain.
@@ -428,6 +565,7 @@ export interface SessionView {
   exited: boolean;
   entries: TranscriptEntry[];
   permissions: PendingPermission[];
+  questions: PendingQuestion[];
 }
 
 export const EMPTY_SESSION: SessionView = {
@@ -437,6 +575,7 @@ export const EMPTY_SESSION: SessionView = {
   exited: false,
   entries: [],
   permissions: [],
+  questions: [],
 };
 
 /**
@@ -489,8 +628,20 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
           },
         ],
       };
+    case "questionAsked":
+      return {
+        ...view,
+        questions: [
+          ...view.questions.filter((q) => q.requestId !== event.requestId),
+          { requestId: event.requestId, questions: event.questions, answerAsMessage: event.answerAsMessage },
+        ],
+      };
     case "permissionResolved":
-      return { ...view, permissions: view.permissions.filter((p) => p.requestId !== event.requestId) };
+      return {
+        ...view,
+        permissions: view.permissions.filter((p) => p.requestId !== event.requestId),
+        questions: view.questions.filter((q) => q.requestId !== event.requestId),
+      };
     case "modeChanged":
       return { ...view, mode: event.mode, entries: [...view.entries, modeNotice(event.mode, event.nextTurn)] };
     case "turnEnded":
@@ -509,6 +660,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         turnActive: false,
         exited: true,
         permissions: [],
+        questions: [],
         entries: [...view.entries, { kind: "notice", tone: "info", text: "The session has ended." }],
       };
   }

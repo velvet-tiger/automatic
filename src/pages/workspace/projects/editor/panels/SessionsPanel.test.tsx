@@ -21,12 +21,15 @@ function session(overrides: Partial<SessionSummary>): SessionSummary {
     startedAt: "2026-12-01T00:00:00Z",
     updatedAt: "2026-12-01T00:00:00Z",
     running: false,
+    activity: null,
+    activitySince: null,
     ...overrides,
   };
 }
 
 const SESSIONS: SessionSummary[] = [
-  session({ id: "live", title: "Live work", running: true }),
+  session({ id: "live", title: "Live work", running: true, activity: "working", activitySince: "2026-12-01T00:00:00Z" }),
+  session({ id: "ask", title: "Has a question", running: true, activity: "question", activitySince: "2026-12-01T00:00:00Z" }),
   session({ id: "old", title: "Old work", agent: "codex" }),
   session({ id: "by-name", title: "Saved by name", project: "Project A" }),
   session({ id: "other", title: "Other project", project: "key-b" }),
@@ -35,7 +38,7 @@ const SESSIONS: SessionSummary[] = [
 describe("sessionsForProject", () => {
   it("keeps sessions saved under the project's key or its name", () => {
     const ids = sessionsForProject(SESSIONS, "key-a", "Project A").map((s) => s.id);
-    expect(ids).toEqual(["live", "old", "by-name"]);
+    expect(ids).toEqual(["live", "ask", "old", "by-name"]);
   });
 });
 
@@ -45,12 +48,16 @@ describe("SessionsPanel", () => {
     open.mockClear();
   });
 
-  it("splits this project's sessions into Running and Earlier", async () => {
+  it("groups this project's sessions by what they need", async () => {
     mockInvoke({ agent_session_list: SESSIONS });
     render(<SessionsPanel projectKey="key-a" projectName="Project A" onShowSessions={vi.fn()} />);
 
-    expect(await screen.findByText("Running")).toBeInTheDocument();
+    expect(await screen.findByText("Needs you")).toBeInTheDocument();
+    expect(screen.getByText("Working")).toBeInTheDocument();
     expect(screen.getByText("Earlier")).toBeInTheDocument();
+    expect(screen.queryByText("Waiting")).not.toBeInTheDocument();
+    expect(screen.getByText(/Question ·/)).toBeInTheDocument();
+    expect(screen.getByText("Has a question")).toBeInTheDocument();
     expect(screen.getByText("Live work")).toBeInTheDocument();
     expect(screen.getByText("Old work")).toBeInTheDocument();
     expect(screen.getByText("Saved by name")).toBeInTheDocument();
