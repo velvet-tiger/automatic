@@ -83,6 +83,14 @@ function typeAndSend(text: string) {
   fireEvent.keyDown(box, { key: "Enter" });
 }
 
+/** Type `text`, wait until the message can be sent, then send it. */
+async function sendWhenReady(text: string) {
+  const box = screen.getByRole("textbox", { name: "Message" });
+  fireEvent.change(box, { target: { value: text } });
+  await waitFor(() => expect((screen.getByRole("button", { name: /send/i }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.keyDown(box, { key: "Enter" });
+}
+
 function callsTo(command: string) {
   return invokeMock.mock.calls.filter(([cmd]) => cmd === command);
 }
@@ -147,6 +155,7 @@ describe("AgentSessions", () => {
     };
     mockInvoke(
       routes({
+        agent_session_worktree_repositories: { projectIsRepository: true, repositories: [] },
         agent_session_create_worktree: worktree,
         agent_session_start: SESSION_ID,
         agent_session_prompt: null,
@@ -158,10 +167,17 @@ describe("AgentSessions", () => {
     const branch = screen.getByRole("textbox", { name: "New branch" }) as HTMLInputElement;
     expect(branch.value).toMatch(/^session\/\d{8}-[0-9a-f]{4}$/);
     fireEvent.change(branch, { target: { value: "fix/1" } });
-    typeAndSend("Fix the build");
+    await waitFor(() => expect(callsTo("agent_session_worktree_repositories")).toHaveLength(1));
+    // A repository project folder needs no repository picked.
+    expect(screen.queryByRole("combobox", { name: "Repository" })).toBeNull();
+    await sendWhenReady("Fix the build");
 
     expect(await screen.findByText("Trust this folder?")).toBeTruthy();
-    expect(callsTo("agent_session_create_worktree")[0][1]).toEqual({ project: "key-app", branch: "fix/1" });
+    expect(callsTo("agent_session_create_worktree")[0][1]).toEqual({
+      project: "key-app",
+      branch: "fix/1",
+      repository: null,
+    });
     // The project folder's own trust is not asked for.
     expect(callsTo("agent_session_folder_trust")).toHaveLength(0);
     expect(callsTo("agent_session_start")).toHaveLength(0);
@@ -178,6 +194,49 @@ describe("AgentSessions", () => {
       worktree: { folder: worktree.folder, branch: "fix/1" },
     });
     expect(callsTo("agent_session_create_worktree")).toHaveLength(1);
+  });
+
+  it("makes the worktree from a picked repository when the project folder holds several", async () => {
+    const folder = "/work/app/.automatic/worktrees/web/fix-1";
+    mockInvoke(
+      routes({
+        agent_session_worktree_repositories: { projectIsRepository: false, repositories: ["crm", "web"] },
+        agent_session_create_worktree: {
+          folder,
+          branch: "fix/1",
+          warnings: [],
+          trust: { folder, trusted: true, fingerprint: "wt-fp", settings: [] },
+        },
+        agent_session_start: SESSION_ID,
+        agent_session_prompt: null,
+      }),
+    );
+    render(page());
+    await screen.findByRole("option", { name: "Claude Code" });
+    fireEvent.change(screen.getByRole("combobox", { name: "Where" }), { target: { value: "worktree" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "New branch" }), { target: { value: "fix/1" } });
+    const picker = (await screen.findByRole("combobox", { name: "Repository" })) as HTMLSelectElement;
+    expect(picker.value).toBe("crm");
+    fireEvent.change(picker, { target: { value: "web" } });
+    await sendWhenReady("Fix the build");
+
+    await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
+    expect(callsTo("agent_session_create_worktree")[0][1]).toEqual({
+      project: "key-app",
+      branch: "fix/1",
+      repository: "web",
+    });
+    expect(callsTo("agent_session_start")[0][1]).toMatchObject({ worktree: { folder, branch: "fix/1" } });
+  });
+
+  it("explains that a worktree needs a git repository when the project folder has none", async () => {
+    mockInvoke(routes({ agent_session_worktree_repositories: { projectIsRepository: false, repositories: [] } }));
+    render(page());
+    await screen.findByRole("option", { name: "Claude Code" });
+    fireEvent.change(screen.getByRole("combobox", { name: "Where" }), { target: { value: "worktree" } });
+    expect(await screen.findByText(/not a git repository and has none inside it/)).toBeTruthy();
+    typeAndSend("Fix the build");
+    expect(callsTo("agent_session_create_worktree")).toHaveLength(0);
   });
 
   it("starts with the chosen model and effort, and remembers them for the project", async () => {

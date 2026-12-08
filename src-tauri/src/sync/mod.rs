@@ -56,7 +56,10 @@ pub use engine::{
 pub use instruction_preview::{
     preview_instruction_files, InstructionFilePreview, InstructionPreview,
 };
-pub use worktrees::{create_session_worktree, sync_linked_worktree, CreatedWorktree, WorktreeSync};
+pub use worktrees::{
+    create_session_worktree, session_repositories, sync_linked_worktree, CreatedWorktree, SessionRepositories,
+    WorktreeSync,
+};
 pub(crate) use worktrees::{linked_worktrees, main_checkout_of};
 pub use rebuild::{
     rebuild_instruction_snapshots, rebuild_project_state, rebuild_project_with_refusals,

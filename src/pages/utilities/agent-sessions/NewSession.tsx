@@ -22,6 +22,7 @@ import {
   startSession,
   trustFolder,
   trustWorktree,
+  worktreeRepositories,
   type AgentId,
   type AgentSetup,
   type FolderTrust,
@@ -29,6 +30,7 @@ import {
   type ModelOption,
   type PermissionMode,
   type RepoSetting,
+  type SessionRepositories,
   type SessionWorktree,
   type SettingTone,
 } from "../../../lib/agentSessions";
@@ -72,7 +74,9 @@ export interface ProjectOption {
  * folder. The worktree is made on the first message, on the branch named
  * here. It is kept if the start fails, so sending again reuses it rather
  * than making another. A worktree whose agent settings differ from the
- * trusted project folder asks for trust like a new folder.
+ * trusted project folder asks for trust like a new folder. When the project
+ * folder is not a git repository but holds some, the user picks which one
+ * the worktree is made from.
  */
 export default function NewSession({
   agents,
@@ -108,6 +112,12 @@ export default function NewSession({
   const [branch, setBranch] = useState("");
   /** The worktree made for this chat, once made. */
   const [worktree, setWorktree] = useState<SessionWorktree | null>(null);
+  /** What a worktree of each project can be made from, by project key, once read. */
+  const [repositories, setRepositories] = useState<Record<string, SessionRepositories>>({});
+  /** Why the repositories of a project could not be read, by project key. */
+  const [repositoriesError, setRepositoriesError] = useState<Record<string, string>>({});
+  /** The repository picked for a worktree, when the project folder is not one. */
+  const [repository, setRepository] = useState("");
 
   useEffect(() => {
     if (preferredProject !== null) setProject(preferredProject);
@@ -152,12 +162,40 @@ export default function NewSession({
   };
   const setup = agents.find((a) => a.agent === agent);
   const inWorktree = where === "worktree";
+
+  useEffect(() => {
+    if (!inWorktree || chosenProject === "" || repositories[chosenProject] !== undefined) return;
+    let current = true;
+    worktreeRepositories(chosenProject)
+      .then((found) => {
+        if (current) setRepositories((r) => ({ ...r, [chosenProject]: found }));
+      })
+      .catch((e: unknown) => {
+        if (current) setRepositoriesError((r) => ({ ...r, [chosenProject]: String(e) }));
+      });
+    return () => {
+      current = false;
+    };
+  }, [inWorktree, chosenProject, repositories]);
+
+  const projectRepositories = repositories[chosenProject];
+  /** The repositories to pick from, when the project folder is not one. Null otherwise or until read. */
+  const repositoryChoices =
+    projectRepositories && !projectRepositories.projectIsRepository ? projectRepositories.repositories : null;
+  const chosenRepository =
+    repositoryChoices === null
+      ? null
+      : repositoryChoices.includes(repository)
+        ? repository
+        : (repositoryChoices[0] ?? null);
+  const worktreeReady =
+    projectRepositories !== undefined && (projectRepositories.projectIsRepository || chosenRepository !== null);
   const canSend =
     review === null &&
     chosenProject !== "" &&
     setup !== undefined &&
     canStartWith(setup) &&
-    (!inWorktree || branch.trim() !== "");
+    (!inWorktree || (branch.trim() !== "" && worktreeReady));
 
   const chooseWhere = (next: Where) => {
     setWhere(next);
@@ -170,6 +208,10 @@ export default function NewSession({
   };
   const chooseBranch = (next: string) => {
     setBranch(next);
+    setWorktree(null);
+  };
+  const chooseRepository = (next: string) => {
+    setRepository(next);
     setWorktree(null);
   };
 
@@ -216,7 +258,7 @@ export default function NewSession({
       // A bad file must not start an empty session.
       if (attachments.length > 0) await checkAttachments(attachments.map((a) => a.path));
       if (inWorktree) {
-        const wt = worktree ?? (await createWorktree(chosenProject, branch));
+        const wt = worktree ?? (await createWorktree(chosenProject, branch, chosenRepository));
         setWorktree(wt);
         if (wt.trust.trusted) {
           await startAndSend(wt);
@@ -277,6 +319,39 @@ export default function NewSession({
             <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
               <AlertCircle size={14} className="mt-0.5 shrink-0" />
               <span className="break-words">{error}</span>
+            </div>
+          )}
+
+          {inWorktree && repositoriesError[chosenProject] && (
+            <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
+              <AlertCircle size={14} className="mt-0.5 shrink-0" />
+              <span className="break-words">
+                Could not check the project folder for git repositories: {repositoriesError[chosenProject]}
+              </span>
+            </div>
+          )}
+
+          {inWorktree && repositoryChoices !== null && repositoryChoices.length === 0 && (
+            <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-warning">
+              <AlertCircle size={14} className="mt-0.5 shrink-0" />
+              <span>
+                This project folder is not a git repository and has none inside it, so a session cannot run in a
+                worktree. Choose Project folder instead.
+              </span>
+            </div>
+          )}
+
+          {inWorktree && repositoryChoices !== null && chosenRepository !== null && (
+            <div className="flex items-center gap-2 rounded-md border border-border-strong/40 bg-bg-input px-3 py-1 text-[12px]">
+              <span className="text-text-muted shrink-0">Repository</span>
+              <FooterSelect
+                label="Repository"
+                icon={<Folder size={13} className="shrink-0" />}
+                value={chosenRepository}
+                options={repositoryChoices.map((r) => ({ value: r, label: r }))}
+                onChange={chooseRepository}
+                disabled={locked}
+              />
             </div>
           )}
 

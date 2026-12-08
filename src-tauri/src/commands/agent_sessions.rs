@@ -24,7 +24,7 @@ use crate::agent_sessions::setup::{self, AgentSetup};
 use crate::agent_sessions::transcript::{Recorder, SavedEvent, SessionRecord, TranscriptStore};
 use crate::agent_sessions::trust::{FolderTrust, TrustStore};
 use crate::agent_sessions::AgentKind;
-use crate::sync::CreatedWorktree;
+use crate::sync::{CreatedWorktree, SessionRepositories};
 
 const SESSION_EVENT: &str = "agent-session-event";
 
@@ -98,19 +98,36 @@ pub struct SessionWorktree {
     trust: FolderTrust,
 }
 
-/// Create a git worktree of `project`'s folder on the new branch `branch`,
-/// for a session to start in. The project's agent config is copied in. The
-/// worktree is trusted without asking only when its settings match a
-/// trusted project folder; otherwise `trust` is what the user must review.
+/// Which repositories a session worktree of `project` can be made from:
+/// the project folder itself, or the repositories inside it when the folder
+/// is not one.
 #[tauri::command]
-pub async fn agent_session_create_worktree(project: String, branch: String) -> Result<SessionWorktree, String> {
+pub async fn agent_session_worktree_repositories(project: String) -> Result<SessionRepositories, String> {
+    let folder = project_folder(&project)?;
+    tauri::async_runtime::spawn_blocking(move || crate::sync::session_repositories(&folder))
+        .await
+        .map_err(|e| format!("could not list the repositories: {}", e))?
+}
+
+/// Create a git worktree for a session to start in, on the new branch
+/// `branch`. It is made from `project`'s folder, or from `repository`, a
+/// name `agent_session_worktree_repositories` listed, when the folder is not
+/// a repository. The project's agent config is copied in. The worktree is
+/// trusted without asking only when its settings match a trusted project
+/// folder; otherwise `trust` is what the user must review.
+#[tauri::command]
+pub async fn agent_session_create_worktree(
+    project: String,
+    branch: String,
+    repository: Option<String>,
+) -> Result<SessionWorktree, String> {
     let folder = project_folder(&project)?;
     let trust = TrustStore::default_location()?;
     tauri::async_runtime::spawn_blocking(move || {
         let raw = crate::core::read_project(&project)?;
         let parsed: crate::core::Project =
             serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", project, e))?;
-        let created = crate::sync::create_session_worktree(&parsed, &branch)?;
+        let created = crate::sync::create_session_worktree(&parsed, repository.as_deref(), &branch)?;
         let worktree = PathBuf::from(&created.folder);
         trust.trust_matching_worktree(&folder, &worktree)?;
         let trust = trust.folder_trust(&worktree)?;
@@ -136,15 +153,17 @@ pub async fn agent_session_trust_worktree(project: String, worktree: String, fin
 }
 
 /// `worktree` as a canonical path, if it is a linked git worktree whose
-/// main checkout is `project_dir`. Keeps the GUI from starting a session in,
-/// or trusting, a folder outside the project it named. Blocks.
+/// main checkout is `project_dir`, or a session worktree of a repository
+/// inside `project_dir`. Keeps the GUI from starting a session in, or
+/// trusting, a folder outside the project it named. Blocks.
 fn worktree_of(project_dir: &Path, worktree: &Path) -> Result<PathBuf, String> {
     let canonical = |p: &Path| {
         std::fs::canonicalize(p).map_err(|e| format!("Could not find the folder {}: {}", p.display(), e))
     };
     let folder = canonical(worktree)?;
     let main = canonical(&crate::sync::main_checkout_of(&folder)?)?;
-    if main != canonical(project_dir)? {
+    let project_dir = canonical(project_dir)?;
+    if main != project_dir && !crate::core::is_nested_session_worktree(&project_dir, &folder) {
         return Err(format!("{} is not a worktree of this project", folder.display()));
     }
     Ok(folder)
@@ -830,5 +849,37 @@ mod tests {
         store.save_record(&switched).unwrap();
         let text = pending_handover(&store, ID).unwrap().expect("a handover");
         assert!(text.contains("User: The codeword is HERON"), "{}", text);
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .expect("git");
+        assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[test]
+    fn only_the_projects_session_worktrees_of_its_repositories_are_accepted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap().join("suite");
+        let crm = root.join("crm");
+        std::fs::create_dir_all(&crm).unwrap();
+        git(&crm, &["init", "-q"]);
+        git(&crm, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        git(&crm, &["worktree", "add", "-q", "-b", "fix", "../.automatic/worktrees/crm/fix"]);
+        git(&crm, &["worktree", "add", "-q", "-b", "other", "../../elsewhere"]);
+
+        let session = root.join(".automatic/worktrees/crm/fix");
+        assert_eq!(worktree_of(&root, &session).unwrap(), session);
+        let elsewhere = tmp.path().join("elsewhere");
+        assert!(worktree_of(&root, &elsewhere).unwrap_err().contains("not a worktree of this project"));
+        // The repository's own project accepts both, as before.
+        assert!(worktree_of(&crm, &session).is_ok());
+        assert!(worktree_of(&crm, &elsewhere).is_ok());
     }
 }

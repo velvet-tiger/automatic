@@ -581,9 +581,29 @@ export interface SessionWorktree {
   trust: FolderTrust;
 }
 
-/** Create a worktree of `project`'s folder on the new branch `branch`. */
-export function createWorktree(project: string, branch: string): Promise<SessionWorktree> {
-  return invoke<SessionWorktree>("agent_session_create_worktree", { project, branch });
+/** Which repositories a session worktree can be made from. Mirrors `SessionRepositories`. */
+export interface SessionRepositories {
+  /** The project folder is a git repository, so worktrees are made from it. */
+  projectIsRepository: boolean;
+  /** When the folder is not a repository: the repositories directly inside it, by folder name. */
+  repositories: string[];
+}
+
+/** Which repositories a session worktree of `project` can be made from. */
+export function worktreeRepositories(project: string): Promise<SessionRepositories> {
+  return invoke<SessionRepositories>("agent_session_worktree_repositories", { project });
+}
+
+/**
+ * Create a worktree on the new branch `branch`, from `project`'s folder, or
+ * from `repository` inside it when the folder is not a repository.
+ */
+export function createWorktree(
+  project: string,
+  branch: string,
+  repository: string | null = null,
+): Promise<SessionWorktree> {
+  return invoke<SessionWorktree>("agent_session_create_worktree", { project, branch, repository });
 }
 
 /** Trust a worktree of `project`. Fails if its settings changed since `fingerprint`. */

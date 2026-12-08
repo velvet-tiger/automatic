@@ -503,6 +503,7 @@ pub fn run() {
             agent_session_folder_trust,
             agent_session_trust_folder,
             agent_session_create_worktree,
+            agent_session_worktree_repositories,
             agent_session_trust_worktree,
             agent_session_prompt,
             agent_session_check_attachments,

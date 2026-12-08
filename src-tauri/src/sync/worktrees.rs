@@ -7,6 +7,11 @@
 //! project's config through [`sync_to_directory`], which leaves the registry
 //! alone.
 //!
+//! Session worktrees of a project folder that holds several repositories,
+//! but is not one, live in `<project>/.automatic/worktrees/<repository>/`.
+//! They belong to that project, not to the repository (see
+//! `core::is_nested_session_worktree`).
+//!
 //! Two things start that copy: [`sync_linked_worktree`], which
 //! `automatic projects sync-worktree` calls from inside a worktree, and
 //! [`sync_project_worktrees`], which runs after every sync of the parent.
@@ -92,7 +97,8 @@ impl WorktreeSync {
 /// Sync the parent project's config into the linked worktree at `worktree`.
 ///
 /// Refused when `worktree` is not a linked worktree that git knows about,
-/// when its main checkout is not a registered project, when the worktree is
+/// when neither its main checkout nor a project folder keeping it as a
+/// session worktree is a registered project, when the worktree is
 /// registered as a project of its own, and when the parent is read-only.
 pub fn sync_linked_worktree(worktree: &Path) -> Result<WorktreeSync, String> {
     let worktree = fs::canonicalize(worktree)
@@ -107,7 +113,7 @@ pub fn sync_linked_worktree(worktree: &Path) -> Result<WorktreeSync, String> {
             core::checkout_ident(own)
         ));
     }
-    let parent = parent_summary(&main, &summaries)?;
+    let parent = parent_summary(&main, &worktree, &summaries)?;
     let raw = core::read_project(core::checkout_ident(parent))?;
     let project: Project = serde_json::from_str(&raw)
         .map_err(|e| format!("Invalid project data for '{}': {}", parent.name, e))?;
@@ -115,11 +121,6 @@ pub fn sync_linked_worktree(worktree: &Path) -> Result<WorktreeSync, String> {
     sync_worktree_for(&project, &worktree, git_guard::git_install())
 }
 
-/// Where Automatic creates worktrees for agent sessions, relative to the main
-/// checkout. Not under an agent's own folder: removing an agent from a
-/// project deletes that folder whole (see `agent::removal`), and a worktree
-/// can hold uncommitted work.
-pub(crate) const SESSION_WORKTREE_DIR: &str = ".automatic/worktrees";
 /// The `info/exclude` line that hides session worktrees from the main
 /// checkout. `/.automatic/` is ignored only while the project manages its
 /// `.gitignore`, and an unignored worktree would show as untracked, where a
@@ -139,30 +140,61 @@ pub struct CreatedWorktree {
     pub warnings: Vec<String>,
 }
 
-/// Create a linked worktree of `project`'s main checkout on a new branch
-/// named `branch`, started from the checkout's `HEAD`, at
-/// `<project>/.automatic/worktrees/<branch as a folder name>`. Then copy the
+/// Which repositories a session worktree of a project can be made from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRepositories {
+    /// The project folder is a main checkout, so worktrees are made from it.
+    pub project_is_repository: bool,
+    /// When the project folder is not a repository: the folder names of the
+    /// repositories directly inside it. Empty means no worktree can be made.
+    pub repositories: Vec<String>,
+}
+
+/// Which repositories a session worktree of the project at `project_dir`
+/// can be made from. Reads the folder only.
+pub fn session_repositories(project_dir: &Path) -> Result<SessionRepositories, String> {
+    let root = fs::canonicalize(project_dir)
+        .map_err(|e| format!("Cannot resolve the project folder {}: {}", project_dir.display(), e))?;
+    if root.join(".git").is_dir() {
+        return Ok(SessionRepositories { project_is_repository: true, repositories: Vec::new() });
+    }
+    let repositories = core::nested_repositories(&root)
+        .iter()
+        .filter_map(|dir| dir.file_name()?.to_str().map(str::to_string))
+        .collect();
+    Ok(SessionRepositories { project_is_repository: false, repositories })
+}
+
+/// Create a linked worktree for an agent session on a new branch named
+/// `branch`, started from the main checkout's `HEAD`, then copy the
 /// project's agent config into it, as [`sync_linked_worktree`] does.
 ///
-/// Refused for a read-only project, a folder that is not a main checkout,
-/// a name git does not accept as a branch, a branch or folder that already
-/// exists, and a path that leads out of the project through a link. Nothing
-/// is overwritten, so a repeat with the same name is refused rather than
-/// reusing the first worktree.
-pub fn create_session_worktree(project: &Project, branch: &str) -> Result<CreatedWorktree, String> {
+/// When the project folder is a main checkout, `repository` must be `None`
+/// and the worktree goes in `<project>/.automatic/worktrees/<branch as a
+/// folder name>`. When the folder only holds repositories, `repository`
+/// names one of them (see [`session_repositories`]) and the worktree goes
+/// in `<project>/.automatic/worktrees/<repository>/<branch as a folder
+/// name>`, so it stays inside the project.
+///
+/// Refused for a read-only project, a folder that is neither a main
+/// checkout nor holds the named repository, a name git does not accept as a
+/// branch, a branch or folder that already exists, and a path that leads
+/// out of the project through a link. Nothing is overwritten, so a repeat
+/// with the same name is refused rather than reusing the first worktree.
+pub fn create_session_worktree(
+    project: &Project,
+    repository: Option<&str>,
+    branch: &str,
+) -> Result<CreatedWorktree, String> {
     core::ensure_project_writable(project)?;
-    let main = fs::canonicalize(&project.directory)
+    let root = fs::canonicalize(&project.directory)
         .map_err(|e| format!("Cannot resolve the project folder {}: {}", project.directory, e))?;
-    if !main.join(".git").is_dir() {
-        return Err(format!(
-            "{} is not the main checkout of a git repository, so Automatic cannot make a worktree from it",
-            main.display()
-        ));
-    }
+    let (main, worktrees_dir) = session_repository(&root, repository)?;
     let git = WorktreeGit::open(&main, git_guard::git_install())?;
     let branch = checked_branch_name(&git, branch)?;
-    let folder = main.join(SESSION_WORKTREE_DIR).join(worktree_folder_name(&branch)?);
-    if let Some(reason) = project_write_refusal(&main, &folder) {
+    let folder = worktrees_dir.join(worktree_folder_name(&branch)?);
+    if let Some(reason) = project_write_refusal(&root, &folder) {
         return Err(format!("Cannot create the worktree: {}", reason));
     }
     if fs::symlink_metadata(&folder).is_ok() {
@@ -170,13 +202,16 @@ pub fn create_session_worktree(project: &Project, branch: &str) -> Result<Create
     }
 
     let mut warnings = Vec::new();
-    // Before the worktree exists, so the main checkout never shows it.
-    if let Some(common) = core::git_common_dir(&main) {
-        if let Err(e) = add_exclude_line(&common, SESSION_WORKTREE_EXCLUDE) {
-            warnings.push(format!(
-                "git may list the worktree as an untracked folder in the main checkout: {}",
-                e
-            ));
+    // Before the worktree exists, so the main checkout never shows it. A
+    // worktree of a nested repository is outside that repository's folder.
+    if main == root {
+        if let Some(common) = core::git_common_dir(&main) {
+            if let Err(e) = add_exclude_line(&common, SESSION_WORKTREE_EXCLUDE) {
+                warnings.push(format!(
+                    "git may list the worktree as an untracked folder in the main checkout: {}",
+                    e
+                ));
+            }
         }
     }
     let parent = folder.parent().expect("the worktree folder has a parent");
@@ -205,6 +240,35 @@ pub fn create_session_worktree(project: &Project, branch: &str) -> Result<Create
         branch,
         warnings,
     })
+}
+
+/// The main checkout a session worktree of the project folder `root`
+/// branches from, and the folder the worktree goes in. `repository` is
+/// matched against the names [`session_repositories`] lists, so it cannot
+/// name a path.
+fn session_repository(root: &Path, repository: Option<&str>) -> Result<(PathBuf, PathBuf), String> {
+    let worktrees_dir = root.join(core::SESSION_WORKTREE_DIR);
+    let root_is_repository = root.join(".git").is_dir();
+    match repository {
+        None if root_is_repository => Ok((root.to_path_buf(), worktrees_dir)),
+        None if core::nested_repositories(root).is_empty() => Err(format!(
+            "{} is not a git repository and holds none, so Automatic cannot make a worktree for it",
+            root.display()
+        )),
+        None => Err(format!(
+            "{} is not a git repository. Choose one of the repositories in it.",
+            root.display()
+        )),
+        Some(_) if root_is_repository => Err(format!(
+            "{} is a git repository, so its worktrees are made from it, not from a repository inside it",
+            root.display()
+        )),
+        Some(name) => core::nested_repositories(root)
+            .into_iter()
+            .find(|dir| dir.file_name().and_then(|n| n.to_str()) == Some(name))
+            .map(|main| (main, worktrees_dir.join(name)))
+            .ok_or_else(|| format!("'{}' is not a git repository in {}", name, root.display())),
+    }
 }
 
 /// `branch`, trimmed, if git accepts it as a new branch name. `git
@@ -283,20 +347,26 @@ fn refuse_exclude_links(info: &Path, path: &Path) -> Result<(), String> {
 }
 
 /// Sync every linked worktree of `project`'s folder that is not registered as
-/// a project of its own. Called after the parent's own sync succeeded, so a
-/// worktree that cannot be synced is logged and skipped: the parent's sync
-/// already happened and still reports success.
+/// a project of its own. For a folder that holds repositories but is not
+/// one, that is the session worktrees of those repositories (see
+/// [`project_worktrees`]). Called after the parent's own sync succeeded, so
+/// a worktree that cannot be synced is logged and skipped: the parent's
+/// sync already happened and still reports success.
 pub(crate) fn sync_project_worktrees(project: &Project) {
+    let (repositories, worktrees) = project_worktrees(Path::new(&project.directory));
     if !project.manage_gitignore {
-        if let Err(e) = remove_excluded_paths(Path::new(&project.directory)) {
-            eprintln!(
-                "[automatic] worktree sync: could not remove Automatic's block from the git \
-                 exclude file of '{}': {}",
-                project.name, e
-            );
+        for repository in &repositories {
+            if let Err(e) = remove_excluded_paths(repository) {
+                eprintln!(
+                    "[automatic] worktree sync: could not remove Automatic's block from the git \
+                     exclude file of {} in '{}': {}",
+                    repository.display(),
+                    project.name,
+                    e
+                );
+            }
         }
     }
-    let worktrees = linked_worktrees(Path::new(&project.directory));
     if worktrees.is_empty() {
         return;
     }
@@ -332,6 +402,35 @@ pub(crate) fn sync_project_worktrees(project: &Project) {
             ),
         }
     }
+}
+
+/// The main checkouts whose `info/exclude` a worktree sync of the project at
+/// `project_dir` writes, and the worktrees it syncs, as canonical paths.
+/// For a main checkout: the folder itself and its [`linked_worktrees`]. For
+/// a folder that only holds repositories: the session worktrees of those
+/// repositories (see `core::is_nested_session_worktree`), and the
+/// repositories that have one. Worktrees of those repositories elsewhere
+/// belong to them, not to this project.
+fn project_worktrees(project_dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    if project_dir.join(".git").is_dir() {
+        return (vec![project_dir.to_path_buf()], linked_worktrees(project_dir));
+    }
+    let Ok(root) = fs::canonicalize(project_dir) else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut repositories = Vec::new();
+    let mut worktrees = Vec::new();
+    for repository in core::nested_repositories(&root) {
+        let own: Vec<PathBuf> = linked_worktrees(&repository)
+            .into_iter()
+            .filter(|worktree| core::is_nested_session_worktree(&root, worktree))
+            .collect();
+        if !own.is_empty() {
+            repositories.push(repository);
+            worktrees.extend(own);
+        }
+    }
+    (repositories, worktrees)
 }
 
 /// The linked worktrees of the repository whose main checkout is
@@ -406,15 +505,25 @@ fn registered_at<'a>(dir: &Path, summaries: &'a [ProjectSummary]) -> Option<&'a 
     })
 }
 
-/// The one registered project whose folder is the main checkout `main`.
+/// The one registered project that `worktree`, a linked worktree of the main
+/// checkout `main`, belongs to: the project whose folder is `main`, or the
+/// project whose folder holds `main` and keeps `worktree` as a session
+/// worktree (see `core::is_nested_session_worktree`).
 fn parent_summary<'a>(
     main: &Path,
+    worktree: &Path,
     summaries: &'a [ProjectSummary],
 ) -> Result<&'a ProjectSummary, String> {
     let matches: Vec<&ProjectSummary> = summaries
         .iter()
         .filter(|s| {
-            !s.directory.is_empty() && fs::canonicalize(&s.directory).ok().as_deref() == Some(main)
+            if s.directory.is_empty() {
+                return false;
+            }
+            let Ok(dir) = fs::canonicalize(&s.directory) else {
+                return false;
+            };
+            dir == main || core::is_nested_session_worktree(&dir, worktree)
         })
         .collect();
     match matches.as_slice() {
@@ -1810,7 +1919,7 @@ mod tests {
         let f = fixture_with("wt-session", &[], |p| p.manage_gitignore = false);
         let project = load_project("wt-session");
 
-        let created = create_session_worktree(&project, " session/fix-1 ").expect("create");
+        let created = create_session_worktree(&project, None, " session/fix-1 ").expect("create");
 
         let expected = f.main.join(".automatic/worktrees/session-fix-1");
         assert_eq!(PathBuf::from(&created.folder), expected);
@@ -1826,7 +1935,7 @@ mod tests {
         );
 
         // A repeat is refused and leaves the first worktree alone.
-        let again = create_session_worktree(&project, "session/fix-1").unwrap_err();
+        let again = create_session_worktree(&project, None, "session/fix-1").unwrap_err();
         assert!(again.contains("already exists"), "{again}");
         let exclude = read(&core::git_common_dir(&f.main).unwrap().join("info/exclude"));
         assert_eq!(exclude.matches(SESSION_WORKTREE_EXCLUDE).count(), 1, "{exclude}");
@@ -1839,11 +1948,11 @@ mod tests {
         let project = load_project("wt-session-names");
 
         for bad in ["", "bad..name", "-x", "@{-1}", "a b"] {
-            let err = create_session_worktree(&project, bad).unwrap_err();
+            let err = create_session_worktree(&project, None, bad).unwrap_err();
             assert!(err.contains("not a valid branch name"), "{bad}: {err}");
         }
         // The fixture's own worktree is on "feature".
-        let err = create_session_worktree(&project, "feature").unwrap_err();
+        let err = create_session_worktree(&project, None, "feature").unwrap_err();
         assert!(err.contains("already"), "{err}");
     }
 
@@ -1854,8 +1963,91 @@ mod tests {
         core::set_project_read_only("wt-session-ro", true).expect("read-only");
         let project = load_project("wt-session-ro");
 
-        assert!(create_session_worktree(&project, "session/x").is_err());
+        assert!(create_session_worktree(&project, None, "session/x").is_err());
         assert!(!f.main.join(".automatic/worktrees").exists());
+    }
+
+    /// A registered project folder that is not a repository and holds the
+    /// repositories `crm` and `web`. Returns the folder.
+    fn folder_of_repositories(tmp: &tempfile::TempDir, name: &str) -> PathBuf {
+        let root = fs::canonicalize(tmp.path()).expect("canonical").join("suite");
+        for repo in ["crm", "web"] {
+            let main = root.join(repo);
+            fs::create_dir_all(&main).expect("mkdir");
+            git(&main, &["init", "-q"]);
+            fs::write(main.join("CLAUDE.md"), BRANCH_CLAUDE_MD).expect("write");
+            git(&main, &["add", "CLAUDE.md"]);
+            git(&main, &["commit", "-q", "-m", "init"]);
+        }
+        let project = Project {
+            name: name.into(),
+            directory: root.to_str().unwrap().into(),
+            agents: vec!["claude".into()],
+            manage_gitignore: true,
+            ..Default::default()
+        };
+        core::save_project(name, &serde_json::to_string(&project).unwrap()).expect("register");
+        root
+    }
+
+    #[test]
+    fn a_folder_of_repositories_lists_them_and_needs_one_chosen() {
+        let _home = core::temp_test_home();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = folder_of_repositories(&tmp, "wt-suite-list");
+        let project = load_project("wt-suite-list");
+
+        let found = session_repositories(&root).expect("list");
+        assert!(!found.project_is_repository);
+        assert_eq!(found.repositories, vec!["crm".to_string(), "web".to_string()]);
+
+        let err = create_session_worktree(&project, None, "session/x").unwrap_err();
+        assert!(err.contains("Choose one of the repositories"), "{err}");
+        for bad in ["missing", "../suite/crm", "crm/.git", ""] {
+            let err = create_session_worktree(&project, Some(bad), "session/x").unwrap_err();
+            assert!(err.contains("is not a git repository in"), "{bad}: {err}");
+        }
+        assert!(!root.join(".automatic/worktrees").exists());
+    }
+
+    #[test]
+    fn a_session_worktree_of_a_nested_repository_belongs_to_the_project() {
+        let _home = core::temp_test_home();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = folder_of_repositories(&tmp, "wt-suite");
+        let project = load_project("wt-suite");
+
+        let created = create_session_worktree(&project, Some("crm"), "session/fix-1").expect("create");
+
+        let expected = root.join(".automatic/worktrees/crm/session-fix-1");
+        assert_eq!(PathBuf::from(&created.folder), expected);
+        assert!(created.warnings.is_empty(), "{:?}", created.warnings);
+        assert_eq!(main_checkout_of(&expected).unwrap(), root.join("crm"));
+        assert!(expected.join(".mcp.json").is_file(), "the config was not copied");
+        assert_eq!(read(&expected.join("CLAUDE.md")), BRANCH_CLAUDE_MD);
+        assert!(status(&root.join("crm")).is_empty(), "{}", status(&root.join("crm")));
+
+        // The worktree's own sync finds the project, not the repository.
+        let synced = sync_linked_worktree(&expected).expect("sync worktree");
+        assert_eq!(synced.project, "wt-suite");
+
+        // A project sync reaches the session worktree, and only that one.
+        fs::remove_file(expected.join(".mcp.json")).unwrap();
+        git(&root.join("web"), &["worktree", "add", "-q", "-b", "other", "../../elsewhere"]);
+        let (repositories, worktrees) = project_worktrees(&root);
+        assert_eq!(repositories, vec![root.join("crm")]);
+        assert_eq!(worktrees, vec![expected.clone()]);
+        sync_project_worktrees(&project);
+        assert!(expected.join(".mcp.json").is_file(), "the project sync skipped the worktree");
+    }
+
+    #[test]
+    fn a_repository_project_takes_no_repository_name() {
+        let _home = core::temp_test_home();
+        let _f = fixture("wt-session-named");
+        let project = load_project("wt-session-named");
+        let err = create_session_worktree(&project, Some("main"), "session/x").unwrap_err();
+        assert!(err.contains("is a git repository"), "{err}");
     }
 
     #[test]
