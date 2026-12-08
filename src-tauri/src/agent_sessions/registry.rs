@@ -215,6 +215,9 @@ impl AgentProtocol for Box<dyn AgentProtocol> {
     fn on_message(&mut self, message: &serde_json::Value) -> super::session::Step {
         (**self).on_message(message)
     }
+    fn take_fatal(&mut self) -> Option<String> {
+        (**self).take_fatal()
+    }
 }
 
 /// Wait for the CLI to exit, then signal its group so children such as MCP

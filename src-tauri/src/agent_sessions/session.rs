@@ -53,6 +53,11 @@ pub trait AgentProtocol: Send {
     fn set_mode(&mut self, mode: PermissionMode) -> Step;
     /// The CLI sent a message.
     fn on_message(&mut self, message: &Value) -> Step;
+    /// Why the session must end now, if it must. Checked after every step,
+    /// for a state that is unsafe to keep running in.
+    fn take_fatal(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// A command from the GUI to a running session.
@@ -107,6 +112,9 @@ where
                 Ok(Some(Line::Json(message))) => {
                     if let Err(e) = apply(protocol.on_message(&message), &mut input, &emit).await {
                         return SessionEnd::Failed(e);
+                    }
+                    if let Some(reason) = protocol.take_fatal() {
+                        return SessionEnd::Failed(reason);
                     }
                 }
                 Ok(Some(Line::Text(text))) => {
@@ -336,5 +344,31 @@ mod tests {
             *events.lock().unwrap(),
             vec![SessionEvent::ModeChanged { mode: PermissionMode::AcceptEdits, next_turn: false }]
         );
+    }
+
+    #[tokio::test]
+    async fn a_fatal_protocol_state_ends_the_session() {
+        let (ours, theirs) = duplex(64 * 1024);
+        let cli = tokio::spawn(async move {
+            let (read, mut write) = split(theirs);
+            let mut lines = JsonLineReader::new(read);
+            assert_eq!(next_json(&mut lines).await["request"]["subtype"], "initialize");
+            write_json(&mut write, &json!({ "type": "system", "subtype": "status", "permissionMode": "bypassPermissions" }))
+                .await
+                .unwrap();
+            let revert = next_json(&mut lines).await;
+            write_json(&mut write, &json!({ "type": "control_response", "response": { "subtype": "error",
+                "request_id": revert["request_id"], "error": "no" } }))
+                .await
+                .unwrap();
+            // Wait for the session to close our input.
+            let _ = lines.next().await;
+        });
+        let (read, write) = split(ours);
+        let (_commands, receiver) = mpsc::channel(1);
+        let end = run_session(ClaudeProtocol::new(), read, write, receiver, |_| {}).await;
+        assert!(matches!(&end, SessionEnd::Failed(reason) if reason.contains("Allow all")), "{:?}", end);
+        drop(end);
+        cli.await.unwrap();
     }
 }
