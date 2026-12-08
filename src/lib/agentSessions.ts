@@ -567,6 +567,33 @@ export function saveVerbosity(verbosity: Verbosity): void {
   }
 }
 
+const MODEL_SWITCH_CONFIRM_KEY = "automatic.agentSessions.modelSwitchConfirmOff";
+
+/** Whether to ask before a running session with messages changes model. */
+export function confirmsModelSwitch(): boolean {
+  try {
+    return localStorage.getItem(MODEL_SWITCH_CONFIRM_KEY) !== "true";
+  } catch (e: unknown) {
+    // Storage can be unavailable. Asking is the safe side.
+    console.warn("[agent-sessions] could not read the model switch setting", e);
+    return true;
+  }
+}
+
+/** Stop asking before a model switch, on this machine. */
+export function stopConfirmingModelSwitch(): void {
+  try {
+    localStorage.setItem(MODEL_SWITCH_CONFIRM_KEY, "true");
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not save the model switch setting", e);
+  }
+}
+
+/** True once the session has a message, so a new model must read it all. */
+export function hasConversation(view: SessionView): boolean {
+  return view.entries.some((e) => e.kind === "user");
+}
+
 export function sendPrompt(sessionId: string, text: string): Promise<void> {
   return invoke<void>("agent_session_prompt", { sessionId, text });
 }

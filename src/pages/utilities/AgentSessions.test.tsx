@@ -6,7 +6,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mockInvoke, resetInvokeMock, invokeMock, type InvokeArgs, type InvokeRoute } from "../../test/tauriMock";
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask, message } from "@tauri-apps/plugin-dialog";
 import AgentSessions from "./AgentSessions";
 import { AgentSessionsProvider } from "./agent-sessions/AgentSessionsProvider";
 import SessionList from "./agent-sessions/SessionList";
@@ -479,6 +479,8 @@ describe("AgentSessions", () => {
         agent_session_set_choice: null,
       }),
     );
+    vi.mocked(message).mockReset();
+    vi.mocked(message).mockResolvedValue("Switch model");
     render(page());
     fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
     expect(await screen.findByText("Model: Opus. Effort: XHigh.")).toBeTruthy();
@@ -494,5 +496,53 @@ describe("AgentSessions", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Effort" }), { target: { value: "" } });
     await waitFor(() => expect(callsTo("agent_session_set_choice")).toHaveLength(2));
     expect(callsTo("agent_session_set_choice")[1][1]).toEqual({ sessionId: SESSION_ID, model: "opus", effort: null });
+    // Only the model change asked: an effort change keeps the cache.
+    expect(message).toHaveBeenCalledTimes(1);
+  });
+
+  /** Open a running session whose transcript is `events`. */
+  async function openRunning(events: SavedEvent[]) {
+    mockInvoke(
+      routes({
+        agent_session_list: [summary({ running: true, activity: "waiting", activitySince: "2026-12-07T00:00:00Z", model: "opus" })],
+        agent_session_transcript: events,
+        agent_session_set_choice: null,
+      }),
+    );
+    render(page());
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    return (await screen.findByRole("combobox", { name: "Model" })) as HTMLSelectElement;
+  }
+
+  it("asks before a model switch, and keeps the model when cancelled", async () => {
+    vi.mocked(message).mockReset();
+    vi.mocked(message).mockResolvedValue("Cancel");
+    const picker = await openRunning([{ seq: 1, event: { type: "userPrompt", text: "Fix the build" } }]);
+
+    fireEvent.change(picker, { target: { value: "haiku" } });
+    await waitFor(() => expect(message).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(message).mock.calls[0][0]).toMatch(/whole conversation/);
+    await waitFor(() => expect(picker.value).toBe("opus"));
+    expect(callsTo("agent_session_set_choice")).toHaveLength(0);
+  });
+
+  it("stops asking after Switch, don't ask again", async () => {
+    vi.mocked(message).mockReset();
+    vi.mocked(message).mockResolvedValue("Switch, don't ask again");
+    const picker = await openRunning([{ seq: 1, event: { type: "userPrompt", text: "Fix the build" } }]);
+
+    fireEvent.change(picker, { target: { value: "haiku" } });
+    await waitFor(() => expect(callsTo("agent_session_set_choice")).toHaveLength(1));
+    fireEvent.change(picker, { target: { value: "" } });
+    await waitFor(() => expect(callsTo("agent_session_set_choice")).toHaveLength(2));
+    expect(message).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not ask in a session with no messages yet", async () => {
+    vi.mocked(message).mockReset();
+    const picker = await openRunning([]);
+    fireEvent.change(picker, { target: { value: "haiku" } });
+    await waitFor(() => expect(callsTo("agent_session_set_choice")).toHaveLength(1));
+    expect(message).not.toHaveBeenCalled();
   });
 });

@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   answerableOptions,
+  confirmsModelSwitch,
+  hasConversation,
+  stopConfirmingModelSwitch,
   applyEvent,
   attentionLabel,
   draftAnswers,
@@ -432,5 +435,17 @@ describe("questions", () => {
         "1": { chosen: ["Red"], other: "Blue" },
       }),
     ).toEqual({ "0": ["Green"], "1": ["Red", "Blue"] });
+  });
+});
+
+describe("model switch confirmation", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("asks until turned off, and only once the session has a message", () => {
+    expect(confirmsModelSwitch()).toBe(true);
+    stopConfirmingModelSwitch();
+    expect(confirmsModelSwitch()).toBe(false);
+    expect(hasConversation(EMPTY_SESSION)).toBe(false);
+    expect(hasConversation(replay([{ type: "userPrompt", text: "hi" }]))).toBe(true);
   });
 });
