@@ -605,6 +605,44 @@ async fn live_codex_question() {
     run_question(AgentKind::Codex, "codex_question").await;
 }
 
+/// Give the agent a task that needs a choice, without naming the question
+/// tool, and check it asks with the tool. Only the launch instructions
+/// (`super::instructions`) tell it to.
+async fn run_unprompted_question(kind: AgentKind) {
+    let project = project_with("README.md");
+    let mut live = Live::start_with(kind, project.path(), None, PermissionMode::Ask, None).await;
+    live.send(SessionCommand::text(
+        "I want to add a LICENSE file to this project. Before you write anything, check with me \
+         whether it should be MIT or Apache-2.0."
+            .into(),
+    ));
+    let asked = live
+        .until("a question or the end of the turn", |e| {
+            matches!(e, SessionEvent::QuestionAsked { .. }) || turn_ended(e)
+        })
+        .await;
+    assert!(
+        matches!(asked, SessionEvent::QuestionAsked { .. }),
+        "{:?} asked in plain text: {:?}",
+        kind,
+        live.last_reply()
+    );
+    live.send(SessionCommand::Stop);
+    live.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;
+}
+
+#[tokio::test]
+#[ignore = "drives the real Claude Code CLI with the user's plan"]
+async fn live_claude_asks_with_its_tool_unprompted() {
+    run_unprompted_question(AgentKind::Claude).await;
+}
+
+#[tokio::test]
+#[ignore = "drives the real Codex CLI with the user's plan"]
+async fn live_codex_asks_with_its_tool_unprompted() {
+    run_unprompted_question(AgentKind::Codex).await;
+}
+
 fn saved(events: &[SessionEvent]) -> Vec<super::transcript::SavedEvent> {
     events
         .iter()
