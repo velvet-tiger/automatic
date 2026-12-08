@@ -19,6 +19,7 @@ export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set([
   "started",
   "userPrompt",
   "exited",
+  "resumedAfterRestart",
   // These change what a running session is doing, which the list groups by.
   "turnStarted",
   "turnEnded",
@@ -264,7 +265,9 @@ export type SessionEvent =
   | { type: "turnEnded"; stop: TurnStop; message: string | null }
   | { type: "authRequired"; hint: string }
   | { type: "error"; message: string }
-  | { type: "exited"; code: number | null };
+  | { type: "exited"; code: number | null }
+  /** Automatic restarted while the session ran, and resumed it. */
+  | { type: "resumedAfterRestart" };
 
 export interface SessionEventPayload {
   sessionId: string;
@@ -836,6 +839,23 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       return { ...view, entries: [...view.entries, { kind: "notice", tone: "error", text: event.hint }] };
     case "error":
       return { ...view, entries: [...view.entries, { kind: "notice", tone: "error", text: event.message }] };
+    case "resumedAfterRestart":
+      // Whatever was open when the app quit is gone. A question Codex
+      // takes as the next message can still be answered.
+      return {
+        ...view,
+        turnActive: false,
+        permissions: [],
+        questions: view.questions.filter((q) => q.answerAsMessage),
+        entries: [
+          ...view.entries,
+          {
+            kind: "notice",
+            tone: "info",
+            text: "Automatic restarted and resumed this session. Any turn or request that was in progress was stopped.",
+          },
+        ],
+      };
     case "exited":
       return {
         ...view,

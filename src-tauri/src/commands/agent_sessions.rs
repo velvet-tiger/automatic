@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::agent_sessions::choice::{self, ModelChoice, ModelOption};
 use crate::agent_sessions::activity::SessionActivity;
@@ -134,7 +134,7 @@ pub async fn agent_session_start(
         permission_mode,
         &chrono::Utc::now().to_rfc3339(),
     );
-    launch(app, &sessions, record, None).await?;
+    launch(&app, &sessions, record, None, None).await?;
     Ok(id)
 }
 
@@ -153,17 +153,73 @@ pub async fn agent_session_resume(
         .agent_session_id
         .clone()
         .ok_or("This session ended before the agent started, so there is nothing to resume")?;
-    launch(app, &sessions, record, Some(resume)).await
+    launch(&app, &sessions, record, Some(resume), None).await
+}
+
+/// Resume every session that was running when the app last quit or
+/// crashed. Runs once at startup. A session that cannot resume is ended,
+/// with the reason saved in its transcript.
+pub async fn resume_live_sessions(app: AppHandle) {
+    let store = match TranscriptStore::default_location() {
+        Ok(store) => store,
+        Err(e) => {
+            eprintln!("[automatic] could not resume agent sessions: {}", e);
+            return;
+        }
+    };
+    let list_store = store.clone();
+    let listed = tauri::async_runtime::spawn_blocking(move || list_store.list_records()).await;
+    let records = match listed.map_err(|e| e.to_string()).and_then(|r| r) {
+        Ok(records) => records,
+        Err(e) => {
+            eprintln!("[automatic] could not resume agent sessions: {}", e);
+            return;
+        }
+    };
+    let sessions = app.state::<SessionRegistry>();
+    for record in records.into_iter().filter(|r| r.live) {
+        let id = record.id.clone();
+        let result = match record.agent_session_id.clone() {
+            Some(resume) => {
+                launch(&app, &sessions, record.clone(), Some(resume), Some(SessionEvent::ResumedAfterRestart)).await
+            }
+            None => Err("The session ended before the agent started, so it could not resume".into()),
+        };
+        if let Err(message) = result {
+            eprintln!("[automatic] could not resume agent session {}: {}", id, message);
+            let store = store.clone();
+            let saved = tauri::async_runtime::spawn_blocking(move || end_unresumable(&store, record, &message)).await;
+            if let Err(e) = saved.map_err(|e| e.to_string()).and_then(|r| r) {
+                eprintln!("[automatic] could not end agent session {}: {}", id, e);
+            }
+        }
+    }
+}
+
+/// Save why a live session could not resume, and end it, so it shows as
+/// ended and is not tried again at the next start. Blocks.
+fn end_unresumable(store: &TranscriptStore, record: SessionRecord, message: &str) -> Result<(), String> {
+    let last_seq = store.last_seq(&record.id)?;
+    let recorder = Recorder::new(store.clone(), record, last_seq);
+    recorder.record(&SessionEvent::Error {
+        message: format!("Automatic could not resume this session after it restarted: {}", message),
+    });
+    // `exited` clears the record's live flag.
+    recorder.record(&SessionEvent::Exited { code: None });
+    Ok(())
 }
 
 /// Check, start and record a session. `resume` is the CLI's own session
-/// or thread id to continue.
+/// or thread id to continue. `notice`, if any, is recorded once the CLI
+/// has started. The record is saved as live.
 async fn launch(
-    app: AppHandle,
+    app: &AppHandle,
     sessions: &SessionRegistry,
     record: SessionRecord,
     resume: Option<String>,
+    notice: Option<SessionEvent>,
 ) -> Result<(), String> {
+    let record = SessionRecord { live: true, ..record };
     if sessions.is_running(&record.id) {
         return Err("This session is already running".into());
     }
@@ -173,6 +229,8 @@ async fn launch(
     let id = record.id.clone();
     // Checks the folder's trust and the CLI, then saves the record, so a
     // refused start leaves nothing behind.
+    let saved = record.clone();
+    let saved_store = store.clone();
     let (spec, recorder) = tauri::async_runtime::spawn_blocking(move || {
         let spec = registry::prepare_launch(kind, Path::new(&record.folder), &trust, resume.as_deref(), &record.choice(), record.permission_mode)?;
         let last_seq = store.last_seq(&record.id)?;
@@ -181,12 +239,35 @@ async fn launch(
     })
     .await
     .map_err(|e| format!("could not prepare the agent: {}", e))??;
+    let app = app.clone();
     let emit: Emit = Arc::new(move |session_id: &str, seq: u64, event: SessionEvent| {
         if let Err(e) = app.emit(SESSION_EVENT, SessionEventPayload { session_id, seq, event }) {
             eprintln!("[automatic] could not send an agent session event: {}", e);
         }
     });
-    sessions.start(kind, &spec, &id, registry::recording_sink(Arc::new(recorder), emit))
+    let sink = registry::recording_sink(Arc::new(recorder), emit);
+    if let Err(e) = sessions.start(kind, &spec, &id, Arc::clone(&sink)) {
+        // Another start of this session won the race. It is running, so
+        // its record must stay live.
+        if sessions.is_running(&id) {
+            return Err(e);
+        }
+        // The record was saved as live. Save it back as not live, so the
+        // next app start does not try a session that never ran.
+        let not_live = SessionRecord { live: false, ..saved };
+        if let Err(save) = tauri::async_runtime::spawn_blocking(move || saved_store.save_record(&not_live))
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r)
+        {
+            eprintln!("[automatic] could not save agent session {}: {}", id, save);
+        }
+        return Err(e);
+    }
+    if let Some(notice) = notice {
+        sink(&id, notice);
+    }
+    Ok(())
 }
 
 /// Every saved session, most recently used first, and whether each is

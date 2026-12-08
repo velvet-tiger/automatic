@@ -403,6 +403,23 @@ describe("questions", () => {
   const multi: Question = { ...single, id: "1", question: "Which days?", multiSelect: true };
   const empty = { chosen: [], other: "" };
 
+  it("drops what was open when the app restarted, but keeps a question answered by message", () => {
+    const options = [{ id: "allow", label: "Allow", allows: true }];
+    const view = replay([
+      { type: "turnStarted" },
+      { type: "permissionRequested", requestId: "p1", title: "Run?", detail: "", reason: null, options, complete: true },
+      { type: "questionAsked", requestId: "q1", questions: [single], answerAsMessage: false },
+      { type: "questionAsked", requestId: "q2", questions: [single], answerAsMessage: true },
+      { type: "resumedAfterRestart" },
+      { type: "started", agentSessionId: "a", model: null },
+    ]);
+    expect(view.turnActive).toBe(false);
+    expect(view.exited).toBe(false);
+    expect(view.permissions).toEqual([]);
+    expect(view.questions.map((q) => q.requestId)).toEqual(["q2"]);
+    expect(view.entries[view.entries.length - 1]).toMatchObject({ kind: "notice", tone: "info" });
+  });
+
   it("opens a card on questionAsked and closes it on permissionResolved or exit", () => {
     let view = applyEvent(EMPTY_SESSION, { type: "questionAsked", requestId: "q1", questions: [single], answerAsMessage: true });
     expect(view.questions).toEqual([{ requestId: "q1", questions: [single], answerAsMessage: true }]);
