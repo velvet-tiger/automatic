@@ -296,6 +296,22 @@ describe("AgentSessions", () => {
     expect(callsTo("agent_session_resume")[0][1]).toEqual({ sessionId: SESSION_ID });
   });
 
+  it("accepts a message once a resumed session is running, after its earlier end", async () => {
+    mockInvoke(
+      routes({
+        agent_session_list: [summary({ running: true, activity: null })],
+        agent_session_transcript: [...transcript, { seq: 4, event: { type: "resumed" } }],
+      }),
+    );
+    render(page());
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    expect(await screen.findByText("Resumed this session.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Resume/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /End session/ })).toBeTruthy();
+    const message = screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+    expect(message.disabled).toBe(false);
+  });
+
   it("shows a compact footer: provider, short model, effort size, and verbosity behind an eye", async () => {
     mockInvoke(
       routes({

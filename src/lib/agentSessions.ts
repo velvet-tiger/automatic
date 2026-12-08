@@ -20,6 +20,7 @@ export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set([
   "userPrompt",
   "exited",
   "resumedAfterRestart",
+  "resumed",
   // These change what a running session is doing, which the list groups by.
   "turnStarted",
   "turnEnded",
@@ -359,7 +360,9 @@ export type SessionEvent =
   | { type: "error"; message: string }
   | { type: "exited"; code: number | null }
   /** Automatic restarted while the session ran, and resumed it. */
-  | { type: "resumedAfterRestart" };
+  | { type: "resumedAfterRestart" }
+  /** The user resumed the session after it had ended. */
+  | { type: "resumed" };
 
 export interface SessionEventPayload {
   sessionId: string;
@@ -1106,6 +1109,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       return {
         ...view,
         turnActive: false,
+        exited: false,
         permissions: [],
         questions: view.questions.filter((q) => q.answerAsMessage),
         entries: [
@@ -1116,6 +1120,14 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
             text: "Automatic restarted and resumed this session. Any turn or request that was in progress was stopped.",
           },
         ],
+      };
+    case "resumed":
+      // The user resumed an ended session. The CLI may not report its
+      // start until a message, so this event is what clears the ended state.
+      return {
+        ...view,
+        exited: false,
+        entries: [...view.entries, { kind: "notice", tone: "info", text: "Resumed this session." }],
       };
     case "exited":
       return {

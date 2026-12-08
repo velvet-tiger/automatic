@@ -141,6 +141,9 @@ pub enum SessionEvent {
     /// its next start. A turn, permission request or question that was
     /// open then is gone.
     ResumedAfterRestart,
+    /// The user resumed a session that had ended. The CLI may not report
+    /// its start until the first message, so this marks the new run.
+    Resumed,
 }
 
 /// The most a permission card carries of one action. Far more than any
@@ -352,6 +355,7 @@ mod tests {
             ),
             (SessionEvent::Exited { code: Some(0) }, json!({ "type": "exited", "code": 0 })),
             (SessionEvent::ResumedAfterRestart, json!({ "type": "resumedAfterRestart" })),
+            (SessionEvent::Resumed, json!({ "type": "resumed" })),
         ];
         for (event, expected) in cases {
             assert_eq!(serde_json::to_value(&event).unwrap(), expected);
