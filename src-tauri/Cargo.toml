@@ -42,6 +42,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2.4"
 # No "zip" feature: it only adds zipped Windows bundles and gzipped AppImages,
 # which we do not publish, and it pins zip 4 (RUSTSEC-2026-0367/0368/0369).
 tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls"] }

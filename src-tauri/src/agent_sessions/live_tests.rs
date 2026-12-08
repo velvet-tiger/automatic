@@ -98,9 +98,15 @@ impl Live {
         let (tx, events) = mpsc::unbounded_channel();
         let id = uuid::Uuid::new_v4().to_string();
         registry
-            .start(kind, &spec, &id, Arc::new(move |_, event| {
-                let _ = tx.send(event);
-            }))
+            .start(
+                kind,
+                &spec,
+                &id,
+                Arc::new(move |_, event| {
+                    let _ = tx.send(event);
+                }),
+                Arc::new(|_, _| {}),
+            )
             .expect("session starts");
         Self {
             registry,
