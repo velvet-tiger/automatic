@@ -4,6 +4,31 @@ All notable changes to Automatic are documented here.
 
 ## [Unreleased]
 
+## [1.47.0] - 2026-12-08
+
+### Added
+
+- Running Workspace sessions have model and effort pickers in the footer. Claude Code applies a change at once. Codex applies it from the next turn.
+- Switch a running session to another agent from the footer. The next message carries the conversation so far as text.
+- Switching model in a session with messages asks first, because the new model must read the whole conversation again. Choose "Switch and don't ask again" to stop the prompt on this machine.
+- Session permission modes, mapped to Claude Code and Codex.
+- Agent questions appear as a card in the session. Answer Claude Code and Codex questions in the app.
+- The session list groups running sessions into Needs you, Working and Waiting.
+- Plan limits and context use show above the message box for each session. Click a bar to see reset times and token counts.
+- The context window shows what fills it in each session.
+- A verbosity picker hides tool calls in a session.
+- Code blocks have copy and download buttons. Conversation text can be selected.
+- The Workspace session columns resize when you drag their dividers. Widths are kept on this machine.
+
+### Changed
+
+- The session footer is compact. It shows the provider, the short model name and the effort.
+
+### Fixed
+
+- Running sessions resume after the app restarts instead of showing as ended. A notice says that any open turn or request was stopped. A session that cannot resume ends, with the reason in its transcript.
+- The sidebar footer sits under the project column in the Sessions view, and no longer spans the session list.
+
 ## [1.46.0] - 2026-12-08
 
 ### Added
