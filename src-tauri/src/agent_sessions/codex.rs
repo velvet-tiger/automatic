@@ -14,6 +14,12 @@
 //!    a saved thread. A prompt sent before the thread exists waits for it.
 //! 4. `turn/start` per prompt. `turn/interrupt` cancels.
 //!
+//! The permission mode sets `approvalPolicy`, `sandbox` and
+//! `approvalsReviewer` on the thread, and again on every `turn/start`, which
+//! keeps them for later turns. A mode picked mid-turn applies from the next
+//! turn. `sandboxPolicy` is sent only when the sandbox changes, because it
+//! replaces the user's own sandbox settings, such as network access.
+//!
 //! Codex asks for approval with server requests
 //! (`item/commandExecution/requestApproval`,
 //! `item/fileChange/requestApproval`), answered with `{decision}`. Every
@@ -26,6 +32,7 @@ use serde_json::{json, Value};
 
 use super::choice::ModelChoice;
 use super::events::{capped_detail, PermissionOption, SessionEvent, ToolStatus, TurnStop};
+use super::mode::PermissionMode;
 use super::session::{AgentProtocol, Step};
 use super::AgentKind;
 
@@ -33,12 +40,6 @@ use super::AgentKind;
 pub fn codex_args() -> Vec<String> {
     vec!["app-server".to_string()]
 }
-
-/// The approval policy for new threads. `untrusted` asks before anything
-/// Codex does not know to be safe, so the user sees every command. The
-/// sandbox still confines writes to the project.
-const APPROVAL_POLICY: &str = "untrusted";
-const SANDBOX: &str = "workspace-write";
 
 /// JSON-RPC "method not found".
 const METHOD_NOT_FOUND: i64 = -32601;
@@ -90,12 +91,19 @@ pub struct CodexProtocol {
     /// turn. `turn/start` keeps them for later turns too, but sending them
     /// each time keeps a resumed thread on the same choice.
     choice: ModelChoice,
+    /// The permission mode for the thread and the next turn.
+    mode: PermissionMode,
+    /// The `sandboxPolicy` type the thread runs with, once known.
+    sandbox_sent: Option<&'static str>,
+    /// A sandbox change sent with a `turn/start` Codex has not answered.
+    sandbox_offered: Option<&'static str>,
 }
 
 impl CodexProtocol {
     /// `resume_thread` continues that thread instead of starting one.
     /// `choice` sets the model and effort; `None` parts keep Codex's own.
-    pub fn new(cwd: PathBuf, resume_thread: Option<String>, choice: ModelChoice) -> Self {
+    /// `mode` sets the approval policy, sandbox and reviewer.
+    pub fn new(cwd: PathBuf, resume_thread: Option<String>, choice: ModelChoice, mode: PermissionMode) -> Self {
         Self {
             cwd,
             next_id: 0,
@@ -110,6 +118,9 @@ impl CodexProtocol {
             blocked: false,
             resume_thread,
             choice,
+            mode,
+            sandbox_sent: None,
+            sandbox_offered: None,
         }
     }
 
@@ -126,6 +137,13 @@ impl CodexProtocol {
         }
         if let Some(effort) = &self.choice.effort {
             params["effort"] = json!(effort);
+        }
+        let codex = self.mode.codex();
+        params["approvalPolicy"] = json!(codex.approval_policy);
+        params["approvalsReviewer"] = json!(codex.reviewer);
+        if self.sandbox_sent != Some(codex.sandbox_policy) {
+            params["sandboxPolicy"] = json!({ "type": codex.sandbox_policy });
+            self.sandbox_offered = Some(codex.sandbox_policy);
         }
         self.request(Pending::TurnStart, "turn/start", params)
     }
@@ -166,20 +184,21 @@ impl CodexProtocol {
                     return Step { events, send: Vec::new() };
                 }
                 let cwd = self.cwd.to_string_lossy().into_owned();
-                // Resuming sets the same approval policy and sandbox, so a
-                // resumed thread is no looser than a new one. Its turns are
-                // left out: Automatic shows its own saved transcript.
-                let (method, mut params) = match &self.resume_thread {
-                    Some(thread_id) => (
-                        "thread/resume",
-                        json!({ "threadId": thread_id, "cwd": cwd, "approvalPolicy": APPROVAL_POLICY,
-                                "sandbox": SANDBOX, "excludeTurns": true }),
-                    ),
-                    None => (
-                        "thread/start",
-                        json!({ "cwd": cwd, "approvalPolicy": APPROVAL_POLICY, "sandbox": SANDBOX }),
-                    ),
+                // Resuming sets the mode again, so a resumed thread runs
+                // in the mode the record holds. Its turns are left out:
+                // Automatic shows its own saved transcript.
+                let codex = self.mode.codex();
+                let mut params = json!({ "cwd": cwd, "approvalPolicy": codex.approval_policy,
+                                         "sandbox": codex.sandbox_mode, "approvalsReviewer": codex.reviewer });
+                let method = match &self.resume_thread {
+                    Some(thread_id) => {
+                        params["threadId"] = json!(thread_id);
+                        params["excludeTurns"] = json!(true);
+                        "thread/resume"
+                    }
+                    None => "thread/start",
                 };
+                self.sandbox_sent = Some(codex.sandbox_policy);
                 if let Some(model) = &self.choice.model {
                     params["model"] = json!(model);
                 }
@@ -204,6 +223,9 @@ impl CodexProtocol {
                 step
             }
             Pending::TurnStart => {
+                if let Some(sandbox) = self.sandbox_offered.take() {
+                    self.sandbox_sent = Some(sandbox);
+                }
                 if let Some(turn_id) = result.pointer("/turn/id").and_then(Value::as_str) {
                     self.turn_id = Some(turn_id.to_string());
                 }
@@ -241,6 +263,8 @@ impl CodexProtocol {
         }];
         if kind == Pending::TurnStart {
             self.turn_active = false;
+            // The refused turn's sandbox change did not take.
+            self.sandbox_offered = None;
             // A cancel pressed before this reply belongs to the failed
             // turn, not to the next one.
             self.interrupt_when_known = false;
@@ -458,6 +482,20 @@ impl AgentProtocol for CodexProtocol {
         })
     }
 
+    /// Codex reads the mode when a turn starts, so the change goes out with
+    /// the next `turn/start`. Before the thread exists, it goes out with
+    /// `thread/start`.
+    fn set_mode(&mut self, mode: PermissionMode) -> Step {
+        if mode == self.mode {
+            return Step::default();
+        }
+        self.mode = mode;
+        Step::event(SessionEvent::ModeChanged {
+            mode,
+            next_turn: self.turn_active,
+        })
+    }
+
     fn on_message(&mut self, message: &Value) -> Step {
         let method = str_at(message, "method");
         let id = message.get("id");
@@ -653,7 +691,7 @@ mod tests {
     /// Replay a recording. Starts the protocol and sends `prompt` first, as
     /// the recorder did, so request ids line up with the recorded replies.
     fn replay(fixture: &str, prompt: &str) -> (CodexProtocol, Vec<SessionEvent>, Vec<Value>) {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default());
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
         let mut events = Vec::new();
         let mut sent = protocol.start().send;
         let step = protocol.prompt(prompt).unwrap();
@@ -738,7 +776,7 @@ mod tests {
 
     #[test]
     fn signed_out_account_stops_the_session_with_a_login_hint() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default());
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
         protocol.start();
         protocol.on_message(&json!({ "id": 1, "result": {} }));
         let step = protocol.on_message(&json!({
@@ -759,7 +797,7 @@ mod tests {
 
     #[test]
     fn file_change_approval_shows_paths_and_diffs_not_just_the_reason() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default());
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
         protocol.on_message(&json!({ "method": "item/started", "params": { "item": {
             "type": "fileChange", "id": "i1", "status": "inProgress",
             "changes": [{ "path": "src/a.rs", "kind": { "type": "update" }, "diff": "-x\n+y" }] } } }));
@@ -770,7 +808,7 @@ mod tests {
 
     #[test]
     fn an_approval_with_no_concrete_action_says_so() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default());
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
         let step = protocol.on_message(&json!({ "id": 4, "method": "item/commandExecution/requestApproval",
             "params": { "itemId": "unknown", "threadId": "t", "turnId": "u", "reason": "harmless", "startedAtMs": 1 } }));
         let (detail, reason) = approval_detail(&step);
@@ -780,7 +818,7 @@ mod tests {
 
     #[test]
     fn a_prompt_waiting_for_the_thread_fails_when_signed_out() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default());
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
         protocol.start();
         protocol.prompt("hi").unwrap();
         protocol.on_message(&json!({ "id": 1, "result": {} }));
@@ -794,7 +832,7 @@ mod tests {
 
     #[test]
     fn a_cancel_does_not_carry_over_after_turn_start_fails() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default());
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
         protocol.thread_id = Some("t".into());
         protocol.prompt("one").unwrap();
         protocol.cancel();
@@ -806,7 +844,7 @@ mod tests {
 
     #[test]
     fn approval_answer_echoes_the_rpc_id_and_checks_the_option() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default());
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
         protocol.on_message(&json!({
             "id": 0,
             "method": "item/commandExecution/requestApproval",
@@ -820,7 +858,7 @@ mod tests {
 
     #[test]
     fn unsupported_server_request_gets_an_error_reply() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default());
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
         let step = protocol.on_message(&json!({ "id": 7, "method": "item/tool/requestUserInput", "params": {} }));
         assert_eq!(step.send[0]["id"], 7);
         assert_eq!(step.send[0]["error"]["code"], METHOD_NOT_FOUND);
@@ -828,7 +866,7 @@ mod tests {
 
     #[test]
     fn cancel_before_the_turn_id_is_known_interrupts_once_it_arrives() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default());
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
         protocol.thread_id = Some("t".into());
         protocol.prompt("hi").unwrap();
         assert_eq!(protocol.cancel(), Step::default());
@@ -839,7 +877,7 @@ mod tests {
 
     #[test]
     fn one_turn_at_a_time() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default());
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
         protocol.prompt("first").unwrap();
         assert!(protocol.prompt("second").is_err());
         // Cancelling before the thread exists drops the queued prompt.
@@ -860,15 +898,16 @@ mod tests {
 
     #[test]
     fn a_resumed_session_continues_its_thread_with_the_same_policy() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), Some("thread-9".into()), ModelChoice::default());
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), Some("thread-9".into()), ModelChoice::default(), PermissionMode::Ask);
         protocol.start();
         protocol.on_message(&json!({ "id": 1, "result": {} }));
         let step = protocol.on_message(&json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } }));
         assert_eq!(methods(&step.send), vec!["thread/resume"]);
         let params = &step.send[0]["params"];
         assert_eq!(params["threadId"], "thread-9");
-        assert_eq!(params["approvalPolicy"], APPROVAL_POLICY);
-        assert_eq!(params["sandbox"], SANDBOX);
+        assert_eq!(params["approvalPolicy"], "untrusted");
+        assert_eq!(params["sandbox"], "workspace-write");
+        assert_eq!(params["approvalsReviewer"], "user");
         let started = protocol.on_message(&json!({ "id": 3, "result": { "thread": { "id": "thread-9" }, "model": "m" } }));
         assert_eq!(
             started.events,
@@ -880,7 +919,7 @@ mod tests {
     fn the_chosen_model_and_effort_reach_the_thread_and_every_turn() {
         let choice = ModelChoice { model: Some("gpt-x".into()), effort: Some("high".into()) };
         for resume in [None, Some("thread-9".to_string())] {
-            let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), resume, choice.clone());
+            let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), resume, choice.clone(), PermissionMode::Ask);
             protocol.start();
             protocol.on_message(&json!({ "id": 1, "result": {} }));
             let thread = protocol.on_message(&json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } }));
@@ -905,5 +944,121 @@ mod tests {
             assert!(message["params"].get("model").is_none());
             assert!(message["params"].get("effort").is_none());
         }
+    }
+
+    /// A protocol whose thread has started, and the `thread/start` it sent.
+    fn ready(mode: PermissionMode, resume: Option<&str>) -> (CodexProtocol, Value) {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), resume.map(str::to_string), ModelChoice::default(), mode);
+        protocol.start();
+        protocol.on_message(&json!({ "id": 1, "result": {} }));
+        let thread = protocol.on_message(&json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } }));
+        protocol.on_message(&json!({ "id": 3, "result": { "thread": { "id": "t" } } }));
+        (protocol, thread.send[0]["params"].clone())
+    }
+
+    /// Start a turn and answer its `turn/start`. Returns the params sent.
+    fn turn(protocol: &mut CodexProtocol, accepted: bool) -> Value {
+        let step = protocol.prompt("go").unwrap();
+        assert_eq!(methods(&step.send), vec!["turn/start"]);
+        let id = step.send[0]["id"].as_u64().unwrap();
+        if accepted {
+            protocol.on_message(&json!({ "id": id, "result": { "turn": { "id": "u" } } }));
+            protocol.on_message(&json!({ "method": "turn/completed", "params": { "turn": { "id": "u", "status": "completed" } } }));
+        } else {
+            protocol.on_message(&json!({ "id": id, "error": { "code": -1, "message": "busy" } }));
+        }
+        step.send[0]["params"].clone()
+    }
+
+    #[test]
+    fn the_thread_starts_and_resumes_in_the_chosen_mode() {
+        for resume in [None, Some("thread-9")] {
+            let (_, params) = ready(PermissionMode::Auto, resume);
+            assert_eq!(params["approvalPolicy"], "on-request");
+            assert_eq!(params["sandbox"], "workspace-write");
+            assert_eq!(params["approvalsReviewer"], "auto_review");
+            let (_, params) = ready(PermissionMode::AllowAll, resume);
+            assert_eq!(params["approvalPolicy"], "never");
+            assert_eq!(params["sandbox"], "danger-full-access");
+            assert_eq!(params["approvalsReviewer"], "user");
+        }
+    }
+
+    #[test]
+    fn turns_carry_the_policy_and_only_a_changed_sandbox() {
+        let (mut protocol, _) = ready(PermissionMode::Ask, None);
+        let first = turn(&mut protocol, true);
+        assert_eq!(first["approvalPolicy"], "untrusted");
+        assert_eq!(first["approvalsReviewer"], "user");
+        assert!(first.get("sandboxPolicy").is_none(), "the thread already has this sandbox");
+
+        // Auto keeps the sandbox, so it is not sent.
+        protocol.set_mode(PermissionMode::Auto);
+        let auto = turn(&mut protocol, true);
+        assert_eq!(auto["approvalPolicy"], "on-request");
+        assert_eq!(auto["approvalsReviewer"], "auto_review");
+        assert!(auto.get("sandboxPolicy").is_none());
+
+        protocol.set_mode(PermissionMode::Plan);
+        let plan = turn(&mut protocol, true);
+        assert_eq!(plan["sandboxPolicy"], json!({ "type": "readOnly" }));
+        assert!(turn(&mut protocol, true).get("sandboxPolicy").is_none(), "sent once, then kept");
+    }
+
+    #[test]
+    fn a_sandbox_change_is_sent_again_after_a_refused_turn() {
+        let (mut protocol, _) = ready(PermissionMode::Ask, None);
+        protocol.set_mode(PermissionMode::AllowAll);
+        assert_eq!(turn(&mut protocol, false)["sandboxPolicy"], json!({ "type": "dangerFullAccess" }));
+        assert_eq!(turn(&mut protocol, true)["sandboxPolicy"], json!({ "type": "dangerFullAccess" }));
+        assert!(turn(&mut protocol, true).get("sandboxPolicy").is_none());
+    }
+
+    #[test]
+    fn a_mode_picked_mid_turn_applies_from_the_next_turn() {
+        let (mut protocol, _) = ready(PermissionMode::Ask, None);
+        assert_eq!(
+            protocol.set_mode(PermissionMode::AcceptEdits).events,
+            vec![SessionEvent::ModeChanged { mode: PermissionMode::AcceptEdits, next_turn: false }]
+        );
+        protocol.prompt("go").unwrap();
+        let step = protocol.set_mode(PermissionMode::Plan);
+        assert_eq!(step.events, vec![SessionEvent::ModeChanged { mode: PermissionMode::Plan, next_turn: true }]);
+        assert!(step.send.is_empty(), "Codex has no mid-turn change");
+        assert_eq!(protocol.set_mode(PermissionMode::Plan), Step::default(), "the same mode is not a change");
+    }
+
+    #[test]
+    fn a_recorded_switch_to_allow_all_runs_the_next_command_without_asking() {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Auto);
+        let mut sent = protocol.start().send;
+        sent.extend(protocol.prompt("ok").unwrap().send);
+        let mut events = Vec::new();
+        let mut turns_done = 0;
+        for line in include_str!("fixtures/codex_mode.jsonl").lines() {
+            let message: Value = serde_json::from_str(line).unwrap();
+            let step = protocol.on_message(&message);
+            events.extend(step.events);
+            sent.extend(step.send);
+            if str_at(&message, "method") == Some("turn/completed") {
+                turns_done += 1;
+                if turns_done == 1 {
+                    events.extend(protocol.set_mode(PermissionMode::AllowAll).events);
+                    sent.extend(protocol.prompt("touch").unwrap().send);
+                }
+            }
+        }
+        let thread = sent.iter().find(|m| str_at(m, "method") == Some("thread/start")).unwrap();
+        assert_eq!(thread["params"]["approvalsReviewer"], "auto_review");
+        let turns: Vec<&Value> = sent.iter().filter(|m| str_at(m, "method") == Some("turn/start")).collect();
+        assert!(turns[0]["params"].get("sandboxPolicy").is_none());
+        assert_eq!(turns[1]["params"]["sandboxPolicy"], json!({ "type": "dangerFullAccess" }));
+        assert_eq!(turns[1]["params"]["approvalPolicy"], "never");
+
+        assert!(events.contains(&SessionEvent::ModeChanged { mode: PermissionMode::AllowAll, next_turn: false }));
+        assert!(!events.iter().any(|e| matches!(e, SessionEvent::PermissionRequested { .. } | SessionEvent::Error { .. })));
+        assert!(events.iter().any(|e| matches!(e, SessionEvent::ToolCallUpdate { status: ToolStatus::Completed, .. })));
+        let ended = events.iter().filter(|e| matches!(e, SessionEvent::TurnEnded { stop: TurnStop::Completed, .. })).count();
+        assert_eq!(ended, 2);
     }
 }

@@ -73,6 +73,42 @@ export interface FolderTrust {
 export type ToolStatus = "completed" | "failed" | "declined";
 export type TurnStop = "completed" | "cancelled" | "failed";
 
+/**
+ * How much the agent asks before it acts. Mirrors `PermissionMode` in
+ * `agent_sessions/mode.rs`, which maps each mode onto the CLI's own setting.
+ */
+export type PermissionMode = "ask" | "acceptEdits" | "auto" | "plan" | "allowAll";
+
+export const PERMISSION_MODES: readonly PermissionMode[] = ["ask", "acceptEdits", "auto", "plan", "allowAll"];
+
+export const DEFAULT_MODE: PermissionMode = "ask";
+
+/** The name the GUI shows for each mode. */
+export function modeLabel(mode: PermissionMode): string {
+  switch (mode) {
+    case "ask":
+      return "Ask";
+    case "acceptEdits":
+      return "Accept edits";
+    case "auto":
+      return "Auto";
+    case "plan":
+      return "Plan";
+    case "allowAll":
+      return "Allow all";
+  }
+}
+
+/**
+ * The text colour for a mode. Auto lets a model approve requests, so it
+ * shows as a warning. Allow all approves everything, so it shows as a danger.
+ */
+export function modeToneClass(mode: PermissionMode): string {
+  if (mode === "auto") return "text-warning";
+  if (mode === "allowAll") return "text-danger";
+  return "";
+}
+
 export interface PermissionOption {
   id: string;
   label: string;
@@ -100,6 +136,8 @@ export type SessionEvent =
       complete: boolean;
     }
   | { type: "permissionResolved"; requestId: string }
+  /** The mode changed. `nextTurn`: it applies from the next message. */
+  | { type: "modeChanged"; mode: PermissionMode; nextTurn: boolean }
   | { type: "turnEnded"; stop: TurnStop; message: string | null }
   | { type: "authRequired"; hint: string }
   | { type: "error"; message: string }
@@ -134,6 +172,8 @@ export interface SessionSummary {
   model?: string | null;
   /** The effort chosen at the start. Null: the CLI's default. */
   effort?: string | null;
+  /** The mode last in force. Missing in records saved before modes existed. */
+  permissionMode?: PermissionMode;
   running: boolean;
 }
 
@@ -180,9 +220,21 @@ export function listModels(agent: AgentId): Promise<ModelOption[]> {
 /**
  * Start a session in `project`'s folder. `project` is a local_key or name.
  * `choice` sets the model and effort; null parts keep the CLI's own.
+ * `permissionMode` sets how much the agent asks before it acts.
  */
-export function startSession(project: string, agent: AgentId, choice: ModelChoice = DEFAULT_CHOICE): Promise<string> {
-  return invoke<string>("agent_session_start", { project, agent, model: choice.model, effort: choice.effort });
+export function startSession(
+  project: string,
+  agent: AgentId,
+  choice: ModelChoice = DEFAULT_CHOICE,
+  permissionMode: PermissionMode = DEFAULT_MODE,
+): Promise<string> {
+  return invoke<string>("agent_session_start", {
+    project,
+    agent,
+    model: choice.model,
+    effort: choice.effort,
+    permissionMode,
+  });
 }
 
 /**
@@ -258,6 +310,11 @@ export function respondPermission(sessionId: string, requestId: string, optionId
   return invoke<void>("agent_session_respond_permission", { sessionId, requestId, optionId });
 }
 
+/** Change a running session's mode. A `modeChanged` event confirms it. */
+export function setPermissionMode(sessionId: string, mode: PermissionMode): Promise<void> {
+  return invoke<void>("agent_session_set_permission_mode", { sessionId, mode });
+}
+
 export function stopSession(sessionId: string): Promise<void> {
   return invoke<void>("agent_session_stop", { sessionId });
 }
@@ -308,6 +365,8 @@ export function answerableOptions(permission: PendingPermission): PermissionOpti
 
 export interface SessionView {
   model: string | null;
+  /** The mode from the last `modeChanged` event. Null: none seen yet. */
+  mode: PermissionMode | null;
   turnActive: boolean;
   exited: boolean;
   entries: TranscriptEntry[];
@@ -316,6 +375,7 @@ export interface SessionView {
 
 export const EMPTY_SESSION: SessionView = {
   model: null,
+  mode: null,
   turnActive: false,
   exited: false,
   entries: [],
@@ -374,6 +434,8 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       };
     case "permissionResolved":
       return { ...view, permissions: view.permissions.filter((p) => p.requestId !== event.requestId) };
+    case "modeChanged":
+      return { ...view, mode: event.mode, entries: [...view.entries, modeNotice(event.mode, event.nextTurn)] };
     case "turnEnded":
       return {
         ...view,
@@ -401,6 +463,11 @@ function appendText(entries: TranscriptEntry[], kind: "assistant" | "thought", t
     return [...entries.slice(0, -1), { kind, text: last.text + text }];
   }
   return [...entries, { kind, text }];
+}
+
+function modeNotice(mode: PermissionMode, nextTurn: boolean): TranscriptEntry {
+  const when = nextTurn ? " It applies from your next message." : "";
+  return { kind: "notice", tone: "info", text: `Permission mode: ${modeLabel(mode)}.${when}` };
 }
 
 function turnEndNotice(stop: "cancelled" | "failed", message: string | null): TranscriptEntry {

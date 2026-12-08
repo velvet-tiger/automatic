@@ -3,14 +3,17 @@ import { AlertCircle, Brain, CircleCheck, CircleSlash, CircleX, Folder, Loader2,
 import { MarkdownPreview } from "../../../components/MarkdownPreview";
 import {
   answerableOptions,
+  DEFAULT_MODE,
   effortLabel,
   type PendingPermission,
+  type PermissionMode,
   type SessionSummary,
   type SessionView,
   type ToolEntryStatus,
   type TranscriptEntry,
 } from "../../../lib/agentSessions";
 import Composer, { FooterLabel } from "./Composer";
+import ModeSelect from "./ModeSelect";
 
 /**
  * One session, laid out like Claude Code: a slim title line, the
@@ -27,6 +30,7 @@ export default function SessionPanel({
   onSend,
   onCancel,
   onAnswer,
+  onSetMode,
   onStop,
   onResume,
 }: {
@@ -39,6 +43,8 @@ export default function SessionPanel({
   onSend: (text: string) => void;
   onCancel: () => void;
   onAnswer: (requestId: string, optionId: string) => void;
+  /** The user picked a mode. The view changes once the agent confirms it. */
+  onSetMode: (mode: PermissionMode) => void;
   onStop: () => void;
   /** Settles once the resume has started or failed. */
   onResume: () => Promise<void>;
@@ -48,6 +54,8 @@ export default function SessionPanel({
   const bottomRef = useRef<HTMLDivElement>(null);
   const running = session.running && !view.exited;
   const turnRunning = running && view.turnActive;
+  // The last change in this session's events, else the saved record's.
+  const mode = view.mode ?? session.permissionMode ?? DEFAULT_MODE;
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -151,11 +159,19 @@ export default function SessionPanel({
             }
             left={<FooterLabel icon={<Folder size={13} className="shrink-0" />}>{projectName}</FooterLabel>}
             right={
-              <FooterLabel>
-                {agentLabel}
-                {view.model ? ` · ${view.model}` : ""}
-                {session.effort ? ` · ${effortLabel(session.effort)} effort` : ""}
-              </FooterLabel>
+              <>
+                <ModeSelect
+                  value={mode}
+                  onChange={onSetMode}
+                  disabled={!running}
+                  confirmed={session.permissionMode === "allowAll"}
+                />
+                <FooterLabel>
+                  {agentLabel}
+                  {view.model ? ` · ${view.model}` : ""}
+                  {session.effort ? ` · ${effortLabel(session.effort)} effort` : ""}
+                </FooterLabel>
+              </>
             }
           />
         </div>

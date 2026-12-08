@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use super::choice::ModelChoice;
 use super::events::SessionEvent;
+use super::mode::PermissionMode;
 use super::AgentKind;
 
 /// The longest title kept from a session's first message, in characters.
@@ -49,6 +50,10 @@ pub struct SessionRecord {
     /// The effort chosen at the start. `None`: the CLI's default.
     #[serde(default)]
     pub effort: Option<String>,
+    /// The permission mode the session last ran in, for resume. Records
+    /// saved before modes existed load as Ask, which is how they ran.
+    #[serde(default)]
+    pub permission_mode: PermissionMode,
 }
 
 /// One saved event.
@@ -167,7 +172,15 @@ impl TranscriptStore {
 
 impl SessionRecord {
     /// A new session's record, before anything has happened in it.
-    pub fn new(id: &str, agent: AgentKind, project: &str, folder: &str, choice: &ModelChoice, now: &str) -> Self {
+    pub fn new(
+        id: &str,
+        agent: AgentKind,
+        project: &str,
+        folder: &str,
+        choice: &ModelChoice,
+        permission_mode: PermissionMode,
+        now: &str,
+    ) -> Self {
         Self {
             id: id.to_string(),
             agent,
@@ -179,6 +192,7 @@ impl SessionRecord {
             updated_at: now.to_string(),
             model: choice.model.clone(),
             effort: choice.effort.clone(),
+            permission_mode,
         }
     }
 
@@ -205,6 +219,10 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
         SessionEvent::UserPrompt { text } => Some(SessionRecord {
             title: record.title.clone().or_else(|| Some(title_from(text))),
             updated_at: now.to_string(),
+            ..record.clone()
+        }),
+        SessionEvent::ModeChanged { mode, .. } if record.permission_mode != *mode => Some(SessionRecord {
+            permission_mode: *mode,
             ..record.clone()
         }),
         _ => None,
@@ -297,6 +315,7 @@ mod tests {
             updated_at: "2026-12-07T00:00:00Z".into(),
             model: None,
             effort: None,
+            permission_mode: PermissionMode::Ask,
         }
     }
 
@@ -307,17 +326,30 @@ mod tests {
         let old = serde_json::json!({ "id": ID, "agent": "claude", "project": "proj", "folder": "/work/proj",
             "title": null, "agentSessionId": "cli-1", "startedAt": "t", "updatedAt": "t" });
         fs::write(dir.path().join(format!("{}.json", ID)), old.to_string()).unwrap();
-        assert_eq!(store.load_record(ID).unwrap().choice(), ModelChoice::default());
+        let loaded = store.load_record(ID).unwrap();
+        assert_eq!(loaded.choice(), ModelChoice::default());
+        assert_eq!(loaded.permission_mode, PermissionMode::Ask);
     }
 
     #[test]
     fn a_record_keeps_the_model_choice_for_resume() {
         let choice = ModelChoice { model: Some("opus".into()), effort: Some("high".into()) };
-        let record = SessionRecord::new(ID, AgentKind::Claude, "proj", "/work/proj", &choice, "t");
+        let record = SessionRecord::new(ID, AgentKind::Claude, "proj", "/work/proj", &choice, PermissionMode::Plan, "t");
         let dir = tempfile::tempdir().unwrap();
         let store = TranscriptStore::at(dir.path().to_path_buf());
         store.save_record(&record).unwrap();
-        assert_eq!(store.load_record(ID).unwrap().choice(), choice);
+        let loaded = store.load_record(ID).unwrap();
+        assert_eq!(loaded.choice(), choice);
+        assert_eq!(loaded.permission_mode, PermissionMode::Plan);
+    }
+
+    #[test]
+    fn a_mode_change_is_saved_for_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let recorder = Recorder::new(store.clone(), record(), 0);
+        recorder.record(&SessionEvent::ModeChanged { mode: PermissionMode::AllowAll, next_turn: true });
+        assert_eq!(store.load_record(ID).unwrap().permission_mode, PermissionMode::AllowAll);
     }
 
     #[test]

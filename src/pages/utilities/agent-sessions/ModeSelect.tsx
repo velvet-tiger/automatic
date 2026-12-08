@@ -1,0 +1,62 @@
+import { useState } from "react";
+import { ask } from "@tauri-apps/plugin-dialog";
+import { Shield } from "lucide-react";
+import { modeLabel, modeToneClass, PERMISSION_MODES, type PermissionMode } from "../../../lib/agentSessions";
+import { FooterSelect } from "./Composer";
+
+const ALLOW_ALL_WARNING =
+  "Allow all lets the agent run any command and change any file without asking. " +
+  "Claude Code's permission checks and Codex's sandbox are both off. " +
+  "Use it only in a folder you can restore.";
+
+/**
+ * The permission mode picker for the message box footer. Auto shows in the
+ * warning colour and Allow all in the danger colour. The first time Allow
+ * all is picked, the user confirms it; `onChange` runs only after that.
+ */
+export default function ModeSelect({
+  value,
+  onChange,
+  disabled = false,
+  confirmed = false,
+}: {
+  value: PermissionMode;
+  onChange: (mode: PermissionMode) => void;
+  disabled?: boolean;
+  /** Allow all was already confirmed for this session. */
+  confirmed?: boolean;
+}) {
+  const [allowAllConfirmed, setAllowAllConfirmed] = useState(confirmed);
+
+  const pick = async (mode: PermissionMode) => {
+    if (mode === "allowAll" && !allowAllConfirmed) {
+      let ok = false;
+      try {
+        ok = await ask(ALLOW_ALL_WARNING, {
+          title: "Allow all?",
+          kind: "warning",
+          okLabel: "Allow all",
+          cancelLabel: "Cancel",
+        });
+      } catch (e: unknown) {
+        // Without an answer the mode stays as it is.
+        console.warn("[agent-sessions] could not ask to confirm Allow all", e);
+      }
+      if (!ok) return;
+      setAllowAllConfirmed(true);
+    }
+    onChange(mode);
+  };
+
+  return (
+    <FooterSelect
+      label="Permission mode"
+      icon={<Shield size={13} className="shrink-0" />}
+      value={value}
+      options={PERMISSION_MODES.map((m) => ({ value: m, label: modeLabel(m) }))}
+      onChange={(mode) => void pick(mode)}
+      disabled={disabled}
+      className={modeToneClass(value)}
+    />
+  );
+}

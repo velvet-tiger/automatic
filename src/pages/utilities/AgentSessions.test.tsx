@@ -3,9 +3,10 @@
  * folder's first session, the setup notice, opening a saved session from
  * the sidebar and resuming it.
  */
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mockInvoke, resetInvokeMock, invokeMock, type InvokeArgs, type InvokeRoute } from "../../test/tauriMock";
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { ask } from "@tauri-apps/plugin-dialog";
 import AgentSessions from "./AgentSessions";
 import { AgentSessionsProvider } from "./agent-sessions/AgentSessionsProvider";
 import SessionList from "./agent-sessions/SessionList";
@@ -143,7 +144,13 @@ describe("AgentSessions", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Effort" }), { target: { value: "xhigh" } });
     typeAndSend("Hello");
     await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
-    expect(callsTo("agent_session_start")[0][1]).toEqual({ project: "key-app", agent: "claude", model: "opus", effort: "xhigh" });
+    expect(callsTo("agent_session_start")[0][1]).toEqual({
+      project: "key-app",
+      agent: "claude",
+      model: "opus",
+      effort: "xhigh",
+      permissionMode: "ask",
+    });
     unmount();
 
     // A new chat starts from the last choice.
@@ -182,7 +189,13 @@ describe("AgentSessions", () => {
     await screen.findByRole("option", { name: "Claude Code" });
     typeAndSend("Hello");
     await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
-    expect(callsTo("agent_session_start")[0][1]).toEqual({ project: "key-app", agent: "claude", model: null, effort: null });
+    expect(callsTo("agent_session_start")[0][1]).toEqual({
+      project: "key-app",
+      agent: "claude",
+      model: null,
+      effort: null,
+      permissionMode: "ask",
+    });
   });
 
   it("starts at once in a trusted folder", async () => {
@@ -293,5 +306,71 @@ describe("AgentSessions", () => {
     fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(callsTo("agent_session_folder_trust")).toHaveLength(0);
+  });
+
+  it("starts in Allow all only after the user confirms it", async () => {
+    const trusted = { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] };
+    mockInvoke(routes({ agent_session_folder_trust: trusted, agent_session_start: SESSION_ID, agent_session_prompt: null }));
+    vi.mocked(ask).mockReset();
+    vi.mocked(ask).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    render(page());
+    const picker = (await screen.findByRole("combobox", { name: "Permission mode" })) as HTMLSelectElement;
+    expect(picker.value).toBe("ask");
+
+    fireEvent.change(picker, { target: { value: "allowAll" } });
+    await waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(picker.value).toBe("ask"));
+
+    fireEvent.change(picker, { target: { value: "allowAll" } });
+    await waitFor(() => expect(picker.value).toBe("allowAll"));
+    expect(picker.closest("label")?.className).toContain("text-danger");
+
+    typeAndSend("Hello");
+    await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
+    expect(callsTo("agent_session_start")[0][1]).toMatchObject({ permissionMode: "allowAll" });
+  });
+
+  it("changes a running session's mode, asking once before Allow all", async () => {
+    const running: SavedEvent[] = [
+      { seq: 1, event: { type: "userPrompt", text: "Fix the build" } },
+      { seq: 2, event: { type: "modeChanged", mode: "auto", nextTurn: false } },
+    ];
+    mockInvoke(
+      routes({
+        agent_session_list: [summary({ running: true, permissionMode: "ask" })],
+        agent_session_transcript: running,
+        agent_session_set_permission_mode: null,
+      }),
+    );
+    vi.mocked(ask).mockReset();
+    vi.mocked(ask).mockResolvedValue(true);
+    render(page());
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    expect(await screen.findByText("Permission mode: Auto.")).toBeTruthy();
+    const picker = screen.getByRole("combobox", { name: "Permission mode" }) as HTMLSelectElement;
+    // The transcript's change wins over the record's mode.
+    expect(picker.value).toBe("auto");
+    expect(picker.closest("label")?.className).toContain("text-warning");
+
+    fireEvent.change(picker, { target: { value: "plan" } });
+    await waitFor(() => expect(callsTo("agent_session_set_permission_mode")).toHaveLength(1));
+    expect(callsTo("agent_session_set_permission_mode")[0][1]).toEqual({ sessionId: SESSION_ID, mode: "plan" });
+    expect(ask).not.toHaveBeenCalled();
+
+    fireEvent.change(picker, { target: { value: "allowAll" } });
+    await waitFor(() => expect(callsTo("agent_session_set_permission_mode")).toHaveLength(2));
+    fireEvent.change(picker, { target: { value: "allowAll" } });
+    await waitFor(() => expect(callsTo("agent_session_set_permission_mode")).toHaveLength(3));
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
+  it("locks the mode of a session that is not running", async () => {
+    mockInvoke(routes({ agent_session_list: [summary({ permissionMode: "plan" })] }));
+    render(page());
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    await screen.findByText("Done, the build passes.");
+    const picker = screen.getByRole("combobox", { name: "Permission mode" }) as HTMLSelectElement;
+    expect(picker.value).toBe("plan");
+    expect(picker.disabled).toBe(true);
   });
 });

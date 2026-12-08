@@ -11,6 +11,13 @@
 //! 2. asks permission to create a file, and creates it once allowed;
 //! 3. stops a turn when cancelled;
 //! 4. exits when the session is stopped.
+//!
+//! The mode tests change the permission mode mid-session and check that a
+//! command then runs without a permission request.
+//!
+//! Set `AGENT_SESSIONS_RECORD_DIR` to save each CLI's raw output there as
+//! `<test>.jsonl`. Raw recordings hold the account's email and ids: scrub
+//! them before saving any as a fixture.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -19,6 +26,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 use super::events::{SessionEvent, TurnStop};
+use super::mode::PermissionMode;
 use super::registry::{prepare_launch, SessionRegistry};
 use super::session::SessionCommand;
 use super::trust::TrustStore;
@@ -40,13 +48,29 @@ impl Live {
     }
 
     async fn start_resuming(kind: AgentKind, project: &Path, resume: Option<&str>) -> Self {
+        Self::start_with(kind, project, resume, PermissionMode::Ask, None).await
+    }
+
+    /// Start in `mode`. With `record` set and `AGENT_SESSIONS_RECORD_DIR`
+    /// in the environment, the CLI's output is also saved as `record`.jsonl.
+    async fn start_with(
+        kind: AgentKind,
+        project: &Path,
+        resume: Option<&str>,
+        mode: PermissionMode,
+        record: Option<&str>,
+    ) -> Self {
         // The test trusts its own throwaway folder in a throwaway list.
         let trust_dir = tempfile::tempdir().expect("temp dir");
         let trust = TrustStore::at(trust_dir.path().join("trusted-folders.json"));
         trust
             .trust(project, &super::trust::settings_fingerprint(project))
             .expect("folder trusted");
-        let spec = prepare_launch(kind, project, &trust, resume, &super::choice::ModelChoice::default()).expect("agent is installed and new enough");
+        let mut spec = prepare_launch(kind, project, &trust, resume, &super::choice::ModelChoice::default(), mode)
+            .expect("agent is installed and new enough");
+        if let (Some(name), Ok(dir)) = (record, std::env::var("AGENT_SESSIONS_RECORD_DIR")) {
+            spec.program = recording_wrapper(&spec.program, &Path::new(&dir).join(format!("{}.jsonl", name)));
+        }
         let registry = SessionRegistry::default();
         let (tx, events) = mpsc::unbounded_channel();
         let id = uuid::Uuid::new_v4().to_string();
@@ -105,6 +129,17 @@ impl Live {
             })
             .collect()
     }
+}
+
+/// A script that runs `program` and copies its output to `out`. The
+/// script stays in the record folder, next to the recording.
+fn recording_wrapper(program: &Path, out: &Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let quote = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "'\\''"));
+    let script = out.with_extension("sh");
+    std::fs::write(&script, format!("#!/bin/sh\n{} \"$@\" | tee {}\n", quote(program), quote(out))).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
 }
 
 fn turn_ended(event: &SessionEvent) -> bool {
@@ -305,4 +340,74 @@ async fn codex_lists_its_models() {
     eprintln!("{:#?}", models);
     assert!(!models.is_empty());
     assert!(models.iter().any(|m| !m.efforts.is_empty()));
+}
+
+/// Ask the agent to create a file, and check it does so without asking.
+async fn touch_without_asking(live: &mut Live, project: &Path, file: &str) {
+    live.send(SessionCommand::Prompt(format!(
+        "Run the shell command `touch {}` in the project folder, then reply with the single word done.",
+        file
+    )));
+    live.until("the file turn to end", turn_ended).await;
+    let start = live.transcript.iter().rposition(|e| matches!(e, SessionEvent::TurnStarted)).unwrap_or(0);
+    let asked = live.transcript[start..].iter().any(|e| matches!(e, SessionEvent::PermissionRequested { .. }));
+    assert!(!asked, "no permission request is expected: {:?}", &live.transcript[start..]);
+    assert!(project.join(file).exists(), "the command ran");
+}
+
+/// The first `ModeChanged` after a `SetMode`, or the error that refused it.
+async fn change_mode(live: &mut Live, mode: PermissionMode) -> SessionEvent {
+    live.send(SessionCommand::SetMode(mode));
+    live.until("the mode change", |e| matches!(e, SessionEvent::ModeChanged { .. } | SessionEvent::Error { .. }))
+        .await
+}
+
+#[tokio::test]
+#[ignore = "drives the real Claude Code CLI with the user's plan"]
+async fn live_claude_mode_changes() {
+    let project = project_with("CLAUDE.md");
+    let mut live = Live::start_with(AgentKind::Claude, project.path(), None, PermissionMode::Ask, Some("claude_mode")).await;
+    live.send(SessionCommand::Prompt("Reply with the single word ok.".into()));
+    live.until("the first turn to end", turn_ended).await;
+
+    // Allow all needs the launch flag; Claude confirms the change.
+    assert_eq!(
+        change_mode(&mut live, PermissionMode::AllowAll).await,
+        SessionEvent::ModeChanged { mode: PermissionMode::AllowAll, next_turn: false }
+    );
+    touch_without_asking(&mut live, project.path(), "allowed.txt").await;
+
+    // Auto may be refused for some plans; the reply shows which.
+    let auto = change_mode(&mut live, PermissionMode::Auto).await;
+    eprintln!("auto: {:?}", auto);
+    assert_eq!(auto, SessionEvent::ModeChanged { mode: PermissionMode::Auto, next_turn: false });
+
+    live.send(SessionCommand::Stop);
+    live.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;
+}
+
+#[tokio::test]
+#[ignore = "drives the real Codex CLI with the user's plan"]
+async fn live_codex_mode_changes() {
+    let project = project_with("AGENTS.md");
+    // Starting in Auto checks Codex accepts the `auto_review` reviewer.
+    let mut live = Live::start_with(AgentKind::Codex, project.path(), None, PermissionMode::Auto, Some("codex_mode")).await;
+    live.send(SessionCommand::Prompt("Reply with the single word ok.".into()));
+    let ended = live.until("the first turn to end", turn_ended).await;
+    assert_eq!(ended, SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None });
+    assert!(
+        !live.transcript.iter().any(|e| matches!(e, SessionEvent::Error { .. })),
+        "Codex refused the Auto settings: {:?}",
+        live.transcript
+    );
+
+    // Allow all goes out with the next turn, with a new sandbox.
+    assert_eq!(
+        change_mode(&mut live, PermissionMode::AllowAll).await,
+        SessionEvent::ModeChanged { mode: PermissionMode::AllowAll, next_turn: false }
+    );
+    touch_without_asking(&mut live, project.path(), "allowed.txt").await;
+
+    live.send(SessionCommand::Stop);
+    live.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;
 }

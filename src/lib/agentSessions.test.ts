@@ -6,6 +6,9 @@ import {
   effortsFor,
   EMPTY_SESSION,
   fitChoice,
+  modeLabel,
+  modeToneClass,
+  PERMISSION_MODES,
   savedChoice,
   newFeed,
   settingFiles,
@@ -63,6 +66,20 @@ describe("applyEvent", () => {
     );
     expect(done.permissions).toEqual([]);
     expect(done.entries[0]).toMatchObject({ kind: "tool", status: "completed", output: "exit code 0" });
+  });
+
+  it("keeps the latest mode and notes each change", () => {
+    const view = replay([
+      { type: "modeChanged", mode: "auto", nextTurn: false },
+      { type: "turnStarted" },
+      { type: "modeChanged", mode: "plan", nextTurn: true },
+    ]);
+    expect(view.mode).toBe("plan");
+    expect(view.entries).toEqual([
+      { kind: "notice", tone: "info", text: "Permission mode: Auto." },
+      { kind: "notice", tone: "info", text: "Permission mode: Plan. It applies from your next message." },
+    ]);
+    expect(EMPTY_SESSION.mode).toBeNull();
   });
 
   it("notes a cancelled turn and an exit, and drops open permissions on exit", () => {
@@ -194,5 +211,14 @@ describe("model choice", () => {
   it("labels efforts", () => {
     expect(effortLabel("xhigh")).toBe("XHigh");
     expect(effortLabel("medium")).toBe("Medium");
+  });
+});
+
+describe("permission modes", () => {
+  it("labels every mode and colours the risky ones", () => {
+    expect(PERMISSION_MODES.map(modeLabel)).toEqual(["Ask", "Accept edits", "Auto", "Plan", "Allow all"]);
+    expect(modeToneClass("auto")).toBe("text-warning");
+    expect(modeToneClass("allowAll")).toBe("text-danger");
+    expect(modeToneClass("ask")).toBe("");
   });
 });

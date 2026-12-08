@@ -1,5 +1,12 @@
 import { AlertCircle } from "lucide-react";
-import { cancelTurn, respondPermission, resumeSession, sendPrompt, stopSession } from "../../lib/agentSessions";
+import {
+  cancelTurn,
+  respondPermission,
+  resumeSession,
+  sendPrompt,
+  setPermissionMode,
+  stopSession,
+} from "../../lib/agentSessions";
 import { useAgentSessions } from "./agent-sessions/AgentSessionsProvider";
 import NewSession from "./agent-sessions/NewSession";
 import SessionPanel from "./agent-sessions/SessionPanel";
@@ -55,6 +62,7 @@ export default function AgentSessions() {
             onSend={(text) => act(() => sendPrompt(openSession.id, text))}
             onCancel={() => act(() => cancelTurn(openSession.id))}
             onAnswer={(requestId, optionId) => act(() => respondPermission(openSession.id, requestId, optionId))}
+            onSetMode={(mode) => act(() => setPermissionMode(openSession.id, mode))}
             onStop={() => act(() => stopSession(openSession.id))}
             onResume={async () => {
               setSessionError(null);

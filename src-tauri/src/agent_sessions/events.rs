@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::mode::PermissionMode;
+
 /// Something that happened in a session, sent to the frontend as the
 /// `event` field of an `agent-session-event`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -60,6 +62,15 @@ pub enum SessionEvent {
     /// A permission request was answered or withdrawn.
     #[serde(rename_all = "camelCase")]
     PermissionResolved { request_id: String },
+    /// The session's permission mode changed. Sent once the CLI has taken
+    /// the change, or when the CLI reports a mode change of its own.
+    #[serde(rename_all = "camelCase")]
+    ModeChanged {
+        mode: PermissionMode,
+        /// The change applies from the next message, not the turn that is
+        /// running. Codex reads its mode only when a turn starts.
+        next_turn: bool,
+    },
     /// The turn is over.
     #[serde(rename_all = "camelCase")]
     TurnEnded { stop: TurnStop, message: Option<String> },
@@ -157,6 +168,10 @@ mod tests {
             (
                 SessionEvent::TurnEnded { stop: TurnStop::Cancelled, message: None },
                 json!({ "type": "turnEnded", "stop": "cancelled", "message": null }),
+            ),
+            (
+                SessionEvent::ModeChanged { mode: PermissionMode::AllowAll, next_turn: true },
+                json!({ "type": "modeChanged", "mode": "allowAll", "nextTurn": true }),
             ),
             (SessionEvent::Exited { code: Some(0) }, json!({ "type": "exited", "code": 0 })),
         ];

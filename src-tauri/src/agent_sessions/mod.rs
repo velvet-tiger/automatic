@@ -29,6 +29,7 @@ pub mod codex;
 pub mod events;
 pub mod jsonl;
 pub mod launch;
+pub mod mode;
 pub mod model_list;
 #[cfg(test)]
 mod live_tests;
