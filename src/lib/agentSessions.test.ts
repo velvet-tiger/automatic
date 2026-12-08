@@ -9,6 +9,9 @@ import {
   typeOther,
   type Question,
   type SessionSummary,
+  contextPercent,
+  resetLabel,
+  severityOf,
   effortLabel,
   effortsFor,
   EMPTY_SESSION,
@@ -93,6 +96,18 @@ describe("applyEvent", () => {
     expect(EMPTY_SESSION.mode).toBeNull();
   });
 
+  it("merges usage updates and forgets them when the session ends", () => {
+    const weekly = { label: "Weekly", percent: 84, resetsAt: 1, severity: "warning" as const };
+    const view = replay([
+      { type: "usageUpdated", plan: "Max", limits: [weekly], context: null },
+      { type: "usageUpdated", plan: null, limits: null, context: { usedTokens: 5, maxTokens: 10 } },
+    ]);
+    expect(view.usage).toEqual({ plan: "Max", limits: [weekly], context: { usedTokens: 5, maxTokens: 10 } });
+    expect(view.entries).toEqual([]);
+    expect(applyEvent(view, { type: "exited", code: 0 }).usage).toBeNull();
+    expect(EMPTY_SESSION.usage).toBeNull();
+  });
+
   it("notes a cancelled turn and an exit, and drops open permissions on exit", () => {
     const options = [{ id: "allow", label: "Allow", allows: true }];
     const view = replay([
@@ -107,6 +122,23 @@ describe("applyEvent", () => {
     ]);
     expect(view.permissions).toEqual([]);
     expect(view.exited).toBe(true);
+  });
+});
+
+describe("usage display", () => {
+  it("grades context use like the CLI grades limits", () => {
+    expect(contextPercent({ usedTokens: 50, maxTokens: 200 })).toBe(25);
+    expect(contextPercent({ usedTokens: 1, maxTokens: 0 })).toBe(0);
+    expect([10, 75, 90].map(severityOf)).toEqual(["normal", "warning", "danger"]);
+  });
+
+  it("labels reset times by how far away they are", () => {
+    const now = new Date(2026, 11, 8, 9, 0);
+    const at = (d: Date) => d.getTime() / 1000;
+    expect(resetLabel(at(new Date(2026, 11, 8, 15, 40)), now)).toMatch(/^today /);
+    const weekday = new Date(2026, 11, 10, 13, 0).toLocaleDateString(undefined, { weekday: "short" });
+    expect(resetLabel(at(new Date(2026, 11, 10, 13, 0)), now).startsWith(weekday)).toBe(true);
+    expect(resetLabel(at(new Date(2026, 11, 20, 13, 0)), now)).toContain("20");
   });
 });
 

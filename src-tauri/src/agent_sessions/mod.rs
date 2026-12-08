@@ -17,6 +17,8 @@
 //! - [`setup`] checks each CLI is installed, new enough and signed in.
 //! - [`transcript`] saves each session's events, for the session list,
 //!   for pages that reattach, and for resume.
+//! - [`usage`] turns each CLI's plan limits and context use into one
+//!   shape.
 //! - [`trust`] keeps the folders the user trusts. A session starts only in
 //!   a trusted folder, because the CLIs apply a folder's own settings.
 //!
@@ -39,6 +41,7 @@ pub mod session;
 pub mod setup;
 pub mod transcript;
 pub mod trust;
+pub mod usage;
 
 use serde::{Deserialize, Serialize};
 

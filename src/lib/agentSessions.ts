@@ -149,6 +149,76 @@ export interface Question {
 /** The user's answers, by question id. */
 export type Answers = Record<string, string[]>;
 
+/** How close a plan limit is to running out. */
+export type UsageSeverity = "normal" | "warning" | "danger";
+
+/** One plan limit. Mirrors `UsageLimit` in `agent_sessions/usage.rs`. */
+export interface UsageLimit {
+  /** A short name, such as "Weekly" or "Weekly · Fable". */
+  label: string;
+  /** 0 to 100. */
+  percent: number;
+  /** Unix seconds. */
+  resetsAt: number | null;
+  severity: UsageSeverity;
+}
+
+/** How full the context window is. Mirrors `ContextUsage` in `usage.rs`. */
+export interface ContextUsage {
+  usedTokens: number;
+  maxTokens: number;
+}
+
+/** What the CLI last reported about the user's plan and the context. */
+export interface SessionUsage {
+  plan: string | null;
+  limits: UsageLimit[];
+  context: ContextUsage | null;
+}
+
+/** At or above these percents a meter shows warning or danger. Match `usage.rs`. */
+const WARNING_PERCENT = 75;
+const DANGER_PERCENT = 90;
+
+/** The context use as a percent, 0 to 100. */
+export function contextPercent(context: ContextUsage): number {
+  return context.maxTokens > 0 ? Math.min(100, (context.usedTokens / context.maxTokens) * 100) : 0;
+}
+
+/** The severity of a percent, for meters the CLI does not grade. */
+export function severityOf(percent: number): UsageSeverity {
+  if (percent >= DANGER_PERCENT) return "danger";
+  if (percent >= WARNING_PERCENT) return "warning";
+  return "normal";
+}
+
+/** Text colour classes for a severity. */
+export function severityTextClass(severity: UsageSeverity): string {
+  if (severity === "danger") return "text-danger";
+  if (severity === "warning") return "text-warning";
+  return "";
+}
+
+/** Bar fill classes for a severity. */
+export function severityBarClass(severity: UsageSeverity): string {
+  if (severity === "danger") return "bg-danger";
+  if (severity === "warning") return "bg-warning";
+  return "bg-text-muted";
+}
+
+/**
+ * When a limit resets, in the user's time zone: a time for today, a weekday
+ * and time within a week, and a date after that.
+ */
+export function resetLabel(resetsAt: number, now: Date = new Date()): string {
+  const when = new Date(resetsAt * 1000);
+  const time = when.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  if (when.toDateString() === now.toDateString()) return `today ${time}`;
+  const days = (when.getTime() - now.getTime()) / 86_400_000;
+  if (days > 0 && days < 7) return `${when.toLocaleDateString(undefined, { weekday: "short" })} ${time}`;
+  return `${when.toLocaleDateString(undefined, { day: "numeric", month: "short" })} ${time}`;
+}
+
 export type SessionEvent =
   | { type: "started"; agentSessionId: string; model: string | null }
   | { type: "turnStarted" }
@@ -180,6 +250,13 @@ export type SessionEvent =
   | { type: "permissionResolved"; requestId: string }
   /** The mode changed. `nextTurn`: it applies from the next message. */
   | { type: "modeChanged"; mode: PermissionMode; nextTurn: boolean }
+  /** Plan limits or context use. A null field did not change. */
+  | {
+      type: "usageUpdated";
+      plan: string | null;
+      limits: UsageLimit[] | null;
+      context: ContextUsage | null;
+    }
   | { type: "turnEnded"; stop: TurnStop; message: string | null }
   | { type: "authRequired"; hint: string }
   | { type: "error"; message: string }
@@ -563,6 +640,9 @@ export interface SessionView {
   mode: PermissionMode | null;
   turnActive: boolean;
   exited: boolean;
+  /** Null until the CLI reports usage, and again once it exits: a saved
+   * session's numbers are out of date. */
+  usage: SessionUsage | null;
   entries: TranscriptEntry[];
   permissions: PendingPermission[];
   questions: PendingQuestion[];
@@ -573,6 +653,7 @@ export const EMPTY_SESSION: SessionView = {
   mode: null,
   turnActive: false,
   exited: false,
+  usage: null,
   entries: [],
   permissions: [],
   questions: [],
@@ -644,6 +725,17 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       };
     case "modeChanged":
       return { ...view, mode: event.mode, entries: [...view.entries, modeNotice(event.mode, event.nextTurn)] };
+    case "usageUpdated": {
+      const before = view.usage ?? { plan: null, limits: [], context: null };
+      return {
+        ...view,
+        usage: {
+          plan: event.plan ?? before.plan,
+          limits: event.limits ?? before.limits,
+          context: event.context ?? before.context,
+        },
+      };
+    }
     case "turnEnded":
       return {
         ...view,
@@ -659,6 +751,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         ...view,
         turnActive: false,
         exited: true,
+        usage: null,
         permissions: [],
         questions: [],
         entries: [...view.entries, { kind: "notice", tone: "info", text: "The session has ended." }],
