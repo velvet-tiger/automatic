@@ -10,6 +10,7 @@ import {
   type PendingQuestion,
   type QuestionDraft,
   DEFAULT_MODE,
+  hasConversation,
   isEntryVisible,
   providerLabel,
   savedVerbosity,
@@ -25,6 +26,7 @@ import {
 } from "../../../lib/agentSessions";
 import ChoiceSelect, { useAgentModels } from "./ChoiceSelect";
 import Composer, { FooterLabel } from "./Composer";
+import { confirmModelSwitch } from "./confirmModelSwitch";
 import ModeSelect from "./ModeSelect";
 import UsageBars from "./UsageBars";
 import VerbositySelect from "./VerbositySelect";
@@ -78,6 +80,13 @@ export default function SessionPanel({
   const mode = view.mode ?? session.permissionMode ?? DEFAULT_MODE;
   const choice = view.choice ?? { model: session.model ?? null, effort: session.effort ?? null };
   const models = useAgentModels(session.agent);
+
+  // A new model must read the whole conversation again, so ask first.
+  // An effort change keeps the model's cache.
+  const pickChoice = async (next: ModelChoice) => {
+    if (next.model !== choice.model && hasConversation(view) && !(await confirmModelSwitch())) return;
+    onSetChoice(next);
+  };
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -208,7 +217,7 @@ export default function SessionPanel({
                 <ChoiceSelect
                   models={models}
                   value={choice}
-                  onChange={onSetChoice}
+                  onChange={(next) => void pickChoice(next)}
                   disabled={!running}
                   compact
                   // The model the CLI reported at start is its default only
