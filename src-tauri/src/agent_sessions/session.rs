@@ -75,6 +75,10 @@ pub enum SessionCommand {
     RespondPermission { request_id: String, option_id: String },
     /// `answers` is `None` when the user skipped the question.
     AnswerQuestion { request_id: String, answers: Option<Answers> },
+    /// A message sent with `context` ahead of it, such as the conversation
+    /// so far after a switch of agent. The agent gets both; the transcript
+    /// records `text` only.
+    PromptWithContext { text: String, context: String },
     SetMode(PermissionMode),
     SetChoice(ModelChoice),
     /// Close the CLI's input and end the session loop.
@@ -143,6 +147,12 @@ where
                         step.events.insert(0, SessionEvent::UserPrompt { text });
                         step
                     }),
+                    Some(SessionCommand::PromptWithContext { text, context }) => {
+                        protocol.prompt(&format!("{}\n\n{}", context, text)).map(|mut step| {
+                            step.events.insert(0, SessionEvent::UserPrompt { text });
+                            step
+                        })
+                    }
                     Some(SessionCommand::Cancel) => Ok(protocol.cancel()),
                     Some(SessionCommand::RespondPermission { request_id, option_id }) => {
                         protocol.respond_permission(&request_id, &option_id)
@@ -325,6 +335,41 @@ mod tests {
         drop(theirs);
         assert_eq!(end, SessionEnd::Stopped);
         assert!(matches!(events.lock().unwrap().as_slice(), [SessionEvent::Error { .. }]));
+    }
+
+    #[tokio::test]
+    async fn context_reaches_the_agent_but_the_transcript_keeps_only_the_message() {
+        let (ours, theirs) = duplex(64 * 1024);
+        let cli = tokio::spawn(async move {
+            let (read, _write) = split(theirs);
+            let mut lines = JsonLineReader::new(read);
+            assert_eq!(next_json(&mut lines).await["request"]["subtype"], "initialize");
+            let message = next_user_request(&mut lines).await;
+            assert_eq!(lines.next().await.unwrap(), None);
+            message
+        });
+        let (read, write) = split(ours);
+        let (commands, receiver) = mpsc::channel(4);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&events);
+        let gui = Arc::clone(&events);
+        let driver = tokio::spawn(async move {
+            commands
+                .send(SessionCommand::PromptWithContext { text: "Carry on".into(), context: "Earlier: X".into() })
+                .await
+                .unwrap();
+            while !gui.lock().unwrap().iter().any(|e| matches!(e, SessionEvent::UserPrompt { .. })) {
+                tokio::task::yield_now().await;
+            }
+            commands.send(SessionCommand::Stop).await.unwrap();
+        });
+
+        run_session(ClaudeProtocol::new(), read, write, receiver, move |e| seen.lock().unwrap().push(e)).await;
+        driver.await.unwrap();
+        let message = cli.await.unwrap();
+
+        assert_eq!(message["message"]["content"][0]["text"], "Earlier: X\n\nCarry on");
+        assert_eq!(events.lock().unwrap()[0], SessionEvent::UserPrompt { text: "Carry on".into() });
     }
 
     #[tokio::test]

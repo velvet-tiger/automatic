@@ -18,6 +18,9 @@
 //! The choice tests change the model and effort mid-session, then go back
 //! to the defaults, and check each change is taken.
 //!
+//! The handover test switches a conversation from Claude to Codex and
+//! back, and checks each new agent knows what was said before it.
+//!
 //! Set `AGENT_SESSIONS_RECORD_DIR` to save each CLI's raw output there as
 //! `<test>.jsonl`. Raw recordings hold the account's email and ids: scrub
 //! them before saving any as a fixture.
@@ -597,4 +600,53 @@ async fn live_claude_question() {
 #[ignore = "drives the real Codex CLI with the user's plan"]
 async fn live_codex_question() {
     run_question(AgentKind::Codex, "codex_question").await;
+}
+
+fn saved(events: &[SessionEvent]) -> Vec<super::transcript::SavedEvent> {
+    events
+        .iter()
+        .enumerate()
+        .map(|(i, event)| super::transcript::SavedEvent { seq: i as u64 + 1, event: event.clone() })
+        .collect()
+}
+
+/// Start `kind`, hand it `earlier` as the conversation so far, ask it for
+/// the word, and return its transcript after it stops.
+async fn take_over(kind: AgentKind, project: &Path, earlier: &[SessionEvent], word: &str) -> Vec<SessionEvent> {
+    let context = super::handover::handover_text(&saved(earlier), super::handover::HANDOVER_LIMIT)
+        .expect("there is a conversation to hand over");
+    let mut live = Live::start(kind, project).await;
+    live.send(SessionCommand::PromptWithContext {
+        text: "Which word did I ask you to remember? Reply with only the word.".into(),
+        context,
+    });
+    let ended = live.until("the question to end", turn_ended).await;
+    assert_eq!(ended, SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None });
+    let reply = live.last_reply();
+    eprintln!("{:?} reply: {}", kind, reply);
+    assert!(reply.contains(word), "{:?} did not know the word: {}", kind, reply);
+    // The transcript keeps the user's message only, not the handover.
+    assert!(live.transcript.iter().any(|e| matches!(e, SessionEvent::UserPrompt { text } if text.starts_with("Which word"))));
+    live.send(SessionCommand::Stop);
+    live.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;
+    live.transcript
+}
+
+#[tokio::test]
+#[ignore = "drives the real Claude Code and Codex CLIs with the user's plans"]
+async fn live_handover_between_agents() {
+    const WORD: &str = "MARIGOLD-5309";
+    // No instructions file: the word must come from the handover.
+    let project = tempfile::tempdir().expect("temp dir");
+    std::process::Command::new("git").args(["init", "-q"]).current_dir(project.path()).status().unwrap();
+
+    let mut claude = Live::start(AgentKind::Claude, project.path()).await;
+    claude.send(SessionCommand::Prompt(format!("Remember this word for later: {}. Reply with only OK.", WORD)));
+    claude.until("the first turn to end", turn_ended).await;
+    claude.send(SessionCommand::Stop);
+    claude.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;
+
+    let mut so_far = claude.transcript;
+    so_far.extend(take_over(AgentKind::Codex, project.path(), &so_far, WORD).await);
+    take_over(AgentKind::Claude, project.path(), &so_far, WORD).await;
 }

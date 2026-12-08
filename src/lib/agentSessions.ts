@@ -255,6 +255,9 @@ export type SessionEvent =
    * the change; null is the value the session started with. `nextTurn`: it
    * applies from the next message. */
   | { type: "choiceChanged"; model: string | null; effort: string | null; nextTurn: boolean }
+  /** The session moved to another agent CLI, with this model and effort.
+   * The next message carries the conversation so far. */
+  | { type: "agentChanged"; agent: AgentId; model: string | null; effort: string | null }
   /** Plan limits or context use. A null field did not change. */
   | {
       type: "usageUpdated";
@@ -300,6 +303,9 @@ export interface SessionSummary {
   effort?: string | null;
   /** The mode last in force. Missing in records saved before modes existed. */
   permissionMode?: PermissionMode;
+  /** The session switched agent and the next message carries the
+   * conversation. Missing in records saved before switching existed. */
+  handoverPending?: boolean;
   running: boolean;
   /** What a running session is doing. Null when it is not running. */
   activity: SessionActivity | null;
@@ -570,25 +576,28 @@ export function saveVerbosity(verbosity: Verbosity): void {
   }
 }
 
-const MODEL_SWITCH_CONFIRM_KEY = "automatic.agentSessions.modelSwitchConfirmOff";
+const CONTEXT_RESEND_CONFIRM_KEY = "automatic.agentSessions.contextResendConfirmOff";
 
-/** Whether to ask before a running session with messages changes model. */
-export function confirmsModelSwitch(): boolean {
+/**
+ * Whether to ask before a change that sends the whole conversation again:
+ * a new model, or another agent, in a running session with messages.
+ */
+export function confirmsContextResend(): boolean {
   try {
-    return localStorage.getItem(MODEL_SWITCH_CONFIRM_KEY) !== "true";
+    return localStorage.getItem(CONTEXT_RESEND_CONFIRM_KEY) !== "true";
   } catch (e: unknown) {
     // Storage can be unavailable. Asking is the safe side.
-    console.warn("[agent-sessions] could not read the model switch setting", e);
+    console.warn("[agent-sessions] could not read the context resend setting", e);
     return true;
   }
 }
 
-/** Stop asking before a model switch, on this machine. */
-export function stopConfirmingModelSwitch(): void {
+/** Stop asking before a model or agent switch, on this machine. */
+export function stopConfirmingContextResend(): void {
   try {
-    localStorage.setItem(MODEL_SWITCH_CONFIRM_KEY, "true");
+    localStorage.setItem(CONTEXT_RESEND_CONFIRM_KEY, "true");
   } catch (e: unknown) {
-    console.warn("[agent-sessions] could not save the model switch setting", e);
+    console.warn("[agent-sessions] could not save the context resend setting", e);
   }
 }
 
@@ -620,6 +629,15 @@ export function answerQuestion(sessionId: string, requestId: string, answers: An
  */
 export function setChoice(sessionId: string, choice: ModelChoice): Promise<void> {
   return invoke<void>("agent_session_set_choice", { sessionId, model: choice.model, effort: choice.effort });
+}
+
+/**
+ * Move a running session to `agent` with `choice`. The old CLI stops and
+ * the new one starts; an `agentChanged` event confirms it. Refused while
+ * a turn runs or a request waits for the user.
+ */
+export function switchAgent(sessionId: string, agent: AgentId, choice: ModelChoice): Promise<void> {
+  return invoke<void>("agent_session_switch_agent", { sessionId, agent, model: choice.model, effort: choice.effort });
 }
 
 /** Change a running session's mode. A `modeChanged` event confirms it. */
@@ -723,9 +741,11 @@ export interface SessionView {
   model: string | null;
   /** The mode from the last `modeChanged` event. Null: none seen yet. */
   mode: PermissionMode | null;
-  /** The model and effort from the last `choiceChanged` event. Null: none
-   * seen yet. */
+  /** The model and effort from the last `choiceChanged` or `agentChanged`
+   * event. Null: none seen yet. */
   choice: ModelChoice | null;
+  /** The agent from the last `agentChanged` event. Null: none seen yet. */
+  agent: AgentId | null;
   turnActive: boolean;
   exited: boolean;
   /** Null until the CLI reports usage, and again once it exits: a saved
@@ -740,6 +760,7 @@ export const EMPTY_SESSION: SessionView = {
   model: null,
   mode: null,
   choice: null,
+  agent: null,
   turnActive: false,
   exited: false,
   usage: null,
@@ -818,6 +839,27 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       const choice = { model: event.model, effort: event.effort };
       return { ...view, choice, entries: [...view.entries, choiceNotice(view.choice, choice, event.nextTurn)] };
     }
+    case "agentChanged": {
+      // The switch stopped the old agent; that end is part of the switch.
+      const last = view.entries[view.entries.length - 1];
+      const entries = last?.kind === "notice" && last.text === ENDED_TEXT ? view.entries.slice(0, -1) : view.entries;
+      return {
+        ...view,
+        agent: event.agent,
+        choice: { model: event.model, effort: event.effort },
+        // The new CLI reports its own model when it starts.
+        model: null,
+        exited: false,
+        entries: [
+          ...entries,
+          {
+            kind: "notice",
+            tone: "info",
+            text: `Switched to ${providerLabel(event.agent)}. Your next message sends it the conversation so far.`,
+          },
+        ],
+      };
+    }
     case "usageUpdated": {
       const before = view.usage ?? { plan: null, limits: [], context: null };
       return {
@@ -864,10 +906,12 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         usage: null,
         permissions: [],
         questions: [],
-        entries: [...view.entries, { kind: "notice", tone: "info", text: "The session has ended." }],
+        entries: [...view.entries, { kind: "notice", tone: "info", text: ENDED_TEXT }],
       };
   }
 }
+
+const ENDED_TEXT = "The session has ended.";
 
 function appendText(entries: TranscriptEntry[], kind: "assistant" | "thought", text: string): TranscriptEntry[] {
   const last = entries[entries.length - 1];

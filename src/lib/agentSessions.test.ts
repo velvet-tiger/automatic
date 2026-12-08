@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   answerableOptions,
-  confirmsModelSwitch,
+  confirmsContextResend,
   hasConversation,
-  stopConfirmingModelSwitch,
+  stopConfirmingContextResend,
   applyEvent,
   attentionLabel,
   draftAnswers,
@@ -100,6 +100,21 @@ describe("applyEvent", () => {
       { kind: "notice", tone: "info", text: "Permission mode: Plan. It applies from your next message." },
     ]);
     expect(EMPTY_SESSION.mode).toBeNull();
+  });
+
+  it("moves to the new agent, folding the switch's own end into one note", () => {
+    const view = replay([
+      { type: "started", agentSessionId: "c1", model: "claude-opus-5-5" },
+      { type: "userPrompt", text: "Fix it" },
+      { type: "exited", code: 0 },
+      { type: "agentChanged", agent: "codex", model: "gpt-b", effort: null },
+    ]);
+    expect(view).toMatchObject({ agent: "codex", choice: { model: "gpt-b", effort: null }, model: null, exited: false });
+    expect(view.entries.map((e) => (e.kind === "notice" ? e.text : e.kind))).toEqual([
+      "user",
+      "Switched to Codex. Your next message sends it the conversation so far.",
+    ]);
+    expect(EMPTY_SESSION.agent).toBeNull();
   });
 
   it("keeps the latest model and effort and notes only what changed", () => {
@@ -459,9 +474,9 @@ describe("model switch confirmation", () => {
   beforeEach(() => localStorage.clear());
 
   it("asks until turned off, and only once the session has a message", () => {
-    expect(confirmsModelSwitch()).toBe(true);
-    stopConfirmingModelSwitch();
-    expect(confirmsModelSwitch()).toBe(false);
+    expect(confirmsContextResend()).toBe(true);
+    stopConfirmingContextResend();
+    expect(confirmsContextResend()).toBe(false);
     expect(hasConversation(EMPTY_SESSION)).toBe(false);
     expect(hasConversation(replay([{ type: "userPrompt", text: "hi" }]))).toBe(true);
   });

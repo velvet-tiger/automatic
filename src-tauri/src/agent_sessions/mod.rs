@@ -30,6 +30,7 @@ pub mod choice;
 pub mod claude;
 pub mod codex;
 pub mod events;
+pub mod handover;
 pub mod jsonl;
 pub mod launch;
 pub mod mode;
