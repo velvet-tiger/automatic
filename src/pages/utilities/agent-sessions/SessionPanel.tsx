@@ -5,15 +5,20 @@ import {
   answerableOptions,
   DEFAULT_MODE,
   effortLabel,
+  isEntryVisible,
+  savedVerbosity,
+  saveVerbosity,
   type PendingPermission,
   type PermissionMode,
   type SessionSummary,
   type SessionView,
   type ToolEntryStatus,
   type TranscriptEntry,
+  type Verbosity,
 } from "../../../lib/agentSessions";
 import Composer, { FooterLabel } from "./Composer";
 import ModeSelect from "./ModeSelect";
+import VerbositySelect from "./VerbositySelect";
 
 /**
  * One session, laid out like Claude Code: a slim title line, the
@@ -51,6 +56,7 @@ export default function SessionPanel({
 }) {
   const [input, setInput] = useState("");
   const [resuming, setResuming] = useState(false);
+  const [verbosity, setVerbosity] = useState<Verbosity>(savedVerbosity);
   const bottomRef = useRef<HTMLDivElement>(null);
   const running = session.running && !view.exited;
   const turnRunning = running && view.turnActive;
@@ -60,6 +66,11 @@ export default function SessionPanel({
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [view.entries, view.permissions, view.turnActive]);
+
+  const pickVerbosity = (next: Verbosity) => {
+    setVerbosity(next);
+    saveVerbosity(next);
+  };
 
   const send = () => {
     const text = input.trim();
@@ -114,9 +125,9 @@ export default function SessionPanel({
               Loading the conversation
             </p>
           )}
-          {view.entries.map((entry, i) => (
-            <Entry key={i} entry={entry} />
-          ))}
+          {/* Keys stay the full-list index, so changing the verbosity keeps
+              each open or closed block with its own entry. */}
+          {view.entries.map((entry, i) => isEntryVisible(entry, verbosity) && <Entry key={i} entry={entry} />)}
           {view.permissions.map((permission) => (
             <PermissionCard
               key={permission.requestId}
@@ -160,6 +171,7 @@ export default function SessionPanel({
             left={<FooterLabel icon={<Folder size={13} className="shrink-0" />}>{projectName}</FooterLabel>}
             right={
               <>
+                <VerbositySelect value={verbosity} onChange={pickVerbosity} />
                 <ModeSelect
                   value={mode}
                   onChange={onSetMode}

@@ -6,10 +6,13 @@ import {
   effortsFor,
   EMPTY_SESSION,
   fitChoice,
+  isEntryVisible,
   modeLabel,
   modeToneClass,
   PERMISSION_MODES,
   savedChoice,
+  savedVerbosity,
+  saveVerbosity,
   newFeed,
   settingFiles,
   sortTrustSettings,
@@ -20,6 +23,7 @@ import {
   type RepoSetting,
   type SessionEvent,
   type SessionView,
+  type TranscriptEntry,
 } from "./agentSessions";
 
 function replay(events: SessionEvent[], start: SessionView = EMPTY_SESSION): SessionView {
@@ -220,5 +224,44 @@ describe("permission modes", () => {
     expect(modeToneClass("auto")).toBe("text-warning");
     expect(modeToneClass("allowAll")).toBe("text-danger");
     expect(modeToneClass("ask")).toBe("");
+  });
+});
+
+describe("verbosity", () => {
+  const tool: TranscriptEntry = {
+    kind: "tool",
+    toolCallId: "t1",
+    name: "Bash",
+    title: "ls",
+    status: "failed",
+    output: "",
+  };
+  const others: TranscriptEntry[] = [
+    { kind: "user", text: "hi" },
+    { kind: "assistant", text: "hello" },
+    { kind: "thought", text: "hmm" },
+    { kind: "notice", tone: "error", text: "The turn failed." },
+  ];
+
+  it("shows every entry at All messages", () => {
+    for (const entry of [tool, ...others]) expect(isEntryVisible(entry, "all")).toBe(true);
+  });
+
+  it("hides only tool calls, failed ones included, at Hide tool calls", () => {
+    expect(isEntryVisible(tool, "hideTools")).toBe(false);
+    for (const entry of others) expect(isEntryVisible(entry, "hideTools")).toBe(true);
+  });
+
+  it("remembers the chosen verbosity", () => {
+    expect(savedVerbosity()).toBe("all");
+    saveVerbosity("hideTools");
+    expect(savedVerbosity()).toBe("hideTools");
+    localStorage.clear();
+  });
+
+  it("reads an unknown saved verbosity as All messages", () => {
+    localStorage.setItem("automatic.agentSessions.verbosity", "loud");
+    expect(savedVerbosity()).toBe("all");
+    localStorage.clear();
   });
 });
