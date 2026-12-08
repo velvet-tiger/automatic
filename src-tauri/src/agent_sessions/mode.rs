@@ -54,6 +54,17 @@ pub struct CodexMode {
 }
 
 impl PermissionMode {
+    /// The name the GUI shows, as in `modeLabel` in `src/lib/agentSessions.ts`.
+    pub fn label(self) -> &'static str {
+        match self {
+            PermissionMode::Ask => "Ask",
+            PermissionMode::AcceptEdits => "Accept edits",
+            PermissionMode::Auto => "Auto",
+            PermissionMode::Plan => "Plan",
+            PermissionMode::AllowAll => "Allow all",
+        }
+    }
+
     /// Claude Code's name for this mode, for `--permission-mode` and
     /// `set_permission_mode`. Claude reports Ask as `default`.
     pub fn claude(self) -> &'static str {

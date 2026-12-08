@@ -113,14 +113,34 @@ impl ClaudeProtocol {
     }
 
     /// Record a mode Claude reported. Returns the event when it changed.
-    fn mode_reported(&mut self, name: &str) -> Option<SessionEvent> {
+    ///
+    /// Allow all must come from the user. Claude can change mode on its
+    /// own, so an Allow all the user did not ask for is switched back to the
+    /// last mode at once, and never reported as the session's mode. That
+    /// keeps it out of the record, so a resume cannot start in it either.
+    /// `user_asked_allow_all`: this report answers the user's own request.
+    fn mode_reported(&mut self, name: &str, user_asked_allow_all: bool) -> Step {
         // A mode Automatic does not offer, such as `dontAsk`, is not shown.
-        let mode = PermissionMode::from_claude(name)?;
+        let Some(mode) = PermissionMode::from_claude(name) else {
+            return Step::default();
+        };
         if mode == self.mode {
-            return None;
+            return Step::default();
+        }
+        let requested = user_asked_allow_all || self.mode_requests.values().any(|m| *m == PermissionMode::AllowAll);
+        if mode == PermissionMode::AllowAll && !requested {
+            let back = self.mode;
+            let mut step = self.set_mode(back);
+            step.events.push(SessionEvent::Error {
+                message: format!(
+                    "Claude Code switched to Allow all without your choice. Automatic switched it back to {}.",
+                    back.label()
+                ),
+            });
+            return step;
         }
         self.mode = mode;
-        Some(SessionEvent::ModeChanged { mode, next_turn: false })
+        Step::event(SessionEvent::ModeChanged { mode, next_turn: false })
     }
 
     /// The answer to a `set_permission_mode` request, or `None` when the
@@ -130,8 +150,8 @@ impl ClaudeProtocol {
         let requested = self.mode_requests.remove(str_at(response, "request_id")?)?;
         if str_at(response, "subtype") == Some("success") {
             let reported = response.pointer("/response/mode").and_then(Value::as_str);
-            let event = self.mode_reported(reported.unwrap_or(requested.claude()));
-            return Some(event.map(Step::event).unwrap_or_default());
+            let asked_allow_all = requested == PermissionMode::AllowAll;
+            return Some(self.mode_reported(reported.unwrap_or(requested.claude()), asked_allow_all));
         }
         let reason = str_at(response, "error").unwrap_or("no reason given");
         Some(Step::event(SessionEvent::Error {
@@ -226,13 +246,16 @@ impl AgentProtocol for ClaudeProtocol {
                         model: str_at(message, "model").map(str::to_string),
                     });
                 }
-                if let Some(event) = str_at(message, "permissionMode").and_then(|m| self.mode_reported(m)) {
-                    events.push(event);
-                }
-                Step {
+                let mut step = Step {
                     events,
                     send: Vec::new(),
+                };
+                if let Some(name) = str_at(message, "permissionMode") {
+                    let reported = self.mode_reported(name, false);
+                    step.events.extend(reported.events);
+                    step.send.extend(reported.send);
                 }
+                step
             }
             Some("control_response") => self.on_control_response(message).unwrap_or_default(),
             Some("stream_event") => Step {
@@ -796,5 +819,47 @@ mod tests {
                 SessionEvent::ModeChanged { mode: PermissionMode::Auto, next_turn: false },
             ]
         );
+    }
+
+    #[test]
+    fn allow_all_the_user_did_not_choose_is_switched_back() {
+        let mut claude = ClaudeProtocol::with_mode(PermissionMode::Plan);
+        let step = claude.on_message(&json!({ "type": "system", "subtype": "status", "permissionMode": "bypassPermissions" }));
+        // Not reported as the mode, so the record never saves it.
+        assert!(!step.events.iter().any(|e| matches!(e, SessionEvent::ModeChanged { .. })), "{:?}", step.events);
+        let [SessionEvent::Error { message }] = step.events.as_slice() else {
+            panic!("expected one error, got {:?}", step.events)
+        };
+        assert!(message.contains("switched it back to Plan"), "{}", message);
+        assert_eq!(step.send[0]["request"], json!({ "subtype": "set_permission_mode", "mode": "plan" }));
+        assert_eq!(claude.mode, PermissionMode::Plan);
+
+        // Claude confirms the switch back: nothing more to show.
+        let id = step.send[0]["request_id"].as_str().unwrap();
+        let reply = claude.on_message(&json!({ "type": "control_response",
+            "response": { "subtype": "success", "request_id": id, "response": { "mode": "plan" } } }));
+        assert!(reply.events.is_empty());
+    }
+
+    #[test]
+    fn a_reply_of_allow_all_to_another_request_is_switched_back() {
+        let mut claude = ClaudeProtocol::new();
+        let id = claude.set_mode(PermissionMode::AcceptEdits).send[0]["request_id"].as_str().unwrap().to_string();
+        let step = claude.on_message(&json!({ "type": "control_response",
+            "response": { "subtype": "success", "request_id": id, "response": { "mode": "bypassPermissions" } } }));
+        assert!(matches!(step.events.as_slice(), [SessionEvent::Error { .. }]), "{:?}", step.events);
+        assert_eq!(step.send[0]["request"]["mode"], "default");
+    }
+
+    #[test]
+    fn allow_all_the_user_chose_is_kept_even_if_the_status_comes_first() {
+        let mut claude = ClaudeProtocol::new();
+        let id = claude.set_mode(PermissionMode::AllowAll).send[0]["request_id"].as_str().unwrap().to_string();
+        let status = claude.on_message(&json!({ "type": "system", "subtype": "status", "permissionMode": "bypassPermissions" }));
+        assert_eq!(status.events, vec![SessionEvent::ModeChanged { mode: PermissionMode::AllowAll, next_turn: false }]);
+        assert!(status.send.is_empty());
+        let reply = claude.on_message(&json!({ "type": "control_response",
+            "response": { "subtype": "success", "request_id": id, "response": { "mode": "bypassPermissions" } } }));
+        assert_eq!(reply, Step::default());
     }
 }
