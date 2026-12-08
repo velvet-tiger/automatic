@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::mode::PermissionMode;
 use super::usage::{ContextUsage, UsageLimit};
+use super::AgentKind;
 
 /// Something that happened in a session, sent to the frontend as the
 /// `event` field of an `agent-session-event`.
@@ -94,6 +95,14 @@ pub enum SessionEvent {
         /// The change applies from the next message, not the turn that is
         /// running. Codex reads its model and effort only when a turn starts.
         next_turn: bool,
+    },
+    /// The session moved to another agent CLI. The new one has none of the
+    /// conversation; the user's next message carries it over as text.
+    /// `model` and `effort` are the new agent's choice; `None` is its default.
+    AgentChanged {
+        agent: AgentKind,
+        model: Option<String>,
+        effort: Option<String>,
     },
     /// The CLI reported plan limits or context use. A `None` field did not
     /// change. Only true while the session runs: a saved one is history.
@@ -254,6 +263,10 @@ mod tests {
             (
                 SessionEvent::ModeChanged { mode: PermissionMode::AllowAll, next_turn: true },
                 json!({ "type": "modeChanged", "mode": "allowAll", "nextTurn": true }),
+            ),
+            (
+                SessionEvent::AgentChanged { agent: AgentKind::Codex, model: None, effort: Some("high".into()) },
+                json!({ "type": "agentChanged", "agent": "codex", "model": null, "effort": "high" }),
             ),
             (
                 SessionEvent::ChoiceChanged { model: Some("opus".into()), effort: None, next_turn: false },

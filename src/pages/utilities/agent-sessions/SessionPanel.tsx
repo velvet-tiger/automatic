@@ -9,12 +9,15 @@ import {
   type Answers,
   type PendingQuestion,
   type QuestionDraft,
+  canStartWith,
   DEFAULT_MODE,
   hasConversation,
   isEntryVisible,
   providerLabel,
   savedVerbosity,
   saveVerbosity,
+  type AgentId,
+  type AgentSetup,
   type ModelChoice,
   type PendingPermission,
   type PermissionMode,
@@ -25,8 +28,8 @@ import {
   type Verbosity,
 } from "../../../lib/agentSessions";
 import ChoiceSelect, { useAgentModels } from "./ChoiceSelect";
-import Composer, { FooterLabel } from "./Composer";
-import { confirmModelSwitch } from "./confirmModelSwitch";
+import Composer, { FooterLabel, FooterSelect } from "./Composer";
+import { confirmContextResend } from "./confirmContextResend";
 import ModeSelect from "./ModeSelect";
 import UsageBars from "./UsageBars";
 import VerbositySelect from "./VerbositySelect";
@@ -38,6 +41,7 @@ import VerbositySelect from "./VerbositySelect";
  */
 export default function SessionPanel({
   session,
+  agents,
   projectName,
   view,
   loading,
@@ -48,10 +52,13 @@ export default function SessionPanel({
   onAnswerQuestion,
   onSetMode,
   onSetChoice,
+  onSwitchAgent,
   onStop,
   onResume,
 }: {
   session: SessionSummary;
+  /** Every agent CLI and whether it can start, for the agent picker. */
+  agents: AgentSetup[];
   projectName: string;
   view: SessionView;
   loading: boolean;
@@ -66,6 +73,8 @@ export default function SessionPanel({
   /** The user picked a model or effort. The view changes once the agent
    * confirms it. */
   onSetChoice: (choice: ModelChoice) => void;
+  /** The user picked another agent. The view changes once it has started. */
+  onSwitchAgent: (agent: AgentId) => void;
   onStop: () => void;
   /** Settles once the resume has started or failed. */
   onResume: () => Promise<void>;
@@ -79,12 +88,26 @@ export default function SessionPanel({
   // The last change in this session's events, else the saved record's.
   const mode = view.mode ?? session.permissionMode ?? DEFAULT_MODE;
   const choice = view.choice ?? { model: session.model ?? null, effort: session.effort ?? null };
-  const models = useAgentModels(session.agent);
+  // The last switch in this session's events, else the saved record's.
+  const agent = view.agent ?? session.agent;
+  const models = useAgentModels(agent);
+  // A switch waits for the agent: no turn, and nothing waiting on the user.
+  const canSwitchAgent = running && !view.turnActive && view.permissions.length === 0 && view.questions.length === 0;
+  // The current agent, and the others that can start.
+  const agentOptions = agents
+    .filter((a) => a.agent === agent || canStartWith(a))
+    .map((a) => ({ value: a.agent, label: providerLabel(a.agent) }));
+
+  const pickAgent = async (next: AgentId) => {
+    if (next === agent) return;
+    if (hasConversation(view) && !(await confirmContextResend("agent"))) return;
+    onSwitchAgent(next);
+  };
 
   // A new model must read the whole conversation again, so ask first.
   // An effort change keeps the model's cache.
   const pickChoice = async (next: ModelChoice) => {
-    if (next.model !== choice.model && hasConversation(view) && !(await confirmModelSwitch())) return;
+    if (next.model !== choice.model && hasConversation(view) && !(await confirmContextResend("model"))) return;
     onSetChoice(next);
   };
 
@@ -213,7 +236,17 @@ export default function SessionPanel({
                   disabled={!running}
                   confirmed={session.permissionMode === "allowAll"}
                 />
-                <FooterLabel>{providerLabel(session.agent)}</FooterLabel>
+                {agentOptions.length > 1 ? (
+                  <FooterSelect
+                    label="Agent"
+                    value={agent}
+                    options={agentOptions}
+                    onChange={(next) => void pickAgent(next)}
+                    disabled={!canSwitchAgent}
+                  />
+                ) : (
+                  <FooterLabel>{providerLabel(agent)}</FooterLabel>
+                )}
                 <ChoiceSelect
                   models={models}
                   value={choice}

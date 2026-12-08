@@ -13,6 +13,7 @@ use tauri::{AppHandle, Emitter, State};
 use crate::agent_sessions::choice::{self, ModelChoice, ModelOption};
 use crate::agent_sessions::activity::SessionActivity;
 use crate::agent_sessions::events::{Answers, SessionEvent};
+use crate::agent_sessions::handover::{handover_text, HANDOVER_LIMIT};
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::model_list;
 use crate::agent_sessions::registry::{self, Emit, SessionRegistry};
@@ -134,7 +135,7 @@ pub async fn agent_session_start(
         permission_mode,
         &chrono::Utc::now().to_rfc3339(),
     );
-    launch(app, &sessions, record, None).await?;
+    launch(app, &sessions, record, None, None).await?;
     Ok(id)
 }
 
@@ -153,16 +154,88 @@ pub async fn agent_session_resume(
         .agent_session_id
         .clone()
         .ok_or("This session ended before the agent started, so there is nothing to resume")?;
-    launch(app, &sessions, record, Some(resume)).await
+    launch(app, &sessions, record, Some(resume), None).await
+}
+
+/// How long a switch waits for the old agent to stop.
+const SWITCH_STOP_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Move a running session to another agent CLI, with the model and effort
+/// in `model` and `effort`. The permission mode carries over. The new CLI
+/// starts fresh in the same folder and transcript; the user's next message
+/// carries the conversation so far to it.
+///
+/// Refused while a turn runs or a request waits for the user. The new
+/// agent is checked before the old one stops, so a refused switch leaves
+/// the session as it was.
+#[tauri::command]
+pub async fn agent_session_switch_agent(
+    app: AppHandle,
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+    agent: String,
+    model: Option<String>,
+    effort: Option<String>,
+) -> Result<(), String> {
+    let kind = AgentKind::parse(&agent)?;
+    let choice = ModelChoice { model, effort };
+    choice.check(kind)?;
+    match sessions.activity(&session_id) {
+        Some(SessionActivity::Waiting) => {}
+        Some(_) => return Err("Wait for the agent to finish, or stop it, before switching".into()),
+        None => return Err("Only a running session can switch agent".into()),
+    }
+    let store = TranscriptStore::default_location()?;
+    let old = store.load_record(&session_id)?;
+    if old.agent == kind {
+        return Err(format!("This session already uses {}", kind.label()));
+    }
+    let record = switched_record(&old, kind, &choice);
+    // The same checks the launch makes, before anything stops.
+    let check = record.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let trust = TrustStore::default_location()?;
+        registry::prepare_launch(kind, Path::new(&check.folder), &trust, None, &check.choice(), check.permission_mode)
+    })
+    .await
+    .map_err(|e| format!("could not check the agent: {}", e))??;
+
+    sessions.stop_and_wait(&session_id, SWITCH_STOP_LIMIT).await?;
+    let changed = SessionEvent::AgentChanged { agent: kind, model: choice.model, effort: choice.effort };
+    launch(app, &sessions, record, None, Some(changed)).await
+}
+
+/// `old` moved to `kind`: a new CLI session, the new choice, and the
+/// conversation still to hand over.
+fn switched_record(old: &SessionRecord, kind: AgentKind, choice: &ModelChoice) -> SessionRecord {
+    SessionRecord {
+        agent: kind,
+        agent_session_id: None,
+        model: choice.model.clone(),
+        effort: choice.effort.clone(),
+        handover_pending: true,
+        ..old.clone()
+    }
+}
+
+/// The conversation to send ahead of `session_id`'s next message, if the
+/// session switched agent since its last one.
+fn pending_handover(store: &TranscriptStore, session_id: &str) -> Result<Option<String>, String> {
+    if !store.load_record(session_id)?.handover_pending {
+        return Ok(None);
+    }
+    Ok(handover_text(&store.read_events(session_id)?, HANDOVER_LIMIT))
 }
 
 /// Check, start and record a session. `resume` is the CLI's own session
-/// or thread id to continue.
+/// or thread id to continue. `first` is recorded and sent before the CLI's
+/// own events.
 async fn launch(
     app: AppHandle,
     sessions: &SessionRegistry,
     record: SessionRecord,
     resume: Option<String>,
+    first: Option<SessionEvent>,
 ) -> Result<(), String> {
     if sessions.is_running(&record.id) {
         return Err("This session is already running".into());
@@ -186,7 +259,11 @@ async fn launch(
             eprintln!("[automatic] could not send an agent session event: {}", e);
         }
     });
-    sessions.start(kind, &spec, &id, registry::recording_sink(Arc::new(recorder), emit))
+    let sink = registry::recording_sink(Arc::new(recorder), emit);
+    if let Some(event) = first {
+        sink(&id, event);
+    }
+    sessions.start(kind, &spec, &id, sink)
 }
 
 /// Every saved session, most recently used first, and whether each is
@@ -222,13 +299,24 @@ pub async fn agent_session_transcript(session_id: String) -> Result<Vec<SavedEve
         .map_err(|e| format!("could not read the session: {}", e))?
 }
 
+/// Send the user's message. After a switch of agent, the first message
+/// also carries the conversation so far.
 #[tauri::command]
-pub fn agent_session_prompt(
+pub async fn agent_session_prompt(
     sessions: State<'_, SessionRegistry>,
     session_id: String,
     text: String,
 ) -> Result<(), String> {
-    sessions.send(&session_id, SessionCommand::Prompt(text))
+    let store = TranscriptStore::default_location()?;
+    let id = session_id.clone();
+    // A long transcript is read off the main thread.
+    let handover = tauri::async_runtime::spawn_blocking(move || pending_handover(&store, &id))
+        .await
+        .map_err(|e| format!("could not read the session: {}", e))??;
+    match handover {
+        Some(context) => sessions.send(&session_id, SessionCommand::PromptWithContext { text, context }),
+        None => sessions.send(&session_id, SessionCommand::Prompt(text)),
+    }
 }
 
 #[tauri::command]
@@ -293,4 +381,44 @@ pub fn agent_session_set_choice(
 #[tauri::command]
 pub fn agent_session_stop(sessions: State<'_, SessionRegistry>, session_id: String) -> Result<(), String> {
     sessions.send(&session_id, SessionCommand::Stop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+
+    fn claude_record() -> SessionRecord {
+        let choice = ModelChoice { model: Some("opus".into()), effort: Some("high".into()) };
+        let mut record = SessionRecord::new(ID, AgentKind::Claude, "proj", "/work/proj", &choice, PermissionMode::Auto, "t0");
+        record.agent_session_id = Some("claude-session".into());
+        record.title = Some("Fix the build".into());
+        record
+    }
+
+    #[test]
+    fn a_switched_record_starts_fresh_and_keeps_the_rest() {
+        let choice = ModelChoice { model: None, effort: Some("low".into()) };
+        let switched = switched_record(&claude_record(), AgentKind::Codex, &choice);
+        assert_eq!(switched.agent, AgentKind::Codex);
+        assert_eq!(switched.agent_session_id, None, "the old CLI's session cannot be resumed by the new one");
+        assert_eq!(switched.choice(), choice);
+        assert!(switched.handover_pending);
+        assert_eq!((switched.permission_mode, switched.title.as_deref()), (PermissionMode::Auto, Some("Fix the build")));
+    }
+
+    #[test]
+    fn only_a_pending_session_gets_a_handover() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let recorder = Recorder::new(store.clone(), claude_record(), 0);
+        recorder.record(&SessionEvent::UserPrompt { text: "The codeword is HERON".into() });
+        assert_eq!(pending_handover(&store, ID).unwrap(), None);
+
+        let switched = switched_record(&store.load_record(ID).unwrap(), AgentKind::Codex, &ModelChoice::default());
+        store.save_record(&switched).unwrap();
+        let text = pending_handover(&store, ID).unwrap().expect("a handover");
+        assert!(text.contains("User: The codeword is HERON"), "{}", text);
+    }
 }

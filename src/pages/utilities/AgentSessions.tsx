@@ -4,8 +4,13 @@ import {
   respondPermission,
   answerQuestion,
   resumeSession,
+  DEFAULT_CHOICE,
+  fitChoice,
+  listModels,
+  savedChoice,
   sendPrompt,
   setChoice,
+  switchAgent,
   setPermissionMode,
   stopSession,
 } from "../../lib/agentSessions";
@@ -55,6 +60,7 @@ export default function AgentSessions() {
           <SessionPanel
             key={openSession.id}
             session={openSession}
+            agents={agents}
             projectName={projectName(openSession.project)}
             view={feed.view}
             loading={!feed.loaded}
@@ -65,6 +71,20 @@ export default function AgentSessions() {
             onAnswerQuestion={(requestId, answers) => act(() => answerQuestion(openSession.id, requestId, answers))}
             onSetMode={(mode) => act(() => setPermissionMode(openSession.id, mode))}
             onSetChoice={(choice) => act(() => setChoice(openSession.id, choice))}
+            onSwitchAgent={(agent) =>
+              act(async () => {
+                // The new agent starts on the model last chosen for it, as a
+                // new chat does, if its model list still offers it.
+                const choice = await listModels(agent)
+                  .then((models) => fitChoice(savedChoice(agent), models))
+                  .catch((e: unknown) => {
+                    console.warn(`[agent-sessions] could not list the ${agent} models`, e);
+                    return DEFAULT_CHOICE;
+                  });
+                await switchAgent(openSession.id, agent, choice);
+                await refreshSessions();
+              })
+            }
             onStop={() => act(() => stopSession(openSession.id))}
             onResume={async () => {
               setSessionError(null);

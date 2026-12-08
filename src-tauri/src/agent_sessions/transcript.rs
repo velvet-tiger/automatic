@@ -54,6 +54,10 @@ pub struct SessionRecord {
     /// saved before modes existed load as Ask, which is how they ran.
     #[serde(default)]
     pub permission_mode: PermissionMode,
+    /// The session moved to another agent, which has not yet been sent
+    /// the conversation so far. The next message carries it.
+    #[serde(default)]
+    pub handover_pending: bool,
 }
 
 /// One saved event.
@@ -193,6 +197,7 @@ impl SessionRecord {
             model: choice.model.clone(),
             effort: choice.effort.clone(),
             permission_mode,
+            handover_pending: false,
         }
     }
 
@@ -216,9 +221,11 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
                 ..record.clone()
             })
         }
+        // A message the agent took has carried any pending handover.
         SessionEvent::UserPrompt { text } => Some(SessionRecord {
             title: record.title.clone().or_else(|| Some(title_from(text))),
             updated_at: now.to_string(),
+            handover_pending: false,
             ..record.clone()
         }),
         SessionEvent::ModeChanged { mode, .. } if record.permission_mode != *mode => Some(SessionRecord {
@@ -323,6 +330,7 @@ mod tests {
             model: None,
             effort: None,
             permission_mode: PermissionMode::Ask,
+            handover_pending: false,
         }
     }
 
@@ -358,6 +366,17 @@ mod tests {
         recorder.record(&SessionEvent::ChoiceChanged { model: Some("opus".into()), effort: Some("max".into()), next_turn: false });
         let saved = store.load_record(ID).unwrap();
         assert_eq!(saved.choice(), ModelChoice { model: Some("opus".into()), effort: Some("max".into()) });
+    }
+
+    #[test]
+    fn the_next_message_clears_a_pending_handover() {
+        let pending = SessionRecord { handover_pending: true, ..record() };
+        let after = updated_record(&pending, &SessionEvent::UserPrompt { text: "go".into() }, "now").unwrap();
+        assert!(!after.handover_pending);
+        // Older records have no such field and load as not pending.
+        let mut json = serde_json::to_value(record()).unwrap();
+        json.as_object_mut().unwrap().remove("handoverPending");
+        assert!(!serde_json::from_value::<SessionRecord>(json).unwrap().handover_pending);
     }
 
     #[test]

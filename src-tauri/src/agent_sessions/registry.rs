@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use super::activity::{Activity, SessionActivity};
 use super::choice::ModelChoice;
@@ -68,6 +68,8 @@ struct SessionHandle {
     commands: mpsc::Sender<SessionCommand>,
     pid: Option<u32>,
     activity: Activity,
+    /// Turns true once the session task has finished, after `Exited`.
+    ended: watch::Receiver<bool>,
 }
 
 /// What one running session is doing, and since when (RFC 3339).
@@ -133,12 +135,14 @@ impl SessionRegistry {
 
         let session_id = session_id.to_string();
         let (commands, receiver) = mpsc::channel(COMMAND_QUEUE);
+        let (ended_tx, ended) = watch::channel(false);
         live.insert(
             session_id.clone(),
             SessionHandle {
                 commands,
                 pid,
                 activity: Activity::new(&now()),
+                ended,
             },
         );
         drop(live);
@@ -185,6 +189,8 @@ impl SessionRegistry {
             }
             sessions.lock().unwrap().remove(&id);
             sink(&id, SessionEvent::Exited { code });
+            // Nobody may be waiting, so a send with no receiver is fine.
+            let _ = ended_tx.send(true);
         });
 
         Ok(())
@@ -225,6 +231,35 @@ impl SessionRegistry {
             .commands
             .try_send(command)
             .map_err(|e| format!("The session could not take the command: {}", e))
+    }
+
+    /// Stop a session and wait until it has ended and its `Exited` event
+    /// went out. A session that is not running counts as ended. Fails when
+    /// it has not ended within `limit`.
+    pub async fn stop_and_wait(&self, session_id: &str, limit: Duration) -> Result<(), String> {
+        let mut ended = {
+            let sessions = self.sessions.lock().unwrap();
+            let Some(handle) = sessions.get(session_id) else {
+                return Ok(());
+            };
+            handle
+                .commands
+                .try_send(SessionCommand::Stop)
+                .map_err(|e| format!("The session could not take the command: {}", e))?;
+            handle.ended.clone()
+        };
+        // A closed channel means the task is gone, which is also an end.
+        let finished = tokio::time::timeout(limit, ended.wait_for(|done| *done)).await.is_ok();
+        if finished {
+            Ok(())
+        } else {
+            Err("The agent did not stop in time".into())
+        }
+    }
+
+    /// The state of one running session, or `None` when it is not running.
+    pub fn activity(&self, session_id: &str) -> Option<SessionActivity> {
+        self.sessions.lock().unwrap().get(session_id).map(|h| h.activity.state())
     }
 
     /// Signal every session's process group. For app exit, where there is
@@ -348,5 +383,30 @@ mod tests {
         assert!(err.contains("already running"), "{}", err);
         assert_eq!(registry.running(), vec!["s1".to_string()]);
         registry.send("s1", SessionCommand::Stop).unwrap();
+    }
+
+    #[tokio::test]
+    async fn stop_and_wait_returns_once_the_exit_went_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = LaunchSpec {
+            program: "/bin/cat".into(),
+            args: Vec::new(),
+            cwd: dir.path().to_path_buf(),
+            removed_env: &[],
+            resume: None,
+            choice: ModelChoice::default(),
+            mode: PermissionMode::Ask,
+        };
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&events);
+        let sink: EventSink = Arc::new(move |_: &str, e: SessionEvent| seen.lock().unwrap().push(e));
+        let registry = SessionRegistry::default();
+        registry.start(AgentKind::Claude, &spec, "s1", sink).unwrap();
+
+        registry.stop_and_wait("s1", Duration::from_secs(10)).await.unwrap();
+        assert!(!registry.is_running("s1"));
+        assert!(matches!(events.lock().unwrap().last(), Some(SessionEvent::Exited { .. })));
+        // Not running any more: nothing to wait for.
+        registry.stop_and_wait("s1", Duration::from_secs(1)).await.unwrap();
     }
 }

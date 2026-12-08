@@ -264,7 +264,10 @@ describe("AgentSessions", () => {
     );
     render(page());
     fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
-    expect(await screen.findByText("Claude")).toBeTruthy();
+    // With both agents ready the provider is a picker, showing the short name.
+    const agentPicker = (await screen.findByRole("combobox", { name: "Agent" })) as HTMLSelectElement;
+    expect(agentPicker.value).toBe("claude");
+    expect(agentPicker.closest("label")?.firstChild?.textContent).toBe("Claude");
     // No model chosen: the picker shows the model the CLI reported.
     const modelPicker = screen.getByRole("combobox", { name: "Model" }) as HTMLSelectElement;
     expect(modelPicker.closest("label")?.textContent).toBe("Opus 5.5Default (Opus 5.5)OpusHaiku");
@@ -535,6 +538,69 @@ describe("AgentSessions", () => {
     await waitFor(() => expect(callsTo("agent_session_set_choice")).toHaveLength(1));
     fireEvent.change(picker, { target: { value: "" } });
     await waitFor(() => expect(callsTo("agent_session_set_choice")).toHaveLength(2));
+    expect(message).toHaveBeenCalledTimes(1);
+  });
+
+  /** Open a running session of Claude with one message and both agents ready. */
+  async function openForSwitch(events: SavedEvent[] = [{ seq: 1, event: { type: "userPrompt", text: "Fix the build" } }]) {
+    mockInvoke(
+      routes({
+        agent_session_list: [summary({ running: true, activity: "waiting", activitySince: "2026-12-07T00:00:00Z" })],
+        agent_session_transcript: events,
+        agent_session_switch_agent: null,
+        agent_session_set_choice: null,
+      }),
+    );
+    render(page());
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    return (await screen.findByRole("combobox", { name: "Agent" })) as HTMLSelectElement;
+  }
+
+  it("switches a running session to the other agent after asking", async () => {
+    vi.mocked(message).mockReset();
+    vi.mocked(message).mockResolvedValue("Switch agent");
+    localStorage.setItem("automatic.agentSessions.choice.codex", JSON.stringify({ model: "gpt-b", effort: "medium" }));
+    const picker = await openForSwitch();
+    expect(picker.value).toBe("claude");
+
+    fireEvent.change(picker, { target: { value: "codex" } });
+    await waitFor(() => expect(callsTo("agent_session_switch_agent")).toHaveLength(1));
+    expect(vi.mocked(message).mock.calls[0][1]).toMatchObject({ title: "Switch agent?" });
+    // The new agent starts on the model last chosen for it.
+    expect(callsTo("agent_session_switch_agent")[0][1]).toEqual({
+      sessionId: SESSION_ID,
+      agent: "codex",
+      model: "gpt-b",
+      effort: "medium",
+    });
+  });
+
+  it("keeps the agent when the switch is cancelled", async () => {
+    vi.mocked(message).mockReset();
+    vi.mocked(message).mockResolvedValue("Cancel");
+    const picker = await openForSwitch();
+    fireEvent.change(picker, { target: { value: "codex" } });
+    await waitFor(() => expect(message).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(picker.value).toBe("claude"));
+    expect(callsTo("agent_session_switch_agent")).toHaveLength(0);
+  });
+
+  it("locks the agent while a turn runs", async () => {
+    const picker = await openForSwitch([
+      { seq: 1, event: { type: "userPrompt", text: "Fix the build" } },
+      { seq: 2, event: { type: "turnStarted" } },
+    ]);
+    expect(picker.disabled).toBe(true);
+  });
+
+  it("shares one don't-ask-again between model and agent switches", async () => {
+    vi.mocked(message).mockReset();
+    vi.mocked(message).mockResolvedValue("Switch, don't ask again");
+    const picker = await openForSwitch();
+    fireEvent.change(screen.getByRole("combobox", { name: "Model" }), { target: { value: "haiku" } });
+    await waitFor(() => expect(callsTo("agent_session_set_choice")).toHaveLength(1));
+    fireEvent.change(picker, { target: { value: "codex" } });
+    await waitFor(() => expect(callsTo("agent_session_switch_agent")).toHaveLength(1));
     expect(message).toHaveBeenCalledTimes(1);
   });
 
