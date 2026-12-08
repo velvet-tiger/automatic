@@ -10,6 +10,8 @@ import {
   listModels,
   saveChoice,
   savedChoice,
+  saveMode,
+  savedMode,
   sendPrompt,
   PROMPT_PENDING_NOTICE,
   settingFiles,
@@ -60,7 +62,8 @@ export interface ProjectOption {
  *
  * The model and effort start as the last ones chosen for the agent. Until
  * the agent's model list arrives, and if it cannot be read, both stay on
- * the CLI's default. The permission mode starts as Ask every time.
+ * the CLI's default. The permission mode starts as the last one picked in
+ * the project, or Ask. Allow all is never carried over.
  *
  * "Where" can run the session in a new git worktree instead of the project
  * folder. The worktree is made on the first message, on the branch named
@@ -95,8 +98,8 @@ export default function NewSession({
   /** Each agent's models, once read. Missing: still loading, or failed. */
   const [models, setModels] = useState<Partial<Record<AgentId, ModelOption[]>>>({});
   const [choices, setChoices] = useState<Partial<Record<AgentId, ModelChoice>>>({});
-  /** Not remembered: each new chat starts in Ask. */
-  const [mode, setMode] = useState<PermissionMode>("ask");
+  /** Modes picked in this chat, by project. Missing: the project's saved mode. */
+  const [modes, setModes] = useState<Record<string, PermissionMode>>({});
   const [where, setWhere] = useState<Where>("project");
   const [branch, setBranch] = useState("");
   /** The worktree made for this chat, once made. */
@@ -132,6 +135,11 @@ export default function NewSession({
 
   // A filtered project without a folder is not in `projects`; fall back.
   const chosenProject = (projects.some((p) => p.key === project) ? project : "") || projects[0]?.key || "";
+  const mode = modes[chosenProject] ?? savedMode(chosenProject);
+  const pickMode = (next: PermissionMode) => {
+    setModes((m) => ({ ...m, [chosenProject]: next }));
+    saveMode(chosenProject, next);
+  };
   const setup = agents.find((a) => a.agent === agent);
   const inWorktree = where === "worktree";
   const canSend =
@@ -318,7 +326,7 @@ export default function NewSession({
                   onChange={chooseWhere}
                   disabled={locked}
                 />
-                <ModeSelect value={mode} onChange={setMode} disabled={locked} />
+                <ModeSelect value={mode} onChange={pickMode} disabled={locked} />
                 <ChoiceSelect models={agentModels} value={choice} onChange={choose} disabled={locked} />
                 <FooterSelect
                   label="Agent"

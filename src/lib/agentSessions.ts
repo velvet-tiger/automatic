@@ -701,6 +701,43 @@ export function saveChoice(agent: AgentId, choice: ModelChoice): void {
   }
 }
 
+const MODE_KEY = "automatic.agentSessions.mode";
+
+/**
+ * The permission mode a new chat in `project` starts in: the last one the
+ * user picked there, or Ask. `project` is a local_key or name.
+ *
+ * Allow all is never saved, so it is never the starting mode. The user
+ * confirms it for each session.
+ */
+export function savedMode(project: string): PermissionMode {
+  try {
+    const raw = localStorage.getItem(`${MODE_KEY}.${project}`);
+    const known = PERMISSION_MODES.find((m) => m === raw && m !== "allowAll");
+    if (raw !== null && known === undefined) {
+      console.warn("[agent-sessions] ignored an unknown saved permission mode", raw);
+    }
+    return known ?? DEFAULT_MODE;
+  } catch (e: unknown) {
+    // Storage can be unavailable. Ask is the safe side.
+    console.warn("[agent-sessions] could not read the saved permission mode", e);
+    return DEFAULT_MODE;
+  }
+}
+
+/**
+ * Remember the mode the user picked in `project`. Allow all leaves the
+ * saved mode as it was, so a later chat cannot start with checks off.
+ */
+export function saveMode(project: string, mode: PermissionMode): void {
+  if (mode === "allowAll") return;
+  try {
+    localStorage.setItem(`${MODE_KEY}.${project}`, mode);
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not save the permission mode", e);
+  }
+}
+
 /**
  * How much of a session's conversation to show. A display preference only:
  * the agent and the saved transcript are the same in every setting.

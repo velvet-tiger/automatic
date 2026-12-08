@@ -8,6 +8,7 @@ import {
   fitChoice,
   listModels,
   savedChoice,
+  saveMode,
   sendPrompt,
   PROMPT_PENDING_NOTICE,
   setChoice,
@@ -83,7 +84,13 @@ export default function AgentSessions() {
             onCancel={() => act(() => cancelTurn(openSession.id))}
             onAnswer={(requestId, optionId) => act(() => respondPermission(openSession.id, requestId, optionId))}
             onAnswerQuestion={(requestId, answers) => act(() => answerQuestion(openSession.id, requestId, answers))}
-            onSetMode={(mode) => act(() => setPermissionMode(openSession.id, mode))}
+            onSetMode={(mode) =>
+              act(async () => {
+                await setPermissionMode(openSession.id, mode);
+                // The next new chat in this project starts in this mode.
+                saveMode(openSession.project, mode);
+              })
+            }
             onSetChoice={(choice) => act(() => setChoice(openSession.id, choice))}
             onSwitchAgent={(agent) =>
               act(async () => {
