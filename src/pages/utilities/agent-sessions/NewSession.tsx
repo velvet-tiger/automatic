@@ -9,6 +9,7 @@ import {
   saveChoice,
   savedChoice,
   sendPrompt,
+  PROMPT_PENDING_NOTICE,
   settingFiles,
   settingLabel,
   sortTrustSettings,
@@ -131,7 +132,7 @@ export default function NewSession({
     const id = await startSession(chosenProject, agent, choice, mode);
     let sendError: string | null = null;
     try {
-      await sendPrompt(id, message, files);
+      if ((await sendPrompt(id, message, files)) === "pending") sendError = PROMPT_PENDING_NOTICE;
     } catch (e: unknown) {
       sendError = `The session started, but the message was not sent: ${String(e)}`;
     }

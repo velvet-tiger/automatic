@@ -375,6 +375,16 @@ pub async fn agent_session_transcript(session_id: String) -> Result<Vec<SavedEve
         .map_err(|e| format!("could not read the session: {}", e))?
 }
 
+/// What became of a message the session did not refuse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PromptStatus {
+    /// The session took the message.
+    Sent,
+    /// The session did not answer in time. It may still take the message.
+    Pending,
+}
+
 /// How long a send waits for the session to take the message. The session
 /// handles commands at once unless a write to the agent is stuck, which
 /// itself times out after 10 seconds.
@@ -386,7 +396,9 @@ const PROMPT_REPLY_WAIT: std::time::Duration = std::time::Duration::from_secs(20
 /// picked with [`agent_session_pick_files`]. Each is copied into the
 /// session's attachments folder first, and the agent gets the copies.
 /// Fails, with no copies left behind, when the session does not take the
-/// message.
+/// message. Returns [`PromptStatus::Pending`] when the session has not
+/// answered in time: the message may still arrive, so it must not be
+/// offered for sending again.
 #[tauri::command]
 pub async fn agent_session_prompt(
     sessions: State<'_, SessionRegistry>,
@@ -394,7 +406,7 @@ pub async fn agent_session_prompt(
     session_id: String,
     text: String,
     attachments: Vec<String>,
-) -> Result<(), String> {
+) -> Result<PromptStatus, String> {
     if text.trim().is_empty() {
         return Err("The message is empty".into());
     }
@@ -435,14 +447,14 @@ pub async fn agent_session_prompt(
     }
     match tokio::time::timeout(PROMPT_REPLY_WAIT, taken).await {
         // A refused message has already had its copies removed.
-        Ok(Ok(result)) => result,
+        Ok(Ok(result)) => result.map(|()| PromptStatus::Sent),
         // The session ended without handling the message.
         Ok(Err(_)) => {
             attachments::remove_copies(&attachments);
             Err("The session ended before it took the message".into())
         }
         // The session may still send it, so its copies stay.
-        Err(_) => Err("The agent did not take the message in time".into()),
+        Err(_) => Ok(PromptStatus::Pending),
     }
 }
 

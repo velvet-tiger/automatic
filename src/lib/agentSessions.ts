@@ -699,9 +699,17 @@ export function hasConversation(view: SessionView): boolean {
  * backend copies them into the session's folder first, and refuses any
  * other path, links, folders and files that are too large.
  */
-export function sendPrompt(sessionId: string, text: string, attachments: string[] = []): Promise<void> {
-  return invoke<void>("agent_session_prompt", { sessionId, text, attachments });
+export function sendPrompt(sessionId: string, text: string, attachments: string[] = []): Promise<PromptStatus> {
+  return invoke<PromptStatus>("agent_session_prompt", { sessionId, text, attachments });
 }
+
+/** "pending": the session did not answer in time and may still take the
+ * message, so it must not be sent again. */
+export type PromptStatus = "sent" | "pending";
+
+/** Shown when a message is pending. */
+export const PROMPT_PENDING_NOTICE =
+  "The agent has not taken the message yet. It may still arrive, so wait before you send it again.";
 
 /** Check files can be attached, without sending anything. */
 export function checkAttachments(attachments: string[]): Promise<void> {

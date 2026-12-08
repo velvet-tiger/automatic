@@ -113,7 +113,7 @@ describe("AgentSessions", () => {
         },
         agent_session_list: () => sessions,
         agent_session_transcript: [],
-        agent_session_prompt: null,
+        agent_session_prompt: "sent",
       }),
     );
     render(page());
@@ -139,7 +139,7 @@ describe("AgentSessions", () => {
 
   it("starts with the chosen model and effort, and remembers them for the agent", async () => {
     const trusted = { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] };
-    mockInvoke(routes({ agent_session_folder_trust: trusted, agent_session_start: SESSION_ID, agent_session_prompt: null }));
+    mockInvoke(routes({ agent_session_folder_trust: trusted, agent_session_start: SESSION_ID, agent_session_prompt: "sent" }));
     const { unmount } = render(page());
     await screen.findByRole("option", { name: "Opus" });
     fireEvent.change(screen.getByRole("combobox", { name: "Model" }), { target: { value: "opus" } });
@@ -184,7 +184,7 @@ describe("AgentSessions", () => {
         agent_session_models: () => Promise.reject(new Error("Claude Code is not installed")),
         agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] },
         agent_session_start: SESSION_ID,
-        agent_session_prompt: null,
+        agent_session_prompt: "sent",
       }),
     );
     render(page());
@@ -205,7 +205,7 @@ describe("AgentSessions", () => {
       routes({
         agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] },
         agent_session_start: SESSION_ID,
-        agent_session_prompt: null,
+        agent_session_prompt: "sent",
       }),
     );
     render(page());
@@ -344,7 +344,7 @@ describe("AgentSessions", () => {
 
   it("starts in Allow all only after the user confirms it", async () => {
     const trusted = { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] };
-    mockInvoke(routes({ agent_session_folder_trust: trusted, agent_session_start: SESSION_ID, agent_session_prompt: null }));
+    mockInvoke(routes({ agent_session_folder_trust: trusted, agent_session_start: SESSION_ID, agent_session_prompt: "sent" }));
     vi.mocked(ask).mockReset();
     vi.mocked(ask).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     render(page());
@@ -627,7 +627,7 @@ describe("AgentSessions attachments", () => {
       routes({
         agent_session_folder_trust: trusted,
         agent_session_start: SESSION_ID,
-        agent_session_prompt: null,
+        agent_session_prompt: "sent",
         agent_session_pick_files: ["/Users/me/shot.png", "/Users/me/notes.txt"],
         agent_session_check_attachments: null,
       }),
@@ -676,7 +676,7 @@ describe("AgentSessions attachments", () => {
         agent_session_list: [running],
         agent_session_transcript: [],
         agent_session_pick_files: ["/Users/me/big.png"],
-        agent_session_prompt: () => (fail ? Promise.reject("Could not attach big.png. Images must be 3.75 MB or smaller.") : null),
+        agent_session_prompt: () => (fail ? Promise.reject("Could not attach big.png. Images must be 3.75 MB or smaller.") : "sent"),
       }),
     );
     render(page());
@@ -708,5 +708,24 @@ describe("AgentSessions attachments", () => {
     render(page());
     fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
     expect(await screen.findByText("log.txt")).toBeTruthy();
+  });
+
+  it("clears a pending message and says it may still arrive", async () => {
+    mockInvoke(
+      routes({
+        agent_session_list: [running],
+        agent_session_transcript: [],
+        agent_session_pick_files: ["/Users/me/a.txt"],
+        agent_session_prompt: "pending",
+      }),
+    );
+    render(page());
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Attach files" }));
+    await screen.findByText("a.txt");
+    typeAndSend("Look");
+    expect(await screen.findByText(/It may still arrive/)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText("a.txt")).toBeNull());
+    expect((screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement).value).toBe("");
   });
 });

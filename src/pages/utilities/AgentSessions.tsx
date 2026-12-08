@@ -9,6 +9,7 @@ import {
   listModels,
   savedChoice,
   sendPrompt,
+  PROMPT_PENDING_NOTICE,
   setChoice,
   switchAgent,
   setPermissionMode,
@@ -68,7 +69,11 @@ export default function AgentSessions() {
             onSend={async (text, attachments) => {
               setSessionError(null);
               try {
-                await sendPrompt(openSession.id, text, attachments);
+                // A pending message may still arrive, so it is not offered
+                // for sending again.
+                if ((await sendPrompt(openSession.id, text, attachments)) === "pending") {
+                  setSessionError(PROMPT_PENDING_NOTICE);
+                }
                 return true;
               } catch (e: unknown) {
                 setSessionError(String(e));

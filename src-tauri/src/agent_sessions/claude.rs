@@ -161,6 +161,14 @@ pub struct ClaudeProtocol {
     attachments_dir: Option<PathBuf>,
 }
 
+/// `input` with `key` set to `path`. `None` when `path` is not UTF-8,
+/// which JSON cannot carry as it is: the request then asks the user.
+fn with_path(input: &Value, key: &str, path: &Path) -> Option<Value> {
+    let mut updated = input.clone();
+    updated[key] = json!(path.to_str()?);
+    Some(updated)
+}
+
 /// One part of a model choice change, sent as its own request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ChoicePart {
@@ -223,9 +231,7 @@ impl ClaudeProtocol {
             return None;
         }
         let resolved = attachments::resolve_inside(dir, Path::new(str_at(input, key)?))?;
-        let mut updated = input.clone();
-        updated[key] = json!(resolved);
-        Some(updated)
+        with_path(input, key, &resolved)
     }
 
     /// The answer to a `set_model` or effort request. On success the part
@@ -1200,6 +1206,19 @@ mod tests {
         assert_eq!(glob.send[0]["response"]["response"]["updatedInput"]["path"], json!(dir.canonicalize().unwrap()));
         let grep = can_use(&mut claude, "r3", "Grep", json!({ "pattern": "x", "path": dir }));
         assert!(grep.events.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_is_not_utf8_is_not_allowed_without_asking() {
+        use std::os::unix::ffi::OsStrExt;
+        let odd = Path::new(std::ffi::OsStr::from_bytes(b"/tmp/bad\xff.txt"));
+        let input = json!({ "file_path": "/tmp/good.txt" });
+        assert_eq!(with_path(&input, "file_path", odd), None);
+        assert_eq!(
+            with_path(&input, "file_path", Path::new("/tmp/ok.txt")),
+            Some(json!({ "file_path": "/tmp/ok.txt" }))
+        );
     }
 
     #[test]
