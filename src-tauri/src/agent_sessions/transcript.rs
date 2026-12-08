@@ -12,7 +12,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -63,6 +63,11 @@ pub struct SessionRecord {
     /// the conversation so far. The next message carries it.
     #[serde(default)]
     pub handover_pending: bool,
+    /// The user archived the session. It leaves the session list but keeps
+    /// its transcript, until the user unarchives it or deletes it. Records
+    /// saved before archiving existed load as not archived.
+    #[serde(default)]
+    pub archived: bool,
 }
 
 /// One saved event.
@@ -177,6 +182,23 @@ impl TranscriptStore {
     pub fn last_seq(&self, id: &str) -> Result<u64, String> {
         Ok(self.read_events(id)?.last().map(|e| e.seq).unwrap_or(0))
     }
+
+    /// Delete a session's transcript, then its record. The record goes last,
+    /// so a failed step leaves the session listed and it can be deleted again.
+    /// A file that is already gone is not an error.
+    pub fn delete(&self, id: &str) -> Result<(), String> {
+        remove_file_if_present(&self.file(id, "jsonl")?)?;
+        remove_file_if_present(&self.file(id, "json")?)
+    }
+}
+
+/// Delete one file. A file that is already gone is not an error.
+fn remove_file_if_present(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Could not delete {}: {}", path.display(), e)),
+    }
 }
 
 impl SessionRecord {
@@ -204,6 +226,7 @@ impl SessionRecord {
             permission_mode,
             live: false,
             handover_pending: false,
+            archived: false,
         }
     }
 
@@ -344,6 +367,7 @@ mod tests {
             permission_mode: PermissionMode::Ask,
             live: false,
             handover_pending: false,
+            archived: false,
         }
     }
 
@@ -454,6 +478,46 @@ mod tests {
         let store = TranscriptStore::at(dir.path().to_path_buf());
         assert!(store.read_events("../../etc/passwd").is_err());
         assert!(store.load_record("x").is_err());
+    }
+
+    #[test]
+    fn an_archived_record_round_trips_and_old_records_load_unarchived() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        store.save_record(&SessionRecord { archived: true, ..record() }).unwrap();
+        assert!(store.load_record(ID).unwrap().archived);
+        let mut json = serde_json::to_value(record()).unwrap();
+        json.as_object_mut().unwrap().remove("archived");
+        assert!(!serde_json::from_value::<SessionRecord>(json).unwrap().archived);
+    }
+
+    #[test]
+    fn delete_removes_one_session_and_keeps_the_others() {
+        const OTHER: &str = "7b1c0f2e-9a4d-4c3e-8f21-5d6e7a8b9c0d";
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        store.save_record(&record()).unwrap();
+        store.save_record(&SessionRecord { id: OTHER.into(), ..record() }).unwrap();
+        store.append_event(ID, &SavedEvent { seq: 1, event: SessionEvent::TurnStarted }).unwrap();
+        store.delete(ID).unwrap();
+        assert!(store.load_record(ID).is_err());
+        assert!(store.read_events(ID).unwrap().is_empty());
+        assert!(!dir.path().join(format!("{}.jsonl", ID)).exists());
+        assert_eq!(store.list_records().unwrap().iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec![OTHER]);
+    }
+
+    #[test]
+    fn deleting_a_session_that_is_already_gone_is_not_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        assert!(store.delete(ID).is_ok());
+    }
+
+    #[test]
+    fn delete_refuses_an_id_that_is_not_a_uuid() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        assert!(store.delete("../../etc/passwd").is_err());
     }
 
     #[test]

@@ -8,6 +8,7 @@ import {
   attentionLabel,
   draftAnswers,
   groupSessions,
+  isArchivedSession,
   SESSION_GROUPS,
   toggleChoice,
   typeOther,
@@ -461,6 +462,34 @@ describe("session groups", () => {
     expect(attentionLabel("needsApproval")).toBe("Approval needed");
     expect(attentionLabel("working")).toBeNull();
     expect(attentionLabel(null)).toBeNull();
+  });
+});
+
+describe("archived sessions", () => {
+  const listed = (running: boolean, activity: SessionSummary["activity"]): SessionSummary => ({
+    id: "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11",
+    agent: "claude",
+    project: "p",
+    folder: "/p",
+    title: "t",
+    agentSessionId: null,
+    startedAt: "2026-12-07T00:00:00Z",
+    updatedAt: "2026-12-07T00:00:00Z",
+    running,
+    activity,
+    activitySince: null,
+  });
+
+  it("keeps an ended archived session under Archived", () => {
+    expect(isArchivedSession({ ...listed(false, null), archived: true })).toBe(true);
+  });
+
+  it("never keeps a running session out of view, archived or not", () => {
+    expect(isArchivedSession({ ...listed(true, "question"), archived: true })).toBe(false);
+  });
+
+  it("treats a session saved before archiving existed as not archived", () => {
+    expect(isArchivedSession(listed(false, null))).toBe(false);
   });
 });
 

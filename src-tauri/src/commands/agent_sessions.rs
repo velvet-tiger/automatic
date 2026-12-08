@@ -365,6 +365,50 @@ pub async fn agent_session_list(sessions: State<'_, SessionRegistry>) -> Result<
         .collect())
 }
 
+/// Refuses a running session. Archiving or deleting one would pull its
+/// transcript out from under the CLI, so the user stops it first.
+fn refuse_if_running(sessions: &SessionRegistry, session_id: &str) -> Result<(), String> {
+    if sessions.is_running(session_id) {
+        return Err("Stop the session before you archive or delete it".into());
+    }
+    Ok(())
+}
+
+/// Hide a saved session from the list, or show it again. Its transcript is
+/// kept either way.
+#[tauri::command]
+pub async fn agent_session_set_archived(
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+    archived: bool,
+) -> Result<(), String> {
+    refuse_if_running(&sessions, &session_id)?;
+    let store = TranscriptStore::default_location()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let record = store.load_record(&session_id)?;
+        store.save_record(&SessionRecord { archived, ..record })
+    })
+    .await
+    .map_err(|e| format!("could not change the session: {}", e))?
+}
+
+/// Delete a saved session: its attachment copies, its transcript and its
+/// record, in that order, so a failure leaves it listed to try again. The
+/// agent's own history for the session (Claude Code or Codex files) is not
+/// touched.
+#[tauri::command]
+pub async fn agent_session_delete(sessions: State<'_, SessionRegistry>, session_id: String) -> Result<(), String> {
+    refuse_if_running(&sessions, &session_id)?;
+    let store = TranscriptStore::default_location()?;
+    let attachments_root = attachments::default_root()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        attachments::remove_session(&attachments_root, &session_id)?;
+        store.delete(&session_id)
+    })
+    .await
+    .map_err(|e| format!("could not delete the session: {}", e))?
+}
+
 /// A session's saved events, in order. A page reattaching to a running
 /// session reads these, then applies live events with a higher `seq`.
 #[tauri::command]
@@ -562,6 +606,28 @@ mod tests {
     use super::*;
 
     const ID: &str = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+
+    #[tokio::test]
+    async fn a_running_session_cannot_be_archived_or_deleted() {
+        use crate::agent_sessions::launch::LaunchSpec;
+        let dir = tempfile::tempdir().unwrap();
+        // `cat` stays alive until its input closes, like an idle CLI.
+        let spec = LaunchSpec {
+            program: "/bin/cat".into(),
+            args: Vec::new(),
+            cwd: dir.path().to_path_buf(),
+            removed_env: &[],
+            resume: None,
+            choice: ModelChoice::default(),
+            mode: PermissionMode::Ask,
+        };
+        let registry = SessionRegistry::default();
+        registry.start(AgentKind::Claude, &spec, ID, Arc::new(|_: &str, _: SessionEvent| {})).unwrap();
+        let err = refuse_if_running(&registry, ID).unwrap_err();
+        assert!(err.contains("Stop the session"), "{}", err);
+        assert!(refuse_if_running(&registry, "7b1c0f2e-9a4d-4c3e-8f21-5d6e7a8b9c0d").is_ok());
+        registry.send(ID, SessionCommand::Stop).unwrap();
+    }
 
     fn claude_record() -> SessionRecord {
         let choice = ModelChoice { model: Some("opus".into()), effort: Some("high".into()) };

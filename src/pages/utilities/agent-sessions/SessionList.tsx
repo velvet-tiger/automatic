@@ -1,5 +1,6 @@
-import { Plus } from "lucide-react";
-import { groupSessions, SESSION_GROUPS, type SessionSummary } from "../../../lib/agentSessions";
+import { useState, type ReactNode } from "react";
+import { Archive, ArchiveRestore, ChevronDown, ChevronRight, Plus, Trash2 } from "lucide-react";
+import { groupSessions, isArchivedSession, SESSION_GROUPS, type SessionSummary } from "../../../lib/agentSessions";
 import { useAgentSessions } from "./AgentSessionsProvider";
 import SessionStatus from "./SessionStatus";
 import { NEW_SESSION_SHORTCUT_LABEL } from "./useNewSessionShortcut";
@@ -9,19 +10,34 @@ import { NEW_SESSION_SHORTCUT_LABEL } from "./useNewSessionShortcut";
  * sessions grouped by what they need: the ones waiting on the user first,
  * then working, waiting for a message, and ended. Selecting one opens it
  * in the main pane.
+ *
+ * Hovering an ended session shows Archive and Delete. Delete asks first.
+ * Archived sessions leave the groups and sit in a collapsed group at the
+ * bottom, where Unarchive and Delete show. A running session is never
+ * archived out of view.
  * When a project is selected in the project column, only its sessions show.
  */
 export default function SessionList({ onShowSessions }: {
   /** Shows the Agent Sessions pane, for when another tab is in front. */
   onShowSessions: () => void;
 }) {
-  const { sessions, feed, open, showNew, projectName, agentLabel, projectFilter } = useAgentSessions();
+  const { sessions, feed, open, showNew, projectName, agentLabel, projectFilter, setArchived, removeSession } =
+    useAgentSessions();
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [archivedShown, setArchivedShown] = useState(false);
   const selectedId = feed?.sessionId ?? null;
   const visible = projectFilter === null ? sessions : sessions.filter((s) => s.project === projectFilter);
-  const groups = groupSessions(visible);
+  const listed = visible.filter((s) => !isArchivedSession(s));
+  const archived = visible.filter(isArchivedSession);
+  const groups = groupSessions(listed);
+
+  const confirmDelete = async (sessionId: string) => {
+    setConfirmingId(null);
+    await removeSession(sessionId);
+  };
 
   const row = (session: SessionSummary) => (
-    <li key={session.id}>
+    <li key={session.id} className="group relative">
       <button
         onClick={() => {
           onShowSessions();
@@ -36,6 +52,39 @@ export default function SessionList({ onShowSessions }: {
           {agentLabel(session.agent)} · {projectName(session.project)}
         </SessionStatus>
       </button>
+      {!session.running && (
+        <div className="absolute right-1 top-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+          {session.archived ? (
+            <RowAction label="Unarchive session" onClick={() => void setArchived(session.id, false)}>
+              <ArchiveRestore size={13} />
+            </RowAction>
+          ) : (
+            <RowAction label="Archive session" onClick={() => void setArchived(session.id, true)}>
+              <Archive size={13} />
+            </RowAction>
+          )}
+          <RowAction label="Delete session" danger onClick={() => setConfirmingId(session.id)}>
+            <Trash2 size={13} />
+          </RowAction>
+        </div>
+      )}
+      {confirmingId === session.id && (
+        <div className="flex items-center gap-2 px-3 pb-1.5 text-[11px]">
+          <span className="text-text-muted">Are you sure?</span>
+          <button
+            onClick={() => void confirmDelete(session.id)}
+            className="px-2 py-0.5 font-medium text-white bg-danger hover:bg-danger-hover rounded transition-colors"
+          >
+            Delete
+          </button>
+          <button
+            onClick={() => setConfirmingId(null)}
+            className="px-2 py-0.5 text-text-muted hover:text-text-base bg-bg-sidebar hover:bg-surface rounded transition-colors"
+          >
+            Cancel
+          </button>
+        </div>
+      )}
     </li>
   );
 
@@ -73,9 +122,45 @@ export default function SessionList({ onShowSessions }: {
             </div>
           ),
       )}
+      {archived.length > 0 && (
+        <div>
+          <button
+            type="button"
+            onClick={() => setArchivedShown((shown) => !shown)}
+            aria-expanded={archivedShown}
+            className="w-full flex items-center gap-1 px-3 mb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted hover:text-text-base transition-colors"
+          >
+            {archivedShown ? <ChevronDown size={12} className="shrink-0" /> : <ChevronRight size={12} className="shrink-0" />}
+            Archived ({archived.length})
+          </button>
+          {archivedShown && <ul className="space-y-0.5">{archived.map(row)}</ul>}
+        </div>
+      )}
       {projectFilter !== null && visible.length === 0 && (
         <p className="px-3 text-[12px] text-text-muted">No sessions in this project</p>
       )}
     </div>
+  );
+}
+
+/** A small icon button on a session row. Shown on hover, or when focused. */
+function RowAction({ label, danger = false, onClick, children }: {
+  label: string;
+  danger?: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      className={`p-1 rounded bg-bg-sidebar text-text-muted hover:bg-surface transition-colors ${
+        danger ? "hover:text-danger" : "hover:text-text-base"
+      }`}
+    >
+      {children}
+    </button>
   );
 }

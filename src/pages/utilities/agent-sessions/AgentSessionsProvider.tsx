@@ -3,10 +3,12 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   AGENT_SESSION_EVENT,
   LIST_CHANGING_EVENTS,
+  deleteSession,
   listAgents,
   listSessions,
   loadTranscript,
   newFeed,
+  setSessionArchived,
   withLiveEvent,
   withTranscript,
   type AgentSetup,
@@ -35,6 +37,10 @@ export interface AgentSessionsState {
   open: (sessionId: string) => Promise<void>;
   /** Close the open session and show the new-session form. */
   showNew: () => void;
+  /** Hide a saved session under Archived, or show it again. */
+  setArchived: (sessionId: string, archived: boolean) => Promise<void>;
+  /** Delete a saved session for good. Closes it when it is open. */
+  removeSession: (sessionId: string) => Promise<void>;
   projectName: (key: string) => string;
   agentLabel: (id: string) => string;
   /** The project key the session list is narrowed to, or null for all. */
@@ -155,6 +161,33 @@ export function AgentSessionsProvider({ active, children }: { active: boolean; c
     setFeed(null);
   }, []);
 
+  const setArchived = useCallback(
+    async (sessionId: string, archived: boolean) => {
+      setSessionError(null);
+      try {
+        await setSessionArchived(sessionId, archived);
+      } catch (e: unknown) {
+        setSessionError(`Could not ${archived ? "archive" : "unarchive"} the session: ${String(e)}`);
+      }
+      await refreshSessions();
+    },
+    [refreshSessions],
+  );
+
+  const removeSession = useCallback(
+    async (sessionId: string) => {
+      setSessionError(null);
+      try {
+        await deleteSession(sessionId);
+        if (openId.current === sessionId) showNew();
+      } catch (e: unknown) {
+        setSessionError(`Could not delete the session: ${String(e)}`);
+      }
+      await refreshSessions();
+    },
+    [refreshSessions, showNew],
+  );
+
   const value: AgentSessionsState = {
     agents,
     projects,
@@ -167,6 +200,8 @@ export function AgentSessionsProvider({ active, children }: { active: boolean; c
     refreshSessions,
     open,
     showNew,
+    setArchived,
+    removeSession,
     projectName: (key) => projects.find((p) => p.key === key)?.name ?? key,
     agentLabel: (id) => agents.find((a) => a.agent === id)?.label ?? id,
     projectFilter,

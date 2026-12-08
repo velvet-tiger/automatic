@@ -398,6 +398,8 @@ export interface SessionSummary {
   activity: SessionActivity | null;
   /** When `activity` last changed. Null when it is not running. */
   activitySince: string | null;
+  /** The user archived the session. Missing in records saved before archiving existed. */
+  archived?: boolean;
 }
 
 /** What a running session is doing. Mirrors `SessionActivity` in `activity.rs`. */
@@ -425,6 +427,14 @@ export function groupSessions(sessions: SessionSummary[]): SessionGroups {
     else groups.waiting.push(session);
   }
   return groups;
+}
+
+/**
+ * Whether the session list keeps a session under Archived. A running
+ * session is never kept out of view, so one that needs the user stays listed.
+ */
+export function isArchivedSession(session: SessionSummary): boolean {
+  return session.archived === true && !session.running;
 }
 
 /** The groups in the order the session lists show them, with their titles. */
@@ -773,6 +783,16 @@ export function listSessions(): Promise<SessionSummary[]> {
 /** A session's saved events, in order. */
 export function loadTranscript(sessionId: string): Promise<SavedEvent[]> {
   return invoke<SavedEvent[]>("agent_session_transcript", { sessionId });
+}
+
+/** Hide a saved session under Archived, or show it again. Its transcript is kept. */
+export function setSessionArchived(sessionId: string, archived: boolean): Promise<void> {
+  return invoke<void>("agent_session_set_archived", { sessionId, archived });
+}
+
+/** Delete a saved session: its record, transcript and attachment copies. Refused while it runs. */
+export function deleteSession(sessionId: string): Promise<void> {
+  return invoke<void>("agent_session_delete", { sessionId });
 }
 
 // ── Transcript state ─────────────────────────────────────────────────────────

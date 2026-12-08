@@ -111,6 +111,17 @@ pub fn session_dir(root: &Path, session_id: &str) -> Result<PathBuf, String> {
     Ok(root.join(session_id))
 }
 
+/// Delete one session's attachment copies. A folder that is already gone
+/// is not an error. The folder is removed without following links in it.
+pub fn remove_session(root: &Path, session_id: &str) -> Result<(), String> {
+    let dir = session_dir(root, session_id)?;
+    match fs::remove_dir_all(&dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Could not delete {}: {}", dir.display(), e)),
+    }
+}
+
 /// The image type of `bytes`, from their first bytes, as a MIME type.
 /// `None` for anything that is not a PNG, JPEG, GIF or WebP image.
 pub fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
@@ -667,6 +678,19 @@ mod tests {
         assert!(!copies[0].path.exists());
         // A second call finds nothing to delete and is fine.
         remove_copies(&copies);
+    }
+
+    #[test]
+    fn remove_session_deletes_its_folder_and_accepts_a_missing_one() {
+        let root = tempfile::tempdir().unwrap();
+        let sources = tempfile::tempdir().unwrap();
+        let file = write(sources.path(), "a.txt", b"x");
+        let copies = copy_into_session(root.path(), SESSION, &[file]).unwrap();
+        remove_session(root.path(), SESSION).unwrap();
+        assert!(!copies[0].path.exists());
+        assert!(!root.path().join(SESSION).exists());
+        remove_session(root.path(), SESSION).unwrap();
+        assert!(remove_session(root.path(), "../x").is_err());
     }
 
     #[test]
