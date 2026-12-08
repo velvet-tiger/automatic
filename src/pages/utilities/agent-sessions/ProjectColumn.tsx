@@ -1,9 +1,17 @@
 import { useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, LayoutGrid } from "lucide-react";
 import { projectKeyOf, projectLabelFor, projectLabels, projectNameForKey } from "../../../lib/projectIdentity";
+import {
+  SESSION_GROUPS,
+  mostUrgentState,
+  sessionState,
+  type SessionState,
+  type SessionSummary,
+} from "../../../lib/agentSessions";
 import { useProjectGroups } from "../../../lib/useProjectGroups";
 import { ProjectNameLabel } from "../../../components/ProjectNameLabel";
 import { useAgentSessions } from "./AgentSessionsProvider";
+import SessionDot from "./SessionDot";
 
 /** Where the collapsed groups of this column are kept, apart from the Projects sidebar's. */
 const COLLAPSED_KEY = "automatic.sessionProjects.collapsedGroups";
@@ -39,10 +47,22 @@ export default function ProjectColumn({ onShowSessions }: {
   const { summaries, projects, groups } = useProjectGroups();
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
 
-  const counts = useMemo(() => {
-    const byProject = new Map<string, number>();
-    for (const s of sessions) byProject.set(s.project, (byProject.get(s.project) ?? 0) + 1);
-    return byProject;
+  // Per project: how many saved sessions it has, and the most urgent state of its running ones.
+  const { counts, states } = useMemo(() => {
+    const byProject = new Map<string, SessionSummary[]>();
+    for (const s of sessions) {
+      const list = byProject.get(s.project);
+      if (list) list.push(s);
+      else byProject.set(s.project, [s]);
+    }
+    const counts = new Map<string, number>();
+    const states = new Map<string, SessionState>();
+    for (const [key, list] of byProject) {
+      counts.set(key, list.length);
+      const state = mostUrgentState(list.map((s) => sessionState(s)));
+      if (state !== null) states.set(key, state);
+    }
+    return { counts, states };
   }, [sessions]);
 
   const shown = useMemo(() => {
@@ -80,6 +100,21 @@ export default function ProjectColumn({ onShowSessions }: {
     <span className="shrink-0 text-[11px] tabular-nums text-text-muted/40">{n > 0 ? n : ""}</span>
   );
 
+  /** The state dot, with the state's name for screen readers. Nothing when no session runs. */
+  const stateMark = (state: SessionState | null) => {
+    if (state === null) return null;
+    const title = SESSION_GROUPS.find((group) => group.key === state)?.title ?? state;
+    return (
+      <span className="shrink-0">
+        <SessionDot state={state} />
+        <span className="sr-only">{title}</span>
+      </span>
+    );
+  };
+
+  /** The most urgent state among the projects in `keys`. */
+  const groupState = (keys: string[]) => mostUrgentState(keys.map((key) => states.get(key) ?? null));
+
   const projectRow = (key: string) => {
     const selected = projectFilter === key;
     const count = counts.get(key) ?? 0;
@@ -95,13 +130,18 @@ export default function ProjectColumn({ onShowSessions }: {
           <span className="min-w-0 flex-1 truncate">
             <ProjectNameLabel label={labelForKey(key)} />
           </span>
+          {stateMark(states.get(key) ?? null)}
           {countBadge(count)}
         </button>
       </li>
     );
   };
 
-  const header = (id: string, label: string, open: boolean, count: number) => {
+  /**
+   * A group header. Its state dot shows only while the group is collapsed:
+   * an open group's projects show their own dots.
+   */
+  const header = (id: string, label: string, open: boolean, count: number, state: SessionState | null) => {
     const Chevron = open ? ChevronDown : ChevronRight;
     return (
       <button
@@ -111,6 +151,7 @@ export default function ProjectColumn({ onShowSessions }: {
       >
         <Chevron size={14} className="shrink-0 text-text-muted/60" />
         <span className="min-w-0 flex-1 truncate text-left">{label}</span>
+        {!open && stateMark(state)}
         <span className="shrink-0 text-[11px] tabular-nums text-text-muted/40">{count}</span>
       </button>
     );
@@ -137,14 +178,20 @@ export default function ProjectColumn({ onShowSessions }: {
           const open = !collapsed.has(group.name);
           return (
             <div key={group.name}>
-              {header(group.name, group.name, open, members.length)}
+              {header(group.name, group.name, open, members.length, groupState(members))}
               {open && <ul>{members.map(projectRow)}</ul>}
             </div>
           );
         })}
         {ungrouped.length > 0 && (
           <div>
-            {header(OTHER_PROJECTS, "Other Projects", !collapsed.has(OTHER_PROJECTS), ungrouped.length)}
+            {header(
+              OTHER_PROJECTS,
+              "Other Projects",
+              !collapsed.has(OTHER_PROJECTS),
+              ungrouped.length,
+              groupState(ungrouped),
+            )}
             {!collapsed.has(OTHER_PROJECTS) && <ul>{ungrouped.map(projectRow)}</ul>}
           </div>
         )}

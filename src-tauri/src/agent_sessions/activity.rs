@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use super::events::SessionEvent;
 
-/// What a running session is doing now, most urgent first.
+/// What a running session is doing now. The session list ranks Question and
+/// NeedsApproval first, then Waiting, then Working. The declaration order does not set the rank.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SessionActivity {

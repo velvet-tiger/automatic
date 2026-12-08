@@ -417,16 +417,37 @@ export interface SessionGroups {
   earlier: SessionSummary[];
 }
 
+/** What a running session is doing. The session list and the project column both rank by it. */
+export type SessionState = "needsYou" | "waiting" | "working";
+
+/** The state of a running session, or null when the session has ended. */
+export function sessionState(session: SessionSummary): SessionState | null {
+  if (!session.running) return null;
+  if (session.activity === "question" || session.activity === "needsApproval") return "needsYou";
+  if (session.activity === "working") return "working";
+  return "waiting";
+}
+
 /** Sort sessions into groups. Each group keeps the order it was given. */
 export function groupSessions(sessions: SessionSummary[]): SessionGroups {
   const groups: SessionGroups = { needsYou: [], working: [], waiting: [], earlier: [] };
   for (const session of sessions) {
-    if (!session.running) groups.earlier.push(session);
-    else if (session.activity === "question" || session.activity === "needsApproval") groups.needsYou.push(session);
-    else if (session.activity === "working") groups.working.push(session);
-    else groups.waiting.push(session);
+    const state = sessionState(session);
+    if (state === null) groups.earlier.push(session);
+    else groups[state].push(session);
   }
   return groups;
+}
+
+/** The running states, most urgent first. */
+const URGENCY_ORDER: readonly SessionState[] = ["needsYou", "waiting", "working"];
+
+/**
+ * The most urgent of `states`, or null when none is set. A project or a
+ * collapsed group shows this, so it reads the same as the session list.
+ */
+export function mostUrgentState(states: readonly (SessionState | null)[]): SessionState | null {
+  return URGENCY_ORDER.find((state) => states.includes(state)) ?? null;
 }
 
 /**

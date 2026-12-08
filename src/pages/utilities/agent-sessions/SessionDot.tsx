@@ -1,0 +1,30 @@
+import type { SessionState } from "../../../lib/agentSessions";
+
+/**
+ * The dot for a running session's state: amber when it needs the user, a
+ * pulsing brand dot while a turn runs, and green while it waits for the
+ * user's next message. The session list and the project column both draw
+ * it, so their colours match. It is decorative: the text beside it says the
+ * state for screen readers.
+ */
+export default function SessionDot({ state }: { state: SessionState }) {
+  if (state === "needsYou") {
+    return (
+      <span className="text-warning" aria-hidden="true" data-session-state={state}>
+        ●
+      </span>
+    );
+  }
+  if (state === "working") {
+    return (
+      <span className="text-brand animate-pulse" aria-hidden="true" data-session-state={state}>
+        ●
+      </span>
+    );
+  }
+  return (
+    <span className="text-success" aria-hidden="true" data-session-state={state}>
+      ●
+    </span>
+  );
+}

@@ -9,7 +9,9 @@ import {
   draftAnswers,
   groupSessions,
   isArchivedSession,
+  mostUrgentState,
   SESSION_GROUPS,
+  sessionState,
   toggleChoice,
   typeOther,
   type Question,
@@ -455,6 +457,22 @@ describe("session groups", () => {
     expect(ids(groups.working)).toEqual(["busy"]);
     expect(ids(groups.waiting)).toEqual(["idle"]);
     expect(ids(groups.earlier)).toEqual(["ended"]);
+  });
+
+  it("gives a running session one state, and an ended session none", () => {
+    expect(sessionState(session("ended", false, null))).toBeNull();
+    expect(sessionState(session("ask", true, "question"))).toBe("needsYou");
+    expect(sessionState(session("approve", true, "needsApproval"))).toBe("needsYou");
+    expect(sessionState(session("busy", true, "working"))).toBe("working");
+    expect(sessionState(session("idle", true, "waiting"))).toBe("waiting");
+  });
+
+  it("picks the most urgent state, with waiting above working", () => {
+    expect(mostUrgentState(["working", "waiting"])).toBe("waiting");
+    expect(mostUrgentState(["working", null, "needsYou"])).toBe("needsYou");
+    expect(mostUrgentState(["working"])).toBe("working");
+    expect(mostUrgentState([null, null])).toBeNull();
+    expect(mostUrgentState([])).toBeNull();
   });
 
   it("labels only what needs the user", () => {
