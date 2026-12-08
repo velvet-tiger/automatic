@@ -31,6 +31,7 @@
 pub mod activity;
 pub mod attachments;
 pub mod choice;
+pub mod defaults;
 pub mod claude;
 pub mod codex;
 pub mod events;

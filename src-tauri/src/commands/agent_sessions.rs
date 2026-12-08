@@ -12,6 +12,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::agent_sessions::attachments::{self, OfferedFiles};
 use crate::agent_sessions::choice::{self, ModelChoice, ModelOption};
+use crate::agent_sessions::defaults;
 use crate::agent_sessions::activity::{Attention, SessionActivity};
 use crate::agent_sessions::events::{Answers, SessionEvent};
 use crate::agent_sessions::handover::{handover_text, HANDOVER_LIMIT};
@@ -179,6 +180,24 @@ pub async fn agent_session_models(agent: String) -> Result<Vec<ModelOption>, Str
             let models = model_list::read_codex_models(program).await?;
             *CODEX_MODELS.lock().unwrap() = Some(models.clone());
             Ok(models)
+        }
+    }
+}
+
+/// The model and effort `agent`'s CLI picks in `project`'s folder when a
+/// session chooses none, as far as its settings say. Both are `None` when
+/// the settings name nothing. Codex reports its defaults in
+/// `agent_session_models`, so it always gets `None` here.
+#[tauri::command]
+pub async fn agent_session_default_choice(project: String, agent: String) -> Result<ModelChoice, String> {
+    match AgentKind::parse(&agent)? {
+        AgentKind::Codex => Ok(ModelChoice::default()),
+        AgentKind::Claude => {
+            let folder = project_folder(&project)?;
+            let home = crate::core::home_dir()?;
+            tauri::async_runtime::spawn_blocking(move || defaults::read_claude_defaults(&home, &folder))
+                .await
+                .map_err(|e| format!("could not read Claude's settings: {}", e))
         }
     }
 }

@@ -28,6 +28,7 @@ import {
   hasConversation,
   isEntryVisible,
   providerLabel,
+  saveLastDefaultModel,
   savedVerbosity,
   saveVerbosity,
   type AgentId,
@@ -116,6 +117,10 @@ export default function SessionPanel({
   const reportedModel = view.choice === null && !session.model ? view.model : null;
   // The model the footer shows: the chosen one, else the CLI's default.
   const selectedModel = choice.model ?? reportedModel;
+  // A new chat in this project shows it before its own session starts.
+  useEffect(() => {
+    if (reportedModel) saveLastDefaultModel(session.project, view.agent ?? session.agent, reportedModel);
+  }, [reportedModel, session.project, view.agent, session.agent]);
   // The last switch in this session's events, else the saved record's.
   const agent = view.agent ?? session.agent;
   const models = useAgentModels(agent);
