@@ -5,13 +5,14 @@ import {
   answerQuestion,
   resumeSession,
   DEFAULT_CHOICE,
-  fitChoice,
   listModels,
-  savedChoice,
+  saveEffort,
   saveMode,
+  saveModel,
   sendPrompt,
   PROMPT_PENDING_NOTICE,
   setChoice,
+  startingChoice,
   switchAgent,
   setPermissionMode,
   stopSession,
@@ -91,13 +92,21 @@ export default function AgentSessions() {
                 saveMode(openSession.project, mode);
               })
             }
-            onSetChoice={(choice) => act(() => setChoice(openSession.id, choice))}
+            onSetChoice={(choice) =>
+              act(async () => {
+                await setChoice(openSession.id, choice);
+                // The next time this model runs in this project, it starts at this effort.
+                const agent = feed.view.agent ?? openSession.agent;
+                saveModel(openSession.project, agent, choice.model);
+                saveEffort(openSession.project, agent, choice.model, choice.effort);
+              })
+            }
             onSwitchAgent={(agent) =>
               act(async () => {
-                // The new agent starts on the model last chosen for it, as a
-                // new chat does, if its model list still offers it.
+                // The new agent starts on the model last chosen for it in this
+                // project, as a new chat does, with that model's own effort.
                 const choice = await listModels(agent)
-                  .then((models) => fitChoice(savedChoice(agent), models))
+                  .then((models) => startingChoice(openSession.project, agent, models))
                   .catch((e: unknown) => {
                     console.warn(`[agent-sessions] could not list the ${agent} models`, e);
                     return DEFAULT_CHOICE;

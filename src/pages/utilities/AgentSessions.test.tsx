@@ -11,6 +11,7 @@ import AgentSessions from "./AgentSessions";
 import { AgentSessionsProvider } from "./agent-sessions/AgentSessionsProvider";
 import SessionList from "./agent-sessions/SessionList";
 import type { AgentSetup, FolderTrust, ModelOption, SavedEvent, SessionSummary } from "../../lib/agentSessions";
+import { saveEffort, saveModel } from "../../lib/agentSessions";
 
 const SESSION_ID = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
 
@@ -179,7 +180,7 @@ describe("AgentSessions", () => {
     expect(callsTo("agent_session_create_worktree")).toHaveLength(1);
   });
 
-  it("starts with the chosen model and effort, and remembers them for the agent", async () => {
+  it("starts with the chosen model and effort, and remembers them for the project", async () => {
     const trusted = { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] };
     mockInvoke(routes({ agent_session_folder_trust: trusted, agent_session_start: SESSION_ID, agent_session_prompt: "sent" }));
     const { unmount } = render(page());
@@ -205,6 +206,23 @@ describe("AgentSessions", () => {
     expect((screen.getByRole("combobox", { name: "Effort" }) as HTMLSelectElement).value).toBe("xhigh");
   });
 
+  it("keeps each model's effort in the project when the model is switched", async () => {
+    mockInvoke(routes({ agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] } }));
+    render(page());
+    await screen.findByRole("option", { name: "Opus" });
+    fireEvent.change(screen.getByRole("combobox", { name: "Model" }), { target: { value: "opus" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Effort" }), { target: { value: "high" } });
+    // Haiku has never been used in this project, so it starts at Default effort.
+    fireEvent.change(screen.getByRole("combobox", { name: "Model" }), { target: { value: "haiku" } });
+    expect((screen.getByRole("combobox", { name: "Effort" }) as HTMLSelectElement).value).toBe("");
+    fireEvent.change(screen.getByRole("combobox", { name: "Effort" }), { target: { value: "xhigh" } });
+    // Back to Opus: its high is still there, not Haiku's XHigh.
+    fireEvent.change(screen.getByRole("combobox", { name: "Model" }), { target: { value: "opus" } });
+    expect((screen.getByRole("combobox", { name: "Effort" }) as HTMLSelectElement).value).toBe("high");
+    fireEvent.change(screen.getByRole("combobox", { name: "Model" }), { target: { value: "haiku" } });
+    expect((screen.getByRole("combobox", { name: "Effort" }) as HTMLSelectElement).value).toBe("xhigh");
+  });
+
   it("offers the efforts of the chosen model, and drops one it does not accept", async () => {
     mockInvoke(routes());
     render(page());
@@ -221,7 +239,8 @@ describe("AgentSessions", () => {
   });
 
   it("starts on the defaults when the model list cannot be read", async () => {
-    localStorage.setItem("automatic.agentSessions.choice.claude", JSON.stringify({ model: "opus", effort: "high" }));
+    saveModel("key-app", "claude", "opus");
+    saveEffort("key-app", "claude", "opus", "high");
     mockInvoke(
       routes({
         agent_session_models: () => Promise.reject(new Error("Claude Code is not installed")),
@@ -592,7 +611,8 @@ describe("AgentSessions", () => {
 
     fireEvent.change(modelPicker, { target: { value: "haiku" } });
     await waitFor(() => expect(callsTo("agent_session_set_choice")).toHaveLength(1));
-    expect(callsTo("agent_session_set_choice")[0][1]).toEqual({ sessionId: SESSION_ID, model: "haiku", effort: "xhigh" });
+    // Haiku has no effort saved in this project, so it starts at Default.
+    expect(callsTo("agent_session_set_choice")[0][1]).toEqual({ sessionId: SESSION_ID, model: "haiku", effort: null });
 
     fireEvent.change(screen.getByRole("combobox", { name: "Effort" }), { target: { value: "" } });
     await waitFor(() => expect(callsTo("agent_session_set_choice")).toHaveLength(2));
@@ -657,14 +677,15 @@ describe("AgentSessions", () => {
   it("switches a running session to the other agent after asking", async () => {
     vi.mocked(message).mockReset();
     vi.mocked(message).mockResolvedValue("Switch agent");
-    localStorage.setItem("automatic.agentSessions.choice.codex", JSON.stringify({ model: "gpt-b", effort: "medium" }));
+    saveModel("key-app", "codex", "gpt-b");
+    saveEffort("key-app", "codex", "gpt-b", "medium");
     const picker = await openForSwitch();
     expect(picker.value).toBe("claude");
 
     fireEvent.change(picker, { target: { value: "codex" } });
     await waitFor(() => expect(callsTo("agent_session_switch_agent")).toHaveLength(1));
     expect(vi.mocked(message).mock.calls[0][1]).toMatchObject({ title: "Switch agent?" });
-    // The new agent starts on the model last chosen for it.
+    // The new agent starts on the model last chosen for it in this project.
     expect(callsTo("agent_session_switch_agent")[0][1]).toEqual({
       sessionId: SESSION_ID,
       agent: "codex",

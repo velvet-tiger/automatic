@@ -669,36 +669,91 @@ export function limitApplies(limit: UsageLimit, selectedModel: string | null): b
   return modelFamily(selectedModel) === limit.model.toLowerCase();
 }
 
-const CHOICE_KEY = "automatic.agentSessions.choice";
+const MODEL_KEY = "automatic.agentSessions.model";
+const EFFORT_KEY = "automatic.agentSessions.effort";
 
-/** The last model and effort chosen for `agent`, or the defaults. */
-export function savedChoice(agent: AgentId): ModelChoice {
+// JSON-encoded parts keep a project name with dots from colliding with
+// another project's key.
+function modelKey(project: string, agent: AgentId): string {
+  return `${MODEL_KEY}:${JSON.stringify([project, agent])}`;
+}
+
+function effortKey(project: string, agent: AgentId, model: string | null): string {
+  return `${EFFORT_KEY}:${JSON.stringify([project, agent, model ?? ""])}`;
+}
+
+/**
+ * The model last chosen for `agent` in `project`, or null for the CLI's
+ * default. `project` is a local_key or name.
+ */
+export function savedModel(project: string, agent: AgentId): string | null {
   try {
-    const raw = localStorage.getItem(`${CHOICE_KEY}.${agent}`);
-    if (raw === null) return DEFAULT_CHOICE;
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null) return DEFAULT_CHOICE;
-    const model = "model" in parsed ? parsed.model : null;
-    const effort = "effort" in parsed ? parsed.effort : null;
-    return {
-      model: typeof model === "string" ? model : null,
-      effort: typeof effort === "string" ? effort : null,
-    };
+    const raw = localStorage.getItem(modelKey(project, agent));
+    return raw === null || raw === "" ? null : raw;
   } catch (e: unknown) {
-    // Storage can be unavailable, or the value damaged. The default is
-    // only a preference, so the session still starts.
-    console.warn("[agent-sessions] could not read the saved model choice", e);
-    return DEFAULT_CHOICE;
+    // Storage can be unavailable. The CLI's default is the safe start.
+    console.warn("[agent-sessions] could not read the saved model", e);
+    return null;
   }
 }
 
-/** Remember the model and effort chosen for `agent`. */
-export function saveChoice(agent: AgentId, choice: ModelChoice): void {
+/** Remember the model chosen for `agent` in `project`. Null remembers the CLI's default. */
+export function saveModel(project: string, agent: AgentId, model: string | null): void {
   try {
-    localStorage.setItem(`${CHOICE_KEY}.${agent}`, JSON.stringify(choice));
+    localStorage.setItem(modelKey(project, agent), model ?? "");
   } catch (e: unknown) {
-    console.warn("[agent-sessions] could not save the model choice", e);
+    console.warn("[agent-sessions] could not save the model", e);
   }
+}
+
+/**
+ * The effort last chosen for `model` in `project`, or null for Default
+ * effort. A model never used there has no entry, so it starts at Default.
+ */
+export function savedEffort(project: string, agent: AgentId, model: string | null): string | null {
+  try {
+    return localStorage.getItem(effortKey(project, agent, model));
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not read the saved effort", e);
+    return null;
+  }
+}
+
+/**
+ * Remember the effort chosen for `model` in `project`. Default effort removes
+ * the entry, which reads back as Default too.
+ */
+export function saveEffort(project: string, agent: AgentId, model: string | null, effort: string | null): void {
+  try {
+    const key = effortKey(project, agent, model);
+    if (effort === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, effort);
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not save the effort", e);
+  }
+}
+
+/**
+ * The choice when `model` is picked in `project`: the effort that model last
+ * used there, fitted to the models offered. Picking a model never carries
+ * over the effort of the model before it.
+ */
+export function choiceForModel(
+  project: string,
+  agent: AgentId,
+  model: string | null,
+  models: ModelOption[],
+): ModelChoice {
+  return fitChoice({ model, effort: savedEffort(project, agent, model) }, models);
+}
+
+/**
+ * The model and effort a chat starts with in `project`: the model last chosen
+ * there, if the list still offers it, with that model's own saved effort.
+ */
+export function startingChoice(project: string, agent: AgentId, models: ModelOption[]): ModelChoice {
+  const model = fitChoice({ model: savedModel(project, agent), effort: null }, models).model;
+  return choiceForModel(project, agent, model, models);
 }
 
 const MODE_KEY = "automatic.agentSessions.mode";

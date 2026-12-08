@@ -36,9 +36,14 @@ import {
   modeLabel,
   modeToneClass,
   PERMISSION_MODES,
-  savedChoice,
+  choiceForModel,
+  saveEffort,
+  savedEffort,
   saveMode,
+  saveModel,
   savedMode,
+  savedModel,
+  startingChoice,
   savedVerbosity,
   saveVerbosity,
   newFeed,
@@ -362,11 +367,67 @@ describe("model choice", () => {
     expect(fitChoice({ model: "opus", effort: "high" }, [])).toEqual({ model: null, effort: null });
   });
 
-  it("reads a damaged saved choice as the defaults", () => {
-    localStorage.setItem("automatic.agentSessions.choice.codex", "not json");
-    expect(savedChoice("codex")).toEqual({ model: null, effort: null });
-    localStorage.setItem("automatic.agentSessions.choice.codex", JSON.stringify({ model: 3, effort: "low" }));
-    expect(savedChoice("codex")).toEqual({ model: null, effort: "low" });
+  it("remembers each model's effort for each project and agent", () => {
+    localStorage.clear();
+    saveEffort("key-app", "claude", "opus", "medium");
+    saveEffort("key-app", "claude", "haiku", "xhigh");
+    expect(savedEffort("key-app", "claude", "opus")).toBe("medium");
+    expect(savedEffort("key-app", "claude", "haiku")).toBe("xhigh");
+    // Another project, another agent, and the CLI's default model each have their own.
+    expect(savedEffort("key-site", "claude", "opus")).toBeNull();
+    expect(savedEffort("key-app", "codex", "opus")).toBeNull();
+    expect(savedEffort("key-app", "claude", null)).toBeNull();
+    // Default effort forgets the saved one.
+    saveEffort("key-app", "claude", "opus", null);
+    expect(savedEffort("key-app", "claude", "opus")).toBeNull();
+    localStorage.clear();
+  });
+
+  it("remembers the model for each project and agent, including the CLI's default", () => {
+    localStorage.clear();
+    expect(savedModel("key-app", "claude")).toBeNull();
+    saveModel("key-app", "claude", "haiku");
+    saveModel("key-site", "claude", "opus");
+    expect(savedModel("key-app", "claude")).toBe("haiku");
+    expect(savedModel("key-site", "claude")).toBe("opus");
+    expect(savedModel("key-app", "codex")).toBeNull();
+    saveModel("key-app", "claude", null);
+    expect(savedModel("key-app", "claude")).toBeNull();
+    localStorage.clear();
+  });
+
+  it("gives a picked model its own effort in the project, not the previous model's", () => {
+    localStorage.clear();
+    const opusFull: ModelOption = { id: "opus", label: "Opus", efforts: ["medium", "xhigh"], isDefault: false };
+    const haikuFull: ModelOption = { id: "haiku", label: "Haiku", efforts: ["low", "xhigh"], isDefault: false };
+    const models = [opusFull, haikuFull];
+
+    // A model's first use in a project starts at Default effort.
+    expect(choiceForModel("key-app", "claude", "opus", models)).toEqual({ model: "opus", effort: null });
+    saveEffort("key-app", "claude", "opus", "medium");
+    expect(choiceForModel("key-app", "claude", "haiku", models)).toEqual({ model: "haiku", effort: null });
+    saveEffort("key-app", "claude", "haiku", "xhigh");
+    // Back to Opus: its medium is still there.
+    expect(choiceForModel("key-app", "claude", "opus", models)).toEqual({ model: "opus", effort: "medium" });
+    // A saved effort the model no longer offers reads as Default.
+    saveEffort("key-app", "claude", "opus", "gone");
+    expect(choiceForModel("key-app", "claude", "opus", models)).toEqual({ model: "opus", effort: null });
+    localStorage.clear();
+  });
+
+  it("starts a chat on the project's last model with that model's effort", () => {
+    localStorage.clear();
+    const opusFull: ModelOption = { id: "opus", label: "Opus", efforts: ["medium", "xhigh"], isDefault: false };
+    const haikuFull: ModelOption = { id: "haiku", label: "Haiku", efforts: ["low", "xhigh"], isDefault: false };
+    const models = [opusFull, haikuFull];
+    saveEffort("key-app", "claude", "opus", "medium");
+    saveEffort("key-app", "claude", "haiku", "xhigh");
+    saveModel("key-app", "claude", "haiku");
+    expect(startingChoice("key-app", "claude", models)).toEqual({ model: "haiku", effort: "xhigh" });
+    // A project with no saved model starts on the CLI's default.
+    expect(startingChoice("key-site", "claude", models)).toEqual({ model: null, effort: null });
+    // Until the model list loads, the chat starts on the CLI's default.
+    expect(startingChoice("key-app", "claude", [])).toEqual({ model: null, effort: null });
     localStorage.clear();
   });
 
