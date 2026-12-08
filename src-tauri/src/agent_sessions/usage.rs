@@ -8,11 +8,14 @@
 //! - Claude Code answers the `get_usage` control request with
 //!   `rate_limits.limits`, a graded list of every limit, beside the raw
 //!   windows (`five_hour`, `seven_day` and so on). `get_context_usage`
-//!   answers with `totalTokens` and `maxTokens`.
+//!   answers with `totalTokens`, `maxTokens` and `categories`, one entry
+//!   per part of the context, such as the system prompt or skills.
 //! - Codex answers `account/rateLimits/read`, and sends
 //!   `account/rateLimits/updated`, with one snapshot per limit id. Each has
 //!   a `primary` and `secondary` window. `thread/tokenUsage/updated` carries
-//!   the last turn's tokens and the model's context window.
+//!   the last turn's tokens and the model's context window. Codex does not
+//!   say what fills the context, so its parts are the last turn's cached
+//!   input, new input and output.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -81,11 +84,40 @@ impl UsageLimit {
 }
 
 /// How full the session's context window is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextUsage {
     pub used_tokens: u64,
     pub max_tokens: u64,
+    /// What the used tokens are made of, in the order the CLI gave them.
+    /// Empty when the CLI gave no breakdown. Free space is not a part: it
+    /// is `max_tokens` minus `used_tokens`.
+    pub parts: Vec<ContextPart>,
+    /// The token count at which the CLI compacts the conversation, when it
+    /// compacts on its own.
+    pub auto_compact_at: Option<u64>,
+}
+
+/// One part of the context, such as "System tools" or "Messages".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextPart {
+    /// The name the CLI gave the part, shown as it arrives.
+    pub label: String,
+    pub tokens: u64,
+    pub kind: ContextPartKind,
+}
+
+/// How a part counts against the context window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ContextPartKind {
+    /// In the context now.
+    Used,
+    /// Available to load, such as deferred tools. Not in the context yet.
+    Deferred,
+    /// Kept free by the CLI, such as the space it reserves for compacting.
+    Reserved,
 }
 
 /// The plan name and limits from Claude's `get_usage` reply. `None` when
@@ -152,7 +184,33 @@ fn claude_windows(rate_limits: &Value) -> Vec<UsageLimit> {
 
 /// The context use from Claude's `get_context_usage` reply.
 pub fn claude_context(response: &Value) -> Option<ContextUsage> {
-    context(response.get("totalTokens")?.as_u64()?, response.get("maxTokens")?.as_u64()?)
+    let mut usage = context(response.get("totalTokens")?.as_u64()?, response.get("maxTokens")?.as_u64()?)?;
+    usage.parts = response
+        .get("categories")
+        .and_then(Value::as_array)
+        .map(|categories| categories.iter().filter_map(claude_part).collect())
+        .unwrap_or_default();
+    let auto_compact = response.get("isAutoCompactEnabled").and_then(Value::as_bool) == Some(true);
+    usage.auto_compact_at = auto_compact
+        .then(|| response.get("autoCompactThreshold").and_then(Value::as_u64))
+        .flatten()
+        .filter(|threshold| *threshold > 0);
+    Some(usage)
+}
+
+/// One of Claude's context categories. Free space is skipped, since the
+/// UI works it out. An entry of a kind Automatic does not know is skipped
+/// too, so a new kind never shows as a wrong number.
+fn claude_part(category: &Value) -> Option<ContextPart> {
+    let kind = match str_at(category, "kind")? {
+        "used" => ContextPartKind::Used,
+        "deferred" => ContextPartKind::Deferred,
+        "buffer" => ContextPartKind::Reserved,
+        _ => return None,
+    };
+    let label = str_at(category, "name").filter(|name| !name.is_empty())?.to_string();
+    let tokens = category.get("tokens")?.as_u64()?;
+    Some(ContextPart { label, tokens, kind })
 }
 
 /// The limits in one Codex rate limit snapshot. Codex's main limit id is
@@ -194,14 +252,43 @@ pub fn codex_plan(snapshot: &Value) -> Option<String> {
 /// is what the next turn starts from.
 pub fn codex_context(params: &Value) -> Option<ContextUsage> {
     let usage = params.get("tokenUsage")?;
-    context(
-        usage.pointer("/last/totalTokens")?.as_u64()?,
-        usage.get("modelContextWindow")?.as_u64()?,
-    )
+    let last = usage.get("last")?;
+    let mut context = context(last.get("totalTokens")?.as_u64()?, usage.get("modelContextWindow")?.as_u64()?)?;
+    context.parts = codex_parts(last);
+    Some(context)
+}
+
+/// The last turn's tokens as cached input, new input and output. Codex
+/// counts cached input inside input, and reasoning inside output, so these
+/// three add up to the total. Empty when a count is missing or the counts
+/// do not add up, rather than show parts that disagree with the total.
+fn codex_parts(last: &Value) -> Vec<ContextPart> {
+    let count = |key: &str| last.get(key).and_then(Value::as_u64);
+    let (Some(input), Some(cached), Some(output), Some(total)) =
+        (count("inputTokens"), count("cachedInputTokens"), count("outputTokens"), count("totalTokens"))
+    else {
+        return Vec::new();
+    };
+    if cached > input || input.checked_add(output) != Some(total) {
+        return Vec::new();
+    }
+    [("Cached input", cached), ("New input", input - cached), ("Output", output)]
+        .into_iter()
+        .map(|(label, tokens)| ContextPart {
+            label: label.to_string(),
+            tokens,
+            kind: ContextPartKind::Used,
+        })
+        .collect()
 }
 
 fn context(used_tokens: u64, max_tokens: u64) -> Option<ContextUsage> {
-    (max_tokens > 0).then_some(ContextUsage { used_tokens, max_tokens })
+    (max_tokens > 0).then_some(ContextUsage {
+        used_tokens,
+        max_tokens,
+        parts: Vec::new(),
+        auto_compact_at: None,
+    })
 }
 
 /// "5-hour", "Weekly" and so on, from a window length in minutes.
@@ -332,17 +419,78 @@ mod tests {
         assert_eq!(UsageLimit::new("A".into(), 140.0, None, None).percent, 100.0);
     }
 
+    fn part(label: &str, tokens: u64, kind: ContextPartKind) -> ContextPart {
+        ContextPart {
+            label: label.into(),
+            tokens,
+            kind,
+        }
+    }
+
+    /// A `get_context_usage` reply recorded from Claude Code 2.1.332, cut
+    /// to the fields read here and a few beside them.
+    fn claude_context_reply() -> Value {
+        json!({
+            "categories": [
+                { "id": "system_prompt", "name": "System prompt", "tokens": 2994, "color": "promptBorder", "kind": "used" },
+                { "id": "system_tools", "name": "System tools", "tokens": 22544, "color": "inactive", "kind": "used" },
+                { "id": "mcp_tools_deferred", "name": "MCP tools (deferred)", "tokens": 585, "color": "inactive",
+                  "isDeferred": true, "kind": "deferred" },
+                { "id": "skills", "name": "Skills", "tokens": 9969, "color": "warning", "kind": "used" },
+                { "id": "messages", "name": "Messages", "tokens": 1678, "color": "purple_FOR_SUBAGENTS_ONLY", "kind": "used" },
+                { "id": "autocompact_buffer", "name": "Autocompact buffer", "tokens": 33000, "color": "inactive", "kind": "buffer" },
+                { "id": "free_space", "name": "Free space", "tokens": 928490, "color": "promptBorder", "kind": "free" }
+            ],
+            "totalTokens": 38510, "maxTokens": 1000000, "rawMaxTokens": 1000000, "percentage": 4,
+            "autoCompactThreshold": 967000, "isAutoCompactEnabled": true, "gridRows": []
+        })
+    }
+
     #[test]
-    fn claude_context_reads_totals() {
-        let response = json!({ "totalTokens": 62678, "maxTokens": 1000000, "percentage": 6 });
+    fn claude_context_reads_totals_parts_and_threshold() {
         assert_eq!(
-            claude_context(&response),
+            claude_context(&claude_context_reply()),
             Some(ContextUsage {
-                used_tokens: 62678,
-                max_tokens: 1000000
+                used_tokens: 38510,
+                max_tokens: 1000000,
+                parts: vec![
+                    part("System prompt", 2994, ContextPartKind::Used),
+                    part("System tools", 22544, ContextPartKind::Used),
+                    part("MCP tools (deferred)", 585, ContextPartKind::Deferred),
+                    part("Skills", 9969, ContextPartKind::Used),
+                    part("Messages", 1678, ContextPartKind::Used),
+                    part("Autocompact buffer", 33000, ContextPartKind::Reserved),
+                ],
+                auto_compact_at: Some(967000),
             })
         );
         assert_eq!(claude_context(&json!({ "totalTokens": 1, "maxTokens": 0 })), None);
+    }
+
+    #[test]
+    fn claude_context_without_categories_keeps_the_totals() {
+        let usage = claude_context(&json!({ "totalTokens": 62678, "maxTokens": 1000000, "percentage": 6 })).unwrap();
+        assert_eq!((usage.used_tokens, usage.max_tokens), (62678, 1000000));
+        assert!(usage.parts.is_empty());
+        assert_eq!(usage.auto_compact_at, None);
+    }
+
+    #[test]
+    fn claude_context_skips_unknown_and_broken_categories() {
+        let reply = json!({
+            "totalTokens": 10, "maxTokens": 100,
+            "autoCompactThreshold": 90, "isAutoCompactEnabled": false,
+            "categories": [
+                { "name": "Pinned", "tokens": 5, "kind": "pinned" },
+                { "name": "No kind", "tokens": 5 },
+                { "name": "", "tokens": 5, "kind": "used" },
+                { "name": "No tokens", "kind": "used" },
+                { "name": "Messages", "tokens": 10, "kind": "used" }
+            ]
+        });
+        let usage = claude_context(&reply).unwrap();
+        assert_eq!(usage.parts, vec![part("Messages", 10, ContextPartKind::Used)]);
+        assert_eq!(usage.auto_compact_at, None, "auto-compact is off");
     }
 
     /// A rate limit snapshot recorded from Codex CLI 0.172.0.
@@ -404,16 +552,34 @@ mod tests {
     fn codex_context_reads_the_last_turn() {
         let params = json!({ "tokenUsage": {
             "total": { "totalTokens": 37690 },
-            "last": { "totalTokens": 18876 },
+            "last": { "inputTokens": 18000, "cachedInputTokens": 15000, "cacheWriteInputTokens": 0,
+                      "outputTokens": 876, "reasoningOutputTokens": 300, "totalTokens": 18876 },
             "modelContextWindow": 258400
         } });
         assert_eq!(
             codex_context(&params),
             Some(ContextUsage {
                 used_tokens: 18876,
-                max_tokens: 258400
+                max_tokens: 258400,
+                parts: vec![
+                    part("Cached input", 15000, ContextPartKind::Used),
+                    part("New input", 3000, ContextPartKind::Used),
+                    part("Output", 876, ContextPartKind::Used),
+                ],
+                auto_compact_at: None,
             })
         );
         assert_eq!(codex_context(&json!({ "tokenUsage": { "last": { "totalTokens": 1 }, "modelContextWindow": null } })), None);
+    }
+
+    #[test]
+    fn codex_context_drops_parts_that_disagree_with_the_total() {
+        let params = |last: Value| json!({ "tokenUsage": { "last": last, "modelContextWindow": 100 } });
+        let missing = codex_context(&params(json!({ "totalTokens": 10 }))).unwrap();
+        assert_eq!((missing.used_tokens, missing.parts.len()), (10, 0));
+        let wrong_sum = params(json!({ "inputTokens": 5, "cachedInputTokens": 1, "outputTokens": 1, "totalTokens": 10 }));
+        assert!(codex_context(&wrong_sum).unwrap().parts.is_empty());
+        let too_cached = params(json!({ "inputTokens": 5, "cachedInputTokens": 6, "outputTokens": 5, "totalTokens": 10 }));
+        assert!(codex_context(&too_cached).unwrap().parts.is_empty());
     }
 }

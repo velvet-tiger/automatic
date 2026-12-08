@@ -13,6 +13,10 @@ import {
   type Question,
   type SessionSummary,
   contextPercent,
+  contextSegments,
+  deferredParts,
+  formatTokens,
+  type ContextUsage,
   resetLabel,
   severityOf,
   effortLabel,
@@ -137,9 +141,9 @@ describe("applyEvent", () => {
     const weekly = { label: "Weekly", percent: 84, resetsAt: 1, severity: "warning" as const };
     const view = replay([
       { type: "usageUpdated", plan: "Max", limits: [weekly], context: null },
-      { type: "usageUpdated", plan: null, limits: null, context: { usedTokens: 5, maxTokens: 10 } },
+      { type: "usageUpdated", plan: null, limits: null, context: bare(5, 10) },
     ]);
-    expect(view.usage).toEqual({ plan: "Max", limits: [weekly], context: { usedTokens: 5, maxTokens: 10 } });
+    expect(view.usage).toEqual({ plan: "Max", limits: [weekly], context: bare(5, 10) });
     expect(view.entries).toEqual([]);
     expect(applyEvent(view, { type: "exited", code: 0 }).usage).toBeNull();
     expect(EMPTY_SESSION.usage).toBeNull();
@@ -164,9 +168,48 @@ describe("applyEvent", () => {
 
 describe("usage display", () => {
   it("grades context use like the CLI grades limits", () => {
-    expect(contextPercent({ usedTokens: 50, maxTokens: 200 })).toBe(25);
-    expect(contextPercent({ usedTokens: 1, maxTokens: 0 })).toBe(0);
+    expect(contextPercent(bare(50, 200))).toBe(25);
+    expect(contextPercent(bare(1, 0))).toBe(0);
     expect([10, 75, 90].map(severityOf)).toEqual(["normal", "warning", "danger"]);
+  });
+
+  it("splits the context window into parts, reserved space and free space", () => {
+    const context: ContextUsage = {
+      usedTokens: 300,
+      maxTokens: 1000,
+      autoCompactAt: 900,
+      parts: [
+        { label: "System tools", tokens: 200, kind: "used" },
+        { label: "MCP tools (deferred)", tokens: 50, kind: "deferred" },
+        { label: "Autocompact buffer", tokens: 100, kind: "reserved" },
+        { label: "Messages", tokens: 100, kind: "used" },
+      ],
+    };
+    expect(contextSegments(context).map((s) => [s.label, s.tokens, s.percent])).toEqual([
+      ["System tools", 200, 20],
+      ["Messages", 100, 10],
+      ["Autocompact buffer", 100, 10],
+      ["Free space", 600, 60],
+    ]);
+    expect(new Set(contextSegments(context).map((s) => s.barClass)).size).toBe(4);
+    expect(deferredParts(context).map((p) => p.label)).toEqual(["MCP tools (deferred)"]);
+  });
+
+  it("has no segments without a breakdown, and never negative free space", () => {
+    expect(contextSegments(bare(5, 10))).toEqual([]);
+    const over: ContextUsage = { ...bare(990, 1000), parts: [{ label: "Buffer", tokens: 50, kind: "reserved" }] };
+    expect(contextSegments(over)[1]).toMatchObject({ label: "Free space", tokens: 0, percent: 0 });
+  });
+
+  it("shortens token counts", () => {
+    expect([950, 1000, 12_340, 201_500, 1_000_000, 1_250_000].map(formatTokens)).toEqual([
+      "950",
+      "1K",
+      "12.3K",
+      "201.5K",
+      "1M",
+      "1.3M",
+    ]);
   });
 
   it("labels reset times by how far away they are", () => {
@@ -481,3 +524,8 @@ describe("model switch confirmation", () => {
     expect(hasConversation(replay([{ type: "userPrompt", text: "hi" }]))).toBe(true);
   });
 });
+
+/** A context use with no breakdown. */
+function bare(usedTokens: number, maxTokens: number): ContextUsage {
+  return { usedTokens, maxTokens, parts: [], autoCompactAt: null };
+}

@@ -164,10 +164,95 @@ export interface UsageLimit {
   severity: UsageSeverity;
 }
 
+/** How a context part counts against the window. Mirrors `ContextPartKind` in `usage.rs`. */
+export type ContextPartKind = "used" | "deferred" | "reserved";
+
+/** One part of the context, such as "Skills". Mirrors `ContextPart` in `usage.rs`. */
+export interface ContextPart {
+  /** The name the CLI gave the part. */
+  label: string;
+  tokens: number;
+  kind: ContextPartKind;
+}
+
 /** How full the context window is. Mirrors `ContextUsage` in `usage.rs`. */
 export interface ContextUsage {
   usedTokens: number;
   maxTokens: number;
+  /** What the used tokens are made of. Empty when the CLI gave no breakdown. */
+  parts: ContextPart[];
+  /** The token count at which the CLI compacts on its own. */
+  autoCompactAt: number | null;
+}
+
+/** One segment of the context bar, with its share of the whole window. */
+export interface ContextSegment {
+  label: string;
+  tokens: number;
+  /** 0 to 100, of `maxTokens`. */
+  percent: number;
+  /** A fill class from the chart palette, or a muted one for reserved and free space. */
+  barClass: string;
+}
+
+/** The chart palette from the theme, used in turn for the parts in the context. */
+const PART_BAR_CLASSES = [
+  "bg-chart-skills",
+  "bg-chart-mcp",
+  "bg-chart-agents",
+  "bg-chart-rules",
+  "bg-chart-commands",
+  "bg-chart-hooks",
+];
+const RESERVED_BAR_CLASS = "bg-text-muted/50";
+const FREE_BAR_CLASS = "bg-text-muted/15";
+
+/**
+ * The context window as bar segments, in order: each part in the context,
+ * then the space the CLI reserves, then free space. Free space is what is
+ * left of the window after the used and reserved tokens. Deferred parts are
+ * not in the context, so they are not segments: see `deferredParts`.
+ * Empty when the CLI gave no breakdown.
+ */
+export function contextSegments(context: ContextUsage): ContextSegment[] {
+  if (context.maxTokens <= 0 || context.parts.length === 0) return [];
+  const share = (tokens: number) => Math.min(100, (tokens / context.maxTokens) * 100);
+  const used = context.parts.filter((part) => part.kind === "used");
+  const reserved = context.parts.filter((part) => part.kind === "reserved");
+  const segments: ContextSegment[] = [
+    ...used.map((part, i) => ({
+      label: part.label,
+      tokens: part.tokens,
+      percent: share(part.tokens),
+      barClass: PART_BAR_CLASSES[i % PART_BAR_CLASSES.length],
+    })),
+    ...reserved.map((part) => ({
+      label: part.label,
+      tokens: part.tokens,
+      percent: share(part.tokens),
+      barClass: RESERVED_BAR_CLASS,
+    })),
+  ];
+  const reservedTokens = reserved.reduce((sum, part) => sum + part.tokens, 0);
+  const free = Math.max(0, context.maxTokens - context.usedTokens - reservedTokens);
+  segments.push({ label: "Free space", tokens: free, percent: share(free), barClass: FREE_BAR_CLASS });
+  return segments;
+}
+
+/** The parts the CLI can load but has not, such as deferred tools. */
+export function deferredParts(context: ContextUsage): ContextPart[] {
+  return context.parts.filter((part) => part.kind === "deferred");
+}
+
+/** A token count in short form: 950, 12.3K, 1.2M. */
+export function formatTokens(tokens: number): string {
+  if (tokens >= 1_000_000) return `${trimZero((tokens / 1_000_000).toFixed(1))}M`;
+  if (tokens >= 1_000) return `${trimZero((tokens / 1_000).toFixed(1))}K`;
+  return String(tokens);
+}
+
+function trimZero(text: string): string {
+  return text.endsWith(".0") ? text.slice(0, -2) : text;
 }
 
 /** What the CLI last reported about the user's plan and the context. */

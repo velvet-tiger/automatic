@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import {
   contextPercent,
+  contextSegments,
+  deferredParts,
+  formatTokens,
   resetLabel,
   severityBarClass,
   severityOf,
   severityTextClass,
+  type ContextUsage,
   type SessionUsage,
   type UsageSeverity,
 } from "../../../lib/agentSessions";
@@ -13,7 +17,7 @@ import {
  * The plan limits and context use of a running session, as small bars that
  * sit above the message box on the right. Clicking them opens the full
  * list above the bars, never over the message box: the plan, each limit
- * with its reset time, and the context tokens.
+ * with its reset time, and the context tokens with what fills them.
  * Shows nothing until the agent reports usage.
  */
 export default function UsageBars({ usage }: { usage: SessionUsage | null }) {
@@ -72,13 +76,14 @@ export default function UsageBars({ usage }: { usage: SessionUsage | null }) {
             ))}
           </ul>
           {usage.context && (
-            <div
-              className={`flex items-baseline justify-between gap-3 ${usage.limits.length > 0 ? "mt-2 pt-2 border-t border-border-strong/40" : ""}`}
-            >
-              <span className="text-text-base">Context</span>
-              <span className="text-text-muted text-right">
-                {usage.context.usedTokens.toLocaleString()} of {usage.context.maxTokens.toLocaleString()} tokens
-              </span>
+            <div className={usage.limits.length > 0 ? "mt-2 pt-2 border-t border-border-strong/40" : ""}>
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="text-text-base">Context</span>
+                <span className="text-text-muted text-right">
+                  {usage.context.usedTokens.toLocaleString()} of {usage.context.maxTokens.toLocaleString()} tokens
+                </span>
+              </div>
+              <ContextBreakdown context={usage.context} />
             </div>
           )}
         </div>
@@ -99,4 +104,64 @@ function Meter({ label, percent, severity }: { label: string; percent: number; s
       {Math.round(percent)}%
     </span>
   );
+}
+
+/**
+ * What fills the context: a stacked bar, a row per part with its tokens and
+ * share of the window, the parts the agent can load but has not, and when
+ * the agent compacts. Shows only what the agent reported.
+ */
+function ContextBreakdown({ context }: { context: ContextUsage }) {
+  const segments = contextSegments(context);
+  const deferred = deferredParts(context);
+  if (segments.length === 0 && context.autoCompactAt === null) return null;
+  return (
+    <div className="mt-2 space-y-2">
+      {segments.length > 0 && (
+        <>
+          <div className="flex h-1.5 rounded-sm overflow-hidden bg-text-muted/15" aria-hidden="true">
+            {segments.map((segment, i) => (
+              // Width is the live share, so it cannot be a fixed utility class.
+              <span key={`${i}-${segment.label}`} className={`h-full ${segment.barClass}`} style={{ width: `${segment.percent}%` }} />
+            ))}
+          </div>
+          <ul className="space-y-1">
+            {segments.map((segment, i) => (
+              <li key={`${i}-${segment.label}`} className="flex items-center justify-between gap-3">
+                <span className="flex items-center gap-1.5 min-w-0 text-text-base">
+                  <span className={`shrink-0 w-2 h-2 rounded-sm ${segment.barClass}`} aria-hidden="true" />
+                  <span className="truncate">{segment.label}</span>
+                </span>
+                <span className="shrink-0 text-text-muted tabular-nums">
+                  {formatTokens(segment.tokens)} · {percentLabel(segment.percent)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {deferred.length > 0 && (
+        <div>
+          <p className="text-text-muted">Not loaded</p>
+          <ul className="mt-1 space-y-1">
+            {deferred.map((part, i) => (
+              <li key={`${i}-${part.label}`} className="flex items-center justify-between gap-3 text-text-muted">
+                <span className="truncate">{part.label}</span>
+                <span className="shrink-0 tabular-nums">{formatTokens(part.tokens)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {context.autoCompactAt !== null && (
+        <p className="text-text-muted">Compacts automatically at {formatTokens(context.autoCompactAt)} tokens</p>
+      )}
+    </div>
+  );
+}
+
+/** A share of the window: "12.4%", or "<0.1%" for a part too small to round. */
+function percentLabel(percent: number): string {
+  if (percent > 0 && percent < 0.1) return "<0.1%";
+  return `${percent.toFixed(1)}%`;
 }
