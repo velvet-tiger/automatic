@@ -242,7 +242,7 @@ pub async fn agent_session_resume(
         .agent_session_id
         .clone()
         .ok_or("This session ended before the agent started, so there is nothing to resume")?;
-    launch(&app, &sessions, record, Some(resume), None).await
+    launch(&app, &sessions, record, Some(resume), Some(SessionEvent::Resumed)).await
 }
 
 /// How long a switch waits for the old agent to stop.

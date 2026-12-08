@@ -184,6 +184,23 @@ describe("applyEvent", () => {
     expect(view.permissions).toEqual([]);
     expect(view.exited).toBe(true);
   });
+
+  it("clears the ended state on resume, before the CLI reports its start", () => {
+    const ended = replay([{ type: "exited", code: 0 }]);
+    expect(ended.exited).toBe(true);
+    const resumed = applyEvent(ended, { type: "resumed" });
+    expect(resumed.exited).toBe(false);
+    expect(resumed.entries[resumed.entries.length - 1]).toMatchObject({
+      kind: "notice",
+      tone: "info",
+      text: "Resumed this session.",
+    });
+  });
+
+  it("clears the ended state when the app resumes a session after a restart", () => {
+    const view = replay([{ type: "exited", code: 0 }, { type: "resumedAfterRestart" }]);
+    expect(view.exited).toBe(false);
+  });
 });
 
 describe("usage display", () => {
