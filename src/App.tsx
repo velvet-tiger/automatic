@@ -33,6 +33,8 @@ import AgentSessions from "./pages/utilities/AgentSessions";
 import { AgentSessionsProvider } from "./pages/utilities/agent-sessions/AgentSessionsProvider";
 import SessionList from "./pages/utilities/agent-sessions/SessionList";
 import ProjectColumn from "./pages/utilities/agent-sessions/ProjectColumn";
+import { useAgentSessions } from "./pages/utilities/agent-sessions/AgentSessionsProvider";
+import { useNewSessionShortcut } from "./pages/utilities/agent-sessions/useNewSessionShortcut";
 import Recommendations from "./pages/Recommendations";
 import Settings from "./pages/Settings";
 import Library from "./pages/library/Library";
@@ -122,6 +124,20 @@ function AnalyticsBootstrap() {
     boot();
   }, [isLoaded, userId]);
 
+  return null;
+}
+
+/**
+ * Starts a new agent session on ⌘N (Ctrl+N off macOS) while `enabled`.
+ * It does what the sidebar's "New session" button does. Rendered inside
+ * AgentSessionsProvider so it can reach `showNew`.
+ */
+function NewSessionShortcut({ enabled, onShowSessions }: { enabled: boolean; onShowSessions: () => void }) {
+  const { showNew } = useAgentSessions();
+  useNewSessionShortcut(enabled, () => {
+    onShowSessions();
+    showNew();
+  });
   return null;
 }
 
@@ -493,6 +509,10 @@ function App() {
     <ProfileProvider>
     <AgentSessionsProvider active={agentSessionsEnabled === true && activeSection === "sessions" && activeTab === "agent-sessions"}>
     <AnalyticsBootstrap />
+    <NewSessionShortcut
+      enabled={agentSessionsEnabled === true && activeSection === "sessions"}
+      onShowSessions={() => handleTabClick("agent-sessions")}
+    />
     {showWizard === true && (
       <FirstRunWizard
         onComplete={handleWizardComplete}
