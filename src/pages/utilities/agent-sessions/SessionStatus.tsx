@@ -6,7 +6,7 @@ import { attentionLabel, whenLabel, type SessionSummary } from "../../../lib/age
  * then how long ago it last changed.
  *
  * - Needs you: an amber dot and "Question" or "Approval needed".
- * - Working: a pulsing green dot.
+ * - Working: a pulsing blue dot.
  * - Waiting: a green dot and when the last turn ended.
  * - Not running: when it was last used.
  */
@@ -37,7 +37,7 @@ function Dot({ session }: { session: SessionSummary }) {
   }
   if (session.activity === "working") {
     return (
-      <span className="text-success mr-1 animate-pulse" aria-hidden="true">
+      <span className="text-brand mr-1 animate-pulse" aria-hidden="true">
         ●
       </span>
     );
