@@ -12,12 +12,13 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::agent_sessions::attachments::{self, OfferedFiles};
 use crate::agent_sessions::choice::{self, ModelChoice, ModelOption};
-use crate::agent_sessions::activity::SessionActivity;
+use crate::agent_sessions::activity::{Attention, SessionActivity};
 use crate::agent_sessions::events::{Answers, SessionEvent};
 use crate::agent_sessions::handover::{handover_text, HANDOVER_LIMIT};
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::model_list;
-use crate::agent_sessions::registry::{self, Emit, SessionRegistry};
+use crate::agent_sessions::notice::{notice_for, Notice};
+use crate::agent_sessions::registry::{self, AttentionSink, Emit, SessionRegistry};
 use crate::agent_sessions::session::SessionCommand;
 use crate::agent_sessions::setup::{self, AgentSetup};
 use crate::agent_sessions::transcript::{Recorder, SavedEvent, SessionRecord, TranscriptStore};
@@ -398,6 +399,7 @@ async fn launch(
     })
     .await
     .map_err(|e| format!("could not prepare the agent: {}", e))??;
+    let on_attention = attention_notifier(app);
     let app = app.clone();
     let emit: Emit = Arc::new(move |session_id: &str, seq: u64, event: SessionEvent| {
         if let Err(e) = app.emit(SESSION_EVENT, SessionEventPayload { session_id, seq, event }) {
@@ -405,7 +407,7 @@ async fn launch(
         }
     });
     let sink = registry::recording_sink(Arc::new(recorder), emit);
-    if let Err(e) = sessions.start(kind, &spec, &id, Arc::clone(&sink)) {
+    if let Err(e) = sessions.start(kind, &spec, &id, Arc::clone(&sink), on_attention) {
         // Another start of this session won the race. It is running, so
         // its record must stay live.
         if sessions.is_running(&id) {
@@ -427,6 +429,75 @@ async fn launch(
         sink(&id, notice);
     }
     Ok(())
+}
+
+/// An [`AttentionSink`] that shows a system notification when a session
+/// starts to wait for the user. It stays quiet when the user turned
+/// notifications off, or when Automatic's window has focus.
+fn attention_notifier(app: &AppHandle) -> AttentionSink {
+    let app = app.clone();
+    Arc::new(move |session_id: &str, attention: Attention| {
+        let app = app.clone();
+        let session_id = session_id.to_string();
+        // Reads settings and the session record, so keep it off the
+        // session's own task.
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(e) = notify_attention(&app, &session_id, attention) {
+                eprintln!("[automatic] could not notify about agent session {}: {}", session_id, e);
+            }
+        });
+    })
+}
+
+/// Show the notification for `attention` in session `session_id`, unless
+/// the user turned notifications off or is looking at Automatic.
+fn notify_attention(app: &AppHandle, session_id: &str, attention: Attention) -> Result<(), String> {
+    if !crate::core::read_settings()?.session_notifications_enabled {
+        return Ok(());
+    }
+    if main_window_focused(app)? {
+        return Ok(());
+    }
+    let record = TranscriptStore::default_location()?.load_record(session_id)?;
+    let Notice { title, body } = notice_for(
+        attention,
+        record.agent,
+        &project_label(&record),
+        record.worktree_branch.as_deref(),
+    );
+    use tauri_plugin_notification::NotificationExt;
+    app.notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|e| format!("the system refused the notification: {}", e))
+}
+
+/// Whether the main window has focus. A missing window counts as not
+/// focused, so a notification still reaches the user.
+fn main_window_focused(app: &AppHandle) -> Result<bool, String> {
+    match app.get_webview_window("main") {
+        Some(window) => window
+            .is_focused()
+            .map_err(|e| format!("could not tell whether the window has focus: {}", e)),
+        None => Ok(false),
+    }
+}
+
+/// The project's name for a notification. A session whose project is no
+/// longer registered, or whose registry cannot be read, is named by its
+/// folder instead, since the notification must still say where it is.
+fn project_label(record: &SessionRecord) -> String {
+    match crate::core::resolve_registry_entry(&record.project) {
+        Ok(Some(entry)) => return entry.name,
+        Ok(None) => {}
+        Err(e) => eprintln!("[automatic] could not read the project registry for a notification: {}", e),
+    }
+    Path::new(&record.folder)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| record.folder.clone())
 }
 
 /// Every saved session, most recently used first, and whether each is
@@ -709,7 +780,7 @@ mod tests {
             mode: PermissionMode::Ask,
         };
         let registry = SessionRegistry::default();
-        registry.start(AgentKind::Claude, &spec, ID, Arc::new(|_: &str, _: SessionEvent| {})).unwrap();
+        registry.start(AgentKind::Claude, &spec, ID, Arc::new(|_: &str, _: SessionEvent| {}), Arc::new(|_: &str, _| {})).unwrap();
         let err = refuse_if_running(&registry, ID).unwrap_err();
         assert!(err.contains("Stop the session"), "{}", err);
         assert!(refuse_if_running(&registry, "7b1c0f2e-9a4d-4c3e-8f21-5d6e7a8b9c0d").is_ok());

@@ -13,7 +13,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{mpsc, watch};
 
-use super::activity::{Activity, SessionActivity};
+use super::activity::{Activity, Attention, SessionActivity};
 use super::attachments;
 use super::choice::ModelChoice;
 use super::mode::PermissionMode;
@@ -66,6 +66,10 @@ pub fn prepare_launch(
 /// Receives every event of every session, tagged with the session id.
 pub type EventSink = Arc<dyn Fn(&str, SessionEvent) + Send + Sync>;
 
+/// Hears when a session starts to wait for the user, tagged with the
+/// session id. Called after the event went to the [`EventSink`].
+pub type AttentionSink = Arc<dyn Fn(&str, Attention) + Send + Sync>;
+
 struct SessionHandle {
     commands: mpsc::Sender<SessionCommand>,
     pid: Option<u32>,
@@ -116,7 +120,16 @@ pub struct SessionRegistry {
 impl SessionRegistry {
     /// Start the CLI described by `spec` as session `session_id`. Must run
     /// inside a tokio runtime. Refuses an id that is already running.
-    pub fn start(&self, kind: AgentKind, spec: &LaunchSpec, session_id: &str, sink: EventSink) -> Result<(), String> {
+    /// `sink` gets every event. `on_attention` hears when the session starts
+    /// to wait for the user.
+    pub fn start(
+        &self,
+        kind: AgentKind,
+        spec: &LaunchSpec,
+        session_id: &str,
+        sink: EventSink,
+        on_attention: AttentionSink,
+    ) -> Result<(), String> {
         // Held from the check to the insert, so two starts of one id
         // cannot both spawn a CLI.
         let mut live = self.sessions.lock().unwrap();
@@ -174,10 +187,15 @@ impl SessionRegistry {
             // The activity changes before the GUI hears of the event, so a
             // list read on that event already shows the new state.
             let session = run_session(protocol, stdout, stdin, receiver, move |event| {
-                if let Some(handle) = tracked.lock().unwrap().get_mut(&emit_id) {
-                    handle.activity.apply(&event, &now());
+                let attention = tracked
+                    .lock()
+                    .unwrap()
+                    .get_mut(&emit_id)
+                    .and_then(|handle| handle.activity.apply(&event, &now()));
+                emit_sink(&emit_id, event);
+                if let Some(attention) = attention {
+                    on_attention(&emit_id, attention);
                 }
-                emit_sink(&emit_id, event)
             });
             // The CLI can exit while a process it started still holds its
             // output open, so its exit ends the session too.
@@ -410,12 +428,17 @@ mod tests {
         };
         let sink: EventSink = Arc::new(|_: &str, _: SessionEvent| {});
         let registry = SessionRegistry::default();
-        registry.start(AgentKind::Claude, &spec, S1, Arc::clone(&sink)).unwrap();
+        registry.start(AgentKind::Claude, &spec, S1, Arc::clone(&sink), quiet()).unwrap();
 
-        let err = registry.start(AgentKind::Claude, &spec, S1, sink).unwrap_err();
+        let err = registry.start(AgentKind::Claude, &spec, S1, sink, quiet()).unwrap_err();
         assert!(err.contains("already running"), "{}", err);
         assert_eq!(registry.running(), vec![S1.to_string()]);
         registry.send(S1, SessionCommand::Stop).unwrap();
+    }
+
+    /// An attention sink for tests that do not check notifications.
+    fn quiet() -> AttentionSink {
+        Arc::new(|_: &str, _: Attention| {})
     }
 
     fn cat_spec(dir: &Path) -> LaunchSpec {
@@ -435,7 +458,7 @@ mod tests {
         let events = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&events);
         let sink: EventSink = Arc::new(move |_: &str, event: SessionEvent| seen.lock().unwrap().push(event));
-        registry.start(AgentKind::Claude, &cat_spec(dir), S1, sink).unwrap();
+        registry.start(AgentKind::Claude, &cat_spec(dir), S1, sink, quiet()).unwrap();
         events
     }
 

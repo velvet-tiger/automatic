@@ -44,7 +44,9 @@ describe("SettingsWorkspace", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: /Enable agents/ }));
     await waitFor(() => expect(writes()).toHaveLength(1));
     expect(stored).toEqual({ sync_mode: "copy", nvm_enabled: true, agent_sessions_enabled: true });
-    await waitFor(() => expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(true));
+    await waitFor(() =>
+      expect((screen.getByRole("checkbox", { name: /Enable agents/ }) as HTMLInputElement).checked).toBe(true),
+    );
   });
 
   it("shows a failed save and leaves the box as it was", async () => {
@@ -59,7 +61,42 @@ describe("SettingsWorkspace", () => {
 
     fireEvent.click(screen.getByRole("checkbox", { name: /Enable agents/ }));
     expect(await screen.findByText(/Could not save the setting/)).toBeTruthy();
-    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole("checkbox", { name: /Enable agents/ }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("hides the notification switch while agents are off", async () => {
+    mockInvoke({ read_settings: { agent_sessions_enabled: false } });
+    await act(() => loadAgentSessionsEnabled());
+    render(<SettingsWorkspace />);
+    expect(screen.queryByRole("checkbox", { name: /Notify me/ })).toBeNull();
+  });
+
+  it("shows notifications as on when settings.json has no such field", async () => {
+    mockInvoke({ read_settings: { agent_sessions_enabled: true } });
+    await act(() => loadAgentSessionsEnabled());
+    render(<SettingsWorkspace />);
+    const box = (await screen.findByRole("checkbox", { name: /Notify me/ })) as HTMLInputElement;
+    await waitFor(() => expect(box.checked).toBe(true));
+  });
+
+  it("turns notifications off and keeps every other setting", async () => {
+    let stored: Record<string, unknown> = { sync_mode: "copy", agent_sessions_enabled: true };
+    mockInvoke({
+      read_settings: () => stored,
+      write_settings: (args: InvokeArgs) => {
+        stored = (args as { settings: Record<string, unknown> }).settings;
+        return null;
+      },
+    });
+    await act(() => loadAgentSessionsEnabled());
+    render(<SettingsWorkspace />);
+
+    const box = (await screen.findByRole("checkbox", { name: /Notify me/ })) as HTMLInputElement;
+    await waitFor(() => expect(box.disabled).toBe(false));
+    fireEvent.click(box);
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    expect(stored).toEqual({ sync_mode: "copy", agent_sessions_enabled: true, session_notifications_enabled: false });
+    await waitFor(() => expect(box.checked).toBe(false));
   });
 
   it("stays off until the setting is read", () => {

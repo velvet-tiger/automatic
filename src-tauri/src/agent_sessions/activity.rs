@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::events::SessionEvent;
+use super::events::{SessionEvent, TurnStop};
 
 /// What a running session is doing now. The session list ranks Question and
 /// NeedsApproval first, then Waiting, then Working. The declaration order does not set the rank.
@@ -22,6 +22,42 @@ pub enum SessionActivity {
     Working,
     /// No turn is running. The agent waits for the user's next message.
     Waiting,
+}
+
+/// A change in a session that the user should hear about, because the
+/// session now waits for them. The GUI turns it into a system notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attention {
+    /// A turn ran to its end. The agent waits for the next message.
+    TurnFinished,
+    /// A turn ended on an error. The agent waits for the next message.
+    TurnFailed,
+    /// The agent waits for the user to allow or deny an action.
+    NeedsApproval,
+    /// The agent asked the user a question.
+    Question,
+}
+
+/// Whether `event`, which moved a session from `before` to `after`, calls
+/// for the user. Only a change of state counts, so a second request while
+/// one is open, or a session that resumes in Waiting, stays quiet. A turn
+/// the user cancelled stays quiet too: the user is already there.
+pub fn attention_for(before: SessionActivity, after: SessionActivity, event: &SessionEvent) -> Option<Attention> {
+    if before == after {
+        return None;
+    }
+    match (event, after) {
+        (SessionEvent::QuestionAsked { .. }, SessionActivity::Question) => Some(Attention::Question),
+        (SessionEvent::PermissionRequested { .. }, SessionActivity::NeedsApproval) => Some(Attention::NeedsApproval),
+        (SessionEvent::TurnEnded { stop, .. }, SessionActivity::Waiting) if before == SessionActivity::Working => {
+            match stop {
+                TurnStop::Completed => Some(Attention::TurnFinished),
+                TurnStop::Failed => Some(Attention::TurnFailed),
+                TurnStop::Cancelled => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// The open requests and turn state of one running session.
@@ -63,8 +99,9 @@ impl Activity {
         &self.since
     }
 
-    /// Take one event the session emitted at `now`.
-    pub fn apply(&mut self, event: &SessionEvent, now: &str) {
+    /// Take one event the session emitted at `now`. Returns what the user
+    /// should hear about, if the event left the session waiting for them.
+    pub fn apply(&mut self, event: &SessionEvent, now: &str) -> Option<Attention> {
         let before = self.state();
         match event {
             SessionEvent::TurnStarted => self.turn_active = true,
@@ -94,16 +131,17 @@ impl Activity {
             }
             _ => {}
         }
-        if self.state() != before {
+        let after = self.state();
+        if after != before {
             self.since = now.to_string();
         }
+        attention_for(before, after, event)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_sessions::events::TurnStop;
 
     fn permission(id: &str) -> SessionEvent {
         SessionEvent::PermissionRequested {
@@ -166,6 +204,54 @@ mod tests {
         assert_eq!(activity.state(), SessionActivity::Question, "a message question outlives the turn");
         activity.apply(&SessionEvent::Exited { code: Some(0) }, "t7");
         assert_eq!(activity.state(), SessionActivity::Waiting);
+    }
+
+    fn ended(stop: TurnStop) -> SessionEvent {
+        SessionEvent::TurnEnded { stop, message: None }
+    }
+
+    #[test]
+    fn a_finished_turn_calls_for_the_user() {
+        let mut activity = Activity::new("t0");
+        assert_eq!(activity.apply(&SessionEvent::TurnStarted, "t1"), None);
+        assert_eq!(activity.apply(&SessionEvent::MessageChunk { text: "hi".into() }, "t2"), None);
+        assert_eq!(activity.apply(&ended(TurnStop::Completed), "t3"), Some(Attention::TurnFinished));
+    }
+
+    #[test]
+    fn a_failed_turn_calls_for_the_user_and_a_cancelled_one_does_not() {
+        let mut activity = Activity::new("t0");
+        activity.apply(&SessionEvent::TurnStarted, "t1");
+        assert_eq!(activity.apply(&ended(TurnStop::Failed), "t2"), Some(Attention::TurnFailed));
+        activity.apply(&SessionEvent::TurnStarted, "t3");
+        assert_eq!(activity.apply(&ended(TurnStop::Cancelled), "t4"), None);
+    }
+
+    #[test]
+    fn a_new_request_calls_for_the_user_once() {
+        let mut activity = Activity::new("t0");
+        activity.apply(&SessionEvent::TurnStarted, "t1");
+        assert_eq!(activity.apply(&permission("p1"), "t2"), Some(Attention::NeedsApproval));
+        assert_eq!(activity.apply(&permission("p2"), "t3"), None, "already waiting for an approval");
+        assert_eq!(activity.apply(&question("q1"), "t4"), Some(Attention::Question));
+        assert_eq!(activity.apply(&resolved("q1"), "t5"), None, "back to an approval the user already heard of");
+        assert_eq!(activity.apply(&permission("p3"), "t6"), None);
+    }
+
+    #[test]
+    fn an_answered_request_and_the_end_of_its_turn_stay_quiet_while_a_question_is_open() {
+        let mut activity = Activity::new("t0");
+        activity.apply(&SessionEvent::TurnStarted, "t1");
+        activity.apply(&question("q1"), "t2");
+        assert_eq!(activity.apply(&ended(TurnStop::Completed), "t3"), None, "the question is still open");
+    }
+
+    #[test]
+    fn a_resumed_or_ended_session_stays_quiet() {
+        let mut activity = Activity::new("t0");
+        assert_eq!(activity.apply(&ended(TurnStop::Completed), "t1"), None, "no turn was running");
+        activity.apply(&SessionEvent::TurnStarted, "t2");
+        assert_eq!(activity.apply(&SessionEvent::Exited { code: Some(1) }, "t3"), None);
     }
 
     #[test]

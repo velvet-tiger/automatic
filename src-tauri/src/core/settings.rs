@@ -131,6 +131,11 @@ pub struct Settings {
     /// default; the user turns it on in Settings.
     #[serde(default)]
     pub agent_sessions_enabled: bool,
+    /// Whether a system notification tells the user when an agent session
+    /// finishes a turn or waits for them, while Automatic is in the
+    /// background. On by default.
+    #[serde(default = "default_session_notifications_enabled")]
+    pub session_notifications_enabled: bool,
 }
 
 /// Where the folders Claude Code may edit for a project are saved.
@@ -165,6 +170,10 @@ fn default_analytics_enabled() -> bool {
     true
 }
 
+fn default_session_notifications_enabled() -> bool {
+    true
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -188,6 +197,7 @@ impl Default for Settings {
             writable_folders_user_consent: false,
             rules_folder_default: false,
             agent_sessions_enabled: false,
+            session_notifications_enabled: true,
         }
     }
 }
@@ -903,6 +913,20 @@ mod tests {
         s.agent_sessions_enabled = true;
         write_at(dir.path(), &s).expect("write");
         assert!(read_at(dir.path()).expect("read").agent_sessions_enabled);
+    }
+
+    #[test]
+    fn session_notifications_are_on_until_the_user_turns_them_off() {
+        let dir = tmp();
+        // A settings.json from before the toggle has no such field.
+        let raw = r#"{"sync_mode":"symlink","analytics_enabled":true,"wizard_completed":true}"#;
+        fs::write(settings_path(dir.path()), raw).expect("write legacy");
+        assert!(read_at(dir.path()).expect("read").session_notifications_enabled);
+
+        let mut s = Settings::default();
+        s.session_notifications_enabled = false;
+        write_at(dir.path(), &s).expect("write");
+        assert!(!read_at(dir.path()).expect("read").session_notifications_enabled);
     }
 
     #[test]
