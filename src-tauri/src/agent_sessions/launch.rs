@@ -8,7 +8,7 @@ use std::process::Stdio;
 
 use super::choice::ModelChoice;
 use super::mode::PermissionMode;
-use super::{claude, codex, AgentKind};
+use super::{claude, codex, instructions, AgentKind};
 
 /// Variables removed from the CLI's environment.
 ///
@@ -68,6 +68,9 @@ pub fn launch_spec(
             let mut args = claude::claude_args();
             args.push("--permission-mode".into());
             args.push(mode.claude().into());
+            // Sent on resume too: Claude does not keep it with the session.
+            args.push("--append-system-prompt".into());
+            args.push(instructions::QUESTION_INSTRUCTIONS.into());
             if let Some(model) = &choice.model {
                 args.push("--model".into());
                 args.push(model.clone());
@@ -204,6 +207,16 @@ mod tests {
         assert!(args.contains("--setting-sources user,project,local"));
         for key in ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY", "CLAUDECODE"] {
             assert!(spec.removed_env.contains(&key), "{} is removed", key);
+        }
+    }
+
+    #[test]
+    fn claude_spec_asks_for_question_buttons_on_start_and_resume() {
+        let resume = "0b6e4b9e-2f4c-4a8e-9a57-3f1f2d1c7b10";
+        for id in [None, Some(resume)] {
+            let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), id, &ModelChoice::default(), PermissionMode::Ask).unwrap();
+            let at = spec.args.iter().position(|a| a == "--append-system-prompt").expect("the flag is passed");
+            assert_eq!(spec.args[at + 1], instructions::QUESTION_INSTRUCTIONS);
         }
     }
 

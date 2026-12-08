@@ -4,15 +4,18 @@
 //! full protocol exports with `codex app-server generate-json-schema --out
 //! DIR`; `codex --help` marks it experimental. The shapes used here were
 //! recorded from Codex CLI 0.172.0. The fixtures under `fixtures/codex_*`
-//! are those recordings with private data removed.
+//! are those recordings with private data removed. Their `config/read`
+//! reply is written by hand, because a real one holds the user's config.
 //!
 //! The session:
 //! 1. `initialize`, then the `initialized` notification.
 //! 2. `account/read`. A null `account` with `requiresOpenaiAuth` means the
 //!    user is not signed in, and the session stops there.
-//! 3. `thread/start` in the project folder, or `thread/resume` to continue
+//! 3. `config/read` for the project folder, for the user's own developer
+//!    instructions.
+//! 4. `thread/start` in the project folder, or `thread/resume` to continue
 //!    a saved thread. A prompt sent before the thread exists waits for it.
-//! 4. `turn/start` per prompt. `turn/interrupt` cancels. Its `input` is a
+//! 5. `turn/start` per prompt. `turn/interrupt` cancels. Its `input` is a
 //!    `text` item, which lists the path of every attached file's copy,
 //!    then one `{type:"localImage", path}` item per attached image.
 //!    Codex reads the attachments under its own sandbox without asking,
@@ -39,6 +42,13 @@
 //! Every other server request gets an error reply, so Codex never waits on
 //! one.
 //!
+//! Instructions: after `account/read`, `config/read` for the project
+//! folder gives the user's own `developer_instructions`. `thread/start`
+//! and `thread/resume` then send them with Automatic's question
+//! instructions as `developerInstructions`, which replaces the setting.
+//! See [`super::instructions`]. If `config/read` fails, the thread starts
+//! without them, so the user's own setting is never lost.
+//!
 //! In a normal session Codex 0.172.0 does not use `requestUserInput`. It
 //! asks in an `agentMessage` item with `delivery: "async"` and `questions:
 //! [{title, options:[..]}]`, sends no `item/agentMessage/delta` for it,
@@ -53,6 +63,7 @@ use serde_json::{json, Value};
 
 use super::attachments::{self, Attachment};
 use super::choice::ModelChoice;
+use super::instructions;
 use super::events::{
     capped_detail, check_answers, Answers, PermissionOption, Question, QuestionOption, SessionEvent, ToolStatus,
     TurnStop,
@@ -93,6 +104,10 @@ struct OpenQuestion {
     rpc_id: Value,
     questions: Vec<Question>,
 }
+
+/// The id of the `config/read` request. A string, so it never shifts the
+/// numbered requests' ids.
+const CONFIG_REQUEST_ID: &str = "automatic-config-read";
 
 const COMMAND_DECISIONS: &[&str] = &["accept", "acceptForSession", "decline"];
 const FILE_DECISIONS: &[&str] = &["accept", "acceptForSession", "decline"];
@@ -154,6 +169,8 @@ pub struct CodexProtocol {
     /// The id of the open `account/rateLimits/read`. A string, apart from
     /// the numbered requests, so it never shifts their ids.
     rate_limits_request: Option<String>,
+    /// The id of the open `config/read`. A string, for the same reason.
+    config_request: Option<String>,
     /// The latest rate limit snapshot for each limit id. Sorted, so the
     /// limits keep their order between updates.
     rate_limits: BTreeMap<String, Value>,
@@ -189,6 +206,7 @@ impl CodexProtocol {
             sandbox_sent: None,
             sandbox_offered: None,
             rate_limits_request: None,
+            config_request: None,
             rate_limits: BTreeMap::new(),
         }
     }
@@ -236,6 +254,43 @@ impl CodexProtocol {
             "turn/interrupt",
             json!({ "threadId": thread_id, "turnId": turn_id }),
         ))
+    }
+
+    /// The answer to `config/read`: start or resume the thread. With the
+    /// config read, the thread gets the user's own developer instructions
+    /// followed by Automatic's. Without it, the thread gets neither, so a
+    /// failed read never replaces the user's own setting.
+    fn on_config_response(&mut self, message: &Value) -> Step {
+        self.config_request = None;
+        let developer_instructions = message.get("result").map(|result| {
+            let user = result.pointer("/config/developer_instructions").and_then(Value::as_str);
+            instructions::codex_developer_instructions(user)
+        });
+        let cwd = self.cwd.to_string_lossy().into_owned();
+        // Resuming sets the mode again, so a resumed thread runs in the
+        // mode the record holds. Its turns are left out: Automatic shows
+        // its own saved transcript.
+        let codex = self.mode.codex();
+        let mut params = json!({ "cwd": cwd, "approvalPolicy": codex.approval_policy,
+                                 "sandbox": codex.sandbox_mode, "approvalsReviewer": codex.reviewer });
+        if let Some(text) = developer_instructions {
+            params["developerInstructions"] = json!(text);
+        }
+        let method = match &self.resume_thread {
+            Some(thread_id) => {
+                params["threadId"] = json!(thread_id);
+                params["excludeTurns"] = json!(true);
+                "thread/resume"
+            }
+            None => "thread/start",
+        };
+        self.sandbox_sent = Some(codex.sandbox_policy);
+        // No model here: the reply's model and effort are then Codex's own
+        // defaults, which "Default" returns to. Every turn sends the
+        // chosen model.
+        let mut step = Step::send(self.request(Pending::ThreadStart, method, params));
+        step.send.push(self.rate_limits_read());
+        step
     }
 
     /// Ask for the plan limits now, rather than at the first turn's update.
@@ -311,28 +366,10 @@ impl CodexProtocol {
                     events.extend(self.block("Codex is not signed in"));
                     return Step { events, send: Vec::new() };
                 }
+                let id = CONFIG_REQUEST_ID.to_string();
+                self.config_request = Some(id.clone());
                 let cwd = self.cwd.to_string_lossy().into_owned();
-                // Resuming sets the mode again, so a resumed thread runs
-                // in the mode the record holds. Its turns are left out:
-                // Automatic shows its own saved transcript.
-                let codex = self.mode.codex();
-                let mut params = json!({ "cwd": cwd, "approvalPolicy": codex.approval_policy,
-                                         "sandbox": codex.sandbox_mode, "approvalsReviewer": codex.reviewer });
-                let method = match &self.resume_thread {
-                    Some(thread_id) => {
-                        params["threadId"] = json!(thread_id);
-                        params["excludeTurns"] = json!(true);
-                        "thread/resume"
-                    }
-                    None => "thread/start",
-                };
-                self.sandbox_sent = Some(codex.sandbox_policy);
-                // No model here: the reply's model and effort are then
-                // Codex's own defaults, which "Default" returns to. Every
-                // turn sends the chosen model.
-                let mut step = Step::send(self.request(Pending::ThreadStart, method, params));
-                step.send.push(self.rate_limits_read());
-                step
+                Step::send(json!({ "jsonrpc": "2.0", "id": id, "method": "config/read", "params": { "cwd": cwd } }))
             }
             Pending::ThreadStart => {
                 let Some(thread_id) = result.pointer("/thread/id").and_then(Value::as_str) else {
@@ -825,6 +862,9 @@ impl AgentProtocol for CodexProtocol {
                 None if id.as_str().is_some() && id.as_str() == self.rate_limits_request.as_deref() => {
                     self.on_rate_limits_response(message)
                 }
+                None if id.as_str().is_some() && id.as_str() == self.config_request.as_deref() => {
+                    self.on_config_response(message)
+                }
                 None => Step::default(),
             },
             (None, None) => Step::default(),
@@ -1139,9 +1179,10 @@ mod tests {
         let (protocol, events, sent) = replay(include_str!("fixtures/codex_accept.jsonl"), "go");
         assert_eq!(
             methods(&sent),
-            vec!["initialize", "initialized", "account/read", "thread/start", "account/rateLimits/read", "turn/start"]
+            vec!["initialize", "initialized", "account/read", "config/read", "thread/start", "account/rateLimits/read", "turn/start"]
         );
         assert_eq!(sent[3]["params"]["cwd"], "/work/proj");
+        assert_eq!(sent[4]["params"]["cwd"], "/work/proj");
         assert!(matches!(&events[1], SessionEvent::Started { model: Some(_), .. }));
         let permission = events.iter().find_map(|e| match e {
             SessionEvent::PermissionRequested { detail, options, .. } => Some((detail, options)),
@@ -1186,6 +1227,47 @@ mod tests {
                 message: None
             })
         );
+    }
+
+    /// The `config/read` reply, with the user's own developer instructions.
+    fn config_reply(user_instructions: Option<&str>) -> Value {
+        json!({ "id": CONFIG_REQUEST_ID, "result": { "config": { "developer_instructions": user_instructions }, "origins": {} } })
+    }
+
+    /// Answer `account/read` as signed in, then `config/read` with no
+    /// developer instructions. Returns the step that starts the thread.
+    fn signed_in(protocol: &mut CodexProtocol) -> Step {
+        let step = protocol.on_message(&json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } }));
+        assert_eq!(methods(&step.send), vec!["config/read"]);
+        protocol.on_message(&config_reply(None))
+    }
+
+    #[test]
+    fn the_thread_gets_the_users_instructions_then_the_question_instructions() {
+        for resume in [None, Some("thread-9".to_string())] {
+            let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), resume, ModelChoice::default(), PermissionMode::Ask);
+            protocol.start();
+            protocol.on_message(&json!({ "id": 1, "result": {} }));
+            let read = protocol.on_message(&json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } }));
+            assert_eq!(read.send[0]["params"]["cwd"], "/work/proj", "the project's own config layers count");
+            let step = protocol.on_message(&config_reply(Some("Be brief.")));
+            assert_eq!(
+                step.send[0]["params"]["developerInstructions"],
+                instructions::codex_developer_instructions(Some("Be brief."))
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_config_read_starts_the_thread_without_replacing_the_users_instructions() {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        protocol.start();
+        protocol.on_message(&json!({ "id": 1, "result": {} }));
+        protocol.on_message(&json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } }));
+        let step = protocol.on_message(&json!({ "id": CONFIG_REQUEST_ID, "error": { "code": -32601, "message": "unknown method" } }));
+        assert_eq!(methods(&step.send), vec!["thread/start", "account/rateLimits/read"]);
+        assert!(step.send[0]["params"].get("developerInstructions").is_none());
+        assert!(step.events.is_empty(), "the failure is not shown");
     }
 
     #[test]
@@ -1340,7 +1422,7 @@ mod tests {
         let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), Some("thread-9".into()), ModelChoice::default(), PermissionMode::Ask);
         protocol.start();
         protocol.on_message(&json!({ "id": 1, "result": {} }));
-        let step = protocol.on_message(&json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } }));
+        let step = signed_in(&mut protocol);
         assert_eq!(methods(&step.send), vec!["thread/resume", "account/rateLimits/read"]);
         let params = &step.send[0]["params"];
         assert_eq!(params["threadId"], "thread-9");
@@ -1361,7 +1443,7 @@ mod tests {
             let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), resume, choice.clone(), PermissionMode::Ask);
             protocol.start();
             protocol.on_message(&json!({ "id": 1, "result": {} }));
-            let thread = protocol.on_message(&json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } }));
+            let thread = signed_in(&mut protocol);
             assert!(thread.send[0]["params"].get("model").is_none(), "the thread reports Codex's defaults");
             protocol.on_message(&json!({ "id": 3, "result": { "thread": { "id": "thread-9" } } }));
             for text in ["one", "two"] {
@@ -1390,7 +1472,7 @@ mod tests {
         let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), resume.map(str::to_string), ModelChoice::default(), mode);
         protocol.start();
         protocol.on_message(&json!({ "id": 1, "result": {} }));
-        let thread = protocol.on_message(&json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } }));
+        let thread = signed_in(&mut protocol);
         protocol.on_message(&json!({ "id": 3, "result": { "thread": { "id": "t" } } }));
         (protocol, thread.send[0]["params"].clone())
     }
@@ -1462,7 +1544,7 @@ mod tests {
         let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
         protocol.start();
         protocol.on_message(&json!({ "id": 1, "result": {} }));
-        protocol.on_message(&json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } }));
+        signed_in(&mut protocol);
         protocol.on_message(&json!({ "id": 3, "result": { "thread": { "id": "t" }, "model": "gpt-a", "reasoningEffort": "medium" } }));
         protocol
     }
@@ -1789,7 +1871,7 @@ mod tests {
         let mut protocol = CodexProtocol::new(PathBuf::from("/w"), None, ModelChoice::default(), PermissionMode::Ask);
         protocol.start();
         protocol.on_message(&json!({ "id": 1, "result": {} }));
-        let send = protocol.on_message(&json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } })).send;
+        let send = signed_in(&mut protocol).send;
         let read = send.iter().find(|m| m["method"] == "account/rateLimits/read").expect("a rate limit read");
         let window = |percent: u64| json!({ "usedPercent": percent, "windowDurationMins": 300, "resetsAt": 1 });
         let reply = json!({ "id": read["id"], "result": { "rateLimitsByLimitId": {
@@ -1819,7 +1901,7 @@ mod tests {
         let mut protocol = CodexProtocol::new(PathBuf::from("/w"), None, ModelChoice::default(), PermissionMode::Ask);
         protocol.start();
         protocol.on_message(&json!({ "id": 1, "result": {} }));
-        let send = protocol.on_message(&json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } })).send;
+        let send = signed_in(&mut protocol).send;
         let read = send.iter().find(|m| m["method"] == "account/rateLimits/read").unwrap();
         let reply = json!({ "id": read["id"], "error": { "code": -32601, "message": "no" } });
         assert_eq!(protocol.on_message(&reply), Step::default());
