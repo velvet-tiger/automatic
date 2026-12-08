@@ -127,10 +127,19 @@ pub struct CodexProtocol {
     blocked: bool,
     /// The thread to continue, instead of starting one.
     resume_thread: Option<String>,
-    /// The model for the thread and every turn, and the effort for every
-    /// turn. `turn/start` keeps them for later turns too, but sending them
-    /// each time keeps a resumed thread on the same choice.
+    /// The model and effort for every turn. `turn/start` keeps them for
+    /// later turns too, but sending them each time keeps a resumed thread
+    /// on the same choice.
     choice: ModelChoice,
+    /// The model and effort Codex reported when the thread started or
+    /// resumed. A part the user sets back to `None` sends this value,
+    /// because `turn/start` keeps an override for later turns.
+    thread_choice: ModelChoice,
+    /// A `turn/start` has sent a model, so leaving it out no longer
+    /// returns to the thread's own.
+    model_sent: bool,
+    /// A `turn/start` has sent an effort.
+    effort_sent: bool,
     /// The permission mode for the thread and the next turn.
     mode: PermissionMode,
     /// The `sandboxPolicy` type the thread runs with, once known.
@@ -168,6 +177,9 @@ impl CodexProtocol {
             blocked: false,
             resume_thread,
             choice,
+            thread_choice: ModelChoice::default(),
+            model_sent: false,
+            effort_sent: false,
             mode,
             sandbox_sent: None,
             sandbox_offered: None,
@@ -184,11 +196,15 @@ impl CodexProtocol {
 
     fn turn_start(&mut self, thread_id: &str, text: &str) -> Value {
         let mut params = json!({ "threadId": thread_id, "input": [{ "type": "text", "text": text }] });
-        if let Some(model) = &self.choice.model {
+        let model = turn_value(&self.choice.model, &self.thread_choice.model, self.model_sent);
+        if let Some(model) = model {
             params["model"] = json!(model);
+            self.model_sent = true;
         }
-        if let Some(effort) = &self.choice.effort {
+        let effort = turn_value(&self.choice.effort, &self.thread_choice.effort, self.effort_sent);
+        if let Some(effort) = effort {
             params["effort"] = json!(effort);
+            self.effort_sent = true;
         }
         let codex = self.mode.codex();
         params["approvalPolicy"] = json!(codex.approval_policy);
@@ -299,9 +315,9 @@ impl CodexProtocol {
                     None => "thread/start",
                 };
                 self.sandbox_sent = Some(codex.sandbox_policy);
-                if let Some(model) = &self.choice.model {
-                    params["model"] = json!(model);
-                }
+                // No model here: the reply's model and effort are then
+                // Codex's own defaults, which "Default" returns to. Every
+                // turn sends the chosen model.
                 let mut step = Step::send(self.request(Pending::ThreadStart, method, params));
                 step.send.push(self.rate_limits_read());
                 step
@@ -314,6 +330,10 @@ impl CodexProtocol {
                     return Step { events, send: Vec::new() };
                 };
                 self.thread_id = Some(thread_id.to_string());
+                self.thread_choice = ModelChoice {
+                    model: str_at(result, "model").map(str::to_string),
+                    effort: str_at(result, "reasoningEffort").map(str::to_string),
+                };
                 let mut step = Step::event(SessionEvent::Started {
                     agent_session_id: thread_id.to_string(),
                     model: str_at(result, "model").map(str::to_string),
@@ -761,6 +781,21 @@ impl AgentProtocol for CodexProtocol {
         })
     }
 
+    /// Codex reads the model and effort when a turn starts, so the change
+    /// is kept for the next `turn/start` and reported at once.
+    fn set_choice(&mut self, choice: ModelChoice) -> Result<Step, String> {
+        choice.check(AgentKind::Codex)?;
+        if choice == self.choice {
+            return Ok(Step::default());
+        }
+        self.choice = choice;
+        Ok(Step::event(SessionEvent::ChoiceChanged {
+            model: self.choice.model.clone(),
+            effort: self.choice.effort.clone(),
+            next_turn: self.turn_active,
+        }))
+    }
+
     fn on_message(&mut self, message: &Value) -> Step {
         let method = str_at(message, "method");
         let id = message.get("id");
@@ -1039,6 +1074,13 @@ fn turn_ended(turn: &Value) -> SessionEvent {
     SessionEvent::TurnEnded { stop, message }
 }
 
+/// The value a `turn/start` sends for one part of the choice: the user's,
+/// else the thread's own once an override was sent, since Codex keeps an
+/// override for later turns. `None`: leave the field out.
+fn turn_value<'a>(chosen: &'a Option<String>, thread: &'a Option<String>, sent_before: bool) -> Option<&'a String> {
+    chosen.as_ref().or(if sent_before { thread.as_ref() } else { None })
+}
+
 fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
@@ -1262,7 +1304,7 @@ mod tests {
         protocol.start();
         protocol.on_message(&json!({ "id": 1, "result": {} }));
         let step = protocol.on_message(&json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } }));
-        assert_eq!(methods(&step.send), vec!["thread/resume"]);
+        assert_eq!(methods(&step.send), vec!["thread/resume", "account/rateLimits/read"]);
         let params = &step.send[0]["params"];
         assert_eq!(params["threadId"], "thread-9");
         assert_eq!(params["approvalPolicy"], "untrusted");
@@ -1276,14 +1318,14 @@ mod tests {
     }
 
     #[test]
-    fn the_chosen_model_and_effort_reach_the_thread_and_every_turn() {
+    fn the_chosen_model_and_effort_reach_every_turn_but_not_the_thread() {
         let choice = ModelChoice { model: Some("gpt-x".into()), effort: Some("high".into()) };
         for resume in [None, Some("thread-9".to_string())] {
             let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), resume, choice.clone(), PermissionMode::Ask);
             protocol.start();
             protocol.on_message(&json!({ "id": 1, "result": {} }));
             let thread = protocol.on_message(&json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } }));
-            assert_eq!(thread.send[0]["params"]["model"], "gpt-x");
+            assert!(thread.send[0]["params"].get("model").is_none(), "the thread reports Codex's defaults");
             protocol.on_message(&json!({ "id": 3, "result": { "thread": { "id": "thread-9" } } }));
             for text in ["one", "two"] {
                 let turn = protocol.prompt(text).unwrap();
@@ -1372,6 +1414,66 @@ mod tests {
         assert_eq!(turn(&mut protocol, false)["sandboxPolicy"], json!({ "type": "dangerFullAccess" }));
         assert_eq!(turn(&mut protocol, true)["sandboxPolicy"], json!({ "type": "dangerFullAccess" }));
         assert!(turn(&mut protocol, true).get("sandboxPolicy").is_none());
+    }
+
+    fn choice(model: Option<&str>, effort: Option<&str>) -> ModelChoice {
+        ModelChoice { model: model.map(str::to_string), effort: effort.map(str::to_string) }
+    }
+
+    /// A protocol whose thread started on model `gpt-a` at `medium` effort.
+    fn ready_on_gpt_a() -> CodexProtocol {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        protocol.start();
+        protocol.on_message(&json!({ "id": 1, "result": {} }));
+        protocol.on_message(&json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } }));
+        protocol.on_message(&json!({ "id": 3, "result": { "thread": { "id": "t" }, "model": "gpt-a", "reasoningEffort": "medium" } }));
+        protocol
+    }
+
+    #[test]
+    fn a_choice_picked_mid_turn_applies_from_the_next_turn() {
+        let mut protocol = ready_on_gpt_a();
+        assert_eq!(
+            protocol.set_choice(choice(Some("gpt-b"), None)).unwrap().events,
+            vec![SessionEvent::ChoiceChanged { model: Some("gpt-b".into()), effort: None, next_turn: false }]
+        );
+        protocol.prompt("go").unwrap();
+        let step = protocol.set_choice(choice(Some("gpt-b"), Some("high"))).unwrap();
+        assert_eq!(
+            step.events,
+            vec![SessionEvent::ChoiceChanged { model: Some("gpt-b".into()), effort: Some("high".into()), next_turn: true }]
+        );
+        assert!(step.send.is_empty(), "Codex has no mid-turn change");
+        assert_eq!(protocol.set_choice(choice(Some("gpt-b"), Some("high"))).unwrap(), Step::default());
+    }
+
+    #[test]
+    fn a_new_choice_reaches_the_next_turn() {
+        let mut protocol = ready_on_gpt_a();
+        let first = turn(&mut protocol, true);
+        assert!(first.get("model").is_none() && first.get("effort").is_none(), "no override until one is chosen");
+        protocol.set_choice(choice(Some("gpt-b"), Some("high"))).unwrap();
+        let second = turn(&mut protocol, true);
+        assert_eq!((&second["model"], &second["effort"]), (&json!("gpt-b"), &json!("high")));
+    }
+
+    #[test]
+    fn going_back_to_default_sends_the_threads_own_values() {
+        // turn/start keeps an override for later turns, so leaving the
+        // fields out would stay on gpt-b at high.
+        let mut protocol = ready_on_gpt_a();
+        protocol.set_choice(choice(Some("gpt-b"), Some("high"))).unwrap();
+        turn(&mut protocol, true);
+        protocol.set_choice(ModelChoice::default()).unwrap();
+        let back = turn(&mut protocol, true);
+        assert_eq!((&back["model"], &back["effort"]), (&json!("gpt-a"), &json!("medium")));
+    }
+
+    #[test]
+    fn an_unsafe_choice_is_refused() {
+        let mut protocol = ready_on_gpt_a();
+        assert!(protocol.set_choice(choice(Some("--yolo"), None)).is_err());
+        assert!(turn(&mut protocol, true).get("model").is_none());
     }
 
     #[test]

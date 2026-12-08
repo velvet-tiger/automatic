@@ -494,6 +494,7 @@ pub fn run() {
             agent_session_respond_permission,
             agent_session_answer_question,
             agent_session_set_permission_mode,
+            agent_session_set_choice,
             agent_session_stop,
             agent_session_resume,
             agent_session_list,

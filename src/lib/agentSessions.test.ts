@@ -99,6 +99,22 @@ describe("applyEvent", () => {
     expect(EMPTY_SESSION.mode).toBeNull();
   });
 
+  it("keeps the latest model and effort and notes only what changed", () => {
+    const view = replay([
+      { type: "choiceChanged", model: "claude-sonnet-5-5", effort: null, nextTurn: false },
+      { type: "choiceChanged", model: "claude-sonnet-5-5", effort: "xhigh", nextTurn: false },
+      { type: "turnStarted" },
+      { type: "choiceChanged", model: null, effort: "xhigh", nextTurn: true },
+    ]);
+    expect(view.choice).toEqual({ model: null, effort: "xhigh" });
+    expect(view.entries.map((e) => (e.kind === "notice" ? e.text : e.kind))).toEqual([
+      "Model: Sonnet 5.5. Effort: the session's default.",
+      "Effort: XHigh.",
+      "Model: the session's default. It applies from your next message.",
+    ]);
+    expect(EMPTY_SESSION.choice).toBeNull();
+  });
+
   it("merges usage updates and forgets them when the session ends", () => {
     const weekly = { label: "Weekly", percent: 84, resetsAt: 1, severity: "warning" as const };
     const view = replay([

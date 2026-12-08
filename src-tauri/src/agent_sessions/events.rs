@@ -84,6 +84,17 @@ pub enum SessionEvent {
         /// running. Codex reads its mode only when a turn starts.
         next_turn: bool,
     },
+    /// The session's model or effort changed. Sent once the CLI has taken
+    /// the change. Both fields hold the whole choice after the change.
+    /// `None` is the value the session started with.
+    #[serde(rename_all = "camelCase")]
+    ChoiceChanged {
+        model: Option<String>,
+        effort: Option<String>,
+        /// The change applies from the next message, not the turn that is
+        /// running. Codex reads its model and effort only when a turn starts.
+        next_turn: bool,
+    },
     /// The CLI reported plan limits or context use. A `None` field did not
     /// change. Only true while the session runs: a saved one is history.
     #[serde(rename_all = "camelCase")]
@@ -243,6 +254,10 @@ mod tests {
             (
                 SessionEvent::ModeChanged { mode: PermissionMode::AllowAll, next_turn: true },
                 json!({ "type": "modeChanged", "mode": "allowAll", "nextTurn": true }),
+            ),
+            (
+                SessionEvent::ChoiceChanged { model: Some("opus".into()), effort: None, next_turn: false },
+                json!({ "type": "choiceChanged", "model": "opus", "effort": null, "nextTurn": false }),
             ),
             (
                 SessionEvent::QuestionAsked {

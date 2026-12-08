@@ -9,6 +9,7 @@ use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
+use super::choice::ModelChoice;
 use super::events::{Answers, SessionEvent};
 use super::jsonl::{write_json, JsonLineReader, Line};
 use super::mode::PermissionMode;
@@ -53,6 +54,10 @@ pub trait AgentProtocol: Send {
     /// The user picked a permission mode. The protocol reports the change
     /// with [`SessionEvent::ModeChanged`] once it takes effect.
     fn set_mode(&mut self, mode: PermissionMode) -> Step;
+    /// The user picked a model and effort. The protocol reports the change
+    /// with [`SessionEvent::ChoiceChanged`] once it takes effect. Refuses a
+    /// value [`ModelChoice::check`] would refuse.
+    fn set_choice(&mut self, choice: ModelChoice) -> Result<Step, String>;
     /// The CLI sent a message.
     fn on_message(&mut self, message: &Value) -> Step;
     /// Why the session must end now, if it must. Checked after every step,
@@ -71,6 +76,7 @@ pub enum SessionCommand {
     /// `answers` is `None` when the user skipped the question.
     AnswerQuestion { request_id: String, answers: Option<Answers> },
     SetMode(PermissionMode),
+    SetChoice(ModelChoice),
     /// Close the CLI's input and end the session loop.
     Stop,
 }
@@ -145,6 +151,7 @@ where
                         protocol.answer_question(&request_id, answers)
                     }
                     Some(SessionCommand::SetMode(mode)) => Ok(protocol.set_mode(mode)),
+                    Some(SessionCommand::SetChoice(choice)) => protocol.set_choice(choice),
                     Some(SessionCommand::Stop) | None => return SessionEnd::Stopped,
                 };
                 let step = step.unwrap_or_else(|message| Step::event(SessionEvent::Error { message }));
@@ -191,6 +198,17 @@ mod tests {
         }
     }
 
+    /// The next control request that is not one of the usage requests
+    /// Claude's protocol sends at start. Those go unanswered: usage is extra.
+    async fn next_user_request<R: AsyncRead + Unpin>(lines: &mut JsonLineReader<R>) -> Value {
+        loop {
+            let message = next_json(lines).await;
+            if !matches!(message["request"]["subtype"].as_str(), Some("get_usage" | "get_context_usage")) {
+                return message;
+            }
+        }
+    }
+
     /// A scripted Claude: answers `initialize`, asks permission for one
     /// tool on the first user message, then ends the turn.
     async fn fake_claude(stream: tokio::io::DuplexStream) -> Value {
@@ -200,7 +218,7 @@ mod tests {
         write_json(&mut write, &json!({ "type": "system", "subtype": "init", "session_id": "s1", "model": "m" }))
             .await
             .unwrap();
-        assert_eq!(next_json(&mut lines).await["type"], "user");
+        assert_eq!(next_user_request(&mut lines).await["type"], "user");
         write_json(
             &mut write,
             &json!({ "type": "control_request", "request_id": "p1",
@@ -208,7 +226,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let answer = next_json(&mut lines).await;
+        let answer = next_user_request(&mut lines).await;
         write_json(
             &mut write,
             &json!({ "type": "result", "subtype": "success", "is_error": false, "terminal_reason": "completed" }),
@@ -310,6 +328,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_choice_change_reaches_the_cli_and_comes_back_as_an_event() {
+        let (ours, theirs) = duplex(64 * 1024);
+        // A scripted Claude that confirms one model change.
+        let cli = tokio::spawn(async move {
+            let (read, mut write) = split(theirs);
+            let mut lines = JsonLineReader::new(read);
+            assert_eq!(next_json(&mut lines).await["request"]["subtype"], "initialize");
+            let request = next_user_request(&mut lines).await;
+            write_json(&mut write, &json!({ "type": "control_response", "response": { "subtype": "success",
+                "request_id": request["request_id"], "response": { "model": "claude-sonnet-5-5" } } }))
+                .await
+                .unwrap();
+            assert_eq!(lines.next().await.unwrap(), None);
+            request
+        });
+        let (read, write) = split(ours);
+        let (commands, receiver) = mpsc::channel(4);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&events);
+        let gui = Arc::clone(&events);
+        let driver = tokio::spawn(async move {
+            let choice = ModelChoice { model: Some("sonnet".into()), effort: None };
+            commands.send(SessionCommand::SetChoice(choice)).await.unwrap();
+            while !gui.lock().unwrap().iter().any(|e| matches!(e, SessionEvent::ChoiceChanged { .. })) {
+                tokio::task::yield_now().await;
+            }
+            commands.send(SessionCommand::Stop).await.unwrap();
+        });
+
+        let end = run_session(ClaudeProtocol::new(), read, write, receiver, move |e| {
+            seen.lock().unwrap().push(e)
+        })
+        .await;
+        driver.await.unwrap();
+        let request = cli.await.unwrap();
+
+        assert_eq!(end, SessionEnd::Stopped);
+        assert_eq!(request["request"], json!({ "subtype": "set_model", "model": "sonnet" }));
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![SessionEvent::ChoiceChanged { model: Some("sonnet".into()), effort: None, next_turn: false }]
+        );
+    }
+
+    #[tokio::test]
     async fn a_mode_change_reaches_the_cli_and_comes_back_as_an_event() {
         let (ours, theirs) = duplex(64 * 1024);
         // A scripted Claude that confirms one mode change.
@@ -317,7 +380,7 @@ mod tests {
             let (read, mut write) = split(theirs);
             let mut lines = JsonLineReader::new(read);
             assert_eq!(next_json(&mut lines).await["request"]["subtype"], "initialize");
-            let request = next_json(&mut lines).await;
+            let request = next_user_request(&mut lines).await;
             write_json(&mut write, &json!({ "type": "control_response", "response": { "subtype": "success",
                 "request_id": request["request_id"], "response": { "mode": "acceptEdits" } } }))
                 .await
@@ -363,7 +426,7 @@ mod tests {
             write_json(&mut write, &json!({ "type": "system", "subtype": "status", "permissionMode": "bypassPermissions" }))
                 .await
                 .unwrap();
-            let revert = next_json(&mut lines).await;
+            let revert = next_user_request(&mut lines).await;
             write_json(&mut write, &json!({ "type": "control_response", "response": { "subtype": "error",
                 "request_id": revert["request_id"], "error": "no" } }))
                 .await

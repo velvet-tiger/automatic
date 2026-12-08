@@ -15,6 +15,9 @@
 //! The mode tests change the permission mode mid-session and check that a
 //! command then runs without a permission request.
 //!
+//! The choice tests change the model and effort mid-session, then go back
+//! to the defaults, and check each change is taken.
+//!
 //! Set `AGENT_SESSIONS_RECORD_DIR` to save each CLI's raw output there as
 //! `<test>.jsonl`. Raw recordings hold the account's email and ids: scrub
 //! them before saving any as a fixture.
@@ -25,6 +28,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
+use super::choice::ModelChoice;
 use super::events::{SessionEvent, TurnStop};
 use super::mode::PermissionMode;
 use super::registry::{prepare_launch, SessionRegistry};
@@ -60,13 +64,26 @@ impl Live {
         mode: PermissionMode,
         record: Option<&str>,
     ) -> Self {
+        Self::start_choosing(kind, project, resume, &ModelChoice::default(), mode, record).await
+    }
+
+    /// Start with the model and effort in `choice`, otherwise as
+    /// [`Live::start_with`].
+    async fn start_choosing(
+        kind: AgentKind,
+        project: &Path,
+        resume: Option<&str>,
+        choice: &ModelChoice,
+        mode: PermissionMode,
+        record: Option<&str>,
+    ) -> Self {
         // The test trusts its own throwaway folder in a throwaway list.
         let trust_dir = tempfile::tempdir().expect("temp dir");
         let trust = TrustStore::at(trust_dir.path().join("trusted-folders.json"));
         trust
             .trust(project, &super::trust::settings_fingerprint(project))
             .expect("folder trusted");
-        let mut spec = prepare_launch(kind, project, &trust, resume, &super::choice::ModelChoice::default(), mode)
+        let mut spec = prepare_launch(kind, project, &trust, resume, choice, mode)
             .expect("agent is installed and new enough");
         if let (Some(name), Ok(dir)) = (record, std::env::var("AGENT_SESSIONS_RECORD_DIR")) {
             spec.program = recording_wrapper(&spec.program, &Path::new(&dir).join(format!("{}.jsonl", name)));
@@ -407,6 +424,119 @@ async fn live_codex_mode_changes() {
         SessionEvent::ModeChanged { mode: PermissionMode::AllowAll, next_turn: false }
     );
     touch_without_asking(&mut live, project.path(), "allowed.txt").await;
+
+    live.send(SessionCommand::Stop);
+    live.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;
+}
+
+fn choice(model: Option<&str>, effort: Option<&str>) -> ModelChoice {
+    ModelChoice {
+        model: model.map(str::to_string),
+        effort: effort.map(str::to_string),
+    }
+}
+
+/// Send `choice` and collect events until `expected` `ChoiceChanged`
+/// events or an error arrive. Returns them.
+async fn change_choice(live: &mut Live, choice: ModelChoice, expected: usize) -> Vec<SessionEvent> {
+    live.send(SessionCommand::SetChoice(choice));
+    let mut seen = Vec::new();
+    while seen.len() < expected {
+        let event = live
+            .until("the choice change", |e| matches!(e, SessionEvent::ChoiceChanged { .. } | SessionEvent::Error { .. }))
+            .await;
+        let failed = matches!(event, SessionEvent::Error { .. });
+        seen.push(event);
+        if failed {
+            break;
+        }
+    }
+    seen
+}
+
+/// Ask which model is running, and return the reply.
+async fn ask_model(live: &mut Live) -> String {
+    live.send(SessionCommand::Prompt(
+        "Which model are you? Reply with only the model name your system prompt gives, nothing else.".into(),
+    ));
+    let ended = live.until("the model question to end", turn_ended).await;
+    assert_eq!(ended, SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None });
+    let reply = live.last_reply();
+    eprintln!("model reply: {}", reply);
+    reply
+}
+
+#[tokio::test]
+#[ignore = "drives the real Claude Code CLI with the user's plan"]
+async fn live_claude_choice_changes() {
+    let project = project_with("CLAUDE.md");
+    let start = choice(Some("haiku"), Some("low"));
+    let mut live =
+        Live::start_choosing(AgentKind::Claude, project.path(), None, &start, PermissionMode::Ask, Some("claude_choice")).await;
+    assert!(ask_model(&mut live).await.to_lowercase().contains("haiku"));
+
+    // Claude takes both at once: one confirmation each.
+    let changed = change_choice(&mut live, choice(Some("sonnet"), Some("high")), 2).await;
+    assert_eq!(
+        changed.last(),
+        Some(&SessionEvent::ChoiceChanged { model: Some("sonnet".into()), effort: Some("high".into()), next_turn: false }),
+        "{:?}",
+        changed
+    );
+    assert!(ask_model(&mut live).await.to_lowercase().contains("sonnet"));
+
+    // `max` is not in the settings schema's list, but Claude accepts it.
+    let max = change_choice(&mut live, choice(Some("sonnet"), Some("max")), 1).await;
+    assert_eq!(max, vec![SessionEvent::ChoiceChanged { model: Some("sonnet".into()), effort: Some("max".into()), next_turn: false }]);
+
+    // The defaults are Claude's own, not the launch model. Which model
+    // that is depends on the account, so the reply is only printed.
+    let back = change_choice(&mut live, ModelChoice::default(), 2).await;
+    assert_eq!(back.last(), Some(&SessionEvent::ChoiceChanged { model: None, effort: None, next_turn: false }), "{:?}", back);
+    ask_model(&mut live).await;
+    assert!(
+        !live.transcript.iter().any(|e| matches!(e, SessionEvent::Error { .. })),
+        "Claude refused a choice, the launch effort included: {:?}",
+        live.transcript
+    );
+
+    live.send(SessionCommand::Stop);
+    live.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;
+}
+
+#[tokio::test]
+#[ignore = "drives the real Codex CLI with the user's plan"]
+async fn live_codex_choice_changes() {
+    let program = super::setup::ready_program(AgentKind::Codex).expect("Codex is installed and signed in");
+    let models = super::model_list::read_codex_models(program).await.expect("Codex lists its models");
+    // A model other than the default, at an effort it lists.
+    let other = models
+        .iter()
+        .find(|m| !m.is_default && !m.efforts.is_empty())
+        .expect("Codex offers a second model with efforts");
+    let effort = other.efforts.first().cloned();
+    eprintln!("switching to {} at {:?}", other.id, effort);
+
+    let project = project_with("AGENTS.md");
+    let mut live = Live::start_with(AgentKind::Codex, project.path(), None, PermissionMode::Ask, Some("codex_choice")).await;
+    ask_model(&mut live).await;
+
+    let changed = change_choice(&mut live, choice(Some(&other.id), effort.as_deref()), 1).await;
+    assert_eq!(
+        changed,
+        vec![SessionEvent::ChoiceChanged { model: Some(other.id.clone()), effort: effort.clone(), next_turn: false }]
+    );
+    ask_model(&mut live).await;
+
+    // Back to the defaults: the next turn sends the thread's own values.
+    let back = change_choice(&mut live, ModelChoice::default(), 1).await;
+    assert_eq!(back, vec![SessionEvent::ChoiceChanged { model: None, effort: None, next_turn: false }]);
+    ask_model(&mut live).await;
+    assert!(
+        !live.transcript.iter().any(|e| matches!(e, SessionEvent::Error { .. })),
+        "Codex refused a choice: {:?}",
+        live.transcript
+    );
 
     live.send(SessionCommand::Stop);
     live.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;

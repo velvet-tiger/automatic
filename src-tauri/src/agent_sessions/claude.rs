@@ -14,6 +14,15 @@
 //! - `{type:"control_request", request_id, request:{subtype:
 //!   "set_permission_mode", mode}}`, answered with a `control_response` of
 //!   `success` and `{mode}`, or `error` with `error` and `error_code`.
+//! - `{type:"control_request", request_id, request:{subtype:"set_model",
+//!   model}}`. A `null` model goes back to Claude's own default, not the
+//!   `--model` the session started with. Takes effect at once.
+//! - `{type:"control_request", request_id, request:{subtype:
+//!   "apply_flag_settings", settings:{effortLevel}}}` changes the effort.
+//!   It overrides `--effort`, and a `null` level goes back to it, so the
+//!   effort is never passed as `--effort`: it is sent this way right after
+//!   `initialize`, and `null` then means Claude's own default. There is no
+//!   `set_effort` request.
 //! - `{type:"control_response", response:{subtype:"success", request_id,
 //!   response:{behavior:"allow", updatedInput} | {behavior:"deny", message}}}`
 //! - `{type:"control_request", request_id, request:{subtype:"get_usage"}}`
@@ -26,7 +35,8 @@
 //! - `system`/`init`: the CLI's session id, model and `permissionMode`.
 //! - `system`/`status`: `permissionMode` after every mode change, including
 //!   ones Claude makes itself, such as leaving plan mode.
-//! - `control_response`: the answer to a `set_permission_mode` request.
+//! - `control_response`: the answer to a `set_permission_mode`,
+//!   `set_model` or `apply_flag_settings` request.
 //! - `stream_event` with `text_delta` or `thinking_delta`: reply chunks.
 //! - `assistant` messages: complete `tool_use` blocks.
 //! - `user` messages: `tool_result` blocks.
@@ -54,9 +64,11 @@ use super::events::{
 };
 #[cfg(test)]
 use super::events::MAX_ACTION_CHARS;
+use super::choice::ModelChoice;
 use super::mode::PermissionMode;
 use super::session::{AgentProtocol, Step};
 use super::usage::{claude_context, claude_limits};
+use super::AgentKind;
 
 /// The arguments that start Claude Code in this protocol.
 pub fn claude_args() -> Vec<String> {
@@ -113,6 +125,18 @@ pub struct ClaudeProtocol {
     /// The user's latest open request, by id. Only it shows what the user
     /// wants now: an older one was superseded.
     latest_request: Option<(String, PermissionMode)>,
+    /// The model and effort Claude last confirmed. Starts as the launch
+    /// choice.
+    choice: ModelChoice,
+    /// The model and effort last asked for. A new choice is compared with
+    /// this, so a change made before Claude answers the last one still
+    /// counts.
+    requested_choice: ModelChoice,
+    /// Open `set_model` and effort requests, by request id.
+    choice_requests: HashMap<String, ChoicePart>,
+    /// The open request that sets the launch effort. Only a failure is
+    /// shown: the session already shows the effort as chosen.
+    launch_effort_request: Option<String>,
     /// Open requests that switch back an Allow all the user did not choose.
     reverts: HashSet<String>,
     /// Claude is in Allow all without the user's choice. New turns wait.
@@ -123,6 +147,13 @@ pub struct ClaudeProtocol {
     usage_request: Option<String>,
     /// The open `get_context_usage` request, if any.
     context_request: Option<String>,
+}
+
+/// One part of a model choice change, sent as its own request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ChoicePart {
+    Model(Option<String>),
+    Effort(Option<String>),
 }
 
 impl ClaudeProtocol {
@@ -137,6 +168,51 @@ impl ClaudeProtocol {
             mode,
             ..Self::default()
         }
+    }
+
+    /// A session launched with `--model` from `choice`. `start` sends its
+    /// effort.
+    pub fn with_choice(self, choice: ModelChoice) -> Self {
+        Self {
+            requested_choice: choice.clone(),
+            choice,
+            ..self
+        }
+    }
+
+    /// The answer to a `set_model` or effort request. On success the part
+    /// becomes the session's; on failure the request is forgotten.
+    fn on_choice_response(&mut self, part: ChoicePart, response: &Value) -> Step {
+        let ok = str_at(response, "subtype") == Some("success");
+        let what = match (&part, ok) {
+            (ChoicePart::Model(model), true) => {
+                self.choice.model = model.clone();
+                None
+            }
+            (ChoicePart::Effort(effort), true) => {
+                self.choice.effort = effort.clone();
+                None
+            }
+            (ChoicePart::Model(_), false) => {
+                self.requested_choice.model = self.choice.model.clone();
+                Some("model")
+            }
+            (ChoicePart::Effort(_), false) => {
+                self.requested_choice.effort = self.choice.effort.clone();
+                Some("effort")
+            }
+        };
+        if let Some(what) = what {
+            let reason = str_at(response, "error").unwrap_or("no reason given");
+            return Step::event(SessionEvent::Error {
+                message: format!("Claude Code did not change the {}: {}", what, reason),
+            });
+        }
+        Step::event(SessionEvent::ChoiceChanged {
+            model: self.choice.model.clone(),
+            effort: self.choice.effort.clone(),
+            next_turn: false,
+        })
     }
 
     /// A control request and its id.
@@ -220,8 +296,8 @@ impl ClaudeProtocol {
         self.mode_reported(reported.unwrap_or(self.mode.claude()), false)
     }
 
-    /// The answer to a `set_permission_mode` request, or `None` when the
-    /// response answers some other request.
+    /// The answer to a request Automatic sent, or `None` when the response
+    /// answers some other request.
     fn on_control_response(&mut self, message: &Value) -> Option<Step> {
         let response = message.get("response")?;
         let id = str_at(response, "request_id")?;
@@ -230,6 +306,26 @@ impl ClaudeProtocol {
         }
         if self.reverts.remove(id) {
             return Some(self.on_revert_response(response));
+        }
+        if let Some(part) = self.choice_requests.remove(id) {
+            return Some(self.on_choice_response(part, response));
+        }
+        if self.launch_effort_request.as_deref() == Some(id) {
+            self.launch_effort_request = None;
+            if str_at(response, "subtype") == Some("success") {
+                return Some(Step::default());
+            }
+            // Claude runs at its own default, so the choice shows that.
+            self.choice.effort = None;
+            self.requested_choice.effort = None;
+            let reason = str_at(response, "error").unwrap_or("no reason given");
+            return Some(Step {
+                events: vec![
+                    SessionEvent::Error { message: format!("Claude Code did not take the chosen effort: {}", reason) },
+                    SessionEvent::ChoiceChanged { model: self.choice.model.clone(), effort: None, next_turn: false },
+                ],
+                send: Vec::new(),
+            });
         }
         let requested = self.mode_requests.remove(id)?;
         if self.latest_request.as_ref().is_some_and(|(latest, _)| latest == id) {
@@ -305,6 +401,14 @@ impl ClaudeProtocol {
 impl AgentProtocol for ClaudeProtocol {
     fn start(&mut self) -> Step {
         let mut step = Step::send(self.control_request(json!({ "subtype": "initialize" })).1);
+        if let Some(effort) = self.choice.effort.clone() {
+            let (id, message) = self.control_request(json!({
+                "subtype": "apply_flag_settings",
+                "settings": { "effortLevel": effort },
+            }));
+            self.launch_effort_request = Some(id);
+            step.send.push(message);
+        }
         step.send.extend(self.usage_requests(true));
         step
     }
@@ -347,6 +451,28 @@ impl AgentProtocol for ClaudeProtocol {
         self.mode_requests.insert(id.clone(), mode);
         self.latest_request = Some((id, mode));
         Step::send(message)
+    }
+
+    /// Sends one request for each part that changed. Claude applies both
+    /// at once, even mid-turn, and each is reported when Claude confirms it.
+    fn set_choice(&mut self, choice: ModelChoice) -> Result<Step, String> {
+        choice.check(AgentKind::Claude)?;
+        let mut send = Vec::new();
+        if choice.model != self.requested_choice.model {
+            let (id, message) = self.control_request(json!({ "subtype": "set_model", "model": choice.model }));
+            self.choice_requests.insert(id, ChoicePart::Model(choice.model.clone()));
+            send.push(message);
+        }
+        if choice.effort != self.requested_choice.effort {
+            let (id, message) = self.control_request(json!({
+                "subtype": "apply_flag_settings",
+                "settings": { "effortLevel": choice.effort },
+            }));
+            self.choice_requests.insert(id, ChoicePart::Effort(choice.effort.clone()));
+            send.push(message);
+        }
+        self.requested_choice = choice;
+        Ok(Step { events: Vec::new(), send })
     }
 
     fn take_fatal(&mut self) -> Option<String> {
@@ -986,6 +1112,98 @@ mod tests {
         assert!(!claude_args().iter().any(|a| a == "--dangerously-skip-permissions"));
     }
 
+    fn choice(model: Option<&str>, effort: Option<&str>) -> ModelChoice {
+        ModelChoice { model: model.map(str::to_string), effort: effort.map(str::to_string) }
+    }
+
+    fn answer_choice(claude: &mut ClaudeProtocol, request: &Value, ok: bool) -> Step {
+        let id = request["request_id"].as_str().unwrap();
+        let response = if ok {
+            json!({ "subtype": "success", "request_id": id })
+        } else {
+            json!({ "subtype": "error", "request_id": id, "error": "nope" })
+        };
+        claude.on_message(&json!({ "type": "control_response", "response": response }))
+    }
+
+    #[test]
+    fn set_choice_sends_one_request_per_changed_part() {
+        let mut claude = ClaudeProtocol::new().with_choice(choice(Some("haiku"), Some("high")));
+        let step = claude.set_choice(choice(Some("sonnet"), Some("low"))).unwrap();
+        assert!(step.events.is_empty(), "nothing is reported before Claude confirms");
+        assert_eq!(step.send[0]["request"], json!({ "subtype": "set_model", "model": "sonnet" }));
+        assert_eq!(step.send[1]["request"], json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": "low" } }));
+
+        assert_eq!(
+            answer_choice(&mut claude, &step.send[0], true).events,
+            vec![SessionEvent::ChoiceChanged { model: Some("sonnet".into()), effort: Some("high".into()), next_turn: false }]
+        );
+        assert_eq!(
+            answer_choice(&mut claude, &step.send[1], true).events,
+            vec![SessionEvent::ChoiceChanged { model: Some("sonnet".into()), effort: Some("low".into()), next_turn: false }]
+        );
+        assert_eq!(claude.set_choice(choice(Some("sonnet"), Some("low"))).unwrap(), Step::default());
+    }
+
+    #[test]
+    fn the_launch_effort_is_set_after_initialize_and_only_a_failure_shows() {
+        let mut claude = ClaudeProtocol::new().with_choice(choice(Some("haiku"), Some("high")));
+        let start = claude.start();
+        assert_eq!(start.send[0]["request"]["subtype"], "initialize");
+        assert_eq!(start.send[1]["request"], json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": "high" } }));
+        assert!(answer_choice(&mut claude, &start.send[1], true).events.is_empty());
+
+        let mut refused = ClaudeProtocol::new().with_choice(choice(None, Some("high")));
+        let start = refused.start();
+        assert_eq!(
+            answer_choice(&mut refused, &start.send[1], false).events,
+            vec![
+                SessionEvent::Error { message: "Claude Code did not take the chosen effort: nope".into() },
+                SessionEvent::ChoiceChanged { model: None, effort: None, next_turn: false },
+            ]
+        );
+        // With no effort chosen, start sends no effort request.
+        let start = ClaudeProtocol::new().start();
+        assert!(!start.send.iter().any(|m| m["request"]["subtype"] == "apply_flag_settings"));
+    }
+
+    #[test]
+    fn going_back_to_default_sends_null() {
+        let mut claude = ClaudeProtocol::new().with_choice(choice(Some("haiku"), Some("high")));
+        let step = claude.set_choice(ModelChoice::default()).unwrap();
+        assert_eq!(step.send[0]["request"], json!({ "subtype": "set_model", "model": null }));
+        assert_eq!(step.send[1]["request"], json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": null } }));
+    }
+
+    #[test]
+    fn a_refused_choice_is_an_error_and_keeps_the_old_value() {
+        let mut claude = ClaudeProtocol::new().with_choice(choice(Some("haiku"), None));
+        let step = claude.set_choice(choice(Some("sonnet"), None)).unwrap();
+        let refused = answer_choice(&mut claude, &step.send[0], false);
+        assert_eq!(refused.events, vec![SessionEvent::Error { message: "Claude Code did not change the model: nope".into() }]);
+        assert_eq!(claude.choice, choice(Some("haiku"), None));
+        // The refused request is forgotten, so asking again sends again.
+        assert_eq!(claude.set_choice(choice(Some("sonnet"), None)).unwrap().send.len(), 1);
+    }
+
+    #[test]
+    fn a_change_back_before_claude_answers_is_still_sent() {
+        let mut claude = ClaudeProtocol::new().with_choice(choice(Some("haiku"), None));
+        let first = claude.set_choice(choice(Some("sonnet"), None)).unwrap();
+        let back = claude.set_choice(choice(Some("haiku"), None)).unwrap();
+        assert_eq!(back.send[0]["request"], json!({ "subtype": "set_model", "model": "haiku" }));
+        answer_choice(&mut claude, &first.send[0], true);
+        answer_choice(&mut claude, &back.send[0], true);
+        assert_eq!(claude.choice, choice(Some("haiku"), None));
+    }
+
+    #[test]
+    fn an_unknown_effort_is_refused_before_it_is_sent() {
+        let mut claude = ClaudeProtocol::new();
+        assert!(claude.set_choice(choice(None, Some("extreme"))).is_err());
+        assert!(claude.set_choice(choice(Some("-x"), None)).is_err());
+    }
+
     #[test]
     fn set_mode_sends_a_request_and_reports_the_confirmed_mode() {
         let mut claude = ClaudeProtocol::new();
@@ -1051,8 +1269,9 @@ mod tests {
     #[test]
     fn recorded_mode_changes_report_each_new_mode_once() {
         let mut claude = ClaudeProtocol::new();
-        claude.start();
-        // The recording's requests were automatic-2 and automatic-3.
+        // Stands in for start(): its usage requests would take the ids the
+        // recording's mode requests used, automatic-2 and automatic-3.
+        claude.control_request(json!({ "subtype": "initialize" }));
         claude.set_mode(PermissionMode::AllowAll);
         claude.set_mode(PermissionMode::Auto);
         let mut events = Vec::new();

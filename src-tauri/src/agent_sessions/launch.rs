@@ -42,8 +42,8 @@ pub struct LaunchSpec {
     pub removed_env: &'static [&'static str],
     /// The CLI's own session (Claude) or thread (Codex) to continue.
     pub resume: Option<String>,
-    /// The model and effort. Claude has them in `args`; Codex gets them
-    /// over the protocol.
+    /// The model and effort. Claude has the model in `args` and gets the
+    /// effort over the protocol; Codex gets both over the protocol.
     pub choice: ModelChoice,
     /// The permission mode to start in. Claude has it in `args`; Codex gets
     /// it over the protocol.
@@ -72,10 +72,9 @@ pub fn launch_spec(
                 args.push("--model".into());
                 args.push(model.clone());
             }
-            if let Some(effort) = &choice.effort {
-                args.push("--effort".into());
-                args.push(effort.clone());
-            }
+            // No `--effort`: a later change could not undo it, so
+            // "Default effort" would mean the launch value. The protocol
+            // sets the effort right after `initialize` instead.
             if let Some(id) = resume {
                 // Claude session ids are UUIDs. Checking keeps a damaged
                 // record from passing an option in its place.
@@ -212,7 +211,9 @@ mod tests {
     fn claude_spec_passes_the_chosen_model_and_effort() {
         let choice = ModelChoice { model: Some("opus".into()), effort: Some("xhigh".into()) };
         let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), None, &choice, PermissionMode::Ask).unwrap();
-        assert!(spec.args.join(" ").ends_with("--model opus --effort xhigh"));
+        assert!(spec.args.join(" ").ends_with("--model opus"));
+        assert!(!spec.args.iter().any(|a| a == "--effort"), "the protocol sets the effort");
+        assert_eq!(spec.choice, choice);
         let none = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Ask).unwrap();
         assert!(!none.args.iter().any(|a| a == "--model" || a == "--effort"));
         let bad = ModelChoice { model: Some("--dangerously-skip-permissions".into()), effort: None };
