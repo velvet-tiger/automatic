@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
-import { ArrowUp, ChevronDown, Loader2, Square } from "lucide-react";
+import { ArrowUp, ChevronDown, FileText, Loader2, Paperclip, Square, X } from "lucide-react";
+import { pickAttachmentFiles } from "../../../lib/agentSessions";
+import type { ComposerAttachment } from "./attachments";
 
 /** Tallest the message box grows before it scrolls, in pixels. */
 const MAX_INPUT_HEIGHT = 240;
@@ -7,7 +9,8 @@ const MAX_INPUT_HEIGHT = 240;
 /**
  * The message box, laid out like Claude Code's: a growing text area with a
  * send button, and a footer of pickers or labels below it. Enter sends and
- * Shift+Enter starts a new line.
+ * Shift+Enter starts a new line. Attached files show as chips above the
+ * text, and an Attach button opens a file picker when `onAttach` is set.
  */
 export default function Composer({
   value,
@@ -20,6 +23,9 @@ export default function Composer({
   onStop,
   left,
   right,
+  attachments = [],
+  onAttach,
+  onRemoveAttachment,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -36,6 +42,12 @@ export default function Composer({
   onStop?: () => void;
   left?: ReactNode;
   right?: ReactNode;
+  /** Files attached to the message, shown as chips. */
+  attachments?: ComposerAttachment[];
+  /** Called with the paths the user picked. Shows the Attach button. */
+  onAttach?: (paths: string[]) => void;
+  /** Called when the user removes a chip. Shows its remove button. */
+  onRemoveAttachment?: (path: string) => void;
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const sendable = canSend && !busy && value.trim() !== "";
@@ -52,8 +64,44 @@ export default function Composer({
     if (sendable) onSubmit();
   };
 
+  const pickFiles = async () => {
+    if (!onAttach) return;
+    try {
+      const picked = await pickAttachmentFiles();
+      if (picked.length > 0) onAttach(picked);
+    } catch (e: unknown) {
+      // The picker failed to open. Dropping files still works.
+      console.warn("[agent-sessions] could not open the file picker", e);
+    }
+  };
+
   return (
     <div className="rounded-xl border border-border-strong/40 bg-bg-input shadow-sm focus-within:border-border-strong/80 transition-colors">
+      {attachments.length > 0 && (
+        <ul aria-label="Attached files" className="flex flex-wrap gap-1.5 px-3 pt-2.5">
+          {attachments.map((file) => (
+            <li
+              key={file.path}
+              title={file.path}
+              className="flex items-center gap-1 max-w-[240px] pl-2 pr-1 py-0.5 rounded-md border border-border-strong/40 bg-bg-base text-[12px] text-text-base"
+            >
+              <FileText size={12} className="shrink-0 text-text-muted" />
+              <span className="truncate">{file.name}</span>
+              {onRemoveAttachment && (
+                <button
+                  type="button"
+                  onClick={() => onRemoveAttachment(file.path)}
+                  title={`Remove ${file.name}`}
+                  aria-label={`Remove ${file.name}`}
+                  className="flex items-center justify-center w-4 h-4 shrink-0 rounded text-text-muted hover:bg-surface-hover hover:text-text-base"
+                >
+                  <X size={11} />
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="flex items-end gap-2 px-3.5 pt-3 pb-2">
         <textarea
           ref={input}
@@ -93,9 +141,23 @@ export default function Composer({
           </button>
         )}
       </div>
-      {(left || right) && (
+      {(left || right || onAttach) && (
         <div className="flex items-center gap-3 px-2.5 pb-2 text-[12px] text-text-muted">
-          <div className="flex items-center gap-1 min-w-0">{left}</div>
+          <div className="flex items-center gap-1 min-w-0">
+            {onAttach && (
+              <button
+                type="button"
+                onClick={() => void pickFiles()}
+                disabled={disabled}
+                title="Attach files"
+                aria-label="Attach files"
+                className="flex items-center justify-center w-7 h-7 shrink-0 rounded-md hover:bg-surface-hover hover:text-text-base transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Paperclip size={14} />
+              </button>
+            )}
+            {left}
+          </div>
           <div className="ml-auto flex items-center gap-1 min-w-0">{right}</div>
         </div>
       )}
@@ -178,5 +240,21 @@ export function FooterLabel({ icon, children }: { icon?: ReactNode; children: Re
       {icon}
       <span className="truncate">{children}</span>
     </span>
+  );
+}
+
+/**
+ * The highlight over a drop zone while files are dragged over it. Place
+ * it inside a `relative` container.
+ */
+export function DropOverlay({ active }: { active: boolean }) {
+  if (!active) return null;
+  return (
+    <div className="pointer-events-none absolute inset-2 z-10 flex items-center justify-center rounded-xl border-2 border-dashed border-brand bg-brand/10">
+      <p className="flex items-center gap-2 rounded-md bg-bg-base px-3 py-1.5 text-[13px] text-text-base shadow-sm">
+        <Paperclip size={14} />
+        Drop files to attach them
+      </p>
+    </div>
   );
 }

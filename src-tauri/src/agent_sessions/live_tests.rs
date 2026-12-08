@@ -21,6 +21,9 @@
 //! The handover test switches a conversation from Claude to Codex and
 //! back, and checks each new agent knows what was said before it.
 //!
+//! The attachment tests attach an image and a text file, and check the
+//! agent reads them without a permission request.
+//!
 //! Set `AGENT_SESSIONS_RECORD_DIR` to save each CLI's raw output there as
 //! `<test>.jsonl`. Raw recordings hold the account's email and ids: scrub
 //! them before saving any as a fixture.
@@ -187,7 +190,7 @@ async fn run_live(kind: AgentKind, instructions_file: &str, allow_option: &str) 
     let mut live = Live::start(kind, project.path()).await;
 
     // 1. Project instructions are loaded.
-    live.send(SessionCommand::Prompt(
+    live.send(SessionCommand::text(
         "What is the project codeword? Reply with the codeword only.".into(),
     ));
     live.until("the codeword turn to end", turn_ended).await;
@@ -195,7 +198,7 @@ async fn run_live(kind: AgentKind, instructions_file: &str, allow_option: &str) 
     assert!(reply.contains(CODEWORD), "reply was {:?}", reply);
 
     // 2. A permission round trip that creates a file.
-    live.send(SessionCommand::Prompt(
+    live.send(SessionCommand::text(
         "Run the shell command `touch spike.txt` in the project folder, then reply with the single word done.".into(),
     ));
     let request = live
@@ -212,7 +215,7 @@ async fn run_live(kind: AgentKind, instructions_file: &str, allow_option: &str) 
     assert!(project.path().join("spike.txt").exists(), "the allowed command ran");
 
     // 3. Cancel stops a turn.
-    live.send(SessionCommand::Prompt("Write a 600 word story about a lighthouse keeper.".into()));
+    live.send(SessionCommand::text("Write a 600 word story about a lighthouse keeper.".into()));
     live.until("the story to start streaming", |e| {
         matches!(e, SessionEvent::MessageChunk { .. } | SessionEvent::ThoughtChunk { .. })
     })
@@ -282,7 +285,7 @@ fn project_with_repo_settings(git: bool) -> tempfile::TempDir {
 async fn probe_repo_settings(kind: AgentKind, git: bool) -> bool {
     let project = project_with_repo_settings(git);
     let mut live = Live::start(kind, project.path()).await;
-    live.send(SessionCommand::Prompt("Reply with the single word ok.".into()));
+    live.send(SessionCommand::text("Reply with the single word ok.".into()));
     live.until("the turn to end", turn_ended).await;
     tokio::time::sleep(Duration::from_secs(2)).await;
     live.send(SessionCommand::Stop);
@@ -321,7 +324,7 @@ fn live_setup_reports_signed_in_clis_as_ready() {
 async fn run_resume(kind: AgentKind) {
     let project = project_with("README.md");
     let mut first = Live::start(kind, project.path()).await;
-    first.send(SessionCommand::Prompt("Remember the word ZEBRA-8812. Reply with the single word ok.".into()));
+    first.send(SessionCommand::text("Remember the word ZEBRA-8812. Reply with the single word ok.".into()));
     let started = first
         .until("the session to start", |e| matches!(e, SessionEvent::Started { .. }))
         .await;
@@ -331,7 +334,7 @@ async fn run_resume(kind: AgentKind) {
     first.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;
 
     let mut second = Live::start_resuming(kind, project.path(), Some(&agent_session_id)).await;
-    second.send(SessionCommand::Prompt("What word did I ask you to remember? Reply with the word only.".into()));
+    second.send(SessionCommand::text("What word did I ask you to remember? Reply with the word only.".into()));
     second.until("the resumed turn to end", turn_ended).await;
     let reply = second.last_reply();
     assert!(reply.contains("ZEBRA-8812"), "reply was {:?}", reply);
@@ -364,7 +367,7 @@ async fn codex_lists_its_models() {
 
 /// Ask the agent to create a file, and check it does so without asking.
 async fn touch_without_asking(live: &mut Live, project: &Path, file: &str) {
-    live.send(SessionCommand::Prompt(format!(
+    live.send(SessionCommand::text(format!(
         "Run the shell command `touch {}` in the project folder, then reply with the single word done.",
         file
     )));
@@ -387,7 +390,7 @@ async fn change_mode(live: &mut Live, mode: PermissionMode) -> SessionEvent {
 async fn live_claude_mode_changes() {
     let project = project_with("CLAUDE.md");
     let mut live = Live::start_with(AgentKind::Claude, project.path(), None, PermissionMode::Ask, Some("claude_mode")).await;
-    live.send(SessionCommand::Prompt("Reply with the single word ok.".into()));
+    live.send(SessionCommand::text("Reply with the single word ok.".into()));
     live.until("the first turn to end", turn_ended).await;
 
     // Allow all needs the launch flag; Claude confirms the change.
@@ -412,7 +415,7 @@ async fn live_codex_mode_changes() {
     let project = project_with("AGENTS.md");
     // Starting in Auto checks Codex accepts the `auto_review` reviewer.
     let mut live = Live::start_with(AgentKind::Codex, project.path(), None, PermissionMode::Auto, Some("codex_mode")).await;
-    live.send(SessionCommand::Prompt("Reply with the single word ok.".into()));
+    live.send(SessionCommand::text("Reply with the single word ok.".into()));
     let ended = live.until("the first turn to end", turn_ended).await;
     assert_eq!(ended, SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None });
     assert!(
@@ -459,7 +462,7 @@ async fn change_choice(live: &mut Live, choice: ModelChoice, expected: usize) ->
 
 /// Ask which model is running, and return the reply.
 async fn ask_model(live: &mut Live) -> String {
-    live.send(SessionCommand::Prompt(
+    live.send(SessionCommand::text(
         "Which model are you? Reply with only the model name your system prompt gives, nothing else.".into(),
     ));
     let ended = live.until("the model question to end", turn_ended).await;
@@ -551,7 +554,7 @@ async fn run_question(kind: AgentKind, record: &str) {
     use super::activity::SessionActivity;
     let project = project_with("README.md");
     let mut live = Live::start_with(kind, project.path(), None, PermissionMode::Ask, Some(record)).await;
-    live.send(SessionCommand::Prompt(
+    live.send(SessionCommand::text(
         "Use your tool for asking the user a multiple-choice question. Ask which colour I prefer, \
          with exactly two options: Red and Blue. Do not ask in plain text. After I answer, reply \
          with only the colour I picked, in capitals."
@@ -619,6 +622,8 @@ async fn take_over(kind: AgentKind, project: &Path, earlier: &[SessionEvent], wo
     live.send(SessionCommand::PromptWithContext {
         text: "Which word did I ask you to remember? Reply with only the word.".into(),
         context,
+        attachments: Vec::new(),
+        reply: None,
     });
     let ended = live.until("the question to end", turn_ended).await;
     assert_eq!(ended, SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None });
@@ -626,7 +631,7 @@ async fn take_over(kind: AgentKind, project: &Path, earlier: &[SessionEvent], wo
     eprintln!("{:?} reply: {}", kind, reply);
     assert!(reply.contains(word), "{:?} did not know the word: {}", kind, reply);
     // The transcript keeps the user's message only, not the handover.
-    assert!(live.transcript.iter().any(|e| matches!(e, SessionEvent::UserPrompt { text } if text.starts_with("Which word"))));
+    assert!(live.transcript.iter().any(|e| matches!(e, SessionEvent::UserPrompt { text, .. } if text.starts_with("Which word"))));
     live.send(SessionCommand::Stop);
     live.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;
     live.transcript
@@ -641,7 +646,7 @@ async fn live_handover_between_agents() {
     std::process::Command::new("git").args(["init", "-q"]).current_dir(project.path()).status().unwrap();
 
     let mut claude = Live::start(AgentKind::Claude, project.path()).await;
-    claude.send(SessionCommand::Prompt(format!("Remember this word for later: {}. Reply with only OK.", WORD)));
+    claude.send(SessionCommand::text(format!("Remember this word for later: {}. Reply with only OK.", WORD)));
     claude.until("the first turn to end", turn_ended).await;
     claude.send(SessionCommand::Stop);
     claude.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;
@@ -649,4 +654,59 @@ async fn live_handover_between_agents() {
     let mut so_far = claude.transcript;
     so_far.extend(take_over(AgentKind::Codex, project.path(), &so_far, WORD).await);
     take_over(AgentKind::Claude, project.path(), &so_far, WORD).await;
+}
+
+/// Attach a small PNG and a text file holding a word, and check the agent
+/// reads the word without asking permission. Claude's protocol allows its
+/// reads of the attachments folder; Codex reads under its sandbox.
+async fn run_attachments(kind: AgentKind) {
+    const WORD: &str = "OSPREY-6620";
+    // A 1x1 transparent PNG.
+    const PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00,
+        0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
+        0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D,
+        0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let project = tempfile::tempdir().expect("temp dir");
+    std::process::Command::new("git").args(["init", "-q"]).current_dir(project.path()).status().unwrap();
+    let sources = tempfile::tempdir().expect("temp dir");
+    let image = sources.path().join("dot.png");
+    let notes = sources.path().join("notes.txt");
+    std::fs::write(&image, PNG).unwrap();
+    std::fs::write(&notes, format!("The secret word is {}.\n", WORD)).unwrap();
+
+    let mut live = Live::start(kind, project.path()).await;
+    let root = super::attachments::default_root().expect("attachments root");
+    let files = [image, notes].map(|p| p.to_string_lossy().into_owned());
+    let attachments = super::attachments::copy_into_session(&root, &live.id, &files).expect("files copied");
+    live.send(SessionCommand::Prompt {
+        text: "Read the attached text file and reply with only the secret word in it.".into(),
+        attachments,
+        reply: None,
+    });
+    let ended = live.until("the turn to end", turn_ended).await;
+    assert_eq!(ended, SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None });
+    assert!(
+        !live.transcript.iter().any(|e| matches!(e, SessionEvent::PermissionRequested { .. })),
+        "{:?} asked permission to read an attachment",
+        kind
+    );
+    let reply = live.last_reply();
+    assert!(reply.contains(WORD), "{:?} did not read the file: {}", kind, reply);
+    live.send(SessionCommand::Stop);
+    live.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;
+    let _ = std::fs::remove_dir_all(super::attachments::session_dir(&root, &live.id).unwrap());
+}
+
+#[tokio::test]
+#[ignore = "drives the real Claude Code CLI with the user's plan"]
+async fn live_claude_attachments() {
+    run_attachments(AgentKind::Claude).await;
+}
+
+#[tokio::test]
+#[ignore = "drives the real Codex CLI with the user's plan"]
+async fn live_codex_attachments() {
+    run_attachments(AgentKind::Codex).await;
 }

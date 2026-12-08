@@ -113,7 +113,7 @@ describe("AgentSessions", () => {
         },
         agent_session_list: () => sessions,
         agent_session_transcript: [],
-        agent_session_prompt: null,
+        agent_session_prompt: "sent",
       }),
     );
     render(page());
@@ -133,13 +133,13 @@ describe("AgentSessions", () => {
     expect(callsTo("agent_session_trust_folder")[0][1]).toEqual({ project: "key-app", fingerprint: "fp-1" });
     // The message typed before the trust review is the session's first.
     await waitFor(() => expect(callsTo("agent_session_prompt")).toHaveLength(1));
-    expect(callsTo("agent_session_prompt")[0][1]).toEqual({ sessionId: SESSION_ID, text: "Fix the build" });
+    expect(callsTo("agent_session_prompt")[0][1]).toEqual({ sessionId: SESSION_ID, text: "Fix the build", attachments: [] });
     expect(await screen.findByRole("button", { name: /End session/ })).toBeTruthy();
   });
 
   it("starts with the chosen model and effort, and remembers them for the agent", async () => {
     const trusted = { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] };
-    mockInvoke(routes({ agent_session_folder_trust: trusted, agent_session_start: SESSION_ID, agent_session_prompt: null }));
+    mockInvoke(routes({ agent_session_folder_trust: trusted, agent_session_start: SESSION_ID, agent_session_prompt: "sent" }));
     const { unmount } = render(page());
     await screen.findByRole("option", { name: "Opus" });
     fireEvent.change(screen.getByRole("combobox", { name: "Model" }), { target: { value: "opus" } });
@@ -184,7 +184,7 @@ describe("AgentSessions", () => {
         agent_session_models: () => Promise.reject(new Error("Claude Code is not installed")),
         agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] },
         agent_session_start: SESSION_ID,
-        agent_session_prompt: null,
+        agent_session_prompt: "sent",
       }),
     );
     render(page());
@@ -205,7 +205,7 @@ describe("AgentSessions", () => {
       routes({
         agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] },
         agent_session_start: SESSION_ID,
-        agent_session_prompt: null,
+        agent_session_prompt: "sent",
       }),
     );
     render(page());
@@ -344,7 +344,7 @@ describe("AgentSessions", () => {
 
   it("starts in Allow all only after the user confirms it", async () => {
     const trusted = { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] };
-    mockInvoke(routes({ agent_session_folder_trust: trusted, agent_session_start: SESSION_ID, agent_session_prompt: null }));
+    mockInvoke(routes({ agent_session_folder_trust: trusted, agent_session_start: SESSION_ID, agent_session_prompt: "sent" }));
     vi.mocked(ask).mockReset();
     vi.mocked(ask).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     render(page());
@@ -610,5 +610,122 @@ describe("AgentSessions", () => {
     fireEvent.change(picker, { target: { value: "haiku" } });
     await waitFor(() => expect(callsTo("agent_session_set_choice")).toHaveLength(1));
     expect(message).not.toHaveBeenCalled();
+  });
+});
+
+describe("AgentSessions attachments", () => {
+  const trusted = { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] };
+  const running = summary({ running: true, activity: "waiting", activitySince: "2026-12-07T00:00:00Z" });
+
+  beforeEach(() => {
+    resetInvokeMock();
+    localStorage.clear();
+  });
+
+  it("sends picked files with a new chat's first message, after checking them", async () => {
+    mockInvoke(
+      routes({
+        agent_session_folder_trust: trusted,
+        agent_session_start: SESSION_ID,
+        agent_session_prompt: "sent",
+        agent_session_pick_files: ["/Users/me/shot.png", "/Users/me/notes.txt"],
+        agent_session_check_attachments: null,
+      }),
+    );
+    render(page());
+    await screen.findByRole("option", { name: "Claude Code" });
+    fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    expect(await screen.findByText("shot.png")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Remove notes.txt" }));
+    expect(screen.queryByText("notes.txt")).toBeNull();
+
+    typeAndSend("Look at this");
+    await waitFor(() => expect(callsTo("agent_session_prompt")).toHaveLength(1));
+    expect(callsTo("agent_session_check_attachments")[0][1]).toEqual({ attachments: ["/Users/me/shot.png"] });
+    expect(callsTo("agent_session_prompt")[0][1]).toEqual({
+      sessionId: SESSION_ID,
+      text: "Look at this",
+      attachments: ["/Users/me/shot.png"],
+    });
+  });
+
+  it("keeps a new chat's message and files when a file is refused, and starts nothing", async () => {
+    mockInvoke(
+      routes({
+        agent_session_folder_trust: trusted,
+        agent_session_start: SESSION_ID,
+        agent_session_pick_files: ["/Users/me/folder"],
+        agent_session_check_attachments: () => Promise.reject("Could not attach folder. It is a folder. Attach files only."),
+      }),
+    );
+    render(page());
+    await screen.findByRole("option", { name: "Claude Code" });
+    fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    await screen.findByText("folder");
+    typeAndSend("Look");
+    expect(await screen.findByText(/It is a folder/)).toBeTruthy();
+    expect(callsTo("agent_session_start")).toHaveLength(0);
+    expect((screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement).value).toBe("Look");
+    expect(screen.getByText("folder")).toBeTruthy();
+  });
+
+  it("keeps the message and files in a session when sending fails, and clears them once sent", async () => {
+    let fail = true;
+    mockInvoke(
+      routes({
+        agent_session_list: [running],
+        agent_session_transcript: [],
+        agent_session_pick_files: ["/Users/me/big.png"],
+        agent_session_prompt: () => (fail ? Promise.reject("Could not attach big.png. Images must be 3.75 MB or smaller.") : "sent"),
+      }),
+    );
+    render(page());
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Attach files" }));
+    await screen.findByText("big.png");
+
+    typeAndSend("Look");
+    expect(await screen.findByText(/3.75 MB/)).toBeTruthy();
+    const box = screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+    await waitFor(() => expect(box.value).toBe("Look"));
+    expect(screen.getByText("big.png")).toBeTruthy();
+
+    fail = false;
+    typeAndSend("Look");
+    await waitFor(() => expect(screen.queryByText("big.png")).toBeNull());
+    expect(callsTo("agent_session_prompt")[1][1]).toEqual({ sessionId: SESSION_ID, text: "Look", attachments: ["/Users/me/big.png"] });
+  });
+
+  it("lists attached file names under the message", async () => {
+    mockInvoke(
+      routes({
+        agent_session_list: [summary()],
+        agent_session_transcript: [
+          { seq: 1, event: { type: "userPrompt", text: "Fix the build", attachments: [{ name: "log.txt", path: "/c/1-log.txt" }] } },
+        ],
+      }),
+    );
+    render(page());
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    expect(await screen.findByText("log.txt")).toBeTruthy();
+  });
+
+  it("clears a pending message and says it may still arrive", async () => {
+    mockInvoke(
+      routes({
+        agent_session_list: [running],
+        agent_session_transcript: [],
+        agent_session_pick_files: ["/Users/me/a.txt"],
+        agent_session_prompt: "pending",
+      }),
+    );
+    render(page());
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Attach files" }));
+    await screen.findByText("a.txt");
+    typeAndSend("Look");
+    expect(await screen.findByText(/It may still arrive/)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText("a.txt")).toBeNull());
+    expect((screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement).value).toBe("");
   });
 });

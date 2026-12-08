@@ -9,7 +9,10 @@
 //!
 //! Sent to the CLI:
 //! - `{type:"control_request", request_id, request:{subtype:"initialize"}}`
-//! - `{type:"user", message:{role:"user", content:[{type:"text", text}]}}`
+//! - `{type:"user", message:{role:"user", content:[{type:"text", text}]}}`,
+//!   followed by one `{type:"image", source:{type:"base64", media_type,
+//!   data}}` block per attached image. The text lists the path of every
+//!   attached file's copy.
 //! - `{type:"control_request", request_id, request:{subtype:"interrupt"}}`
 //! - `{type:"control_request", request_id, request:{subtype:
 //!   "set_permission_mode", mode}}`, answered with a `control_response` of
@@ -50,11 +53,16 @@
 //! - `rate_limit_event`: a limit changed during a turn. It names only one
 //!   window, so it is a cue to ask `get_usage` again, not a source.
 //!
+//! A `can_use_tool` request for `Read`, `Glob` or `Grep` inside the
+//! session's attachments folder is allowed without asking the user: the
+//! user chose those files. See [`ClaudeProtocol::with_attachments_dir`].
+//!
 //! `--permission-prompts host` looks like the newer way to route prompts,
 //! but with it 2.1.332 denied the tool without asking. `--permission-prompt-
 //! tool stdio` is what sends `can_use_tool` to the host.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
@@ -64,6 +72,7 @@ use super::events::{
 };
 #[cfg(test)]
 use super::events::MAX_ACTION_CHARS;
+use super::attachments::{self, Attachment};
 use super::choice::ModelChoice;
 use super::mode::PermissionMode;
 use super::session::{AgentProtocol, Step};
@@ -147,6 +156,17 @@ pub struct ClaudeProtocol {
     usage_request: Option<String>,
     /// The open `get_context_usage` request, if any.
     context_request: Option<String>,
+    /// This session's attachments folder. Reads inside it are allowed
+    /// without asking. `None`: every request asks.
+    attachments_dir: Option<PathBuf>,
+}
+
+/// `input` with `key` set to `path`. `None` when `path` is not UTF-8,
+/// which JSON cannot carry as it is: the request then asks the user.
+fn with_path(input: &Value, key: &str, path: &Path) -> Option<Value> {
+    let mut updated = input.clone();
+    updated[key] = json!(path.to_str()?);
+    Some(updated)
 }
 
 /// One part of a model choice change, sent as its own request.
@@ -178,6 +198,40 @@ impl ClaudeProtocol {
             choice,
             ..self
         }
+    }
+
+    /// A session whose attachments are copied into `dir`. Claude may then
+    /// `Read`, `Glob` and `Grep` inside `dir` without asking the user, in
+    /// every permission mode.
+    pub fn with_attachments_dir(self, dir: PathBuf) -> Self {
+        Self {
+            attachments_dir: Some(dir),
+            ..self
+        }
+    }
+
+    /// The input to allow without asking, when a `tool_name` request with
+    /// `input` only reads inside the attachments folder. The path in it is
+    /// replaced with the resolved path that was checked, so Claude reads
+    /// exactly that file. `None`: ask the user. Checks the file system.
+    fn attachment_read_input(&self, tool: &str, input: &Value) -> Option<Value> {
+        let dir = self.attachments_dir.as_ref()?;
+        let key = match tool {
+            "Read" => "file_path",
+            // Without a path, Glob and Grep search the project folder.
+            "Glob" | "Grep" => "path",
+            _ => return None,
+        };
+        let pattern_ok = match tool {
+            "Glob" => str_at(input, "pattern").is_some_and(attachments::is_contained_pattern),
+            "Grep" => str_at(input, "glob").is_none_or(attachments::is_contained_pattern),
+            _ => true,
+        };
+        if !pattern_ok {
+            return None;
+        }
+        let resolved = attachments::resolve_inside(dir, Path::new(str_at(input, key)?))?;
+        with_path(input, key, &resolved)
     }
 
     /// The answer to a `set_model` or effort request. On success the part
@@ -413,7 +467,7 @@ impl AgentProtocol for ClaudeProtocol {
         step
     }
 
-    fn prompt(&mut self, text: &str) -> Result<Step, String> {
+    fn prompt(&mut self, text: &str, attachments: &[Attachment]) -> Result<Step, String> {
         if text.trim().is_empty() {
             return Err("The message is empty".into());
         }
@@ -427,11 +481,18 @@ impl AgentProtocol for ClaudeProtocol {
             return Err("Wait until Claude Code has left Allow all".into());
         }
         self.turn_active = true;
+        let mut content = vec![json!({ "type": "text", "text": attachments::text_with_paths(text, attachments) })];
+        content.extend(attachments.iter().filter_map(|a| a.image.as_ref()).map(|image| {
+            json!({
+                "type": "image",
+                "source": { "type": "base64", "media_type": image.media_type, "data": image.data },
+            })
+        }));
         Ok(Step {
             events: vec![SessionEvent::TurnStarted],
             send: vec![json!({
                 "type": "user",
-                "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
+                "message": { "role": "user", "content": content },
                 "parent_tool_use_id": null,
             })],
         })
@@ -618,6 +679,15 @@ impl ClaudeProtocol {
                     }
                     // An input this code cannot read falls through to an
                     // ordinary permission card, which shows the raw input.
+                }
+                // The user chose the attached files, so reading them needs
+                // no second yes.
+                if let Some(updated) = self.attachment_read_input(tool, &input) {
+                    return Step::send(json!({
+                        "type": "control_response",
+                        "response": { "subtype": "success", "request_id": request_id,
+                                      "response": { "behavior": "allow", "updatedInput": updated } },
+                    }));
                 }
                 // The detail comes from the input Claude will run with. The
                 // description is the model's own words, so it is only the
@@ -1069,11 +1139,115 @@ mod tests {
         assert!(!complete);
     }
 
+    fn attachment(name: &str, path: &str, image: Option<&'static str>) -> Attachment {
+        Attachment {
+            name: name.into(),
+            path: PathBuf::from(path),
+            image: image.map(|media_type| attachments::Image { media_type, data: "QUJD".into() }),
+        }
+    }
+
+    #[test]
+    fn a_prompt_carries_image_blocks_and_lists_every_attachment() {
+        let mut claude = ClaudeProtocol::new();
+        let attached = [
+            attachment("shot.png", "/a/1-shot.png", Some("image/png")),
+            attachment("notes.txt", "/a/2-notes.txt", None),
+        ];
+        let step = claude.prompt("Look", &attached).unwrap();
+        assert_eq!(
+            step.send[0]["message"]["content"],
+            json!([
+                { "type": "text", "text": "Look\n\nThe user attached these files:\n- /a/1-shot.png\n- /a/2-notes.txt" },
+                { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "QUJD" } },
+            ])
+        );
+    }
+
+    /// A Claude session with an attachments folder holding `a.txt`, and a
+    /// file outside it. Returns the protocol, the folder and the files.
+    fn with_attachments() -> (ClaudeProtocol, tempfile::TempDir, PathBuf, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("abc");
+        std::fs::create_dir_all(&dir).unwrap();
+        let inside = dir.join("a.txt");
+        std::fs::write(&inside, "x").unwrap();
+        let sibling = root.path().join("abc-evil");
+        std::fs::create_dir_all(&sibling).unwrap();
+        let outside = sibling.join("b.txt");
+        std::fs::write(&outside, "x").unwrap();
+        (ClaudeProtocol::new().with_attachments_dir(dir), root, inside, outside)
+    }
+
+    fn can_use(claude: &mut ClaudeProtocol, id: &str, tool: &str, input: Value) -> Step {
+        claude.on_message(&json!({ "type": "control_request", "request_id": id,
+            "request": { "subtype": "can_use_tool", "tool_name": tool, "input": input } }))
+    }
+
+    fn asks(step: &Step) -> bool {
+        matches!(step.events.as_slice(), [SessionEvent::PermissionRequested { .. }]) && step.send.is_empty()
+    }
+
+    #[test]
+    fn reads_inside_the_attachments_folder_are_allowed_without_asking() {
+        let (mut claude, root, inside, _) = with_attachments();
+        let dir = root.path().join("abc");
+        let step = can_use(&mut claude, "r1", "Read", json!({ "file_path": inside, "limit": 10 }));
+        assert!(step.events.is_empty(), "{:?}", step.events);
+        // The reply names the resolved path that was checked.
+        let resolved = inside.canonicalize().unwrap();
+        assert_eq!(
+            step.send,
+            vec![json!({ "type": "control_response", "response": { "subtype": "success", "request_id": "r1",
+                "response": { "behavior": "allow", "updatedInput": { "file_path": resolved, "limit": 10 } } } })]
+        );
+        let glob = can_use(&mut claude, "r2", "Glob", json!({ "pattern": "*.txt", "path": dir }));
+        assert!(glob.events.is_empty());
+        assert_eq!(glob.send[0]["response"]["response"]["updatedInput"]["path"], json!(dir.canonicalize().unwrap()));
+        let grep = can_use(&mut claude, "r3", "Grep", json!({ "pattern": "x", "path": dir }));
+        assert!(grep.events.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_is_not_utf8_is_not_allowed_without_asking() {
+        use std::os::unix::ffi::OsStrExt;
+        let odd = Path::new(std::ffi::OsStr::from_bytes(b"/tmp/bad\xff.txt"));
+        let input = json!({ "file_path": "/tmp/good.txt" });
+        assert_eq!(with_path(&input, "file_path", odd), None);
+        assert_eq!(
+            with_path(&input, "file_path", Path::new("/tmp/ok.txt")),
+            Some(json!({ "file_path": "/tmp/ok.txt" }))
+        );
+    }
+
+    #[test]
+    fn other_reads_still_ask() {
+        let (mut claude, root, inside, outside) = with_attachments();
+        let dir = root.path().join("abc");
+        assert!(asks(&can_use(&mut claude, "r1", "Read", json!({ "file_path": outside }))));
+        let escape = dir.join("..").join("abc-evil").join("b.txt");
+        assert!(asks(&can_use(&mut claude, "r2", "Read", json!({ "file_path": escape }))));
+        // Glob and Grep with no path search the project folder.
+        assert!(asks(&can_use(&mut claude, "r3", "Glob", json!({ "pattern": "*.txt" }))));
+        assert!(asks(&can_use(&mut claude, "r4", "Grep", json!({ "pattern": "x" }))));
+        assert!(asks(&can_use(&mut claude, "r5", "Glob", json!({ "pattern": "../*", "path": dir }))));
+        assert!(asks(&can_use(&mut claude, "r6", "Grep", json!({ "pattern": "x", "path": dir, "glob": "../**" }))));
+        assert!(asks(&can_use(&mut claude, "r9", "Glob", json!({ "pattern": "{..,x}/*", "path": dir }))));
+        // A `..` that comes back inside is still refused.
+        let back_in = dir.join("..").join("abc").join("a.txt");
+        assert!(asks(&can_use(&mut claude, "r10", "Read", json!({ "file_path": back_in }))));
+        // Only read tools.
+        assert!(asks(&can_use(&mut claude, "r7", "Edit", json!({ "file_path": inside }))));
+        // A session without an attachments folder always asks.
+        assert!(asks(&can_use(&mut ClaudeProtocol::new(), "r8", "Read", json!({ "file_path": inside }))));
+    }
+
     #[test]
     fn a_second_prompt_mid_turn_is_refused() {
         let mut claude = ClaudeProtocol::new();
-        claude.prompt("one").unwrap();
-        assert!(claude.prompt("two").is_err());
+        claude.prompt("one", &[]).unwrap();
+        assert!(claude.prompt("two", &[]).is_err());
     }
 
     #[test]
@@ -1098,12 +1272,12 @@ mod tests {
     fn prompt_starts_a_turn_and_cancel_only_interrupts_an_active_one() {
         let mut protocol = ClaudeProtocol::new();
         assert_eq!(protocol.cancel(), Step::default());
-        let step = protocol.prompt("hi").unwrap();
+        let step = protocol.prompt("hi", &[]).unwrap();
         assert_eq!(step.events, vec![SessionEvent::TurnStarted]);
         assert_eq!(step.send[0]["message"]["content"][0]["text"], "hi");
         let cancel = protocol.cancel();
         assert_eq!(cancel.send[0]["request"]["subtype"], "interrupt");
-        assert!(protocol.prompt("   ").is_err());
+        assert!(protocol.prompt("   ", &[]).is_err());
     }
 
     #[test]
@@ -1342,7 +1516,7 @@ mod tests {
     #[test]
     fn an_unchosen_allow_all_stops_the_turn_and_holds_new_ones_until_claude_switches_back() {
         let mut claude = ClaudeProtocol::new();
-        claude.prompt("go").unwrap();
+        claude.prompt("go", &[]).unwrap();
         let step = claude.on_message(&status("bypassPermissions"));
         let subtypes: Vec<&str> = step.send.iter().filter_map(|m| m["request"]["subtype"].as_str()).collect();
         assert_eq!(subtypes, vec!["interrupt", "set_permission_mode"]);
@@ -1351,10 +1525,10 @@ mod tests {
         assert_eq!(claude.on_message(&status("bypassPermissions")), Step::default());
 
         claude.on_message(&json!({ "type": "result", "subtype": "error_during_execution", "is_error": true }));
-        assert!(claude.prompt("again").is_err(), "new turns wait while Claude is in Allow all");
+        assert!(claude.prompt("again", &[]).is_err(), "new turns wait while Claude is in Allow all");
         claude.on_message(&reply(&id, "success", "default"));
         assert!(claude.take_fatal().is_none());
-        assert!(claude.prompt("again").is_ok());
+        assert!(claude.prompt("again", &[]).is_ok());
     }
 
     #[test]

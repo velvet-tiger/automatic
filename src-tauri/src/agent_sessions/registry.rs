@@ -14,6 +14,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{mpsc, watch};
 
 use super::activity::{Activity, SessionActivity};
+use super::attachments;
 use super::choice::ModelChoice;
 use super::mode::PermissionMode;
 use super::claude::ClaudeProtocol;
@@ -123,7 +124,15 @@ impl SessionRegistry {
             return Err("This session is already running".into());
         }
         let protocol: Box<dyn AgentProtocol> = match kind {
-            AgentKind::Claude => Box::new(ClaudeProtocol::with_mode(spec.mode).with_choice(spec.choice.clone())),
+            AgentKind::Claude => {
+                // Claude may read this session's attachments without asking.
+                let attachments_dir = attachments::session_dir(&attachments::default_root()?, session_id)?;
+                Box::new(
+                    ClaudeProtocol::with_mode(spec.mode)
+                        .with_choice(spec.choice.clone())
+                        .with_attachments_dir(attachments_dir),
+                )
+            }
             AgentKind::Codex => Box::new(CodexProtocol::new(
                 spec.cwd.clone(),
                 spec.resume.clone(),
@@ -295,8 +304,12 @@ impl AgentProtocol for Box<dyn AgentProtocol> {
     fn start(&mut self) -> super::session::Step {
         (**self).start()
     }
-    fn prompt(&mut self, text: &str) -> Result<super::session::Step, String> {
-        (**self).prompt(text)
+    fn prompt(
+        &mut self,
+        text: &str,
+        attachments: &[super::attachments::Attachment],
+    ) -> Result<super::session::Step, String> {
+        (**self).prompt(text, attachments)
     }
     fn cancel(&mut self) -> super::session::Step {
         (**self).cancel()
@@ -369,6 +382,8 @@ async fn collect_stderr(
 
 #[cfg(test)]
 mod tests {
+    /// Session ids are UUIDs: the attachments folder is named after one.
+    const S1: &str = "6f0c1e3a-2b4d-4c8e-9a7b-1d2e3f405162";
     use super::*;
 
     #[test]
@@ -395,12 +410,12 @@ mod tests {
         };
         let sink: EventSink = Arc::new(|_: &str, _: SessionEvent| {});
         let registry = SessionRegistry::default();
-        registry.start(AgentKind::Claude, &spec, "s1", Arc::clone(&sink)).unwrap();
+        registry.start(AgentKind::Claude, &spec, S1, Arc::clone(&sink)).unwrap();
 
-        let err = registry.start(AgentKind::Claude, &spec, "s1", sink).unwrap_err();
+        let err = registry.start(AgentKind::Claude, &spec, S1, sink).unwrap_err();
         assert!(err.contains("already running"), "{}", err);
-        assert_eq!(registry.running(), vec!["s1".to_string()]);
-        registry.send("s1", SessionCommand::Stop).unwrap();
+        assert_eq!(registry.running(), vec![S1.to_string()]);
+        registry.send(S1, SessionCommand::Stop).unwrap();
     }
 
     fn cat_spec(dir: &Path) -> LaunchSpec {
@@ -415,18 +430,18 @@ mod tests {
         }
     }
 
-    /// Starts `cat` as session "s1" and returns the events it sends.
+    /// Starts `cat` as session S1 and returns the events it sends.
     fn start_cat(registry: &SessionRegistry, dir: &Path) -> Arc<Mutex<Vec<SessionEvent>>> {
         let events = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&events);
         let sink: EventSink = Arc::new(move |_: &str, event: SessionEvent| seen.lock().unwrap().push(event));
-        registry.start(AgentKind::Claude, &cat_spec(dir), "s1", sink).unwrap();
+        registry.start(AgentKind::Claude, &cat_spec(dir), S1, sink).unwrap();
         events
     }
 
     async fn wait_until_gone(registry: &SessionRegistry) {
         for _ in 0..200 {
-            if !registry.is_running("s1") {
+            if !registry.is_running(S1) {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -439,7 +454,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let registry = SessionRegistry::default();
         let events = start_cat(&registry, dir.path());
-        registry.send("s1", SessionCommand::Stop).unwrap();
+        registry.send(S1, SessionCommand::Stop).unwrap();
         wait_until_gone(&registry).await;
         assert!(events.lock().unwrap().iter().any(|e| matches!(e, SessionEvent::Exited { .. })));
     }
@@ -464,10 +479,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let registry = SessionRegistry::default();
         let events = start_cat(&registry, dir.path());
-        registry.stop_and_wait("s1", Duration::from_secs(10)).await.unwrap();
-        assert!(!registry.is_running("s1"));
+        registry.stop_and_wait(S1, Duration::from_secs(10)).await.unwrap();
+        assert!(!registry.is_running(S1));
         assert!(matches!(events.lock().unwrap().last(), Some(SessionEvent::Exited { .. })));
         // Not running any more: nothing to wait for.
-        registry.stop_and_wait("s1", Duration::from_secs(1)).await.unwrap();
+        registry.stop_and_wait(S1, Duration::from_secs(1)).await.unwrap();
     }
 }

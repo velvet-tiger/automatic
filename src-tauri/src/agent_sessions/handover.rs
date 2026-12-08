@@ -22,7 +22,8 @@ const CLOSING: &str = "[End of the earlier conversation. The user's new message 
 
 /// One part of the earlier conversation.
 enum Block {
-    User(String),
+    /// The message and the paths of the copies of its attached files.
+    User(String, Vec<String>),
     Assistant(String),
     Tool { name: String, title: String, status: Option<ToolStatus> },
 }
@@ -48,7 +49,10 @@ fn blocks(events: &[SavedEvent]) -> Vec<Block> {
     let mut tools: HashMap<&str, usize> = HashMap::new();
     for saved in events {
         match &saved.event {
-            SessionEvent::UserPrompt { text } => blocks.push(Block::User(text.clone())),
+            SessionEvent::UserPrompt { text, attachments } => blocks.push(Block::User(
+                text.clone(),
+                attachments.iter().map(|a| a.path.clone()).collect(),
+            )),
             SessionEvent::MessageChunk { text } => match blocks.last_mut() {
                 Some(Block::Assistant(reply)) => reply.push_str(text),
                 _ => blocks.push(Block::Assistant(text.clone())),
@@ -72,7 +76,10 @@ fn blocks(events: &[SavedEvent]) -> Vec<Block> {
 
 fn render(block: &Block) -> String {
     match block {
-        Block::User(text) => format!("User: {}", text.trim()),
+        Block::User(text, files) if files.is_empty() => format!("User: {}", text.trim()),
+        // The copies stay in the session's folder, so the new agent can
+        // read them.
+        Block::User(text, files) => format!("User: {}\n[Attached files: {}]", text.trim(), files.join(", ")),
         Block::Assistant(text) => format!("Assistant: {}", text.trim()),
         Block::Tool { name, title, status } => {
             let how = match status {
@@ -89,6 +96,7 @@ fn render(block: &Block) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_sessions::events::AttachedFile;
 
     fn saved(events: Vec<SessionEvent>) -> Vec<SavedEvent> {
         events.into_iter().enumerate().map(|(i, event)| SavedEvent { seq: i as u64 + 1, event }).collect()
@@ -97,7 +105,7 @@ mod tests {
     #[test]
     fn lists_messages_replies_and_tool_results_in_order() {
         let events = saved(vec![
-            SessionEvent::UserPrompt { text: "Fix the build".into() },
+            SessionEvent::UserPrompt { text: "Fix the build".into(), attachments: vec![] },
             SessionEvent::TurnStarted,
             SessionEvent::ThoughtChunk { text: "hmm".into() },
             SessionEvent::MessageChunk { text: "Looking ".into() },
@@ -119,6 +127,19 @@ mod tests {
     }
 
     #[test]
+    fn a_message_lists_its_attached_files() {
+        let events = saved(vec![SessionEvent::UserPrompt {
+            text: "Look at these".into(),
+            attachments: vec![
+                AttachedFile { name: "a.png".into(), path: "/x/1-a.png".into() },
+                AttachedFile { name: "notes.txt".into(), path: "/x/2-notes.txt".into() },
+            ],
+        }]);
+        let text = handover_text(&events, HANDOVER_LIMIT).unwrap();
+        assert!(text.contains("User: Look at these\n[Attached files: /x/1-a.png, /x/2-notes.txt]"), "{}", text);
+    }
+
+    #[test]
     fn nothing_to_hand_over_without_a_conversation() {
         assert_eq!(handover_text(&saved(vec![SessionEvent::TurnStarted]), HANDOVER_LIMIT), None);
     }
@@ -126,8 +147,8 @@ mod tests {
     #[test]
     fn a_long_conversation_keeps_its_most_recent_part() {
         let events = saved(vec![
-            SessionEvent::UserPrompt { text: "first ".repeat(50) },
-            SessionEvent::UserPrompt { text: "last é".into() },
+            SessionEvent::UserPrompt { text: "first ".repeat(50), attachments: vec![] },
+            SessionEvent::UserPrompt { text: "last é".into(), attachments: vec![] },
         ]);
         let text = handover_text(&events, 20).unwrap();
         assert!(text.contains(CUT));

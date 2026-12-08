@@ -64,11 +64,25 @@ describe("applyEvent", () => {
       replay([{ type: "userPrompt", text: "codeword?" }]),
     );
     expect(view.entries).toEqual([
-      { kind: "user", text: "codeword?" },
+      { kind: "user", text: "codeword?", attachments: [] },
       { kind: "thought", text: "Looking" },
       { kind: "assistant", text: "PELICAN" },
     ]);
     expect(view.turnActive).toBe(false);
+  });
+
+  it("keeps the names of a message's attached files", () => {
+    const view = replay([
+      {
+        type: "userPrompt",
+        text: "Look",
+        attachments: [
+          { name: "shot.png", path: "/x/1-shot.png" },
+          { name: "notes.txt", path: "/x/2-notes.txt" },
+        ],
+      },
+    ]);
+    expect(view.entries).toEqual([{ kind: "user", text: "Look", attachments: ["shot.png", "notes.txt"] }]);
   });
 
   it("tracks a tool call through a permission round trip", () => {
@@ -249,7 +263,7 @@ describe("session feed", () => {
     ]);
     expect(feed.lastSeq).toBe(3);
     expect(feed.view.entries).toEqual([
-      { kind: "user", text: "hi" },
+      { kind: "user", text: "hi", attachments: [] },
       { kind: "assistant", text: "BC" },
     ]);
     feed = withLiveEvent(feed, live(3, { type: "messageChunk", text: "C" }));
@@ -378,7 +392,7 @@ describe("verbosity", () => {
     output: "",
   };
   const others: TranscriptEntry[] = [
-    { kind: "user", text: "hi" },
+    { kind: "user", text: "hi", attachments: [] },
     { kind: "assistant", text: "hello" },
     { kind: "thought", text: "hmm" },
     { kind: "notice", tone: "error", text: "The turn failed." },

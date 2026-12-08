@@ -7,10 +7,11 @@
 
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
+use super::attachments::{self, Attachment};
 use super::choice::ModelChoice;
-use super::events::{Answers, SessionEvent};
+use super::events::{Answers, AttachedFile, SessionEvent};
 use super::jsonl::{write_json, JsonLineReader, Line};
 use super::mode::PermissionMode;
 
@@ -43,8 +44,9 @@ impl Step {
 pub trait AgentProtocol: Send {
     /// Messages to send as soon as the process starts.
     fn start(&mut self) -> Step;
-    /// The user sent a message.
-    fn prompt(&mut self, text: &str) -> Result<Step, String>;
+    /// The user sent a message, with the files attached to it. The
+    /// attachments are already copied into the session's folder.
+    fn prompt(&mut self, text: &str, attachments: &[Attachment]) -> Result<Step, String>;
     /// The user asked to stop the current turn.
     fn cancel(&mut self) -> Step;
     /// The user answered a permission request.
@@ -70,7 +72,14 @@ pub trait AgentProtocol: Send {
 /// A command from the GUI to a running session.
 #[derive(Debug)]
 pub enum SessionCommand {
-    Prompt(String),
+    /// A message, with the files attached to it. With `reply` set, the
+    /// result goes back on it, and a refused message is not an error
+    /// event.
+    Prompt {
+        text: String,
+        attachments: Vec<Attachment>,
+        reply: Option<PromptReply>,
+    },
     Cancel,
     RespondPermission { request_id: String, option_id: String },
     /// `answers` is `None` when the user skipped the question.
@@ -78,11 +87,78 @@ pub enum SessionCommand {
     /// A message sent with `context` ahead of it, such as the conversation
     /// so far after a switch of agent. The agent gets both; the transcript
     /// records `text` only.
-    PromptWithContext { text: String, context: String },
+    PromptWithContext {
+        text: String,
+        context: String,
+        attachments: Vec<Attachment>,
+        reply: Option<PromptReply>,
+    },
     SetMode(PermissionMode),
     SetChoice(ModelChoice),
     /// Close the CLI's input and end the session loop.
     Stop,
+}
+
+/// Where a session says whether it took a message: `Ok` once the agent
+/// has it, or why the protocol refused it.
+pub type PromptReply = oneshot::Sender<Result<(), String>>;
+
+impl SessionCommand {
+    /// A message with no attachments and no reply.
+    pub fn text(text: String) -> Self {
+        Self::Prompt {
+            text,
+            attachments: Vec::new(),
+            reply: None,
+        }
+    }
+}
+
+/// Finish a message the protocol took or refused. A taken message is
+/// recorded as a [`SessionEvent::UserPrompt`]. A refused one deletes its
+/// attachment copies, and its error goes to `reply` when there is one,
+/// else it becomes an error event.
+fn finish_prompt(
+    result: Result<Step, String>,
+    text: String,
+    attachments: &[Attachment],
+    reply: Option<PromptReply>,
+) -> Result<Step, String> {
+    match result {
+        Ok(mut step) => {
+            step.events.insert(0, SessionEvent::UserPrompt { text, attachments: attached_files(attachments) });
+            if let Some(reply) = reply {
+                // The caller may have stopped waiting; the message is sent anyway.
+                let _ = reply.send(Ok(()));
+            }
+            Ok(step)
+        }
+        Err(message) => {
+            attachments::remove_copies(attachments);
+            match reply {
+                Some(reply) => match reply.send(Err(message)) {
+                    Ok(()) => Ok(Step::default()),
+                    // The caller stopped waiting and told the user the
+                    // message may still arrive, so show the refusal in the
+                    // session instead.
+                    Err(Err(message)) => Ok(Step::event(SessionEvent::Error { message })),
+                    Err(Ok(())) => Ok(Step::default()),
+                },
+                None => Err(message),
+            }
+        }
+    }
+}
+
+/// What the transcript keeps of `attachments`.
+fn attached_files(attachments: &[Attachment]) -> Vec<AttachedFile> {
+    attachments
+        .iter()
+        .map(|a| AttachedFile {
+            name: a.name.clone(),
+            path: a.path.display().to_string(),
+        })
+        .collect()
 }
 
 /// How long one write to the CLI may take before the session fails.
@@ -143,15 +219,13 @@ where
                 let step = match command {
                     // The prompt is an event too, so the transcript and a
                     // page that reattaches both see it.
-                    Some(SessionCommand::Prompt(text)) => protocol.prompt(&text).map(|mut step| {
-                        step.events.insert(0, SessionEvent::UserPrompt { text });
-                        step
-                    }),
-                    Some(SessionCommand::PromptWithContext { text, context }) => {
-                        protocol.prompt(&format!("{}\n\n{}", context, text)).map(|mut step| {
-                            step.events.insert(0, SessionEvent::UserPrompt { text });
-                            step
-                        })
+                    Some(SessionCommand::Prompt { text, attachments, reply }) => {
+                        let result = protocol.prompt(&text, &attachments);
+                        finish_prompt(result, text, &attachments, reply)
+                    }
+                    Some(SessionCommand::PromptWithContext { text, context, attachments, reply }) => {
+                        let result = protocol.prompt(&format!("{}\n\n{}", context, text), &attachments);
+                        finish_prompt(result, text, &attachments, reply)
                     }
                     Some(SessionCommand::Cancel) => Ok(protocol.cancel()),
                     Some(SessionCommand::RespondPermission { request_id, option_id }) => {
@@ -200,6 +274,22 @@ mod tests {
     use serde_json::json;
     use std::sync::{Arc, Mutex};
     use tokio::io::{duplex, split};
+
+    #[test]
+    fn a_refusal_after_the_caller_stopped_waiting_shows_in_the_session() {
+        let (reply, answer) = oneshot::channel();
+        drop(answer);
+        let step = finish_prompt(Err("Refused".into()), "hi".into(), &[], Some(reply)).unwrap();
+        assert_eq!(step.events, vec![SessionEvent::Error { message: "Refused".into() }]);
+    }
+
+    #[test]
+    fn a_refusal_goes_to_a_waiting_caller_only() {
+        let (reply, mut answer) = oneshot::channel();
+        let step = finish_prompt(Err("Refused".into()), "hi".into(), &[], Some(reply)).unwrap();
+        assert!(step.events.is_empty());
+        assert_eq!(answer.try_recv().unwrap(), Err("Refused".to_string()));
+    }
 
     async fn next_json<R: AsyncRead + Unpin>(lines: &mut JsonLineReader<R>) -> Value {
         match lines.next().await.unwrap() {
@@ -261,7 +351,7 @@ mod tests {
         // The GUI: send a prompt, wait for the permission request, allow
         // it, wait for the turn to end, then stop.
         let driver = tokio::spawn(async move {
-            commands.send(SessionCommand::Prompt("hi".into())).await.unwrap();
+            commands.send(SessionCommand::text("hi".into())).await.unwrap();
             loop {
                 let request = gui.lock().unwrap().iter().find_map(|e: &SessionEvent| match e {
                     SessionEvent::PermissionRequested { request_id, .. } => Some(request_id.clone()),
@@ -355,7 +445,12 @@ mod tests {
         let gui = Arc::clone(&events);
         let driver = tokio::spawn(async move {
             commands
-                .send(SessionCommand::PromptWithContext { text: "Carry on".into(), context: "Earlier: X".into() })
+                .send(SessionCommand::PromptWithContext {
+                    text: "Carry on".into(),
+                    context: "Earlier: X".into(),
+                    attachments: Vec::new(),
+                    reply: None,
+                })
                 .await
                 .unwrap();
             while !gui.lock().unwrap().iter().any(|e| matches!(e, SessionEvent::UserPrompt { .. })) {
@@ -369,7 +464,59 @@ mod tests {
         let message = cli.await.unwrap();
 
         assert_eq!(message["message"]["content"][0]["text"], "Earlier: X\n\nCarry on");
-        assert_eq!(events.lock().unwrap()[0], SessionEvent::UserPrompt { text: "Carry on".into() });
+        assert_eq!(events.lock().unwrap()[0], SessionEvent::UserPrompt { text: "Carry on".into(), attachments: vec![] });
+    }
+
+    /// Send one prompt with a reply over a session no CLI answers, then
+    /// stop. Returns the reply and the events.
+    async fn prompt_with_reply(text: &str, attachments: Vec<Attachment>) -> (Result<(), String>, Vec<SessionEvent>) {
+        let (ours, theirs) = duplex(64 * 1024);
+        let (read, write) = split(ours);
+        let (commands, receiver) = mpsc::channel(4);
+        let (reply, answer) = oneshot::channel();
+        commands
+            .send(SessionCommand::Prompt { text: text.into(), attachments, reply: Some(reply) })
+            .await
+            .unwrap();
+        commands.send(SessionCommand::Stop).await.unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&events);
+        run_session(ClaudeProtocol::new(), read, write, receiver, move |e| seen.lock().unwrap().push(e)).await;
+        drop(theirs);
+        let events = events.lock().unwrap().clone();
+        (answer.await.unwrap(), events)
+    }
+
+    fn copy_in(dir: &std::path::Path) -> Attachment {
+        let path = dir.join("1-a.txt");
+        std::fs::write(&path, "x").unwrap();
+        Attachment { name: "a.txt".into(), path, image: None }
+    }
+
+    #[tokio::test]
+    async fn a_refused_prompt_answers_the_reply_and_deletes_its_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = copy_in(dir.path());
+        let (result, events) = prompt_with_reply("   ", vec![copy.clone()]).await;
+        assert_eq!(result, Err("The message is empty".into()));
+        assert!(events.is_empty(), "the reply carries the error, not an event: {:?}", events);
+        assert!(!copy.path.exists());
+    }
+
+    #[tokio::test]
+    async fn a_taken_prompt_answers_the_reply_and_records_its_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = copy_in(dir.path());
+        let (result, events) = prompt_with_reply("hi", vec![copy.clone()]).await;
+        assert_eq!(result, Ok(()));
+        assert!(copy.path.exists());
+        assert_eq!(
+            events[0],
+            SessionEvent::UserPrompt {
+                text: "hi".into(),
+                attachments: vec![AttachedFile { name: "a.txt".into(), path: copy.path.display().to_string() }],
+            }
+        );
     }
 
     #[tokio::test]
