@@ -31,7 +31,6 @@ export default function AgentSessions() {
     refreshSessions,
     open,
     projectName,
-    agentLabel,
     projectFilter,
   } = useAgentSessions();
 
@@ -55,7 +54,6 @@ export default function AgentSessions() {
           <SessionPanel
             key={openSession.id}
             session={openSession}
-            agentLabel={agentLabel(openSession.agent)}
             projectName={projectName(openSession.project)}
             view={feed.view}
             loading={!feed.loaded}

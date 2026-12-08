@@ -103,7 +103,13 @@ export default function Composer({
   );
 }
 
-/** A footer picker: a borderless select with an icon and a chevron. */
+/**
+ * A footer picker: an icon, the current value and a chevron. The value is
+ * drawn as text, with a transparent select laid over the whole control. A
+ * plain select takes the width of its longest option; this one takes the
+ * width of the value it shows. `iconOnly` draws just the icon, and the
+ * current value shows only in the menu.
+ */
 export function FooterSelect<T extends string>({
   label,
   icon,
@@ -111,23 +117,36 @@ export function FooterSelect<T extends string>({
   options,
   onChange,
   disabled = false,
+  iconOnly = false,
   className = "",
 }: {
-  /** Accessible name, such as "Project". */
+  /** Accessible name, such as "Project". Also the tooltip when `iconOnly`. */
   label: string;
   icon?: ReactNode;
   value: T;
   options: { value: T; label: string }[];
   onChange: (value: T) => void;
   disabled?: boolean;
+  /** Show only the icon. Needs `icon`. */
+  iconOnly?: boolean;
   /** Extra classes, such as a text colour. */
   className?: string;
 }) {
+  const current = options.find((o) => o.value === value)?.label ?? value;
   return (
     <label
-      className={`relative flex items-center gap-1.5 px-1.5 py-1 rounded-md hover:bg-surface-hover hover:text-text-base transition-colors min-w-0 ${className}`}
+      title={iconOnly ? label : undefined}
+      className={`relative flex items-center gap-1.5 px-1.5 py-1 rounded-md hover:bg-surface-hover hover:text-text-base focus-within:bg-surface-hover focus-within:text-text-base transition-colors min-w-0 ${className}`}
     >
       {icon}
+      {!iconOnly && (
+        <>
+          <span className="truncate" aria-hidden="true">
+            {current}
+          </span>
+          <ChevronDown size={12} className="shrink-0" aria-hidden="true" />
+        </>
+      )}
       <select
         aria-label={label}
         value={value}
@@ -136,7 +155,7 @@ export function FooterSelect<T extends string>({
           const picked = options.find((o) => o.value === e.target.value);
           if (picked) onChange(picked.value);
         }}
-        className="appearance-none bg-transparent pr-4 truncate cursor-pointer focus:outline-none disabled:cursor-default"
+        className="absolute inset-0 w-full h-full opacity-0 appearance-none cursor-pointer disabled:cursor-default"
       >
         {options.map((o) => (
           <option key={o.value} value={o.value}>
@@ -144,7 +163,6 @@ export function FooterSelect<T extends string>({
           </option>
         ))}
       </select>
-      <ChevronDown size={12} className="absolute right-1.5 pointer-events-none" />
     </label>
   );
 }

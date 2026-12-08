@@ -13,6 +13,9 @@ import {
   resetLabel,
   severityOf,
   effortLabel,
+  effortShortLabel,
+  modelShortLabel,
+  providerLabel,
   effortsFor,
   EMPTY_SESSION,
   fitChoice,
@@ -254,6 +257,28 @@ describe("model choice", () => {
   it("labels efforts", () => {
     expect(effortLabel("xhigh")).toBe("XHigh");
     expect(effortLabel("medium")).toBe("Medium");
+  });
+
+  it("gives efforts a size in the footer", () => {
+    expect(["minimal", "low", "medium", "high", "xhigh", "max"].map(effortShortLabel)).toEqual([
+      "XS",
+      "S",
+      "M",
+      "L",
+      "XL",
+      "Max",
+    ]);
+    expect(effortShortLabel("none")).toBe("None");
+  });
+
+  it("shortens model ids and names providers for the footer", () => {
+    expect(modelShortLabel("claude-opus-5-5")).toBe("Opus 5.5");
+    expect(modelShortLabel("claude-sonnet-5-5-20261101")).toBe("Sonnet 5.5");
+    expect(modelShortLabel("claude-fable-5")).toBe("Fable 5");
+    expect(modelShortLabel("opus")).toBe("Opus");
+    expect(modelShortLabel("gpt-5.5-codex")).toBe("gpt-5.5-codex");
+    expect(providerLabel("claude")).toBe("Claude");
+    expect(providerLabel("codex")).toBe("Codex");
   });
 });
 

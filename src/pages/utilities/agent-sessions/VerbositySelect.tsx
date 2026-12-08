@@ -4,7 +4,8 @@ import { FooterSelect } from "./Composer";
 
 /**
  * The verbosity picker for the message box footer: show every message, or
- * hide tool calls. It only changes what the panel draws.
+ * hide tool calls. It only changes what the panel draws. Only the eye shows;
+ * the current choice appears when the menu opens.
  */
 export default function VerbositySelect({
   value,
@@ -20,6 +21,7 @@ export default function VerbositySelect({
       value={value}
       options={VERBOSITIES.map((v) => ({ value: v, label: verbosityLabel(v) }))}
       onChange={onChange}
+      iconOnly
     />
   );
 }

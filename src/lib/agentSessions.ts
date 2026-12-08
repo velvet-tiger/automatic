@@ -431,6 +431,49 @@ export function effortLabel(effort: string): string {
   return effort.charAt(0).toUpperCase() + effort.slice(1);
 }
 
+const EFFORT_SHORT_LABELS: Record<string, string> = {
+  minimal: "XS",
+  low: "S",
+  medium: "M",
+  high: "L",
+  xhigh: "XL",
+  max: "Max",
+};
+
+/** The size label for `effort` in the session footer: "medium" → "M". */
+export function effortShortLabel(effort: string): string {
+  return EFFORT_SHORT_LABELS[effort] ?? effortLabel(effort);
+}
+
+/** The provider name for `agent` in the session footer. */
+export function providerLabel(agent: AgentId): string {
+  switch (agent) {
+    case "claude":
+      return "Claude";
+    case "codex":
+      return "Codex";
+  }
+}
+
+/** A Claude model id, with an optional date suffix: claude-opus-5-5-20261201. */
+const CLAUDE_MODEL_ID = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/;
+
+/**
+ * The short name for a model id in the session footer:
+ * "claude-opus-5-5" → "Opus 5.5", "opus" → "Opus". Ids in any other form,
+ * such as Codex's, are shown as they are.
+ */
+export function modelShortLabel(model: string): string {
+  const match = CLAUDE_MODEL_ID.exec(model);
+  if (match) {
+    const [, family, major, minor] = match;
+    const name = family.charAt(0).toUpperCase() + family.slice(1);
+    return minor === undefined ? `${name} ${major}` : `${name} ${major}.${minor}`;
+  }
+  if (/^[a-z]+$/.test(model)) return model.charAt(0).toUpperCase() + model.slice(1);
+  return model;
+}
+
 const CHOICE_KEY = "automatic.agentSessions.choice";
 
 /** The last model and effort chosen for `agent`, or the defaults. */

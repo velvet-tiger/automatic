@@ -10,8 +10,10 @@ import {
   type PendingQuestion,
   type QuestionDraft,
   DEFAULT_MODE,
-  effortLabel,
+  effortShortLabel,
   isEntryVisible,
+  modelShortLabel,
+  providerLabel,
   savedVerbosity,
   saveVerbosity,
   type PendingPermission,
@@ -34,7 +36,6 @@ import VerbositySelect from "./VerbositySelect";
  */
 export default function SessionPanel({
   session,
-  agentLabel,
   projectName,
   view,
   loading,
@@ -48,7 +49,6 @@ export default function SessionPanel({
   onResume,
 }: {
   session: SessionSummary;
-  agentLabel: string;
   projectName: string;
   view: SessionView;
   loading: boolean;
@@ -199,9 +199,9 @@ export default function SessionPanel({
                   confirmed={session.permissionMode === "allowAll"}
                 />
                 <FooterLabel>
-                  {agentLabel}
-                  {view.model ? ` · ${view.model}` : ""}
-                  {session.effort ? ` · ${effortLabel(session.effort)} effort` : ""}
+                  {providerLabel(session.agent)}
+                  {view.model ? ` · ${modelShortLabel(view.model)}` : ""}
+                  {session.effort ? ` · ${effortShortLabel(session.effort)}` : ""}
                 </FooterLabel>
               </>
             }
