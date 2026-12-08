@@ -233,6 +233,7 @@ pub fn check_answers(questions: &[Question], answers: &Answers) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_sessions::usage::{ContextPart, ContextPartKind};
     use serde_json::json;
 
     /// `src/lib/agentSessions.ts` mirrors this shape by hand.
@@ -304,11 +305,22 @@ mod tests {
                         resets_at: Some(1),
                         severity: crate::agent_sessions::usage::UsageSeverity::Warning,
                     }]),
-                    context: Some(ContextUsage { used_tokens: 10, max_tokens: 100 }),
+                    context: Some(ContextUsage {
+                        used_tokens: 10,
+                        max_tokens: 100,
+                        parts: vec![ContextPart {
+                            label: "Skills".into(),
+                            tokens: 4,
+                            kind: ContextPartKind::Reserved,
+                        }],
+                        auto_compact_at: Some(90),
+                    }),
                 },
                 json!({ "type": "usageUpdated", "plan": "Max",
                         "limits": [{ "label": "Weekly", "percent": 84.0, "resetsAt": 1, "severity": "warning" }],
-                        "context": { "usedTokens": 10, "maxTokens": 100 } }),
+                        "context": { "usedTokens": 10, "maxTokens": 100,
+                                     "parts": [{ "label": "Skills", "tokens": 4, "kind": "reserved" }],
+                                     "autoCompactAt": 90 } }),
             ),
             (SessionEvent::Exited { code: Some(0) }, json!({ "type": "exited", "code": 0 })),
             (SessionEvent::ResumedAfterRestart, json!({ "type": "resumedAfterRestart" })),

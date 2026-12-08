@@ -1739,6 +1739,9 @@ mod tests {
         assert_eq!(labels, vec!["5-hour", "Weekly"]);
         let context = usage.iter().find_map(|(_, _, context)| context.as_ref()).expect("context use");
         assert!(context.max_tokens > context.used_tokens);
+        let labels: Vec<&str> = context.parts.iter().map(|p| p.label.as_str()).collect();
+        assert_eq!(labels, vec!["Cached input", "New input", "Output"]);
+        assert_eq!(context.parts.iter().map(|p| p.tokens).sum::<u64>(), context.used_tokens);
     }
 
     #[test]
