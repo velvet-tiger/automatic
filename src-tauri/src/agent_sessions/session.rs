@@ -136,11 +136,14 @@ fn finish_prompt(
         Err(message) => {
             attachments::remove_copies(attachments);
             match reply {
-                Some(reply) => {
-                    // A caller that stopped waiting cannot show the error.
-                    let _ = reply.send(Err(message));
-                    Ok(Step::default())
-                }
+                Some(reply) => match reply.send(Err(message)) {
+                    Ok(()) => Ok(Step::default()),
+                    // The caller stopped waiting and told the user the
+                    // message may still arrive, so show the refusal in the
+                    // session instead.
+                    Err(Err(message)) => Ok(Step::event(SessionEvent::Error { message })),
+                    Err(Ok(())) => Ok(Step::default()),
+                },
                 None => Err(message),
             }
         }
@@ -271,6 +274,22 @@ mod tests {
     use serde_json::json;
     use std::sync::{Arc, Mutex};
     use tokio::io::{duplex, split};
+
+    #[test]
+    fn a_refusal_after_the_caller_stopped_waiting_shows_in_the_session() {
+        let (reply, answer) = oneshot::channel();
+        drop(answer);
+        let step = finish_prompt(Err("Refused".into()), "hi".into(), &[], Some(reply)).unwrap();
+        assert_eq!(step.events, vec![SessionEvent::Error { message: "Refused".into() }]);
+    }
+
+    #[test]
+    fn a_refusal_goes_to_a_waiting_caller_only() {
+        let (reply, mut answer) = oneshot::channel();
+        let step = finish_prompt(Err("Refused".into()), "hi".into(), &[], Some(reply)).unwrap();
+        assert!(step.events.is_empty());
+        assert_eq!(answer.try_recv().unwrap(), Err("Refused".to_string()));
+    }
 
     async fn next_json<R: AsyncRead + Unpin>(lines: &mut JsonLineReader<R>) -> Value {
         match lines.next().await.unwrap() {
