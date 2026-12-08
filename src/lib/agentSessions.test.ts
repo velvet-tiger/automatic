@@ -8,6 +8,7 @@ import {
   attentionLabel,
   draftAnswers,
   groupSessions,
+  SESSION_GROUPS,
   toggleChoice,
   typeOther,
   type Question,
@@ -434,6 +435,10 @@ describe("session groups", () => {
     running,
     activity,
     activitySince: running ? "2026-12-07T00:00:00Z" : null,
+  });
+
+  it("shows the groups as needs you, waiting, working, then earlier", () => {
+    expect(SESSION_GROUPS.map((group) => group.key)).toEqual(["needsYou", "waiting", "working", "earlier"]);
   });
 
   it("puts open questions and approvals first, then working, waiting and ended", () => {
