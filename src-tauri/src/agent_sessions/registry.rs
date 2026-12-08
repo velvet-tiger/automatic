@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -103,6 +104,10 @@ pub fn recording_sink(recorder: Arc<Recorder>, emit: Emit) -> EventSink {
 #[derive(Default)]
 pub struct SessionRegistry {
     sessions: Arc<Mutex<HashMap<String, SessionHandle>>>,
+    /// Set by [`SessionRegistry::terminate_all`]. Once it is set, a
+    /// session that ends records no `exited` event, so its record stays
+    /// live and the app resumes it on its next start.
+    shutting_down: Arc<AtomicBool>,
 }
 
 impl SessionRegistry {
@@ -147,6 +152,7 @@ impl SessionRegistry {
         let stderr_task = tokio::spawn(collect_stderr(stderr, Arc::clone(&stderr_tail), kind));
 
         let sessions = Arc::clone(&self.sessions);
+        let shutting_down = Arc::clone(&self.shutting_down);
         let id = session_id.clone();
         tokio::spawn(async move {
             let emit_sink = Arc::clone(&sink);
@@ -166,12 +172,22 @@ impl SessionRegistry {
                 end = session => end,
                 _ = child.wait() => SessionEnd::OutputClosed,
             };
+            // When the app is quitting it signalled the CLI. Record nothing
+            // then, so the record stays live and the transcript does not
+            // say the session ended.
+            let quitting = || shutting_down.load(Ordering::SeqCst);
+            if let SessionEnd::Failed(message) = &end {
+                if !quitting() {
+                    sink(&id, SessionEvent::Error { message: message.clone() });
+                }
+            }
             // The session has dropped the CLI's stdin, so a CLI waiting for
             // input sees end of file and exits by itself.
-            if let SessionEnd::Failed(message) = &end {
-                sink(&id, SessionEvent::Error { message: message.clone() });
-            }
             let code = wait_or_terminate(&mut child, pid).await;
+            if quitting() {
+                sessions.lock().unwrap().remove(&id);
+                return;
+            }
             // Let the last stderr lines arrive before reading the tail. A
             // leftover process can hold stderr open, hence the timeout.
             let _ = tokio::time::timeout(STDERR_DRAIN, stderr_task).await;
@@ -228,8 +244,10 @@ impl SessionRegistry {
     }
 
     /// Signal every session's process group. For app exit, where there is
-    /// no time to close sessions one by one.
+    /// no time to close sessions one by one. The sessions stay live in
+    /// their records, so the next start resumes them.
     pub fn terminate_all(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
         for handle in self.sessions.lock().unwrap().values() {
             if let Some(pid) = handle.pid {
                 launch::terminate_group(pid);
@@ -348,5 +366,61 @@ mod tests {
         assert!(err.contains("already running"), "{}", err);
         assert_eq!(registry.running(), vec!["s1".to_string()]);
         registry.send("s1", SessionCommand::Stop).unwrap();
+    }
+
+    fn cat_spec(dir: &Path) -> LaunchSpec {
+        LaunchSpec {
+            program: "/bin/cat".into(),
+            args: Vec::new(),
+            cwd: dir.to_path_buf(),
+            removed_env: &[],
+            resume: None,
+            choice: ModelChoice::default(),
+            mode: PermissionMode::Ask,
+        }
+    }
+
+    /// Starts `cat` as session "s1" and returns the events it sends.
+    fn start_cat(registry: &SessionRegistry, dir: &Path) -> Arc<Mutex<Vec<SessionEvent>>> {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&events);
+        let sink: EventSink = Arc::new(move |_: &str, event: SessionEvent| seen.lock().unwrap().push(event));
+        registry.start(AgentKind::Claude, &cat_spec(dir), "s1", sink).unwrap();
+        events
+    }
+
+    async fn wait_until_gone(registry: &SessionRegistry) {
+        for _ in 0..200 {
+            if !registry.is_running("s1") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the session did not end");
+    }
+
+    #[tokio::test]
+    async fn a_stopped_session_records_its_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = SessionRegistry::default();
+        let events = start_cat(&registry, dir.path());
+        registry.send("s1", SessionCommand::Stop).unwrap();
+        wait_until_gone(&registry).await;
+        assert!(events.lock().unwrap().iter().any(|e| matches!(e, SessionEvent::Exited { .. })));
+    }
+
+    #[tokio::test]
+    async fn an_app_exit_records_no_exit_so_the_session_stays_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = SessionRegistry::default();
+        let events = start_cat(&registry, dir.path());
+        registry.terminate_all();
+        wait_until_gone(&registry).await;
+        let events = events.lock().unwrap();
+        assert!(
+            !events.iter().any(|e| matches!(e, SessionEvent::Exited { .. } | SessionEvent::Error { .. })),
+            "events: {:?}",
+            *events
+        );
     }
 }

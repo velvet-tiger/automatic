@@ -54,6 +54,11 @@ pub struct SessionRecord {
     /// saved before modes existed load as Ask, which is how they ran.
     #[serde(default)]
     pub permission_mode: PermissionMode,
+    /// The session was running when the app last saved it, and has not
+    /// ended since. The app keeps this set when it quits or crashes, and
+    /// resumes such sessions when it starts. Cleared by `exited`.
+    #[serde(default)]
+    pub live: bool,
 }
 
 /// One saved event.
@@ -193,6 +198,7 @@ impl SessionRecord {
             model: choice.model.clone(),
             effort: choice.effort.clone(),
             permission_mode,
+            live: false,
         }
     }
 
@@ -232,6 +238,12 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
                 ..record.clone()
             })
         }
+        // A session only records `exited` when it really ended. The app
+        // leaves it out when it quits, so the session stays live.
+        SessionEvent::Exited { .. } if record.live => Some(SessionRecord {
+            live: false,
+            ..record.clone()
+        }),
         _ => None,
     }
 }
@@ -323,6 +335,7 @@ mod tests {
             model: None,
             effort: None,
             permission_mode: PermissionMode::Ask,
+            live: false,
         }
     }
 
@@ -336,6 +349,20 @@ mod tests {
         let loaded = store.load_record(ID).unwrap();
         assert_eq!(loaded.choice(), ModelChoice::default());
         assert_eq!(loaded.permission_mode, PermissionMode::Ask);
+        assert!(!loaded.live, "an old record must not be resumed at startup");
+    }
+
+    #[test]
+    fn an_exit_ends_a_live_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let live = SessionRecord { live: true, ..record() };
+        store.save_record(&live).unwrap();
+        let recorder = Recorder::new(store.clone(), live, 0);
+        recorder.record(&SessionEvent::TurnStarted);
+        assert!(store.load_record(ID).unwrap().live);
+        recorder.record(&SessionEvent::Exited { code: Some(0) });
+        assert!(!store.load_record(ID).unwrap().live);
     }
 
     #[test]

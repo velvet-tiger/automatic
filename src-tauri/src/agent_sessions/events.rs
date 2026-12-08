@@ -112,6 +112,10 @@ pub enum SessionEvent {
     Error { message: String },
     /// The CLI process ended. The session cannot be used any more.
     Exited { code: Option<i32> },
+    /// Automatic quit or crashed while the session ran, and resumed it on
+    /// its next start. A turn, permission request or question that was
+    /// open then is gone.
+    ResumedAfterRestart,
 }
 
 /// The most a permission card carries of one action. Far more than any
@@ -294,6 +298,7 @@ mod tests {
                         "context": { "usedTokens": 10, "maxTokens": 100 } }),
             ),
             (SessionEvent::Exited { code: Some(0) }, json!({ "type": "exited", "code": 0 })),
+            (SessionEvent::ResumedAfterRestart, json!({ "type": "resumedAfterRestart" })),
         ];
         for (event, expected) in cases {
             assert_eq!(serde_json::to_value(&event).unwrap(), expected);

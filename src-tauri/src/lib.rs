@@ -79,6 +79,17 @@ pub fn run() {
                 });
             }
 
+            // Resume the agent sessions that were running when the app last
+            // quit or crashed. Only when the beta is on: otherwise they
+            // stay live and resume at the first start with the beta on.
+            match core::read_settings() {
+                Ok(settings) if settings.agent_sessions_enabled => {
+                    tauri::async_runtime::spawn(commands::resume_live_sessions(app.handle().clone()));
+                }
+                Ok(_) => {}
+                Err(e) => eprintln!("[automatic] could not read settings to resume agent sessions: {}", e),
+            }
+
             // Library saves queue their project updates on this worker, so
             // start it before the window can send one.
             commands::project_sweeps::start_sweep_worker(app.handle().clone());
