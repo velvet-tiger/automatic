@@ -430,8 +430,8 @@ export function groupSessions(sessions: SessionSummary[]): SessionGroups {
 /** The groups in the order the session lists show them, with their titles. */
 export const SESSION_GROUPS: readonly { key: keyof SessionGroups; title: string }[] = [
   { key: "needsYou", title: "Needs you" },
-  { key: "working", title: "Working" },
   { key: "waiting", title: "Waiting" },
+  { key: "working", title: "Working" },
   { key: "earlier", title: "Earlier" },
 ];
 
