@@ -8,10 +8,12 @@ import {
   fitChoice,
   folderTrust,
   listModels,
-  saveChoice,
-  savedChoice,
+  choiceForModel,
+  saveEffort,
   saveMode,
+  saveModel,
   savedMode,
+  startingChoice,
   sendPrompt,
   PROMPT_PENDING_NOTICE,
   settingFiles,
@@ -60,10 +62,11 @@ export interface ProjectOption {
  * The project follows the project the session list is filtered to, each
  * time that filter changes. The user can still pick another one here.
  *
- * The model and effort start as the last ones chosen for the agent. Until
- * the agent's model list arrives, and if it cannot be read, both stay on
- * the CLI's default. The permission mode starts as the last one picked in
- * the project, or Ask. Allow all is never carried over.
+ * The model starts as the last one chosen for the agent in the project, and
+ * each model keeps its own effort there. Until the agent's model list
+ * arrives, and if it cannot be read, both stay on the CLI's default. The
+ * permission mode starts as the last one picked in the project, or Ask.
+ * Allow all is never carried over.
  *
  * "Where" can run the session in a new git worktree instead of the project
  * folder. The worktree is made on the first message, on the branch named
@@ -97,7 +100,8 @@ export default function NewSession({
   const [error, setError] = useState<string | null>(null);
   /** Each agent's models, once read. Missing: still loading, or failed. */
   const [models, setModels] = useState<Partial<Record<AgentId, ModelOption[]>>>({});
-  const [choices, setChoices] = useState<Partial<Record<AgentId, ModelChoice>>>({});
+  /** Models and efforts picked in this chat, by project and agent. Missing: the saved choice. */
+  const [choices, setChoices] = useState<Record<string, ModelChoice>>({});
   /** Modes picked in this chat, by project. Missing: the project's saved mode. */
   const [modes, setModes] = useState<Record<string, PermissionMode>>({});
   const [where, setWhere] = useState<Where>("project");
@@ -126,15 +130,21 @@ export default function NewSession({
   }, [agent, models]);
 
   const agentModels = models[agent] ?? [];
-  const choice = fitChoice(choices[agent] ?? savedChoice(agent), agentModels);
-  const choose = (next: ModelChoice) => {
-    const fitted = fitChoice(next, agentModels);
-    setChoices((c) => ({ ...c, [agent]: fitted }));
-    saveChoice(agent, fitted);
-  };
 
   // A filtered project without a folder is not in `projects`; fall back.
   const chosenProject = (projects.some((p) => p.key === project) ? project : "") || projects[0]?.key || "";
+  // Each project keeps its own model and per-model efforts for each agent.
+  const choiceKey = JSON.stringify([chosenProject, agent]);
+  const choice = fitChoice(choices[choiceKey] ?? startingChoice(chosenProject, agent, agentModels), agentModels);
+  const choose = (next: ModelChoice) => {
+    // A new model starts at the effort it last used in this project.
+    const picked = next.model === choice.model ? next : choiceForModel(chosenProject, agent, next.model, agentModels);
+    const fitted = fitChoice(picked, agentModels);
+    setChoices((c) => ({ ...c, [choiceKey]: fitted }));
+    saveModel(chosenProject, agent, fitted.model);
+    saveEffort(chosenProject, agent, fitted.model, fitted.effort);
+  };
+
   const mode = modes[chosenProject] ?? savedMode(chosenProject);
   const pickMode = (next: PermissionMode) => {
     setModes((m) => ({ ...m, [chosenProject]: next }));

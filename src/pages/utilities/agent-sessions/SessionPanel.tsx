@@ -23,6 +23,7 @@ import {
   type PendingQuestion,
   type QuestionDraft,
   canStartWith,
+  choiceForModel,
   DEFAULT_MODE,
   hasConversation,
   isEntryVisible,
@@ -132,8 +133,10 @@ export default function SessionPanel({
   };
 
   // A new model must read the whole conversation again, so ask first.
-  // An effort change keeps the model's cache.
-  const pickChoice = async (next: ModelChoice) => {
+  // An effort change keeps the model's cache. A new model starts at the
+  // effort it last used in this project.
+  const pickChoice = async (picked: ModelChoice) => {
+    const next = picked.model === choice.model ? picked : choiceForModel(session.project, agent, picked.model, models);
     if (next.model !== choice.model && hasConversation(view) && !(await confirmContextResend("model"))) return;
     onSetChoice(next);
   };
