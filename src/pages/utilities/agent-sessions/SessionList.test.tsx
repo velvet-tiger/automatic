@@ -1,7 +1,7 @@
 /**
- * The Workspace sidebar's saved sessions: Archive and Delete on an ended
- * session, archived sessions in a collapsed group, and Delete asking before
- * it removes anything.
+ * The Workspace sidebar's saved sessions: Archive and Delete on every
+ * session, archived sessions in a collapsed group, and a confirmation before
+ * a delete or an archive that cuts off work in progress.
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
@@ -73,12 +73,55 @@ describe("SessionList saved sessions", () => {
     resetInvokeMock();
   });
 
-  it("offers Archive and Delete on an ended session, and neither on a running one", async () => {
+  it("offers Archive and Delete on every session, running or ended", async () => {
     renderList([session({}), session({ id: REFACTOR, title: "Refactor", running: true, activity: "working" })]);
     await screen.findByText("Fix the build");
-    expect(screen.getAllByRole("button", { name: "Archive session" })).toHaveLength(1);
-    expect(screen.getAllByRole("button", { name: "Delete session" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Archive session" })).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: "Delete session" })).toHaveLength(2);
     expect(screen.getByText("Refactor")).toBeTruthy();
+  });
+
+  it("archives an idle running session without asking, after ending it", async () => {
+    renderList([session({ running: true, activity: "waiting" })], {
+      agent_session_set_archived: (args: InvokeArgs) => {
+        saved = saved.map((s) =>
+          s.id === args?.sessionId ? { ...s, archived: true, running: false, activity: null } : s,
+        );
+      },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Archive session" }));
+    expect(screen.queryByText("Stops the session first.")).toBeNull();
+    await waitFor(() => expect(screen.queryByText("Fix the build")).toBeNull());
+    expect(argsTo("agent_session_set_archived")).toEqual([{ sessionId: FIX, archived: true }]);
+  });
+
+  it("asks before archiving a session that is mid-turn, and archives only when confirmed", async () => {
+    renderList([session({ running: true, activity: "working" })]);
+    fireEvent.click(await screen.findByRole("button", { name: "Archive session" }));
+    expect(screen.getByText("Stops the session first.")).toBeTruthy();
+    expect(argsTo("agent_session_set_archived")).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByText("Stops the session first.")).toBeNull();
+    expect(argsTo("agent_session_set_archived")).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Archive session" }));
+    fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(argsTo("agent_session_set_archived")).toEqual([{ sessionId: FIX, archived: true }]));
+  });
+
+  it("asks before deleting a running session, and says it stops the session first", async () => {
+    renderList([session({ running: true, activity: "waiting" })]);
+    fireEvent.click(await screen.findByRole("button", { name: "Delete session" }));
+    expect(screen.getByText("Stops the session first.")).toBeTruthy();
+    expect(argsTo("agent_session_delete")).toHaveLength(0);
+  });
+
+  it("offers Delete but not Unarchive on a running archived session", async () => {
+    renderList([session({ running: true, activity: "waiting", archived: true })]);
+    await screen.findByText("Fix the build");
+    expect(screen.queryByRole("button", { name: "Unarchive session" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Delete session" })).toBeTruthy();
   });
 
   it("archives a session out of the list, under a collapsed Archived group", async () => {
