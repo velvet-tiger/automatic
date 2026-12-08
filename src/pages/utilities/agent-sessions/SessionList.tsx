@@ -5,16 +5,24 @@ import { useAgentSessions } from "./AgentSessionsProvider";
 import SessionStatus from "./SessionStatus";
 import { NEW_SESSION_SHORTCUT_LABEL } from "./useNewSessionShortcut";
 
+/** An action on a saved session's row. */
+type SessionAction = "archive" | "delete";
+
+/** A row action waiting for the user to confirm it. */
+type PendingAction = { sessionId: string; action: SessionAction };
+
 /**
  * The Workspace sidebar: a button to start a session, then the saved
  * sessions grouped by what they need: the ones waiting on the user first,
  * then working, waiting for a message, and ended. Selecting one opens it
  * in the main pane.
  *
- * Hovering an ended session shows Archive and Delete. Delete asks first.
- * Archived sessions leave the groups and sit in a collapsed group at the
- * bottom, where Unarchive and Delete show. A running session is never
- * archived out of view.
+ * Hovering a session shows Archive and Delete. Delete always asks first.
+ * Archiving asks first when the session is mid-turn or waiting on the user,
+ * because ending it cuts that work off. Archiving or deleting a running
+ * session ends it first. Archived sessions leave the groups and sit in a
+ * collapsed group at the bottom, where Unarchive and Delete show. A running
+ * archived session shows Delete only, until it ends.
  * When a project is selected in the project column, only its sessions show.
  */
 export default function SessionList({ onShowSessions }: {
@@ -23,7 +31,7 @@ export default function SessionList({ onShowSessions }: {
 }) {
   const { sessions, feed, open, showNew, projectName, agentLabel, projectFilter, setArchived, removeSession } =
     useAgentSessions();
-  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [pending, setPending] = useState<PendingAction | null>(null);
   const [archivedShown, setArchivedShown] = useState(false);
   const selectedId = feed?.sessionId ?? null;
   const visible = projectFilter === null ? sessions : sessions.filter((s) => s.project === projectFilter);
@@ -31,9 +39,17 @@ export default function SessionList({ onShowSessions }: {
   const archived = visible.filter(isArchivedSession);
   const groups = groupSessions(listed);
 
-  const confirmDelete = async (sessionId: string) => {
-    setConfirmingId(null);
-    await removeSession(sessionId);
+  const runAction = async (session: SessionSummary, action: SessionAction) => {
+    setPending(null);
+    if (action === "archive") await setArchived(session.id, true);
+    else await removeSession(session.id);
+  };
+
+  /** Runs the action now, or asks first when it deletes or cuts off work in progress. */
+  const requestAction = (session: SessionSummary, action: SessionAction) => {
+    const cutsOffWork = session.running && session.activity !== "waiting";
+    if (action === "delete" || cutsOffWork) setPending({ sessionId: session.id, action });
+    else void runAction(session, action);
   };
 
   const row = (session: SessionSummary) => (
@@ -52,33 +68,34 @@ export default function SessionList({ onShowSessions }: {
           {agentLabel(session.agent)} · {projectName(session.project)}
         </SessionStatus>
       </button>
-      {!session.running && (
-        <div className="absolute right-1 top-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-          {session.archived ? (
+      <div className="absolute right-1 top-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+        {session.archived ? (
+          // A running archived session stays archived until it ends, so it offers no Unarchive.
+          !session.running && (
             <RowAction label="Unarchive session" onClick={() => void setArchived(session.id, false)}>
               <ArchiveRestore size={13} />
             </RowAction>
-          ) : (
-            <RowAction label="Archive session" onClick={() => void setArchived(session.id, true)}>
-              <Archive size={13} />
-            </RowAction>
-          )}
-          <RowAction label="Delete session" danger onClick={() => setConfirmingId(session.id)}>
-            <Trash2 size={13} />
+          )
+        ) : (
+          <RowAction label="Archive session" onClick={() => requestAction(session, "archive")}>
+            <Archive size={13} />
           </RowAction>
-        </div>
-      )}
-      {confirmingId === session.id && (
+        )}
+        <RowAction label="Delete session" danger onClick={() => requestAction(session, "delete")}>
+          <Trash2 size={13} />
+        </RowAction>
+      </div>
+      {pending?.sessionId === session.id && (
         <div className="flex items-center gap-2 px-3 pb-1.5 text-[11px]">
-          <span className="text-text-muted">Are you sure?</span>
+          <span className="text-text-muted">{session.running ? "Stops the session first." : "Are you sure?"}</span>
           <button
-            onClick={() => void confirmDelete(session.id)}
+            onClick={() => void runAction(session, pending.action)}
             className="px-2 py-0.5 font-medium text-white bg-danger hover:bg-danger-hover rounded transition-colors"
           >
-            Delete
+            {pending.action === "archive" ? "Archive" : "Delete"}
           </button>
           <button
-            onClick={() => setConfirmingId(null)}
+            onClick={() => setPending(null)}
             className="px-2 py-0.5 text-text-muted hover:text-text-base bg-bg-sidebar hover:bg-surface rounded transition-colors"
           >
             Cancel

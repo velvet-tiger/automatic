@@ -452,24 +452,35 @@ pub async fn agent_session_list(sessions: State<'_, SessionRegistry>) -> Result<
         .collect())
 }
 
-/// Refuses a running session. Archiving or deleting one would pull its
-/// transcript out from under the CLI, so the user stops it first.
-fn refuse_if_running(sessions: &SessionRegistry, session_id: &str) -> Result<(), String> {
-    if sessions.is_running(session_id) {
-        return Err("Stop the session before you archive or delete it".into());
-    }
-    Ok(())
+/// How long archiving or deleting waits for a running session to stop.
+const STOP_BEFORE_CHANGE_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Stops a running session and waits until it has ended. Changing its
+/// transcript while the CLI runs would pull the file out from under it, so
+/// archive and delete end the session first. A session that is not running
+/// returns at once.
+async fn stop_before_change(sessions: &SessionRegistry, session_id: &str) -> Result<(), String> {
+    sessions
+        .stop_and_wait(session_id, STOP_BEFORE_CHANGE_LIMIT)
+        .await
+        .map_err(|e| format!("Could not end the session before changing it: {}", e))
 }
 
 /// Hide a saved session from the list, or show it again. Its transcript is
-/// kept either way.
+/// kept either way. Archiving ends a running session first. Unarchiving a
+/// running one is refused: the live session writes its own copy of the
+/// record back, which would undo the change.
 #[tauri::command]
 pub async fn agent_session_set_archived(
     sessions: State<'_, SessionRegistry>,
     session_id: String,
     archived: bool,
 ) -> Result<(), String> {
-    refuse_if_running(&sessions, &session_id)?;
+    if archived {
+        stop_before_change(&sessions, &session_id).await?;
+    } else if sessions.is_running(&session_id) {
+        return Err("End the session before you unarchive it".into());
+    }
     let store = TranscriptStore::default_location()?;
     tauri::async_runtime::spawn_blocking(move || {
         let record = store.load_record(&session_id)?;
@@ -480,12 +491,12 @@ pub async fn agent_session_set_archived(
 }
 
 /// Delete a saved session: its attachment copies, its transcript and its
-/// record, in that order, so a failure leaves it listed to try again. The
-/// agent's own history for the session (Claude Code or Codex files) is not
-/// touched.
+/// record, in that order, so a failure leaves it listed to try again. A
+/// running session is ended first. The agent's own history for the session
+/// (Claude Code or Codex files) is not touched.
 #[tauri::command]
 pub async fn agent_session_delete(sessions: State<'_, SessionRegistry>, session_id: String) -> Result<(), String> {
-    refuse_if_running(&sessions, &session_id)?;
+    stop_before_change(&sessions, &session_id).await?;
     let store = TranscriptStore::default_location()?;
     let attachments_root = attachments::default_root()?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -695,7 +706,7 @@ mod tests {
     const ID: &str = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
 
     #[tokio::test]
-    async fn a_running_session_cannot_be_archived_or_deleted() {
+    async fn archiving_or_deleting_a_running_session_stops_it_first() {
         use crate::agent_sessions::launch::LaunchSpec;
         let dir = tempfile::tempdir().unwrap();
         // `cat` stays alive until its input closes, like an idle CLI.
@@ -710,10 +721,11 @@ mod tests {
         };
         let registry = SessionRegistry::default();
         registry.start(AgentKind::Claude, &spec, ID, Arc::new(|_: &str, _: SessionEvent| {})).unwrap();
-        let err = refuse_if_running(&registry, ID).unwrap_err();
-        assert!(err.contains("Stop the session"), "{}", err);
-        assert!(refuse_if_running(&registry, "7b1c0f2e-9a4d-4c3e-8f21-5d6e7a8b9c0d").is_ok());
-        registry.send(ID, SessionCommand::Stop).unwrap();
+        assert!(registry.is_running(ID));
+        stop_before_change(&registry, ID).await.unwrap();
+        assert!(!registry.is_running(ID));
+        // A session that is not running has nothing to stop.
+        stop_before_change(&registry, "7b1c0f2e-9a4d-4c3e-8f21-5d6e7a8b9c0d").await.unwrap();
     }
 
     fn claude_record() -> SessionRecord {
