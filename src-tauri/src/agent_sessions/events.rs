@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::mode::PermissionMode;
+use super::usage::{ContextUsage, UsageLimit};
 
 /// Something that happened in a session, sent to the frontend as the
 /// `event` field of an `agent-session-event`.
@@ -70,6 +71,14 @@ pub enum SessionEvent {
         /// The change applies from the next message, not the turn that is
         /// running. Codex reads its mode only when a turn starts.
         next_turn: bool,
+    },
+    /// The CLI reported plan limits or context use. A `None` field did not
+    /// change. Only true while the session runs: a saved one is history.
+    #[serde(rename_all = "camelCase")]
+    UsageUpdated {
+        plan: Option<String>,
+        limits: Option<Vec<UsageLimit>>,
+        context: Option<ContextUsage>,
     },
     /// The turn is over.
     #[serde(rename_all = "camelCase")]
@@ -172,6 +181,21 @@ mod tests {
             (
                 SessionEvent::ModeChanged { mode: PermissionMode::AllowAll, next_turn: true },
                 json!({ "type": "modeChanged", "mode": "allowAll", "nextTurn": true }),
+            ),
+            (
+                SessionEvent::UsageUpdated {
+                    plan: Some("Max".into()),
+                    limits: Some(vec![UsageLimit {
+                        label: "Weekly".into(),
+                        percent: 84.0,
+                        resets_at: Some(1),
+                        severity: crate::agent_sessions::usage::UsageSeverity::Warning,
+                    }]),
+                    context: Some(ContextUsage { used_tokens: 10, max_tokens: 100 }),
+                },
+                json!({ "type": "usageUpdated", "plan": "Max",
+                        "limits": [{ "label": "Weekly", "percent": 84.0, "resetsAt": 1, "severity": "warning" }],
+                        "context": { "usedTokens": 10, "maxTokens": 100 } }),
             ),
             (SessionEvent::Exited { code: Some(0) }, json!({ "type": "exited", "code": 0 })),
         ];

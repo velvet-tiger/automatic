@@ -20,12 +20,18 @@
 //! turn. `sandboxPolicy` is sent only when the sandbox changes, because it
 //! replaces the user's own sandbox settings, such as network access.
 //!
+//! Usage: `account/rateLimits/read` once the account is known, then the
+//! `account/rateLimits/updated` and `thread/tokenUsage/updated`
+//! notifications. Codex sends one rate limit snapshot per limit id, so the
+//! protocol keeps the latest of each and reports them all together. A
+//! failed read is not shown: usage is extra.
+//!
 //! Codex asks for approval with server requests
 //! (`item/commandExecution/requestApproval`,
 //! `item/fileChange/requestApproval`), answered with `{decision}`. Every
 //! other server request gets an error reply, so Codex never waits on one.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
@@ -34,6 +40,7 @@ use super::choice::ModelChoice;
 use super::events::{capped_detail, PermissionOption, SessionEvent, ToolStatus, TurnStop};
 use super::mode::PermissionMode;
 use super::session::{AgentProtocol, Step};
+use super::usage::{codex_context, codex_limits, codex_plan};
 use super::AgentKind;
 
 /// The arguments that start Codex in this protocol.
@@ -97,6 +104,12 @@ pub struct CodexProtocol {
     sandbox_sent: Option<&'static str>,
     /// A sandbox change sent with a `turn/start` Codex has not answered.
     sandbox_offered: Option<&'static str>,
+    /// The id of the open `account/rateLimits/read`. A string, apart from
+    /// the numbered requests, so it never shifts their ids.
+    rate_limits_request: Option<String>,
+    /// The latest rate limit snapshot for each limit id. Sorted, so the
+    /// limits keep their order between updates.
+    rate_limits: BTreeMap<String, Value>,
 }
 
 impl CodexProtocol {
@@ -121,6 +134,8 @@ impl CodexProtocol {
             mode,
             sandbox_sent: None,
             sandbox_offered: None,
+            rate_limits_request: None,
+            rate_limits: BTreeMap::new(),
         }
     }
 
@@ -156,6 +171,54 @@ impl CodexProtocol {
             "turn/interrupt",
             json!({ "threadId": thread_id, "turnId": turn_id }),
         ))
+    }
+
+    /// Ask for the plan limits now, rather than at the first turn's update.
+    fn rate_limits_read(&mut self) -> Value {
+        let id = format!("automatic-rate-limits-{}", self.next_id);
+        self.rate_limits_request = Some(id.clone());
+        json!({ "jsonrpc": "2.0", "id": id, "method": "account/rateLimits/read" })
+    }
+
+    /// The answer to `account/rateLimits/read`. An error is not shown:
+    /// usage is extra, and the updates during turns still arrive.
+    fn on_rate_limits_response(&mut self, message: &Value) -> Step {
+        self.rate_limits_request = None;
+        let Some(result) = message.get("result") else {
+            return Step::default();
+        };
+        // Every limit id when Codex lists them, else the main one.
+        let snapshots: Vec<Value> = match result.get("rateLimitsByLimitId").and_then(Value::as_object) {
+            Some(by_id) => by_id.values().cloned().collect(),
+            None => result.get("rateLimits").into_iter().cloned().collect(),
+        };
+        self.rate_limits_updated(&snapshots).map(Step::event).unwrap_or_default()
+    }
+
+    /// Keep `snapshots` as the latest for their limit ids, and report every
+    /// limit known. `None` when there is nothing to report.
+    fn rate_limits_updated<'a>(&mut self, snapshots: impl IntoIterator<Item = &'a Value>) -> Option<SessionEvent> {
+        for snapshot in snapshots {
+            let id = str_at(snapshot, "limitId").unwrap_or("codex").to_string();
+            self.rate_limits.insert(id, snapshot.clone());
+        }
+        // The main limit first: it is the one most users run into.
+        let ordered = self
+            .rate_limits
+            .get("codex")
+            .into_iter()
+            .chain(self.rate_limits.iter().filter(|(id, _)| *id != "codex").map(|(_, s)| s));
+        let mut plan = None;
+        let mut limits = Vec::new();
+        for snapshot in ordered {
+            plan = plan.or_else(|| codex_plan(snapshot));
+            limits.extend(codex_limits(snapshot));
+        }
+        (!limits.is_empty()).then_some(SessionEvent::UsageUpdated {
+            plan,
+            limits: Some(limits),
+            context: None,
+        })
     }
 
     fn on_response(&mut self, id: u64, message: &Value) -> Step {
@@ -202,7 +265,9 @@ impl CodexProtocol {
                 if let Some(model) = &self.choice.model {
                     params["model"] = json!(model);
                 }
-                Step::send(self.request(Pending::ThreadStart, method, params))
+                let mut step = Step::send(self.request(Pending::ThreadStart, method, params));
+                step.send.push(self.rate_limits_read());
+                step
             }
             Pending::ThreadStart => {
                 let Some(thread_id) = result.pointer("/thread/id").and_then(Value::as_str) else {
@@ -397,6 +462,19 @@ impl CodexProtocol {
                     send: Vec::new(),
                 }
             }
+            "account/rateLimits/updated" => self
+                .rate_limits_updated(params.get("rateLimits"))
+                .map(Step::event)
+                .unwrap_or_default(),
+            "thread/tokenUsage/updated" => codex_context(params)
+                .map(|context| {
+                    Step::event(SessionEvent::UsageUpdated {
+                        plan: None,
+                        limits: None,
+                        context: Some(context),
+                    })
+                })
+                .unwrap_or_default(),
             "error" => {
                 let message = params
                     .pointer("/error/message")
@@ -510,6 +588,9 @@ impl AgentProtocol for CodexProtocol {
             }
             (None, Some(id)) => match id.as_u64() {
                 Some(id) => self.on_response(id, message),
+                None if id.as_str().is_some() && id.as_str() == self.rate_limits_request.as_deref() => {
+                    self.on_rate_limits_response(message)
+                }
                 None => Step::default(),
             },
             (None, None) => Step::default(),
@@ -687,6 +768,7 @@ fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_sessions::usage::{ContextUsage, UsageLimit};
 
     /// Replay a recording. Starts the protocol and sends `prompt` first, as
     /// the recorder did, so request ids line up with the recorded replies.
@@ -725,7 +807,7 @@ mod tests {
         let (protocol, events, sent) = replay(include_str!("fixtures/codex_accept.jsonl"), "go");
         assert_eq!(
             methods(&sent),
-            vec!["initialize", "initialized", "account/read", "thread/start", "turn/start"]
+            vec!["initialize", "initialized", "account/read", "thread/start", "account/rateLimits/read", "turn/start"]
         );
         assert_eq!(sent[3]["params"]["cwd"], "/work/proj");
         assert!(matches!(&events[1], SessionEvent::Started { model: Some(_), .. }));
@@ -1060,5 +1142,68 @@ mod tests {
         assert!(events.iter().any(|e| matches!(e, SessionEvent::ToolCallUpdate { status: ToolStatus::Completed, .. })));
         let ended = events.iter().filter(|e| matches!(e, SessionEvent::TurnEnded { stop: TurnStop::Completed, .. })).count();
         assert_eq!(ended, 2);
+    }
+
+    fn usage_of(events: &[SessionEvent]) -> Vec<(&Option<String>, &Option<Vec<UsageLimit>>, &Option<ContextUsage>)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::UsageUpdated { plan, limits, context } => Some((plan, limits, context)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn recorded_updates_report_limits_and_context() {
+        let (_, events, _) = replay(include_str!("fixtures/codex_accept.jsonl"), "go");
+        let usage = usage_of(&events);
+        let limits = usage.iter().find_map(|(_, limits, _)| limits.as_ref()).expect("rate limits");
+        let labels: Vec<&str> = limits.iter().map(|l| l.label.as_str()).collect();
+        assert_eq!(labels, vec!["5-hour", "Weekly"]);
+        let context = usage.iter().find_map(|(_, _, context)| context.as_ref()).expect("context use");
+        assert!(context.max_tokens > context.used_tokens);
+    }
+
+    #[test]
+    fn the_rate_limit_read_merges_limit_ids_with_the_main_one_first() {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/w"), None, ModelChoice::default(), PermissionMode::Ask);
+        protocol.start();
+        protocol.on_message(&json!({ "id": 1, "result": {} }));
+        let send = protocol.on_message(&json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } })).send;
+        let read = send.iter().find(|m| m["method"] == "account/rateLimits/read").expect("a rate limit read");
+        let window = |percent: u64| json!({ "usedPercent": percent, "windowDurationMins": 300, "resetsAt": 1 });
+        let reply = json!({ "id": read["id"], "result": { "rateLimitsByLimitId": {
+            "a-model": { "limitId": "a-model", "limitName": "Model A", "primary": window(5), "planType": "unknown" },
+            "codex": { "limitId": "codex", "primary": window(40), "secondary": null, "planType": "plus" }
+        } } });
+        let events = protocol.on_message(&reply).events;
+        let [SessionEvent::UsageUpdated { plan, limits: Some(limits), context: None }] = events.as_slice() else {
+            panic!("one usage update, got {:?}", events);
+        };
+        assert_eq!(plan.as_deref(), Some("Plus"));
+        let labels: Vec<&str> = limits.iter().map(|l| l.label.as_str()).collect();
+        assert_eq!(labels, vec!["5-hour", "Model A · 5-hour"]);
+
+        // An update for one limit id keeps the others.
+        let update = json!({ "method": "account/rateLimits/updated",
+                             "params": { "rateLimits": { "limitId": "codex", "primary": window(41) } } });
+        let events = protocol.on_message(&update).events;
+        let [SessionEvent::UsageUpdated { limits: Some(limits), .. }] = events.as_slice() else {
+            panic!("one usage update");
+        };
+        assert_eq!(limits.iter().map(|l| l.percent).collect::<Vec<_>>(), vec![41.0, 5.0]);
+    }
+
+    #[test]
+    fn a_failed_rate_limit_read_is_not_shown() {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/w"), None, ModelChoice::default(), PermissionMode::Ask);
+        protocol.start();
+        protocol.on_message(&json!({ "id": 1, "result": {} }));
+        let send = protocol.on_message(&json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } })).send;
+        let read = send.iter().find(|m| m["method"] == "account/rateLimits/read").unwrap();
+        let reply = json!({ "id": read["id"], "error": { "code": -32601, "message": "no" } });
+        assert_eq!(protocol.on_message(&reply), Step::default());
+        assert_eq!(protocol.rate_limits_request, None);
     }
 }

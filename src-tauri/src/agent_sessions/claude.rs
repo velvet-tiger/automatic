@@ -16,6 +16,11 @@
 //!   `success` and `{mode}`, or `error` with `error` and `error_code`.
 //! - `{type:"control_response", response:{subtype:"success", request_id,
 //!   response:{behavior:"allow", updatedInput} | {behavior:"deny", message}}}`
+//! - `{type:"control_request", request_id, request:{subtype:"get_usage"}}`
+//!   and `{subtype:"get_context_usage"}`: plan limits and context use, read
+//!   at start and after every turn. Neither runs the model, so neither
+//!   spends quota. Both are undocumented, so a failed or unreadable answer
+//!   only leaves the usage unshown.
 //!
 //! Received and used:
 //! - `system`/`init`: the CLI's session id, model and `permissionMode`.
@@ -27,6 +32,8 @@
 //! - `user` messages: `tool_result` blocks.
 //! - `control_request` with subtype `can_use_tool`: a permission request.
 //! - `result`: the end of a turn.
+//! - `rate_limit_event`: a limit changed during a turn. It names only one
+//!   window, so it is a cue to ask `get_usage` again, not a source.
 //!
 //! `--permission-prompts host` looks like the newer way to route prompts,
 //! but with it 2.1.332 denied the tool without asking. `--permission-prompt-
@@ -41,6 +48,7 @@ use super::events::{capped_detail, PermissionOption, SessionEvent, ToolStatus, T
 use super::events::MAX_ACTION_CHARS;
 use super::mode::PermissionMode;
 use super::session::{AgentProtocol, Step};
+use super::usage::{claude_context, claude_limits};
 
 /// The arguments that start Claude Code in this protocol.
 pub fn claude_args() -> Vec<String> {
@@ -97,6 +105,10 @@ pub struct ClaudeProtocol {
     unchosen_allow_all: bool,
     /// Why the session must end, once it must.
     fatal: Option<String>,
+    /// The open `get_usage` request, if any. One at a time is enough.
+    usage_request: Option<String>,
+    /// The open `get_context_usage` request, if any.
+    context_request: Option<String>,
 }
 
 impl ClaudeProtocol {
@@ -199,6 +211,9 @@ impl ClaudeProtocol {
     fn on_control_response(&mut self, message: &Value) -> Option<Step> {
         let response = message.get("response")?;
         let id = str_at(response, "request_id")?;
+        if let Some(step) = self.on_usage_response(id, response) {
+            return Some(step);
+        }
         if self.reverts.remove(id) {
             return Some(self.on_revert_response(response));
         }
@@ -217,6 +232,52 @@ impl ClaudeProtocol {
         }))
     }
 
+    /// Requests for the plan limits and, when `with_context`, the context
+    /// use. A request already open is not repeated.
+    fn usage_requests(&mut self, with_context: bool) -> Vec<Value> {
+        let mut send = Vec::new();
+        if self.usage_request.is_none() {
+            let (id, message) = self.control_request(json!({ "subtype": "get_usage" }));
+            self.usage_request = Some(id);
+            send.push(message);
+        }
+        if with_context && self.context_request.is_none() {
+            let (id, message) = self.control_request(json!({ "subtype": "get_context_usage" }));
+            self.context_request = Some(id);
+            send.push(message);
+        }
+        send
+    }
+
+    /// The answer to a usage request, or `None` when the response answers
+    /// some other request. A failed or unreadable answer emits nothing:
+    /// usage is extra, and the requests are undocumented.
+    fn on_usage_response(&mut self, id: &str, response: &Value) -> Option<Step> {
+        let is_usage = self.usage_request.as_deref() == Some(id);
+        let is_context = self.context_request.as_deref() == Some(id);
+        if !is_usage && !is_context {
+            return None;
+        }
+        let ok = str_at(response, "subtype") == Some("success");
+        let body = response.get("response").unwrap_or(&Value::Null);
+        let event = if is_usage {
+            self.usage_request = None;
+            ok.then(|| claude_limits(body)).flatten().map(|(plan, limits)| SessionEvent::UsageUpdated {
+                plan,
+                limits: Some(limits),
+                context: None,
+            })
+        } else {
+            self.context_request = None;
+            ok.then(|| claude_context(body)).flatten().map(|context| SessionEvent::UsageUpdated {
+                plan: None,
+                limits: None,
+                context: Some(context),
+            })
+        };
+        Some(event.map(Step::event).unwrap_or_default())
+    }
+
     /// Withdraw every open permission request, for the end of a turn.
     fn resolve_all_permissions(&mut self) -> Vec<SessionEvent> {
         self.pending_permissions
@@ -228,7 +289,9 @@ impl ClaudeProtocol {
 
 impl AgentProtocol for ClaudeProtocol {
     fn start(&mut self) -> Step {
-        Step::send(self.control_request(json!({ "subtype": "initialize" })).1)
+        let mut step = Step::send(self.control_request(json!({ "subtype": "initialize" })).1);
+        step.send.extend(self.usage_requests(true));
+        step
     }
 
     fn prompt(&mut self, text: &str) -> Result<Step, String> {
@@ -350,11 +413,15 @@ impl AgentProtocol for ClaudeProtocol {
                 events.push(turn_ended(message));
                 Step {
                     events,
-                    send: Vec::new(),
+                    send: self.usage_requests(true),
                 }
             }
-            // Other system messages, rate_limit_event and anything newer
-            // carry nothing the GUI shows yet.
+            Some("rate_limit_event") => Step {
+                events: Vec::new(),
+                send: self.usage_requests(false),
+            },
+            // Other system messages and anything newer carry nothing the
+            // GUI shows yet.
             _ => Step::default(),
         }
     }
@@ -977,5 +1044,76 @@ mod tests {
         let step = claude.on_message(&status("bypassPermissions"));
         assert!(matches!(step.events.as_slice(), [SessionEvent::Error { .. }]), "{:?}", step.events);
         assert_eq!(claude.mode, PermissionMode::Ask);
+    }
+
+    /// The id of the sent control request with `subtype`.
+    fn request_id(send: &[Value], subtype: &str) -> String {
+        send.iter()
+            .find(|m| m["request"]["subtype"] == subtype)
+            .and_then(|m| m["request_id"].as_str())
+            .unwrap_or_else(|| panic!("no {} request", subtype))
+            .to_string()
+    }
+
+    fn success(id: &str, response: Value) -> Value {
+        json!({ "type": "control_response", "response": { "subtype": "success", "request_id": id, "response": response } })
+    }
+
+    #[test]
+    fn start_asks_for_usage_and_reports_the_answers() {
+        let mut protocol = ClaudeProtocol::new();
+        let send = protocol.start().send;
+        assert_eq!(send[0]["request"]["subtype"], "initialize");
+        let usage = request_id(&send, "get_usage");
+        let context = request_id(&send, "get_context_usage");
+
+        let reply = json!({ "subscription_type": "max", "limits": [
+            { "kind": "weekly_all", "group": "weekly", "percent": 84, "severity": "warning" }
+        ] });
+        let events = protocol.on_message(&success(&usage, reply)).events;
+        assert!(matches!(
+            events.as_slice(),
+            [SessionEvent::UsageUpdated { plan: Some(plan), limits: Some(limits), context: None }]
+                if plan == "Max" && limits[0].label == "Weekly"
+        ));
+
+        let events = protocol.on_message(&success(&context, json!({ "totalTokens": 5, "maxTokens": 10 }))).events;
+        assert!(matches!(
+            events.as_slice(),
+            [SessionEvent::UsageUpdated { plan: None, limits: None, context: Some(c) }] if c.used_tokens == 5
+        ));
+    }
+
+    #[test]
+    fn failed_or_unreadable_usage_answers_emit_nothing() {
+        let mut protocol = ClaudeProtocol::new();
+        let send = protocol.start().send;
+        let usage = request_id(&send, "get_usage");
+        let context = request_id(&send, "get_context_usage");
+        let failed = json!({ "type": "control_response",
+                             "response": { "subtype": "error", "request_id": usage, "error": "unknown subtype" } });
+        assert_eq!(protocol.on_message(&failed).events, vec![]);
+        assert_eq!(protocol.on_message(&success(&context, json!({}))).events, vec![]);
+        // Both are closed, so the next turn asks again.
+        let result = json!({ "type": "result", "subtype": "success" });
+        assert_eq!(protocol.on_message(&result).send.len(), 2);
+    }
+
+    #[test]
+    fn turn_end_and_rate_limit_events_ask_again_without_repeating_open_requests() {
+        let mut protocol = ClaudeProtocol::new();
+        let send = protocol.start().send;
+        protocol.on_message(&success(&request_id(&send, "get_usage"), json!({})));
+        protocol.on_message(&success(&request_id(&send, "get_context_usage"), json!({})));
+
+        let rate_limit = json!({ "type": "rate_limit_event", "rate_limit_info": { "status": "allowed" } });
+        let send = protocol.on_message(&rate_limit).send;
+        assert_eq!(send.len(), 1);
+        assert_eq!(send[0]["request"]["subtype"], "get_usage");
+
+        // `get_usage` is still open, so the turn end asks only for context.
+        let send = protocol.on_message(&json!({ "type": "result", "subtype": "success" })).send;
+        assert_eq!(send.len(), 1);
+        assert_eq!(send[0]["request"]["subtype"], "get_context_usage");
     }
 }

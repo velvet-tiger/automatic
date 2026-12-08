@@ -18,6 +18,7 @@ import {
 } from "../../../lib/agentSessions";
 import Composer, { FooterLabel } from "./Composer";
 import ModeSelect from "./ModeSelect";
+import UsageBars from "./UsageBars";
 import VerbositySelect from "./VerbositySelect";
 
 /**
@@ -154,6 +155,7 @@ export default function SessionPanel({
       {/* ── Message box ── */}
       <div className="px-6 pb-5 pt-1 shrink-0">
         <div className="max-w-[760px] mx-auto">
+          {running && <UsageBars usage={view.usage} />}
           <Composer
             value={input}
             onChange={setInput}
