@@ -4,6 +4,7 @@ import {
   contextSegments,
   deferredParts,
   formatTokens,
+  limitApplies,
   resetLabel,
   severityBarClass,
   severityOf,
@@ -18,9 +19,10 @@ import {
  * sit above the message box on the right. Clicking them opens the full
  * list above the bars, never over the message box: the plan, each limit
  * with its reset time, and the context tokens with what fills them.
+ * A limit for one model shows only while that model is selected.
  * Shows nothing until the agent reports usage.
  */
-export default function UsageBars({ usage }: { usage: SessionUsage | null }) {
+export default function UsageBars({ usage, selectedModel }: { usage: SessionUsage | null; selectedModel: string | null }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -40,7 +42,8 @@ export default function UsageBars({ usage }: { usage: SessionUsage | null }) {
     };
   }, [open]);
 
-  if (!usage || (usage.limits.length === 0 && !usage.context)) return null;
+  const limits = usage?.limits.filter((limit) => limitApplies(limit, selectedModel)) ?? [];
+  if (!usage || (limits.length === 0 && !usage.context)) return null;
   const context = usage.context ? contextPercent(usage.context) : null;
 
   return (
@@ -52,7 +55,7 @@ export default function UsageBars({ usage }: { usage: SessionUsage | null }) {
         aria-label="Plan limits and context use"
         className="flex items-center gap-3 px-2 py-1 rounded-md text-[12px] text-text-muted hover:bg-surface-hover hover:text-text-base transition-colors"
       >
-        {usage.limits.map((limit) => (
+        {limits.map((limit) => (
           <Meter key={limit.label} label={limit.label} percent={limit.percent} severity={limit.severity} />
         ))}
         {context !== null && <Meter label="Context" percent={context} severity={severityOf(context)} />}
@@ -65,7 +68,7 @@ export default function UsageBars({ usage }: { usage: SessionUsage | null }) {
         >
           {usage.plan && <p className="text-text-base mb-2">{usage.plan} plan</p>}
           <ul className="space-y-1.5">
-            {usage.limits.map((limit) => (
+            {limits.map((limit) => (
               <li key={limit.label} className="flex items-baseline justify-between gap-3">
                 <span className="text-text-base truncate">{limit.label}</span>
                 <span className={`shrink-0 text-right ${severityTextClass(limit.severity) || "text-text-muted"}`}>
@@ -76,7 +79,7 @@ export default function UsageBars({ usage }: { usage: SessionUsage | null }) {
             ))}
           </ul>
           {usage.context && (
-            <div className={usage.limits.length > 0 ? "mt-2 pt-2 border-t border-border-strong/40" : ""}>
+            <div className={limits.length > 0 ? "mt-2 pt-2 border-t border-border-strong/40" : ""}>
               <div className="flex items-baseline justify-between gap-3">
                 <span className="text-text-base">Context</span>
                 <span className="text-text-muted text-right">

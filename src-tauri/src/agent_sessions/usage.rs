@@ -67,6 +67,9 @@ pub struct UsageLimit {
     /// When the window resets, in Unix seconds.
     pub resets_at: Option<i64>,
     pub severity: UsageSeverity,
+    /// The model the limit applies to, such as "Fable". `None` for a limit
+    /// that covers every model.
+    pub model: Option<String>,
 }
 
 impl UsageLimit {
@@ -79,6 +82,7 @@ impl UsageLimit {
             percent,
             resets_at,
             severity,
+            model: None,
         }
     }
 }
@@ -151,12 +155,20 @@ fn claude_limit(limit: &Value) -> Option<UsageLimit> {
         "monthly" => "Monthly".to_string(),
         other => humanise(other),
     };
-    let label = match limit.pointer("/scope/model/display_name").and_then(Value::as_str) {
-        Some(model) if !model.is_empty() => format!("{} · {}", base, model),
-        _ => base,
+    // Kept apart from the label, so the UI can show the limit only for its model.
+    let model = limit
+        .pointer("/scope/model/display_name")
+        .and_then(Value::as_str)
+        .filter(|model| !model.is_empty())
+        .map(str::to_string);
+    let label = match &model {
+        Some(model) => format!("{} · {}", base, model),
+        None => base,
     };
     let resets_at = str_at(limit, "resets_at").and_then(parse_time);
-    Some(UsageLimit::new(label, percent, resets_at, str_at(limit, "severity")))
+    let mut usage = UsageLimit::new(label, percent, resets_at, str_at(limit, "severity"));
+    usage.model = model;
+    Some(usage)
 }
 
 /// The raw windows in Claude's `rate_limits`, for a reply with no
@@ -359,13 +371,15 @@ mod tests {
                     label: "Weekly".into(),
                     percent: 83.5,
                     resets_at: Some(1796695200),
-                    severity: UsageSeverity::Warning
+                    severity: UsageSeverity::Warning,
+                    model: None,
                 },
                 UsageLimit {
                     label: "Weekly · Fable".into(),
                     percent: 7.8,
                     resets_at: Some(1796695200),
-                    severity: UsageSeverity::Normal
+                    severity: UsageSeverity::Normal,
+                    model: Some("Fable".into()),
                 },
             ]
         );
@@ -514,13 +528,15 @@ mod tests {
                     label: "5-hour".into(),
                     percent: 1.0,
                     resets_at: Some(1796707602),
-                    severity: UsageSeverity::Normal
+                    severity: UsageSeverity::Normal,
+                    model: None,
                 },
                 UsageLimit {
                     label: "Weekly".into(),
                     percent: 91.0,
                     resets_at: Some(1797070118),
-                    severity: UsageSeverity::Danger
+                    severity: UsageSeverity::Danger,
+                    model: None,
                 },
             ]
         );

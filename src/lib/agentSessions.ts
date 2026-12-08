@@ -162,6 +162,8 @@ export interface UsageLimit {
   /** Unix seconds. */
   resetsAt: number | null;
   severity: UsageSeverity;
+  /** The model the limit applies to, such as "Fable". Null: every model. */
+  model: string | null;
 }
 
 /** How a context part counts against the window. Mirrors `ContextPartKind` in `usage.rs`. */
@@ -640,6 +642,28 @@ export function modelShortLabel(model: string): string {
   }
   if (/^[a-z]+$/.test(model)) return model.charAt(0).toUpperCase() + model.slice(1);
   return model;
+}
+
+/**
+ * The model family of a model name: "fable" for "fable" and "claude-fable-5",
+ * "opus" for "claude-opus-5-5". Null for a name with no family, such as Codex's.
+ */
+export function modelFamily(model: string): string | null {
+  const match = CLAUDE_MODEL_ID.exec(model);
+  if (match) return match[1];
+  if (/^[a-z]+$/.test(model)) return model;
+  return null;
+}
+
+/**
+ * Whether a plan limit shows while `selectedModel` is chosen. A limit for
+ * every model always shows. A limit for one model shows only while a model
+ * of that family is selected, so the Fable limit stays hidden for Haiku.
+ */
+export function limitApplies(limit: UsageLimit, selectedModel: string | null): boolean {
+  if (limit.model === null) return true;
+  if (selectedModel === null) return false;
+  return modelFamily(selectedModel) === limit.model.toLowerCase();
 }
 
 const CHOICE_KEY = "automatic.agentSessions.choice";

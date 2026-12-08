@@ -25,7 +25,9 @@ import {
   severityOf,
   effortLabel,
   effortShortLabel,
+  modelFamily,
   modelShortLabel,
+  limitApplies,
   providerLabel,
   effortsFor,
   EMPTY_SESSION,
@@ -156,7 +158,7 @@ describe("applyEvent", () => {
   });
 
   it("merges usage updates and forgets them when the session ends", () => {
-    const weekly = { label: "Weekly", percent: 84, resetsAt: 1, severity: "warning" as const };
+    const weekly = { label: "Weekly", percent: 84, resetsAt: 1, severity: "warning" as const, model: null };
     const view = replay([
       { type: "usageUpdated", plan: "Max", limits: [weekly], context: null },
       { type: "usageUpdated", plan: null, limits: null, context: bare(5, 10) },
@@ -374,6 +376,23 @@ describe("model choice", () => {
     expect(modelShortLabel("gpt-5.5-codex")).toBe("gpt-5.5-codex");
     expect(providerLabel("claude")).toBe("Claude");
     expect(providerLabel("codex")).toBe("Codex");
+  });
+
+  it("names a model's family, and shows a model limit only for that family", () => {
+    expect(modelFamily("fable")).toBe("fable");
+    expect(modelFamily("claude-fable-5")).toBe("fable");
+    expect(modelFamily("claude-opus-5-5-20261201")).toBe("opus");
+    expect(modelFamily("gpt-5.5-codex")).toBeNull();
+
+    const everyModel = { label: "Weekly", percent: 1, resetsAt: null, severity: "normal" as const, model: null };
+    const fable = { label: "Weekly · Fable", percent: 0, resetsAt: null, severity: "normal" as const, model: "Fable" };
+    expect(limitApplies(everyModel, "haiku")).toBe(true);
+    expect(limitApplies(everyModel, null)).toBe(true);
+    expect(limitApplies(fable, "fable")).toBe(true);
+    expect(limitApplies(fable, "claude-fable-5")).toBe(true);
+    expect(limitApplies(fable, "haiku")).toBe(false);
+    expect(limitApplies(fable, "claude-opus-5-5")).toBe(false);
+    expect(limitApplies(fable, null)).toBe(false);
   });
 });
 

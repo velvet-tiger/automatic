@@ -6,7 +6,7 @@ import type { SessionUsage } from "../../../lib/agentSessions";
 const usage = (context: SessionUsage["context"]): SessionUsage => ({ plan: null, limits: [], context });
 
 function openPopover(value: SessionUsage) {
-  render(<UsageBars usage={value} />);
+  render(<UsageBars usage={value} selectedModel={null} />);
   fireEvent.click(screen.getByRole("button", { name: "Plan limits and context use" }));
   return screen.getByRole("dialog");
 }
@@ -39,5 +39,40 @@ describe("UsageBars context breakdown", () => {
     expect(dialog).toHaveTextContent("Context5 of 10 tokens");
     expect(dialog).not.toHaveTextContent("Free space");
     expect(dialog).not.toHaveTextContent("Compacts");
+  });
+});
+
+const weekly = { label: "Weekly", percent: 84, resetsAt: null, severity: "warning" as const, model: null };
+const fable = { label: "Weekly · Fable", percent: 0, resetsAt: null, severity: "normal" as const, model: "Fable" };
+const plan = (limits: SessionUsage["limits"]): SessionUsage => ({ plan: "Max", limits, context: null });
+
+describe("UsageBars plan limits", () => {
+  it("hides the Fable limit while another model is selected", () => {
+    render(<UsageBars usage={plan([weekly, fable])} selectedModel="haiku" />);
+    expect(screen.getByText(/Weekly/)).toBeInTheDocument();
+    expect(screen.queryByText(/Fable/)).not.toBeInTheDocument();
+  });
+
+  it("shows the Fable limit while a Fable model is selected", () => {
+    render(<UsageBars usage={plan([weekly, fable])} selectedModel="claude-fable-5" />);
+    expect(screen.getByText(/Weekly · Fable/)).toBeInTheDocument();
+  });
+
+  it("hides the Fable limit when no model is known", () => {
+    render(<UsageBars usage={plan([weekly, fable])} selectedModel={null} />);
+    expect(screen.queryByText(/Fable/)).not.toBeInTheDocument();
+  });
+
+  it("keeps the Fable limit out of the popover while another model is selected", () => {
+    render(<UsageBars usage={plan([weekly, fable])} selectedModel="opus" />);
+    fireEvent.click(screen.getByRole("button", { name: "Plan limits and context use" }));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("Weekly");
+    expect(dialog).not.toHaveTextContent("Fable");
+  });
+
+  it("shows nothing when the only limit is hidden and there is no context", () => {
+    const { container } = render(<UsageBars usage={plan([fable])} selectedModel="haiku" />);
+    expect(container.firstChild).toBeNull();
   });
 });
