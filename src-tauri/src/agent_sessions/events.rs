@@ -331,6 +331,7 @@ mod tests {
                         percent: 84.0,
                         resets_at: Some(1),
                         severity: crate::agent_sessions::usage::UsageSeverity::Warning,
+                        model: None,
                     }]),
                     context: Some(ContextUsage {
                         used_tokens: 10,
@@ -344,7 +345,7 @@ mod tests {
                     }),
                 },
                 json!({ "type": "usageUpdated", "plan": "Max",
-                        "limits": [{ "label": "Weekly", "percent": 84.0, "resetsAt": 1, "severity": "warning" }],
+                        "limits": [{ "label": "Weekly", "percent": 84.0, "resetsAt": 1, "severity": "warning", "model": null }],
                         "context": { "usedTokens": 10, "maxTokens": 100,
                                      "parts": [{ "label": "Skills", "tokens": 4, "kind": "reserved" }],
                                      "autoCompactAt": 90 } }),

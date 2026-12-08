@@ -109,6 +109,11 @@ export default function SessionPanel({
   // The last change in this session's events, else the saved record's.
   const mode = view.mode ?? session.permissionMode ?? DEFAULT_MODE;
   const choice = view.choice ?? { model: session.model ?? null, effort: session.effort ?? null };
+  // The model the CLI reported at start is its default only when the
+  // session started without a chosen model.
+  const reportedModel = view.choice === null && !session.model ? view.model : null;
+  // The model the footer shows: the chosen one, else the CLI's default.
+  const selectedModel = choice.model ?? reportedModel;
   // The last switch in this session's events, else the saved record's.
   const agent = view.agent ?? session.agent;
   const models = useAgentModels(agent);
@@ -240,7 +245,7 @@ export default function SessionPanel({
       {/* ── Message box ── */}
       <div className="px-6 pb-5 pt-1 shrink-0">
         <div className="max-w-[760px] mx-auto">
-          {running && <UsageBars usage={view.usage} />}
+          {running && <UsageBars usage={view.usage} selectedModel={selectedModel} />}
           <Composer
             value={input}
             onChange={setInput}
@@ -285,9 +290,7 @@ export default function SessionPanel({
                   onChange={(next) => void pickChoice(next)}
                   disabled={!running}
                   compact
-                  // The model the CLI reported at start is its default only
-                  // when the session started without a chosen model.
-                  reportedModel={view.choice === null && !session.model ? view.model : null}
+                  reportedModel={reportedModel}
                 />
               </>
             }
