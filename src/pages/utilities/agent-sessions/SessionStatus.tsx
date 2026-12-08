@@ -1,4 +1,5 @@
-import { attentionLabel, whenLabel, type SessionSummary } from "../../../lib/agentSessions";
+import { attentionLabel, sessionState, whenLabel, type SessionSummary } from "../../../lib/agentSessions";
+import SessionDot from "./SessionDot";
 
 /**
  * The second line of a session row: a dot for what the session is doing,
@@ -12,6 +13,7 @@ import { attentionLabel, whenLabel, type SessionSummary } from "../../../lib/age
  */
 export default function SessionStatus({ session, children }: { session: SessionSummary; children: React.ReactNode }) {
   const attention = session.running ? attentionLabel(session.activity) : null;
+  const state = sessionState(session);
   const when = !session.running
     ? whenLabel(session.updatedAt)
     : session.activity === "waiting" && session.activitySince
@@ -19,32 +21,14 @@ export default function SessionStatus({ session, children }: { session: SessionS
       : null;
   return (
     <div className="text-[11px] text-text-muted truncate">
-      {session.running && <Dot session={session} />}
+      {state !== null && (
+        <span className="mr-1">
+          <SessionDot state={state} />
+        </span>
+      )}
       {attention && <span className="font-medium text-warning">{attention} · </span>}
       {children}
       {when && ` · ${when}`}
     </div>
-  );
-}
-
-function Dot({ session }: { session: SessionSummary }) {
-  if (attentionLabel(session.activity)) {
-    return (
-      <span className="text-warning mr-1" aria-hidden="true">
-        ●
-      </span>
-    );
-  }
-  if (session.activity === "working") {
-    return (
-      <span className="text-brand mr-1 animate-pulse" aria-hidden="true">
-        ●
-      </span>
-    );
-  }
-  return (
-    <span className="text-success mr-1" aria-hidden="true">
-      ●
-    </span>
   );
 }

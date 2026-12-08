@@ -28,11 +28,20 @@ const session = (id: string, project: string, title: string): SessionSummary => 
   activitySince: null,
 });
 
-function setup() {
+const running = (id: string, project: string, activity: SessionSummary["activity"]): SessionSummary => ({
+  ...session(id, project, `${project} ${activity}`),
+  running: true,
+  activity,
+  activitySince: "2026-12-07T00:00:00Z",
+});
+
+const DEFAULT_SESSIONS = [session("s1", "key-app", "App work"), session("s2", "key-api", "Api work")];
+
+function setup(sessions: SessionSummary[] = DEFAULT_SESSIONS) {
   mockInvoke({
     agent_session_list_agents: [claude],
     agent_session_models: [],
-    agent_session_list: [session("s1", "key-app", "App work"), session("s2", "key-api", "Api work")],
+    agent_session_list: sessions,
     get_project_summaries: [
       { name: "App", local_key: "key-app", directory: "/work/app" },
       { name: "Api", local_key: "key-api", directory: "/work/api" },
@@ -98,5 +107,31 @@ describe("Workspace project column", () => {
 
     fireEvent.click(await projectsNav().findByRole("button", { name: /^Docs/ }));
     await waitFor(() => expect(project.value).toBe("key-docs"));
+  });
+
+  it("marks a project with its most urgent running session", async () => {
+    setup([session("s1", "key-app", "App work"), running("r1", "key-app", "working"), running("r2", "key-app", "needsApproval")]);
+    const row = await projectsNav().findByRole("button", { name: /^App/ });
+    expect(row.querySelector("[data-session-state]")?.getAttribute("data-session-state")).toBe("needsYou");
+    expect(projectsNav().getByRole("button", { name: /^App.*Needs you/ })).toBeTruthy();
+  });
+
+  it("shows no mark for a project whose sessions have all ended", async () => {
+    setup();
+    const row = await projectsNav().findByRole("button", { name: /^App/ });
+    expect(row.querySelector("[data-session-state]")).toBeNull();
+  });
+
+  it("shows a collapsed group's most urgent member on its header only", async () => {
+    setup([session("s1", "key-app", "App work"), running("r1", "key-api", "working"), running("r2", "key-api", "waiting")]);
+    const header = await projectsNav().findByRole("button", { name: /^Backend/ });
+    expect(header.querySelector("[data-session-state]")).toBeNull();
+    const member = projectsNav().getByRole("button", { name: /^Api/ });
+    expect(member.querySelector("[data-session-state]")?.getAttribute("data-session-state")).toBe("waiting");
+
+    fireEvent.click(header);
+    const collapsed = projectsNav().getByRole("button", { name: /^Backend/ });
+    expect(collapsed.querySelector("[data-session-state]")?.getAttribute("data-session-state")).toBe("waiting");
+    expect(projectsNav().queryByRole("button", { name: /^Api/ })).toBeNull();
   });
 });
