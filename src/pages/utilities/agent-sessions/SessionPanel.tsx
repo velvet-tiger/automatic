@@ -1,8 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, Brain, CircleCheck, CircleSlash, CircleX, Folder, Loader2, Play, Square } from "lucide-react";
+import { AlertCircle, Brain, CircleCheck, CircleHelp, CircleSlash, CircleX, Folder, Loader2, Play, Square } from "lucide-react";
 import { MarkdownPreview } from "../../../components/MarkdownPreview";
 import {
   answerableOptions,
+  draftAnswers,
+  toggleChoice,
+  typeOther,
+  type Answers,
+  type PendingQuestion,
+  type QuestionDraft,
   DEFAULT_MODE,
   effortLabel,
   isEntryVisible,
@@ -35,6 +41,7 @@ export default function SessionPanel({
   onSend,
   onCancel,
   onAnswer,
+  onAnswerQuestion,
   onSetMode,
   onStop,
   onResume,
@@ -48,6 +55,8 @@ export default function SessionPanel({
   onSend: (text: string) => void;
   onCancel: () => void;
   onAnswer: (requestId: string, optionId: string) => void;
+  /** The user answered a question. `answers` null: they skipped it. */
+  onAnswerQuestion: (requestId: string, answers: Answers | null) => void;
   /** The user picked a mode. The view changes once the agent confirms it. */
   onSetMode: (mode: PermissionMode) => void;
   onStop: () => void;
@@ -65,7 +74,7 @@ export default function SessionPanel({
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [view.entries, view.permissions, view.turnActive]);
+  }, [view.entries, view.permissions, view.questions, view.turnActive]);
 
   const pickVerbosity = (next: Verbosity) => {
     setVerbosity(next);
@@ -81,7 +90,8 @@ export default function SessionPanel({
 
   const last = view.entries[view.entries.length - 1];
   // Claude Code shows that the agent is busy until its reply starts.
-  const working = turnRunning && view.permissions.length === 0 && last?.kind !== "assistant";
+  const working =
+    turnRunning && view.permissions.length === 0 && view.questions.length === 0 && last?.kind !== "assistant";
 
   return (
     <div className="flex-1 flex flex-col min-w-0">
@@ -134,6 +144,13 @@ export default function SessionPanel({
               key={permission.requestId}
               permission={permission}
               onAnswer={(optionId) => onAnswer(permission.requestId, optionId)}
+            />
+          ))}
+          {view.questions.map((pending) => (
+            <QuestionCard
+              key={pending.requestId}
+              pending={pending}
+              onAnswer={(answers) => onAnswerQuestion(pending.requestId, answers)}
             />
           ))}
           {working && (
@@ -289,6 +306,98 @@ function PermissionCard({
             {option.label}
           </button>
         ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The agent's questions, one block each, with Submit and Skip. Submit is
+ * ready once every question has an answer.
+ */
+function QuestionCard({
+  pending,
+  onAnswer,
+}: {
+  pending: PendingQuestion;
+  onAnswer: (answers: Answers | null) => void;
+}) {
+  const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({});
+  const answers = draftAnswers(pending.questions, drafts);
+  const draftOf = (id: string): QuestionDraft => drafts[id] ?? { chosen: [], other: "" };
+  const update = (id: string, next: QuestionDraft) => setDrafts((prev) => ({ ...prev, [id]: next }));
+
+  return (
+    <div className="rounded-xl border border-warning/40 bg-bg-input px-4 py-3 text-[12px] space-y-4 shadow-sm">
+      <p className="flex items-center gap-1.5 text-[13px] font-medium text-text-base">
+        <CircleHelp size={14} className="text-warning shrink-0" />
+        {pending.questions.length === 1 ? "The agent has a question" : "The agent has some questions"}
+      </p>
+      {pending.questions.map((question) => {
+        const draft = draftOf(question.id);
+        return (
+          <fieldset key={question.id} className="space-y-2">
+            <legend className="text-[13px] text-text-base">
+              {question.header && <span className="mr-1.5 text-text-muted">{question.header}:</span>}
+              {question.question}
+            </legend>
+            {question.options.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {question.options.map((option) => {
+                  const picked = draft.chosen.includes(option.label);
+                  return (
+                    <button
+                      key={option.label}
+                      type="button"
+                      role={question.multiSelect ? "checkbox" : "radio"}
+                      aria-checked={picked}
+                      title={option.description ?? undefined}
+                      onClick={() => update(question.id, toggleChoice(question, draft, option.label))}
+                      className={`text-left px-3 py-1.5 rounded-md border transition-colors ${
+                        picked
+                          ? "border-brand bg-brand/15 text-text-base"
+                          : "border-border-strong/40 text-text-base hover:bg-surface-hover"
+                      }`}
+                    >
+                      <span className="block">{option.label}</span>
+                      {option.description && <span className="block text-[11px] text-text-muted">{option.description}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {question.allowOther && (
+              <input
+                type={question.secret ? "password" : "text"}
+                value={draft.other}
+                onChange={(e) => update(question.id, typeOther(question, draft, e.target.value))}
+                placeholder={question.options.length > 0 ? "Or type your own answer" : "Type your answer"}
+                aria-label={`Answer to: ${question.question}`}
+                autoComplete="off"
+                className="w-full px-3 py-1.5 rounded-md border border-border-strong/40 bg-bg-base text-[12px] text-text-base placeholder:text-text-muted focus:outline-none focus:border-brand"
+              />
+            )}
+            {question.multiSelect && <p className="text-[11px] text-text-muted">Pick one or more.</p>}
+          </fieldset>
+        );
+      })}
+      {pending.answerAsMessage && (
+        <p className="text-[11px] text-text-muted">Your answer is sent to the agent as your reply.</p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <button
+          onClick={() => answers && onAnswer(answers)}
+          disabled={answers === null}
+          className="px-3 py-1.5 rounded-md bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-40"
+        >
+          Submit
+        </button>
+        <button
+          onClick={() => onAnswer(null)}
+          className="px-3 py-1.5 rounded-md border border-border-strong/40 text-text-base hover:bg-surface-hover transition-colors"
+        >
+          Skip
+        </button>
       </div>
     </div>
   );

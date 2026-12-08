@@ -1,10 +1,13 @@
 import { Plus } from "lucide-react";
-import { whenLabel, type SessionSummary } from "../../../lib/agentSessions";
+import { groupSessions, SESSION_GROUPS, type SessionSummary } from "../../../lib/agentSessions";
 import { useAgentSessions } from "./AgentSessionsProvider";
+import SessionStatus from "./SessionStatus";
 
 /**
  * The Workspace sidebar: a button to start a session, then the saved
- * sessions, running ones first. Selecting one opens it in the main pane.
+ * sessions grouped by what they need: the ones waiting on the user first,
+ * then working, waiting for a message, and ended. Selecting one opens it
+ * in the main pane.
  * When a project is selected in the project column, only its sessions show.
  */
 export default function SessionList({ onShowSessions }: {
@@ -14,8 +17,7 @@ export default function SessionList({ onShowSessions }: {
   const { sessions, feed, open, showNew, projectName, agentLabel, projectFilter } = useAgentSessions();
   const selectedId = feed?.sessionId ?? null;
   const visible = projectFilter === null ? sessions : sessions.filter((s) => s.project === projectFilter);
-  const running = visible.filter((s) => s.running);
-  const earlier = visible.filter((s) => !s.running);
+  const groups = groupSessions(visible);
 
   const row = (session: SessionSummary) => (
     <li key={session.id}>
@@ -29,11 +31,9 @@ export default function SessionList({ onShowSessions }: {
         }`}
       >
         <div className="text-[13px] font-medium text-text-base truncate">{session.title ?? "New session"}</div>
-        <div className="text-[11px] text-text-muted truncate">
-          {session.running && <span className="text-success mr-1">●</span>}
+        <SessionStatus session={session}>
           {agentLabel(session.agent)} · {projectName(session.project)}
-          {!session.running && ` · ${whenLabel(session.updatedAt)}`}
-        </div>
+        </SessionStatus>
       </button>
     </li>
   );
@@ -56,17 +56,20 @@ export default function SessionList({ onShowSessions }: {
           </button>
         </li>
       </ul>
-      {running.length > 0 && (
-        <div>
-          <p className="px-3 mb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted">Running</p>
-          <ul className="space-y-0.5">{running.map(row)}</ul>
-        </div>
-      )}
-      {earlier.length > 0 && (
-        <div>
-          <p className="px-3 mb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted">Earlier</p>
-          <ul className="space-y-0.5">{earlier.map(row)}</ul>
-        </div>
+      {SESSION_GROUPS.map(
+        ({ key, title }) =>
+          groups[key].length > 0 && (
+            <div key={key}>
+              <p
+                className={`px-3 mb-1 text-[10px] font-semibold uppercase tracking-wider ${
+                  key === "needsYou" ? "text-warning" : "text-text-muted"
+                }`}
+              >
+                {title}
+              </p>
+              <ul className="space-y-0.5">{groups[key].map(row)}</ul>
+            </div>
+          ),
       )}
       {projectFilter !== null && visible.length === 0 && (
         <p className="px-3 text-[12px] text-text-muted">No sessions in this project</p>

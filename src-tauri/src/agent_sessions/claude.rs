@@ -26,6 +26,11 @@
 //! - `assistant` messages: complete `tool_use` blocks.
 //! - `user` messages: `tool_result` blocks.
 //! - `control_request` with subtype `can_use_tool`: a permission request.
+//!   For the `AskUserQuestion` tool it is a question instead. Its input is
+//!   `{questions:[{question, header, options:[{label, description}],
+//!   multiSelect}]}`, and the answer goes back as `allow` with the input
+//!   plus `answers`, a map from each question's text to the chosen labels
+//!   joined by ", ".
 //! - `result`: the end of a turn.
 //!
 //! `--permission-prompts host` looks like the newer way to route prompts,
@@ -36,7 +41,10 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
 
-use super::events::{capped_detail, PermissionOption, SessionEvent, ToolStatus, TurnStop};
+use super::events::{
+    capped_detail, check_answers, Answers, PermissionOption, Question, QuestionOption, SessionEvent, ToolStatus,
+    TurnStop,
+};
 #[cfg(test)]
 use super::events::MAX_ACTION_CHARS;
 use super::mode::PermissionMode;
@@ -73,6 +81,8 @@ const DENY: &str = "deny";
 /// Sent to Claude on deny, and recognised in the tool result that follows so
 /// the GUI can show "declined" rather than "failed".
 const DENY_MESSAGE: &str = "User declined tool execution.";
+/// The tool Claude uses to ask the user questions.
+const ASK_TOOL: &str = "AskUserQuestion";
 
 /// Claude Code protocol state. See the module docs.
 #[derive(Default)]
@@ -81,6 +91,10 @@ pub struct ClaudeProtocol {
     /// Tool input for each open permission request, by request id. An
     /// "allow" answer must send the input back as `updatedInput`.
     pending_permissions: HashMap<String, Value>,
+    /// The questions in each open `AskUserQuestion` request, by request id.
+    /// Their input is in `pending_permissions` too, so the paths that
+    /// withdraw requests close questions as well.
+    pending_questions: HashMap<String, Vec<Question>>,
     turn_active: bool,
     /// Claude repeats `system`/`init` at every turn; report it once.
     started: bool,
@@ -219,6 +233,7 @@ impl ClaudeProtocol {
 
     /// Withdraw every open permission request, for the end of a turn.
     fn resolve_all_permissions(&mut self) -> Vec<SessionEvent> {
+        self.pending_questions.clear();
         self.pending_permissions
             .drain()
             .map(|(request_id, _)| SessionEvent::PermissionResolved { request_id })
@@ -276,6 +291,9 @@ impl AgentProtocol for ClaudeProtocol {
     }
 
     fn respond_permission(&mut self, request_id: &str, option_id: &str) -> Result<Step, String> {
+        if self.pending_questions.contains_key(request_id) {
+            return Err("This request is a question. Answer it or skip it.".into());
+        }
         let input = self
             .pending_permissions
             .remove(request_id)
@@ -289,6 +307,32 @@ impl AgentProtocol for ClaudeProtocol {
                 return Err(format!("Unknown permission option '{}'", other));
             }
         };
+        Ok(Step {
+            events: vec![SessionEvent::PermissionResolved {
+                request_id: request_id.to_string(),
+            }],
+            send: vec![json!({
+                "type": "control_response",
+                "response": { "subtype": "success", "request_id": request_id, "response": response },
+            })],
+        })
+    }
+
+    fn answer_question(&mut self, request_id: &str, answers: Option<Answers>) -> Result<Step, String> {
+        let questions = self
+            .pending_questions
+            .get(request_id)
+            .ok_or_else(|| format!("No open question '{}'", request_id))?;
+        let response = match &answers {
+            Some(answers) => {
+                check_answers(questions, answers)?;
+                let input = &self.pending_permissions[request_id];
+                json!({ "behavior": "allow", "updatedInput": with_answers(input, questions, answers) })
+            }
+            None => json!({ "behavior": "deny", "message": DENY_MESSAGE }),
+        };
+        self.pending_questions.remove(request_id);
+        self.pending_permissions.remove(request_id);
         Ok(Step {
             events: vec![SessionEvent::PermissionResolved {
                 request_id: request_id.to_string(),
@@ -340,6 +384,7 @@ impl AgentProtocol for ClaudeProtocol {
             // turn was interrupted while the request was open.
             Some("control_cancel_request") => match str_at(message, "request_id") {
                 Some(id) if self.pending_permissions.remove(id).is_some() => {
+                    self.pending_questions.remove(id);
                     Step::event(SessionEvent::PermissionResolved { request_id: id.to_string() })
                 }
                 _ => Step::default(),
@@ -368,6 +413,19 @@ impl ClaudeProtocol {
             Some("can_use_tool") if !request_id.is_empty() => {
                 let tool = str_at(request, "tool_name").unwrap_or("a tool");
                 let input = request.get("input").cloned().unwrap_or_else(|| json!({}));
+                if tool == ASK_TOOL {
+                    if let Some(questions) = parse_questions(&input) {
+                        self.pending_questions.insert(request_id.clone(), questions.clone());
+                        self.pending_permissions.insert(request_id.clone(), input);
+                        return Step::event(SessionEvent::QuestionAsked {
+                            request_id,
+                            questions,
+                            answer_as_message: false,
+                        });
+                    }
+                    // An input this code cannot read falls through to an
+                    // ordinary permission card, which shows the raw input.
+                }
                 // The detail comes from the input Claude will run with. The
                 // description is the model's own words, so it is only the
                 // reason, never a stand-in for the action.
@@ -520,6 +578,64 @@ fn result_text(content: &Value) -> String {
 /// such as `dangerouslyDisableSandbox` or a `MultiEdit`'s `edits` is never
 /// hidden. `description` is left out: it is the model's own words, shown
 /// as the reason.
+/// The questions in an `AskUserQuestion` input, or `None` when it has none
+/// this code can read. Each question's id is its position.
+fn parse_questions(input: &Value) -> Option<Vec<Question>> {
+    let questions: Vec<Question> = input
+        .get("questions")?
+        .as_array()?
+        .iter()
+        .enumerate()
+        .filter_map(|(i, q)| {
+            let question = str_at(q, "question")?.to_string();
+            let options = q
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|options| {
+                    options
+                        .iter()
+                        .filter_map(|o| {
+                            Some(QuestionOption {
+                                label: str_at(o, "label")?.to_string(),
+                                description: str_at(o, "description").map(str::to_string),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(Question {
+                id: i.to_string(),
+                header: str_at(q, "header").unwrap_or_default().to_string(),
+                question,
+                options,
+                multi_select: q.get("multiSelect").and_then(Value::as_bool).unwrap_or(false),
+                // Claude Code's own prompt always offers a typed answer.
+                allow_other: true,
+                secret: false,
+            })
+        })
+        .collect();
+    (!questions.is_empty()).then_some(questions)
+}
+
+/// The `AskUserQuestion` input with the user's answers added, keyed by
+/// question text as Claude Code expects.
+fn with_answers(input: &Value, questions: &[Question], answers: &Answers) -> Value {
+    let by_text: serde_json::Map<String, Value> = questions
+        .iter()
+        .filter_map(|q| {
+            let chosen = answers.get(&q.id)?;
+            let joined = chosen.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
+            Some((q.question.clone(), Value::String(joined)))
+        })
+        .collect();
+    let mut updated = input.clone();
+    if let Some(object) = updated.as_object_mut() {
+        object.insert("answers".into(), Value::Object(by_text));
+    }
+    updated
+}
+
 fn describe_action(input: &Value) -> String {
     let (summary, shown): (String, Vec<&str>) = if let Some(command) = str_at(input, "command") {
         (command.to_string(), vec!["command"])
@@ -977,5 +1093,99 @@ mod tests {
         let step = claude.on_message(&status("bypassPermissions"));
         assert!(matches!(step.events.as_slice(), [SessionEvent::Error { .. }]), "{:?}", step.events);
         assert_eq!(claude.mode, PermissionMode::Ask);
+    }
+
+    fn ask(id: &str, input: Value) -> Value {
+        json!({
+            "type": "control_request",
+            "request_id": id,
+            "request": { "subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": input },
+        })
+    }
+
+    fn ask_input() -> Value {
+        json!({ "questions": [
+            { "question": "Which colour?", "header": "Colour", "multiSelect": false,
+              "options": [{ "label": "Red", "description": "Warm" }, { "label": "Blue", "description": "Cool" }] },
+            { "question": "Which days?", "header": "Days", "multiSelect": true,
+              "options": [{ "label": "Mon" }, { "label": "Tue" }] },
+        ] })
+    }
+
+    fn answers(pairs: &[(&str, &[&str])]) -> Answers {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.iter().map(|s| s.to_string()).collect())).collect()
+    }
+
+    #[test]
+    fn ask_user_question_becomes_a_question_not_a_permission() {
+        let mut protocol = ClaudeProtocol::new();
+        let step = protocol.on_message(&ask("q1", ask_input()));
+        let [SessionEvent::QuestionAsked { request_id, questions, .. }] = step.events.as_slice() else {
+            panic!("expected a question, got {:?}", step.events);
+        };
+        assert_eq!(request_id, "q1");
+        assert_eq!(questions.len(), 2);
+        assert_eq!(questions[0].id, "0");
+        assert_eq!(questions[0].header, "Colour");
+        assert_eq!(questions[0].options[0], QuestionOption { label: "Red".into(), description: Some("Warm".into()) });
+        assert!(!questions[0].multi_select);
+        assert!(questions[1].multi_select);
+        assert!(questions[1].allow_other);
+        assert!(protocol.respond_permission("q1", ALLOW).is_err(), "a question is not allowed blind");
+    }
+
+    #[test]
+    fn answers_go_back_keyed_by_question_text() {
+        let mut protocol = ClaudeProtocol::new();
+        protocol.on_message(&ask("q1", ask_input()));
+        assert!(protocol.answer_question("q1", Some(answers(&[("0", &["Red"])]))).is_err(), "every question needs an answer");
+        let step = protocol
+            .answer_question("q1", Some(answers(&[("0", &["Red"]), ("1", &["Mon", "Tue"])])))
+            .unwrap();
+        assert_eq!(step.events, vec![SessionEvent::PermissionResolved { request_id: "q1".into() }]);
+        let mut expected_input = ask_input();
+        expected_input["answers"] = json!({ "Which colour?": "Red", "Which days?": "Mon, Tue" });
+        assert_eq!(
+            step.send,
+            vec![json!({
+                "type": "control_response",
+                "response": {
+                    "subtype": "success",
+                    "request_id": "q1",
+                    "response": { "behavior": "allow", "updatedInput": expected_input },
+                },
+            })]
+        );
+        assert!(protocol.answer_question("q1", None).is_err(), "answered once only");
+    }
+
+    #[test]
+    fn a_skipped_question_is_declined() {
+        let mut protocol = ClaudeProtocol::new();
+        protocol.on_message(&ask("q1", ask_input()));
+        let step = protocol.answer_question("q1", None).unwrap();
+        assert_eq!(step.send[0]["response"]["response"], json!({ "behavior": "deny", "message": DENY_MESSAGE }));
+        assert!(protocol.pending_permissions.is_empty());
+    }
+
+    #[test]
+    fn questions_close_with_the_turn_or_a_cancel() {
+        let mut protocol = ClaudeProtocol::new();
+        protocol.on_message(&ask("q1", ask_input()));
+        let step = protocol.on_message(&json!({ "type": "control_cancel_request", "request_id": "q1" }));
+        assert_eq!(step.events, vec![SessionEvent::PermissionResolved { request_id: "q1".into() }]);
+        assert!(protocol.pending_questions.is_empty());
+
+        protocol.on_message(&ask("q2", ask_input()));
+        protocol.on_message(&json!({ "type": "result", "subtype": "success", "is_error": false }));
+        assert!(protocol.pending_questions.is_empty());
+        assert!(protocol.answer_question("q2", None).is_err());
+    }
+
+    #[test]
+    fn an_unreadable_ask_input_falls_back_to_a_permission_card() {
+        let mut protocol = ClaudeProtocol::new();
+        let step = protocol.on_message(&ask("q1", json!({ "questions": "oops" })));
+        assert!(matches!(step.events.as_slice(), [SessionEvent::PermissionRequested { .. }]), "{:?}", step.events);
     }
 }

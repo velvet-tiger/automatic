@@ -24,6 +24,8 @@ const session = (id: string, project: string, title: string): SessionSummary => 
   startedAt: "2026-12-07T00:00:00Z",
   updatedAt: "2026-12-07T00:00:00Z",
   running: false,
+  activity: null,
+  activitySince: null,
 });
 
 function setup() {

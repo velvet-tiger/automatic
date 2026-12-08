@@ -2,6 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   answerableOptions,
   applyEvent,
+  attentionLabel,
+  draftAnswers,
+  groupSessions,
+  toggleChoice,
+  typeOther,
+  type Question,
+  type SessionSummary,
   effortLabel,
   effortsFor,
   EMPTY_SESSION,
@@ -263,5 +270,94 @@ describe("verbosity", () => {
     localStorage.setItem("automatic.agentSessions.verbosity", "loud");
     expect(savedVerbosity()).toBe("all");
     localStorage.clear();
+  });
+});
+
+describe("session groups", () => {
+  const session = (id: string, running: boolean, activity: SessionSummary["activity"]): SessionSummary => ({
+    id,
+    agent: "claude",
+    project: "p",
+    folder: "/p",
+    title: id,
+    agentSessionId: null,
+    startedAt: "2026-12-07T00:00:00Z",
+    updatedAt: "2026-12-07T00:00:00Z",
+    running,
+    activity,
+    activitySince: running ? "2026-12-07T00:00:00Z" : null,
+  });
+
+  it("puts open questions and approvals first, then working, waiting and ended", () => {
+    const groups = groupSessions([
+      session("ended", false, null),
+      session("busy", true, "working"),
+      session("ask", true, "question"),
+      session("idle", true, "waiting"),
+      session("approve", true, "needsApproval"),
+    ]);
+    const ids = (list: SessionSummary[]) => list.map((s) => s.id);
+    expect(ids(groups.needsYou)).toEqual(["ask", "approve"]);
+    expect(ids(groups.working)).toEqual(["busy"]);
+    expect(ids(groups.waiting)).toEqual(["idle"]);
+    expect(ids(groups.earlier)).toEqual(["ended"]);
+  });
+
+  it("labels only what needs the user", () => {
+    expect(attentionLabel("question")).toBe("Question");
+    expect(attentionLabel("needsApproval")).toBe("Approval needed");
+    expect(attentionLabel("working")).toBeNull();
+    expect(attentionLabel(null)).toBeNull();
+  });
+});
+
+describe("questions", () => {
+  const single: Question = {
+    id: "0",
+    header: "Colour",
+    question: "Which colour?",
+    options: [
+      { label: "Red", description: null },
+      { label: "Blue", description: null },
+    ],
+    multiSelect: false,
+    allowOther: true,
+    secret: false,
+  };
+  const multi: Question = { ...single, id: "1", question: "Which days?", multiSelect: true };
+  const empty = { chosen: [], other: "" };
+
+  it("opens a card on questionAsked and closes it on permissionResolved or exit", () => {
+    let view = applyEvent(EMPTY_SESSION, { type: "questionAsked", requestId: "q1", questions: [single], answerAsMessage: true });
+    expect(view.questions).toEqual([{ requestId: "q1", questions: [single], answerAsMessage: true }]);
+    // A question answered by message stays open after the turn.
+    expect(applyEvent(view, { type: "turnEnded", stop: "completed", message: null }).questions).toHaveLength(1);
+    expect(applyEvent(view, { type: "permissionResolved", requestId: "q1" }).questions).toEqual([]);
+    view = applyEvent(view, { type: "exited", code: 0 });
+    expect(view.questions).toEqual([]);
+  });
+
+  it("keeps one choice for a single-select question and several for multi-select", () => {
+    let draft = toggleChoice(single, empty, "Red");
+    draft = toggleChoice(single, draft, "Blue");
+    expect(draft.chosen).toEqual(["Blue"]);
+    expect(typeOther(single, draft, "Green")).toEqual({ chosen: [], other: "Green" });
+
+    let many = toggleChoice(multi, empty, "Red");
+    many = toggleChoice(multi, many, "Blue");
+    many = toggleChoice(multi, many, "Red");
+    expect(many.chosen).toEqual(["Blue"]);
+    expect(typeOther(multi, many, "Green")).toEqual({ chosen: ["Blue"], other: "Green" });
+  });
+
+  it("is ready to send only when every question has an answer", () => {
+    expect(draftAnswers([single, multi], { "0": { chosen: ["Red"], other: "" } })).toBeNull();
+    expect(draftAnswers([single], { "0": { chosen: [], other: "  " } })).toBeNull();
+    expect(
+      draftAnswers([single, multi], {
+        "0": { chosen: [], other: " Green " },
+        "1": { chosen: ["Red"], other: "Blue" },
+      }),
+    ).toEqual({ "0": ["Green"], "1": ["Red", "Blue"] });
   });
 });

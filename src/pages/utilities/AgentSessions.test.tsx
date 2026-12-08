@@ -33,6 +33,8 @@ const summary = (over: Partial<SessionSummary> = {}): SessionSummary => ({
   startedAt: "2026-12-07T00:00:00Z",
   updatedAt: "2026-12-07T00:00:00Z",
   running: false,
+  activity: null,
+  activitySince: null,
   ...over,
 });
 
@@ -106,7 +108,7 @@ describe("AgentSessions", () => {
       routes({
         agent_session_folder_trust: untrusted,
         agent_session_start: () => {
-          sessions = [summary({ running: true })];
+          sessions = [summary({ running: true, activity: "waiting", activitySince: "2026-12-07T00:00:00Z" })];
           return SESSION_ID;
         },
         agent_session_list: () => sessions,
@@ -337,7 +339,7 @@ describe("AgentSessions", () => {
     ];
     mockInvoke(
       routes({
-        agent_session_list: [summary({ running: true, permissionMode: "ask" })],
+        agent_session_list: [summary({ running: true, activity: "waiting", activitySince: "2026-12-07T00:00:00Z", permissionMode: "ask" })],
         agent_session_transcript: running,
         agent_session_set_permission_mode: null,
       }),
@@ -362,6 +364,63 @@ describe("AgentSessions", () => {
     fireEvent.change(picker, { target: { value: "allowAll" } });
     await waitFor(() => expect(callsTo("agent_session_set_permission_mode")).toHaveLength(3));
     expect(ask).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a question under Needs you and sends the answers, or skips it", async () => {
+    const asking: SavedEvent[] = [
+      { seq: 1, event: { type: "userPrompt", text: "Fix the build" } },
+      { seq: 2, event: { type: "turnStarted" } },
+      {
+        seq: 3,
+        event: {
+          type: "questionAsked",
+          requestId: "q1",
+          answerAsMessage: false,
+          questions: [
+            {
+              id: "0",
+              header: "Target",
+              question: "Which target?",
+              options: [
+                { label: "Debug", description: "Fast build" },
+                { label: "Release", description: null },
+              ],
+              multiSelect: false,
+              allowOther: true,
+              secret: false,
+            },
+          ],
+        },
+      },
+    ];
+    mockInvoke(
+      routes({
+        agent_session_list: [summary({ running: true, activity: "question", activitySince: "2026-12-07T00:00:00Z" })],
+        agent_session_transcript: asking,
+        agent_session_answer_question: null,
+      }),
+    );
+    render(page());
+    expect(await screen.findByText("Needs you")).toBeTruthy();
+    expect(screen.getByText(/Question ·/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Fix the build/ }));
+    expect(await screen.findByText("Which target?")).toBeTruthy();
+    const submit = screen.getByRole("button", { name: "Submit" }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("radio", { name: /Release/ }));
+    expect(submit.disabled).toBe(false);
+    fireEvent.click(submit);
+    await waitFor(() => expect(callsTo("agent_session_answer_question")).toHaveLength(1));
+    expect(callsTo("agent_session_answer_question")[0][1]).toEqual({
+      sessionId: SESSION_ID,
+      requestId: "q1",
+      answers: { "0": ["Release"] },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+    await waitFor(() => expect(callsTo("agent_session_answer_question")).toHaveLength(2));
+    expect(callsTo("agent_session_answer_question")[1][1]).toEqual({ sessionId: SESSION_ID, requestId: "q1", answers: null });
   });
 
   it("locks the mode of a session that is not running", async () => {
