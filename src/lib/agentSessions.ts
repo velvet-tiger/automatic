@@ -587,7 +587,7 @@ export interface SessionWorktree {
   branch: string;
   /** Steps after creating it that did not work. The worktree is usable. */
   warnings: string[];
-  /** Already trusted when its settings match the trusted project folder. */
+  /** Already trusted when its settings add nothing to the trusted project folder's. */
   trust: FolderTrust;
 }
 

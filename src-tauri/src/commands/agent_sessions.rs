@@ -95,14 +95,14 @@ pub struct SessionWorktree {
     #[serde(flatten)]
     created: CreatedWorktree,
     /// The worktree's trust. It is trusted already when the project folder
-    /// is trusted and the worktree has the same agent settings.
+    /// is trusted and the worktree's agent settings add nothing to it.
     trust: FolderTrust,
 }
 
 /// Create a git worktree of `project`'s folder on the new branch `branch`,
 /// for a session to start in. The project's agent config is copied in. The
-/// worktree is trusted without asking only when its settings match a
-/// trusted project folder; otherwise `trust` is what the user must review.
+/// worktree is trusted without asking only when its settings add nothing to
+/// a trusted project folder's; otherwise `trust` is what the user must review.
 #[tauri::command]
 pub async fn agent_session_create_worktree(project: String, branch: String) -> Result<SessionWorktree, String> {
     let folder = project_folder(&project)?;

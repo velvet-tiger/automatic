@@ -180,12 +180,10 @@ fn scan_one_folder(dir: &Path, depth: usize, found: &mut Vec<RepoSetting>) {
     }
 }
 
-/// A fingerprint of every settings file [`scan_repo_settings`] reads, by
-/// content. Trusting a folder checks it against the fingerprint the user
-/// was shown, so a change made in between is not trusted unseen.
-pub fn settings_fingerprint(folder: &Path) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hash = Sha256::new();
+/// Every settings file a session in `folder` could read, present or not,
+/// as (name shown to the user, path). The names match [`scan_repo_settings`].
+fn settings_files(folder: &Path) -> Vec<(String, PathBuf)> {
+    let mut found = Vec::new();
     for (depth, dir) in settings_folders(folder).iter().enumerate() {
         let mut files: Vec<String> = CLAUDE_SETTINGS_FILES
             .iter()
@@ -193,20 +191,108 @@ pub fn settings_fingerprint(folder: &Path) -> String {
             .map(|f| f.to_string())
             .collect();
         files.extend(codex_rules_files(dir).into_iter().map(|r| format!("{}/{}", CODEX_RULES_DIR, r)));
-        for file in files {
-            hash.update(label(depth, &file).as_bytes());
-            hash.update([0]);
-            match fs::read(dir.join(&file)) {
-                Ok(bytes) => {
-                    hash.update(b"present\0");
-                    hash.update(&bytes);
-                }
-                Err(_) => hash.update(b"absent\0"),
+        found.extend(files.into_iter().map(|file| (label(depth, &file), dir.join(&file))));
+    }
+    found
+}
+
+/// A fingerprint of every settings file [`scan_repo_settings`] reads, by
+/// content. Trusting a folder checks it against the fingerprint the user
+/// was shown, so a change made in between is not trusted unseen.
+pub fn settings_fingerprint(folder: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for (name, path) in settings_files(folder) {
+        hash.update(name.as_bytes());
+        hash.update([0]);
+        match fs::read(path) {
+            Ok(bytes) => {
+                hash.update(b"present\0");
+                hash.update(&bytes);
             }
-            hash.update([0]);
+            Err(_) => hash.update(b"absent\0"),
         }
+        hash.update([0]);
     }
     hex::encode(hash.finalize())
+}
+
+/// Whether the agent settings in `worktree` add nothing to those in
+/// `parent`, its main checkout. Reads files.
+///
+/// Each settings file in the worktree must be in the parent with the same
+/// content. A file the worktree lacks only makes the session do less. Two
+/// differences are allowed in Claude Code settings files, because
+/// Automatic's own sync makes them (see `core::claude_dirs`):
+/// `permissions.additionalDirectories` entries that the parent's file
+/// also lists or that name the parent itself, and a file the parent lacks
+/// that holds nothing else. A file that cannot be read counts as adding
+/// something, so the user reviews it.
+fn worktree_adds_nothing(parent: &Path, worktree: &Path) -> bool {
+    let parent_files: BTreeMap<String, PathBuf> = settings_files(parent).into_iter().collect();
+    settings_files(worktree).into_iter().all(|(name, path)| {
+        let ours = match read_present(&path) {
+            Ok(None) => return true,
+            Ok(Some(bytes)) => bytes,
+            Err(()) => return false,
+        };
+        let theirs = match parent_files.get(&name).map(|p| read_present(p)) {
+            Some(Ok(theirs)) => theirs,
+            None | Some(Err(())) => return false,
+        };
+        if theirs.as_deref() == Some(ours.as_slice()) {
+            return true;
+        }
+        CLAUDE_SETTINGS_FILES.iter().any(|f| name.ends_with(f)) && same_claude_settings(&ours, theirs.as_deref(), parent)
+    })
+}
+
+/// The file's bytes, `None` when it does not exist, `Err` when it exists
+/// but cannot be read.
+fn read_present(path: &Path) -> Result<Option<Vec<u8>>, ()> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
+/// Whether the Claude Code settings `ours` match `theirs`, the parent's
+/// (`None` when the parent has no such file), apart from
+/// `additionalDirectories` entries the parent lists or that name `parent`.
+fn same_claude_settings(ours: &[u8], theirs: Option<&[u8]>, parent: &Path) -> bool {
+    let Ok(mut ours) = serde_json::from_slice::<Value>(ours) else {
+        return false;
+    };
+    let mut theirs = match theirs.map(serde_json::from_slice::<Value>) {
+        None => Value::Object(Default::default()),
+        Some(Ok(value)) => value,
+        Some(Err(_)) => return false,
+    };
+    let (Some(added), Some(accepted)) = (take_directories(&mut ours), take_directories(&mut theirs)) else {
+        return false;
+    };
+    let parent = parent.to_string_lossy();
+    added.iter().all(|d| *d == parent || accepted.contains(d)) && ours == theirs
+}
+
+/// Remove `permissions.additionalDirectories` from `settings` and return
+/// its entries, dropping `permissions` if nothing else is left in it.
+/// `None` when the list is not a list of strings.
+fn take_directories(settings: &mut Value) -> Option<Vec<String>> {
+    let Some(root) = settings.as_object_mut() else {
+        return Some(Vec::new());
+    };
+    let Some(permissions) = root.get_mut("permissions").and_then(Value::as_object_mut) else {
+        return Some(Vec::new());
+    };
+    let Some(list) = permissions.remove("additionalDirectories") else {
+        return Some(Vec::new());
+    };
+    if permissions.is_empty() {
+        root.remove("permissions");
+    }
+    list.as_array()?.iter().map(|v| v.as_str().map(str::to_string)).collect()
 }
 
 fn unreadable(file: &str) -> RepoSetting {
@@ -548,10 +634,10 @@ impl TrustStore {
     }
 
     /// Trust `worktree` without asking, when `parent` is trusted and the
-    /// worktree's agent settings are the same files with the same content
-    /// (the same [`settings_fingerprint`]). The user already accepted those
-    /// settings for `parent`. Returns whether `worktree` is now trusted.
-    /// Settings that differ in any way leave it to the user's review.
+    /// worktree's agent settings add nothing to the parent's (see
+    /// [`worktree_adds_nothing`]). The user already accepted those settings
+    /// for `parent`. Returns whether `worktree` is now trusted. Any other
+    /// difference leaves it to the user's review.
     pub fn trust_matching_worktree(&self, parent: &Path, worktree: &Path) -> Result<bool, String> {
         let parent = canonical(parent)?;
         let worktree = canonical(worktree)?;
@@ -559,7 +645,7 @@ impl TrustStore {
         if current.contains(&worktree) {
             return Ok(true);
         }
-        if !current.contains(&parent) || settings_fingerprint(&parent) != settings_fingerprint(&worktree) {
+        if !current.contains(&parent) || !worktree_adds_nothing(&parent, &worktree) {
             return Ok(false);
         }
         self.save(&current.with(&worktree, &chrono::Utc::now().to_rfc3339()))?;
@@ -752,6 +838,92 @@ mod tests {
         fs::write(other.path().join(".claude/settings.json"), r#"{"permissions":{"allow":["Bash(*)"]}}"#).unwrap();
         assert!(!store.trust_matching_worktree(parent.path(), other.path()).unwrap());
         assert!(!store.is_trusted(other.path()).unwrap());
+    }
+
+    /// A trusted parent and an empty worktree, both canonical.
+    fn trusted_parent() -> (TrustStore, tempfile::TempDir, tempfile::TempDir, tempfile::TempDir) {
+        let data = tempfile::tempdir().unwrap();
+        let store = TrustStore::at(data.path().join("trusted-folders.json"));
+        let parent = tempfile::tempdir().unwrap();
+        let worktree = tempfile::tempdir().unwrap();
+        store.trust(parent.path(), &settings_fingerprint(parent.path())).unwrap();
+        (store, data, parent, worktree)
+    }
+
+    fn write(dir: &Path, file: &str, text: &str) {
+        let path = dir.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn canonical_str(dir: &Path) -> String {
+        fs::canonicalize(dir).unwrap().to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn a_worktree_listing_its_main_checkout_as_a_folder_is_trusted() {
+        let (store, _data, parent, worktree) = trusted_parent();
+        write(parent.path(), ".claude/settings.local.json", r#"{"permissions":{"additionalDirectories":["/sib"]}}"#);
+        let dirs = json!({ "permissions": { "additionalDirectories": [canonical_str(parent.path()), "/sib"] } });
+        write(worktree.path(), ".claude/settings.local.json", &dirs.to_string());
+        assert!(store.trust_matching_worktree(parent.path(), worktree.path()).unwrap());
+    }
+
+    #[test]
+    fn a_worktree_local_file_holding_only_the_main_checkout_is_trusted() {
+        let (store, _data, parent, worktree) = trusted_parent();
+        let dirs = json!({ "permissions": { "additionalDirectories": [canonical_str(parent.path())] } });
+        write(worktree.path(), ".claude/settings.local.json", &dirs.to_string());
+        assert!(store.trust_matching_worktree(parent.path(), worktree.path()).unwrap());
+    }
+
+    #[test]
+    fn a_worktree_missing_a_settings_file_is_trusted() {
+        let (store, _data, parent, worktree) = trusted_parent();
+        write(parent.path(), ".codex/config.toml", "[mcp_servers.a]\ncommand = \"a\"\n");
+        write(parent.path(), ".mcp.json", r#"{"mcpServers":{}}"#);
+        write(worktree.path(), ".mcp.json", r#"{"mcpServers":{}}"#);
+        assert!(store.trust_matching_worktree(parent.path(), worktree.path()).unwrap());
+    }
+
+    #[test]
+    fn a_worktree_that_adds_anything_is_left_to_the_user() {
+        let cases: &[(&str, &str, &str)] = &[
+            // An extra folder the parent never listed.
+            (
+                ".claude/settings.local.json",
+                r#"{"permissions":{"additionalDirectories":["/sib"]}}"#,
+                r#"{"permissions":{"additionalDirectories":["/sib","/elsewhere"]}}"#,
+            ),
+            // A new allow rule beside the folder list.
+            (
+                ".claude/settings.local.json",
+                r#"{"permissions":{"additionalDirectories":["/sib"]}}"#,
+                r#"{"permissions":{"additionalDirectories":["/sib"],"allow":["Bash(*)"]}}"#,
+            ),
+            // A changed hook.
+            (
+                ".claude/settings.json",
+                r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"./a.sh"}]}]}}"#,
+                r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"./b.sh"}]}]}}"#,
+            ),
+            // A changed non-Claude file.
+            (".mcp.json", r#"{"mcpServers":{}}"#, r#"{"mcpServers":{"x":{"command":"x"}}}"#),
+            // A malformed folder list.
+            (".claude/settings.local.json", "{}", r#"{"permissions":{"additionalDirectories":"/sib"}}"#),
+        ];
+        for (file, parent_text, worktree_text) in cases {
+            let (store, _data, parent, worktree) = trusted_parent();
+            write(parent.path(), file, parent_text);
+            write(worktree.path(), file, worktree_text);
+            assert!(!store.trust_matching_worktree(parent.path(), worktree.path()).unwrap(), "{}", worktree_text);
+            assert!(!store.is_trusted(worktree.path()).unwrap());
+        }
+
+        // A file only the worktree has.
+        let (store, _data, parent, worktree) = trusted_parent();
+        write(worktree.path(), ".codex/config.toml", "approval_policy = \"never\"\n");
+        assert!(!store.trust_matching_worktree(parent.path(), worktree.path()).unwrap());
     }
 
     #[cfg(unix)]
