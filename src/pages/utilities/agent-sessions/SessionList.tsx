@@ -2,6 +2,7 @@ import { Plus } from "lucide-react";
 import { groupSessions, SESSION_GROUPS, type SessionSummary } from "../../../lib/agentSessions";
 import { useAgentSessions } from "./AgentSessionsProvider";
 import SessionStatus from "./SessionStatus";
+import { NEW_SESSION_SHORTCUT_LABEL } from "./useNewSessionShortcut";
 
 /**
  * The Workspace sidebar: a button to start a session, then the saved
@@ -47,6 +48,7 @@ export default function SessionList({ onShowSessions }: {
               onShowSessions();
               showNew();
             }}
+            title={`New session (${NEW_SESSION_SHORTCUT_LABEL})`}
             className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-md text-[13px] font-medium transition-colors ${
               selectedId === null ? "bg-bg-sidebar text-text-base" : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
             }`}
