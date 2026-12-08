@@ -1,13 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { isOverZone } from "./useFileDrop";
+import { dragPositionScale, isOverZone } from "./useFileDrop";
 
 const rect = { left: 100, top: 50, right: 300, bottom: 150 };
 
+describe("dragPositionScale", () => {
+  it("scales only on Windows, where wry reports physical pixels", () => {
+    expect(dragPositionScale("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit", 2)).toBe(1);
+    expect(dragPositionScale("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit", 2)).toBe(1);
+    expect(dragPositionScale("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edg/120", 1.5)).toBe(1.5);
+  });
+});
+
 describe("isOverZone", () => {
-  it("compares CSS pixels, so a physical position is scaled down first", () => {
-    // (400, 200) physical is (200, 100) CSS on a 2x screen: inside.
+  it("divides the position by the scale before comparing", () => {
+    // (400, 200) is (200, 100) CSS on a 2x Windows screen: inside.
     expect(isOverZone({ x: 400, y: 200 }, 2, rect)).toBe(true);
-    // The same physical point on a 1x screen is outside.
+    // On macOS the position is already CSS pixels: outside.
     expect(isOverZone({ x: 400, y: 200 }, 1, rect)).toBe(false);
   });
 

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
-/** A point in physical pixels, as Tauri reports drag positions. */
+/** A drag position, as Tauri reports it. See `dragPositionScale`. */
 export interface PhysicalPoint {
   x: number;
   y: number;
@@ -16,9 +16,19 @@ export interface ZoneRect {
 }
 
 /**
- * True when a drag at `position` (physical pixels) is over `rect` (CSS
- * pixels). `scale` is `window.devicePixelRatio`, which turns physical
- * pixels into CSS pixels. The edges count as inside.
+ * What to divide a drag position by to get CSS pixels. Tauri labels the
+ * position physical, but only Windows reports physical pixels: wry 0.55
+ * passes macOS points and GTK widget coordinates through unconverted,
+ * and those already match CSS pixels.
+ */
+export function dragPositionScale(userAgent: string, devicePixelRatio: number): number {
+  return userAgent.includes("Windows") ? devicePixelRatio : 1;
+}
+
+/**
+ * True when a drag at `position` is over `rect` (CSS pixels). `scale` is
+ * what `dragPositionScale` gives, which turns the position into CSS
+ * pixels. The edges count as inside.
  */
 export function isOverZone(position: PhysicalPoint, scale: number, rect: ZoneRect): boolean {
   const ratio = scale > 0 ? scale : 1;
@@ -34,7 +44,8 @@ export function isOverZone(position: PhysicalPoint, scale: number, rect: ZoneRec
  * no paths. This listens to the webview's own drag and drop events and
  * checks each position against the zone's box. `onDrop` gets the absolute
  * paths of the files dropped on the zone. While `enabled` is false, drops
- * are ignored.
+ * are ignored. The backend records every dropped path itself, so a
+ * message can attach only files the user really dropped or picked.
  *
  * Returns true while files are dragged over the zone, for a highlight.
  */
@@ -54,7 +65,8 @@ export function useFileDrop(
     const hit = (position: PhysicalPoint): boolean => {
       const el = zone.current;
       if (!el || !enabledRef.current) return false;
-      return isOverZone(position, window.devicePixelRatio, el.getBoundingClientRect());
+      const scale = dragPositionScale(navigator.userAgent, window.devicePixelRatio);
+      return isOverZone(position, scale, el.getBoundingClientRect());
     };
 
     let unlisten: (() => void) | null = null;

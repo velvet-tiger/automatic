@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { ArrowUp, ChevronDown, FileText, Loader2, Paperclip, Square, X } from "lucide-react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { pickAttachmentFiles } from "../../../lib/agentSessions";
 import type { ComposerAttachment } from "./attachments";
 
 /** Tallest the message box grows before it scrolls, in pixels. */
@@ -67,8 +67,8 @@ export default function Composer({
   const pickFiles = async () => {
     if (!onAttach) return;
     try {
-      const picked = await open({ multiple: true, directory: false, title: "Attach files" });
-      if (picked && picked.length > 0) onAttach(picked);
+      const picked = await pickAttachmentFiles();
+      if (picked.length > 0) onAttach(picked);
     } catch (e: unknown) {
       // The picker failed to open. Dropping files still works.
       console.warn("[agent-sessions] could not open the file picker", e);

@@ -623,6 +623,7 @@ async fn take_over(kind: AgentKind, project: &Path, earlier: &[SessionEvent], wo
         text: "Which word did I ask you to remember? Reply with only the word.".into(),
         context,
         attachments: Vec::new(),
+        reply: None,
     });
     let ended = live.until("the question to end", turn_ended).await;
     assert_eq!(ended, SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None });
@@ -682,6 +683,7 @@ async fn run_attachments(kind: AgentKind) {
     live.send(SessionCommand::Prompt {
         text: "Read the attached text file and reply with only the secret word in it.".into(),
         attachments,
+        reply: None,
     });
     let ended = live.until("the turn to end", turn_ended).await;
     assert_eq!(ended, SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None });

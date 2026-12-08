@@ -7,11 +7,11 @@
 
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
-use super::attachments::Attachment;
+use super::attachments::{self, Attachment};
 use super::choice::ModelChoice;
-use super::events::{Answers, SessionEvent};
+use super::events::{Answers, AttachedFile, SessionEvent};
 use super::jsonl::{write_json, JsonLineReader, Line};
 use super::mode::PermissionMode;
 
@@ -72,8 +72,14 @@ pub trait AgentProtocol: Send {
 /// A command from the GUI to a running session.
 #[derive(Debug)]
 pub enum SessionCommand {
-    /// A message, with the files attached to it.
-    Prompt { text: String, attachments: Vec<Attachment> },
+    /// A message, with the files attached to it. With `reply` set, the
+    /// result goes back on it, and a refused message is not an error
+    /// event.
+    Prompt {
+        text: String,
+        attachments: Vec<Attachment>,
+        reply: Option<PromptReply>,
+    },
     Cancel,
     RespondPermission { request_id: String, option_id: String },
     /// `answers` is `None` when the user skipped the question.
@@ -85,6 +91,7 @@ pub enum SessionCommand {
         text: String,
         context: String,
         attachments: Vec<Attachment>,
+        reply: Option<PromptReply>,
     },
     SetMode(PermissionMode),
     SetChoice(ModelChoice),
@@ -92,19 +99,63 @@ pub enum SessionCommand {
     Stop,
 }
 
+/// Where a session says whether it took a message: `Ok` once the agent
+/// has it, or why the protocol refused it.
+pub type PromptReply = oneshot::Sender<Result<(), String>>;
+
 impl SessionCommand {
-    /// A message with no attachments.
+    /// A message with no attachments and no reply.
     pub fn text(text: String) -> Self {
         Self::Prompt {
             text,
             attachments: Vec::new(),
+            reply: None,
         }
     }
 }
 
-/// The names the transcript shows for `attachments`.
-fn attachment_names(attachments: &[Attachment]) -> Vec<String> {
-    attachments.iter().map(|a| a.name.clone()).collect()
+/// Finish a message the protocol took or refused. A taken message is
+/// recorded as a [`SessionEvent::UserPrompt`]. A refused one deletes its
+/// attachment copies, and its error goes to `reply` when there is one,
+/// else it becomes an error event.
+fn finish_prompt(
+    result: Result<Step, String>,
+    text: String,
+    attachments: &[Attachment],
+    reply: Option<PromptReply>,
+) -> Result<Step, String> {
+    match result {
+        Ok(mut step) => {
+            step.events.insert(0, SessionEvent::UserPrompt { text, attachments: attached_files(attachments) });
+            if let Some(reply) = reply {
+                // The caller may have stopped waiting; the message is sent anyway.
+                let _ = reply.send(Ok(()));
+            }
+            Ok(step)
+        }
+        Err(message) => {
+            attachments::remove_copies(attachments);
+            match reply {
+                Some(reply) => {
+                    // A caller that stopped waiting cannot show the error.
+                    let _ = reply.send(Err(message));
+                    Ok(Step::default())
+                }
+                None => Err(message),
+            }
+        }
+    }
+}
+
+/// What the transcript keeps of `attachments`.
+fn attached_files(attachments: &[Attachment]) -> Vec<AttachedFile> {
+    attachments
+        .iter()
+        .map(|a| AttachedFile {
+            name: a.name.clone(),
+            path: a.path.display().to_string(),
+        })
+        .collect()
 }
 
 /// How long one write to the CLI may take before the session fails.
@@ -165,19 +216,13 @@ where
                 let step = match command {
                     // The prompt is an event too, so the transcript and a
                     // page that reattaches both see it.
-                    Some(SessionCommand::Prompt { text, attachments }) => {
-                        protocol.prompt(&text, &attachments).map(|mut step| {
-                            let attachments = attachment_names(&attachments);
-                            step.events.insert(0, SessionEvent::UserPrompt { text, attachments });
-                            step
-                        })
+                    Some(SessionCommand::Prompt { text, attachments, reply }) => {
+                        let result = protocol.prompt(&text, &attachments);
+                        finish_prompt(result, text, &attachments, reply)
                     }
-                    Some(SessionCommand::PromptWithContext { text, context, attachments }) => {
-                        protocol.prompt(&format!("{}\n\n{}", context, text), &attachments).map(|mut step| {
-                            let attachments = attachment_names(&attachments);
-                            step.events.insert(0, SessionEvent::UserPrompt { text, attachments });
-                            step
-                        })
+                    Some(SessionCommand::PromptWithContext { text, context, attachments, reply }) => {
+                        let result = protocol.prompt(&format!("{}\n\n{}", context, text), &attachments);
+                        finish_prompt(result, text, &attachments, reply)
                     }
                     Some(SessionCommand::Cancel) => Ok(protocol.cancel()),
                     Some(SessionCommand::RespondPermission { request_id, option_id }) => {
@@ -385,6 +430,7 @@ mod tests {
                     text: "Carry on".into(),
                     context: "Earlier: X".into(),
                     attachments: Vec::new(),
+                    reply: None,
                 })
                 .await
                 .unwrap();
@@ -400,6 +446,58 @@ mod tests {
 
         assert_eq!(message["message"]["content"][0]["text"], "Earlier: X\n\nCarry on");
         assert_eq!(events.lock().unwrap()[0], SessionEvent::UserPrompt { text: "Carry on".into(), attachments: vec![] });
+    }
+
+    /// Send one prompt with a reply over a session no CLI answers, then
+    /// stop. Returns the reply and the events.
+    async fn prompt_with_reply(text: &str, attachments: Vec<Attachment>) -> (Result<(), String>, Vec<SessionEvent>) {
+        let (ours, theirs) = duplex(64 * 1024);
+        let (read, write) = split(ours);
+        let (commands, receiver) = mpsc::channel(4);
+        let (reply, answer) = oneshot::channel();
+        commands
+            .send(SessionCommand::Prompt { text: text.into(), attachments, reply: Some(reply) })
+            .await
+            .unwrap();
+        commands.send(SessionCommand::Stop).await.unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&events);
+        run_session(ClaudeProtocol::new(), read, write, receiver, move |e| seen.lock().unwrap().push(e)).await;
+        drop(theirs);
+        let events = events.lock().unwrap().clone();
+        (answer.await.unwrap(), events)
+    }
+
+    fn copy_in(dir: &std::path::Path) -> Attachment {
+        let path = dir.join("1-a.txt");
+        std::fs::write(&path, "x").unwrap();
+        Attachment { name: "a.txt".into(), path, image: None }
+    }
+
+    #[tokio::test]
+    async fn a_refused_prompt_answers_the_reply_and_deletes_its_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = copy_in(dir.path());
+        let (result, events) = prompt_with_reply("   ", vec![copy.clone()]).await;
+        assert_eq!(result, Err("The message is empty".into()));
+        assert!(events.is_empty(), "the reply carries the error, not an event: {:?}", events);
+        assert!(!copy.path.exists());
+    }
+
+    #[tokio::test]
+    async fn a_taken_prompt_answers_the_reply_and_records_its_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = copy_in(dir.path());
+        let (result, events) = prompt_with_reply("hi", vec![copy.clone()]).await;
+        assert_eq!(result, Ok(()));
+        assert!(copy.path.exists());
+        assert_eq!(
+            events[0],
+            SessionEvent::UserPrompt {
+                text: "hi".into(),
+                attachments: vec![AttachedFile { name: "a.txt".into(), path: copy.path.display().to_string() }],
+            }
+        );
     }
 
     #[tokio::test]

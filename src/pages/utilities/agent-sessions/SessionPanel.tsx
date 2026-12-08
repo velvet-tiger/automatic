@@ -146,10 +146,12 @@ export default function SessionPanel({
     if (!text) return;
     const files = attachments.map((a) => a.path);
     setInput("");
-    // The files stay attached until the message is sent, so a refused
-    // file can be removed and the rest sent again.
+    // The files stay attached until the message is sent, and a message
+    // that fails comes back, so a refused file can be removed and the
+    // rest sent again.
     void onSend(text, files).then((sent) => {
       if (sent) setAttachments((current) => current.filter((a) => !files.includes(a.path)));
+      else setInput((current) => (current === "" ? text : current));
     });
   };
 

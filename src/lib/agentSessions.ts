@@ -308,9 +308,9 @@ export function resetLabel(resetsAt: number, now: Date = new Date()): string {
 export type SessionEvent =
   | { type: "started"; agentSessionId: string; model: string | null }
   | { type: "turnStarted" }
-  /** `attachments`: the names of the files attached to the message.
-   * Missing when there are none, and in transcripts saved before them. */
-  | { type: "userPrompt"; text: string; attachments?: string[] }
+  /** `attachments`: the files attached to the message, with the path of
+   * the copy the agent read. Missing when there are none. */
+  | { type: "userPrompt"; text: string; attachments?: { name: string; path: string }[] }
   | { type: "messageChunk"; text: string }
   | { type: "thoughtChunk"; text: string }
   | { type: "toolCall"; toolCallId: string; name: string; title: string }
@@ -694,12 +694,23 @@ export function hasConversation(view: SessionView): boolean {
 }
 
 /**
- * Send a message. `attachments` are absolute paths of files to attach.
- * The backend copies them into the session's folder first, and refuses
- * links, folders and files that are too large.
+ * Send a message. `attachments` are absolute paths of files to attach,
+ * each dropped on the window or picked with `pickAttachmentFiles`. The
+ * backend copies them into the session's folder first, and refuses any
+ * other path, links, folders and files that are too large.
  */
 export function sendPrompt(sessionId: string, text: string, attachments: string[] = []): Promise<void> {
   return invoke<void>("agent_session_prompt", { sessionId, text, attachments });
+}
+
+/** Check files can be attached, without sending anything. */
+export function checkAttachments(attachments: string[]): Promise<void> {
+  return invoke<void>("agent_session_check_attachments", { attachments });
+}
+
+/** Open the file picker. Resolves to the picked paths, empty on cancel. */
+export function pickAttachmentFiles(): Promise<string[]> {
+  return invoke<string[]>("agent_session_pick_files");
 }
 
 export function cancelTurn(sessionId: string): Promise<void> {
@@ -874,7 +885,10 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
     case "userPrompt":
       return {
         ...view,
-        entries: [...view.entries, { kind: "user", text: event.text, attachments: event.attachments ?? [] }],
+        entries: [
+          ...view.entries,
+          { kind: "user", text: event.text, attachments: (event.attachments ?? []).map((a) => a.name) },
+        ],
       };
     case "turnStarted":
       return { ...view, turnActive: true };

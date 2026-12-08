@@ -9,6 +9,16 @@ use super::mode::PermissionMode;
 use super::usage::{ContextUsage, UsageLimit};
 use super::AgentKind;
 
+/// A file attached to a message, as the transcript keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachedFile {
+    /// The original file name, shown to the user.
+    pub name: String,
+    /// The path of the copy the agent read, for a handover to another
+    /// agent.
+    pub path: String,
+}
+
 /// Something that happened in a session, sent to the frontend as the
 /// `event` field of an `agent-session-event`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -20,13 +30,13 @@ pub enum SessionEvent {
         agent_session_id: String,
         model: Option<String>,
     },
-    /// The user sent a message, which the agent took. `attachments` holds
-    /// the names of the files attached to it. Transcripts saved before
-    /// attachments existed have none.
+    /// The user sent a message, which the agent took, with the files
+    /// attached to it. Transcripts saved before attachments existed have
+    /// none.
     UserPrompt {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        attachments: Vec<String>,
+        attachments: Vec<AttachedFile>,
     },
     /// The agent is working on a turn.
     TurnStarted,
@@ -256,8 +266,11 @@ mod tests {
                 json!({ "type": "userPrompt", "text": "hi" }),
             ),
             (
-                SessionEvent::UserPrompt { text: "hi".into(), attachments: vec!["a.png".into()] },
-                json!({ "type": "userPrompt", "text": "hi", "attachments": ["a.png"] }),
+                SessionEvent::UserPrompt {
+                    text: "hi".into(),
+                    attachments: vec![AttachedFile { name: "a.png".into(), path: "/x/1-a.png".into() }],
+                },
+                json!({ "type": "userPrompt", "text": "hi", "attachments": [{ "name": "a.png", "path": "/x/1-a.png" }] }),
             ),
             (
                 SessionEvent::ToolCallUpdate { tool_call_id: "t".into(), status: ToolStatus::Declined, output: "".into() },

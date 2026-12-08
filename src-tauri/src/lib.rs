@@ -58,6 +58,7 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .on_window_event(handle_window_event)
         .manage(agent_sessions::registry::SessionRegistry::default())
+        .manage(agent_sessions::attachments::OfferedFiles::default())
         .setup(|app| {
             // ── Deep-link handler ────────────────────────────���────────────
             // Listens for automatic:// URLs from the OS and emits a Tauri
@@ -501,6 +502,8 @@ pub fn run() {
             agent_session_folder_trust,
             agent_session_trust_folder,
             agent_session_prompt,
+            agent_session_check_attachments,
+            agent_session_pick_files,
             agent_session_cancel,
             agent_session_respond_permission,
             agent_session_answer_question,
@@ -524,16 +527,20 @@ pub fn run() {
 /// added later) stays available so the user can bring the window back
 /// without relaunching. Other platforms keep Tauri's default behaviour of
 /// exiting when the last window closes.
-#[cfg(target_os = "macos")]
+///
+/// Files dropped on the window are remembered as offered by the user, so
+/// an agent session message can attach them.
 fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+        tauri::Manager::state::<agent_sessions::attachments::OfferedFiles>(window)
+            .offer(paths.iter().cloned());
+    }
+    #[cfg(target_os = "macos")]
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
         api.prevent_close();
         let _ = window.hide();
     }
 }
-
-#[cfg(not(target_os = "macos"))]
-fn handle_window_event(_window: &tauri::Window, _event: &tauri::WindowEvent) {}
 
 /// Clicking the Dock icon while the window is hidden (see
 /// [`handle_window_event`]) brings it back, matching the standard macOS

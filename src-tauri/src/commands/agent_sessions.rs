@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::agent_sessions::attachments;
+use crate::agent_sessions::attachments::{self, OfferedFiles};
 use crate::agent_sessions::choice::{self, ModelChoice, ModelOption};
 use crate::agent_sessions::activity::SessionActivity;
 use crate::agent_sessions::events::{Answers, SessionEvent};
@@ -375,13 +375,22 @@ pub async fn agent_session_transcript(session_id: String) -> Result<Vec<SavedEve
         .map_err(|e| format!("could not read the session: {}", e))?
 }
 
+/// How long a send waits for the session to take the message. The session
+/// handles commands at once unless a write to the agent is stuck, which
+/// itself times out after 10 seconds.
+const PROMPT_REPLY_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// Send the user's message. After a switch of agent, the first message
 /// also carries the conversation so far. `attachments` are the absolute
-/// paths of files the user attached. Each is copied into the session's
-/// attachments folder first, and the agent gets the copies.
+/// paths of files the user attached, each dropped on the window or
+/// picked with [`agent_session_pick_files`]. Each is copied into the
+/// session's attachments folder first, and the agent gets the copies.
+/// Fails, with no copies left behind, when the session does not take the
+/// message.
 #[tauri::command]
 pub async fn agent_session_prompt(
     sessions: State<'_, SessionRegistry>,
+    offered: State<'_, OfferedFiles>,
     session_id: String,
     text: String,
     attachments: Vec<String>,
@@ -389,6 +398,7 @@ pub async fn agent_session_prompt(
     if text.trim().is_empty() {
         return Err("The message is empty".into());
     }
+    offered.check(&attachments)?;
     // Checked before copying, so a stopped session leaves no copies behind.
     if !sessions.is_running(&session_id) {
         return Err(format!("No running session '{}'", session_id));
@@ -404,17 +414,71 @@ pub async fn agent_session_prompt(
     })
     .await
     .map_err(|e| format!("could not read the session: {}", e))??;
-    match handover {
-        Some(context) => sessions.send(
-            &session_id,
-            SessionCommand::PromptWithContext {
-                text,
-                context,
-                attachments,
-            },
-        ),
-        None => sessions.send(&session_id, SessionCommand::Prompt { text, attachments }),
+
+    let (reply, taken) = tokio::sync::oneshot::channel();
+    let command = match handover {
+        Some(context) => SessionCommand::PromptWithContext {
+            text,
+            context,
+            attachments: attachments.clone(),
+            reply: Some(reply),
+        },
+        None => SessionCommand::Prompt {
+            text,
+            attachments: attachments.clone(),
+            reply: Some(reply),
+        },
+    };
+    if let Err(e) = sessions.send(&session_id, command) {
+        attachments::remove_copies(&attachments);
+        return Err(e);
     }
+    match tokio::time::timeout(PROMPT_REPLY_WAIT, taken).await {
+        // A refused message has already had its copies removed.
+        Ok(Ok(result)) => result,
+        // The session ended without handling the message.
+        Ok(Err(_)) => {
+            attachments::remove_copies(&attachments);
+            Err("The session ended before it took the message".into())
+        }
+        // The session may still send it, so its copies stay.
+        Err(_) => Err("The agent did not take the message in time".into()),
+    }
+}
+
+/// Check that the files at `attachments` (absolute paths) can be attached,
+/// without copying them. A new chat calls this before it starts a session,
+/// so a bad file does not start an empty one.
+#[tauri::command]
+pub async fn agent_session_check_attachments(
+    offered: State<'_, OfferedFiles>,
+    attachments: Vec<String>,
+) -> Result<(), String> {
+    offered.check(&attachments)?;
+    tauri::async_runtime::spawn_blocking(move || attachments::check_sources(&attachments))
+        .await
+        .map_err(|e| format!("could not check the files: {}", e))?
+}
+
+/// Ask the user to pick files to attach. Returns their absolute paths, or
+/// none when the user cancels. The paths count as offered, so a message
+/// can attach them.
+#[tauri::command]
+pub async fn agent_session_pick_files(app: AppHandle, offered: State<'_, OfferedFiles>) -> Result<Vec<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog().file().set_title("Attach files").pick_files(move |files| {
+        // The command may have been dropped; nobody is left to tell.
+        let _ = tx.send(files);
+    });
+    let picked = rx.await.map_err(|_| "The file picker closed without an answer".to_string())?;
+    let paths = picked
+        .unwrap_or_default()
+        .into_iter()
+        .map(|file| file.into_path().map_err(|e| format!("Could not read a picked file's path: {}", e)))
+        .collect::<Result<Vec<_>, _>>()?;
+    offered.offer(paths.iter().cloned());
+    Ok(paths.into_iter().map(|p| p.to_string_lossy().into_owned()).collect())
 }
 
 #[tauri::command]

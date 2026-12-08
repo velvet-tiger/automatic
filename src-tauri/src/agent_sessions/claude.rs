@@ -202,22 +202,30 @@ impl ClaudeProtocol {
         }
     }
 
-    /// Whether a `tool_name` request with `input` only reads inside the
-    /// attachments folder, so it can be allowed without asking. Checks the
-    /// file system: both paths are resolved, so links and `..` cannot
-    /// lead out.
-    fn reads_only_attachments(&self, tool: &str, input: &Value) -> bool {
-        let Some(dir) = &self.attachments_dir else {
-            return false;
-        };
-        let inside = |key: &str| str_at(input, key).is_some_and(|p| attachments::is_inside(dir, Path::new(p)));
-        match tool {
-            "Read" => inside("file_path"),
+    /// The input to allow without asking, when a `tool_name` request with
+    /// `input` only reads inside the attachments folder. The path in it is
+    /// replaced with the resolved path that was checked, so Claude reads
+    /// exactly that file. `None`: ask the user. Checks the file system.
+    fn attachment_read_input(&self, tool: &str, input: &Value) -> Option<Value> {
+        let dir = self.attachments_dir.as_ref()?;
+        let key = match tool {
+            "Read" => "file_path",
             // Without a path, Glob and Grep search the project folder.
-            "Glob" => inside("path") && str_at(input, "pattern").is_some_and(attachments::is_contained_pattern),
-            "Grep" => inside("path") && str_at(input, "glob").is_none_or(attachments::is_contained_pattern),
-            _ => false,
+            "Glob" | "Grep" => "path",
+            _ => return None,
+        };
+        let pattern_ok = match tool {
+            "Glob" => str_at(input, "pattern").is_some_and(attachments::is_contained_pattern),
+            "Grep" => str_at(input, "glob").is_none_or(attachments::is_contained_pattern),
+            _ => true,
+        };
+        if !pattern_ok {
+            return None;
         }
+        let resolved = attachments::resolve_inside(dir, Path::new(str_at(input, key)?))?;
+        let mut updated = input.clone();
+        updated[key] = json!(resolved);
+        Some(updated)
     }
 
     /// The answer to a `set_model` or effort request. On success the part
@@ -668,11 +676,11 @@ impl ClaudeProtocol {
                 }
                 // The user chose the attached files, so reading them needs
                 // no second yes.
-                if self.reads_only_attachments(tool, &input) {
+                if let Some(updated) = self.attachment_read_input(tool, &input) {
                     return Step::send(json!({
                         "type": "control_response",
                         "response": { "subtype": "success", "request_id": request_id,
-                                      "response": { "behavior": "allow", "updatedInput": input } },
+                                      "response": { "behavior": "allow", "updatedInput": updated } },
                     }));
                 }
                 // The detail comes from the input Claude will run with. The
@@ -1178,16 +1186,18 @@ mod tests {
     fn reads_inside_the_attachments_folder_are_allowed_without_asking() {
         let (mut claude, root, inside, _) = with_attachments();
         let dir = root.path().join("abc");
-        let input = json!({ "file_path": inside });
-        let step = can_use(&mut claude, "r1", "Read", input.clone());
+        let step = can_use(&mut claude, "r1", "Read", json!({ "file_path": inside, "limit": 10 }));
         assert!(step.events.is_empty(), "{:?}", step.events);
+        // The reply names the resolved path that was checked.
+        let resolved = inside.canonicalize().unwrap();
         assert_eq!(
             step.send,
             vec![json!({ "type": "control_response", "response": { "subtype": "success", "request_id": "r1",
-                "response": { "behavior": "allow", "updatedInput": input } } })]
+                "response": { "behavior": "allow", "updatedInput": { "file_path": resolved, "limit": 10 } } } })]
         );
         let glob = can_use(&mut claude, "r2", "Glob", json!({ "pattern": "*.txt", "path": dir }));
         assert!(glob.events.is_empty());
+        assert_eq!(glob.send[0]["response"]["response"]["updatedInput"]["path"], json!(dir.canonicalize().unwrap()));
         let grep = can_use(&mut claude, "r3", "Grep", json!({ "pattern": "x", "path": dir }));
         assert!(grep.events.is_empty());
     }
@@ -1204,6 +1214,10 @@ mod tests {
         assert!(asks(&can_use(&mut claude, "r4", "Grep", json!({ "pattern": "x" }))));
         assert!(asks(&can_use(&mut claude, "r5", "Glob", json!({ "pattern": "../*", "path": dir }))));
         assert!(asks(&can_use(&mut claude, "r6", "Grep", json!({ "pattern": "x", "path": dir, "glob": "../**" }))));
+        assert!(asks(&can_use(&mut claude, "r9", "Glob", json!({ "pattern": "{..,x}/*", "path": dir }))));
+        // A `..` that comes back inside is still refused.
+        let back_in = dir.join("..").join("abc").join("a.txt");
+        assert!(asks(&can_use(&mut claude, "r10", "Read", json!({ "file_path": back_in }))));
         // Only read tools.
         assert!(asks(&can_use(&mut claude, "r7", "Edit", json!({ "file_path": inside }))));
         // A session without an attachments folder always asks.

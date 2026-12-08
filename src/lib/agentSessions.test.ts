@@ -72,7 +72,16 @@ describe("applyEvent", () => {
   });
 
   it("keeps the names of a message's attached files", () => {
-    const view = replay([{ type: "userPrompt", text: "Look", attachments: ["shot.png", "notes.txt"] }]);
+    const view = replay([
+      {
+        type: "userPrompt",
+        text: "Look",
+        attachments: [
+          { name: "shot.png", path: "/x/1-shot.png" },
+          { name: "notes.txt", path: "/x/2-notes.txt" },
+        ],
+      },
+    ]);
     expect(view.entries).toEqual([{ kind: "user", text: "Look", attachments: ["shot.png", "notes.txt"] }]);
   });
 

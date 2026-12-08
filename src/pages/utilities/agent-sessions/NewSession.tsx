@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Copy, Folder, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
 import {
   canStartWith,
+  checkAttachments,
   fitChoice,
   folderTrust,
   listModels,
@@ -141,6 +142,8 @@ export default function NewSession({
 
   const send = () =>
     run(async () => {
+      // A bad file must not start an empty session.
+      if (attachments.length > 0) await checkAttachments(attachments.map((a) => a.path));
       const trust = await folderTrust(chosenProject);
       if (trust.trusted) {
         await startAndSend();
