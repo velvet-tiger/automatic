@@ -1277,9 +1277,9 @@ mod tests {
         let usage = request_id(&send, "get_usage");
         let context = request_id(&send, "get_context_usage");
 
-        let reply = json!({ "subscription_type": "max", "limits": [
+        let reply = json!({ "subscription_type": "max", "rate_limits": { "limits": [
             { "kind": "weekly_all", "group": "weekly", "percent": 84, "severity": "warning" }
-        ] });
+        ] } });
         let events = protocol.on_message(&success(&usage, reply)).events;
         assert!(matches!(
             events.as_slice(),
