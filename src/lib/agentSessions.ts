@@ -391,6 +391,9 @@ export interface SessionSummary {
   /** The session switched agent and the next message carries the
    * conversation. Missing in records saved before switching existed. */
   handoverPending?: boolean;
+  /** The branch of the worktree Automatic made for this session, when
+   * `folder` is that worktree. Missing or null for a project-folder session. */
+  worktreeBranch?: string | null;
   running: boolean;
   /** What a running session is doing. Null when it is not running. */
   activity: SessionActivity | null;
@@ -480,16 +483,49 @@ export function listModels(agent: AgentId): Promise<ModelOption[]> {
   return invoke<ModelOption[]>("agent_session_models", { agent });
 }
 
+/** A git worktree Automatic made for a session. Mirrors `SessionWorktree`. */
+export interface SessionWorktree {
+  /** The worktree folder. */
+  folder: string;
+  /** The new branch checked out in it. */
+  branch: string;
+  /** Steps after creating it that did not work. The worktree is usable. */
+  warnings: string[];
+  /** Already trusted when its settings match the trusted project folder. */
+  trust: FolderTrust;
+}
+
+/** Create a worktree of `project`'s folder on the new branch `branch`. */
+export function createWorktree(project: string, branch: string): Promise<SessionWorktree> {
+  return invoke<SessionWorktree>("agent_session_create_worktree", { project, branch });
+}
+
+/** Trust a worktree of `project`. Fails if its settings changed since `fingerprint`. */
+export function trustWorktree(project: string, worktree: string, fingerprint: string): Promise<void> {
+  return invoke<void>("agent_session_trust_worktree", { project, worktree, fingerprint });
+}
+
+/** A default branch name for a session worktree: `session/<date>-<4 hex>`. */
+export function defaultWorktreeBranch(now: Date = new Date()): string {
+  const date = now.toISOString().slice(0, 10).replace(/-/g, "");
+  const suffix = Math.floor(Math.random() * 0x10000)
+    .toString(16)
+    .padStart(4, "0");
+  return `session/${date}-${suffix}`;
+}
+
 /**
- * Start a session in `project`'s folder. `project` is a local_key or name.
- * `choice` sets the model and effort; null parts keep the CLI's own.
- * `permissionMode` sets how much the agent asks before it acts.
+ * Start a session in `project`'s folder, or in `worktree` when given.
+ * `project` is a local_key or name. `choice` sets the model and effort;
+ * null parts keep the CLI's own. `permissionMode` sets how much the agent
+ * asks before it acts.
  */
 export function startSession(
   project: string,
   agent: AgentId,
   choice: ModelChoice = DEFAULT_CHOICE,
   permissionMode: PermissionMode = DEFAULT_MODE,
+  worktree: { folder: string; branch: string } | null = null,
 ): Promise<string> {
   return invoke<string>("agent_session_start", {
     project,
@@ -497,6 +533,7 @@ export function startSession(
     model: choice.model,
     effort: choice.effort,
     permissionMode,
+    worktree,
   });
 }
 

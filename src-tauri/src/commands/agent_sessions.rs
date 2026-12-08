@@ -22,6 +22,7 @@ use crate::agent_sessions::setup::{self, AgentSetup};
 use crate::agent_sessions::transcript::{Recorder, SavedEvent, SessionRecord, TranscriptStore};
 use crate::agent_sessions::trust::{FolderTrust, TrustStore};
 use crate::agent_sessions::AgentKind;
+use crate::sync::CreatedWorktree;
 
 const SESSION_EVENT: &str = "agent-session-event";
 
@@ -84,6 +85,78 @@ pub async fn agent_session_trust_folder(project: String, fingerprint: String) ->
         .map_err(|e| format!("could not trust the folder: {}", e))?
 }
 
+/// A worktree made for a session, and whether a session may start there.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionWorktree {
+    #[serde(flatten)]
+    created: CreatedWorktree,
+    /// The worktree's trust. It is trusted already when the project folder
+    /// is trusted and the worktree has the same agent settings.
+    trust: FolderTrust,
+}
+
+/// Create a git worktree of `project`'s folder on the new branch `branch`,
+/// for a session to start in. The project's agent config is copied in. The
+/// worktree is trusted without asking only when its settings match a
+/// trusted project folder; otherwise `trust` is what the user must review.
+#[tauri::command]
+pub async fn agent_session_create_worktree(project: String, branch: String) -> Result<SessionWorktree, String> {
+    let folder = project_folder(&project)?;
+    let trust = TrustStore::default_location()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let raw = crate::core::read_project(&project)?;
+        let parsed: crate::core::Project =
+            serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", project, e))?;
+        let created = crate::sync::create_session_worktree(&parsed, &branch)?;
+        let worktree = PathBuf::from(&created.folder);
+        trust.trust_matching_worktree(&folder, &worktree)?;
+        let trust = trust.folder_trust(&worktree)?;
+        Ok(SessionWorktree { created, trust })
+    })
+    .await
+    .map_err(|e| format!("could not create the worktree: {}", e))?
+}
+
+/// Trust a worktree of `project`'s folder for agent sessions on this
+/// machine. `fingerprint` is the one `agent_session_create_worktree`
+/// returned.
+#[tauri::command]
+pub async fn agent_session_trust_worktree(project: String, worktree: String, fingerprint: String) -> Result<(), String> {
+    let main = project_folder(&project)?;
+    let trust = TrustStore::default_location()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let folder = worktree_of(&main, Path::new(&worktree))?;
+        trust.trust(&folder, &fingerprint)
+    })
+    .await
+    .map_err(|e| format!("could not trust the worktree: {}", e))?
+}
+
+/// `worktree` as a canonical path, if it is a linked git worktree whose
+/// main checkout is `project_dir`. Keeps the GUI from starting a session in,
+/// or trusting, a folder outside the project it named. Blocks.
+fn worktree_of(project_dir: &Path, worktree: &Path) -> Result<PathBuf, String> {
+    let canonical = |p: &Path| {
+        std::fs::canonicalize(p).map_err(|e| format!("Could not find the folder {}: {}", p.display(), e))
+    };
+    let folder = canonical(worktree)?;
+    let main = canonical(&crate::sync::main_checkout_of(&folder)?)?;
+    if main != canonical(project_dir)? {
+        return Err(format!("{} is not a worktree of this project", folder.display()));
+    }
+    Ok(folder)
+}
+
+/// The worktree a session starts in, as `agent_session_create_worktree`
+/// returned it.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartWorktree {
+    folder: String,
+    branch: String,
+}
+
 /// Codex's model list, kept after the first successful read until the
 /// app restarts. A failed read is not kept, so the next call tries again.
 static CODEX_MODELS: Mutex<Option<Vec<ModelOption>>> = Mutex::new(None);
@@ -111,7 +184,10 @@ pub async fn agent_session_models(agent: String) -> Result<Vec<ModelOption>, Str
 /// Start a session of `agent` in `project`'s folder and return its id.
 /// `model` and `effort` are optional; `None` keeps the CLI's own setting.
 /// `permission_mode` is how much the agent asks before it acts.
+/// `worktree`, when given, is a worktree of the project to run in instead
+/// of the project folder, from `agent_session_create_worktree`.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn agent_session_start(
     app: AppHandle,
     sessions: State<'_, SessionRegistry>,
@@ -120,13 +196,23 @@ pub async fn agent_session_start(
     model: Option<String>,
     effort: Option<String>,
     permission_mode: PermissionMode,
+    worktree: Option<StartWorktree>,
 ) -> Result<String, String> {
     let kind = AgentKind::parse(&agent)?;
     let choice = ModelChoice { model, effort };
     choice.check(kind)?;
-    let folder = project_folder(&project)?;
+    let project_dir = project_folder(&project)?;
+    let (folder, worktree_branch) = match worktree {
+        Some(w) => {
+            let folder = tauri::async_runtime::spawn_blocking(move || worktree_of(&project_dir, Path::new(&w.folder)))
+                .await
+                .map_err(|e| format!("could not check the worktree: {}", e))??;
+            (folder, Some(w.branch))
+        }
+        None => (project_dir, None),
+    };
     let id = uuid::Uuid::new_v4().to_string();
-    let record = SessionRecord::new(
+    let mut record = SessionRecord::new(
         &id,
         kind,
         &project,
@@ -135,6 +221,7 @@ pub async fn agent_session_start(
         permission_mode,
         &chrono::Utc::now().to_rfc3339(),
     );
+    record.worktree_branch = worktree_branch;
     launch(&app, &sessions, record, None, None).await?;
     Ok(id)
 }

@@ -63,6 +63,12 @@ pub struct SessionRecord {
     /// the conversation so far. The next message carries it.
     #[serde(default)]
     pub handover_pending: bool,
+    /// The branch Automatic created a worktree on for this session, when
+    /// `folder` is that worktree. `None` for a session in the project
+    /// folder. The agent can switch branches later, so this is the branch
+    /// the session started on.
+    #[serde(default)]
+    pub worktree_branch: Option<String>,
 }
 
 /// One saved event.
@@ -204,6 +210,7 @@ impl SessionRecord {
             permission_mode,
             live: false,
             handover_pending: false,
+            worktree_branch: None,
         }
     }
 
@@ -344,6 +351,7 @@ mod tests {
             permission_mode: PermissionMode::Ask,
             live: false,
             handover_pending: false,
+            worktree_branch: None,
         }
     }
 
