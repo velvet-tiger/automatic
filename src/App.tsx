@@ -471,6 +471,21 @@ function App() {
     );
   };
 
+  // Theme switcher and app version. The Sessions view has two columns in the
+  // sidebar, so it renders this under the project column instead of the whole sidebar.
+  const sidebarFooter = (
+    <>
+      <SidebarThemeSwitcher />
+      <div className="px-3 py-3 border-t border-border-strong/60">
+        <div className="flex items-center gap-2 px-3 py-1.5 text-[14px] font-semibold text-text-base">
+          <img src={graphLogo} width="16" height="16" alt="Automatic" className="shrink-0" />
+          <span className="min-w-0 truncate">Automatic</span>
+          {appVersion && <span className="ml-auto shrink-0 text-[11px] font-normal text-text-muted">v{appVersion}</span>}
+        </div>
+      </div>
+    </>
+  );
+
   // ── Render ───────────────────────────────────────────────────────────────
   return (
     <UpdateProvider>
@@ -623,8 +638,11 @@ function App() {
           {/* ── Workspace sidebar: projects column, then agent sessions ──── */}
           {agentSessionsEnabled === true && activeSection === "sessions" && (
             <div className="flex flex-1 min-h-0">
-              <div className="shrink-0 overflow-y-auto custom-scrollbar border-r border-border-strong/40 py-3 px-3" style={{ width: columnWidths.projects }}>
-                <ProjectColumn onShowSessions={() => handleTabClick("agent-sessions")} />
+              <div className="shrink-0 flex flex-col min-h-0 border-r border-border-strong/40" style={{ width: columnWidths.projects }}>
+                <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar py-3 px-3">
+                  <ProjectColumn onShowSessions={() => handleTabClick("agent-sessions")} />
+                </div>
+                {sidebarFooter}
               </div>
               <ColumnResizeHandle
                 label="Resize the project column"
@@ -699,15 +717,7 @@ function App() {
 
         </nav>
 
-        <SidebarThemeSwitcher />
-        {/* Sidebar footer — branding */}
-        <div className="px-3 py-3 border-t border-border-strong/60">
-          <div className="flex items-center gap-2 px-3 py-1.5 text-[14px] font-semibold text-text-base">
-            <img src={graphLogo} width="16" height="16" alt="Automatic" />
-            <span>Automatic</span>
-            {appVersion && <span className="ml-auto text-[11px] font-normal text-text-muted">v{appVersion}</span>}
-          </div>
-        </div>
+        {!sessionsTwoColumn && sidebarFooter}
       </aside>
 
       {sessionsSidebarShown && (
