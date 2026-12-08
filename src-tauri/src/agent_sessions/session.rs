@@ -9,6 +9,7 @@ use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
+use super::attachments::Attachment;
 use super::choice::ModelChoice;
 use super::events::{Answers, SessionEvent};
 use super::jsonl::{write_json, JsonLineReader, Line};
@@ -43,8 +44,9 @@ impl Step {
 pub trait AgentProtocol: Send {
     /// Messages to send as soon as the process starts.
     fn start(&mut self) -> Step;
-    /// The user sent a message.
-    fn prompt(&mut self, text: &str) -> Result<Step, String>;
+    /// The user sent a message, with the files attached to it. The
+    /// attachments are already copied into the session's folder.
+    fn prompt(&mut self, text: &str, attachments: &[Attachment]) -> Result<Step, String>;
     /// The user asked to stop the current turn.
     fn cancel(&mut self) -> Step;
     /// The user answered a permission request.
@@ -70,7 +72,8 @@ pub trait AgentProtocol: Send {
 /// A command from the GUI to a running session.
 #[derive(Debug)]
 pub enum SessionCommand {
-    Prompt(String),
+    /// A message, with the files attached to it.
+    Prompt { text: String, attachments: Vec<Attachment> },
     Cancel,
     RespondPermission { request_id: String, option_id: String },
     /// `answers` is `None` when the user skipped the question.
@@ -78,11 +81,30 @@ pub enum SessionCommand {
     /// A message sent with `context` ahead of it, such as the conversation
     /// so far after a switch of agent. The agent gets both; the transcript
     /// records `text` only.
-    PromptWithContext { text: String, context: String },
+    PromptWithContext {
+        text: String,
+        context: String,
+        attachments: Vec<Attachment>,
+    },
     SetMode(PermissionMode),
     SetChoice(ModelChoice),
     /// Close the CLI's input and end the session loop.
     Stop,
+}
+
+impl SessionCommand {
+    /// A message with no attachments.
+    pub fn text(text: String) -> Self {
+        Self::Prompt {
+            text,
+            attachments: Vec::new(),
+        }
+    }
+}
+
+/// The names the transcript shows for `attachments`.
+fn attachment_names(attachments: &[Attachment]) -> Vec<String> {
+    attachments.iter().map(|a| a.name.clone()).collect()
 }
 
 /// How long one write to the CLI may take before the session fails.
@@ -143,13 +165,17 @@ where
                 let step = match command {
                     // The prompt is an event too, so the transcript and a
                     // page that reattaches both see it.
-                    Some(SessionCommand::Prompt(text)) => protocol.prompt(&text).map(|mut step| {
-                        step.events.insert(0, SessionEvent::UserPrompt { text });
-                        step
-                    }),
-                    Some(SessionCommand::PromptWithContext { text, context }) => {
-                        protocol.prompt(&format!("{}\n\n{}", context, text)).map(|mut step| {
-                            step.events.insert(0, SessionEvent::UserPrompt { text });
+                    Some(SessionCommand::Prompt { text, attachments }) => {
+                        protocol.prompt(&text, &attachments).map(|mut step| {
+                            let attachments = attachment_names(&attachments);
+                            step.events.insert(0, SessionEvent::UserPrompt { text, attachments });
+                            step
+                        })
+                    }
+                    Some(SessionCommand::PromptWithContext { text, context, attachments }) => {
+                        protocol.prompt(&format!("{}\n\n{}", context, text), &attachments).map(|mut step| {
+                            let attachments = attachment_names(&attachments);
+                            step.events.insert(0, SessionEvent::UserPrompt { text, attachments });
                             step
                         })
                     }
@@ -261,7 +287,7 @@ mod tests {
         // The GUI: send a prompt, wait for the permission request, allow
         // it, wait for the turn to end, then stop.
         let driver = tokio::spawn(async move {
-            commands.send(SessionCommand::Prompt("hi".into())).await.unwrap();
+            commands.send(SessionCommand::text("hi".into())).await.unwrap();
             loop {
                 let request = gui.lock().unwrap().iter().find_map(|e: &SessionEvent| match e {
                     SessionEvent::PermissionRequested { request_id, .. } => Some(request_id.clone()),
@@ -355,7 +381,11 @@ mod tests {
         let gui = Arc::clone(&events);
         let driver = tokio::spawn(async move {
             commands
-                .send(SessionCommand::PromptWithContext { text: "Carry on".into(), context: "Earlier: X".into() })
+                .send(SessionCommand::PromptWithContext {
+                    text: "Carry on".into(),
+                    context: "Earlier: X".into(),
+                    attachments: Vec::new(),
+                })
                 .await
                 .unwrap();
             while !gui.lock().unwrap().iter().any(|e| matches!(e, SessionEvent::UserPrompt { .. })) {
@@ -369,7 +399,7 @@ mod tests {
         let message = cli.await.unwrap();
 
         assert_eq!(message["message"]["content"][0]["text"], "Earlier: X\n\nCarry on");
-        assert_eq!(events.lock().unwrap()[0], SessionEvent::UserPrompt { text: "Carry on".into() });
+        assert_eq!(events.lock().unwrap()[0], SessionEvent::UserPrompt { text: "Carry on".into(), attachments: vec![] });
     }
 
     #[tokio::test]

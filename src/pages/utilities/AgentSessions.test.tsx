@@ -133,7 +133,7 @@ describe("AgentSessions", () => {
     expect(callsTo("agent_session_trust_folder")[0][1]).toEqual({ project: "key-app", fingerprint: "fp-1" });
     // The message typed before the trust review is the session's first.
     await waitFor(() => expect(callsTo("agent_session_prompt")).toHaveLength(1));
-    expect(callsTo("agent_session_prompt")[0][1]).toEqual({ sessionId: SESSION_ID, text: "Fix the build" });
+    expect(callsTo("agent_session_prompt")[0][1]).toEqual({ sessionId: SESSION_ID, text: "Fix the build", attachments: [] });
     expect(await screen.findByRole("button", { name: /End session/ })).toBeTruthy();
   });
 

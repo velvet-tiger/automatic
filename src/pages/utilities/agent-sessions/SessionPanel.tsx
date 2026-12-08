@@ -1,5 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, Brain, CircleCheck, CircleHelp, CircleSlash, CircleX, Folder, Loader2, Play, Square } from "lucide-react";
+import {
+  AlertCircle,
+  Brain,
+  CircleCheck,
+  CircleHelp,
+  CircleSlash,
+  CircleX,
+  FileText,
+  Folder,
+  Loader2,
+  Play,
+  Square,
+} from "lucide-react";
 import { MarkdownPreview } from "../../../components/MarkdownPreview";
 import {
   answerableOptions,
@@ -28,16 +40,19 @@ import {
   type Verbosity,
 } from "../../../lib/agentSessions";
 import ChoiceSelect, { useAgentModels } from "./ChoiceSelect";
-import Composer, { FooterLabel, FooterSelect } from "./Composer";
+import { addAttachments, type ComposerAttachment } from "./attachments";
+import Composer, { DropOverlay, FooterLabel, FooterSelect } from "./Composer";
 import { confirmContextResend } from "./confirmContextResend";
 import ModeSelect from "./ModeSelect";
 import UsageBars from "./UsageBars";
 import VerbositySelect from "./VerbositySelect";
+import { useFileDrop } from "./useFileDrop";
 
 /**
  * One session, laid out like Claude Code: a slim title line, the
  * conversation, open permission requests, and the message box at the
- * bottom. A session that is not running can be resumed.
+ * bottom. A session that is not running can be resumed. Files dropped on
+ * a running session are attached to the next message.
  */
 export default function SessionPanel({
   session,
@@ -63,7 +78,9 @@ export default function SessionPanel({
   view: SessionView;
   loading: boolean;
   error: string | null;
-  onSend: (text: string) => void;
+  /** Send a message with the absolute paths of its attached files.
+   * Resolves true once it is sent, false when it failed. */
+  onSend: (text: string, attachments: string[]) => Promise<boolean>;
   onCancel: () => void;
   onAnswer: (requestId: string, optionId: string) => void;
   /** The user answered a question. `answers` null: they skipped it. */
@@ -80,10 +97,14 @@ export default function SessionPanel({
   onResume: () => Promise<void>;
 }) {
   const [input, setInput] = useState("");
+  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const dropZone = useRef<HTMLDivElement>(null);
   const [resuming, setResuming] = useState(false);
   const [verbosity, setVerbosity] = useState<Verbosity>(savedVerbosity);
   const bottomRef = useRef<HTMLDivElement>(null);
   const running = session.running && !view.exited;
+  const attach = (paths: string[]) => setAttachments((current) => addAttachments(current, paths));
+  const dragOver = useFileDrop(dropZone, attach, running);
   const turnRunning = running && view.turnActive;
   // The last change in this session's events, else the saved record's.
   const mode = view.mode ?? session.permissionMode ?? DEFAULT_MODE;
@@ -123,8 +144,13 @@ export default function SessionPanel({
   const send = () => {
     const text = input.trim();
     if (!text) return;
+    const files = attachments.map((a) => a.path);
     setInput("");
-    onSend(text);
+    // The files stay attached until the message is sent, so a refused
+    // file can be removed and the rest sent again.
+    void onSend(text, files).then((sent) => {
+      if (sent) setAttachments((current) => current.filter((a) => !files.includes(a.path)));
+    });
   };
 
   const last = view.entries[view.entries.length - 1];
@@ -133,7 +159,8 @@ export default function SessionPanel({
     turnRunning && view.permissions.length === 0 && view.questions.length === 0 && last?.kind !== "assistant";
 
   return (
-    <div className="flex-1 flex flex-col min-w-0">
+    <div ref={dropZone} className="relative flex-1 flex flex-col min-w-0">
+      <DropOverlay active={dragOver} />
       {/* ── Title line ── */}
       <div className="px-5 py-2 flex items-center gap-2 shrink-0 text-[13px]">
         {running && <span className="text-success text-[10px]">●</span>}
@@ -218,6 +245,9 @@ export default function SessionPanel({
             onSubmit={send}
             disabled={!running}
             canSend={running && !view.turnActive}
+            attachments={attachments}
+            onAttach={running ? attach : undefined}
+            onRemoveAttachment={(path) => setAttachments((current) => current.filter((a) => a.path !== path))}
             onStop={turnRunning ? onCancel : undefined}
             placeholder={
               running
@@ -270,10 +300,20 @@ function Entry({ entry }: { entry: TranscriptEntry }) {
   switch (entry.kind) {
     case "user":
       return (
-        <div className="flex justify-end">
+        <div className="flex flex-col items-end gap-1">
           <div className="max-w-[80%] rounded-2xl px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap break-words bg-surface-hover text-text-base">
             {entry.text}
           </div>
+          {entry.attachments.length > 0 && (
+            <ul aria-label="Attached files" className="flex flex-wrap justify-end gap-1.5 max-w-[80%]">
+              {entry.attachments.map((name, i) => (
+                <li key={i} className="flex items-center gap-1 min-w-0 text-[12px] text-text-muted">
+                  <FileText size={12} className="shrink-0" />
+                  <span className="truncate">{name}</span>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       );
     case "assistant":

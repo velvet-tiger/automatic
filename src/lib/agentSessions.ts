@@ -308,7 +308,9 @@ export function resetLabel(resetsAt: number, now: Date = new Date()): string {
 export type SessionEvent =
   | { type: "started"; agentSessionId: string; model: string | null }
   | { type: "turnStarted" }
-  | { type: "userPrompt"; text: string }
+  /** `attachments`: the names of the files attached to the message.
+   * Missing when there are none, and in transcripts saved before them. */
+  | { type: "userPrompt"; text: string; attachments?: string[] }
   | { type: "messageChunk"; text: string }
   | { type: "thoughtChunk"; text: string }
   | { type: "toolCall"; toolCallId: string; name: string; title: string }
@@ -691,8 +693,13 @@ export function hasConversation(view: SessionView): boolean {
   return view.entries.some((e) => e.kind === "user");
 }
 
-export function sendPrompt(sessionId: string, text: string): Promise<void> {
-  return invoke<void>("agent_session_prompt", { sessionId, text });
+/**
+ * Send a message. `attachments` are absolute paths of files to attach.
+ * The backend copies them into the session's folder first, and refuses
+ * links, folders and files that are too large.
+ */
+export function sendPrompt(sessionId: string, text: string, attachments: string[] = []): Promise<void> {
+  return invoke<void>("agent_session_prompt", { sessionId, text, attachments });
 }
 
 export function cancelTurn(sessionId: string): Promise<void> {
@@ -755,7 +762,7 @@ export function loadTranscript(sessionId: string): Promise<SavedEvent[]> {
 export type ToolEntryStatus = ToolStatus | "running";
 
 export type TranscriptEntry =
-  | { kind: "user"; text: string }
+  | { kind: "user"; text: string; attachments: string[] }
   | { kind: "assistant"; text: string }
   | { kind: "thought"; text: string }
   | { kind: "tool"; toolCallId: string; name: string; title: string; status: ToolEntryStatus; output: string }
@@ -865,7 +872,10 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       // A resumed session starts again after its earlier end.
       return { ...view, model: event.model, exited: false };
     case "userPrompt":
-      return { ...view, entries: [...view.entries, { kind: "user", text: event.text }] };
+      return {
+        ...view,
+        entries: [...view.entries, { kind: "user", text: event.text, attachments: event.attachments ?? [] }],
+      };
     case "turnStarted":
       return { ...view, turnActive: true };
     case "messageChunk":

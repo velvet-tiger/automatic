@@ -48,7 +48,14 @@ fn blocks(events: &[SavedEvent]) -> Vec<Block> {
     let mut tools: HashMap<&str, usize> = HashMap::new();
     for saved in events {
         match &saved.event {
-            SessionEvent::UserPrompt { text } => blocks.push(Block::User(text.clone())),
+            SessionEvent::UserPrompt { text, attachments } if attachments.is_empty() => {
+                blocks.push(Block::User(text.clone()))
+            }
+            SessionEvent::UserPrompt { text, attachments } => blocks.push(Block::User(format!(
+                "{}\n[Attached files: {}]",
+                text.trim(),
+                attachments.join(", ")
+            ))),
             SessionEvent::MessageChunk { text } => match blocks.last_mut() {
                 Some(Block::Assistant(reply)) => reply.push_str(text),
                 _ => blocks.push(Block::Assistant(text.clone())),
@@ -97,7 +104,7 @@ mod tests {
     #[test]
     fn lists_messages_replies_and_tool_results_in_order() {
         let events = saved(vec![
-            SessionEvent::UserPrompt { text: "Fix the build".into() },
+            SessionEvent::UserPrompt { text: "Fix the build".into(), attachments: vec![] },
             SessionEvent::TurnStarted,
             SessionEvent::ThoughtChunk { text: "hmm".into() },
             SessionEvent::MessageChunk { text: "Looking ".into() },
@@ -119,6 +126,16 @@ mod tests {
     }
 
     #[test]
+    fn a_message_lists_its_attached_files() {
+        let events = saved(vec![SessionEvent::UserPrompt {
+            text: "Look at these".into(),
+            attachments: vec!["a.png".into(), "notes.txt".into()],
+        }]);
+        let text = handover_text(&events, HANDOVER_LIMIT).unwrap();
+        assert!(text.contains("User: Look at these\n[Attached files: a.png, notes.txt]"), "{}", text);
+    }
+
+    #[test]
     fn nothing_to_hand_over_without_a_conversation() {
         assert_eq!(handover_text(&saved(vec![SessionEvent::TurnStarted]), HANDOVER_LIMIT), None);
     }
@@ -126,8 +143,8 @@ mod tests {
     #[test]
     fn a_long_conversation_keeps_its_most_recent_part() {
         let events = saved(vec![
-            SessionEvent::UserPrompt { text: "first ".repeat(50) },
-            SessionEvent::UserPrompt { text: "last é".into() },
+            SessionEvent::UserPrompt { text: "first ".repeat(50), attachments: vec![] },
+            SessionEvent::UserPrompt { text: "last é".into(), attachments: vec![] },
         ]);
         let text = handover_text(&events, 20).unwrap();
         assert!(text.contains(CUT));

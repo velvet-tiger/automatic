@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Copy, Folder, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
 import {
   canStartWith,
@@ -23,8 +23,10 @@ import {
   type SettingTone,
 } from "../../../lib/agentSessions";
 import ChoiceSelect from "./ChoiceSelect";
-import Composer, { FooterSelect } from "./Composer";
+import { addAttachments, type ComposerAttachment } from "./attachments";
+import Composer, { DropOverlay, FooterSelect } from "./Composer";
 import ModeSelect from "./ModeSelect";
+import { useFileDrop } from "./useFileDrop";
 
 export interface ProjectOption {
   /** local_key, or the name before a key exists. */
@@ -36,7 +38,8 @@ export interface ProjectOption {
  * A new chat: an empty pane with the message box at the bottom. The first
  * message starts a session in the chosen project with the chosen agent,
  * then sends the message. The first session in a folder asks the user to
- * trust it first, and keeps the message until they do.
+ * trust it first, and keeps the message until they do. Files dropped here
+ * or picked with Attach go with the first message.
  *
  * The project follows the project the session list is filtered to, each
  * time that filter changes. The user can still pick another one here.
@@ -63,6 +66,8 @@ export default function NewSession({
   const [agent, setAgent] = useState<AgentId>("claude");
   const [project, setProject] = useState("");
   const [text, setText] = useState("");
+  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const dropZone = useRef<HTMLDivElement>(null);
   const [review, setReview] = useState<FolderTrust | null>(null);
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -121,14 +126,16 @@ export default function NewSession({
   /** Start the session, then send the message typed so far. */
   const startAndSend = async () => {
     const message = text.trim();
+    const files = attachments.map((a) => a.path);
     const id = await startSession(chosenProject, agent, choice, mode);
     let sendError: string | null = null;
     try {
-      await sendPrompt(id, message);
+      await sendPrompt(id, message, files);
     } catch (e: unknown) {
       sendError = `The session started, but the message was not sent: ${String(e)}`;
     }
     setText("");
+    setAttachments([]);
     onStarted(id, sendError);
   };
 
@@ -156,9 +163,12 @@ export default function NewSession({
   };
 
   const locked = review !== null || busy;
+  const attach = (paths: string[]) => setAttachments((current) => addAttachments(current, paths));
+  const dragOver = useFileDrop(dropZone, attach, !locked);
 
   return (
-    <div className="flex-1 flex flex-col min-w-0">
+    <div ref={dropZone} className="relative flex-1 flex flex-col min-w-0">
+      <DropOverlay active={dragOver} />
       <div className="flex-1" />
       <div className="px-6 pb-5 shrink-0">
         <div className="max-w-[760px] mx-auto space-y-3">
@@ -189,6 +199,11 @@ export default function NewSession({
             placeholder="Describe a task or ask a question"
             canSend={canSend}
             busy={busy}
+            attachments={attachments}
+            onAttach={locked ? undefined : attach}
+            onRemoveAttachment={
+              locked ? undefined : (path) => setAttachments((current) => current.filter((a) => a.path !== path))
+            }
             left={
               projects.length === 0 ? (
                 <span className="px-1.5 py-1">No projects with a folder</span>

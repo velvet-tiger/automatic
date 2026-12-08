@@ -20,8 +20,14 @@ pub enum SessionEvent {
         agent_session_id: String,
         model: Option<String>,
     },
-    /// The user sent a message, which the agent took.
-    UserPrompt { text: String },
+    /// The user sent a message, which the agent took. `attachments` holds
+    /// the names of the files attached to it. Transcripts saved before
+    /// attachments existed have none.
+    UserPrompt {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<String>,
+    },
     /// The agent is working on a turn.
     TurnStarted,
     /// A piece of the agent's reply text.
@@ -246,6 +252,14 @@ mod tests {
             ),
             (SessionEvent::TurnStarted, json!({ "type": "turnStarted" })),
             (
+                SessionEvent::UserPrompt { text: "hi".into(), attachments: vec![] },
+                json!({ "type": "userPrompt", "text": "hi" }),
+            ),
+            (
+                SessionEvent::UserPrompt { text: "hi".into(), attachments: vec!["a.png".into()] },
+                json!({ "type": "userPrompt", "text": "hi", "attachments": ["a.png"] }),
+            ),
+            (
                 SessionEvent::ToolCallUpdate { tool_call_id: "t".into(), status: ToolStatus::Declined, output: "".into() },
                 json!({ "type": "toolCallUpdate", "toolCallId": "t", "status": "declined", "output": "" }),
             ),
@@ -328,6 +342,9 @@ mod tests {
         for (event, expected) in cases {
             assert_eq!(serde_json::to_value(&event).unwrap(), expected);
         }
+        // A prompt saved before attachments existed still loads.
+        let old: SessionEvent = serde_json::from_value(json!({ "type": "userPrompt", "text": "hi" })).unwrap();
+        assert_eq!(old, SessionEvent::UserPrompt { text: "hi".into(), attachments: vec![] });
     }
 
     #[test]

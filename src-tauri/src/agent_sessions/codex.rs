@@ -12,7 +12,11 @@
 //!    user is not signed in, and the session stops there.
 //! 3. `thread/start` in the project folder, or `thread/resume` to continue
 //!    a saved thread. A prompt sent before the thread exists waits for it.
-//! 4. `turn/start` per prompt. `turn/interrupt` cancels.
+//! 4. `turn/start` per prompt. `turn/interrupt` cancels. Its `input` is a
+//!    `text` item, which lists the path of every attached file's copy,
+//!    then one `{type:"localImage", path}` item per attached image.
+//!    Codex reads the attachments under its own sandbox without asking,
+//!    so nothing is approved for them here.
 //!
 //! The permission mode sets `approvalPolicy`, `sandbox` and
 //! `approvalsReviewer` on the thread, and again on every `turn/start`, which
@@ -47,6 +51,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
+use super::attachments::{self, Attachment};
 use super::choice::ModelChoice;
 use super::events::{
     capped_detail, check_answers, Answers, PermissionOption, Question, QuestionOption, SessionEvent, ToolStatus,
@@ -105,8 +110,8 @@ pub struct CodexProtocol {
     turn_active: bool,
     /// Cancel was pressed before the turn id was known.
     interrupt_when_known: bool,
-    /// A prompt sent before the thread existed.
-    queued_prompt: Option<String>,
+    /// A prompt sent before the thread existed, with its attachments.
+    queued_prompt: Option<(String, Vec<Attachment>)>,
     /// Open approvals, by the request id shown to the GUI.
     approvals: HashMap<String, OpenApproval>,
     /// Open questions, by the request id shown to the GUI.
@@ -194,8 +199,15 @@ impl CodexProtocol {
         json!({ "jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params })
     }
 
-    fn turn_start(&mut self, thread_id: &str, text: &str) -> Value {
-        let mut params = json!({ "threadId": thread_id, "input": [{ "type": "text", "text": text }] });
+    fn turn_start(&mut self, thread_id: &str, text: &str, attachments: &[Attachment]) -> Value {
+        let mut input = vec![json!({ "type": "text", "text": attachments::text_with_paths(text, attachments) })];
+        input.extend(
+            attachments
+                .iter()
+                .filter(|a| a.image.is_some())
+                .map(|a| json!({ "type": "localImage", "path": a.path })),
+        );
+        let mut params = json!({ "threadId": thread_id, "input": input });
         let model = turn_value(&self.choice.model, &self.thread_choice.model, self.model_sent);
         if let Some(model) = model {
             params["model"] = json!(model);
@@ -338,9 +350,9 @@ impl CodexProtocol {
                     agent_session_id: thread_id.to_string(),
                     model: str_at(result, "model").map(str::to_string),
                 });
-                if let Some(text) = self.queued_prompt.take() {
+                if let Some((text, attachments)) = self.queued_prompt.take() {
                     let thread_id = thread_id.to_string();
-                    step.send.push(self.turn_start(&thread_id, &text));
+                    step.send.push(self.turn_start(&thread_id, &text, &attachments));
                 }
                 step
             }
@@ -407,8 +419,8 @@ impl CodexProtocol {
         let text = answer_text(questions, &answers);
         if !self.turn_active {
             // `prompt` closes every message question, this one included.
-            let mut step = self.prompt(&text)?;
-            step.events.insert(0, SessionEvent::UserPrompt { text });
+            let mut step = self.prompt(&text, &[])?;
+            step.events.insert(0, SessionEvent::UserPrompt { text, attachments: Vec::new() });
             return Ok(step);
         }
         let (Some(thread_id), Some(turn_id)) = (self.thread_id.clone(), self.turn_id.clone()) else {
@@ -426,7 +438,7 @@ impl CodexProtocol {
                 SessionEvent::PermissionResolved {
                     request_id: request_id.to_string(),
                 },
-                SessionEvent::UserPrompt { text },
+                SessionEvent::UserPrompt { text, attachments: Vec::new() },
             ],
             send: vec![steer],
         })
@@ -470,7 +482,7 @@ impl CodexProtocol {
             // The turn usually ended between the answer and the steer.
             // Then the answer starts the next turn instead.
             if let (Some(answer), false) = (self.steer_text.take(), self.turn_active) {
-                if let Ok(step) = self.prompt(&answer) {
+                if let Ok(step) = self.prompt(&answer, &[]) {
                     return step;
                 }
             }
@@ -665,7 +677,7 @@ impl AgentProtocol for CodexProtocol {
         ))
     }
 
-    fn prompt(&mut self, text: &str) -> Result<Step, String> {
+    fn prompt(&mut self, text: &str, attachments: &[Attachment]) -> Result<Step, String> {
         if text.trim().is_empty() {
             return Err("The message is empty".into());
         }
@@ -688,8 +700,8 @@ impl AgentProtocol for CodexProtocol {
         };
         step.events.push(SessionEvent::TurnStarted);
         match self.thread_id.clone() {
-            Some(thread_id) => step.send.push(self.turn_start(&thread_id, text)),
-            None => self.queued_prompt = Some(text.to_string()),
+            Some(thread_id) => step.send.push(self.turn_start(&thread_id, text, attachments)),
+            None => self.queued_prompt = Some((text.to_string(), attachments.to_vec())),
         }
         Ok(step)
     }
@@ -1096,7 +1108,7 @@ mod tests {
         let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
         let mut events = Vec::new();
         let mut sent = protocol.start().send;
-        let step = protocol.prompt(prompt).unwrap();
+        let step = protocol.prompt(prompt, &[]).unwrap();
         events.extend(step.events);
         sent.extend(step.send);
         for line in fixture.lines() {
@@ -1187,7 +1199,7 @@ mod tests {
         }));
         assert!(matches!(step.events.as_slice(), [SessionEvent::AuthRequired { .. }]));
         assert!(step.send.is_empty());
-        assert!(protocol.prompt("hi").is_err());
+        assert!(protocol.prompt("hi", &[]).is_err());
     }
 
     fn approval_detail(step: &Step) -> (String, Option<String>) {
@@ -1222,7 +1234,7 @@ mod tests {
     fn a_prompt_waiting_for_the_thread_fails_when_signed_out() {
         let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
         protocol.start();
-        protocol.prompt("hi").unwrap();
+        protocol.prompt("hi", &[]).unwrap();
         protocol.on_message(&json!({ "id": 1, "result": {} }));
         let step = protocol.on_message(&json!({ "id": 2, "result": { "account": null, "requiresOpenaiAuth": true } }));
         assert!(matches!(
@@ -1233,13 +1245,38 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_carries_local_images_and_lists_every_attachment() {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let attached = [
+            Attachment {
+                name: "shot.png".into(),
+                path: PathBuf::from("/a/1-shot.png"),
+                image: Some(attachments::Image { media_type: "image/png", data: "QUJD".into() }),
+            },
+            Attachment { name: "notes.txt".into(), path: PathBuf::from("/a/2-notes.txt"), image: None },
+        ];
+        // Sent before the thread exists, so it waits and keeps its files.
+        assert!(protocol.prompt("Look", &attached).unwrap().send.is_empty());
+        protocol.thread_id = Some("t".into());
+        let (text, files) = protocol.queued_prompt.take().unwrap();
+        let turn = protocol.turn_start("t", &text, &files);
+        assert_eq!(
+            turn["params"]["input"],
+            json!([
+                { "type": "text", "text": "Look\n\nThe user attached these files:\n- /a/1-shot.png\n- /a/2-notes.txt" },
+                { "type": "localImage", "path": "/a/1-shot.png" },
+            ])
+        );
+    }
+
+    #[test]
     fn a_cancel_does_not_carry_over_after_turn_start_fails() {
         let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
         protocol.thread_id = Some("t".into());
-        protocol.prompt("one").unwrap();
+        protocol.prompt("one", &[]).unwrap();
         protocol.cancel();
         protocol.on_message(&json!({ "id": 1, "error": { "code": -1, "message": "busy" } }));
-        protocol.prompt("two").unwrap();
+        protocol.prompt("two", &[]).unwrap();
         let step = protocol.on_message(&json!({ "id": 2, "result": { "turn": { "id": "u2" } } }));
         assert!(step.send.is_empty(), "the second turn must not be interrupted");
     }
@@ -1270,7 +1307,7 @@ mod tests {
     fn cancel_before_the_turn_id_is_known_interrupts_once_it_arrives() {
         let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
         protocol.thread_id = Some("t".into());
-        protocol.prompt("hi").unwrap();
+        protocol.prompt("hi", &[]).unwrap();
         assert_eq!(protocol.cancel(), Step::default());
         let step = protocol.on_message(&json!({ "id": 1, "result": { "turn": { "id": "u" } } }));
         assert_eq!(methods(&step.send), vec!["turn/interrupt"]);
@@ -1280,14 +1317,14 @@ mod tests {
     #[test]
     fn one_turn_at_a_time() {
         let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
-        protocol.prompt("first").unwrap();
-        assert!(protocol.prompt("second").is_err());
+        protocol.prompt("first", &[]).unwrap();
+        assert!(protocol.prompt("second", &[]).is_err());
         // Cancelling before the thread exists drops the queued prompt.
         assert!(matches!(
             protocol.cancel().events.as_slice(),
             [SessionEvent::TurnEnded { stop: TurnStop::Cancelled, .. }]
         ));
-        assert!(protocol.prompt("third").is_ok());
+        assert!(protocol.prompt("third", &[]).is_ok());
     }
 
     #[test]
@@ -1328,7 +1365,7 @@ mod tests {
             assert!(thread.send[0]["params"].get("model").is_none(), "the thread reports Codex's defaults");
             protocol.on_message(&json!({ "id": 3, "result": { "thread": { "id": "thread-9" } } }));
             for text in ["one", "two"] {
-                let turn = protocol.prompt(text).unwrap();
+                let turn = protocol.prompt(text, &[]).unwrap();
                 assert_eq!(methods(&turn.send), vec!["turn/start"]);
                 assert_eq!(turn.send[0]["params"]["model"], "gpt-x");
                 assert_eq!(turn.send[0]["params"]["effort"], "high");
@@ -1360,7 +1397,7 @@ mod tests {
 
     /// Start a turn and answer its `turn/start`. Returns the params sent.
     fn turn(protocol: &mut CodexProtocol, accepted: bool) -> Value {
-        let step = protocol.prompt("go").unwrap();
+        let step = protocol.prompt("go", &[]).unwrap();
         assert_eq!(methods(&step.send), vec!["turn/start"]);
         let id = step.send[0]["id"].as_u64().unwrap();
         if accepted {
@@ -1437,7 +1474,7 @@ mod tests {
             protocol.set_choice(choice(Some("gpt-b"), None)).unwrap().events,
             vec![SessionEvent::ChoiceChanged { model: Some("gpt-b".into()), effort: None, next_turn: false }]
         );
-        protocol.prompt("go").unwrap();
+        protocol.prompt("go", &[]).unwrap();
         let step = protocol.set_choice(choice(Some("gpt-b"), Some("high"))).unwrap();
         assert_eq!(
             step.events,
@@ -1483,7 +1520,7 @@ mod tests {
             protocol.set_mode(PermissionMode::AcceptEdits).events,
             vec![SessionEvent::ModeChanged { mode: PermissionMode::AcceptEdits, next_turn: false }]
         );
-        protocol.prompt("go").unwrap();
+        protocol.prompt("go", &[]).unwrap();
         let step = protocol.set_mode(PermissionMode::Plan);
         assert_eq!(step.events, vec![SessionEvent::ModeChanged { mode: PermissionMode::Plan, next_turn: true }]);
         assert!(step.send.is_empty(), "Codex has no mid-turn change");
@@ -1494,7 +1531,7 @@ mod tests {
     fn a_recorded_switch_to_allow_all_runs_the_next_command_without_asking() {
         let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Auto);
         let mut sent = protocol.start().send;
-        sent.extend(protocol.prompt("ok").unwrap().send);
+        sent.extend(protocol.prompt("ok", &[]).unwrap().send);
         let mut events = Vec::new();
         let mut turns_done = 0;
         for line in include_str!("fixtures/codex_mode.jsonl").lines() {
@@ -1506,7 +1543,7 @@ mod tests {
                 turns_done += 1;
                 if turns_done == 1 {
                     events.extend(protocol.set_mode(PermissionMode::AllowAll).events);
-                    sent.extend(protocol.prompt("touch").unwrap().send);
+                    sent.extend(protocol.prompt("touch", &[]).unwrap().send);
                 }
             }
         }
@@ -1608,7 +1645,7 @@ mod tests {
     fn mid_turn() -> CodexProtocol {
         let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
         protocol.thread_id = Some("t".into());
-        protocol.prompt("ask me").unwrap();
+        protocol.prompt("ask me", &[]).unwrap();
         protocol.on_message(&json!({ "id": 1, "result": { "turn": { "id": "u" } } }));
         protocol
     }
@@ -1649,7 +1686,7 @@ mod tests {
             step.events,
             vec![
                 SessionEvent::PermissionResolved { request_id: "call_1".into() },
-                SessionEvent::UserPrompt { text: "Colour preference: Blue".into() },
+                SessionEvent::UserPrompt { text: "Colour preference: Blue".into(), attachments: vec![] },
             ]
         );
         assert_eq!(methods(&step.send), vec!["turn/steer"]);
@@ -1670,7 +1707,7 @@ mod tests {
             step.events
         );
         let step = protocol.answer_question("call_1", Some(answers(&[("0", &["Blue"])]))).unwrap();
-        assert_eq!(step.events[0], SessionEvent::UserPrompt { text: "Colour preference: Blue".into() });
+        assert_eq!(step.events[0], SessionEvent::UserPrompt { text: "Colour preference: Blue".into(), attachments: vec![] });
         assert!(step.events.contains(&SessionEvent::PermissionResolved { request_id: "call_1".into() }));
         assert!(step.events.contains(&SessionEvent::TurnStarted));
         assert_eq!(methods(&step.send), vec!["turn/start"]);
@@ -1710,7 +1747,7 @@ mod tests {
         let mut protocol = mid_turn();
         protocol.on_message(&asking_message());
         protocol.on_message(&json!({ "method": "turn/completed", "params": { "turn": { "id": "u", "status": "completed" } } }));
-        let step = protocol.prompt("Something else").unwrap();
+        let step = protocol.prompt("Something else", &[]).unwrap();
         assert_eq!(step.events[0], SessionEvent::PermissionResolved { request_id: "call_1".into() });
 
         let mut protocol = mid_turn();

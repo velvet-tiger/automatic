@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::agent_sessions::attachments;
 use crate::agent_sessions::choice::{self, ModelChoice, ModelOption};
 use crate::agent_sessions::activity::SessionActivity;
 use crate::agent_sessions::events::{Answers, SessionEvent};
@@ -375,22 +376,44 @@ pub async fn agent_session_transcript(session_id: String) -> Result<Vec<SavedEve
 }
 
 /// Send the user's message. After a switch of agent, the first message
-/// also carries the conversation so far.
+/// also carries the conversation so far. `attachments` are the absolute
+/// paths of files the user attached. Each is copied into the session's
+/// attachments folder first, and the agent gets the copies.
 #[tauri::command]
 pub async fn agent_session_prompt(
     sessions: State<'_, SessionRegistry>,
     session_id: String,
     text: String,
+    attachments: Vec<String>,
 ) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err("The message is empty".into());
+    }
+    // Checked before copying, so a stopped session leaves no copies behind.
+    if !sessions.is_running(&session_id) {
+        return Err(format!("No running session '{}'", session_id));
+    }
     let store = TranscriptStore::default_location()?;
+    let root = attachments::default_root()?;
     let id = session_id.clone();
-    // A long transcript is read off the main thread.
-    let handover = tauri::async_runtime::spawn_blocking(move || pending_handover(&store, &id))
-        .await
-        .map_err(|e| format!("could not read the session: {}", e))??;
+    // A long transcript and the file copies are read off the main thread.
+    let (handover, attachments) = tauri::async_runtime::spawn_blocking(move || {
+        let handover = pending_handover(&store, &id)?;
+        let attachments = attachments::copy_into_session(&root, &id, &attachments)?;
+        Ok::<_, String>((handover, attachments))
+    })
+    .await
+    .map_err(|e| format!("could not read the session: {}", e))??;
     match handover {
-        Some(context) => sessions.send(&session_id, SessionCommand::PromptWithContext { text, context }),
-        None => sessions.send(&session_id, SessionCommand::Prompt(text)),
+        Some(context) => sessions.send(
+            &session_id,
+            SessionCommand::PromptWithContext {
+                text,
+                context,
+                attachments,
+            },
+        ),
+        None => sessions.send(&session_id, SessionCommand::Prompt { text, attachments }),
     }
 }
 
@@ -488,7 +511,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = TranscriptStore::at(dir.path().to_path_buf());
         let recorder = Recorder::new(store.clone(), claude_record(), 0);
-        recorder.record(&SessionEvent::UserPrompt { text: "The codeword is HERON".into() });
+        recorder.record(&SessionEvent::UserPrompt { text: "The codeword is HERON".into(), attachments: vec![] });
         assert_eq!(pending_handover(&store, ID).unwrap(), None);
 
         let switched = switched_record(&store.load_record(ID).unwrap(), AgentKind::Codex, &ModelChoice::default());

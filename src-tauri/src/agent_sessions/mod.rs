@@ -19,6 +19,7 @@
 //!   for pages that reattach, and for resume.
 //! - [`usage`] turns each CLI's plan limits and context use into one
 //!   shape.
+//! - [`attachments`] copies the files the user attaches to a message.
 //! - [`trust`] keeps the folders the user trusts. A session starts only in
 //!   a trusted folder, because the CLIs apply a folder's own settings.
 //!
@@ -26,6 +27,7 @@
 //! automatic-meta/general/plans/harness/exploration.md for the findings.
 
 pub mod activity;
+pub mod attachments;
 pub mod choice;
 pub mod claude;
 pub mod codex;

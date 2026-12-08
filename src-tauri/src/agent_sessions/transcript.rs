@@ -228,7 +228,7 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
             })
         }
         // A message the agent took has carried any pending handover.
-        SessionEvent::UserPrompt { text } => Some(SessionRecord {
+        SessionEvent::UserPrompt { text, .. } => Some(SessionRecord {
             title: record.title.clone().or_else(|| Some(title_from(text))),
             updated_at: now.to_string(),
             handover_pending: false,
@@ -398,7 +398,7 @@ mod tests {
     #[test]
     fn the_next_message_clears_a_pending_handover() {
         let pending = SessionRecord { handover_pending: true, ..record() };
-        let after = updated_record(&pending, &SessionEvent::UserPrompt { text: "go".into() }, "now").unwrap();
+        let after = updated_record(&pending, &SessionEvent::UserPrompt { text: "go".into(), attachments: vec![] }, "now").unwrap();
         assert!(!after.handover_pending);
         // Older records have no such field and load as not pending.
         let mut json = serde_json::to_value(record()).unwrap();
@@ -422,7 +422,7 @@ mod tests {
         store.save_record(&record()).unwrap();
         let recorder = Recorder::new(store.clone(), record(), 0);
         recorder.record(&SessionEvent::Started { agent_session_id: "cli-1".into(), model: None });
-        recorder.record(&SessionEvent::UserPrompt { text: "Fix the build\nplease".into() });
+        recorder.record(&SessionEvent::UserPrompt { text: "Fix the build\nplease".into(), attachments: vec![] });
         let third = recorder.record(&SessionEvent::TurnStarted);
         assert_eq!(third.seq, 3);
         assert!(third.save_error.is_none());
@@ -444,7 +444,7 @@ mod tests {
         let mut first = record();
         first.title = Some("First".into());
         let recorder = Recorder::new(store.clone(), first, 7);
-        assert_eq!(recorder.record(&SessionEvent::UserPrompt { text: "Second".into() }).seq, 8);
+        assert_eq!(recorder.record(&SessionEvent::UserPrompt { text: "Second".into(), attachments: vec![] }).seq, 8);
         assert_eq!(store.load_record(ID).unwrap().title.as_deref(), Some("First"));
     }
 

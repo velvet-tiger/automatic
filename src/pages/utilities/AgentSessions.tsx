@@ -65,7 +65,16 @@ export default function AgentSessions() {
             view={feed.view}
             loading={!feed.loaded}
             error={sessionError}
-            onSend={(text) => act(() => sendPrompt(openSession.id, text))}
+            onSend={async (text, attachments) => {
+              setSessionError(null);
+              try {
+                await sendPrompt(openSession.id, text, attachments);
+                return true;
+              } catch (e: unknown) {
+                setSessionError(String(e));
+                return false;
+              }
+            }}
             onCancel={() => act(() => cancelTurn(openSession.id))}
             onAnswer={(requestId, optionId) => act(() => respondPermission(openSession.id, requestId, optionId))}
             onAnswerQuestion={(requestId, answers) => act(() => answerQuestion(openSession.id, requestId, answers))}
