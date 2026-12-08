@@ -710,3 +710,34 @@ async fn live_claude_attachments() {
 async fn live_codex_attachments() {
     run_attachments(AgentKind::Codex).await;
 }
+
+/// A real screenshot of a few hundred KB reaches Claude whole. Such a
+/// message once ran past a fixed write limit and ended the session with a
+/// cut-off line. Set `AUTOMATIC_LIVE_IMAGE` to the path of a large PNG.
+#[tokio::test]
+#[ignore = "drives the real Claude Code CLI with the user's plan; needs AUTOMATIC_LIVE_IMAGE"]
+async fn live_claude_large_image() {
+    let image = std::env::var("AUTOMATIC_LIVE_IMAGE").expect("set AUTOMATIC_LIVE_IMAGE to a large PNG");
+    let project = tempfile::tempdir().expect("temp dir");
+    std::process::Command::new("git").args(["init", "-q"]).current_dir(project.path()).status().unwrap();
+
+    let mut live = Live::start(AgentKind::Claude, project.path()).await;
+    let root = super::attachments::default_root().expect("attachments root");
+    let attachments = super::attachments::copy_into_session(&root, &live.id, &[image]).expect("file copied");
+    live.send(SessionCommand::Prompt {
+        text: "Reply with only the word SEEN if you can see the attached image.".into(),
+        attachments,
+        reply: None,
+    });
+    let ended = live.until("the turn to end", turn_ended).await;
+    assert_eq!(ended, SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None });
+    assert!(
+        !live.transcript.iter().any(|e| matches!(e, SessionEvent::Error { .. })),
+        "errors: {:?}",
+        live.transcript
+    );
+    assert!(live.last_reply().contains("SEEN"), "reply: {}", live.last_reply());
+    live.send(SessionCommand::Stop);
+    live.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;
+    let _ = std::fs::remove_dir_all(super::attachments::session_dir(&root, &live.id).unwrap());
+}
