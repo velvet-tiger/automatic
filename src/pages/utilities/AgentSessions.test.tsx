@@ -252,6 +252,29 @@ describe("AgentSessions", () => {
     expect(callsTo("agent_session_resume")[0][1]).toEqual({ sessionId: SESSION_ID });
   });
 
+  it("shows a compact footer: provider, short model, effort size, and verbosity behind an eye", async () => {
+    mockInvoke(
+      routes({
+        agent_session_list: [summary({ effort: "medium" })],
+        agent_session_transcript: [
+          { seq: 1, event: { type: "started", agentSessionId: "cli-1", model: "claude-opus-5-5" } },
+          ...transcript.map((e) => ({ ...e, seq: e.seq + 1 })),
+        ],
+      }),
+    );
+    render(page());
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    expect(await screen.findByText("Claude · Opus 5.5 · M")).toBeTruthy();
+
+    // The verbosity picker shows only its icon; its value is in the menu alone.
+    const verbosity = screen.getByRole("combobox", { name: "Verbosity" }) as HTMLSelectElement;
+    expect(verbosity.value).toBe("all");
+    const shown = screen.queryAllByText("All messages").filter((el) => el.tagName !== "OPTION");
+    expect(shown).toHaveLength(0);
+    fireEvent.change(verbosity, { target: { value: "hideTools" } });
+    expect(localStorage.getItem("automatic.agentSessions.verbosity")).toContain("hideTools");
+  });
+
   it("shows why a resume failed and lets the user try again", async () => {
     mockInvoke(
       routes({
