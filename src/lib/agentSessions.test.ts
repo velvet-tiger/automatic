@@ -37,6 +37,8 @@ import {
   modeToneClass,
   PERMISSION_MODES,
   savedChoice,
+  saveMode,
+  savedMode,
   savedVerbosity,
   saveVerbosity,
   newFeed,
@@ -419,6 +421,26 @@ describe("permission modes", () => {
     expect(modeToneClass("auto")).toBe("text-warning");
     expect(modeToneClass("allowAll")).toBe("text-danger");
     expect(modeToneClass("ask")).toBe("");
+  });
+
+  it("remembers the last mode for each project, but never Allow all", () => {
+    localStorage.clear();
+    expect(savedMode("key-app")).toBe("ask");
+    saveMode("key-app", "acceptEdits");
+    saveMode("key-site", "plan");
+    expect(savedMode("key-app")).toBe("acceptEdits");
+    expect(savedMode("key-site")).toBe("plan");
+    // Allow all keeps the mode saved before it.
+    saveMode("key-app", "allowAll");
+    expect(savedMode("key-app")).toBe("acceptEdits");
+  });
+
+  it("starts in Ask when the saved mode is unknown or Allow all", () => {
+    localStorage.clear();
+    localStorage.setItem("automatic.agentSessions.mode.key-app", "yolo");
+    expect(savedMode("key-app")).toBe("ask");
+    localStorage.setItem("automatic.agentSessions.mode.key-app", "allowAll");
+    expect(savedMode("key-app")).toBe("ask");
   });
 });
 

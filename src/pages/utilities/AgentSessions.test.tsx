@@ -424,6 +424,40 @@ describe("AgentSessions", () => {
     expect(callsTo("agent_session_start")[0][1]).toMatchObject({ permissionMode: "allowAll" });
   });
 
+  it("starts a new chat in the mode last picked in its project", async () => {
+    const trusted = { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] };
+    mockInvoke(
+      routes({
+        get_project_summaries: [
+          { name: "App", local_key: "key-app", directory: "/work/app" },
+          { name: "Site", local_key: "key-site", directory: "/work/site" },
+        ],
+        agent_session_folder_trust: trusted,
+        agent_session_start: SESSION_ID,
+        agent_session_prompt: null,
+      }),
+    );
+    localStorage.setItem("automatic.agentSessions.mode.key-app", "acceptEdits");
+    render(page());
+    const picker = (await screen.findByRole("combobox", { name: "Permission mode" })) as HTMLSelectElement;
+    await screen.findByRole("option", { name: "Site" });
+    expect(picker.value).toBe("acceptEdits");
+
+    // Another project has its own mode.
+    const project = screen.getByRole("combobox", { name: "Project" }) as HTMLSelectElement;
+    fireEvent.change(project, { target: { value: "key-site" } });
+    await waitFor(() => expect(picker.value).toBe("ask"));
+    fireEvent.change(picker, { target: { value: "plan" } });
+    await waitFor(() => expect(picker.value).toBe("plan"));
+    expect(localStorage.getItem("automatic.agentSessions.mode.key-site")).toBe("plan");
+
+    fireEvent.change(project, { target: { value: "key-app" } });
+    await waitFor(() => expect(picker.value).toBe("acceptEdits"));
+    typeAndSend("Hello");
+    await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
+    expect(callsTo("agent_session_start")[0][1]).toMatchObject({ project: "key-app", permissionMode: "acceptEdits" });
+  });
+
   it("changes a running session's mode, asking once before Allow all", async () => {
     const running: SavedEvent[] = [
       { seq: 1, event: { type: "userPrompt", text: "Fix the build" } },
@@ -450,12 +484,16 @@ describe("AgentSessions", () => {
     await waitFor(() => expect(callsTo("agent_session_set_permission_mode")).toHaveLength(1));
     expect(callsTo("agent_session_set_permission_mode")[0][1]).toEqual({ sessionId: SESSION_ID, mode: "plan" });
     expect(ask).not.toHaveBeenCalled();
+    // The next new chat in the project starts in the picked mode.
+    await waitFor(() => expect(localStorage.getItem("automatic.agentSessions.mode.key-app")).toBe("plan"));
 
     fireEvent.change(picker, { target: { value: "allowAll" } });
     await waitFor(() => expect(callsTo("agent_session_set_permission_mode")).toHaveLength(2));
     fireEvent.change(picker, { target: { value: "allowAll" } });
     await waitFor(() => expect(callsTo("agent_session_set_permission_mode")).toHaveLength(3));
     expect(ask).toHaveBeenCalledTimes(1);
+    // Allow all is never carried over to a new chat.
+    expect(localStorage.getItem("automatic.agentSessions.mode.key-app")).toBe("plan");
   });
 
   it("shows a question under Needs you and sends the answers, or skips it", async () => {
