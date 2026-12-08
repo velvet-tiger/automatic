@@ -298,6 +298,63 @@ export function saveChoice(agent: AgentId, choice: ModelChoice): void {
   }
 }
 
+/**
+ * How much of a session's conversation to show. A display preference only:
+ * the agent and the saved transcript are the same in every setting.
+ */
+export type Verbosity = "all" | "hideTools";
+
+export const VERBOSITIES: readonly Verbosity[] = ["all", "hideTools"];
+
+export const DEFAULT_VERBOSITY: Verbosity = "all";
+
+/** The picker label for `verbosity`. */
+export function verbosityLabel(verbosity: Verbosity): string {
+  switch (verbosity) {
+    case "all":
+      return "All messages";
+    case "hideTools":
+      return "Hide tool calls";
+  }
+}
+
+/**
+ * Whether to draw `entry` at `verbosity`. Hiding tool calls hides failed
+ * ones too: the agent's reply explains a failure. Permission requests are
+ * not entries, so a pending request always shows.
+ */
+export function isEntryVisible(entry: TranscriptEntry, verbosity: Verbosity): boolean {
+  return verbosity === "all" || entry.kind !== "tool";
+}
+
+const VERBOSITY_KEY = "automatic.agentSessions.verbosity";
+
+/** The verbosity last chosen in any session, or the default. */
+export function savedVerbosity(): Verbosity {
+  try {
+    const raw = localStorage.getItem(VERBOSITY_KEY);
+    const known = VERBOSITIES.find((v) => v === raw);
+    if (raw !== null && known === undefined) {
+      console.warn("[agent-sessions] ignored an unknown saved verbosity", raw);
+    }
+    return known ?? DEFAULT_VERBOSITY;
+  } catch (e: unknown) {
+    // Storage can be unavailable. The default shows everything, so nothing
+    // is hidden by mistake.
+    console.warn("[agent-sessions] could not read the saved verbosity", e);
+    return DEFAULT_VERBOSITY;
+  }
+}
+
+/** Remember the verbosity for every session. */
+export function saveVerbosity(verbosity: Verbosity): void {
+  try {
+    localStorage.setItem(VERBOSITY_KEY, verbosity);
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not save the verbosity", e);
+  }
+}
+
 export function sendPrompt(sessionId: string, text: string): Promise<void> {
   return invoke<void>("agent_session_prompt", { sessionId, text });
 }
