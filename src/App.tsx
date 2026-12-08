@@ -49,6 +49,7 @@ import SettingsFileBanner from "./components/SettingsFileBanner";
 import WhatsNewModal from "./components/WhatsNewModal";
 import RemoteInstallDialog from "./components/RemoteInstallDialog";
 import WorkspaceSidebar from "./components/WorkspaceSidebar";
+import ColumnResizeHandle from "./components/ColumnResizeHandle";
 import Featured from "./pages/community/Featured";
 import DevServersOverview from "./plugins/dev-servers/DevServersOverview";
 import MaildevOverview from "./plugins/maildev/MaildevOverview";
@@ -57,6 +58,8 @@ import { ClipboardList, Code, Server, ServerCog, LayoutTemplate, Bot, Layers, Bo
 import { flag } from "./lib/flags";
 import { useAgentSessionsEnabled } from "./lib/agentSessionsSetting";
 import { migrateSavedSection, migrateSavedTab, migrateSidebarStates } from "./lib/savedNavigation";
+import { clampProjectWidth, clampSidebarWidth } from "./lib/sessionColumns";
+import { useSessionColumnWidths } from "./lib/useSessionColumnWidths";
 import { DEFAULT_TAB, SECTION_LABELS, knownTabs, sectionForTab, shownSections, type Section } from "./lib/sections";
 import CloudSync from "./pages/CloudSync";
 import graphLogo from "../logos/graph_5.svg";
@@ -179,6 +182,11 @@ function App() {
   const sidebarCollapsed = sidebarBySection[activeSection] ?? false;
   /** The Workspace sidebar holds two columns: projects, then sessions. */
   const sessionsTwoColumn = agentSessionsEnabled === true && activeSection === "sessions";
+  const sidebarHidden = sidebarCollapsed || activeTab === "settings" || activeTab === "sync";
+  /** The two Workspace dividers, and whether a drag is in progress. */
+  const [columnWidths, setColumnWidths] = useSessionColumnWidths();
+  const [columnDragging, setColumnDragging] = useState(false);
+  const sessionsSidebarShown = sessionsTwoColumn && !sidebarHidden;
 
   const setSidebarCollapsed = useCallback((valueOrFn: boolean | ((prev: boolean) => boolean)) => {
     setSidebarBySection((prev) => {
@@ -592,7 +600,10 @@ function App() {
       {/* ── Sidebar + Main content ────────────────────────────────────── */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
       {/* ── Sidebar ─────────────────────────────────────────────────────── */}
-      <aside className={`flex-shrink-0 bg-bg-input border-r border-border-strong/40 flex flex-col transition-all duration-200 overflow-hidden ${sidebarCollapsed || activeTab === "settings" || activeTab === "sync" ? "w-0 border-r-0" : sessionsTwoColumn ? "w-[480px]" : "w-[270px]"}`}>
+      <aside
+        className={`flex-shrink-0 bg-bg-input border-r border-border-strong/40 flex flex-col overflow-hidden ${columnDragging ? "" : "transition-all duration-200"} ${sidebarHidden ? "w-0 border-r-0" : sessionsTwoColumn ? "" : "w-[270px]"}`}
+        style={sessionsSidebarShown ? { width: columnWidths.sidebar } : undefined}
+      >
 
         {/* Section-specific navigation */}
         <nav className={`flex-1 min-h-0 flex flex-col ${sessionsTwoColumn ? "" : "overflow-y-auto py-3 px-3 custom-scrollbar"}`}>
@@ -612,9 +623,16 @@ function App() {
           {/* ── Workspace sidebar: projects column, then agent sessions ──── */}
           {agentSessionsEnabled === true && activeSection === "sessions" && (
             <div className="flex flex-1 min-h-0">
-              <div className="w-[210px] shrink-0 overflow-y-auto custom-scrollbar border-r border-border-strong/40 py-3 px-3">
+              <div className="shrink-0 overflow-y-auto custom-scrollbar border-r border-border-strong/40 py-3 px-3" style={{ width: columnWidths.projects }}>
                 <ProjectColumn onShowSessions={() => handleTabClick("agent-sessions")} />
               </div>
+              <ColumnResizeHandle
+                label="Resize the project column"
+                width={columnWidths.projects}
+                clamp={(width) => clampProjectWidth(width, columnWidths.sidebar)}
+                onChange={(projects) => setColumnWidths((prev) => ({ ...prev, projects }))}
+                onDragChange={setColumnDragging}
+              />
               <div className="flex-1 min-w-0 overflow-y-auto custom-scrollbar py-3 px-3">
                 <SessionList onShowSessions={() => handleTabClick("agent-sessions")} />
               </div>
@@ -691,6 +709,16 @@ function App() {
           </div>
         </div>
       </aside>
+
+      {sessionsSidebarShown && (
+        <ColumnResizeHandle
+          label="Resize the sessions sidebar"
+          width={columnWidths.sidebar}
+          clamp={(width) => clampSidebarWidth(width, columnWidths.projects, window.innerWidth)}
+          onChange={(sidebar) => setColumnWidths((prev) => ({ ...prev, sidebar }))}
+          onDragChange={setColumnDragging}
+        />
+      )}
 
       {/* ── Main Content ────────────────────────────────────────────────── */}
       <main className="flex-1 flex flex-col min-w-0">
