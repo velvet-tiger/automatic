@@ -61,6 +61,7 @@ import {
   type SessionEvent,
   type SessionView,
   type TranscriptEntry,
+  cliDefaultChoice,
 } from "./agentSessions";
 
 function replay(events: SessionEvent[], start: SessionView = EMPTY_SESSION): SessionView {
@@ -411,9 +412,9 @@ describe("whenLabel", () => {
 });
 
 describe("model choice", () => {
-  const opus: ModelOption = { id: "opus", label: "Opus", efforts: ["low", "high"], isDefault: false };
-  const haiku: ModelOption = { id: "haiku", label: "Haiku", efforts: ["low"], isDefault: false };
-  const gpt: ModelOption = { id: "gpt", label: "GPT", efforts: ["ultra"], isDefault: true };
+  const opus: ModelOption = { id: "opus", label: "Opus", efforts: ["low", "high"], isDefault: false, defaultEffort: null };
+  const haiku: ModelOption = { id: "haiku", label: "Haiku", efforts: ["low"], isDefault: false, defaultEffort: null };
+  const gpt: ModelOption = { id: "gpt", label: "GPT", efforts: ["ultra"], isDefault: true, defaultEffort: null };
 
   it("offers the chosen model's efforts, or the default model's", () => {
     expect(effortsFor([opus, haiku], "opus")).toEqual(["low", "high"]);
@@ -462,8 +463,8 @@ describe("model choice", () => {
 
   it("gives a picked model its own effort in the project, not the previous model's", () => {
     localStorage.clear();
-    const opusFull: ModelOption = { id: "opus", label: "Opus", efforts: ["medium", "xhigh"], isDefault: false };
-    const haikuFull: ModelOption = { id: "haiku", label: "Haiku", efforts: ["low", "xhigh"], isDefault: false };
+    const opusFull: ModelOption = { id: "opus", label: "Opus", efforts: ["medium", "xhigh"], isDefault: false, defaultEffort: null };
+    const haikuFull: ModelOption = { id: "haiku", label: "Haiku", efforts: ["low", "xhigh"], isDefault: false, defaultEffort: null };
     const models = [opusFull, haikuFull];
 
     // A model's first use in a project starts at Default effort.
@@ -481,8 +482,8 @@ describe("model choice", () => {
 
   it("starts a chat on the project's last model with that model's effort", () => {
     localStorage.clear();
-    const opusFull: ModelOption = { id: "opus", label: "Opus", efforts: ["medium", "xhigh"], isDefault: false };
-    const haikuFull: ModelOption = { id: "haiku", label: "Haiku", efforts: ["low", "xhigh"], isDefault: false };
+    const opusFull: ModelOption = { id: "opus", label: "Opus", efforts: ["medium", "xhigh"], isDefault: false, defaultEffort: null };
+    const haikuFull: ModelOption = { id: "haiku", label: "Haiku", efforts: ["low", "xhigh"], isDefault: false, defaultEffort: null };
     const models = [opusFull, haikuFull];
     saveEffort("key-app", "claude", "opus", "medium");
     saveEffort("key-app", "claude", "haiku", "xhigh");
@@ -785,3 +786,24 @@ describe("model switch confirmation", () => {
 function bare(usedTokens: number, maxTokens: number): ContextUsage {
   return { usedTokens, maxTokens, parts: [], autoCompactAt: null };
 }
+
+describe("the CLI's default choice", () => {
+  const sol: ModelOption = { id: "sol", label: "Sol", efforts: ["low", "medium"], isDefault: true, defaultEffort: "medium" };
+  const astra: ModelOption = { id: "astra", label: "Astra", efforts: ["high"], isDefault: false, defaultEffort: "high" };
+  const opus: ModelOption = { id: "opus", label: "Opus", efforts: ["low", "high"], isDefault: false, defaultEffort: null };
+  const none = { model: null, effort: null };
+
+  it("prefers the settings, then the marked default, then the last reported model", () => {
+    expect(cliDefaultChoice([opus], { model: "sonnet", effort: "high" }, "claude-opus-5-5", null)).toEqual({
+      model: "sonnet",
+      effort: "high",
+    });
+    expect(cliDefaultChoice([sol, astra], none, "astra", null)).toEqual({ model: "sol", effort: "medium" });
+    expect(cliDefaultChoice([opus], none, "claude-opus-5-5", null)).toEqual({ model: "claude-opus-5-5", effort: null });
+    expect(cliDefaultChoice([opus], none, null, null)).toEqual(none);
+  });
+
+  it("takes the default effort of the chosen model", () => {
+    expect(cliDefaultChoice([sol, astra], none, null, "astra")).toEqual({ model: "sol", effort: "high" });
+  });
+});

@@ -50,6 +50,7 @@ const model = (id: string, label: string, efforts: string[], isDefault = false):
   label,
   efforts,
   isDefault,
+  defaultEffort: null,
 });
 
 const CLAUDE_MODELS = [model("opus", "Opus", ["low", "high", "xhigh"]), model("haiku", "Haiku", ["low", "high", "xhigh"])];

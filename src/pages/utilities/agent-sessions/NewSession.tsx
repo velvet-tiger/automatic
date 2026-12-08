@@ -3,10 +3,12 @@ import { AlertCircle, Copy, Folder, GitBranch, Loader2, RefreshCw, ShieldAlert }
 import {
   canStartWith,
   checkAttachments,
+  cliDefaultChoice,
   createWorktree,
   defaultWorktreeBranch,
   fitChoice,
   folderTrust,
+  lastDefaultModel,
   listModels,
   choiceForModel,
   saveEffort,
@@ -16,7 +18,9 @@ import {
   startingChoice,
   sendPrompt,
   PROMPT_PENDING_NOTICE,
+  providerLabel,
   settingFiles,
+  settingsDefaultChoice,
   settingLabel,
   sortTrustSettings,
   startSession,
@@ -46,6 +50,11 @@ const WHERE_OPTIONS: { value: Where; label: string }[] = [
   { value: "worktree", label: "New worktree" },
 ];
 
+/** The short text the context line shows for each place. */
+const WHERE_SHORT: Record<Where, string> = { project: "Local", worktree: "Worktree" };
+
+const NO_CHOICE: ModelChoice = { model: null, effort: null };
+
 export interface ProjectOption {
   /** local_key, or the name before a key exists. */
   key: string;
@@ -66,7 +75,9 @@ export interface ProjectOption {
  * each model keeps its own effort there. Until the agent's model list
  * arrives, and if it cannot be read, both stay on the CLI's default. The
  * permission mode starts as the last one picked in the project, or Ask.
- * Allow all is never carried over.
+ * Allow all is never carried over. With no model or effort chosen, the
+ * footer names the ones the CLI will use, where its settings, its model list
+ * or the last session in the project tell.
  *
  * "Where" can run the session in a new git worktree instead of the project
  * folder. The worktree is made on the first message, on the branch named
@@ -108,6 +119,8 @@ export default function NewSession({
   const [branch, setBranch] = useState("");
   /** The worktree made for this chat, once made. */
   const [worktree, setWorktree] = useState<SessionWorktree | null>(null);
+  /** What the agent's settings name for the project, by project and agent. */
+  const [settingsDefaults, setSettingsDefaults] = useState<Record<string, ModelChoice>>({});
 
   useEffect(() => {
     if (preferredProject !== null) setProject(preferredProject);
@@ -144,6 +157,28 @@ export default function NewSession({
     saveModel(chosenProject, agent, fitted.model);
     saveEffort(chosenProject, agent, fitted.model, fitted.effort);
   };
+
+  useEffect(() => {
+    if (chosenProject === "" || settingsDefaults[choiceKey] !== undefined) return;
+    let current = true;
+    settingsDefaultChoice(chosenProject, agent)
+      .then((found) => {
+        if (current) setSettingsDefaults((d) => ({ ...d, [choiceKey]: found }));
+      })
+      .catch((e: unknown) => {
+        // The footer then says "Default", which is still true.
+        console.warn(`[agent-sessions] could not read the ${agent} settings`, e);
+      });
+    return () => {
+      current = false;
+    };
+  }, [chosenProject, agent, choiceKey, settingsDefaults]);
+  const cliDefault = cliDefaultChoice(
+    agentModels,
+    settingsDefaults[choiceKey] ?? NO_CHOICE,
+    lastDefaultModel(chosenProject, agent),
+    choice.model,
+  );
 
   const mode = modes[chosenProject] ?? savedMode(chosenProject);
   const pickMode = (next: PermissionMode) => {
@@ -280,6 +315,31 @@ export default function NewSession({
             </div>
           )}
 
+          <div className="flex items-center gap-1 min-w-0 text-[12px] text-text-muted">
+            {projects.length === 0 ? (
+              <span className="px-1.5 py-1">No projects with a folder</span>
+            ) : (
+              <FooterSelect
+                label="Project"
+                icon={<Folder size={13} className="shrink-0" />}
+                value={chosenProject}
+                options={projects.map((p) => ({ value: p.key, label: p.name }))}
+                onChange={chooseProject}
+                disabled={locked}
+              />
+            )}
+            <FooterSelect
+              label="Where"
+              icon={<GitBranch size={13} className="shrink-0" />}
+              value={where}
+              display={WHERE_SHORT[where]}
+              options={WHERE_OPTIONS}
+              onChange={chooseWhere}
+              disabled={locked}
+              className="shrink-0"
+            />
+          </div>
+
           {inWorktree && (
             <label className="flex items-center gap-2 rounded-md border border-border-strong/40 bg-bg-input px-3 py-2 text-[12px]">
               <GitBranch size={13} className="shrink-0 text-text-muted" />
@@ -312,35 +372,21 @@ export default function NewSession({
             onRemoveAttachment={
               locked ? undefined : (path) => setAttachments((current) => current.filter((a) => a.path !== path))
             }
-            left={
-              projects.length === 0 ? (
-                <span className="px-1.5 py-1">No projects with a folder</span>
-              ) : (
-                <FooterSelect
-                  label="Project"
-                  icon={<Folder size={13} className="shrink-0" />}
-                  value={chosenProject}
-                  options={projects.map((p) => ({ value: p.key, label: p.name }))}
-                  onChange={chooseProject}
-                  disabled={locked}
-                />
-              )
-            }
             right={
               <>
-                <FooterSelect
-                  label="Where"
-                  icon={<GitBranch size={13} className="shrink-0" />}
-                  value={where}
-                  options={WHERE_OPTIONS}
-                  onChange={chooseWhere}
-                  disabled={locked}
-                />
                 <ModeSelect value={mode} onChange={pickMode} disabled={locked} />
-                <ChoiceSelect models={agentModels} value={choice} onChange={choose} disabled={locked} />
+                <ChoiceSelect
+                  models={agentModels}
+                  value={choice}
+                  onChange={choose}
+                  disabled={locked}
+                  reportedModel={cliDefault.model}
+                  defaultEffort={cliDefault.effort}
+                />
                 <FooterSelect
                   label="Agent"
                   value={agent}
+                  display={providerLabel(agent)}
                   options={agents.map((a) => ({ value: a.agent, label: a.label }))}
                   onChange={setAgent}
                   disabled={locked}

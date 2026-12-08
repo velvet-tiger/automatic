@@ -56,7 +56,8 @@ export default function ModeSelect({
       options={PERMISSION_MODES.map((m) => ({ value: m, label: modeLabel(m) }))}
       onChange={(mode) => void pick(mode)}
       disabled={disabled}
-      className={modeToneClass(value)}
+      // The mode is short and its colour carries meaning, so it never truncates.
+      className={`shrink-0 ${modeToneClass(value)}`}
     />
   );
 }

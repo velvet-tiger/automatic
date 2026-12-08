@@ -71,6 +71,9 @@ pub struct ModelOption {
     pub efforts: Vec<String>,
     /// The CLI uses this model when none is chosen.
     pub is_default: bool,
+    /// The effort the CLI uses with this model when none is chosen. `None`
+    /// when the CLI does not say.
+    pub default_effort: Option<String>,
 }
 
 /// The models offered for Claude Code.
@@ -83,6 +86,7 @@ pub fn claude_models() -> Vec<ModelOption> {
             efforts: CLAUDE_EFFORTS.iter().map(|e| e.to_string()).collect(),
             // Claude Code's default depends on the user's plan and settings.
             is_default: false,
+            default_effort: None,
         })
         .collect()
 }
@@ -100,7 +104,7 @@ pub fn codex_models(result: &Value) -> Vec<ModelOption> {
             let id = m.get("model").or_else(|| m.get("id")).and_then(Value::as_str)?;
             check_name("model", id).ok()?;
             let label = m.get("displayName").and_then(Value::as_str).unwrap_or(id);
-            let efforts = m
+            let efforts: Vec<String> = m
                 .get("supportedReasoningEfforts")
                 .and_then(Value::as_array)
                 .map(|list| {
@@ -111,11 +115,17 @@ pub fn codex_models(result: &Value) -> Vec<ModelOption> {
                         .collect()
                 })
                 .unwrap_or_default();
+            let default_effort = m
+                .get("defaultReasoningEffort")
+                .and_then(Value::as_str)
+                .filter(|e| efforts.iter().any(|known| known == e))
+                .map(str::to_string);
             Some(ModelOption {
                 id: id.to_string(),
                 label: label.to_string(),
                 efforts,
                 is_default: m.get("isDefault").and_then(Value::as_bool).unwrap_or(false),
+                default_effort,
             })
         })
         .collect()
@@ -167,15 +177,28 @@ mod tests {
     fn reads_visible_codex_models_and_their_efforts() {
         let result = json!({ "data": [
             { "id": "a", "model": "gpt-a", "displayName": "GPT A", "hidden": false, "isDefault": true,
+              "defaultReasoningEffort": "low",
               "supportedReasoningEfforts": [
                   { "reasoningEffort": "low", "description": "" },
                   { "reasoningEffort": "-x", "description": "" } ] },
             { "id": "b", "model": "gpt-b", "displayName": "GPT B", "hidden": true, "supportedReasoningEfforts": [] },
-            { "id": "c", "model": "--bad", "displayName": "Bad", "hidden": false, "supportedReasoningEfforts": [] }
+            { "id": "c", "model": "--bad", "displayName": "Bad", "hidden": false, "supportedReasoningEfforts": [] },
+            { "id": "d", "model": "gpt-d", "displayName": "GPT D", "hidden": false, "defaultReasoningEffort": "-x",
+              "supportedReasoningEfforts": [] }
         ], "nextCursor": null });
         assert_eq!(
             codex_models(&result),
-            vec![ModelOption { id: "gpt-a".into(), label: "GPT A".into(), efforts: vec!["low".into()], is_default: true }]
+            vec![
+                ModelOption {
+                    id: "gpt-a".into(),
+                    label: "GPT A".into(),
+                    efforts: vec!["low".into()],
+                    is_default: true,
+                    default_effort: Some("low".into()),
+                },
+                // A default effort the model does not list is dropped.
+                ModelOption { id: "gpt-d".into(), label: "GPT D".into(), efforts: vec![], is_default: false, default_effort: None },
+            ]
         );
         assert!(codex_models(&json!({})).is_empty());
     }

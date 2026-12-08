@@ -538,6 +538,8 @@ export interface ModelOption {
   efforts: string[];
   /** The CLI uses this model when none is chosen. */
   isDefault: boolean;
+  /** The effort the CLI uses with this model when none is chosen, if it says. */
+  defaultEffort: string | null;
 }
 
 /** The model and effort for a new session. Null keeps the CLI's own setting. */
@@ -567,6 +569,14 @@ export function trustFolder(project: string, fingerprint: string): Promise<void>
 /** The models `agent` offers, with the effort levels each accepts. */
 export function listModels(agent: AgentId): Promise<ModelOption[]> {
   return invoke<ModelOption[]>("agent_session_models", { agent });
+}
+
+/**
+ * The model and effort `agent`'s settings name for `project`'s folder, used
+ * when a session chooses none. Null where the settings name nothing.
+ */
+export function settingsDefaultChoice(project: string, agent: AgentId): Promise<ModelChoice> {
+  return invoke<ModelChoice>("agent_session_default_choice", { project, agent });
 }
 
 /** A git worktree Automatic made for a session. Mirrors `SessionWorktree`. */
@@ -752,6 +762,54 @@ export function saveModel(project: string, agent: AgentId, model: string | null)
   } catch (e: unknown) {
     console.warn("[agent-sessions] could not save the model", e);
   }
+}
+
+const LAST_DEFAULT_MODEL_KEY = "automatic.agentSessions.lastDefaultModel";
+
+function lastDefaultModelKey(project: string, agent: AgentId): string {
+  return `${LAST_DEFAULT_MODEL_KEY}:${JSON.stringify([project, agent])}`;
+}
+
+/**
+ * The model `agent` last reported in `project` for a session started with
+ * no model chosen, or null. It is kept per project because a project's own
+ * settings can name a model.
+ */
+export function lastDefaultModel(project: string, agent: AgentId): string | null {
+  try {
+    return localStorage.getItem(lastDefaultModelKey(project, agent));
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not read the last default model", e);
+    return null;
+  }
+}
+
+/** Remember the model `agent` reported in `project` for a session with no model chosen. */
+export function saveLastDefaultModel(project: string, agent: AgentId, model: string): void {
+  try {
+    localStorage.setItem(lastDefaultModelKey(project, agent), model);
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not save the last default model", e);
+  }
+}
+
+/**
+ * The model and effort the CLI will use when a session chooses none, as far
+ * as Automatic can tell. The model comes from the settings, else the model
+ * the CLI marks as its default, else the model it last reported. The effort
+ * comes from the settings, else the default effort of `model`, or of the
+ * default model when `model` is null. Null where nothing says.
+ */
+export function cliDefaultChoice(
+  models: ModelOption[],
+  settings: ModelChoice,
+  lastReported: string | null,
+  model: string | null,
+): ModelChoice {
+  const defaultModel = settings.model ?? models.find((m) => m.isDefault)?.id ?? lastReported;
+  const inUse = model ?? defaultModel;
+  const effort = settings.effort ?? models.find((m) => m.id === inUse)?.defaultEffort ?? null;
+  return { model: defaultModel, effort };
 }
 
 /**
