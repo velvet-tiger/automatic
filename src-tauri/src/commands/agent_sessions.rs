@@ -12,6 +12,7 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::agent_sessions::choice::{self, ModelChoice, ModelOption};
 use crate::agent_sessions::events::SessionEvent;
+use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::model_list;
 use crate::agent_sessions::registry::{self, Emit, SessionRegistry};
 use crate::agent_sessions::session::SessionCommand;
@@ -103,6 +104,7 @@ pub async fn agent_session_models(agent: String) -> Result<Vec<ModelOption>, Str
 
 /// Start a session of `agent` in `project`'s folder and return its id.
 /// `model` and `effort` are optional; `None` keeps the CLI's own setting.
+/// `permission_mode` is how much the agent asks before it acts.
 #[tauri::command]
 pub async fn agent_session_start(
     app: AppHandle,
@@ -111,6 +113,7 @@ pub async fn agent_session_start(
     agent: String,
     model: Option<String>,
     effort: Option<String>,
+    permission_mode: PermissionMode,
 ) -> Result<String, String> {
     let kind = AgentKind::parse(&agent)?;
     let choice = ModelChoice { model, effort };
@@ -123,6 +126,7 @@ pub async fn agent_session_start(
         &project,
         &folder.to_string_lossy(),
         &choice,
+        permission_mode,
         &chrono::Utc::now().to_rfc3339(),
     );
     launch(app, &sessions, record, None).await?;
@@ -130,7 +134,8 @@ pub async fn agent_session_start(
 }
 
 /// Continue a saved session that is not running, in the same transcript,
-/// with the model and effort it started with.
+/// with the model and effort it started with and the permission mode it
+/// last ran in.
 #[tauri::command]
 pub async fn agent_session_resume(
     app: AppHandle,
@@ -164,7 +169,7 @@ async fn launch(
     // Checks the folder's trust and the CLI, then saves the record, so a
     // refused start leaves nothing behind.
     let (spec, recorder) = tauri::async_runtime::spawn_blocking(move || {
-        let spec = registry::prepare_launch(kind, Path::new(&record.folder), &trust, resume.as_deref(), &record.choice())?;
+        let spec = registry::prepare_launch(kind, Path::new(&record.folder), &trust, resume.as_deref(), &record.choice(), record.permission_mode)?;
         let last_seq = store.last_seq(&record.id)?;
         store.save_record(&record)?;
         Ok::<_, String>((spec, Recorder::new(store, record, last_seq)))
@@ -235,6 +240,17 @@ pub fn agent_session_respond_permission(
             option_id,
         },
     )
+}
+
+/// Change a running session's permission mode. A `modeChanged` event
+/// follows once the agent has taken the change.
+#[tauri::command]
+pub fn agent_session_set_permission_mode(
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+    mode: PermissionMode,
+) -> Result<(), String> {
+    sessions.send(&session_id, SessionCommand::SetMode(mode))
 }
 
 /// End a session. Its `exited` event follows once the CLI has stopped.

@@ -13,6 +13,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use super::choice::{codex_models, ModelChoice, ModelOption};
 use super::codex::codex_args;
 use super::launch::{self, LaunchSpec, REMOVED_ENV};
+use super::mode::PermissionMode;
 
 /// How long the whole exchange may take.
 const LIST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -29,6 +30,8 @@ pub async fn read_codex_models(program: PathBuf) -> Result<Vec<ModelOption>, Str
         removed_env: REMOVED_ENV,
         resume: None,
         choice: ModelChoice::default(),
+        // Unused: listing models starts no thread.
+        mode: PermissionMode::Ask,
     };
     let mut child = launch::spawn_cli(&spec)?;
     let pid = child.id();

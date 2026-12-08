@@ -11,6 +11,7 @@ use tokio::sync::mpsc;
 
 use super::events::SessionEvent;
 use super::jsonl::{write_json, JsonLineReader, Line};
+use super::mode::PermissionMode;
 
 /// What a protocol wants done after handling an input: events for the GUI
 /// and messages for the CLI, in order.
@@ -47,6 +48,9 @@ pub trait AgentProtocol: Send {
     fn cancel(&mut self) -> Step;
     /// The user answered a permission request.
     fn respond_permission(&mut self, request_id: &str, option_id: &str) -> Result<Step, String>;
+    /// The user picked a permission mode. The protocol reports the change
+    /// with [`SessionEvent::ModeChanged`] once it takes effect.
+    fn set_mode(&mut self, mode: PermissionMode) -> Step;
     /// The CLI sent a message.
     fn on_message(&mut self, message: &Value) -> Step;
 }
@@ -57,6 +61,7 @@ pub enum SessionCommand {
     Prompt(String),
     Cancel,
     RespondPermission { request_id: String, option_id: String },
+    SetMode(PermissionMode),
     /// Close the CLI's input and end the session loop.
     Stop,
 }
@@ -124,6 +129,7 @@ where
                     Some(SessionCommand::RespondPermission { request_id, option_id }) => {
                         protocol.respond_permission(&request_id, &option_id)
                     }
+                    Some(SessionCommand::SetMode(mode)) => Ok(protocol.set_mode(mode)),
                     Some(SessionCommand::Stop) | None => return SessionEnd::Stopped,
                 };
                 let step = step.unwrap_or_else(|message| Step::event(SessionEvent::Error { message }));
@@ -286,5 +292,49 @@ mod tests {
         drop(theirs);
         assert_eq!(end, SessionEnd::Stopped);
         assert!(matches!(events.lock().unwrap().as_slice(), [SessionEvent::Error { .. }]));
+    }
+
+    #[tokio::test]
+    async fn a_mode_change_reaches_the_cli_and_comes_back_as_an_event() {
+        let (ours, theirs) = duplex(64 * 1024);
+        // A scripted Claude that confirms one mode change.
+        let cli = tokio::spawn(async move {
+            let (read, mut write) = split(theirs);
+            let mut lines = JsonLineReader::new(read);
+            assert_eq!(next_json(&mut lines).await["request"]["subtype"], "initialize");
+            let request = next_json(&mut lines).await;
+            write_json(&mut write, &json!({ "type": "control_response", "response": { "subtype": "success",
+                "request_id": request["request_id"], "response": { "mode": "acceptEdits" } } }))
+                .await
+                .unwrap();
+            assert_eq!(lines.next().await.unwrap(), None);
+            request
+        });
+        let (read, write) = split(ours);
+        let (commands, receiver) = mpsc::channel(4);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&events);
+        let gui = Arc::clone(&events);
+        let driver = tokio::spawn(async move {
+            commands.send(SessionCommand::SetMode(PermissionMode::AcceptEdits)).await.unwrap();
+            while !gui.lock().unwrap().iter().any(|e| matches!(e, SessionEvent::ModeChanged { .. })) {
+                tokio::task::yield_now().await;
+            }
+            commands.send(SessionCommand::Stop).await.unwrap();
+        });
+
+        let end = run_session(ClaudeProtocol::new(), read, write, receiver, move |e| {
+            seen.lock().unwrap().push(e)
+        })
+        .await;
+        driver.await.unwrap();
+        let request = cli.await.unwrap();
+
+        assert_eq!(end, SessionEnd::Stopped);
+        assert_eq!(request["request"], json!({ "subtype": "set_permission_mode", "mode": "acceptEdits" }));
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![SessionEvent::ModeChanged { mode: PermissionMode::AcceptEdits, next_turn: false }]
+        );
     }
 }

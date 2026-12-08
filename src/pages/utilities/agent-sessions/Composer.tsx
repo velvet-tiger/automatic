@@ -111,6 +111,7 @@ export function FooterSelect<T extends string>({
   options,
   onChange,
   disabled = false,
+  className = "",
 }: {
   /** Accessible name, such as "Project". */
   label: string;
@@ -119,9 +120,13 @@ export function FooterSelect<T extends string>({
   options: { value: T; label: string }[];
   onChange: (value: T) => void;
   disabled?: boolean;
+  /** Extra classes, such as a text colour. */
+  className?: string;
 }) {
   return (
-    <label className="relative flex items-center gap-1.5 px-1.5 py-1 rounded-md hover:bg-surface-hover hover:text-text-base transition-colors min-w-0">
+    <label
+      className={`relative flex items-center gap-1.5 px-1.5 py-1 rounded-md hover:bg-surface-hover hover:text-text-base transition-colors min-w-0 ${className}`}
+    >
       {icon}
       <select
         aria-label={label}

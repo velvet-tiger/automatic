@@ -13,6 +13,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
 
 use super::choice::ModelChoice;
+use super::mode::PermissionMode;
 use super::claude::ClaudeProtocol;
 use super::codex::CodexProtocol;
 use super::events::SessionEvent;
@@ -34,7 +35,7 @@ const STDERR_DRAIN: Duration = Duration::from_secs(1);
 const STDERR_TAIL: usize = 20;
 
 /// The launch for a session of `kind` in `project_dir`, with the model and
-/// effort in `choice`. Blocks.
+/// effort in `choice` and the permission `mode`. Blocks.
 ///
 /// Refuses a folder the user has not trusted in `trust`: the CLI would
 /// apply that folder's own hooks, MCP servers and permissions at once.
@@ -44,6 +45,7 @@ pub fn prepare_launch(
     trust: &TrustStore,
     resume: Option<&str>,
     choice: &ModelChoice,
+    mode: PermissionMode,
 ) -> Result<LaunchSpec, String> {
     if !project_dir.is_dir() {
         return Err(format!("The project folder '{}' does not exist", project_dir.display()));
@@ -55,7 +57,7 @@ pub fn prepare_launch(
         ));
     }
     let program = setup::ready_program(kind)?;
-    launch::launch_spec(kind, program, project_dir, resume, choice)
+    launch::launch_spec(kind, program, project_dir, resume, choice, mode)
 }
 
 /// Receives every event of every session, tagged with the session id.
@@ -101,8 +103,13 @@ impl SessionRegistry {
             return Err("This session is already running".into());
         }
         let protocol: Box<dyn AgentProtocol> = match kind {
-            AgentKind::Claude => Box::new(ClaudeProtocol::new()),
-            AgentKind::Codex => Box::new(CodexProtocol::new(spec.cwd.clone(), spec.resume.clone(), spec.choice.clone())),
+            AgentKind::Claude => Box::new(ClaudeProtocol::with_mode(spec.mode)),
+            AgentKind::Codex => Box::new(CodexProtocol::new(
+                spec.cwd.clone(),
+                spec.resume.clone(),
+                spec.choice.clone(),
+                spec.mode,
+            )),
         };
 
         let mut child = launch::spawn_cli(spec)?;
@@ -202,6 +209,9 @@ impl AgentProtocol for Box<dyn AgentProtocol> {
     fn respond_permission(&mut self, request_id: &str, option_id: &str) -> Result<super::session::Step, String> {
         (**self).respond_permission(request_id, option_id)
     }
+    fn set_mode(&mut self, mode: PermissionMode) -> super::session::Step {
+        (**self).set_mode(mode)
+    }
     fn on_message(&mut self, message: &serde_json::Value) -> super::session::Step {
         (**self).on_message(message)
     }
@@ -258,7 +268,7 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         let trust = TrustStore::at(data.path().join("trusted-folders.json"));
-        let err = prepare_launch(AgentKind::Claude, project.path(), &trust, None, &ModelChoice::default()).unwrap_err();
+        let err = prepare_launch(AgentKind::Claude, project.path(), &trust, None, &ModelChoice::default(), PermissionMode::Ask).unwrap_err();
         assert!(err.contains("Trust the folder"), "{}", err);
     }
 
@@ -273,6 +283,7 @@ mod tests {
             removed_env: &[],
             resume: None,
             choice: ModelChoice::default(),
+            mode: PermissionMode::Ask,
         };
         let sink: EventSink = Arc::new(|_: &str, _: SessionEvent| {});
         let registry = SessionRegistry::default();

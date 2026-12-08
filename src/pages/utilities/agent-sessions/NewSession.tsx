@@ -20,10 +20,12 @@ import {
   type FolderTrust,
   type ModelChoice,
   type ModelOption,
+  type PermissionMode,
   type RepoSetting,
   type SettingTone,
 } from "../../../lib/agentSessions";
 import Composer, { FooterSelect } from "./Composer";
+import ModeSelect from "./ModeSelect";
 
 export interface ProjectOption {
   /** local_key, or the name before a key exists. */
@@ -42,7 +44,7 @@ export interface ProjectOption {
  *
  * The model and effort start as the last ones chosen for the agent. Until
  * the agent's model list arrives, and if it cannot be read, both stay on
- * the CLI's default.
+ * the CLI's default. The permission mode starts as Ask every time.
  */
 export default function NewSession({
   agents,
@@ -69,6 +71,8 @@ export default function NewSession({
   /** Each agent's models, once read. Missing: still loading, or failed. */
   const [models, setModels] = useState<Partial<Record<AgentId, ModelOption[]>>>({});
   const [choices, setChoices] = useState<Partial<Record<AgentId, ModelChoice>>>({});
+  /** Not remembered: each new chat starts in Ask. */
+  const [mode, setMode] = useState<PermissionMode>("ask");
 
   useEffect(() => {
     if (preferredProject !== null) setProject(preferredProject);
@@ -119,7 +123,7 @@ export default function NewSession({
   /** Start the session, then send the message typed so far. */
   const startAndSend = async () => {
     const message = text.trim();
-    const id = await startSession(chosenProject, agent, choice);
+    const id = await startSession(chosenProject, agent, choice, mode);
     let sendError: string | null = null;
     try {
       await sendPrompt(id, message);
@@ -203,6 +207,7 @@ export default function NewSession({
             }
             right={
               <>
+                <ModeSelect value={mode} onChange={setMode} disabled={locked} />
                 <FooterSelect
                   label="Model"
                   icon={<Cpu size={13} className="shrink-0" />}
