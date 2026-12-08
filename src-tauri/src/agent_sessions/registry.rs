@@ -189,9 +189,19 @@ impl SessionRegistry {
             // then, so the record stays live and the transcript does not
             // say the session ended.
             let quitting = || shutting_down.load(Ordering::SeqCst);
-            if let SessionEnd::Failed(message) = &end {
+            if let SessionEnd::Failed(message) | SessionEnd::Stalled(message) = &end {
                 if !quitting() {
                     sink(&id, SessionEvent::Error { message: message.clone() });
+                }
+            }
+            // A stalled write left a cut-off line in the CLI's input, and a
+            // CLI that stopped reading may not notice its input closing.
+            // Stop it now rather than wait out the grace period. Its parse
+            // error for the cut-off line is not shown (see below).
+            let stalled = matches!(end, SessionEnd::Stalled(_));
+            if stalled {
+                if let Some(pid) = pid {
+                    launch::terminate_group(pid);
                 }
             }
             // The session has dropped the CLI's stdin, so a CLI waiting for
@@ -206,8 +216,9 @@ impl SessionRegistry {
             let _ = tokio::time::timeout(STDERR_DRAIN, stderr_task).await;
             // After a requested stop a non-zero exit is expected (Claude
             // exits 1 when its input closes mid-session), so only report
-            // the CLI's last error line when it ended by itself.
-            if end != SessionEnd::Stopped && code.is_some_and(|c| c != 0) {
+            // the CLI's last error line when it ended by itself. After a
+            // stall the CLI was stopped on purpose and its error is noise.
+            if end != SessionEnd::Stopped && !stalled && code.is_some_and(|c| c != 0) {
                 if let Some(line) = stderr_tail.lock().unwrap().back().cloned() {
                     sink(&id, SessionEvent::Error { message: line });
                 }

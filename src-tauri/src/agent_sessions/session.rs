@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::attachments::{self, Attachment};
 use super::choice::ModelChoice;
 use super::events::{Answers, AttachedFile, SessionEvent};
-use super::jsonl::{write_json, JsonLineReader, Line};
+use super::jsonl::{write_json_while_read, JsonLineReader, Line, WriteError};
 use super::mode::PermissionMode;
 
 /// What a protocol wants done after handling an input: events for the GUI
@@ -161,8 +161,10 @@ fn attached_files(attachments: &[Attachment]) -> Vec<AttachedFile> {
         .collect()
 }
 
-/// How long one write to the CLI may take before the session fails.
-const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long the CLI may go without taking any bytes of a message before
+/// the session fails. The limit is on progress, not on the whole write, so
+/// a large message to a slow CLI still arrives.
+const WRITE_STALL: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Why [`run_session`] returned.
 #[derive(Debug, PartialEq, Eq)]
@@ -173,6 +175,10 @@ pub enum SessionEnd {
     Stopped,
     /// Reading or writing failed.
     Failed(String),
+    /// The CLI stopped reading partway through a message. Its input now
+    /// ends in a cut-off line, so the caller must stop the CLI rather than
+    /// close its input and let it parse that line.
+    Stalled(String),
 }
 
 /// Drive `protocol` until the CLI's output ends or the GUI stops the
@@ -192,16 +198,16 @@ where
 {
     let mut reader = JsonLineReader::new(output);
 
-    if let Err(e) = apply(protocol.start(), &mut input, &emit).await {
-        return SessionEnd::Failed(e);
+    if let Err(end) = apply(protocol.start(), &mut input, &emit, WRITE_STALL).await {
+        return end;
     }
 
     loop {
         tokio::select! {
             line = reader.next() => match line {
                 Ok(Some(Line::Json(message))) => {
-                    if let Err(e) = apply(protocol.on_message(&message), &mut input, &emit).await {
-                        return SessionEnd::Failed(e);
+                    if let Err(end) = apply(protocol.on_message(&message), &mut input, &emit, WRITE_STALL).await {
+                        return end;
                     }
                     if let Some(reason) = protocol.take_fatal() {
                         return SessionEnd::Failed(reason);
@@ -239,15 +245,17 @@ where
                     Some(SessionCommand::Stop) | None => return SessionEnd::Stopped,
                 };
                 let step = step.unwrap_or_else(|message| Step::event(SessionEvent::Error { message }));
-                if let Err(e) = apply(step, &mut input, &emit).await {
-                    return SessionEnd::Failed(e);
+                if let Err(end) = apply(step, &mut input, &emit, WRITE_STALL).await {
+                    return end;
                 }
             }
         }
     }
 }
 
-async fn apply<W, E>(step: Step, input: &mut W, emit: &E) -> Result<(), String>
+/// Emit `step`'s events, then write its messages to the CLI. Returns how
+/// the session ends when a write fails.
+async fn apply<W, E>(step: Step, input: &mut W, emit: &E, stall: std::time::Duration) -> Result<(), SessionEnd>
 where
     W: AsyncWrite + Unpin,
     E: Fn(SessionEvent),
@@ -258,12 +266,21 @@ where
     for message in &step.send {
         // A CLI that stopped reading would otherwise block the loop, and
         // with it every command, Stop included.
-        tokio::time::timeout(WRITE_TIMEOUT, write_json(input, message))
-            .await
-            .map_err(|_| "the agent stopped reading its input".to_string())?
-            .map_err(|e| format!("could not write to the agent: {}", e))?;
+        write_json_while_read(input, message, stall).await.map_err(|e| match e {
+            WriteError::Stalled { written, total } => SessionEnd::Stalled(format!(
+                "The agent stopped reading its input partway through a {} message ({} received).",
+                kilobytes(total),
+                kilobytes(written)
+            )),
+            WriteError::Io(e) => SessionEnd::Failed(format!("could not write to the agent: {}", e)),
+        })?;
     }
     Ok(())
+}
+
+/// `bytes` as whole kilobytes, rounded up, for messages.
+fn kilobytes(bytes: usize) -> String {
+    format!("{} KB", bytes.div_ceil(1024))
 }
 
 #[cfg(test)]
@@ -271,6 +288,7 @@ mod tests {
     use super::*;
     use crate::agent_sessions::claude::ClaudeProtocol;
     use crate::agent_sessions::events::TurnStop;
+    use crate::agent_sessions::jsonl::write_json;
     use serde_json::json;
     use std::sync::{Arc, Mutex};
     use tokio::io::{duplex, split};
@@ -404,6 +422,56 @@ mod tests {
         let end = run_session(ClaudeProtocol::new(), read, write, receiver, |_| {}).await;
         // Writing `initialize` to a closed pipe fails first.
         assert!(matches!(end, SessionEnd::Failed(_) | SessionEnd::OutputClosed));
+    }
+
+    /// A Claude prompt carrying a `len`-byte base64 image, as the step
+    /// the protocol builds for it.
+    fn image_prompt(len: usize) -> Step {
+        let image = Attachment {
+            name: "shot.png".into(),
+            path: "/a/shot.png".into(),
+            image: Some(attachments::Image { media_type: "image/png", data: "A".repeat(len) }),
+        };
+        ClaudeProtocol::new().prompt("look", &[image]).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_large_image_reaches_a_slow_cli_whole() {
+        let (mut ours, theirs) = duplex(4 * 1024);
+        let step = image_prompt(512 * 1024);
+        let sent = step.send.last().unwrap().clone();
+        // The CLI takes 8 KB every 5 ms: about 330 ms in all, but never a
+        // wait near the stall limit.
+        let cli = tokio::spawn(async move {
+            let (mut read, _write) = split(theirs);
+            let mut got = Vec::new();
+            let mut buf = [0u8; 8 * 1024];
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                match tokio::io::AsyncReadExt::read(&mut read, &mut buf).await.unwrap() {
+                    0 => return got,
+                    n => got.extend_from_slice(&buf[..n]),
+                }
+            }
+        });
+        apply(step, &mut ours, &|_| {}, std::time::Duration::from_millis(100)).await.unwrap();
+        drop(ours);
+        let got = cli.await.unwrap();
+        let last = got.split(|b| *b == b'\n').rfind(|l| !l.is_empty()).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(last).unwrap(), sent);
+    }
+
+    #[tokio::test]
+    async fn a_cli_that_stops_reading_mid_message_ends_the_session_as_stalled() {
+        let (mut ours, _theirs) = duplex(4 * 1024);
+        let end = apply(image_prompt(512 * 1024), &mut ours, &|_| {}, std::time::Duration::from_millis(50))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&end, SessionEnd::Stalled(m) if m.contains("partway through a 51") && m.contains("(4 KB received)")),
+            "{:?}",
+            end
+        );
     }
 
     #[tokio::test]
