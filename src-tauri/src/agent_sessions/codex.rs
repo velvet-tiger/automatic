@@ -1757,7 +1757,10 @@ mod tests {
         assert!(step.send.is_empty());
     }
 
-    fn usage_of(events: &[SessionEvent]) -> Vec<(&Option<String>, &Option<Vec<UsageLimit>>, &Option<ContextUsage>)> {
+    /// The plan, limits and context of one `UsageUpdated` event.
+    type Usage<'a> = (&'a Option<String>, &'a Option<Vec<UsageLimit>>, &'a Option<ContextUsage>);
+
+    fn usage_of(events: &[SessionEvent]) -> Vec<Usage<'_>> {
         events
             .iter()
             .filter_map(|e| match e {
