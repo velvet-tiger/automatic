@@ -137,6 +137,48 @@ describe("AgentSessions", () => {
     expect(await screen.findByRole("button", { name: /End session/ })).toBeTruthy();
   });
 
+  it("starts in a new worktree, asking to trust it when its settings differ", async () => {
+    const worktree = {
+      folder: "/work/app/.automatic/worktrees/fix-1",
+      branch: "fix/1",
+      warnings: [],
+      trust: { folder: "/work/app/.automatic/worktrees/fix-1", trusted: false, fingerprint: "wt-fp", settings: [] },
+    };
+    mockInvoke(
+      routes({
+        agent_session_create_worktree: worktree,
+        agent_session_start: SESSION_ID,
+        agent_session_prompt: null,
+      }),
+    );
+    render(page());
+    await screen.findByRole("option", { name: "Claude Code" });
+    fireEvent.change(screen.getByRole("combobox", { name: "Where" }), { target: { value: "worktree" } });
+    const branch = screen.getByRole("textbox", { name: "New branch" }) as HTMLInputElement;
+    expect(branch.value).toMatch(/^session\/\d{8}-[0-9a-f]{4}$/);
+    fireEvent.change(branch, { target: { value: "fix/1" } });
+    typeAndSend("Fix the build");
+
+    expect(await screen.findByText("Trust this folder?")).toBeTruthy();
+    expect(callsTo("agent_session_create_worktree")[0][1]).toEqual({ project: "key-app", branch: "fix/1" });
+    // The project folder's own trust is not asked for.
+    expect(callsTo("agent_session_folder_trust")).toHaveLength(0);
+    expect(callsTo("agent_session_start")).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: /Trust and start/ }));
+    await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
+    expect(callsTo("agent_session_trust_worktree")[0][1]).toEqual({
+      project: "key-app",
+      worktree: worktree.folder,
+      fingerprint: "wt-fp",
+    });
+    expect(callsTo("agent_session_start")[0][1]).toMatchObject({
+      project: "key-app",
+      worktree: { folder: worktree.folder, branch: "fix/1" },
+    });
+    expect(callsTo("agent_session_create_worktree")).toHaveLength(1);
+  });
+
   it("starts with the chosen model and effort, and remembers them for the agent", async () => {
     const trusted = { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] };
     mockInvoke(routes({ agent_session_folder_trust: trusted, agent_session_start: SESSION_ID, agent_session_prompt: "sent" }));
@@ -152,6 +194,7 @@ describe("AgentSessions", () => {
       model: "opus",
       effort: "xhigh",
       permissionMode: "ask",
+      worktree: null,
     });
     unmount();
 
@@ -197,6 +240,7 @@ describe("AgentSessions", () => {
       model: null,
       effort: null,
       permissionMode: "ask",
+      worktree: null,
     });
   });
 

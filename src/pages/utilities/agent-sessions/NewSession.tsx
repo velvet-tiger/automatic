@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, Copy, Folder, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
+import { AlertCircle, Copy, Folder, GitBranch, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
 import {
   canStartWith,
   checkAttachments,
+  createWorktree,
+  defaultWorktreeBranch,
   fitChoice,
   folderTrust,
   listModels,
@@ -15,6 +17,7 @@ import {
   sortTrustSettings,
   startSession,
   trustFolder,
+  trustWorktree,
   type AgentId,
   type AgentSetup,
   type FolderTrust,
@@ -22,6 +25,7 @@ import {
   type ModelOption,
   type PermissionMode,
   type RepoSetting,
+  type SessionWorktree,
   type SettingTone,
 } from "../../../lib/agentSessions";
 import ChoiceSelect from "./ChoiceSelect";
@@ -29,6 +33,14 @@ import { addAttachments, type ComposerAttachment } from "./attachments";
 import Composer, { DropOverlay, FooterSelect } from "./Composer";
 import ModeSelect from "./ModeSelect";
 import { useFileDrop } from "./useFileDrop";
+
+/** Where a new session runs: the project folder, or a new git worktree of it. */
+type Where = "project" | "worktree";
+
+const WHERE_OPTIONS: { value: Where; label: string }[] = [
+  { value: "project", label: "Project folder" },
+  { value: "worktree", label: "New worktree" },
+];
 
 export interface ProjectOption {
   /** local_key, or the name before a key exists. */
@@ -49,6 +61,12 @@ export interface ProjectOption {
  * The model and effort start as the last ones chosen for the agent. Until
  * the agent's model list arrives, and if it cannot be read, both stay on
  * the CLI's default. The permission mode starts as Ask every time.
+ *
+ * "Where" can run the session in a new git worktree instead of the project
+ * folder. The worktree is made on the first message, on the branch named
+ * here. It is kept if the start fails, so sending again reuses it rather
+ * than making another. A worktree whose agent settings differ from the
+ * trusted project folder asks for trust like a new folder.
  */
 export default function NewSession({
   agents,
@@ -79,6 +97,10 @@ export default function NewSession({
   const [choices, setChoices] = useState<Partial<Record<AgentId, ModelChoice>>>({});
   /** Not remembered: each new chat starts in Ask. */
   const [mode, setMode] = useState<PermissionMode>("ask");
+  const [where, setWhere] = useState<Where>("project");
+  const [branch, setBranch] = useState("");
+  /** The worktree made for this chat, once made. */
+  const [worktree, setWorktree] = useState<SessionWorktree | null>(null);
 
   useEffect(() => {
     if (preferredProject !== null) setProject(preferredProject);
@@ -111,7 +133,27 @@ export default function NewSession({
   // A filtered project without a folder is not in `projects`; fall back.
   const chosenProject = (projects.some((p) => p.key === project) ? project : "") || projects[0]?.key || "";
   const setup = agents.find((a) => a.agent === agent);
-  const canSend = review === null && chosenProject !== "" && setup !== undefined && canStartWith(setup);
+  const inWorktree = where === "worktree";
+  const canSend =
+    review === null &&
+    chosenProject !== "" &&
+    setup !== undefined &&
+    canStartWith(setup) &&
+    (!inWorktree || branch.trim() !== "");
+
+  const chooseWhere = (next: Where) => {
+    setWhere(next);
+    if (next === "worktree" && branch === "") setBranch(defaultWorktreeBranch());
+  };
+  const chooseProject = (next: string) => {
+    setProject(next);
+    // A worktree belongs to one project.
+    setWorktree(null);
+  };
+  const chooseBranch = (next: string) => {
+    setBranch(next);
+    setWorktree(null);
+  };
 
   const run = async (action: () => Promise<void>) => {
     setError(null);
@@ -125,29 +167,49 @@ export default function NewSession({
     }
   };
 
-  /** Start the session, then send the message typed so far. */
-  const startAndSend = async () => {
+  /** Start the session, in `wt` when given, then send the message typed so far. */
+  const startAndSend = async (wt: SessionWorktree | null) => {
     const message = text.trim();
     const files = attachments.map((a) => a.path);
-    const id = await startSession(chosenProject, agent, choice, mode);
-    let sendError: string | null = null;
+    const id = await startSession(
+      chosenProject,
+      agent,
+      choice,
+      mode,
+      wt && { folder: wt.folder, branch: wt.branch },
+    );
+    const problems: string[] = [];
+    if (wt && wt.warnings.length > 0) {
+      problems.push(`The worktree was created, but: ${wt.warnings.join(" ")}`);
+    }
     try {
-      if ((await sendPrompt(id, message, files)) === "pending") sendError = PROMPT_PENDING_NOTICE;
+      if ((await sendPrompt(id, message, files)) === "pending") problems.push(PROMPT_PENDING_NOTICE);
     } catch (e: unknown) {
-      sendError = `The session started, but the message was not sent: ${String(e)}`;
+      problems.push(`The session started, but the message was not sent: ${String(e)}`);
     }
     setText("");
     setAttachments([]);
-    onStarted(id, sendError);
+    setWorktree(null);
+    onStarted(id, problems.length > 0 ? problems.join("\n") : null);
   };
 
   const send = () =>
     run(async () => {
       // A bad file must not start an empty session.
       if (attachments.length > 0) await checkAttachments(attachments.map((a) => a.path));
+      if (inWorktree) {
+        const wt = worktree ?? (await createWorktree(chosenProject, branch));
+        setWorktree(wt);
+        if (wt.trust.trusted) {
+          await startAndSend(wt);
+        } else {
+          setReview(wt.trust);
+        }
+        return;
+      }
       const trust = await folderTrust(chosenProject);
       if (trust.trusted) {
-        await startAndSend();
+        await startAndSend(null);
       } else {
         setReview(trust);
       }
@@ -155,9 +217,13 @@ export default function NewSession({
 
   const trustAndStart = (trust: FolderTrust) =>
     run(async () => {
-      await trustFolder(chosenProject, trust.fingerprint);
+      if (inWorktree && worktree) {
+        await trustWorktree(chosenProject, worktree.folder, trust.fingerprint);
+      } else {
+        await trustFolder(chosenProject, trust.fingerprint);
+      }
       setReview(null);
-      await startAndSend();
+      await startAndSend(inWorktree ? worktree : null);
     });
 
   const recheck = async () => {
@@ -196,6 +262,26 @@ export default function NewSession({
             </div>
           )}
 
+          {inWorktree && (
+            <label className="flex items-center gap-2 rounded-md border border-border-strong/40 bg-bg-input px-3 py-2 text-[12px]">
+              <GitBranch size={13} className="shrink-0 text-text-muted" />
+              <span className="text-text-muted shrink-0">New branch</span>
+              <input
+                value={branch}
+                onChange={(e) => chooseBranch(e.target.value)}
+                disabled={locked}
+                spellCheck={false}
+                aria-label="New branch"
+                className="flex-1 min-w-0 bg-transparent font-mono text-[12px] text-text-base outline-none disabled:opacity-60"
+              />
+              {worktree && (
+                <span className="truncate text-[11px] text-text-muted" title={worktree.folder}>
+                  Created
+                </span>
+              )}
+            </label>
+          )}
+
           <Composer
             value={text}
             onChange={setText}
@@ -217,13 +303,21 @@ export default function NewSession({
                   icon={<Folder size={13} className="shrink-0" />}
                   value={chosenProject}
                   options={projects.map((p) => ({ value: p.key, label: p.name }))}
-                  onChange={setProject}
+                  onChange={chooseProject}
                   disabled={locked}
                 />
               )
             }
             right={
               <>
+                <FooterSelect
+                  label="Where"
+                  icon={<GitBranch size={13} className="shrink-0" />}
+                  value={where}
+                  options={WHERE_OPTIONS}
+                  onChange={chooseWhere}
+                  disabled={locked}
+                />
                 <ModeSelect value={mode} onChange={setMode} disabled={locked} />
                 <ChoiceSelect models={agentModels} value={choice} onChange={choose} disabled={locked} />
                 <FooterSelect

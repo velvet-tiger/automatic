@@ -115,6 +115,173 @@ pub fn sync_linked_worktree(worktree: &Path) -> Result<WorktreeSync, String> {
     sync_worktree_for(&project, &worktree, git_guard::git_install())
 }
 
+/// Where Automatic creates worktrees for agent sessions, relative to the main
+/// checkout. Not under an agent's own folder: removing an agent from a
+/// project deletes that folder whole (see `agent::removal`), and a worktree
+/// can hold uncommitted work.
+pub(crate) const SESSION_WORKTREE_DIR: &str = ".automatic/worktrees";
+/// The `info/exclude` line that hides session worktrees from the main
+/// checkout. `/.automatic/` is ignored only while the project manages its
+/// `.gitignore`, and an unignored worktree would show as untracked, where a
+/// `git add -A` would commit it as an embedded repository.
+const SESSION_WORKTREE_EXCLUDE: &str = "/.automatic/worktrees/";
+
+/// A linked worktree Automatic created for an agent session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedWorktree {
+    /// The worktree folder, as a canonical path.
+    pub folder: String,
+    /// The new branch checked out in it.
+    pub branch: String,
+    /// Steps after `git worktree add` that did not work. The worktree is
+    /// usable, but the user should know.
+    pub warnings: Vec<String>,
+}
+
+/// Create a linked worktree of `project`'s main checkout on a new branch
+/// named `branch`, started from the checkout's `HEAD`, at
+/// `<project>/.automatic/worktrees/<branch as a folder name>`. Then copy the
+/// project's agent config into it, as [`sync_linked_worktree`] does.
+///
+/// Refused for a read-only project, a folder that is not a main checkout,
+/// a name git does not accept as a branch, a branch or folder that already
+/// exists, and a path that leads out of the project through a link. Nothing
+/// is overwritten, so a repeat with the same name is refused rather than
+/// reusing the first worktree.
+pub fn create_session_worktree(project: &Project, branch: &str) -> Result<CreatedWorktree, String> {
+    core::ensure_project_writable(project)?;
+    let main = fs::canonicalize(&project.directory)
+        .map_err(|e| format!("Cannot resolve the project folder {}: {}", project.directory, e))?;
+    if !main.join(".git").is_dir() {
+        return Err(format!(
+            "{} is not the main checkout of a git repository, so Automatic cannot make a worktree from it",
+            main.display()
+        ));
+    }
+    let git = WorktreeGit::open(&main, git_guard::git_install())?;
+    let branch = checked_branch_name(&git, branch)?;
+    let folder = main.join(SESSION_WORKTREE_DIR).join(worktree_folder_name(&branch)?);
+    if let Some(reason) = project_write_refusal(&main, &folder) {
+        return Err(format!("Cannot create the worktree: {}", reason));
+    }
+    if fs::symlink_metadata(&folder).is_ok() {
+        return Err(format!("{} already exists. Choose another branch name.", folder.display()));
+    }
+
+    let mut warnings = Vec::new();
+    // Before the worktree exists, so the main checkout never shows it.
+    if let Some(common) = core::git_common_dir(&main) {
+        if let Err(e) = add_exclude_line(&common, SESSION_WORKTREE_EXCLUDE) {
+            warnings.push(format!(
+                "git may list the worktree as an untracked folder in the main checkout: {}",
+                e
+            ));
+        }
+    }
+    let parent = folder.parent().expect("the worktree folder has a parent");
+    fs::create_dir_all(parent).map_err(|e| format!("Cannot create {}: {}", parent.display(), e))?;
+    let output = git
+        .command()?
+        .args(["worktree", "add", "-b", &branch, "--"])
+        .arg(&folder)
+        .arg("HEAD")
+        .output()
+        .map_err(|e| format!("Cannot run git in {}: {}", main.display(), e))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git could not create the worktree: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let folder = fs::canonicalize(&folder)
+        .map_err(|e| format!("Cannot resolve the new worktree {}: {}", folder.display(), e))?;
+    match sync_worktree_for(project, &folder, git_guard::git_install()) {
+        Ok(result) => warnings.extend(result.problems()),
+        Err(e) => warnings.push(format!("The project's agent config was not copied into the worktree: {}", e)),
+    }
+    Ok(CreatedWorktree {
+        folder: folder.to_string_lossy().into_owned(),
+        branch,
+        warnings,
+    })
+}
+
+/// `branch`, trimmed, if git accepts it as a new branch name. `git
+/// check-ref-format --branch` also expands shorthands such as `@{-1}`, so
+/// a name that comes back changed is refused too.
+fn checked_branch_name(git: &WorktreeGit, branch: &str) -> Result<String, String> {
+    let branch = branch.trim();
+    let invalid = || format!("'{}' is not a valid branch name", branch);
+    // A leading '-' would read as an option.
+    if branch.is_empty() || branch.starts_with('-') {
+        return Err(invalid());
+    }
+    let output = git
+        .command()?
+        .args(["check-ref-format", "--branch", branch])
+        .output()
+        .map_err(|e| format!("Cannot run git: {}", e))?;
+    if !output.status.success() || String::from_utf8_lossy(&output.stdout).trim() != branch {
+        return Err(invalid());
+    }
+    Ok(branch.to_string())
+}
+
+/// A folder name for `branch`: each character other than an ASCII letter,
+/// digit, `.`, `_` or `-` becomes `-`, so `feature/x` becomes `feature-x`.
+/// Leading dots and dashes are dropped, so the folder is never hidden and
+/// never `.` or `..`.
+fn worktree_folder_name(branch: &str) -> Result<String, String> {
+    let name: String = branch
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' })
+        .collect();
+    let name = name.trim_start_matches(['.', '-']);
+    if name.is_empty() {
+        return Err(format!("'{}' does not make a usable folder name", branch));
+    }
+    Ok(name.to_string())
+}
+
+/// Add `line` to `<common>/info/exclude`, outside Automatic's managed block,
+/// unless the file already has it. Safe to repeat.
+fn add_exclude_line(common: &Path, line: &str) -> Result<(), String> {
+    let info = common.join("info");
+    let path = info.join("exclude");
+    refuse_exclude_links(&info, &path)?;
+    let existing = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("Cannot read {}: {}", path.display(), e)),
+    };
+    if existing.lines().any(|l| l.trim_end() == line) {
+        return Ok(());
+    }
+    let mut content = existing;
+    if !content.is_empty() && !content.ends_with('\n') {
+        content.push('\n');
+    }
+    content.push_str(line);
+    content.push('\n');
+    fs::create_dir_all(&info).map_err(|e| format!("Cannot create {}: {}", info.display(), e))?;
+    fs::write(&path, content).map_err(|e| format!("Cannot write {}: {}", path.display(), e))
+}
+
+/// Refuse to write `info/exclude` through a link: the repository may be one
+/// the user downloaded, and a link could point anywhere.
+fn refuse_exclude_links(info: &Path, path: &Path) -> Result<(), String> {
+    for candidate in [info, path] {
+        if fs::symlink_metadata(candidate).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(format!(
+                "{} is a link, so Automatic will not write its ignore entries there",
+                candidate.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Sync every linked worktree of `project`'s folder that is not registered as
 /// a project of its own. Called after the parent's own sync succeeded, so a
 /// worktree that cannot be synced is logged and skipped: the parent's sync
@@ -397,14 +564,7 @@ fn remove_excluded_paths(project_dir: &Path) -> Result<(), String> {
 fn update_exclude(common: &Path, block: Option<&str>) -> Result<(), String> {
     let info = common.join("info");
     let path = info.join("exclude");
-    for candidate in [&info, &path] {
-        if fs::symlink_metadata(candidate).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(format!(
-                "{} is a link, so Automatic will not write its ignore block there",
-                candidate.display()
-            ));
-        }
-    }
+    refuse_exclude_links(&info, &path)?;
     let existing = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
@@ -1637,5 +1797,71 @@ mod tests {
             before.trim_end(),
             "git's own lines were changed"
         );
+    }
+
+    fn load_project(name: &str) -> Project {
+        serde_json::from_str(&core::read_project(name).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_session_worktree_is_created_ignored_and_given_the_config() {
+        let _home = core::temp_test_home();
+        // Without a managed .gitignore, only info/exclude hides the worktree.
+        let f = fixture_with("wt-session", &[], |p| p.manage_gitignore = false);
+        let project = load_project("wt-session");
+
+        let created = create_session_worktree(&project, " session/fix-1 ").expect("create");
+
+        let expected = f.main.join(".automatic/worktrees/session-fix-1");
+        assert_eq!(PathBuf::from(&created.folder), expected);
+        assert_eq!(created.branch, "session/fix-1");
+        assert!(created.warnings.is_empty(), "{:?}", created.warnings);
+        assert_eq!(main_checkout_of(&expected).unwrap(), f.main);
+        assert!(expected.join(".mcp.json").is_file(), "the config was not copied");
+        assert_eq!(read(&expected.join("CLAUDE.md")), BRANCH_CLAUDE_MD);
+        assert!(
+            !status(&f.main).contains(".automatic/worktrees"),
+            "the main checkout lists the worktree: {}",
+            status(&f.main)
+        );
+
+        // A repeat is refused and leaves the first worktree alone.
+        let again = create_session_worktree(&project, "session/fix-1").unwrap_err();
+        assert!(again.contains("already exists"), "{again}");
+        let exclude = read(&core::git_common_dir(&f.main).unwrap().join("info/exclude"));
+        assert_eq!(exclude.matches(SESSION_WORKTREE_EXCLUDE).count(), 1, "{exclude}");
+    }
+
+    #[test]
+    fn a_session_worktree_needs_a_real_new_branch_name() {
+        let _home = core::temp_test_home();
+        let _f = fixture("wt-session-names");
+        let project = load_project("wt-session-names");
+
+        for bad in ["", "bad..name", "-x", "@{-1}", "a b"] {
+            let err = create_session_worktree(&project, bad).unwrap_err();
+            assert!(err.contains("not a valid branch name"), "{bad}: {err}");
+        }
+        // The fixture's own worktree is on "feature".
+        let err = create_session_worktree(&project, "feature").unwrap_err();
+        assert!(err.contains("already"), "{err}");
+    }
+
+    #[test]
+    fn a_read_only_project_gets_no_session_worktree() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-session-ro");
+        core::set_project_read_only("wt-session-ro", true).expect("read-only");
+        let project = load_project("wt-session-ro");
+
+        assert!(create_session_worktree(&project, "session/x").is_err());
+        assert!(!f.main.join(".automatic/worktrees").exists());
+    }
+
+    #[test]
+    fn worktree_folder_names_are_plain() {
+        assert_eq!(worktree_folder_name("feature/x").unwrap(), "feature-x");
+        assert_eq!(worktree_folder_name(".hidden").unwrap(), "hidden");
+        assert!(worktree_folder_name("..").is_err());
     }
 }

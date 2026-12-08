@@ -68,6 +68,12 @@ pub struct SessionRecord {
     /// saved before archiving existed load as not archived.
     #[serde(default)]
     pub archived: bool,
+    /// The branch Automatic created a worktree on for this session, when
+    /// `folder` is that worktree. `None` for a session in the project
+    /// folder. The agent can switch branches later, so this is the branch
+    /// the session started on.
+    #[serde(default)]
+    pub worktree_branch: Option<String>,
 }
 
 /// One saved event.
@@ -227,10 +233,11 @@ impl SessionRecord {
             live: false,
             handover_pending: false,
             archived: false,
+            worktree_branch: None,
         }
     }
 
-    /// The model and effort to start the CLI with.
+    ///The model and effort to start the CLI with.
     pub fn choice(&self) -> ModelChoice {
         ModelChoice {
             model: self.model.clone(),
@@ -368,6 +375,7 @@ mod tests {
             live: false,
             handover_pending: false,
             archived: false,
+            worktree_branch: None,
         }
     }
 

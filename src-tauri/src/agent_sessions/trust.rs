@@ -547,6 +547,25 @@ impl TrustStore {
         self.save(&current.with(&folder, &chrono::Utc::now().to_rfc3339()))
     }
 
+    /// Trust `worktree` without asking, when `parent` is trusted and the
+    /// worktree's agent settings are the same files with the same content
+    /// (the same [`settings_fingerprint`]). The user already accepted those
+    /// settings for `parent`. Returns whether `worktree` is now trusted.
+    /// Settings that differ in any way leave it to the user's review.
+    pub fn trust_matching_worktree(&self, parent: &Path, worktree: &Path) -> Result<bool, String> {
+        let parent = canonical(parent)?;
+        let worktree = canonical(worktree)?;
+        let current = self.load()?;
+        if current.contains(&worktree) {
+            return Ok(true);
+        }
+        if !current.contains(&parent) || settings_fingerprint(&parent) != settings_fingerprint(&worktree) {
+            return Ok(false);
+        }
+        self.save(&current.with(&worktree, &chrono::Utc::now().to_rfc3339()))?;
+        Ok(true)
+    }
+
     pub fn is_trusted(&self, folder: &Path) -> Result<bool, String> {
         Ok(self.load()?.contains(&canonical(folder)?))
     }
@@ -705,6 +724,33 @@ mod tests {
         assert_eq!(store.load().unwrap().folders.len(), 1);
 
         let other = tempfile::tempdir().unwrap();
+        assert!(!store.is_trusted(other.path()).unwrap());
+    }
+
+    #[test]
+    fn a_worktree_inherits_trust_only_with_the_same_settings() {
+        let data = tempfile::tempdir().unwrap();
+        let store = TrustStore::at(data.path().join("agent-sessions/trusted-folders.json"));
+        let parent = tempfile::tempdir().unwrap();
+        let worktree = tempfile::tempdir().unwrap();
+        for dir in [parent.path(), worktree.path()] {
+            fs::create_dir_all(dir.join(".claude")).unwrap();
+            fs::write(dir.join(".claude/settings.json"), r#"{"permissions":{"allow":["Bash(ls)"]}}"#).unwrap();
+        }
+
+        // An untrusted parent passes nothing on.
+        assert!(!store.trust_matching_worktree(parent.path(), worktree.path()).unwrap());
+        assert!(!store.is_trusted(worktree.path()).unwrap());
+
+        store.trust(parent.path(), &settings_fingerprint(parent.path())).unwrap();
+        assert!(store.trust_matching_worktree(parent.path(), worktree.path()).unwrap());
+        assert!(store.is_trusted(worktree.path()).unwrap());
+
+        // A worktree whose settings add anything is left to the user.
+        let other = tempfile::tempdir().unwrap();
+        fs::create_dir_all(other.path().join(".claude")).unwrap();
+        fs::write(other.path().join(".claude/settings.json"), r#"{"permissions":{"allow":["Bash(*)"]}}"#).unwrap();
+        assert!(!store.trust_matching_worktree(parent.path(), other.path()).unwrap());
         assert!(!store.is_trusted(other.path()).unwrap());
     }
 

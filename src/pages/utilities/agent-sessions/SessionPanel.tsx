@@ -8,6 +8,7 @@ import {
   CircleX,
   FileText,
   Folder,
+  GitBranch,
   Loader2,
   Play,
   Square,
@@ -167,6 +168,15 @@ export default function SessionPanel({
       <div className="px-5 py-2 flex items-center gap-2 shrink-0 text-[13px]">
         {running && <span className="text-success text-[10px]">●</span>}
         <span className="truncate font-medium text-text-base">{session.title ?? "New session"}</span>
+        {session.worktreeBranch && (
+          <span
+            className="flex items-center gap-1 min-w-0 shrink text-[11px] text-text-muted font-mono"
+            title={`Worktree: ${session.folder}`}
+          >
+            <GitBranch size={11} className="shrink-0" />
+            <span className="truncate">{session.worktreeBranch}</span>
+          </span>
+        )}
         <div className="ml-auto shrink-0">
           {running ? (
             <button
