@@ -1,11 +1,27 @@
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { Check, Copy, Download } from "lucide-react";
 
 // ── Shared markdown renderer ──────────────────────────────────────────────────
 // Renders a markdown string as styled React elements.
 // Supports: fenced code blocks, h1/h2/h3, tables, unordered/ordered lists,
 // blockquotes, horizontal rules, inline code, bold, italic, and paragraphs.
 
-export function MarkdownPreview({ content, className }: { content: string; className?: string }) {
+/**
+ * Render `content` as markdown.
+ *
+ * `codeBlockActions` adds Copy and Download buttons to each fenced code
+ * block. It is off by default, so other screens keep their plain blocks.
+ */
+export function MarkdownPreview({
+  content,
+  className,
+  codeBlockActions = false,
+}: {
+  content: string;
+  className?: string;
+  codeBlockActions?: boolean;
+}) {
   // Inline formatter
   function inlineFormat(text: string): React.ReactElement {
     const parts: (string | React.ReactElement)[] = [];
@@ -42,10 +58,14 @@ export function MarkdownPreview({ content, className }: { content: string; class
       i++;
       while (i < lines.length && !lines[i]!.startsWith("```")) { codeLines.push(lines[i]!); i++; }
       elements.push(
-        <pre key={k++} className="mt-2 mb-4 bg-bg-input border border-border-strong/40 rounded-md px-4 py-3 font-mono text-[11px] text-text-base leading-relaxed overflow-x-auto whitespace-pre">
-          {lang && <span className="block text-[10px] text-text-muted mb-2 uppercase tracking-wider">{lang}</span>}
-          {codeLines.join("\n")}
-        </pre>
+        codeBlockActions ? (
+          <CodeBlock key={k++} lang={lang} code={codeLines.join("\n")} />
+        ) : (
+          <pre key={k++} className="mt-2 mb-4 bg-bg-input border border-border-strong/40 rounded-md px-4 py-3 font-mono text-[11px] text-text-base leading-relaxed overflow-x-auto whitespace-pre">
+            {lang && <span className="block text-[10px] text-text-muted mb-2 uppercase tracking-wider">{lang}</span>}
+            {codeLines.join("\n")}
+          </pre>
+        )
       );
       i++; continue;
     }
@@ -111,4 +131,107 @@ export function MarkdownPreview({ content, className }: { content: string; class
   }
 
   return <div className={className ?? "px-6 py-5"}>{elements}</div>;
+}
+
+// ── Code block with Copy and Download ─────────────────────────────────────────
+
+/** File extensions for the languages agents usually fence. Others save as .txt. */
+const EXTENSIONS: Record<string, string> = {
+  markdown: "md",
+  md: "md",
+  json: "json",
+  yaml: "yaml",
+  yml: "yaml",
+  toml: "toml",
+  html: "html",
+  css: "css",
+  js: "js",
+  javascript: "js",
+  jsx: "jsx",
+  ts: "ts",
+  typescript: "ts",
+  tsx: "tsx",
+  py: "py",
+  python: "py",
+  rs: "rs",
+  rust: "rs",
+  sh: "sh",
+  bash: "sh",
+  shell: "sh",
+  zsh: "sh",
+  sql: "sql",
+  csv: "csv",
+  xml: "xml",
+};
+
+/** The file name the Save dialog suggests for a block fenced as `lang`. */
+export function downloadFileName(lang: string): string {
+  return `snippet.${EXTENSIONS[lang.toLowerCase()] ?? "txt"}`;
+}
+
+type ActionState = { kind: "idle" } | { kind: "done"; action: "copy" | "save" } | { kind: "error"; message: string };
+
+/** A fenced block with a header row: the language, then Copy and Download. */
+function CodeBlock({ lang, code }: { lang: string; code: string }) {
+  const [state, setState] = useState<ActionState>({ kind: "idle" });
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current);
+  }, []);
+
+  const show = (next: ActionState) => {
+    if (timer.current) clearTimeout(timer.current);
+    setState(next);
+    if (next.kind === "done") timer.current = setTimeout(() => setState({ kind: "idle" }), 1500);
+  };
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      show({ kind: "done", action: "copy" });
+    } catch (e) {
+      show({ kind: "error", message: `Could not copy: ${String(e)}` });
+    }
+  };
+
+  const download = async () => {
+    try {
+      const path = await invoke<string | null>("save_text_file", {
+        content: code,
+        defaultName: downloadFileName(lang),
+      });
+      // A null path means the user cancelled the dialog.
+      if (path) show({ kind: "done", action: "save" });
+    } catch (e) {
+      show({ kind: "error", message: String(e) });
+    }
+  };
+
+  const copied = state.kind === "done" && state.action === "copy";
+  const saved = state.kind === "done" && state.action === "save";
+  const buttonClass =
+    "flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] normal-case tracking-normal text-text-muted hover:text-text-base hover:bg-surface-hover transition-colors";
+
+  return (
+    <div className="mt-2 mb-4 bg-bg-input border border-border-strong/40 rounded-md">
+      <div className="flex items-center gap-1 pl-4 pr-2 pt-2 select-none">
+        <span className="text-[10px] text-text-muted uppercase tracking-wider">{lang}</span>
+        <div className="ml-auto flex items-center gap-1">
+          <button type="button" onClick={() => void copy()} className={buttonClass}>
+            {copied ? <Check size={12} className="text-success" /> : <Copy size={12} />}
+            {copied ? "Copied" : "Copy"}
+          </button>
+          <button type="button" onClick={() => void download()} className={buttonClass}>
+            {saved ? <Check size={12} className="text-success" /> : <Download size={12} />}
+            {saved ? "Saved" : "Download"}
+          </button>
+        </div>
+      </div>
+      {state.kind === "error" && <p className="px-4 pt-1 text-[11px] text-danger break-words">{state.message}</p>}
+      <pre className="px-4 pt-2 pb-3 font-mono text-[11px] text-text-base leading-relaxed overflow-x-auto whitespace-pre">
+        {code}
+      </pre>
+    </div>
+  );
 }

@@ -117,7 +117,8 @@ export default function SessionPanel({
       </div>
 
       {/* ── Conversation ── */}
-      <div className="flex-1 overflow-y-auto custom-scrollbar">
+      {/* The app body is select-none, so the conversation opts back in. */}
+      <div className="flex-1 overflow-y-auto custom-scrollbar select-text">
         <div className="max-w-[760px] mx-auto px-6 py-4 space-y-4">
           {loading && (
             <p className="flex items-center gap-2 text-[12px] text-text-muted">
@@ -207,6 +208,7 @@ function Entry({ entry }: { entry: TranscriptEntry }) {
         <MarkdownPreview
           content={entry.text}
           className="text-text-base break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+          codeBlockActions
         />
       );
     case "thought":

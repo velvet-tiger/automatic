@@ -217,9 +217,71 @@ pub async fn open_file_dialog(app: tauri::AppHandle) -> Result<Option<String>, S
     }
 }
 
+/// Ask the user where to save `content` with a native Save dialog, then
+/// write it there.
+///
+/// The path always comes from the dialog, never from the frontend, so this
+/// command cannot write anywhere the user did not choose. `default_name`
+/// only pre-fills the dialog's file name.
+///
+/// Returns `Ok(Some(path))` once the file is written, `Ok(None)` when the
+/// user cancels, or `Err(message)` if the dialog or the write fails.
+#[tauri::command]
+pub async fn save_text_file(
+    app: tauri::AppHandle,
+    content: String,
+    default_name: String,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("Save as")
+            .set_file_name(&default_name)
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|e| format!("dialog task join error: {e}"))?;
+
+    let Some(fp) = picked else { return Ok(None) };
+    let path = fp
+        .into_path()
+        .map_err(|e| format!("invalid path from dialog: {e}"))?;
+    write_text_file(&path, &content)?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+/// Write `content` to `path`, replacing any file there. The Save dialog has
+/// already asked the user before replacing a file.
+fn write_text_file(path: &std::path::Path, content: &str) -> Result<(), String> {
+    std::fs::write(path, content)
+        .map_err(|e| format!("could not save {}: {}", path.display(), e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_text_file_replaces_the_file_content() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("reply.md");
+        std::fs::write(&path, "old").expect("seed file");
+
+        write_text_file(&path, "# New\n").expect("write should succeed");
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# New\n");
+    }
+
+    #[test]
+    fn write_text_file_reports_the_path_on_failure() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("missing").join("reply.md");
+
+        let err = write_text_file(&path, "x").expect_err("missing folder must fail");
+
+        assert!(err.contains("reply.md"), "error should name the file: {err}");
+    }
 
     #[test]
     fn scan_asset_content_returns_blocked_findings_for_unsafe_skill() {

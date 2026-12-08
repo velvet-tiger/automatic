@@ -406,6 +406,7 @@ pub fn run() {
             open_skill_source_dir,
             open_directory_dialog,
             open_file_dialog,
+            save_text_file,
             subscribe_newsletter,
             unsubscribe_newsletter,
             authorize_mcp_server,
