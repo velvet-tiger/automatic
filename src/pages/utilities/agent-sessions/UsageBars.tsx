@@ -5,6 +5,9 @@ import {
   deferredParts,
   formatTokens,
   limitApplies,
+  limitBarClass,
+  paceLabel,
+  paceReading,
   resetLabel,
   severityBarClass,
   severityOf,
@@ -45,6 +48,7 @@ export default function UsageBars({ usage, selectedModel }: { usage: SessionUsag
   const limits = usage?.limits.filter((limit) => limitApplies(limit, selectedModel)) ?? [];
   if (!usage || (limits.length === 0 && !usage.context)) return null;
   const context = usage.context ? contextPercent(usage.context) : null;
+  const now = new Date();
 
   return (
     <div ref={ref} className="relative flex justify-end mb-1.5">
@@ -56,9 +60,17 @@ export default function UsageBars({ usage, selectedModel }: { usage: SessionUsag
         className="flex items-center gap-3 px-2 py-1 rounded-md text-[12px] text-text-muted hover:bg-surface-hover hover:text-text-base transition-colors"
       >
         {limits.map((limit) => (
-          <Meter key={limit.label} label={limit.label} percent={limit.percent} severity={limit.severity} />
+          <Meter
+            key={limit.label}
+            label={limit.label}
+            percent={limit.percent}
+            severity={limit.severity}
+            barClass={limitBarClass(limit, now)}
+          />
         ))}
-        {context !== null && <Meter label="Context" percent={context} severity={severityOf(context)} />}
+        {context !== null && (
+          <Meter label="Context" percent={context} severity={severityOf(context)} barClass={severityBarClass(severityOf(context))} />
+        )}
       </button>
       {open && (
         <div
@@ -68,15 +80,21 @@ export default function UsageBars({ usage, selectedModel }: { usage: SessionUsag
         >
           {usage.plan && <p className="text-text-base mb-2">{usage.plan} plan</p>}
           <ul className="space-y-1.5">
-            {limits.map((limit) => (
-              <li key={limit.label} className="flex items-baseline justify-between gap-3">
-                <span className="text-text-base truncate">{limit.label}</span>
-                <span className={`shrink-0 text-right ${severityTextClass(limit.severity) || "text-text-muted"}`}>
-                  {Math.round(limit.percent)}% used
-                  {limit.resetsAt !== null ? ` · resets ${resetLabel(limit.resetsAt)}` : ""}
-                </span>
-              </li>
-            ))}
+            {limits.map((limit) => {
+              const pace = paceReading(limit, now);
+              return (
+                <li key={limit.label}>
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="text-text-base truncate">{limit.label}</span>
+                    <span className={`shrink-0 text-right ${severityTextClass(limit.severity) || "text-text-muted"}`}>
+                      {Math.round(limit.percent)}% used
+                      {limit.resetsAt !== null ? ` · resets ${resetLabel(limit.resetsAt)}` : ""}
+                    </span>
+                  </div>
+                  {pace !== null && <p className="text-right text-text-muted">{paceLabel(pace)}</p>}
+                </li>
+              );
+            })}
           </ul>
           {usage.context && (
             <div className={limits.length > 0 ? "mt-2 pt-2 border-t border-border-strong/40" : ""}>
@@ -95,14 +113,24 @@ export default function UsageBars({ usage, selectedModel }: { usage: SessionUsag
   );
 }
 
-/** One label, bar and percent. */
-function Meter({ label, percent, severity }: { label: string; percent: number; severity: UsageSeverity }) {
+/** One label, bar and percent. The text takes the severity colour; the bar takes `barClass`. */
+function Meter({
+  label,
+  percent,
+  severity,
+  barClass,
+}: {
+  label: string;
+  percent: number;
+  severity: UsageSeverity;
+  barClass: string;
+}) {
   return (
     <span className={`flex items-center gap-1.5 whitespace-nowrap ${severityTextClass(severity)}`}>
       {label}
       <span className="w-10 h-1.5 rounded-sm bg-text-muted/25 overflow-hidden">
         {/* Width is the live percent, so it cannot be a fixed utility class. */}
-        <span className={`block h-full ${severityBarClass(severity)}`} style={{ width: `${percent}%` }} />
+        <span className={`block h-full ${barClass}`} style={{ width: `${percent}%` }} />
       </span>
       {Math.round(percent)}%
     </span>

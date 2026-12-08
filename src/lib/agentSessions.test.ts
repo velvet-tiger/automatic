@@ -28,6 +28,10 @@ import {
   modelFamily,
   modelShortLabel,
   limitApplies,
+  limitBarClass,
+  paceLabel,
+  paceReading,
+  type UsageLimit,
   providerLabel,
   effortsFor,
   EMPTY_SESSION,
@@ -165,7 +169,7 @@ describe("applyEvent", () => {
   });
 
   it("merges usage updates and forgets them when the session ends", () => {
-    const weekly = { label: "Weekly", percent: 84, resetsAt: 1, severity: "warning" as const, model: null };
+    const weekly = { label: "Weekly", percent: 84, resetsAt: 1, windowMinutes: 10080, severity: "warning" as const, model: null };
     const view = replay([
       { type: "usageUpdated", plan: "Max", limits: [weekly], context: null },
       { type: "usageUpdated", plan: null, limits: null, context: bare(5, 10) },
@@ -263,6 +267,66 @@ describe("usage display", () => {
     const weekday = new Date(2026, 11, 10, 13, 0).toLocaleDateString(undefined, { weekday: "short" });
     expect(resetLabel(at(new Date(2026, 11, 10, 13, 0)), now).startsWith(weekday)).toBe(true);
     expect(resetLabel(at(new Date(2026, 11, 20, 13, 0)), now)).toContain("20");
+  });
+});
+
+describe("plan pace", () => {
+  const now = new Date(2026, 11, 9, 8, 27);
+
+  /** A limit at `used` percent, with `passed` of its window gone at `now`. */
+  const limit = (used: number, passed: number, overrides: Partial<UsageLimit> = {}): UsageLimit => {
+    const windowMinutes = overrides.windowMinutes ?? 10080;
+    return {
+      label: "Weekly",
+      percent: used,
+      resetsAt: (now.getTime() + (1 - passed) * windowMinutes * 60_000) / 1000,
+      windowMinutes,
+      severity: "normal",
+      model: null,
+      ...overrides,
+    };
+  };
+
+  it("reads the share of the window passed against the share used", () => {
+    expect(paceReading(limit(6, 0.11), now)).toEqual({ evenPercent: 11, usedPercent: 6, gap: 5 });
+    expect(paceReading(limit(40, 0.11), now)).toEqual({ evenPercent: 11, usedPercent: 40, gap: -29 });
+  });
+
+  it("reads a five-hour window from its own length", () => {
+    expect(paceReading(limit(20, 0.5, { label: "5-hour", windowMinutes: 300 }), now)).toEqual({
+      evenPercent: 50,
+      usedPercent: 20,
+      gap: 30,
+    });
+  });
+
+  it("clamps the even pace to the window", () => {
+    expect(paceReading(limit(10, 1.2), now)?.evenPercent).toBe(100);
+    expect(paceReading(limit(10, -0.2), now)?.evenPercent).toBe(0);
+  });
+
+  it("has no pace without a reset time or a window length", () => {
+    expect(paceReading(limit(6, 0.11, { resetsAt: null }), now)).toBeNull();
+    expect(paceReading(limit(6, 0.11, { windowMinutes: null }), now)).toBeNull();
+    expect(paceReading(limit(6, 0.11, { windowMinutes: 0 }), now)).toBeNull();
+  });
+
+  it("labels the pace by which side of it the limit is on", () => {
+    expect(paceLabel({ evenPercent: 11, usedPercent: 6, gap: 5 })).toBe("Even pace 11% · 5 under pace");
+    expect(paceLabel({ evenPercent: 11, usedPercent: 40, gap: -29 })).toBe("Even pace 11% · 29 over pace");
+    expect(paceLabel({ evenPercent: 11, usedPercent: 11, gap: 0 })).toBe("Even pace 11% · on pace");
+  });
+
+  it("colours the bar green on or under pace, orange over it, and red at danger", () => {
+    expect(limitBarClass(limit(6, 0.11), now)).toBe("bg-success");
+    expect(limitBarClass(limit(11, 0.11), now)).toBe("bg-success");
+    expect(limitBarClass(limit(40, 0.11), now)).toBe("bg-warning");
+    expect(limitBarClass(limit(95, 0.99, { severity: "danger" }), now)).toBe("bg-danger");
+  });
+
+  it("keeps the severity colour when there is no pace", () => {
+    expect(limitBarClass(limit(84, 0.11, { resetsAt: null, severity: "warning" }), now)).toBe("bg-warning");
+    expect(limitBarClass(limit(6, 0.11, { resetsAt: null }), now)).toBe("bg-text-muted");
   });
 });
 
@@ -464,8 +528,15 @@ describe("model choice", () => {
     expect(modelFamily("claude-opus-5-5-20261201")).toBe("opus");
     expect(modelFamily("gpt-5.5-codex")).toBeNull();
 
-    const everyModel = { label: "Weekly", percent: 1, resetsAt: null, severity: "normal" as const, model: null };
-    const fable = { label: "Weekly · Fable", percent: 0, resetsAt: null, severity: "normal" as const, model: "Fable" };
+    const everyModel = { label: "Weekly", percent: 1, resetsAt: null, windowMinutes: 10080, severity: "normal" as const, model: null };
+    const fable = {
+      label: "Weekly · Fable",
+      percent: 0,
+      resetsAt: null,
+      windowMinutes: 10080,
+      severity: "normal" as const,
+      model: "Fable",
+    };
     expect(limitApplies(everyModel, "haiku")).toBe(true);
     expect(limitApplies(everyModel, null)).toBe(true);
     expect(limitApplies(fable, "fable")).toBe(true);
