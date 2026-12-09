@@ -460,6 +460,7 @@ export default function NewSession({
                 />
                 <FooterSelect
                   label="Agent"
+                  align="end"
                   value={agent}
                   display={providerLabel(agent)}
                   options={agents.map((a) => ({ value: a.agent, label: a.label }))}

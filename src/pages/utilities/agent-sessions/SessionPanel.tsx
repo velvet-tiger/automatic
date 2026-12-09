@@ -284,6 +284,7 @@ export default function SessionPanel({
                 {agentOptions.length > 1 ? (
                   <FooterSelect
                     label="Agent"
+                    align="end"
                     value={agent}
                     options={agentOptions}
                     onChange={(next) => void pickAgent(next)}

@@ -11,6 +11,7 @@ import { AgentSessionsProvider } from "./agent-sessions/AgentSessionsProvider";
 import SessionList from "./agent-sessions/SessionList";
 import ProjectColumn from "./agent-sessions/ProjectColumn";
 import type { AgentSetup, SessionSummary } from "../../lib/agentSessions";
+import { shownText } from "../../test/footerPickers";
 
 const claude: AgentSetup = { agent: "claude", label: "Claude Code", state: "ready", version: "1.0.0", message: null, fix: null };
 
@@ -102,11 +103,11 @@ describe("Workspace project column", () => {
 
   it("makes the selected project the new session's project", async () => {
     setup();
-    const project = (await screen.findByRole("combobox", { name: "Project" })) as HTMLSelectElement;
-    await waitFor(() => expect(project.value).toBe("key-app"));
+    await screen.findByRole("button", { name: "Project" });
+    await waitFor(() => expect(shownText("Project")).toBe("App"));
 
     fireEvent.click(await projectsNav().findByRole("button", { name: /^Docs/ }));
-    await waitFor(() => expect(project.value).toBe("key-docs"));
+    await waitFor(() => expect(shownText("Project")).toBe("Docs"));
   });
 
   it("marks a project with its most urgent running session", async () => {
