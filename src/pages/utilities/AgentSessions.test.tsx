@@ -144,7 +144,7 @@ describe("AgentSessions", () => {
     // The message typed before the trust review is the session's first.
     await waitFor(() => expect(callsTo("agent_session_prompt")).toHaveLength(1));
     expect(callsTo("agent_session_prompt")[0][1]).toEqual({ sessionId: SESSION_ID, text: "Fix the build", attachments: [] });
-    expect(await screen.findByRole("button", { name: /End session/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /End session/ })).toBeNull();
   });
 
   it("starts in a new worktree, asking to trust it when its settings differ", async () => {
@@ -386,7 +386,7 @@ describe("AgentSessions", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
     expect(await screen.findByText("Resumed this session.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Resume/ })).toBeNull();
-    expect(screen.getByRole("button", { name: /End session/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /End session/ })).toBeNull();
     const message = screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
     expect(message.disabled).toBe(false);
   });

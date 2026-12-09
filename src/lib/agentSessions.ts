@@ -1071,10 +1071,6 @@ export function setPermissionMode(sessionId: string, mode: PermissionMode): Prom
   return invoke<void>("agent_session_set_permission_mode", { sessionId, mode });
 }
 
-export function stopSession(sessionId: string): Promise<void> {
-  return invoke<void>("agent_session_stop", { sessionId });
-}
-
 /** Continue a saved session that is not running. */
 export function resumeSession(sessionId: string): Promise<void> {
   return invoke<void>("agent_session_resume", { sessionId });

@@ -11,7 +11,6 @@ import {
   GitBranch,
   Loader2,
   Play,
-  Square,
 } from "lucide-react";
 import { MarkdownPreview } from "../../../components/MarkdownPreview";
 import {
@@ -71,7 +70,6 @@ export default function SessionPanel({
   onSetMode,
   onSetChoice,
   onSwitchAgent,
-  onStop,
   onResume,
 }: {
   session: SessionSummary;
@@ -95,7 +93,6 @@ export default function SessionPanel({
   onSetChoice: (choice: ModelChoice) => void;
   /** The user picked another agent. The view changes once it has started. */
   onSwitchAgent: (agent: AgentId) => void;
-  onStop: () => void;
   /** Settles once the resume has started or failed. */
   onResume: () => Promise<void>;
 }) {
@@ -195,28 +192,18 @@ export default function SessionPanel({
           </span>
         )}
         <div className="ml-auto shrink-0">
-          {running ? (
+          {!running && session.agentSessionId && (
             <button
-              onClick={onStop}
-              className="flex items-center gap-1.5 px-2 py-1 rounded-md text-[12px] text-text-muted hover:bg-surface-hover hover:text-danger transition-colors"
+              onClick={() => {
+                setResuming(true);
+                void onResume().finally(() => setResuming(false));
+              }}
+              disabled={resuming}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-40"
             >
-              <Square size={11} />
-              End session
+              {resuming ? <Loader2 size={11} className="animate-spin" /> : <Play size={11} />}
+              Resume
             </button>
-          ) : (
-            session.agentSessionId && (
-              <button
-                onClick={() => {
-                  setResuming(true);
-                  void onResume().finally(() => setResuming(false));
-                }}
-                disabled={resuming}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-40"
-              >
-                {resuming ? <Loader2 size={11} className="animate-spin" /> : <Play size={11} />}
-                Resume
-              </button>
-            )
           )}
         </div>
       </div>

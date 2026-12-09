@@ -15,7 +15,6 @@ import {
   startingChoice,
   switchAgent,
   setPermissionMode,
-  stopSession,
 } from "../../lib/agentSessions";
 import { useAgentSessions } from "./agent-sessions/AgentSessionsProvider";
 import NewSession from "./agent-sessions/NewSession";
@@ -115,7 +114,6 @@ export default function AgentSessions() {
                 await refreshSessions();
               })
             }
-            onStop={() => act(() => stopSession(openSession.id))}
             onResume={async () => {
               setSessionError(null);
               try {
