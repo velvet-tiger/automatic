@@ -801,13 +801,6 @@ pub fn agent_session_set_choice(
     sessions.send(&session_id, SessionCommand::SetChoice(ModelChoice { model, effort }))
 }
 
-/// End a session. Its `exited` event follows once the CLI has stopped.
-/// The transcript stays, so the session can be resumed.
-#[tauri::command]
-pub fn agent_session_stop(sessions: State<'_, SessionRegistry>, session_id: String) -> Result<(), String> {
-    sessions.send(&session_id, SessionCommand::Stop)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
