@@ -50,6 +50,8 @@ import Composer, { DropOverlay, FooterLabel, FooterSelect } from "./Composer";
 import { confirmContextResend } from "./confirmContextResend";
 import ModeSelect from "./ModeSelect";
 import SessionSidebar from "./SessionSidebar";
+import { skillInvocation } from "./skills";
+import SkillsModal from "./SkillsModal";
 import UsageBars from "./UsageBars";
 import VerbositySelect from "./VerbositySelect";
 import { useFileDrop } from "./useFileDrop";
@@ -59,7 +61,8 @@ import { useFileDrop } from "./useFileDrop";
  * conversation, open permission requests, and the message box at the
  * bottom. A session that is not running can be resumed. Files dropped on
  * a running session are attached to the next message. A toggle in the
- * title line opens a right sidebar with the session's usage.
+ * title line opens a right sidebar with the session's usage. Skills in
+ * the message box runs one of the project's skills in the session.
  */
 export default function SessionPanel({
   session,
@@ -107,6 +110,7 @@ export default function SessionPanel({
   const [resuming, setResuming] = useState(false);
   const [verbosity, setVerbosity] = useState<Verbosity>(savedVerbosity);
   const [sidebarOpen, setSidebarOpen] = useState(savedDetailsSidebarOpen);
+  const [skillsOpen, setSkillsOpen] = useState(false);
   const conversationRef = useRef<HTMLDivElement>(null);
   const running = session.running && !view.exited;
   const attach = (paths: string[]) => setAttachments((current) => addAttachments(current, paths));
@@ -168,8 +172,9 @@ export default function SessionPanel({
     saveVerbosity(next);
   };
 
-  const send = () => {
-    const text = input.trim();
+  /** Send `message`, the text typed so far unless given. */
+  const send = (message: string = input) => {
+    const text = message.trim();
     if (!text) return;
     const files = attachments.map((a) => a.path);
     setInput("");
@@ -180,6 +185,12 @@ export default function SessionPanel({
       if (sent) setAttachments((current) => current.filter((a) => !files.includes(a.path)));
       else setInput((current) => (current === "" ? text : current));
     });
+  };
+
+  const canSend = running && !view.turnActive;
+  const runSkill = (skill: string) => {
+    setSkillsOpen(false);
+    send(skillInvocation(agent, skill, input));
   };
 
   const last = view.entries[view.entries.length - 1];
@@ -282,12 +293,13 @@ export default function SessionPanel({
             <Composer
               value={input}
               onChange={setInput}
-              onSubmit={send}
+              onSubmit={() => send()}
               disabled={!running}
-              canSend={running && !view.turnActive}
+              canSend={canSend}
               attachments={attachments}
               onAttach={running ? attach : undefined}
               onRemoveAttachment={(path) => setAttachments((current) => current.filter((a) => a.path !== path))}
+              onSkills={running ? () => setSkillsOpen(true) : undefined}
               onStop={turnRunning ? onCancel : undefined}
               placeholder={
                 running
@@ -333,6 +345,20 @@ export default function SessionPanel({
         </div>
       </div>
       {sidebarOpen && <SessionSidebar usage={view.usage} selectedModel={selectedModel} running={running} />}
+      {skillsOpen && (
+        <SkillsModal
+          project={session.project}
+          projectName={projectName}
+          agent={agent}
+          args={input}
+          canRun={canSend}
+          blockedReason={
+            running ? "Wait for the agent to finish its turn, then run a skill." : "This session has ended."
+          }
+          onRun={runSkill}
+          onClose={() => setSkillsOpen(false)}
+        />
+      )}
     </div>
   );
 }

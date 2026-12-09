@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { ArrowUp, Check, ChevronDown, FileText, Loader2, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, FileText, Loader2, Paperclip, Sparkles, Square, X } from "lucide-react";
 import { DropdownMenu } from "../../../components/DropdownMenu";
 import { pickAttachmentFiles } from "../../../lib/agentSessions";
 import type { ComposerAttachment } from "./attachments";
@@ -12,6 +12,7 @@ const MAX_INPUT_HEIGHT = 240;
  * send button, and a footer of pickers or labels below it. Enter sends and
  * Shift+Enter starts a new line. Attached files show as chips above the
  * text, and an Attach button opens a file picker when `onAttach` is set.
+ * A Skills button after it calls `onSkills`, when that is set.
  */
 export default function Composer({
   value,
@@ -27,6 +28,7 @@ export default function Composer({
   attachments = [],
   onAttach,
   onRemoveAttachment,
+  onSkills,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -49,6 +51,8 @@ export default function Composer({
   onAttach?: (paths: string[]) => void;
   /** Called when the user removes a chip. Shows its remove button. */
   onRemoveAttachment?: (path: string) => void;
+  /** Called when the user presses Skills. Shows the Skills button. */
+  onSkills?: () => void;
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const sendable = canSend && !busy && value.trim() !== "";
@@ -142,7 +146,7 @@ export default function Composer({
           </button>
         )}
       </div>
-      {(left || right || onAttach) && (
+      {(left || right || onAttach || onSkills) && (
         <div className="flex items-center gap-3 px-2.5 pb-2 text-[12px] text-text-muted">
           <div className="flex items-center gap-1 min-w-0">
             {onAttach && (
@@ -155,6 +159,18 @@ export default function Composer({
                 className="flex items-center justify-center w-7 h-7 shrink-0 rounded-md hover:bg-surface-hover hover:text-text-base transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Paperclip size={14} />
+              </button>
+            )}
+            {onSkills && (
+              <button
+                type="button"
+                onClick={onSkills}
+                disabled={disabled}
+                title="Run one of the project's skills"
+                className="flex items-center gap-1.5 h-7 px-1.5 shrink-0 rounded-md hover:bg-surface-hover hover:text-text-base transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Sparkles size={13} />
+                Skills
               </button>
             )}
             {left}
