@@ -94,6 +94,7 @@ export default function ChoiceSelect({
     <>
       <FooterSelect
         label="Model"
+        align="end"
         icon={compact ? undefined : <Cpu size={13} className="shrink-0" />}
         display={value.model ? (compact ? modelShortLabel(value.model) : undefined) : (reportedLabel ?? "Default")}
         value={value.model ?? ""}
@@ -104,6 +105,7 @@ export default function ChoiceSelect({
       {effortOptions.length > 1 && (
         <FooterSelect
           label="Effort"
+          align="end"
           icon={compact ? undefined : <Gauge size={13} className="shrink-0" />}
           display={effortDisplay(value.effort ?? defaultEffort, compact)}
           value={value.effort ?? ""}

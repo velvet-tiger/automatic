@@ -17,6 +17,7 @@ export default function VerbositySelect({
   return (
     <FooterSelect
       label="Verbosity"
+      align="end"
       icon={<Eye size={13} className="shrink-0" />}
       value={value}
       options={VERBOSITIES.map((v) => ({ value: v, label: verbosityLabel(v) }))}
