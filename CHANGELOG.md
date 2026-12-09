@@ -4,6 +4,12 @@ All notable changes to Automatic are documented here.
 
 ## [Unreleased]
 
+## [1.48.1] - 2026-12-10
+
+### Fixed
+
+- Opening a session no longer scrolls the whole window up and leaves a blank band at the bottom.
+
 ## [1.48.0] - 2026-12-09
 
 ### Added
