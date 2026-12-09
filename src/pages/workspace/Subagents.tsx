@@ -8,6 +8,7 @@ import { AuthorSection } from "../../components/AuthorPanel";
 import { TokenPill } from "../../components/TokenPill";
 import { AssetTable } from "../../components/AssetTable";
 import { AssetDrawer } from "../../components/AssetDrawer";
+import { DrawerSidePanes } from "../../components/DrawerSidePanes";
 import { BuiltInBadge, ReadOnlyBadge, LockCell } from "../../components/ProtectionBadge";
 import { useBulkSelection } from "../../lib/useBulkSelection";
 import { loadProjectSummaries, projectLabelFor, projectLabels } from "../../lib/projectIdentity";
@@ -935,7 +936,30 @@ export default function Subagents() {
             {isEditing && draft ? (
               <SubagentFieldsEditor draft={draft} onChange={setDraft} />
             ) : (
-              <>
+              <DrawerSidePanes
+                panes={
+                  !isCreating && referencingProjects.length > 0 ? (
+                    <div className="px-6 py-4 @[1024px]:px-4">
+                      <div className="flex items-center gap-2 mb-3">
+                        <FolderGit2 size={13} className="text-text-muted" />
+                        <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+                          Used in {referencingProjects.length} {referencingProjects.length === 1 ? "project" : "projects"}
+                        </span>
+                      </div>
+                      <ul className="space-y-1.5 max-h-[108px] overflow-y-auto custom-scrollbar">
+                        {referencingProjects.map(project => (
+                          <li key={project.local_key || project.name} className="flex items-center justify-between gap-3 py-1">
+                            <ProjectNameLabel
+                              label={projectLabelFor(labels, project.local_key || project.name, project.name)}
+                              className="text-[13px] text-text-base truncate"
+                            />
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null
+                }
+              >
                 <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
                   <div className="px-6 pt-4 pb-3 border-b border-border-strong/40">
                     <AuthorSection
@@ -952,29 +976,7 @@ export default function Subagents() {
                   </div>
                   {draft && <SubagentFieldsView doc={draft} />}
                 </div>
-
-                {/* Used by projects panel */}
-                {!isCreating && referencingProjects.length > 0 && (
-                  <div className="flex-shrink-0 border-t border-border-strong/40 px-6 py-4 bg-bg-input/30">
-                    <div className="flex items-center gap-2 mb-3">
-                      <FolderGit2 size={13} className="text-text-muted" />
-                      <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                        Used in {referencingProjects.length} {referencingProjects.length === 1 ? "project" : "projects"}
-                      </span>
-                    </div>
-                    <ul className="space-y-1.5 max-h-[108px] overflow-y-auto custom-scrollbar">
-                      {referencingProjects.map(project => (
-                        <li key={project.local_key || project.name} className="flex items-center justify-between gap-3 py-1">
-                          <ProjectNameLabel
-                            label={projectLabelFor(labels, project.local_key || project.name, project.name)}
-                            className="text-[13px] text-text-base truncate"
-                          />
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </>
+              </DrawerSidePanes>
             )}
           </div>
         </div>

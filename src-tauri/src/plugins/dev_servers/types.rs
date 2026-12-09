@@ -39,7 +39,8 @@ impl PackageManager {
 pub struct ServerConfig {
     /// Stable identifier, generated on first save.
     pub id: String,
-    /// Display name (e.g. "web", "api").
+    /// Display name (e.g. "web", "api"). May be empty: the server is then
+    /// shown by its command line. Read it through `display_name`.
     pub name: String,
     pub package_manager: PackageManager,
     /// The npm script to run (e.g. "dev"), or for
@@ -56,6 +57,29 @@ pub struct ServerConfig {
     pub port: Option<u16>,
     #[serde(default)]
     pub created_at: String,
+}
+
+impl ServerConfig {
+    /// The command line this server runs, as the user would type it
+    /// (e.g. `npm run dev`, or a custom command as written).
+    pub fn command_line(&self) -> String {
+        match self.package_manager.binary() {
+            Some(binary) => format!("{} run {}", binary, self.script.trim()),
+            None => self.script.trim().to_string(),
+        }
+    }
+
+    /// The name shown for this server: its own name, or its command line
+    /// when the name is blank (VEL-508). Derived rather than stored, so a
+    /// nameless server keeps showing its current command after an edit.
+    pub fn display_name(&self) -> String {
+        let name = self.name.trim();
+        if name.is_empty() {
+            self.command_line()
+        } else {
+            name.to_string()
+        }
+    }
 }
 
 /// A single captured line of process output.
@@ -121,4 +145,33 @@ pub struct DevServerStatus {
 pub struct NpmScriptEntry {
     pub name: String,
     pub command: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(name: &str, package_manager: PackageManager, script: &str) -> ServerConfig {
+        ServerConfig {
+            id: "id".into(),
+            name: name.into(),
+            package_manager,
+            script: script.into(),
+            subdirectory: String::new(),
+            port: None,
+            created_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn display_name_uses_the_name_when_set() {
+        assert_eq!(config(" web ", PackageManager::Npm, "dev").display_name(), "web");
+    }
+
+    #[test]
+    fn display_name_falls_back_to_the_command_line() {
+        assert_eq!(config("", PackageManager::Npm, "dev").display_name(), "npm run dev");
+        assert_eq!(config("   ", PackageManager::Pnpm, "start").display_name(), "pnpm run start");
+        assert_eq!(config("", PackageManager::Command, "make serve").display_name(), "make serve");
+    }
 }

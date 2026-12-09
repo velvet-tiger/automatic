@@ -17,15 +17,16 @@ import SettingsPlugins from "../plugins/SettingsPlugins";
 import { MarkdownPreview } from "../components/MarkdownPreview";
 import { flag } from "../lib/flags";
 import { handleExternalLinkClick } from "../lib/externalLinks";
-import { Bot, Sparkles, AppWindow, Palette, Puzzle, Shield, FileText, LifeBuoy, X, RefreshCw, UserCircle, LogOut, Terminal, Scale } from "lucide-react";
+import { Bot, Sparkles, AppWindow, Palette, Puzzle, Shield, FileText, LifeBuoy, X, RefreshCw, UserCircle, LogOut, Terminal, Scale, SquareTerminal } from "lucide-react";
 import SettingsAgents from "./settings/Agents";
 import { leftInPlaceNotice } from "./settings/CustomGatewaySection";
 import SettingsCommandLine from "./settings/CommandLine";
+import SettingsWorkspace from "./settings/Workspace";
 import { ClaudeFoldersSettings } from "./settings/ClaudeFoldersSettings";
 import OpenSourceLicences from "./settings/OpenSourceLicences";
 import { RulesFolderDefaultToggle } from "../components/RulesFolderSetting";
 
-type SettingsPage = "account" | "sync" | "providers" | "agents" | "appearance" | "app" | "plugins" | "cli" | "support";
+type SettingsPage = "account" | "sync" | "providers" | "agents" | "appearance" | "app" | "workspace" | "plugins" | "cli" | "support";
 
 // The release workflow publishes each version's CHANGELOG section as the release body.
 const LATEST_RELEASE_URL = "https://github.com/velvet-tiger/automatic/releases/latest";
@@ -117,6 +118,12 @@ const PAGES: { id: SettingsPage; label: string; icon: React.ReactNode; descripti
     label: "App",
     icon: <AppWindow size={15} />,
     description: "Updates & reset",
+  },
+  {
+    id: "workspace",
+    label: "Workspace",
+    icon: <SquareTerminal size={15} />,
+    description: "Agent sessions (beta)",
   },
   {
     id: "plugins",
@@ -711,6 +718,9 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
           {activePage === "agents" && <SettingsAgents />}
 
           {/* ── App page ────────────────────────────────────────────── */}
+          {/* ── Workspace page ─────────────────────────────────────────── */}
+          {activePage === "workspace" && <SettingsWorkspace />}
+
           {/* ── Plugins page ────────────────────────────────────────────── */}
           {activePage === "plugins" && <SettingsPlugins />}
 

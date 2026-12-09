@@ -1,0 +1,1496 @@
+/**
+ * Agent sessions: run the user's installed Claude Code or Codex CLI inside
+ * Automatic. Mirrors `src-tauri/src/agent_sessions/events.rs` and the
+ * commands in `src-tauri/src/commands/agent_sessions.rs`.
+ *
+ * Shown only when the user ticks Settings > Workspace > Enable agents
+ * (`src/lib/agentSessionsSetting.ts`), a beta. See
+ * automatic-meta/general/plans/harness/exploration.md.
+ */
+import { invoke } from "@tauri-apps/api/core";
+
+// ── Backend shapes ───────────────────────────────────────────────────────────
+
+/** The event name every session event arrives on. */
+export const AGENT_SESSION_EVENT = "agent-session-event";
+
+/** Session events after which a session list should be read again. */
+export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set([
+  "started",
+  "userPrompt",
+  "exited",
+  "resumedAfterRestart",
+  "resumed",
+  // These change what a running session is doing, which the list groups by.
+  "turnStarted",
+  "turnEnded",
+  "permissionRequested",
+  "questionAsked",
+  "permissionResolved",
+]);
+
+export type AgentId = "claude" | "codex";
+
+/** Mirrors `SetupState` in `agent_sessions/setup.rs`. */
+export type SetupState = "ready" | "apiKey" | "signedOut" | "tooOld" | "notInstalled" | "unknown";
+
+export interface AgentSetup {
+  agent: AgentId;
+  label: string;
+  state: SetupState;
+  version: string | null;
+  /** What is wrong, in a sentence. Null when ready. */
+  message: string | null;
+  /** The terminal command that fixes it. */
+  fix: string | null;
+}
+
+/** Whether a session can start. An API-key login can, with a warning. */
+export function canStartWith(setup: AgentSetup): boolean {
+  return setup.state === "ready" || setup.state === "apiKey";
+}
+
+/** Mirrors `SettingKind` in `agent_sessions/trust.rs`. */
+export type SettingKind =
+  | "hook"
+  | "mcpServer"
+  | "helper"
+  | "allowedTool"
+  | "permissionMode"
+  | "providerSwitch"
+  | "env"
+  | "other"
+  | "unreadable";
+
+export interface RepoSetting {
+  /** Relative to the session folder, such as `.claude/settings.json`. */
+  file: string;
+  kind: SettingKind;
+  detail: string;
+  /**
+   * The file marks this hook as written by Automatic's sync. The folder can
+   * set that marker too, so it is a hint, never a reason to hide the hook.
+   */
+  addedByAutomatic: boolean;
+}
+
+export interface FolderTrust {
+  folder: string;
+  trusted: boolean;
+  settings: RepoSetting[];
+  /** Sent back unchanged to trust the folder. */
+  fingerprint: string;
+}
+
+export type ToolStatus = "completed" | "failed" | "declined";
+export type TurnStop = "completed" | "cancelled" | "failed";
+
+/**
+ * How much the agent asks before it acts. Mirrors `PermissionMode` in
+ * `agent_sessions/mode.rs`, which maps each mode onto the CLI's own setting.
+ */
+export type PermissionMode = "ask" | "acceptEdits" | "auto" | "plan" | "allowAll";
+
+export const PERMISSION_MODES: readonly PermissionMode[] = ["ask", "acceptEdits", "auto", "plan", "allowAll"];
+
+export const DEFAULT_MODE: PermissionMode = "ask";
+
+/** The name the GUI shows for each mode. */
+export function modeLabel(mode: PermissionMode): string {
+  switch (mode) {
+    case "ask":
+      return "Ask";
+    case "acceptEdits":
+      return "Accept edits";
+    case "auto":
+      return "Auto";
+    case "plan":
+      return "Plan";
+    case "allowAll":
+      return "Allow all";
+  }
+}
+
+/**
+ * The text colour for a mode. Auto lets a model approve requests, so it
+ * shows as a warning. Allow all approves everything, so it shows as a danger.
+ */
+export function modeToneClass(mode: PermissionMode): string {
+  if (mode === "auto") return "text-warning";
+  if (mode === "allowAll") return "text-danger";
+  return "";
+}
+
+export interface PermissionOption {
+  id: string;
+  label: string;
+  allows: boolean;
+}
+
+/** One choice offered for a question. Mirrors `QuestionOption` in `events.rs`. */
+export interface QuestionOption {
+  label: string;
+  description: string | null;
+}
+
+/** One question the agent asked. Mirrors `Question` in `events.rs`. */
+export interface Question {
+  id: string;
+  /** A short label. May be empty. */
+  header: string;
+  question: string;
+  /** Empty: the user types the answer. */
+  options: QuestionOption[];
+  multiSelect: boolean;
+  /** The user may type an answer of their own. */
+  allowOther: boolean;
+  /** The answer is a secret. The card hides what the user types. */
+  secret: boolean;
+}
+
+/** The user's answers, by question id. */
+export type Answers = Record<string, string[]>;
+
+/** How close a plan limit is to running out. */
+export type UsageSeverity = "normal" | "warning" | "danger";
+
+/** One plan limit. Mirrors `UsageLimit` in `agent_sessions/usage.rs`. */
+export interface UsageLimit {
+  /** A short name, such as "Weekly" or "Weekly · Fable". */
+  label: string;
+  /** 0 to 100. */
+  percent: number;
+  /** Unix seconds. */
+  resetsAt: number | null;
+  /** How long the window lasts, in minutes. Null: the length is not fixed or was not reported. */
+  windowMinutes: number | null;
+  severity: UsageSeverity;
+  /** The model the limit applies to, such as "Fable". Null: every model. */
+  model: string | null;
+}
+
+/** How a context part counts against the window. Mirrors `ContextPartKind` in `usage.rs`. */
+export type ContextPartKind = "used" | "deferred" | "reserved";
+
+/** One part of the context, such as "Skills". Mirrors `ContextPart` in `usage.rs`. */
+export interface ContextPart {
+  /** The name the CLI gave the part. */
+  label: string;
+  tokens: number;
+  kind: ContextPartKind;
+}
+
+/** How full the context window is. Mirrors `ContextUsage` in `usage.rs`. */
+export interface ContextUsage {
+  usedTokens: number;
+  maxTokens: number;
+  /** What the used tokens are made of. Empty when the CLI gave no breakdown. */
+  parts: ContextPart[];
+  /** The token count at which the CLI compacts on its own. */
+  autoCompactAt: number | null;
+}
+
+/** One segment of the context bar, with its share of the whole window. */
+export interface ContextSegment {
+  label: string;
+  tokens: number;
+  /** 0 to 100, of `maxTokens`. */
+  percent: number;
+  /** A fill class from the chart palette, or a muted one for reserved and free space. */
+  barClass: string;
+}
+
+/** The chart palette from the theme, used in turn for the parts in the context. */
+const PART_BAR_CLASSES = [
+  "bg-chart-skills",
+  "bg-chart-mcp",
+  "bg-chart-agents",
+  "bg-chart-rules",
+  "bg-chart-commands",
+  "bg-chart-hooks",
+];
+const RESERVED_BAR_CLASS = "bg-text-muted/50";
+const FREE_BAR_CLASS = "bg-text-muted/15";
+
+/**
+ * The context window as bar segments, in order: each part in the context,
+ * then the space the CLI reserves, then free space. Free space is what is
+ * left of the window after the used and reserved tokens. Deferred parts are
+ * not in the context, so they are not segments: see `deferredParts`.
+ * Empty when the CLI gave no breakdown.
+ */
+export function contextSegments(context: ContextUsage): ContextSegment[] {
+  if (context.maxTokens <= 0 || context.parts.length === 0) return [];
+  const share = (tokens: number) => Math.min(100, (tokens / context.maxTokens) * 100);
+  const used = context.parts.filter((part) => part.kind === "used");
+  const reserved = context.parts.filter((part) => part.kind === "reserved");
+  const segments: ContextSegment[] = [
+    ...used.map((part, i) => ({
+      label: part.label,
+      tokens: part.tokens,
+      percent: share(part.tokens),
+      barClass: PART_BAR_CLASSES[i % PART_BAR_CLASSES.length],
+    })),
+    ...reserved.map((part) => ({
+      label: part.label,
+      tokens: part.tokens,
+      percent: share(part.tokens),
+      barClass: RESERVED_BAR_CLASS,
+    })),
+  ];
+  const reservedTokens = reserved.reduce((sum, part) => sum + part.tokens, 0);
+  const free = Math.max(0, context.maxTokens - context.usedTokens - reservedTokens);
+  segments.push({ label: "Free space", tokens: free, percent: share(free), barClass: FREE_BAR_CLASS });
+  return segments;
+}
+
+/** The parts the CLI can load but has not, such as deferred tools. */
+export function deferredParts(context: ContextUsage): ContextPart[] {
+  return context.parts.filter((part) => part.kind === "deferred");
+}
+
+/** A token count in short form: 950, 12.3K, 1.2M. */
+export function formatTokens(tokens: number): string {
+  if (tokens >= 1_000_000) return `${trimZero((tokens / 1_000_000).toFixed(1))}M`;
+  if (tokens >= 1_000) return `${trimZero((tokens / 1_000).toFixed(1))}K`;
+  return String(tokens);
+}
+
+function trimZero(text: string): string {
+  return text.endsWith(".0") ? text.slice(0, -2) : text;
+}
+
+/** What the CLI last reported about the user's plan and the context. */
+export interface SessionUsage {
+  plan: string | null;
+  limits: UsageLimit[];
+  context: ContextUsage | null;
+}
+
+/** At or above these percents a meter shows warning or danger. Match `usage.rs`. */
+const WARNING_PERCENT = 75;
+const DANGER_PERCENT = 90;
+
+/** The context use as a percent, 0 to 100. */
+export function contextPercent(context: ContextUsage): number {
+  return context.maxTokens > 0 ? Math.min(100, (context.usedTokens / context.maxTokens) * 100) : 0;
+}
+
+/** The severity of a percent, for meters the CLI does not grade. */
+export function severityOf(percent: number): UsageSeverity {
+  if (percent >= DANGER_PERCENT) return "danger";
+  if (percent >= WARNING_PERCENT) return "warning";
+  return "normal";
+}
+
+/** Text colour classes for a severity. */
+export function severityTextClass(severity: UsageSeverity): string {
+  if (severity === "danger") return "text-danger";
+  if (severity === "warning") return "text-warning";
+  return "";
+}
+
+/** Bar fill classes for a severity. */
+export function severityBarClass(severity: UsageSeverity): string {
+  if (severity === "danger") return "bg-danger";
+  if (severity === "warning") return "bg-warning";
+  return "bg-text-muted";
+}
+
+/**
+ * When a limit resets, in the user's time zone: a time for today, a weekday
+ * and time within a week, and a date after that.
+ */
+export function resetLabel(resetsAt: number, now: Date = new Date()): string {
+  const when = new Date(resetsAt * 1000);
+  const time = when.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  if (when.toDateString() === now.toDateString()) return `today ${time}`;
+  const days = (when.getTime() - now.getTime()) / 86_400_000;
+  if (days > 0 && days < 7) return `${when.toLocaleDateString(undefined, { weekday: "short" })} ${time}`;
+  return `${when.toLocaleDateString(undefined, { day: "numeric", month: "short" })} ${time}`;
+}
+
+const MINUTE_MS = 60_000;
+
+/** Where a limit stands against an even rate through its window, rounded to whole percents. */
+export interface PaceReading {
+  /** The share of the window already passed. */
+  evenPercent: number;
+  /** The share of the limit used. */
+  usedPercent: number;
+  /** Even pace minus used. Above zero: under pace. Below zero: over pace. */
+  gap: number;
+}
+
+/**
+ * Where a limit stands at an even rate, or null when its reset time or window
+ * length is unknown. A limit saved before the length was recorded has none.
+ */
+export function paceReading(limit: UsageLimit, now: Date = new Date()): PaceReading | null {
+  if (limit.resetsAt === null || typeof limit.windowMinutes !== "number" || limit.windowMinutes <= 0) return null;
+  const windowMs = limit.windowMinutes * MINUTE_MS;
+  const startMs = limit.resetsAt * 1000 - windowMs;
+  const passed = Math.min(1, Math.max(0, (now.getTime() - startMs) / windowMs));
+  const evenPercent = Math.round(passed * 100);
+  const usedPercent = Math.round(limit.percent);
+  return { evenPercent, usedPercent, gap: evenPercent - usedPercent };
+}
+
+/** The pace line under a limit, such as "Even pace 11% · 5 under pace". */
+export function paceLabel(pace: PaceReading): string {
+  let position = "on pace";
+  if (pace.gap > 0) position = `${pace.gap} under pace`;
+  if (pace.gap < 0) position = `${-pace.gap} over pace`;
+  return `Even pace ${pace.evenPercent}% · ${position}`;
+}
+
+/**
+ * The fill of a limit's bar: red at danger, otherwise green when used is on or
+ * under even pace and orange when over it. A limit with no pace keeps the
+ * colour of its severity.
+ */
+export function limitBarClass(limit: UsageLimit, now: Date = new Date()): string {
+  if (limit.severity === "danger") return severityBarClass("danger");
+  const pace = paceReading(limit, now);
+  if (pace === null) return severityBarClass(limit.severity);
+  return pace.gap >= 0 ? "bg-success" : "bg-warning";
+}
+
+export type SessionEvent =
+  | { type: "started"; agentSessionId: string; model: string | null }
+  | { type: "turnStarted" }
+  /** `attachments`: the files attached to the message, with the path of
+   * the copy the agent read. Missing when there are none. */
+  | { type: "userPrompt"; text: string; attachments?: { name: string; path: string }[] }
+  | { type: "messageChunk"; text: string }
+  | { type: "thoughtChunk"; text: string }
+  | { type: "toolCall"; toolCallId: string; name: string; title: string }
+  | { type: "toolCallUpdate"; toolCallId: string; status: ToolStatus; output: string }
+  | {
+      type: "permissionRequested";
+      requestId: string;
+      title: string;
+      /** The concrete action, built from the tool input. */
+      detail: string;
+      /** The model's own explanation. Secondary: it can be wrong. */
+      reason: string | null;
+      options: PermissionOption[];
+      /** False when `detail` was cut short. Only refusing options are offered then. */
+      complete: boolean;
+    }
+  | {
+      type: "questionAsked";
+      requestId: string;
+      questions: Question[];
+      /** The answer goes back as the user's next message. It stays open after the turn ends. */
+      answerAsMessage: boolean;
+    }
+  /** A permission request or question was answered or withdrawn. */
+  | { type: "permissionResolved"; requestId: string }
+  /** The mode changed. `nextTurn`: it applies from the next message. */
+  | { type: "modeChanged"; mode: PermissionMode; nextTurn: boolean }
+  /** The model or effort changed. Both fields hold the whole choice after
+   * the change; null is the value the session started with. `nextTurn`: it
+   * applies from the next message. */
+  | { type: "choiceChanged"; model: string | null; effort: string | null; nextTurn: boolean }
+  /** The session moved to another agent CLI, with this model and effort.
+   * The next message carries the conversation so far. */
+  | { type: "agentChanged"; agent: AgentId; model: string | null; effort: string | null }
+  /** Plan limits or context use. A null field did not change. */
+  | {
+      type: "usageUpdated";
+      plan: string | null;
+      limits: UsageLimit[] | null;
+      context: ContextUsage | null;
+    }
+  | { type: "turnEnded"; stop: TurnStop; message: string | null }
+  | { type: "authRequired"; hint: string }
+  | { type: "error"; message: string }
+  | { type: "exited"; code: number | null }
+  /** Automatic restarted while the session ran, and resumed it. */
+  | { type: "resumedAfterRestart" }
+  /** The user resumed the session after it had ended. */
+  | { type: "resumed" };
+
+export interface SessionEventPayload {
+  sessionId: string;
+  /** Increases by one per event in a session, across resumes. */
+  seq: number;
+  event: SessionEvent;
+}
+
+/** One event as saved in a session's transcript. */
+export interface SavedEvent {
+  seq: number;
+  event: SessionEvent;
+}
+
+/** A saved session. Mirrors `SessionSummary` in `commands/agent_sessions.rs`. */
+export interface SessionSummary {
+  id: string;
+  agent: AgentId;
+  /** The project's local key or name. */
+  project: string;
+  folder: string;
+  title: string | null;
+  /** The CLI's own id. A session without one cannot be resumed. */
+  agentSessionId: string | null;
+  startedAt: string;
+  updatedAt: string;
+  /** The model the session last ran with. Null: the CLI's default. */
+  model?: string | null;
+  /** The effort the session last ran with. Null: the CLI's default. */
+  effort?: string | null;
+  /** The mode last in force. Missing in records saved before modes existed. */
+  permissionMode?: PermissionMode;
+  /** The session switched agent and the next message carries the
+   * conversation. Missing in records saved before switching existed. */
+  handoverPending?: boolean;
+  /** The branch of the worktree Automatic made for this session, when
+   * `folder` is that worktree. Missing or null for a project-folder session. */
+  worktreeBranch?: string | null;
+  running: boolean;
+  /** What a running session is doing. Null when it is not running. */
+  activity: SessionActivity | null;
+  /** When `activity` last changed. Null when it is not running. */
+  activitySince: string | null;
+  /** The user archived the session. Missing in records saved before archiving existed. */
+  archived?: boolean;
+}
+
+/** What a running session is doing. Mirrors `SessionActivity` in `activity.rs`. */
+export type SessionActivity = "question" | "needsApproval" | "working" | "waiting";
+
+/** The session list, grouped by what each session needs from the user. */
+export interface SessionGroups {
+  /** Running, with a question or approval open. */
+  needsYou: SessionSummary[];
+  /** Running a turn. */
+  working: SessionSummary[];
+  /** Running and waiting for the user's next message. */
+  waiting: SessionSummary[];
+  /** Not running. */
+  earlier: SessionSummary[];
+}
+
+/** What a running session is doing. The session list and the project column both rank by it. */
+export type SessionState = "needsYou" | "waiting" | "working";
+
+/** The state of a running session, or null when the session has ended. */
+export function sessionState(session: SessionSummary): SessionState | null {
+  if (!session.running) return null;
+  if (session.activity === "question" || session.activity === "needsApproval") return "needsYou";
+  if (session.activity === "working") return "working";
+  return "waiting";
+}
+
+/** Sort sessions into groups. Each group keeps the order it was given. */
+export function groupSessions(sessions: SessionSummary[]): SessionGroups {
+  const groups: SessionGroups = { needsYou: [], working: [], waiting: [], earlier: [] };
+  for (const session of sessions) {
+    const state = sessionState(session);
+    if (state === null) groups.earlier.push(session);
+    else groups[state].push(session);
+  }
+  return groups;
+}
+
+/** The running states, most urgent first. */
+const URGENCY_ORDER: readonly SessionState[] = ["needsYou", "waiting", "working"];
+
+/**
+ * The most urgent of `states`, or null when none is set. A project or a
+ * collapsed group shows this, so it reads the same as the session list.
+ */
+export function mostUrgentState(states: readonly (SessionState | null)[]): SessionState | null {
+  return URGENCY_ORDER.find((state) => states.includes(state)) ?? null;
+}
+
+/**
+ * Whether the session list keeps a session under Archived. A running
+ * session is never kept out of view, so one that needs the user stays listed.
+ */
+export function isArchivedSession(session: SessionSummary): boolean {
+  return session.archived === true && !session.running;
+}
+
+/** The groups in the order the session lists show them, with their titles. */
+export const SESSION_GROUPS: readonly { key: keyof SessionGroups; title: string }[] = [
+  { key: "needsYou", title: "Needs you" },
+  { key: "waiting", title: "Waiting" },
+  { key: "working", title: "Working" },
+  { key: "earlier", title: "Earlier" },
+];
+
+/** A short label for what a session needs, or null when it needs nothing. */
+export function attentionLabel(activity: SessionActivity | null): string | null {
+  if (activity === "question") return "Question";
+  if (activity === "needsApproval") return "Approval needed";
+  return null;
+}
+
+/** Mirrors `ModelOption` in `agent_sessions/choice.rs`. */
+export interface ModelOption {
+  /** The value passed to the CLI. */
+  id: string;
+  label: string;
+  /** The effort levels this model accepts. */
+  efforts: string[];
+  /** The CLI uses this model when none is chosen. */
+  isDefault: boolean;
+  /** The effort the CLI uses with this model when none is chosen, if it says. */
+  defaultEffort: string | null;
+}
+
+/** The model and effort for a new session. Null keeps the CLI's own setting. */
+export interface ModelChoice {
+  model: string | null;
+  effort: string | null;
+}
+
+export const DEFAULT_CHOICE: ModelChoice = { model: null, effort: null };
+
+// ── Commands ─────────────────────────────────────────────────────────────────
+
+export function listAgents(): Promise<AgentSetup[]> {
+  return invoke<AgentSetup[]>("agent_session_list_agents");
+}
+
+/** Whether `project`'s folder is trusted, and what its settings would do. */
+export function folderTrust(project: string): Promise<FolderTrust> {
+  return invoke<FolderTrust>("agent_session_folder_trust", { project });
+}
+
+/** Trust `project`'s folder. Fails if its settings changed since `fingerprint`. */
+export function trustFolder(project: string, fingerprint: string): Promise<void> {
+  return invoke<void>("agent_session_trust_folder", { project, fingerprint });
+}
+
+/** The models `agent` offers, with the effort levels each accepts. */
+export function listModels(agent: AgentId): Promise<ModelOption[]> {
+  return invoke<ModelOption[]>("agent_session_models", { agent });
+}
+
+/**
+ * The model and effort `agent`'s settings name for `project`'s folder, used
+ * when a session chooses none. Null where the settings name nothing.
+ */
+export function settingsDefaultChoice(project: string, agent: AgentId): Promise<ModelChoice> {
+  return invoke<ModelChoice>("agent_session_default_choice", { project, agent });
+}
+
+/** A git worktree Automatic made for a session. Mirrors `SessionWorktree`. */
+export interface SessionWorktree {
+  /** The worktree folder. */
+  folder: string;
+  /** The new branch checked out in it. */
+  branch: string;
+  /** Steps after creating it that did not work. The worktree is usable. */
+  warnings: string[];
+  /** Already trusted when its settings add nothing to the trusted project folder's. */
+  trust: FolderTrust;
+}
+
+/** Which repositories a session worktree can be made from. Mirrors `SessionRepositories`. */
+export interface SessionRepositories {
+  /** The project folder is a git repository, so worktrees are made from it. */
+  projectIsRepository: boolean;
+  /** When the folder is not a repository: the repositories directly inside it, by folder name. */
+  repositories: string[];
+}
+
+/** Which repositories a session worktree of `project` can be made from. */
+export function worktreeRepositories(project: string): Promise<SessionRepositories> {
+  return invoke<SessionRepositories>("agent_session_worktree_repositories", { project });
+}
+
+/**
+ * Create a worktree on the new branch `branch`, from `project`'s folder, or
+ * from `repository` inside it when the folder is not a repository.
+ */
+export function createWorktree(
+  project: string,
+  branch: string,
+  repository: string | null = null,
+): Promise<SessionWorktree> {
+  return invoke<SessionWorktree>("agent_session_create_worktree", { project, branch, repository });
+}
+
+/** Trust a worktree of `project`. Fails if its settings changed since `fingerprint`. */
+export function trustWorktree(project: string, worktree: string, fingerprint: string): Promise<void> {
+  return invoke<void>("agent_session_trust_worktree", { project, worktree, fingerprint });
+}
+
+/** A default branch name for a session worktree: `session/<date>-<4 hex>`. */
+export function defaultWorktreeBranch(now: Date = new Date()): string {
+  const date = now.toISOString().slice(0, 10).replace(/-/g, "");
+  const suffix = Math.floor(Math.random() * 0x10000)
+    .toString(16)
+    .padStart(4, "0");
+  return `session/${date}-${suffix}`;
+}
+
+/**
+ * Start a session in `project`'s folder, or in `worktree` when given.
+ * `project` is a local_key or name. `choice` sets the model and effort;
+ * null parts keep the CLI's own. `permissionMode` sets how much the agent
+ * asks before it acts.
+ */
+export function startSession(
+  project: string,
+  agent: AgentId,
+  choice: ModelChoice = DEFAULT_CHOICE,
+  permissionMode: PermissionMode = DEFAULT_MODE,
+  worktree: { folder: string; branch: string } | null = null,
+): Promise<string> {
+  return invoke<string>("agent_session_start", {
+    project,
+    agent,
+    model: choice.model,
+    effort: choice.effort,
+    permissionMode,
+    worktree,
+  });
+}
+
+/**
+ * The efforts on offer for `model`. With no model chosen, the CLI's default
+ * model's efforts, or when the CLI does not say which that is, only the
+ * efforts every model accepts.
+ */
+export function effortsFor(models: ModelOption[], model: string | null): string[] {
+  if (model !== null) return models.find((m) => m.id === model)?.efforts ?? [];
+  const fallback = models.find((m) => m.isDefault);
+  if (fallback) return fallback.efforts;
+  if (models.length === 0) return [];
+  return models[0].efforts.filter((e) => models.every((m) => m.efforts.includes(e)));
+}
+
+/**
+ * `choice` with any part the models no longer offer reset to the default.
+ * A saved choice can name a model the account has lost.
+ */
+export function fitChoice(choice: ModelChoice, models: ModelOption[]): ModelChoice {
+  const model = choice.model !== null && models.some((m) => m.id === choice.model) ? choice.model : null;
+  const effort = choice.effort !== null && effortsFor(models, model).includes(choice.effort) ? choice.effort : null;
+  return { model, effort };
+}
+
+/** "xhigh" → "XHigh", "medium" → "Medium". */
+export function effortLabel(effort: string): string {
+  if (effort === "xhigh") return "XHigh";
+  return effort.charAt(0).toUpperCase() + effort.slice(1);
+}
+
+const EFFORT_SHORT_LABELS: Record<string, string> = {
+  minimal: "XS",
+  low: "S",
+  medium: "M",
+  high: "L",
+  xhigh: "XL",
+  max: "Max",
+};
+
+/** The size label for `effort` in the session footer: "medium" → "M". */
+export function effortShortLabel(effort: string): string {
+  return EFFORT_SHORT_LABELS[effort] ?? effortLabel(effort);
+}
+
+/** The provider name for `agent` in the session footer. */
+export function providerLabel(agent: AgentId): string {
+  switch (agent) {
+    case "claude":
+      return "Claude";
+    case "codex":
+      return "Codex";
+  }
+}
+
+/** A Claude model id, with an optional date suffix: claude-opus-5-5-20261201. */
+const CLAUDE_MODEL_ID = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/;
+
+/**
+ * The short name for a model id in the session footer:
+ * "claude-opus-5-5" → "Opus 5.5", "opus" → "Opus". Ids in any other form,
+ * such as Codex's, are shown as they are.
+ */
+export function modelShortLabel(model: string): string {
+  const match = CLAUDE_MODEL_ID.exec(model);
+  if (match) {
+    const [, family, major, minor] = match;
+    const name = family.charAt(0).toUpperCase() + family.slice(1);
+    return minor === undefined ? `${name} ${major}` : `${name} ${major}.${minor}`;
+  }
+  if (/^[a-z]+$/.test(model)) return model.charAt(0).toUpperCase() + model.slice(1);
+  return model;
+}
+
+/**
+ * The model family of a model name: "fable" for "fable" and "claude-fable-5",
+ * "opus" for "claude-opus-5-5". Null for a name with no family, such as Codex's.
+ */
+export function modelFamily(model: string): string | null {
+  const match = CLAUDE_MODEL_ID.exec(model);
+  if (match) return match[1];
+  if (/^[a-z]+$/.test(model)) return model;
+  return null;
+}
+
+/**
+ * Whether a plan limit shows while `selectedModel` is chosen. A limit for
+ * every model always shows. A limit for one model shows only while a model
+ * of that family is selected, so the Fable limit stays hidden for Haiku.
+ */
+export function limitApplies(limit: UsageLimit, selectedModel: string | null): boolean {
+  if (limit.model === null) return true;
+  if (selectedModel === null) return false;
+  return modelFamily(selectedModel) === limit.model.toLowerCase();
+}
+
+const MODEL_KEY = "automatic.agentSessions.model";
+const EFFORT_KEY = "automatic.agentSessions.effort";
+
+// JSON-encoded parts keep a project name with dots from colliding with
+// another project's key.
+function modelKey(project: string, agent: AgentId): string {
+  return `${MODEL_KEY}:${JSON.stringify([project, agent])}`;
+}
+
+function effortKey(project: string, agent: AgentId, model: string | null): string {
+  return `${EFFORT_KEY}:${JSON.stringify([project, agent, model ?? ""])}`;
+}
+
+/**
+ * The model last chosen for `agent` in `project`, or null for the CLI's
+ * default. `project` is a local_key or name.
+ */
+export function savedModel(project: string, agent: AgentId): string | null {
+  try {
+    const raw = localStorage.getItem(modelKey(project, agent));
+    return raw === null || raw === "" ? null : raw;
+  } catch (e: unknown) {
+    // Storage can be unavailable. The CLI's default is the safe start.
+    console.warn("[agent-sessions] could not read the saved model", e);
+    return null;
+  }
+}
+
+/** Remember the model chosen for `agent` in `project`. Null remembers the CLI's default. */
+export function saveModel(project: string, agent: AgentId, model: string | null): void {
+  try {
+    localStorage.setItem(modelKey(project, agent), model ?? "");
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not save the model", e);
+  }
+}
+
+const LAST_DEFAULT_MODEL_KEY = "automatic.agentSessions.lastDefaultModel";
+
+function lastDefaultModelKey(project: string, agent: AgentId): string {
+  return `${LAST_DEFAULT_MODEL_KEY}:${JSON.stringify([project, agent])}`;
+}
+
+/**
+ * The model `agent` last reported in `project` for a session started with
+ * no model chosen, or null. It is kept per project because a project's own
+ * settings can name a model.
+ */
+export function lastDefaultModel(project: string, agent: AgentId): string | null {
+  try {
+    return localStorage.getItem(lastDefaultModelKey(project, agent));
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not read the last default model", e);
+    return null;
+  }
+}
+
+/** Remember the model `agent` reported in `project` for a session with no model chosen. */
+export function saveLastDefaultModel(project: string, agent: AgentId, model: string): void {
+  try {
+    localStorage.setItem(lastDefaultModelKey(project, agent), model);
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not save the last default model", e);
+  }
+}
+
+/**
+ * The model and effort the CLI will use when a session chooses none, as far
+ * as Automatic can tell. The model comes from the settings, else the model
+ * the CLI marks as its default, else the model it last reported. The effort
+ * comes from the settings, else the default effort of `model`, or of the
+ * default model when `model` is null. Null where nothing says.
+ */
+export function cliDefaultChoice(
+  models: ModelOption[],
+  settings: ModelChoice,
+  lastReported: string | null,
+  model: string | null,
+): ModelChoice {
+  const defaultModel = settings.model ?? models.find((m) => m.isDefault)?.id ?? lastReported;
+  const inUse = model ?? defaultModel;
+  const effort = settings.effort ?? models.find((m) => m.id === inUse)?.defaultEffort ?? null;
+  return { model: defaultModel, effort };
+}
+
+/**
+ * The effort last chosen for `model` in `project`, or null for Default
+ * effort. A model never used there has no entry, so it starts at Default.
+ */
+export function savedEffort(project: string, agent: AgentId, model: string | null): string | null {
+  try {
+    return localStorage.getItem(effortKey(project, agent, model));
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not read the saved effort", e);
+    return null;
+  }
+}
+
+/**
+ * Remember the effort chosen for `model` in `project`. Default effort removes
+ * the entry, which reads back as Default too.
+ */
+export function saveEffort(project: string, agent: AgentId, model: string | null, effort: string | null): void {
+  try {
+    const key = effortKey(project, agent, model);
+    if (effort === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, effort);
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not save the effort", e);
+  }
+}
+
+/**
+ * The choice when `model` is picked in `project`: the effort that model last
+ * used there, fitted to the models offered. Picking a model never carries
+ * over the effort of the model before it.
+ */
+export function choiceForModel(
+  project: string,
+  agent: AgentId,
+  model: string | null,
+  models: ModelOption[],
+): ModelChoice {
+  return fitChoice({ model, effort: savedEffort(project, agent, model) }, models);
+}
+
+/**
+ * The model and effort a chat starts with in `project`: the model last chosen
+ * there, if the list still offers it, with that model's own saved effort.
+ */
+export function startingChoice(project: string, agent: AgentId, models: ModelOption[]): ModelChoice {
+  const model = fitChoice({ model: savedModel(project, agent), effort: null }, models).model;
+  return choiceForModel(project, agent, model, models);
+}
+
+const MODE_KEY = "automatic.agentSessions.mode";
+
+/**
+ * The permission mode a new chat in `project` starts in: the last one the
+ * user picked there, or Ask. `project` is a local_key or name.
+ *
+ * Allow all is never saved, so it is never the starting mode. The user
+ * confirms it for each session.
+ */
+export function savedMode(project: string): PermissionMode {
+  try {
+    const raw = localStorage.getItem(`${MODE_KEY}.${project}`);
+    const known = PERMISSION_MODES.find((m) => m === raw && m !== "allowAll");
+    if (raw !== null && known === undefined) {
+      console.warn("[agent-sessions] ignored an unknown saved permission mode", raw);
+    }
+    return known ?? DEFAULT_MODE;
+  } catch (e: unknown) {
+    // Storage can be unavailable. Ask is the safe side.
+    console.warn("[agent-sessions] could not read the saved permission mode", e);
+    return DEFAULT_MODE;
+  }
+}
+
+/**
+ * Remember the mode the user picked in `project`. Allow all leaves the
+ * saved mode as it was, so a later chat cannot start with checks off.
+ */
+export function saveMode(project: string, mode: PermissionMode): void {
+  if (mode === "allowAll") return;
+  try {
+    localStorage.setItem(`${MODE_KEY}.${project}`, mode);
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not save the permission mode", e);
+  }
+}
+
+/**
+ * How much of a session's conversation to show. A display preference only:
+ * the agent and the saved transcript are the same in every setting.
+ */
+export type Verbosity = "all" | "hideTools";
+
+export const VERBOSITIES: readonly Verbosity[] = ["all", "hideTools"];
+
+export const DEFAULT_VERBOSITY: Verbosity = "all";
+
+/** The picker label for `verbosity`. */
+export function verbosityLabel(verbosity: Verbosity): string {
+  switch (verbosity) {
+    case "all":
+      return "All messages";
+    case "hideTools":
+      return "Hide tool calls";
+  }
+}
+
+/**
+ * Whether to draw `entry` at `verbosity`. Hiding tool calls hides failed
+ * ones too: the agent's reply explains a failure. Permission requests are
+ * not entries, so a pending request always shows.
+ */
+export function isEntryVisible(entry: TranscriptEntry, verbosity: Verbosity): boolean {
+  return verbosity === "all" || entry.kind !== "tool";
+}
+
+const VERBOSITY_KEY = "automatic.agentSessions.verbosity";
+
+/** The verbosity last chosen in any session, or the default. */
+export function savedVerbosity(): Verbosity {
+  try {
+    const raw = localStorage.getItem(VERBOSITY_KEY);
+    const known = VERBOSITIES.find((v) => v === raw);
+    if (raw !== null && known === undefined) {
+      console.warn("[agent-sessions] ignored an unknown saved verbosity", raw);
+    }
+    return known ?? DEFAULT_VERBOSITY;
+  } catch (e: unknown) {
+    // Storage can be unavailable. The default shows everything, so nothing
+    // is hidden by mistake.
+    console.warn("[agent-sessions] could not read the saved verbosity", e);
+    return DEFAULT_VERBOSITY;
+  }
+}
+
+/** Remember the verbosity for every session. */
+export function saveVerbosity(verbosity: Verbosity): void {
+  try {
+    localStorage.setItem(VERBOSITY_KEY, verbosity);
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not save the verbosity", e);
+  }
+}
+
+const CONTEXT_RESEND_CONFIRM_KEY = "automatic.agentSessions.contextResendConfirmOff";
+
+/**
+ * Whether to ask before a change that sends the whole conversation again:
+ * a new model, or another agent, in a running session with messages.
+ */
+export function confirmsContextResend(): boolean {
+  try {
+    return localStorage.getItem(CONTEXT_RESEND_CONFIRM_KEY) !== "true";
+  } catch (e: unknown) {
+    // Storage can be unavailable. Asking is the safe side.
+    console.warn("[agent-sessions] could not read the context resend setting", e);
+    return true;
+  }
+}
+
+/** Stop asking before a model or agent switch, on this machine. */
+export function stopConfirmingContextResend(): void {
+  try {
+    localStorage.setItem(CONTEXT_RESEND_CONFIRM_KEY, "true");
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not save the context resend setting", e);
+  }
+}
+
+/** True once the session has a message, so a new model must read it all. */
+export function hasConversation(view: SessionView): boolean {
+  return view.entries.some((e) => e.kind === "user");
+}
+
+/**
+ * Send a message. `attachments` are absolute paths of files to attach,
+ * each dropped on the window or picked with `pickAttachmentFiles`. The
+ * backend copies them into the session's folder first, and refuses any
+ * other path, links, folders and files that are too large.
+ */
+export function sendPrompt(sessionId: string, text: string, attachments: string[] = []): Promise<PromptStatus> {
+  return invoke<PromptStatus>("agent_session_prompt", { sessionId, text, attachments });
+}
+
+/** "pending": the session did not answer in time and may still take the
+ * message, so it must not be sent again. */
+export type PromptStatus = "sent" | "pending";
+
+/** Shown when a message is pending. */
+export const PROMPT_PENDING_NOTICE =
+  "The agent has not taken the message yet. It may still arrive, so wait before you send it again.";
+
+/** Check files can be attached, without sending anything. */
+export function checkAttachments(attachments: string[]): Promise<void> {
+  return invoke<void>("agent_session_check_attachments", { attachments });
+}
+
+/** Open the file picker. Resolves to the picked paths, empty on cancel. */
+export function pickAttachmentFiles(): Promise<string[]> {
+  return invoke<string[]>("agent_session_pick_files");
+}
+
+export function cancelTurn(sessionId: string): Promise<void> {
+  return invoke<void>("agent_session_cancel", { sessionId });
+}
+
+export function respondPermission(sessionId: string, requestId: string, optionId: string): Promise<void> {
+  return invoke<void>("agent_session_respond_permission", { sessionId, requestId, optionId });
+}
+
+/** Answer a question. `answers` null skips it. */
+export function answerQuestion(sessionId: string, requestId: string, answers: Answers | null): Promise<void> {
+  return invoke<void>("agent_session_answer_question", { sessionId, requestId, answers });
+}
+
+/**
+ * Change a running session's model and effort. A null part returns to the
+ * value the session started with. A `choiceChanged` event confirms it.
+ */
+export function setChoice(sessionId: string, choice: ModelChoice): Promise<void> {
+  return invoke<void>("agent_session_set_choice", { sessionId, model: choice.model, effort: choice.effort });
+}
+
+/**
+ * Move a running session to `agent` with `choice`. The old CLI stops and
+ * the new one starts; an `agentChanged` event confirms it. Refused while
+ * a turn runs or a request waits for the user.
+ */
+export function switchAgent(sessionId: string, agent: AgentId, choice: ModelChoice): Promise<void> {
+  return invoke<void>("agent_session_switch_agent", { sessionId, agent, model: choice.model, effort: choice.effort });
+}
+
+/** Change a running session's mode. A `modeChanged` event confirms it. */
+export function setPermissionMode(sessionId: string, mode: PermissionMode): Promise<void> {
+  return invoke<void>("agent_session_set_permission_mode", { sessionId, mode });
+}
+
+export function stopSession(sessionId: string): Promise<void> {
+  return invoke<void>("agent_session_stop", { sessionId });
+}
+
+/** Continue a saved session that is not running. */
+export function resumeSession(sessionId: string): Promise<void> {
+  return invoke<void>("agent_session_resume", { sessionId });
+}
+
+/** Every saved session, most recently used first. */
+export function listSessions(): Promise<SessionSummary[]> {
+  return invoke<SessionSummary[]>("agent_session_list");
+}
+
+/** A session's saved events, in order. */
+export function loadTranscript(sessionId: string): Promise<SavedEvent[]> {
+  return invoke<SavedEvent[]>("agent_session_transcript", { sessionId });
+}
+
+/** Hide a saved session under Archived, or show it again. Its transcript is kept. */
+export function setSessionArchived(sessionId: string, archived: boolean): Promise<void> {
+  return invoke<void>("agent_session_set_archived", { sessionId, archived });
+}
+
+/** Delete a saved session: its record, transcript and attachment copies. Refused while it runs. */
+export function deleteSession(sessionId: string): Promise<void> {
+  return invoke<void>("agent_session_delete", { sessionId });
+}
+
+// ── Transcript state ─────────────────────────────────────────────────────────
+
+/** A tool call's status in the transcript: running until its update arrives. */
+export type ToolEntryStatus = ToolStatus | "running";
+
+export type TranscriptEntry =
+  | { kind: "user"; text: string; attachments: string[] }
+  | { kind: "assistant"; text: string }
+  | { kind: "thought"; text: string }
+  | { kind: "tool"; toolCallId: string; name: string; title: string; status: ToolEntryStatus; output: string }
+  | { kind: "notice"; tone: "info" | "error"; text: string };
+
+export interface PendingPermission {
+  requestId: string;
+  title: string;
+  detail: string;
+  reason: string | null;
+  options: PermissionOption[];
+  complete: boolean;
+}
+
+export interface PendingQuestion {
+  requestId: string;
+  questions: Question[];
+  answerAsMessage: boolean;
+}
+
+/** What the user has picked or typed for one question on a question card. */
+export interface QuestionDraft {
+  chosen: string[];
+  other: string;
+}
+
+/**
+ * The answers to send from a card's drafts, or null while any question is
+ * still unanswered. A typed answer counts alongside chosen options.
+ */
+export function draftAnswers(questions: Question[], drafts: Record<string, QuestionDraft>): Answers | null {
+  const answers: Answers = {};
+  for (const question of questions) {
+    const draft = drafts[question.id];
+    const other = draft?.other.trim() ?? "";
+    const given = [...(draft?.chosen ?? []), ...(other ? [other] : [])];
+    if (given.length === 0) return null;
+    answers[question.id] = given;
+  }
+  return answers;
+}
+
+/** The draft after the user clicks `label` on `question`. */
+export function toggleChoice(question: Question, draft: QuestionDraft, label: string): QuestionDraft {
+  if (!question.multiSelect) {
+    // One answer only: a choice replaces any typed answer too.
+    return { chosen: [label], other: "" };
+  }
+  const chosen = draft.chosen.includes(label) ? draft.chosen.filter((c) => c !== label) : [...draft.chosen, label];
+  return { ...draft, chosen };
+}
+
+/** The draft after the user types `text` as their own answer. */
+export function typeOther(question: Question, draft: QuestionDraft, text: string): QuestionDraft {
+  // One answer only: typing replaces a chosen option.
+  return question.multiSelect ? { ...draft, other: text } : { chosen: [], other: text };
+}
+
+/**
+ * The answers a permission card offers. When the action was cut short the
+ * user cannot see all of it, so only the options that refuse remain.
+ */
+export function answerableOptions(permission: PendingPermission): PermissionOption[] {
+  return permission.complete ? permission.options : permission.options.filter((o) => !o.allows);
+}
+
+export interface SessionView {
+  model: string | null;
+  /** The mode from the last `modeChanged` event. Null: none seen yet. */
+  mode: PermissionMode | null;
+  /** The model and effort from the last `choiceChanged` or `agentChanged`
+   * event. Null: none seen yet. */
+  choice: ModelChoice | null;
+  /** The agent from the last `agentChanged` event. Null: none seen yet. */
+  agent: AgentId | null;
+  turnActive: boolean;
+  exited: boolean;
+  /** Null until the CLI reports usage, and again once it exits: a saved
+   * session's numbers are out of date. */
+  usage: SessionUsage | null;
+  entries: TranscriptEntry[];
+  permissions: PendingPermission[];
+  questions: PendingQuestion[];
+}
+
+export const EMPTY_SESSION: SessionView = {
+  model: null,
+  mode: null,
+  choice: null,
+  agent: null,
+  turnActive: false,
+  exited: false,
+  usage: null,
+  entries: [],
+  permissions: [],
+  questions: [],
+};
+
+/**
+ * Apply one session event to the view. Pure: returns a new view.
+ * Text and thought chunks join the entry before them when it is the same
+ * kind, so a streamed reply shows as one block.
+ */
+export function applyEvent(view: SessionView, event: SessionEvent): SessionView {
+  switch (event.type) {
+    case "started":
+      // A resumed session starts again after its earlier end.
+      return { ...view, model: event.model, exited: false };
+    case "userPrompt":
+      return {
+        ...view,
+        entries: [
+          ...view.entries,
+          { kind: "user", text: event.text, attachments: (event.attachments ?? []).map((a) => a.name) },
+        ],
+      };
+    case "turnStarted":
+      return { ...view, turnActive: true };
+    case "messageChunk":
+      return { ...view, entries: appendText(view.entries, "assistant", event.text) };
+    case "thoughtChunk":
+      return { ...view, entries: appendText(view.entries, "thought", event.text) };
+    case "toolCall":
+      return {
+        ...view,
+        entries: [
+          ...view.entries,
+          { kind: "tool", toolCallId: event.toolCallId, name: event.name, title: event.title, status: "running", output: "" },
+        ],
+      };
+    case "toolCallUpdate":
+      return {
+        ...view,
+        entries: view.entries.map((entry) =>
+          entry.kind === "tool" && entry.toolCallId === event.toolCallId
+            ? { ...entry, status: event.status, output: event.output }
+            : entry,
+        ),
+      };
+    case "permissionRequested":
+      return {
+        ...view,
+        permissions: [
+          ...view.permissions.filter((p) => p.requestId !== event.requestId),
+          {
+            requestId: event.requestId,
+            title: event.title,
+            detail: event.detail,
+            reason: event.reason,
+            options: event.options,
+            complete: event.complete,
+          },
+        ],
+      };
+    case "questionAsked":
+      return {
+        ...view,
+        questions: [
+          ...view.questions.filter((q) => q.requestId !== event.requestId),
+          { requestId: event.requestId, questions: event.questions, answerAsMessage: event.answerAsMessage },
+        ],
+      };
+    case "permissionResolved":
+      return {
+        ...view,
+        permissions: view.permissions.filter((p) => p.requestId !== event.requestId),
+        questions: view.questions.filter((q) => q.requestId !== event.requestId),
+      };
+    case "modeChanged":
+      return { ...view, mode: event.mode, entries: [...view.entries, modeNotice(event.mode, event.nextTurn)] };
+    case "choiceChanged": {
+      const choice = { model: event.model, effort: event.effort };
+      return { ...view, choice, entries: [...view.entries, choiceNotice(view.choice, choice, event.nextTurn)] };
+    }
+    case "agentChanged": {
+      // The switch stopped the old agent; that end is part of the switch.
+      const last = view.entries[view.entries.length - 1];
+      const entries = last?.kind === "notice" && last.text === ENDED_TEXT ? view.entries.slice(0, -1) : view.entries;
+      return {
+        ...view,
+        agent: event.agent,
+        choice: { model: event.model, effort: event.effort },
+        // The new CLI reports its own model when it starts.
+        model: null,
+        exited: false,
+        entries: [
+          ...entries,
+          {
+            kind: "notice",
+            tone: "info",
+            text: `Switched to ${providerLabel(event.agent)}. Your next message sends it the conversation so far.`,
+          },
+        ],
+      };
+    }
+    case "usageUpdated": {
+      const before = view.usage ?? { plan: null, limits: [], context: null };
+      return {
+        ...view,
+        usage: {
+          plan: event.plan ?? before.plan,
+          limits: event.limits ?? before.limits,
+          context: event.context ?? before.context,
+        },
+      };
+    }
+    case "turnEnded":
+      return {
+        ...view,
+        turnActive: false,
+        entries: event.stop === "completed" ? view.entries : [...view.entries, turnEndNotice(event.stop, event.message)],
+      };
+    case "authRequired":
+      return { ...view, entries: [...view.entries, { kind: "notice", tone: "error", text: event.hint }] };
+    case "error":
+      return { ...view, entries: [...view.entries, { kind: "notice", tone: "error", text: event.message }] };
+    case "resumedAfterRestart":
+      // Whatever was open when the app quit is gone. A question Codex
+      // takes as the next message can still be answered.
+      return {
+        ...view,
+        turnActive: false,
+        exited: false,
+        permissions: [],
+        questions: view.questions.filter((q) => q.answerAsMessage),
+        entries: [
+          ...view.entries,
+          {
+            kind: "notice",
+            tone: "info",
+            text: "Automatic restarted and resumed this session. Any turn or request that was in progress was stopped.",
+          },
+        ],
+      };
+    case "resumed":
+      // The user resumed an ended session. The CLI may not report its
+      // start until a message, so this event is what clears the ended state.
+      return {
+        ...view,
+        exited: false,
+        entries: [...view.entries, { kind: "notice", tone: "info", text: "Resumed this session." }],
+      };
+    case "exited":
+      return {
+        ...view,
+        turnActive: false,
+        exited: true,
+        usage: null,
+        permissions: [],
+        questions: [],
+        entries: [...view.entries, { kind: "notice", tone: "info", text: ENDED_TEXT }],
+      };
+  }
+}
+
+const ENDED_TEXT = "The session has ended.";
+
+function appendText(entries: TranscriptEntry[], kind: "assistant" | "thought", text: string): TranscriptEntry[] {
+  const last = entries[entries.length - 1];
+  if (last !== undefined && last.kind === kind) {
+    return [...entries.slice(0, -1), { kind, text: last.text + text }];
+  }
+  return [...entries, { kind, text }];
+}
+
+function modeNotice(mode: PermissionMode, nextTurn: boolean): TranscriptEntry {
+  const when = nextTurn ? " It applies from your next message." : "";
+  return { kind: "notice", tone: "info", text: `Permission mode: ${modeLabel(mode)}.${when}` };
+}
+
+/** Names the parts that changed: all of them when `before` is unknown. */
+function choiceNotice(before: ModelChoice | null, after: ModelChoice, nextTurn: boolean): TranscriptEntry {
+  const parts: string[] = [];
+  if (before === null || before.model !== after.model) {
+    parts.push(`Model: ${after.model === null ? "the session's default" : modelShortLabel(after.model)}.`);
+  }
+  if (before === null || before.effort !== after.effort) {
+    parts.push(`Effort: ${after.effort === null ? "the session's default" : effortLabel(after.effort)}.`);
+  }
+  if (nextTurn) parts.push("It applies from your next message.");
+  return { kind: "notice", tone: "info", text: parts.join(" ") };
+}
+
+function turnEndNotice(stop: "cancelled" | "failed", message: string | null): TranscriptEntry {
+  if (stop === "cancelled") return { kind: "notice", tone: "info", text: "Stopped." };
+  return { kind: "notice", tone: "error", text: message ?? "The turn failed." };
+}
+
+// ── Following one session ────────────────────────────────────────────────────
+
+/**
+ * The page's view of one session. Live events can arrive while its saved
+ * transcript is still loading, so they wait in `buffer`. Once loaded, an
+ * event applies only if its `seq` is past the last one applied, so the
+ * overlap between the transcript and the live events counts once.
+ */
+export interface SessionFeed {
+  sessionId: string;
+  loaded: boolean;
+  lastSeq: number;
+  buffer: SessionEventPayload[];
+  view: SessionView;
+}
+
+export function newFeed(sessionId: string): SessionFeed {
+  return { sessionId, loaded: false, lastSeq: 0, buffer: [], view: EMPTY_SESSION };
+}
+
+function applyNumbered(feed: SessionFeed, seq: number, event: SessionEvent): SessionFeed {
+  if (seq <= feed.lastSeq) return feed;
+  return { ...feed, lastSeq: seq, view: applyEvent(feed.view, event) };
+}
+
+/** Apply the saved transcript, then every buffered live event after it. */
+export function withTranscript(feed: SessionFeed, saved: SavedEvent[]): SessionFeed {
+  const fromSaved = saved.reduce((f, e) => applyNumbered(f, e.seq, e.event), feed);
+  const fromBuffer = [...feed.buffer]
+    .sort((a, b) => a.seq - b.seq)
+    .reduce((f, p) => applyNumbered(f, p.seq, p.event), fromSaved);
+  return { ...fromBuffer, loaded: true, buffer: [] };
+}
+
+/** Take one live event. Events for other sessions leave the feed as it is. */
+export function withLiveEvent(feed: SessionFeed, payload: SessionEventPayload): SessionFeed {
+  if (payload.sessionId !== feed.sessionId) return feed;
+  if (!feed.loaded) return { ...feed, buffer: [...feed.buffer, payload] };
+  return applyNumbered(feed, payload.seq, payload.event);
+}
+
+// ── Folder trust ─────────────────────────────────────────────────────────────
+
+export type SettingTone = "danger" | "warning" | "neutral";
+
+/** A short label and a tone for one kind of folder setting. */
+export function settingLabel(kind: SettingKind): { label: string; tone: SettingTone } {
+  switch (kind) {
+    case "hook":
+      return { label: "Runs a command", tone: "danger" };
+    case "helper":
+      return { label: "Runs a command", tone: "danger" };
+    case "allowedTool":
+      return { label: "Skips approval", tone: "danger" };
+    case "permissionMode":
+      return { label: "Changes approvals", tone: "danger" };
+    case "providerSwitch":
+      return { label: "Changes billing", tone: "danger" };
+    case "mcpServer":
+      return { label: "Starts a server", tone: "warning" };
+    case "env":
+      return { label: "Sets a variable", tone: "warning" };
+    case "unreadable":
+      return { label: "Could not read", tone: "warning" };
+    case "other":
+      return { label: "Other settings", tone: "neutral" };
+  }
+}
+
+/**
+ * Every setting, riskiest first, in the order found within a tone. Hooks
+ * marked as Automatic's stay in the list: the marker is in the folder's
+ * own file, so the folder could set it on any hook.
+ */
+export function sortTrustSettings(settings: RepoSetting[]): RepoSetting[] {
+  const rank: Record<SettingTone, number> = { danger: 0, warning: 1, neutral: 2 };
+  return settings
+    .map((s, i) => ({ s, i }))
+    .sort((a, b) => rank[settingLabel(a.s.kind).tone] - rank[settingLabel(b.s.kind).tone] || a.i - b.i)
+    .map(({ s }) => s);
+}
+
+/** The files a folder's settings came from, each once, in order. */
+export function settingFiles(settings: RepoSetting[]): string[] {
+  return [...new Set(settings.map((s) => s.file))];
+}
+
+// ── Labels ───────────────────────────────────────────────────────────────────
+
+/** "just now", "5 min ago", "3 h ago", "yesterday", or a date. */
+export function whenLabel(iso: string, now: Date = new Date()): string {
+  const then = new Date(iso);
+  const minutes = Math.floor((now.getTime() - then.getTime()) / 60_000);
+  if (Number.isNaN(minutes)) return "";
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  if (hours < 48) return "yesterday";
+  return then.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}

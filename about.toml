@@ -344,6 +344,14 @@ path = "LICENSE_MIT"
 license = "MIT"
 checksum = "89ff9689dcf9dd53968785d05a26f7898bb169dbfcada8d032b3e68cf0d55607"
 
+[tauri-plugin-notification.clarify]
+license = "MIT OR Apache-2.0"
+
+[[tauri-plugin-notification.clarify.files]]
+path = "LICENSE_MIT"
+license = "MIT"
+checksum = "89ff9689dcf9dd53968785d05a26f7898bb169dbfcada8d032b3e68cf0d55607"
+
 [tauri-plugin-opener.clarify]
 license = "MIT OR Apache-2.0"
 
@@ -359,6 +367,14 @@ license = "MIT OR Apache-2.0"
 path = "LICENSE_MIT"
 license = "MIT"
 checksum = "89ff9689dcf9dd53968785d05a26f7898bb169dbfcada8d032b3e68cf0d55607"
+
+[tauri-winrt-notification.clarify]
+license = "MIT OR Apache-2.0"
+
+[[tauri-winrt-notification.clarify.files]]
+path = "LICENSE_MIT"
+license = "MIT"
+checksum = "9dd42ea92cff2ede5cd477cbfcce051b2d0115c0ac7f368ee88cb545055dff1d"
 
 [tauri-runtime.clarify]
 license = "MIT OR Apache-2.0"

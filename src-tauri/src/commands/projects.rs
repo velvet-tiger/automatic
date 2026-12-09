@@ -375,17 +375,23 @@ fn save_reconciled_project(
     // the bad file may have nothing to do with this project and failing
     // would block every project's autosave.
     let member_groups = core::groups_listing(name);
+    // Read once: the group reconcile, the new-project check and the agent
+    // diff below all compare against the project as stored before this save.
+    let stored_raw = core::read_project(name);
+    let stored = stored_raw
+        .as_ref()
+        .ok()
+        .and_then(|raw| serde_json::from_str::<core::Project>(raw).ok());
     if let Err(e) = &member_groups {
         eprintln!("Skipping the group reconcile for '{}': {}", name, e);
-        if let Some(stored) = core::read_project(name)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<core::Project>(&raw).ok())
-        {
-            core::keep_group_provided_entries(&mut incoming, &stored);
+        if let Some(stored) = &stored {
+            core::keep_group_provided_entries(&mut incoming, stored);
         }
     }
     if let Ok(groups) = &member_groups {
-        core::reconcile_group_profiles(&mut incoming, groups);
+        // The stored project tells a stale copy's group profiles apart from
+        // the project's own (VEL-603).
+        core::reconcile_saved_group_profiles(&mut incoming, groups, stored.as_ref());
     }
     core::reconcile_project_profiles(&mut incoming);
     // Groups: same idea for contexts. Membership lives in the group files,
@@ -405,7 +411,7 @@ fn save_reconciled_project(
     }
 
     // Detect whether this is a brand-new project (no existing registry entry).
-    let is_new = core::read_project(name).is_err();
+    let is_new = stored_raw.is_err();
 
     if is_new {
         // ── Case 1: Project is being added for the first time ─────────────
@@ -453,9 +459,7 @@ fn save_reconciled_project(
         // config files (if any) to discover MCP servers it already has
         // configured, and merge those into the project so they are not
         // silently discarded when Automatic writes its own config.
-        let existing_project = core::read_project(name)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<core::Project>(&raw).ok());
+        let existing_project = stored;
 
         let mut enriched = incoming.clone();
 
@@ -3683,6 +3687,46 @@ fn detach_profile_from_projects_removes_provided_entries() {
             assert_eq!(clone.profiles, vec!["baseline"]);
             assert_eq!(clone.pending_profiles, vec!["baseline"]);
             assert!(clone.group_profile_contributions.is_empty());
+        });
+    }
+
+    /// VEL-603: the editor holds a copy of the project from before it left a
+    /// group. Saving that copy must not put the group's profiles back as
+    /// pending names, and the project's own profile and entries stay.
+    #[test]
+    fn a_stale_copy_saved_after_leaving_a_group_does_not_bring_its_profiles_back() {
+        with_temp_home(|_| {
+            save_profile_with_rule("baseline", "profile-rule");
+            save_profile_with_rule("own", "own-rule");
+            let (_keep, dir) = make_project("member", |p| {
+                p.profiles = vec!["own".to_string()];
+            });
+            reconcile_projects_referencing_profile("own", &SweepProgress::silent());
+            save_group_command("team", &["member"], &["baseline"]);
+            let joined = read_back("member");
+            assert_eq!(joined.profiles, vec!["own", "baseline"]);
+            assert_eq!(joined.group_profile_contributions["team"], vec!["baseline"]);
+            let stale = core::read_project("member").expect("read");
+
+            save_group_command("team", &[], &["baseline"]);
+            let left = read_back("member");
+            assert_eq!(left.profiles, vec!["own"]);
+            assert!(left.local_confirmed_groups.is_empty());
+            assert!(left.group_profile_contributions.is_empty());
+            assert!(!left.profile_contributions.contains_key("baseline"));
+            assert_eq!(left.file_rules["_project"], vec!["own-rule"]);
+
+            save_project("member", &stale, None).expect("save stale copy");
+
+            let saved = read_back("member");
+            assert_eq!(saved.profiles, vec!["own"]);
+            assert!(saved.pending_profiles.is_empty());
+            assert!(saved.group_profile_contributions.is_empty());
+            assert!(!saved.profile_contributions.contains_key("baseline"));
+            assert_eq!(saved.file_rules["_project"], vec!["own-rule"]);
+            let committed =
+                std::fs::read_to_string(dir.join(".automatic.json")).expect("committed config");
+            assert!(!committed.contains("baseline"), "{committed}");
         });
     }
 

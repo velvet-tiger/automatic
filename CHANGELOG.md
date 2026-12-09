@@ -4,6 +4,98 @@ All notable changes to Automatic are documented here.
 
 ## [Unreleased]
 
+## [1.48.1] - 2026-12-10
+
+### Fixed
+
+- Opening a session no longer scrolls the whole window up and leaves a blank band at the bottom.
+
+## [1.48.0] - 2026-12-09
+
+### Added
+
+- Start a Workspace session in a new git worktree. New Session has a Where picker and a branch field. The worktree goes in `.automatic/worktrees/` and gets the project's agent config.
+- A project folder that holds several git repositories can start a worktree session. Pick the repository first.
+- Drop files and images on the message box to attach them to a message.
+- A system notification shows when a session finishes, stops on an error, asks a question or needs an approval while Automatic is in the background. Turn it off in Settings > Workspace.
+- Archive and delete saved sessions from the Workspace list. Archived sessions sit in a collapsed Archived group and keep their transcripts.
+- The project column marks each project with the state of its most urgent session.
+- Plan limits show an even pace, so you can see whether use is ahead of or behind the window.
+- Each project remembers the model for each agent, the effort for each model and the last permission mode.
+- Sessions ask agents to offer choices through their question tool, so choices appear as buttons.
+- Press Cmd+N in the Sessions view to start a new session.
+
+### Changed
+
+- The new-session footer fits its space and names the default model and effort.
+- Session lists show Needs you, Waiting, Working, then Earlier.
+- The working dot uses the brand colour.
+
+### Fixed
+
+- A resumed session no longer stays marked as ended.
+- Archive and delete work on a running session. They end it first, and ask when that would cut off work.
+- Large image messages no longer time out while the agent is still reading them.
+- A new worktree is trusted without a second review when its settings add nothing to the trusted project folder.
+- The Fable plan limit shows only while a Fable model is selected.
+- A message refused after the send stopped waiting now shows as refused.
+- Sessions handle a prompt timeout and folder paths that are not UTF-8.
+
+## [1.47.0] - 2026-12-08
+
+### Added
+
+- Running Workspace sessions have model and effort pickers in the footer. Claude Code applies a change at once. Codex applies it from the next turn.
+- Switch a running session to another agent from the footer. The next message carries the conversation so far as text.
+- Switching model in a session with messages asks first, because the new model must read the whole conversation again. Choose "Switch and don't ask again" to stop the prompt on this machine.
+- Session permission modes, mapped to Claude Code and Codex.
+- Agent questions appear as a card in the session. Answer Claude Code and Codex questions in the app.
+- The session list groups running sessions into Needs you, Working and Waiting.
+- Plan limits and context use show above the message box for each session. Click a bar to see reset times and token counts.
+- The context window shows what fills it in each session.
+- A verbosity picker hides tool calls in a session.
+- Code blocks have copy and download buttons. Conversation text can be selected.
+- The Workspace session columns resize when you drag their dividers. Widths are kept on this machine.
+
+### Changed
+
+- The session footer is compact. It shows the provider, the short model name and the effort.
+
+### Fixed
+
+- Running sessions resume after the app restarts instead of showing as ended. A notice says that any open turn or request was stopped. A session that cannot resume ends, with the reason in its transcript.
+- The sidebar footer sits under the project column in the Sessions view, and no longer spans the session list.
+
+## [1.46.0] - 2026-12-08
+
+### Added
+
+- Workspace (beta) runs Claude Code and Codex sessions inside the app. Turn it on in Settings > Workspace > Enable agents. You choose the model and effort for a new session, and the first message starts it. Sessions keep running, save their transcripts and can be resumed. A trust review shows a project's hooks before a session starts.
+- The project page has a Sessions tab that lists the project's Workspace sessions. The Workspace sidebar can filter sessions by project.
+- MCP server list shows a connection status badge for each library server, and a Check button runs a connection check.
+- Drawers show a Used in pane beside their content when the window is wide.
+- Claude Code: the Interrupt hook event is supported.
+- Codex: the PreModelRequest and PostModelRequest hook events are supported.
+- The Workspace overview links to group settings. Projects are checked for drift at most every 5 minutes.
+- A dev server's name defaults to its command.
+
+### Changed
+
+- The Workspace navigation item is now called Projects. The new Workspace section is for agent sessions.
+- The add-skills modal uses skill collections and explains an empty collections list.
+- Project skills are labelled by name, with the machine name beneath.
+- Dependencies: security fixes.
+
+### Fixed
+
+- Skill and command descriptions are always double-quoted in frontmatter, and quoted values are read back correctly. Command descriptions stay on one index line.
+- OAuth: token values are cached in memory for the process lifetime. Revoking a token, renaming a server or refreshing a token at the same time no longer brings back a revoked token.
+- MCP connection check errors no longer include the server URL.
+- Newer drift results are no longer replaced by older sweep replies.
+- Groups: a stale project save no longer restores a departed group's profiles. The editor refreshes its profiles after a group update. Profile names keep their case when a group name is kept.
+- Markdown list bullets line up with the first line in previews.
+- The Projects top bar controls share one size and style, the focus ring shows on filled buttons, and the project configuration close button sits at the end of the sub-tab bar.
+
 ## [1.45.0] - 2026-11-30
 
 ### Added

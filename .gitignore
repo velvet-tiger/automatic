@@ -64,10 +64,10 @@ Thumbs.db
 /.agents/
 /.automatic/
 /.claude/
-/.codex/
 /.cursor/
 /.mcp.json
 /AGENTS.md
 /CLAUDE.local.md
 /CLAUDE.md
 # END Automatic-managed
+/.codex

@@ -27,6 +27,8 @@ function routes(server: string, saved: Record<string, unknown>) {
     list_mcp_server_scopes: { db: "p-1" },
     list_accepted_mcp_scope_ids: { "real-key": "p-1" },
     list_mcp_server_connections: {},
+    list_mcp_server_local_status: {},
+    check_mcp_server_connections: { statuses: {}, checking: [], run_id: null },
     get_mcp_server_usage: { projects: [], profiles: [] },
     get_project_profiles: [],
     get_recently_added_items: [],

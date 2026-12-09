@@ -1,0 +1,522 @@
+//! The live agent sessions and the processes behind them.
+//!
+//! [`prepare_launch`] finds and checks the CLI; it blocks, so callers run it
+//! off the async runtime. [`SessionRegistry::start`] spawns the process and
+//! a task that runs [`run_session`] over its stdio until the session ends.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::sync::{mpsc, watch};
+
+use super::activity::{Activity, Attention, SessionActivity};
+use super::attachments;
+use super::choice::ModelChoice;
+use super::mode::PermissionMode;
+use super::claude::ClaudeProtocol;
+use super::codex::CodexProtocol;
+use super::events::SessionEvent;
+use super::launch::{self, LaunchSpec};
+use super::session::{run_session, AgentProtocol, SessionCommand, SessionEnd};
+use super::setup;
+use super::transcript::Recorder;
+use super::trust::TrustStore;
+use super::AgentKind;
+
+/// How long a CLI gets to exit after its input closes before its process
+/// group is signalled.
+const EXIT_GRACE: Duration = Duration::from_secs(3);
+/// Commands queued for one session before `send` reports it as busy.
+const COMMAND_QUEUE: usize = 32;
+/// How long to wait for the rest of stderr after the CLI exits.
+const STDERR_DRAIN: Duration = Duration::from_secs(1);
+/// Stderr lines kept for the "process ended" message.
+const STDERR_TAIL: usize = 20;
+
+/// The launch for a session of `kind` in `project_dir`, with the model and
+/// effort in `choice` and the permission `mode`. Blocks.
+///
+/// Refuses a folder the user has not trusted in `trust`: the CLI would
+/// apply that folder's own hooks, MCP servers and permissions at once.
+pub fn prepare_launch(
+    kind: AgentKind,
+    project_dir: &Path,
+    trust: &TrustStore,
+    resume: Option<&str>,
+    choice: &ModelChoice,
+    mode: PermissionMode,
+) -> Result<LaunchSpec, String> {
+    if !project_dir.is_dir() {
+        return Err(format!("The project folder '{}' does not exist", project_dir.display()));
+    }
+    if !trust.is_trusted(project_dir)? {
+        return Err(format!(
+            "Trust the folder '{}' before starting a session there",
+            project_dir.display()
+        ));
+    }
+    let program = setup::ready_program(kind)?;
+    launch::launch_spec(kind, program, project_dir, resume, choice, mode)
+}
+
+/// Receives every event of every session, tagged with the session id.
+pub type EventSink = Arc<dyn Fn(&str, SessionEvent) + Send + Sync>;
+
+/// Hears when a session starts to wait for the user, tagged with the
+/// session id. Called after the event went to the [`EventSink`].
+pub type AttentionSink = Arc<dyn Fn(&str, Attention) + Send + Sync>;
+
+struct SessionHandle {
+    commands: mpsc::Sender<SessionCommand>,
+    pid: Option<u32>,
+    activity: Activity,
+    /// Turns true once the session task has finished, after `Exited`.
+    ended: watch::Receiver<bool>,
+}
+
+/// What one running session is doing, and since when (RFC 3339).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveActivity {
+    pub state: SessionActivity,
+    pub since: String,
+}
+
+fn now() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+
+/// Sends one numbered event to the GUI: session id, sequence, event.
+pub type Emit = Arc<dyn Fn(&str, u64, SessionEvent) + Send + Sync>;
+
+/// A sink that saves each event with `recorder`, then sends it on with
+/// its sequence number. A failed save is told to the user once, as an
+/// error event, and the session goes on.
+pub fn recording_sink(recorder: Arc<Recorder>, emit: Emit) -> EventSink {
+    Arc::new(move |session_id: &str, event: SessionEvent| {
+        let recorded = recorder.record(&event);
+        emit(session_id, recorded.seq, event);
+        if let Some(message) = recorded.save_error {
+            let error = SessionEvent::Error { message };
+            let seq = recorder.record(&error).seq;
+            emit(session_id, seq, error);
+        }
+    })
+}
+
+/// The live sessions, by Automatic's session id. Held in Tauri state.
+#[derive(Default)]
+pub struct SessionRegistry {
+    sessions: Arc<Mutex<HashMap<String, SessionHandle>>>,
+    /// Set by [`SessionRegistry::terminate_all`]. Once it is set, a
+    /// session that ends records no `exited` event, so its record stays
+    /// live and the app resumes it on its next start.
+    shutting_down: Arc<AtomicBool>,
+}
+
+impl SessionRegistry {
+    /// Start the CLI described by `spec` as session `session_id`. Must run
+    /// inside a tokio runtime. Refuses an id that is already running.
+    /// `sink` gets every event. `on_attention` hears when the session starts
+    /// to wait for the user.
+    pub fn start(
+        &self,
+        kind: AgentKind,
+        spec: &LaunchSpec,
+        session_id: &str,
+        sink: EventSink,
+        on_attention: AttentionSink,
+    ) -> Result<(), String> {
+        // Held from the check to the insert, so two starts of one id
+        // cannot both spawn a CLI.
+        let mut live = self.sessions.lock().unwrap();
+        if live.contains_key(session_id) {
+            return Err("This session is already running".into());
+        }
+        let protocol: Box<dyn AgentProtocol> = match kind {
+            AgentKind::Claude => {
+                // Claude may read this session's attachments without asking.
+                let attachments_dir = attachments::session_dir(&attachments::default_root()?, session_id)?;
+                Box::new(
+                    ClaudeProtocol::with_mode(spec.mode)
+                        .with_choice(spec.choice.clone())
+                        .with_attachments_dir(attachments_dir),
+                )
+            }
+            AgentKind::Codex => Box::new(CodexProtocol::new(
+                spec.cwd.clone(),
+                spec.resume.clone(),
+                spec.choice.clone(),
+                spec.mode,
+            )),
+        };
+
+        let mut child = launch::spawn_cli(spec)?;
+        let pid = child.id();
+        let stdin = child.stdin.take().ok_or("The agent's input was not piped")?;
+        let stdout = child.stdout.take().ok_or("The agent's output was not piped")?;
+        let stderr = child.stderr.take().ok_or("The agent's error output was not piped")?;
+
+        let session_id = session_id.to_string();
+        let (commands, receiver) = mpsc::channel(COMMAND_QUEUE);
+        let (ended_tx, ended) = watch::channel(false);
+        live.insert(
+            session_id.clone(),
+            SessionHandle {
+                commands,
+                pid,
+                activity: Activity::new(&now()),
+                ended,
+            },
+        );
+        drop(live);
+
+        let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
+        let stderr_task = tokio::spawn(collect_stderr(stderr, Arc::clone(&stderr_tail), kind));
+
+        let sessions = Arc::clone(&self.sessions);
+        let shutting_down = Arc::clone(&self.shutting_down);
+        let id = session_id.clone();
+        tokio::spawn(async move {
+            let emit_sink = Arc::clone(&sink);
+            let emit_id = id.clone();
+            let tracked = Arc::clone(&sessions);
+            // The activity changes before the GUI hears of the event, so a
+            // list read on that event already shows the new state.
+            let session = run_session(protocol, stdout, stdin, receiver, move |event| {
+                let attention = tracked
+                    .lock()
+                    .unwrap()
+                    .get_mut(&emit_id)
+                    .and_then(|handle| handle.activity.apply(&event, &now()));
+                emit_sink(&emit_id, event);
+                if let Some(attention) = attention {
+                    on_attention(&emit_id, attention);
+                }
+            });
+            // The CLI can exit while a process it started still holds its
+            // output open, so its exit ends the session too.
+            let end = tokio::select! {
+                end = session => end,
+                _ = child.wait() => SessionEnd::OutputClosed,
+            };
+            // When the app is quitting it signalled the CLI. Record nothing
+            // then, so the record stays live and the transcript does not
+            // say the session ended.
+            let quitting = || shutting_down.load(Ordering::SeqCst);
+            if let SessionEnd::Failed(message) | SessionEnd::Stalled(message) = &end {
+                if !quitting() {
+                    sink(&id, SessionEvent::Error { message: message.clone() });
+                }
+            }
+            // A stalled write left a cut-off line in the CLI's input, and a
+            // CLI that stopped reading may not notice its input closing.
+            // Stop it now rather than wait out the grace period. Its parse
+            // error for the cut-off line is not shown (see below).
+            let stalled = matches!(end, SessionEnd::Stalled(_));
+            if stalled {
+                if let Some(pid) = pid {
+                    launch::terminate_group(pid);
+                }
+            }
+            // The session has dropped the CLI's stdin, so a CLI waiting for
+            // input sees end of file and exits by itself.
+            let code = wait_or_terminate(&mut child, pid).await;
+            if quitting() {
+                sessions.lock().unwrap().remove(&id);
+                return;
+            }
+            // Let the last stderr lines arrive before reading the tail. A
+            // leftover process can hold stderr open, hence the timeout.
+            let _ = tokio::time::timeout(STDERR_DRAIN, stderr_task).await;
+            // After a requested stop a non-zero exit is expected (Claude
+            // exits 1 when its input closes mid-session), so only report
+            // the CLI's last error line when it ended by itself. After a
+            // stall the CLI was stopped on purpose and its error is noise.
+            if end != SessionEnd::Stopped && !stalled && code.is_some_and(|c| c != 0) {
+                if let Some(line) = stderr_tail.lock().unwrap().back().cloned() {
+                    sink(&id, SessionEvent::Error { message: line });
+                }
+            }
+            sessions.lock().unwrap().remove(&id);
+            sink(&id, SessionEvent::Exited { code });
+            // Nobody may be waiting, so a send with no receiver is fine.
+            let _ = ended_tx.send(true);
+        });
+
+        Ok(())
+    }
+
+    pub fn is_running(&self, session_id: &str) -> bool {
+        self.sessions.lock().unwrap().contains_key(session_id)
+    }
+
+    /// The ids of the running sessions.
+    pub fn running(&self) -> Vec<String> {
+        self.sessions.lock().unwrap().keys().cloned().collect()
+    }
+
+    /// What each running session is doing, by session id.
+    pub fn activities(&self) -> HashMap<String, LiveActivity> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, handle)| {
+                let activity = LiveActivity {
+                    state: handle.activity.state(),
+                    since: handle.activity.since().to_string(),
+                };
+                (id.clone(), activity)
+            })
+            .collect()
+    }
+
+    /// Queue `command` for a session.
+    pub fn send(&self, session_id: &str, command: SessionCommand) -> Result<(), String> {
+        let sessions = self.sessions.lock().unwrap();
+        let handle = sessions
+            .get(session_id)
+            .ok_or_else(|| format!("No running session '{}'", session_id))?;
+        handle
+            .commands
+            .try_send(command)
+            .map_err(|e| format!("The session could not take the command: {}", e))
+    }
+
+    /// Stop a session and wait until it has ended and its `Exited` event
+    /// went out. A session that is not running counts as ended. Fails when
+    /// it has not ended within `limit`.
+    pub async fn stop_and_wait(&self, session_id: &str, limit: Duration) -> Result<(), String> {
+        let mut ended = {
+            let sessions = self.sessions.lock().unwrap();
+            let Some(handle) = sessions.get(session_id) else {
+                return Ok(());
+            };
+            handle
+                .commands
+                .try_send(SessionCommand::Stop)
+                .map_err(|e| format!("The session could not take the command: {}", e))?;
+            handle.ended.clone()
+        };
+        // A closed channel means the task is gone, which is also an end.
+        let finished = tokio::time::timeout(limit, ended.wait_for(|done| *done)).await.is_ok();
+        if finished {
+            Ok(())
+        } else {
+            Err("The agent did not stop in time".into())
+        }
+    }
+
+    /// The state of one running session, or `None` when it is not running.
+    pub fn activity(&self, session_id: &str) -> Option<SessionActivity> {
+        self.sessions.lock().unwrap().get(session_id).map(|h| h.activity.state())
+    }
+
+    /// Signal every session's process group. For app exit, where there is
+    /// no time to close sessions one by one. The sessions stay live in
+    /// their records, so the next start resumes them.
+    pub fn terminate_all(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        for handle in self.sessions.lock().unwrap().values() {
+            if let Some(pid) = handle.pid {
+                launch::terminate_group(pid);
+            }
+        }
+    }
+}
+
+impl AgentProtocol for Box<dyn AgentProtocol> {
+    fn start(&mut self) -> super::session::Step {
+        (**self).start()
+    }
+    fn prompt(
+        &mut self,
+        text: &str,
+        attachments: &[super::attachments::Attachment],
+    ) -> Result<super::session::Step, String> {
+        (**self).prompt(text, attachments)
+    }
+    fn cancel(&mut self) -> super::session::Step {
+        (**self).cancel()
+    }
+    fn respond_permission(&mut self, request_id: &str, option_id: &str) -> Result<super::session::Step, String> {
+        (**self).respond_permission(request_id, option_id)
+    }
+    fn answer_question(
+        &mut self,
+        request_id: &str,
+        answers: Option<super::events::Answers>,
+    ) -> Result<super::session::Step, String> {
+        (**self).answer_question(request_id, answers)
+    }
+    fn set_mode(&mut self, mode: PermissionMode) -> super::session::Step {
+        (**self).set_mode(mode)
+    }
+    fn set_choice(&mut self, choice: ModelChoice) -> Result<super::session::Step, String> {
+        (**self).set_choice(choice)
+    }
+    fn on_message(&mut self, message: &serde_json::Value) -> super::session::Step {
+        (**self).on_message(message)
+    }
+    fn take_fatal(&mut self) -> Option<String> {
+        (**self).take_fatal()
+    }
+}
+
+/// Wait for the CLI to exit, then signal its group so children such as MCP
+/// servers end too. A CLI that does not exit in time is killed.
+async fn wait_or_terminate(child: &mut tokio::process::Child, pid: Option<u32>) -> Option<i32> {
+    let status = match tokio::time::timeout(EXIT_GRACE, child.wait()).await {
+        Ok(status) => status.ok(),
+        Err(_) => {
+            if let Some(pid) = pid {
+                launch::terminate_group(pid);
+            }
+            match tokio::time::timeout(EXIT_GRACE, child.wait()).await {
+                Ok(status) => status.ok(),
+                Err(_) => {
+                    let _ = child.kill().await;
+                    child.wait().await.ok()
+                }
+            }
+        }
+    };
+    // The CLI has exited; anything left in its group is an orphan.
+    if let Some(pid) = pid {
+        launch::terminate_group(pid);
+    }
+    status.and_then(|s| s.code())
+}
+
+/// Log the CLI's stderr and keep the last lines for error messages.
+async fn collect_stderr(
+    stderr: tokio::process::ChildStderr,
+    tail: Arc<Mutex<VecDeque<String>>>,
+    kind: AgentKind,
+) {
+    let mut lines = BufReader::new(stderr).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        eprintln!("[automatic] {} stderr: {}", kind.id(), line);
+        let mut tail = tail.lock().unwrap();
+        if tail.len() == STDERR_TAIL {
+            tail.pop_front();
+        }
+        tail.push_back(line);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Session ids are UUIDs: the attachments folder is named after one.
+    const S1: &str = "6f0c1e3a-2b4d-4c8e-9a7b-1d2e3f405162";
+    use super::*;
+
+    #[test]
+    fn an_untrusted_folder_is_refused_before_anything_runs() {
+        let project = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let trust = TrustStore::at(data.path().join("trusted-folders.json"));
+        let err = prepare_launch(AgentKind::Claude, project.path(), &trust, None, &ModelChoice::default(), PermissionMode::Ask).unwrap_err();
+        assert!(err.contains("Trust the folder"), "{}", err);
+    }
+
+    #[tokio::test]
+    async fn a_running_session_cannot_be_started_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        // `cat` stays alive until its input closes, like an idle CLI.
+        let spec = LaunchSpec {
+            program: "/bin/cat".into(),
+            args: Vec::new(),
+            cwd: dir.path().to_path_buf(),
+            removed_env: &[],
+            resume: None,
+            choice: ModelChoice::default(),
+            mode: PermissionMode::Ask,
+        };
+        let sink: EventSink = Arc::new(|_: &str, _: SessionEvent| {});
+        let registry = SessionRegistry::default();
+        registry.start(AgentKind::Claude, &spec, S1, Arc::clone(&sink), quiet()).unwrap();
+
+        let err = registry.start(AgentKind::Claude, &spec, S1, sink, quiet()).unwrap_err();
+        assert!(err.contains("already running"), "{}", err);
+        assert_eq!(registry.running(), vec![S1.to_string()]);
+        registry.send(S1, SessionCommand::Stop).unwrap();
+    }
+
+    /// An attention sink for tests that do not check notifications.
+    fn quiet() -> AttentionSink {
+        Arc::new(|_: &str, _: Attention| {})
+    }
+
+    fn cat_spec(dir: &Path) -> LaunchSpec {
+        LaunchSpec {
+            program: "/bin/cat".into(),
+            args: Vec::new(),
+            cwd: dir.to_path_buf(),
+            removed_env: &[],
+            resume: None,
+            choice: ModelChoice::default(),
+            mode: PermissionMode::Ask,
+        }
+    }
+
+    /// Starts `cat` as session S1 and returns the events it sends.
+    fn start_cat(registry: &SessionRegistry, dir: &Path) -> Arc<Mutex<Vec<SessionEvent>>> {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&events);
+        let sink: EventSink = Arc::new(move |_: &str, event: SessionEvent| seen.lock().unwrap().push(event));
+        registry.start(AgentKind::Claude, &cat_spec(dir), S1, sink, quiet()).unwrap();
+        events
+    }
+
+    async fn wait_until_gone(registry: &SessionRegistry) {
+        for _ in 0..200 {
+            if !registry.is_running(S1) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the session did not end");
+    }
+
+    #[tokio::test]
+    async fn a_stopped_session_records_its_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = SessionRegistry::default();
+        let events = start_cat(&registry, dir.path());
+        registry.send(S1, SessionCommand::Stop).unwrap();
+        wait_until_gone(&registry).await;
+        assert!(events.lock().unwrap().iter().any(|e| matches!(e, SessionEvent::Exited { .. })));
+    }
+
+    #[tokio::test]
+    async fn an_app_exit_records_no_exit_so_the_session_stays_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = SessionRegistry::default();
+        let events = start_cat(&registry, dir.path());
+        registry.terminate_all();
+        wait_until_gone(&registry).await;
+        let events = events.lock().unwrap();
+        assert!(
+            !events.iter().any(|e| matches!(e, SessionEvent::Exited { .. } | SessionEvent::Error { .. })),
+            "events: {:?}",
+            *events
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_and_wait_returns_once_the_exit_went_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = SessionRegistry::default();
+        let events = start_cat(&registry, dir.path());
+        registry.stop_and_wait(S1, Duration::from_secs(10)).await.unwrap();
+        assert!(!registry.is_running(S1));
+        assert!(matches!(events.lock().unwrap().last(), Some(SessionEvent::Exited { .. })));
+        // Not running any more: nothing to wait for.
+        registry.stop_and_wait(S1, Duration::from_secs(1)).await.unwrap();
+    }
+}

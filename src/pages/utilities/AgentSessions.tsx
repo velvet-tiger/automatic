@@ -1,0 +1,146 @@
+import { AlertCircle } from "lucide-react";
+import {
+  cancelTurn,
+  respondPermission,
+  answerQuestion,
+  resumeSession,
+  DEFAULT_CHOICE,
+  listModels,
+  saveEffort,
+  saveMode,
+  saveModel,
+  sendPrompt,
+  PROMPT_PENDING_NOTICE,
+  setChoice,
+  startingChoice,
+  switchAgent,
+  setPermissionMode,
+  stopSession,
+} from "../../lib/agentSessions";
+import { useAgentSessions } from "./agent-sessions/AgentSessionsProvider";
+import NewSession from "./agent-sessions/NewSession";
+import SessionPanel from "./agent-sessions/SessionPanel";
+
+/**
+ * Agent sessions: chat with the user's own Claude Code or Codex CLI in a
+ * project's folder. The session list sits in the Workspace sidebar; this
+ * pane shows the open session, or the form to start one. Sessions keep
+ * running when the user leaves the section.
+ */
+export default function AgentSessions() {
+  const {
+    agents,
+    projects,
+    sessions,
+    feed,
+    error,
+    sessionError,
+    setSessionError,
+    refreshAgents,
+    refreshSessions,
+    open,
+    projectName,
+    projectFilter,
+  } = useAgentSessions();
+
+  const act = (action: () => Promise<void>) => {
+    setSessionError(null);
+    action().catch((e: unknown) => setSessionError(String(e)));
+  };
+
+  const openSession = feed ? sessions.find((s) => s.id === feed.sessionId) : undefined;
+
+  return (
+    <div className="flex flex-col h-full">
+      {error && (
+        <div className="flex items-start gap-2 px-5 py-2 text-[12px] text-danger border-b border-border-strong/40">
+          <AlertCircle size={14} className="mt-0.5 shrink-0" />
+          <span className="break-words">{error}</span>
+        </div>
+      )}
+      <div className="flex-1 flex min-h-0">
+        {feed && openSession ? (
+          <SessionPanel
+            key={openSession.id}
+            session={openSession}
+            agents={agents}
+            projectName={projectName(openSession.project)}
+            view={feed.view}
+            loading={!feed.loaded}
+            error={sessionError}
+            onSend={async (text, attachments) => {
+              setSessionError(null);
+              try {
+                // A pending message may still arrive, so it is not offered
+                // for sending again.
+                if ((await sendPrompt(openSession.id, text, attachments)) === "pending") {
+                  setSessionError(PROMPT_PENDING_NOTICE);
+                }
+                return true;
+              } catch (e: unknown) {
+                setSessionError(String(e));
+                return false;
+              }
+            }}
+            onCancel={() => act(() => cancelTurn(openSession.id))}
+            onAnswer={(requestId, optionId) => act(() => respondPermission(openSession.id, requestId, optionId))}
+            onAnswerQuestion={(requestId, answers) => act(() => answerQuestion(openSession.id, requestId, answers))}
+            onSetMode={(mode) =>
+              act(async () => {
+                await setPermissionMode(openSession.id, mode);
+                // The next new chat in this project starts in this mode.
+                saveMode(openSession.project, mode);
+              })
+            }
+            onSetChoice={(choice) =>
+              act(async () => {
+                await setChoice(openSession.id, choice);
+                // The next time this model runs in this project, it starts at this effort.
+                const agent = feed.view.agent ?? openSession.agent;
+                saveModel(openSession.project, agent, choice.model);
+                saveEffort(openSession.project, agent, choice.model, choice.effort);
+              })
+            }
+            onSwitchAgent={(agent) =>
+              act(async () => {
+                // The new agent starts on the model last chosen for it in this
+                // project, as a new chat does, with that model's own effort.
+                const choice = await listModels(agent)
+                  .then((models) => startingChoice(openSession.project, agent, models))
+                  .catch((e: unknown) => {
+                    console.warn(`[agent-sessions] could not list the ${agent} models`, e);
+                    return DEFAULT_CHOICE;
+                  });
+                await switchAgent(openSession.id, agent, choice);
+                await refreshSessions();
+              })
+            }
+            onStop={() => act(() => stopSession(openSession.id))}
+            onResume={async () => {
+              setSessionError(null);
+              try {
+                await resumeSession(openSession.id);
+                await refreshSessions();
+              } catch (e: unknown) {
+                setSessionError(String(e));
+              }
+            }}
+          />
+        ) : (
+          <NewSession
+            agents={agents}
+            projects={projects}
+            preferredProject={projectFilter}
+            onRecheck={refreshAgents}
+            onStarted={(id, sendError) => {
+              // Open it once the list has it, so the chat replaces this pane.
+              void refreshSessions()
+                .then(() => open(id))
+                .then(() => setSessionError(sendError));
+            }}
+          />
+        )}
+      </div>
+    </div>
+  );
+}

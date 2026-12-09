@@ -3128,6 +3128,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn rules_folder_refuses_a_folder_that_links_out() {
         let _home = crate::core::temp_test_home();
         save_folder_rules();

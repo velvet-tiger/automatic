@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef } from "react";
-import { escapeYamlDoubleQuoted } from "../../lib/yaml";
 import { validateLibraryName } from "../../lib/libraryNames";
 import { useRecentlyAdded } from "../../lib/useRecentlyAdded";
 import { MarkdownPreview } from "../../components/MarkdownPreview";
@@ -38,6 +37,7 @@ import { TokenPill } from "../../components/TokenPill";
 import SkillImportDialog from "../../components/SkillImportDialog";
 import { AssetTable } from "../../components/AssetTable";
 import { AssetDrawer } from "../../components/AssetDrawer";
+import { DrawerSidePanes } from "../../components/DrawerSidePanes";
 import { BuiltInBadge, ReadOnlyBadge, LockCell } from "../../components/ProtectionBadge";
 import { useBulkSelection } from "../../lib/useBulkSelection";
 import {
@@ -61,6 +61,7 @@ import {
 } from "../../lib/assetSecurity";
 import SecurityScanBar from "../../components/SecurityScanBar";
 import { ShowOnDiskButton } from "../../components/ShowOnDiskButton";
+import { buildFrontmatter, parseFrontmatter } from "../../lib/frontmatter";
 
 interface SkillSource {
   source: string; // "owner/repo"
@@ -122,49 +123,6 @@ interface ResourceDir {
 interface SkillResources {
   dirs: ResourceDir[];
   root_files: ResourceFile[];
-}
-
-// ── Frontmatter parser (same as SkillStore) ──────────────────────────────────
-
-interface Frontmatter {
-  name?: string;
-  description?: string;
-  [key: string]: string | undefined;
-}
-
-function parseFrontmatter(raw: string): { meta: Frontmatter; body: string } {
-  const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-  if (!match) return { meta: {}, body: raw };
-
-  const meta: Frontmatter = {};
-  const lines = match[1]!.split("\n");
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i]!;
-    const colonIdx = line.indexOf(":");
-    if (colonIdx === -1) { i++; continue; }
-
-    const key = line.slice(0, colonIdx).trim();
-    const rest = line.slice(colonIdx + 1).trim();
-
-    if (!key) { i++; continue; }
-
-    // YAML block scalar: `key: >`, `key: >-`, `key: |`, `key: |-`
-    if (rest === ">" || rest === ">-" || rest === "|" || rest === "|-") {
-      i++;
-      const blockLines: string[] = [];
-      while (i < lines.length && (lines[i]!.startsWith(" ") || lines[i]!.startsWith("\t"))) {
-        blockLines.push(lines[i]!.trim());
-        i++;
-      }
-      meta[key] = blockLines.join(rest.startsWith("|") ? "\n" : " ");
-    } else {
-      meta[key] = rest.replace(/^["']|["']$/g, "");
-      i++;
-    }
-  }
-
-  return { meta, body: match[2]!.trimStart() };
 }
 
 // ── Remote update badge ───────────────────────────────────────────────────────
@@ -513,14 +471,6 @@ function validateSkillDescription(value: string): string | null {
   if (XML_TAG_RE.test(value)) return "Description must not contain XML tags.";
   return null;
 }
-
-/** Build the YAML frontmatter block from name + description. */
-function buildFrontmatter(name: string, description: string): string {
-  // Wrap description in quotes if it contains a colon, to be safe YAML
-  const safeDesc = description.includes(":") ? `"${escapeYamlDoubleQuoted(description)}"` : description;
-  return `---\nname: ${name}\ndescription: ${safeDesc}\n---\n`;
-}
-
 
 // ── Default template for new skills ──────────────────────────────────────────
 
@@ -1697,8 +1647,63 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                   </div>
                 </>
               ) : skillContent ? (
-                /* Rich preview — skill content + right "Used By" sidebar */
-                <div className="flex h-full min-h-0">
+                /* Rich preview: skill content, with the "Used By" column beside it when wide */
+                <DrawerSidePanes
+                  panes={
+                    skillUsedBy && (skillUsedBy.projects.length > 0 || skillUsedBy.templates.length > 0) ? (
+                      <div>
+                        <div className="px-3 py-2.5 border-b border-border-strong/40 shrink-0">
+                          <p className="text-[10px] font-semibold text-text-muted tracking-wider uppercase">Used By</p>
+                        </div>
+
+                        <div className="py-1">
+                          {/* Projects section */}
+                          {skillUsedBy.projects.length > 0 && (
+                            <div>
+                              <p className="px-3 pt-2 pb-1 text-[10px] font-semibold text-text-muted/70 tracking-wider uppercase">
+                                Projects
+                              </p>
+                              {skillUsedBy.projects.map(({ key, label }) => (
+                                <button
+                                  key={`project-${key}`}
+                                  onClick={() => onNavigateToProject?.(key)}
+                                  className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-bg-sidebar/60 transition-colors group"
+                                  title={`Open project: ${projectLabelText(label)}`}
+                                >
+                                  <FolderOpen size={12} className="shrink-0 text-brand" />
+                                  <ProjectNameLabel
+                                    label={label}
+                                    className="flex-1 text-[12px] text-text-base truncate group-hover:text-brand transition-colors"
+                                  />
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          {/* Templates section */}
+                          {skillUsedBy.templates.length > 0 && (
+                            <div className={skillUsedBy.projects.length > 0 ? "mt-1" : ""}>
+                              <p className="px-3 pt-2 pb-1 text-[10px] font-semibold text-text-muted/70 tracking-wider uppercase">
+                                Templates
+                              </p>
+                              {skillUsedBy.templates.map(name => (
+                                <button
+                                  key={`template-${name}`}
+                                  onClick={() => onNavigateToTemplate?.(name)}
+                                  className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-bg-sidebar/60 transition-colors group"
+                                  title={`Open template: ${name}`}
+                                >
+                                  <LayoutTemplate size={12} className="shrink-0 text-accent" />
+                                  <span className="flex-1 text-[12px] text-text-base truncate group-hover:text-accent transition-colors">{name}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ) : null
+                  }
+                >
                   {/* Main scrollable content */}
                   <div className="flex-1 overflow-y-auto custom-scrollbar min-w-0">
                     <SkillPreview
@@ -1715,61 +1720,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                       }}
                     />
                   </div>
-
-                  {/* ── Right "Used By" sidebar ─────────────────────────── */}
-                  {skillUsedBy && (skillUsedBy.projects.length > 0 || skillUsedBy.templates.length > 0) && (
-                    <div className="w-52 flex-shrink-0 border-l border-border-strong/40 bg-bg-input/40 flex flex-col overflow-y-auto custom-scrollbar">
-                      <div className="px-3 py-2.5 border-b border-border-strong/40 shrink-0">
-                        <p className="text-[10px] font-semibold text-text-muted tracking-wider uppercase">Used By</p>
-                      </div>
-
-                      <div className="flex-1 py-1">
-                        {/* Projects section */}
-                        {skillUsedBy.projects.length > 0 && (
-                          <div>
-                            <p className="px-3 pt-2 pb-1 text-[10px] font-semibold text-text-muted/70 tracking-wider uppercase">
-                              Projects
-                            </p>
-                            {skillUsedBy.projects.map(({ key, label }) => (
-                              <button
-                                key={`project-${key}`}
-                                onClick={() => onNavigateToProject?.(key)}
-                                className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-bg-sidebar/60 transition-colors group"
-                                title={`Open project: ${projectLabelText(label)}`}
-                              >
-                                <FolderOpen size={12} className="shrink-0 text-brand" />
-                                <ProjectNameLabel
-                                  label={label}
-                                  className="flex-1 text-[12px] text-text-base truncate group-hover:text-brand transition-colors"
-                                />
-                              </button>
-                            ))}
-                          </div>
-                        )}
-
-                        {/* Templates section */}
-                        {skillUsedBy.templates.length > 0 && (
-                          <div className={skillUsedBy.projects.length > 0 ? "mt-1" : ""}>
-                            <p className="px-3 pt-2 pb-1 text-[10px] font-semibold text-text-muted/70 tracking-wider uppercase">
-                              Templates
-                            </p>
-                            {skillUsedBy.templates.map(name => (
-                              <button
-                                key={`template-${name}`}
-                                onClick={() => onNavigateToTemplate?.(name)}
-                                className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-bg-sidebar/60 transition-colors group"
-                                title={`Open template: ${name}`}
-                              >
-                                <LayoutTemplate size={12} className="shrink-0 text-accent" />
-                                <span className="flex-1 text-[12px] text-text-base truncate group-hover:text-accent transition-colors">{name}</span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
+                </DrawerSidePanes>
               ) : (
                 <div className="h-full flex items-center justify-center">
                   <span className="text-[13px] text-text-muted italic">This skill is empty. Click Edit to add instructions.</span>

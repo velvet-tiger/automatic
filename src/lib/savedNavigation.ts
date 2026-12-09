@@ -11,7 +11,7 @@
 export const FALLBACK_TAB = "projects";
 
 /** Section every unknown or removed saved section falls back to. */
-export const FALLBACK_SECTION = "workspace";
+export const FALLBACK_SECTION = "projects";
 
 /** Removed tabs and the tab that replaced each one. */
 const RENAMED_TABS: ReadonlyMap<string, string> = new Map([
@@ -28,6 +28,9 @@ const RENAMED_SECTIONS: ReadonlyMap<string, string> = new Map([
   ["marketplace", "discover"],
   ["community", "discover"],
   ["start", FALLBACK_SECTION],
+  // The projects section was called Workspace; that name now belongs to
+  // the agent sessions section, whose id is "sessions".
+  ["workspace", "projects"],
 ]);
 
 /**
@@ -57,4 +60,24 @@ export function migrateSavedSection<S extends string>(saved: string | null, know
     throw new Error(`migrateSavedSection: "${FALLBACK_SECTION}" is not among the known sections`);
   }
   return fallback;
+}
+
+/**
+ * Map saved per-section sidebar states to the current section ids.
+ *
+ * Renamed sections carry their value over unless the new id already has
+ * one. Ids that are not sections are dropped.
+ */
+export function migrateSidebarStates<S extends string>(
+  saved: Readonly<Record<string, boolean>>,
+  knownSections: readonly S[],
+): Partial<Record<S, boolean>> {
+  const result: Partial<Record<S, boolean>> = {};
+  for (const [id, collapsed] of Object.entries(saved)) {
+    if (typeof collapsed !== "boolean") continue;
+    const migrated = RENAMED_SECTIONS.get(id) ?? id;
+    const section = knownSections.find((s) => s === migrated);
+    if (section && (id === migrated || !(section in saved))) result[section] = collapsed;
+  }
+  return result;
 }

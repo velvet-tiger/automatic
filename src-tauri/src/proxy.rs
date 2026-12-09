@@ -123,10 +123,136 @@ fn failed_token_reads() -> &'static FailedReads {
     FAILED.get_or_init(FailedReads::default)
 }
 
-fn set_cached_token_presence(token_entry: &str, present: bool) {
-    if let Ok(mut cache) = token_presence_cache().lock() {
-        cache.insert(token_entry.to_string(), present);
+/// Remembers OAuth token values, per token entry, for the life of the
+/// process.
+///
+/// The MCP server list checks every signed-in server in the background, and
+/// the detail panel checks one again when it opens. On macOS each keychain
+/// read is a separate access check that can raise its own password dialog,
+/// so reading the token on every check would prompt over and over. A value is
+/// read from the store once per run and kept here.
+///
+/// Every place that changes what [`token_presence_cache`] knows also drops
+/// the value here: a store, a delete, a discard, a rename and a refresh, all
+/// of which go through [`set_cached_token_presence`] or
+/// [`remember_discarded_token`]. A store then puts the new value back. A token
+/// another process changes is not seen until restart, as for presence, except
+/// that a check the server refuses drops the value through
+/// [`forget_cached_oauth_token_value`]. Only this process's memory holds the
+/// values. They are never written anywhere.
+///
+/// Each entry also has a generation, which every change to the entry moves
+/// on. A read records the generation before it asks the store, and its answer
+/// is kept only if the generation is unchanged when it returns. A read that
+/// races a revoke or a refresh therefore cannot put back the old token.
+fn token_value_cache() -> &'static Mutex<TokenValues> {
+    static CACHE: OnceLock<Mutex<TokenValues>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(TokenValues::default()))
+}
+
+#[derive(Default)]
+struct TokenValues {
+    values: HashMap<String, String>,
+    generations: HashMap<String, u64>,
+}
+
+impl TokenValues {
+    fn generation(&self, token_entry: &str) -> u64 {
+        self.generations.get(token_entry).copied().unwrap_or(0)
     }
+
+    /// Forget the value under `token_entry` and refuse reads that started
+    /// before now.
+    fn invalidate(&mut self, token_entry: &str) {
+        self.values.remove(token_entry);
+        *self.generations.entry(token_entry.to_string()).or_insert(0) += 1;
+    }
+}
+
+/// The generation of `token_entry`, to record before a store read.
+fn token_generation(token_entry: &str) -> u64 {
+    token_value_cache()
+        .lock()
+        .map(|cache| cache.generation(token_entry))
+        .unwrap_or(0)
+}
+
+fn cached_token_value(token_entry: &str) -> Option<String> {
+    token_value_cache()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.values.get(token_entry).cloned())
+}
+
+/// Remember what a store read found, unless the entry changed since the read
+/// started at `generation`. `present` is the presence answer to keep, if
+/// any, and `token` the value. Returns whether anything was kept.
+///
+/// The value lock is held while the presence cache is written, so a change
+/// cannot slip between the generation check and the writes.
+fn remember_read_if_current(
+    token_entry: &str,
+    generation: u64,
+    present: Option<bool>,
+    token: Option<&str>,
+) -> bool {
+    let Ok(mut values) = token_value_cache().lock() else {
+        return false;
+    };
+    if values.generation(token_entry) != generation {
+        return false;
+    }
+    if let Some(present) = present {
+        if let Ok(mut cache) = token_presence_cache().lock() {
+            cache.insert(token_entry.to_string(), present);
+        }
+    }
+    if let Some(token) = token {
+        values.values.insert(token_entry.to_string(), token.to_string());
+    }
+    true
+}
+
+fn drop_cached_token_value(token_entry: &str) {
+    if let Ok(mut cache) = token_value_cache().lock() {
+        cache.invalidate(token_entry);
+    }
+}
+
+/// Drop the remembered token value of a server at `url`, so the next read
+/// asks the store. For a check the server refused: another process, such as
+/// an agent's proxy, may have refreshed the token since this one read it.
+pub(crate) fn forget_cached_oauth_token_value(server_name: &str, url: &str) {
+    if let Ok(entries) = oauth_entries(server_name, url) {
+        drop_cached_token_value(&entries.token);
+    }
+}
+
+/// Record what this process just did to the token under `token_entry`:
+/// `Some(present)` when the store confirmed it, `None` when the outcome is
+/// not known and the next check must read the store.
+///
+/// The generation bump and the presence are written under the value lock in
+/// one step, so no other change can come between them.
+fn record_token_change(token_entry: &str, present: Option<bool>) {
+    let Ok(mut values) = token_value_cache().lock() else {
+        return;
+    };
+    values.invalidate(token_entry);
+    if let Ok(mut cache) = token_presence_cache().lock() {
+        match present {
+            Some(present) => {
+                cache.insert(token_entry.to_string(), present);
+            }
+            None => {
+                cache.remove(token_entry);
+            }
+        }
+    }
+}
+
+fn set_cached_token_presence(token_entry: &str, present: bool) {
+    record_token_change(token_entry, Some(present));
 }
 
 /// Remember what a discard left of the token under `token_entry`.
@@ -135,19 +261,58 @@ fn set_cached_token_presence(token_entry: &str, present: bool) {
 /// gone. After a discard that failed, the token may still be stored, so no
 /// answer is kept and the next check reads the store.
 fn remember_discarded_token(token_entry: &str, gone: bool) {
-    if gone {
-        set_cached_token_presence(token_entry, false);
-    } else if let Ok(mut cache) = token_presence_cache().lock() {
-        cache.remove(token_entry);
-    }
+    record_token_change(token_entry, gone.then_some(false));
 }
 
 /// Store the OAuth bearer token issued to a server for `url`.
 pub fn store_oauth_token(server_name: &str, url: &str, token: &str) -> Result<(), String> {
     let entries = oauth_entries(server_name, url)?;
+    let started = begin_token_store(&entries.token);
     secret_store::store_secret(&entries.token, token)?;
-    set_cached_token_presence(&entries.token, true);
+    finish_token_store(&entries.token, started, token);
     Ok(())
+}
+
+/// Drop what is remembered under `token_entry` before a store write, and
+/// return the generation the write starts from.
+///
+/// The remembered value is out of date once the store is asked to change,
+/// even if the store then fails.
+fn begin_token_store(token_entry: &str) -> u64 {
+    let Ok(mut values) = token_value_cache().lock() else {
+        return 0;
+    };
+    values.invalidate(token_entry);
+    values.generation(token_entry)
+}
+
+/// Remember `token` as stored under `token_entry`, unless the entry changed
+/// since the write began at `started`.
+///
+/// A revoke can run whole between the store write and this call. Its delete
+/// may then have removed this token, so the order of the two in the store is
+/// unknown. In that case nothing is remembered for the entry, and the next
+/// check reads the store. Otherwise the generation bump, the presence and the
+/// value are written in one step under the value lock, which also turns away
+/// a read that began before the write finished.
+fn finish_token_store(token_entry: &str, started: u64, token: &str) {
+    let Ok(mut values) = token_value_cache().lock() else {
+        return;
+    };
+    let unchanged = values.generation(token_entry) == started;
+    values.invalidate(token_entry);
+    if unchanged {
+        values
+            .values
+            .insert(token_entry.to_string(), token.to_string());
+    }
+    if let Ok(mut cache) = token_presence_cache().lock() {
+        if unchanged {
+            cache.insert(token_entry.to_string(), true);
+        } else {
+            cache.remove(token_entry);
+        }
+    }
 }
 
 /// Load the OAuth bearer token issued to a server for `url`.
@@ -183,7 +348,15 @@ fn find_oauth_token(
     url: &str,
     entries: &OAuthEntries,
 ) -> Result<Option<String>, String> {
-    look_for_oauth_token(server_name, url, entries).map(|lookup| lookup.token)
+    if let Some(token) = cached_token_value(&entries.token) {
+        return Ok(Some(token));
+    }
+    let generation = token_generation(&entries.token);
+    let token = look_for_oauth_token(server_name, url, entries)?.token;
+    if let Some(token) = &token {
+        remember_read_if_current(&entries.token, generation, None, Some(token));
+    }
+    Ok(token)
 }
 
 fn look_for_oauth_token(
@@ -251,14 +424,23 @@ fn first_warning_about_url_record(server_name: &str) -> bool {
 /// old token is still stored, and the next call tries again. Old credentials
 /// that cannot be read stop the adoption: going on would delete them unread,
 /// and the token could then never refresh.
+///
+/// The adoption runs under [`lock_oauth_secrets`]. A revoke between the read
+/// of the old token and the write of the new one would otherwise delete
+/// both, and the write would then put the token back.
 fn adopt_legacy_secrets(
     server_name: &str,
     entries: &OAuthEntries,
 ) -> Result<Option<String>, String> {
+    let _lock = lock_oauth_secrets()?;
     let legacy = legacy_oauth_entries(server_name);
     let Some(token) = secret_store::load_secret_if_present(&legacy.token)? else {
-        return Ok(None);
+        // Another process may have adopted the token while this one waited
+        // for the lock. Its caller read the new entry before that.
+        return secret_store::load_secret_if_present(&entries.token);
     };
+    #[cfg(test)]
+    tests::pause_adoption_if_asked(server_name);
     let credentials = secret_store::load_secret_if_present(&legacy.credentials).map_err(|e| {
         format!(
             "the OAuth credentials an older version stored for MCP server '{}' could not be read, so its token was not used: {}",
@@ -282,12 +464,78 @@ fn adopt_legacy_secrets(
     Ok(Some(token))
 }
 
+/// The file [`lock_oauth_secrets`] locks, in the Automatic config folder.
+const OAUTH_SECRETS_LOCK_FILE: &str = "oauth-secrets.lock";
+
+thread_local! {
+    static OAUTH_SECRETS_LOCK_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// An exclusive hold on the OAuth secrets lock. Dropping it releases the lock.
+struct OAuthSecretsLock {
+    // Closing the file releases the lock.
+    _file: std::fs::File,
+}
+
+impl Drop for OAuthSecretsLock {
+    fn drop(&mut self) {
+        OAUTH_SECRETS_LOCK_HELD.with(|held| held.set(false));
+    }
+}
+
+/// Take the lock that serialises the adoption of an older version's secrets
+/// against the deletes that revoke or forget a server's secrets.
+///
+/// An adoption reads the old token, then writes it under the new entry. It
+/// can run in the GUI and in each agent's `mcp-proxy` at once, so an
+/// in-process mutex is not enough. The lock is advisory and lives on its own
+/// file, as `with_collections_lock` in `core::discover_data` does. A nested
+/// call on the same thread would wait on itself forever, so it is refused
+/// with an error instead.
+fn lock_oauth_secrets() -> Result<OAuthSecretsLock, String> {
+    if OAUTH_SECRETS_LOCK_HELD.with(|held| held.get()) {
+        return Err("the OAuth secrets lock is already held on this thread".to_string());
+    }
+    let dir = crate::core::get_automatic_dir()?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Failed to create {}: {}", dir.display(), e))?;
+    let lock_path = dir.join(OAUTH_SECRETS_LOCK_FILE);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|e| format!("Failed to open {}: {}", lock_path.display(), e))?;
+    file.lock()
+        .map_err(|e| format!("Failed to lock {}: {}", lock_path.display(), e))?;
+    OAUTH_SECRETS_LOCK_HELD.with(|held| held.set(true));
+    Ok(OAuthSecretsLock { _file: file })
+}
+
+/// Delete every OAuth secret of a server, for a revoke.
+///
+/// The secrets are the ones filed under `url`, and any an older version
+/// stored under the server's name alone. The token for `url` goes last, so a
+/// failure leaves it in place for a retry. Returns an error when no token is
+/// stored for `url`, after removing everything else.
+///
+/// The deletes run under [`lock_oauth_secrets`], so an adoption running at
+/// the same time finishes first and its token is then deleted, or starts
+/// after and finds nothing to adopt.
+pub fn revoke_oauth_secrets(server_name: &str, url: &str) -> Result<(), String> {
+    let _lock = lock_oauth_secrets()?;
+    delete_legacy_oauth_secrets(server_name)?;
+    delete_oauth_credentials(server_name, url)?;
+    delete_oauth_token(server_name, url)
+}
+
 /// Delete the OAuth bearer token issued to a server for `url`.
 ///
 /// Returns an error when none is stored, matching the store. A revoke relies
 /// on that.
 pub fn delete_oauth_token(server_name: &str, url: &str) -> Result<(), String> {
     let entries = oauth_entries(server_name, url)?;
+    drop_cached_token_value(&entries.token);
     secret_store::delete_secret(&entries.token)?;
     set_cached_token_presence(&entries.token, false);
     Ok(())
@@ -338,6 +586,7 @@ pub(crate) fn oauth_token_presence(
         return Err(error);
     }
 
+    let generation = token_generation(&entries.token);
     let lookup = look_for_oauth_token(server_name, url, &entries).map_err(|e| {
         format!(
             "could not check for an OAuth token for MCP server '{}': {}",
@@ -347,9 +596,12 @@ pub(crate) fn oauth_token_presence(
     failed_token_reads().record(&entries.token, &lookup);
     let lookup = lookup?;
     let present = lookup.token.is_some();
-    if lookup.settled {
-        set_cached_token_presence(&entries.token, present);
-    }
+    remember_read_if_current(
+        &entries.token,
+        generation,
+        lookup.settled.then_some(present),
+        lookup.token.as_deref(),
+    );
     Ok(present)
 }
 
@@ -360,6 +612,20 @@ pub fn store_oauth_credentials(
     credentials_json: &str,
 ) -> Result<(), String> {
     secret_store::store_secret(&oauth_entries(server_name, url)?.credentials, credentials_json)
+}
+
+/// Whether refresh credentials with a refresh token are stored for a server
+/// at `url`. Anything that cannot be read or parsed counts as no.
+pub(crate) fn has_oauth_refresh_token(server_name: &str, url: &str) -> bool {
+    let Ok(entries) = oauth_entries(server_name, url) else {
+        return false;
+    };
+    let Ok(Some(json)) = secret_store::load_secret_if_present(&entries.credentials) else {
+        return false;
+    };
+    serde_json::from_str::<crate::oauth::StoredOAuthCredentials>(&json)
+        .map(|creds| creds.refresh_token.is_some_and(|t| !t.is_empty()))
+        .unwrap_or(false)
 }
 
 /// Load the stored OAuth credentials JSON for a server at `url`.
@@ -470,6 +736,17 @@ pub fn forget_oauth_secrets(server_name: &str, url: &str) {
 /// the store would not delete.
 pub fn forget_oauth_secrets_reporting(server_name: &str, url: &str) -> Vec<String> {
     let mut problems = Vec::new();
+    // Taken for the reason `revoke_oauth_secrets` gives. Forgetting is
+    // tidying, so a lock that cannot be taken is logged and the deletes go
+    // ahead without it.
+    let _lock = lock_oauth_secrets()
+        .map_err(|e| {
+            eprintln!(
+                "warning: deleting the OAuth secrets of MCP server '{}' without the secrets lock: {}",
+                server_name, e
+            );
+        })
+        .ok();
     if let Ok(entries) = oauth_entries(server_name, url) {
         problems.extend(discard_secret_reporting(
             &entries.credentials,
@@ -558,18 +835,8 @@ pub fn move_oauth_secrets(old_name: &str, new_name: &str, url: &str) {
         }
     };
 
-    let stored = [(&new.credentials, &credentials), (&new.token, &token)]
-        .into_iter()
-        .try_for_each(|(entry, secret)| match secret {
-            Some(secret) => secret_store::store_secret(entry, secret),
-            None => {
-                let gone = discard_secret(entry, "a leftover OAuth secret", new_name);
-                if entry == &new.token {
-                    remember_discarded_token(entry, gone);
-                }
-                Ok(())
-            }
-        });
+    let started = begin_token_store(&new.token);
+    let stored = write_moved_secrets(&new, new_name, credentials.as_deref(), token.as_deref());
     if let Err(e) = stored {
         eprintln!(
             "warning: could not store the OAuth secrets of MCP server '{}' under '{}', so it is signed out: {}",
@@ -581,11 +848,39 @@ pub fn move_oauth_secrets(old_name: &str, new_name: &str, url: &str) {
         remember_discarded_token(&new.token, gone);
         return;
     }
-    if token.is_some() {
-        set_cached_token_presence(&new.token, true);
+    if let Some(token) = &token {
+        // Through the store guard: a revoke of `new_name` that ran since
+        // `started` wins, and nothing is cached for it.
+        finish_token_store(&new.token, started, token);
     }
 
     forget_oauth_secrets(old_name, url);
+}
+
+/// Write the secrets moved from another name to `new`. A secret that is
+/// `None` is deleted under `new` instead, so nothing left there pairs with
+/// the moved ones.
+///
+/// The caller has called [`begin_token_store`] for `new.token`, and calls
+/// [`finish_token_store`] once a token is written.
+fn write_moved_secrets(
+    new: &OAuthEntries,
+    new_name: &str,
+    credentials: Option<&str>,
+    token: Option<&str>,
+) -> Result<(), String> {
+    [(&new.credentials, credentials), (&new.token, token)]
+        .into_iter()
+        .try_for_each(|(entry, secret)| match secret {
+            Some(secret) => secret_store::store_secret(entry, secret),
+            None => {
+                let gone = discard_secret(entry, "a leftover OAuth secret", new_name);
+                if entry == &new.token {
+                    remember_discarded_token(entry, gone);
+                }
+                Ok(())
+            }
+        })
 }
 
 // ── Server config helpers ────────────────────────────────────────────────────
@@ -960,12 +1255,18 @@ mod tests {
     fn with_server_from_an_older_version(server: &str, url: &str, test: impl FnOnce()) {
         let home = tempfile::tempdir().expect("tempdir");
         with_test_home(home.path().to_path_buf(), || {
-            let dir = crate::core::get_mcp_servers_dir().expect("dir");
-            std::fs::create_dir_all(&dir).expect("create the registry");
-            let config = serde_json::json!({ "type": "http", "url": url }).to_string();
-            std::fs::write(dir.join(format!("{}.json", server)), config).expect("write");
+            leave_server_from_an_older_version(server, url);
             test();
         });
+    }
+
+    /// Write the server file of [`with_server_from_an_older_version`] in the
+    /// current test home.
+    fn leave_server_from_an_older_version(server: &str, url: &str) {
+        let dir = crate::core::get_mcp_servers_dir().expect("dir");
+        std::fs::create_dir_all(&dir).expect("create the registry");
+        let config = serde_json::json!({ "type": "http", "url": url }).to_string();
+        std::fs::write(dir.join(format!("{}.json", server)), config).expect("write");
     }
 
     #[test]
@@ -979,6 +1280,143 @@ mod tests {
 
         delete_oauth_token(server, URL).unwrap();
         assert_eq!(has_oauth_token(server, URL), Ok(false));
+    }
+
+    #[test]
+    fn a_token_value_is_read_from_the_store_once() {
+        let server = "proxy-test-value-cache-fixture";
+        let entry = oauth_token_entry(server, URL);
+        secret_store::store_secret(&entry, "token").unwrap();
+
+        assert_eq!(load_oauth_token(server, URL).unwrap(), "token");
+        // A store that now fails is not asked again.
+        set_test_fault(&entry, Some(TestFault::Unreadable));
+        let again = load_oauth_token_if_present(server, URL);
+        set_test_fault(&entry, None);
+        assert_eq!(again, Ok(Some("token".to_string())));
+    }
+
+    #[test]
+    fn the_token_value_cache_follows_store_delete_and_refusal() {
+        let server = "proxy-test-value-invalidation-fixture";
+        let entry = oauth_token_entry(server, URL);
+
+        store_oauth_token(server, URL, "first").unwrap();
+        assert_eq!(load_oauth_token(server, URL).unwrap(), "first");
+
+        // A refresh stores the new token, which replaces the cached one.
+        store_oauth_token(server, URL, "second").unwrap();
+        assert_eq!(load_oauth_token(server, URL).unwrap(), "second");
+
+        // Another process changed the token. A refused check drops the
+        // cached value, so the next read sees the store.
+        secret_store::store_secret(&entry, "third").unwrap();
+        assert_eq!(load_oauth_token(server, URL).unwrap(), "second");
+        forget_cached_oauth_token_value(server, URL);
+        assert_eq!(load_oauth_token(server, URL).unwrap(), "third");
+
+        // A revoke deletes the token, and the cached value goes with it.
+        delete_oauth_token(server, URL).unwrap();
+        assert_eq!(load_oauth_token_if_present(server, URL), Ok(None));
+
+        // So does a discard, as on delete or a URL change.
+        store_oauth_token(server, URL, "fourth").unwrap();
+        forget_oauth_secrets(server, URL);
+        assert_eq!(load_oauth_token_if_present(server, URL), Ok(None));
+    }
+
+    #[test]
+    fn a_read_that_races_a_revoke_does_not_put_the_token_back() {
+        let server = "proxy-test-value-race-revoke-fixture";
+        let entry = oauth_token_entry(server, URL);
+        secret_store::store_secret(&entry, "old").unwrap();
+
+        // A background read starts, and a revoke finishes before it returns.
+        let started = token_generation(&entry);
+        delete_oauth_token(server, URL).unwrap();
+        assert!(!remember_read_if_current(&entry, started, Some(true), Some("old")));
+
+        assert_eq!(has_oauth_token(server, URL), Ok(false));
+        assert_eq!(load_oauth_token_if_present(server, URL), Ok(None));
+    }
+
+    #[test]
+    fn a_store_bumps_the_generation_once_and_keeps_the_stored_value() {
+        let server = "proxy-test-value-store-step-fixture";
+        let entry = oauth_token_entry(server, URL);
+        store_oauth_token(server, URL, "first").unwrap();
+
+        let before = token_generation(&entry);
+        store_oauth_token(server, URL, "second").unwrap();
+        // One bump to drop the old value before the store, one for the
+        // change that writes the new value with it.
+        assert_eq!(token_generation(&entry), before + 2);
+        assert_eq!(cached_token_value(&entry).as_deref(), Some("second"));
+
+        // A revoke after the store leaves nothing to serve.
+        delete_oauth_token(server, URL).unwrap();
+        assert_eq!(cached_token_value(&entry), None);
+        assert_eq!(load_oauth_token_if_present(server, URL), Ok(None));
+    }
+
+    #[test]
+    fn a_revoke_between_the_store_write_and_the_cache_update_is_not_undone() {
+        let server = "proxy-test-value-store-revoke-race-fixture";
+        let entry = oauth_token_entry(server, URL);
+
+        // The steps of `store_oauth_token`, with a whole revoke between the
+        // store write and the cache update.
+        let started = begin_token_store(&entry);
+        secret_store::store_secret(&entry, "raced").unwrap();
+        delete_oauth_token(server, URL).unwrap();
+        finish_token_store(&entry, started, "raced");
+
+        assert_eq!(cached_token_value(&entry), None);
+        assert_ne!(
+            token_presence_cache().lock().unwrap().get(&entry).copied(),
+            Some(true)
+        );
+        assert_eq!(load_oauth_token_if_present(server, URL), Ok(None));
+    }
+
+    #[test]
+    fn a_read_that_races_a_refresh_does_not_put_the_old_token_back() {
+        let server = "proxy-test-value-race-refresh-fixture";
+        let entry = oauth_token_entry(server, URL);
+        secret_store::store_secret(&entry, "old").unwrap();
+
+        let started = token_generation(&entry);
+        store_oauth_token(server, URL, "new").unwrap();
+        assert!(!remember_read_if_current(&entry, started, Some(true), Some("old")));
+
+        assert_eq!(load_oauth_token(server, URL).unwrap(), "new");
+    }
+
+    #[test]
+    fn a_refresh_token_is_found_in_the_stored_credentials() {
+        let server = "proxy-test-refresh-token-fixture";
+        assert!(!has_oauth_refresh_token(server, URL));
+        let creds = serde_json::json!({
+            "client_id": "c",
+            "client_secret": null,
+            "access_token": "a",
+            "refresh_token": "r",
+            "token_endpoint": "https://auth.example/token",
+            "expires_in": null,
+            "acquired_at": 0
+        });
+        store_oauth_credentials(server, URL, &creds.to_string()).unwrap();
+        assert!(has_oauth_refresh_token(server, URL));
+
+        let without = serde_json::json!({
+            "client_id": "c",
+            "access_token": "a",
+            "token_endpoint": "https://auth.example/token",
+            "acquired_at": 0
+        });
+        store_oauth_credentials(server, URL, &without.to_string()).unwrap();
+        assert!(!has_oauth_refresh_token(server, URL));
+        delete_oauth_credentials(server, URL).unwrap();
     }
 
     #[test]
@@ -1246,6 +1684,28 @@ mod tests {
     }
 
     #[test]
+    fn a_revoke_of_the_new_name_during_a_move_is_not_undone() {
+        let new = "move-test-revoke-race-new-fixture";
+        let new_entries = entries(new, URL);
+
+        // The steps of `move_oauth_secrets` after the old secrets are read,
+        // with a whole revoke of the new name between the store write and
+        // the cache update.
+        let started = begin_token_store(&new_entries.token);
+        write_moved_secrets(&new_entries, new, Some(CREDENTIALS), Some("token")).unwrap();
+        delete_oauth_token(new, URL).unwrap();
+        finish_token_store(&new_entries.token, started, "token");
+
+        assert_eq!(cached_token_value(&new_entries.token), None);
+        assert_ne!(
+            token_presence_cache().lock().unwrap().get(&new_entries.token).copied(),
+            Some(true)
+        );
+        assert_eq!(load_oauth_token_if_present(new, URL), Ok(None));
+        assert_eq!(has_oauth_token(new, URL), Ok(false));
+    }
+
+    #[test]
     fn move_with_no_secrets_leaves_none_under_either_name() {
         let (old, new) = ("move-test-empty-old-fixture", "move-test-empty-new-fixture");
         // Secrets left under the new name by a server that no longer exists.
@@ -1315,6 +1775,102 @@ mod tests {
         legacy
     }
 
+    type AdoptionPause = Box<dyn FnOnce() + Send>;
+
+    /// Pauses to run once, by server name, between an adoption's read of the
+    /// old token and its write of the new one.
+    fn adoption_pauses() -> &'static Mutex<HashMap<String, AdoptionPause>> {
+        static PAUSES: OnceLock<Mutex<HashMap<String, AdoptionPause>>> = OnceLock::new();
+        PAUSES.get_or_init(Default::default)
+    }
+
+    /// Run the pause a test set for `server_name`, if any. The pause is taken
+    /// out of the map first, so the map is not locked while it runs.
+    pub(super) fn pause_adoption_if_asked(server_name: &str) {
+        let pause = adoption_pauses()
+            .lock()
+            .expect("adoption pauses")
+            .remove(server_name);
+        if let Some(pause) = pause {
+            pause();
+        }
+    }
+
+    #[test]
+    fn a_revoke_during_an_adoption_leaves_no_token_behind() {
+        use std::sync::mpsc;
+        use std::thread;
+        use std::time::Duration;
+
+        let server = "legacy-test-adopt-revoke-lock-fixture";
+        // Each thread installs this home. The test home is per thread.
+        let home_dir = tempfile::tempdir().expect("tempdir");
+        let home = home_dir.path().to_path_buf();
+        with_test_home(home.clone(), || {
+            leave_server_from_an_older_version(server, URL);
+            let legacy = seed_legacy_secrets(server);
+
+            let (read_tx, read_rx) = mpsc::channel::<()>();
+            let (resume_tx, resume_rx) = mpsc::channel::<()>();
+            adoption_pauses().lock().expect("adoption pauses").insert(
+                server.to_string(),
+                Box::new(move || {
+                    read_tx.send(()).expect("tell the test the old token was read");
+                    resume_rx.recv().expect("wait for the test");
+                }),
+            );
+
+            let adopter = thread::spawn({
+                let home = home.clone();
+                move || with_test_home(home, || load_oauth_token_if_present(server, URL))
+            });
+            read_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the adoption read the old token");
+
+            let revoker =
+                thread::spawn(move || with_test_home(home, || revoke_oauth_secrets(server, URL)));
+            // Without the lock, the revoke runs to the end in this time,
+            // before the adoption writes the new entries.
+            thread::sleep(Duration::from_millis(300));
+            resume_tx.send(()).expect("let the adoption go on");
+
+            let adopted = adopter.join().expect("the adoption thread");
+            let revoked = revoker.join().expect("the revoke thread");
+            assert_eq!(adopted, Ok(Some("old-token".to_string())));
+            assert_eq!(revoked, Ok(()), "the revoke found the adopted token");
+            let new = entries(server, URL);
+            assert_eq!(stored(&new.token), None, "the token is not written back");
+            assert_eq!(stored(&new.credentials), None);
+            assert_eq!(stored(&legacy.token), None);
+            assert_eq!(stored(&legacy.credentials), None);
+        });
+    }
+
+    #[test]
+    fn an_adoption_waiting_on_another_finds_the_token_it_adopted() {
+        let server = "legacy-test-adopted-while-waiting-fixture";
+        with_server_from_an_older_version(server, URL, || {
+            let new = entries(server, URL);
+            // As another process leaves it: the old entries gone, the token
+            // under the new one.
+            secret_store::store_secret(&new.token, "old-token").unwrap();
+
+            assert_eq!(adopt_legacy_secrets(server, &new), Ok(Some("old-token".to_string())));
+        });
+    }
+
+    #[test]
+    fn the_oauth_secrets_lock_refuses_a_nested_hold() {
+        let home = tempfile::tempdir().expect("tempdir");
+        with_test_home(home.path().to_path_buf(), || {
+            let held = lock_oauth_secrets().expect("first hold");
+            assert!(lock_oauth_secrets().is_err(), "a nested hold would deadlock");
+            drop(held);
+            lock_oauth_secrets().expect("free again once released");
+        });
+    }
+
     #[test]
     fn an_older_token_is_adopted_for_the_url_the_server_had() {
         let server = "legacy-test-adopt-fixture";
@@ -1328,6 +1884,31 @@ mod tests {
             assert_eq!(load_oauth_credentials(server, URL).unwrap(), CREDENTIALS);
             assert_eq!(stored(&legacy.token), None);
             assert_eq!(stored(&legacy.credentials), None);
+        });
+    }
+
+    #[test]
+    fn a_revoke_during_an_adoption_is_not_undone_by_the_cache() {
+        let server = "legacy-test-adopt-revoke-race-fixture";
+        with_server_from_an_older_version(server, URL, || {
+            seed_legacy_secrets(server);
+            let entries = entries(server, URL);
+
+            // The steps of `oauth_token_presence`, with a whole revoke between
+            // the adoption's store write and the cache update.
+            let generation = token_generation(&entries.token);
+            let lookup = look_for_oauth_token(server, URL, &entries).unwrap();
+            assert_eq!(lookup.token.as_deref(), Some("old-token"));
+            delete_oauth_token(server, URL).unwrap();
+            assert!(!remember_read_if_current(
+                &entries.token,
+                generation,
+                Some(true),
+                lookup.token.as_deref(),
+            ));
+
+            assert_eq!(cached_token_value(&entries.token), None);
+            assert_eq!(has_oauth_token(server, URL), Ok(false));
         });
     }
 

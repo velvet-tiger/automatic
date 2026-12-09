@@ -2,10 +2,12 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { mockInvoke, resetInvokeMock } from "../../test/tauriMock";
 import { renderProjects } from "../../test/renderProjects";
 import { screen, waitFor } from "@testing-library/react";
+import { clearDriftSweepCache } from "./projects/useDriftSweep";
 
 describe("Projects (smoke)", () => {
   beforeEach(() => {
     resetInvokeMock();
+    clearDriftSweepCache();
     mockInvoke({
       get_project_summaries: [],
       list_agents: [],

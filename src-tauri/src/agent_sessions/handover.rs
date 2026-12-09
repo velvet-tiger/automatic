@@ -1,0 +1,160 @@
+//! The conversation so far, as text for an agent that takes over a session.
+//!
+//! Neither CLI can load the other's history, so after a switch of agent
+//! the new one gets the earlier conversation as text ahead of the user's
+//! next message. [`handover_text`] builds it from the saved events: the
+//! user's messages, the replies, and one line for each tool call with how
+//! it ended. Thoughts, notices and usage are left out.
+
+use std::collections::HashMap;
+
+use super::events::{SessionEvent, ToolStatus};
+use super::transcript::SavedEvent;
+
+/// The most characters the conversation part may take. Past it, the
+/// oldest part is left out.
+pub const HANDOVER_LIMIT: usize = 200_000;
+
+const OPENING: &str = "You are taking over a conversation the user had with another coding agent in this folder. \
+Any files it changed are already changed on disk. The conversation so far:";
+const CUT: &str = "[The earliest part of the conversation was left out to keep this short.]";
+const CLOSING: &str = "[End of the earlier conversation. The user's new message follows.]";
+
+/// One part of the earlier conversation.
+enum Block {
+    /// The message and the paths of the copies of its attached files.
+    User(String, Vec<String>),
+    Assistant(String),
+    Tool { name: String, title: String, status: Option<ToolStatus> },
+}
+
+/// The handover for `events`, or `None` when there is no conversation to
+/// hand over. `limit` caps the conversation part, in characters.
+pub fn handover_text(events: &[SavedEvent], limit: usize) -> Option<String> {
+    let blocks = blocks(events);
+    if blocks.is_empty() {
+        return None;
+    }
+    let body = blocks.iter().map(render).collect::<Vec<_>>().join("\n\n");
+    let body = match body.char_indices().rev().nth(limit.saturating_sub(1)) {
+        Some((start, _)) if body.chars().count() > limit => format!("{}\n\n{}", CUT, &body[start..]),
+        _ => body,
+    };
+    Some(format!("{}\n\n{}\n\n{}", OPENING, body, CLOSING))
+}
+
+fn blocks(events: &[SavedEvent]) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    // Index of each tool call's block, so its result fills in its line.
+    let mut tools: HashMap<&str, usize> = HashMap::new();
+    for saved in events {
+        match &saved.event {
+            SessionEvent::UserPrompt { text, attachments } => blocks.push(Block::User(
+                text.clone(),
+                attachments.iter().map(|a| a.path.clone()).collect(),
+            )),
+            SessionEvent::MessageChunk { text } => match blocks.last_mut() {
+                Some(Block::Assistant(reply)) => reply.push_str(text),
+                _ => blocks.push(Block::Assistant(text.clone())),
+            },
+            SessionEvent::ToolCall { tool_call_id, name, title } => {
+                tools.insert(tool_call_id, blocks.len());
+                blocks.push(Block::Tool { name: name.clone(), title: title.clone(), status: None });
+            }
+            SessionEvent::ToolCallUpdate { tool_call_id, status, .. } => {
+                if let Some(Block::Tool { status: slot, .. }) = tools.get(tool_call_id.as_str()).and_then(|&i| blocks.get_mut(i)) {
+                    *slot = Some(*status);
+                }
+            }
+            _ => {}
+        }
+    }
+    // A reply that was only whitespace says nothing.
+    blocks.retain(|b| !matches!(b, Block::Assistant(text) if text.trim().is_empty()));
+    blocks
+}
+
+fn render(block: &Block) -> String {
+    match block {
+        Block::User(text, files) if files.is_empty() => format!("User: {}", text.trim()),
+        // The copies stay in the session's folder, so the new agent can
+        // read them.
+        Block::User(text, files) => format!("User: {}\n[Attached files: {}]", text.trim(), files.join(", ")),
+        Block::Assistant(text) => format!("Assistant: {}", text.trim()),
+        Block::Tool { name, title, status } => {
+            let how = match status {
+                Some(ToolStatus::Completed) => "done",
+                Some(ToolStatus::Failed) => "failed",
+                Some(ToolStatus::Declined) => "declined by the user",
+                None => "no result",
+            };
+            format!("[Tool {}: {} ({})]", name, title, how)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_sessions::events::AttachedFile;
+
+    fn saved(events: Vec<SessionEvent>) -> Vec<SavedEvent> {
+        events.into_iter().enumerate().map(|(i, event)| SavedEvent { seq: i as u64 + 1, event }).collect()
+    }
+
+    #[test]
+    fn lists_messages_replies_and_tool_results_in_order() {
+        let events = saved(vec![
+            SessionEvent::UserPrompt { text: "Fix the build".into(), attachments: vec![] },
+            SessionEvent::TurnStarted,
+            SessionEvent::ThoughtChunk { text: "hmm".into() },
+            SessionEvent::MessageChunk { text: "Looking ".into() },
+            SessionEvent::MessageChunk { text: "now.".into() },
+            SessionEvent::ToolCall { tool_call_id: "t1".into(), name: "Bash".into(), title: "npm run build".into() },
+            SessionEvent::ToolCall { tool_call_id: "t2".into(), name: "Edit".into(), title: "src/a.ts".into() },
+            SessionEvent::ToolCallUpdate { tool_call_id: "t1".into(), status: ToolStatus::Failed, output: "x".into() },
+            SessionEvent::ToolCallUpdate { tool_call_id: "t2".into(), status: ToolStatus::Declined, output: "".into() },
+            SessionEvent::Error { message: "notice".into() },
+            SessionEvent::MessageChunk { text: "Done.".into() },
+        ]);
+        let text = handover_text(&events, HANDOVER_LIMIT).unwrap();
+        let body = text.strip_prefix(OPENING).unwrap().strip_suffix(CLOSING).unwrap().trim();
+        assert_eq!(
+            body,
+            "User: Fix the build\n\nAssistant: Looking now.\n\n[Tool Bash: npm run build (failed)]\n\n\
+             [Tool Edit: src/a.ts (declined by the user)]\n\nAssistant: Done."
+        );
+    }
+
+    #[test]
+    fn a_message_lists_its_attached_files() {
+        let events = saved(vec![SessionEvent::UserPrompt {
+            text: "Look at these".into(),
+            attachments: vec![
+                AttachedFile { name: "a.png".into(), path: "/x/1-a.png".into() },
+                AttachedFile { name: "notes.txt".into(), path: "/x/2-notes.txt".into() },
+            ],
+        }]);
+        let text = handover_text(&events, HANDOVER_LIMIT).unwrap();
+        assert!(text.contains("User: Look at these\n[Attached files: /x/1-a.png, /x/2-notes.txt]"), "{}", text);
+    }
+
+    #[test]
+    fn nothing_to_hand_over_without_a_conversation() {
+        assert_eq!(handover_text(&saved(vec![SessionEvent::TurnStarted]), HANDOVER_LIMIT), None);
+    }
+
+    #[test]
+    fn a_long_conversation_keeps_its_most_recent_part() {
+        let events = saved(vec![
+            SessionEvent::UserPrompt { text: "first ".repeat(50), attachments: vec![] },
+            SessionEvent::UserPrompt { text: "last é".into(), attachments: vec![] },
+        ]);
+        let text = handover_text(&events, 20).unwrap();
+        assert!(text.contains(CUT));
+        assert!(text.contains("User: last é"));
+        assert!(!text.contains("first first"));
+        let body = text.strip_prefix(OPENING).unwrap().strip_suffix(CLOSING).unwrap().trim();
+        assert_eq!(body.strip_prefix(CUT).unwrap().strip_prefix("\n\n").unwrap().chars().count(), 20);
+    }
+}

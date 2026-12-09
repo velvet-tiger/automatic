@@ -22,7 +22,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 # its MIT text but not its BSD-3-Clause one. Any other crate printed that way
 # has a licence file that cargo-about did not recognise, and needs a
 # `clarify` entry in about.toml.
-no_licence_file=" alloc-stdlib block2 brotli dispatch2 dlopen2 dlopen2_derive linux-keyutils objc2 objc2-app-kit objc2-core-foundation objc2-encode objc2-exception-helper objc2-foundation objc2-osa-kit objc2-quartz-core objc2-uniform-type-identifiers objc2-web-kit tauri-plugin tiktoken-rs unic-char-property unic-char-range unic-common unic-ucd-ident unic-ucd-version webview2-com webview2-com-macros webview2-com-sys "
+no_licence_file=" alloc-stdlib block2 brotli dispatch2 dlopen2 dlopen2_derive linux-keyutils mac-notification-sys objc2 objc2-app-kit objc2-core-foundation objc2-encode objc2-exception-helper objc2-foundation objc2-osa-kit objc2-quartz-core objc2-uniform-type-identifiers objc2-web-kit tauri-plugin tiktoken-rs unic-char-property unic-char-range unic-common unic-ucd-ident unic-ucd-version webview2-com webview2-com-macros webview2-com-sys "
 
 # THIRD_PARTY_NOTICES.md names the webview2-com-sys version whose Microsoft
 # WebView2 loader is linked into the Windows build. A different version may

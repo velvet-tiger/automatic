@@ -1,0 +1,113 @@
+//! Agent sessions: run an installed agent CLI inside Automatic.
+//!
+//! Automatic drives the CLI the user installed and signed in to, so a
+//! session uses the user's own plan (Claude Pro/Max, ChatGPT) rather than
+//! an API key. Nothing here talks to a model directly.
+//!
+//! The layers, outside in:
+//!
+//! - [`registry`] keeps the live sessions and owns their processes.
+//! - [`session`] runs one session: it reads the CLI's output, writes its
+//!   input, and takes commands from the GUI. It is the only layer that does
+//!   I/O, and it works over any byte streams so tests can drive it.
+//! - [`claude`] and [`codex`] are the protocols. Each is a state machine
+//!   with no I/O: it turns the CLI's messages into [`events::SessionEvent`]s
+//!   and the GUI's commands into messages for the CLI.
+//! - [`launch`] builds and starts the CLI process.
+//! - [`setup`] checks each CLI is installed, new enough and signed in.
+//! - [`transcript`] saves each session's events, for the session list,
+//!   for pages that reattach, and for resume.
+//! - [`usage`] turns each CLI's plan limits and context use into one
+//!   shape.
+//! - [`activity`] tracks what each session is doing, and [`notice`] words
+//!   the system notification when a session starts to wait for the user.
+//! - [`attachments`] copies the files the user attaches to a message.
+//! - [`trust`] keeps the folders the user trusts. A session starts only in
+//!   a trusted folder, because the CLIs apply a folder's own settings.
+//!
+//! Shown only when the user turns on the beta `agent_sessions_enabled` setting. See
+//! automatic-meta/general/plans/harness/exploration.md for the findings.
+
+pub mod activity;
+pub mod attachments;
+pub mod choice;
+pub mod defaults;
+pub mod claude;
+pub mod codex;
+pub mod events;
+pub mod handover;
+pub mod instructions;
+pub mod jsonl;
+pub mod launch;
+pub mod mode;
+pub mod model_list;
+pub mod notice;
+// The live tests wrap the CLI in a shell script, so they run on Unix only.
+#[cfg(all(test, unix))]
+mod live_tests;
+pub mod registry;
+pub mod session;
+pub mod setup;
+pub mod transcript;
+pub mod trust;
+pub mod usage;
+
+use serde::{Deserialize, Serialize};
+
+/// The agent CLIs Automatic can run a session with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentKind {
+    Claude,
+    Codex,
+}
+
+impl AgentKind {
+    pub const ALL: [AgentKind; 2] = [AgentKind::Claude, AgentKind::Codex];
+
+    /// Parse the agent id the frontend sends. Matches Automatic's agent ids.
+    pub fn parse(id: &str) -> Result<Self, String> {
+        match id {
+            "claude" => Ok(Self::Claude),
+            "codex" => Ok(Self::Codex),
+            other => Err(format!("Agent sessions do not support '{}'", other)),
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+        }
+    }
+
+    /// The executable looked up on the login shell's `PATH`.
+    pub fn binary(self) -> &'static str {
+        self.id()
+    }
+
+    /// The oldest CLI version the protocol code was tested against. The
+    /// protocols are not formally versioned, so anything older is refused
+    /// rather than half-working.
+    pub fn minimum_version(self) -> (u32, u32, u32) {
+        match self {
+            Self::Claude => (2, 1, 332),
+            Self::Codex => (0, 172, 0),
+        }
+    }
+
+    /// The command that signs the user in, for the "needs login" message.
+    pub fn login_hint(self) -> &'static str {
+        match self {
+            Self::Claude => "Run `claude` in a terminal and sign in with your Claude plan.",
+            Self::Codex => "Run `codex login` in a terminal and sign in with ChatGPT.",
+        }
+    }
+}

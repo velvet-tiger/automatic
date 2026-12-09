@@ -1,0 +1,809 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import {
+  answerableOptions,
+  confirmsContextResend,
+  hasConversation,
+  stopConfirmingContextResend,
+  applyEvent,
+  attentionLabel,
+  draftAnswers,
+  groupSessions,
+  isArchivedSession,
+  mostUrgentState,
+  SESSION_GROUPS,
+  sessionState,
+  toggleChoice,
+  typeOther,
+  type Question,
+  type SessionSummary,
+  contextPercent,
+  contextSegments,
+  deferredParts,
+  formatTokens,
+  type ContextUsage,
+  resetLabel,
+  severityOf,
+  effortLabel,
+  effortShortLabel,
+  modelFamily,
+  modelShortLabel,
+  limitApplies,
+  limitBarClass,
+  paceLabel,
+  paceReading,
+  type UsageLimit,
+  providerLabel,
+  effortsFor,
+  EMPTY_SESSION,
+  fitChoice,
+  isEntryVisible,
+  modeLabel,
+  modeToneClass,
+  PERMISSION_MODES,
+  choiceForModel,
+  saveEffort,
+  savedEffort,
+  saveMode,
+  saveModel,
+  savedMode,
+  savedModel,
+  startingChoice,
+  savedVerbosity,
+  saveVerbosity,
+  newFeed,
+  settingFiles,
+  sortTrustSettings,
+  whenLabel,
+  withLiveEvent,
+  withTranscript,
+  type ModelOption,
+  type RepoSetting,
+  type SessionEvent,
+  type SessionView,
+  type TranscriptEntry,
+  cliDefaultChoice,
+} from "./agentSessions";
+
+function replay(events: SessionEvent[], start: SessionView = EMPTY_SESSION): SessionView {
+  return events.reduce(applyEvent, start);
+}
+
+describe("applyEvent", () => {
+  it("joins streamed chunks into one reply and keeps thoughts apart", () => {
+    const view = replay(
+      [
+        { type: "turnStarted" },
+        { type: "thoughtChunk", text: "Look" },
+        { type: "thoughtChunk", text: "ing" },
+        { type: "messageChunk", text: "PELI" },
+        { type: "messageChunk", text: "CAN" },
+        { type: "turnEnded", stop: "completed", message: null },
+      ],
+      replay([{ type: "userPrompt", text: "codeword?" }]),
+    );
+    expect(view.entries).toEqual([
+      { kind: "user", text: "codeword?", attachments: [] },
+      { kind: "thought", text: "Looking" },
+      { kind: "assistant", text: "PELICAN" },
+    ]);
+    expect(view.turnActive).toBe(false);
+  });
+
+  it("keeps the names of a message's attached files", () => {
+    const view = replay([
+      {
+        type: "userPrompt",
+        text: "Look",
+        attachments: [
+          { name: "shot.png", path: "/x/1-shot.png" },
+          { name: "notes.txt", path: "/x/2-notes.txt" },
+        ],
+      },
+    ]);
+    expect(view.entries).toEqual([{ kind: "user", text: "Look", attachments: ["shot.png", "notes.txt"] }]);
+  });
+
+  it("tracks a tool call through a permission round trip", () => {
+    const options = [{ id: "allow", label: "Allow", allows: true }];
+    const asking = replay([
+      { type: "turnStarted" },
+      { type: "toolCall", toolCallId: "t1", name: "Bash", title: "touch spike.txt" },
+      { type: "permissionRequested", requestId: "p1", title: "Run?", detail: "touch spike.txt", reason: null, options, complete: true },
+    ]);
+    expect(asking.permissions).toHaveLength(1);
+    expect(asking.entries[0]).toMatchObject({ kind: "tool", status: "running" });
+
+    const done = replay(
+      [
+        { type: "permissionResolved", requestId: "p1" },
+        { type: "toolCallUpdate", toolCallId: "t1", status: "completed", output: "exit code 0" },
+      ],
+      asking,
+    );
+    expect(done.permissions).toEqual([]);
+    expect(done.entries[0]).toMatchObject({ kind: "tool", status: "completed", output: "exit code 0" });
+  });
+
+  it("keeps the latest mode and notes each change", () => {
+    const view = replay([
+      { type: "modeChanged", mode: "auto", nextTurn: false },
+      { type: "turnStarted" },
+      { type: "modeChanged", mode: "plan", nextTurn: true },
+    ]);
+    expect(view.mode).toBe("plan");
+    expect(view.entries).toEqual([
+      { kind: "notice", tone: "info", text: "Permission mode: Auto." },
+      { kind: "notice", tone: "info", text: "Permission mode: Plan. It applies from your next message." },
+    ]);
+    expect(EMPTY_SESSION.mode).toBeNull();
+  });
+
+  it("moves to the new agent, folding the switch's own end into one note", () => {
+    const view = replay([
+      { type: "started", agentSessionId: "c1", model: "claude-opus-5-5" },
+      { type: "userPrompt", text: "Fix it" },
+      { type: "exited", code: 0 },
+      { type: "agentChanged", agent: "codex", model: "gpt-b", effort: null },
+    ]);
+    expect(view).toMatchObject({ agent: "codex", choice: { model: "gpt-b", effort: null }, model: null, exited: false });
+    expect(view.entries.map((e) => (e.kind === "notice" ? e.text : e.kind))).toEqual([
+      "user",
+      "Switched to Codex. Your next message sends it the conversation so far.",
+    ]);
+    expect(EMPTY_SESSION.agent).toBeNull();
+  });
+
+  it("keeps the latest model and effort and notes only what changed", () => {
+    const view = replay([
+      { type: "choiceChanged", model: "claude-sonnet-5-5", effort: null, nextTurn: false },
+      { type: "choiceChanged", model: "claude-sonnet-5-5", effort: "xhigh", nextTurn: false },
+      { type: "turnStarted" },
+      { type: "choiceChanged", model: null, effort: "xhigh", nextTurn: true },
+    ]);
+    expect(view.choice).toEqual({ model: null, effort: "xhigh" });
+    expect(view.entries.map((e) => (e.kind === "notice" ? e.text : e.kind))).toEqual([
+      "Model: Sonnet 5.5. Effort: the session's default.",
+      "Effort: XHigh.",
+      "Model: the session's default. It applies from your next message.",
+    ]);
+    expect(EMPTY_SESSION.choice).toBeNull();
+  });
+
+  it("merges usage updates and forgets them when the session ends", () => {
+    const weekly = { label: "Weekly", percent: 84, resetsAt: 1, windowMinutes: 10080, severity: "warning" as const, model: null };
+    const view = replay([
+      { type: "usageUpdated", plan: "Max", limits: [weekly], context: null },
+      { type: "usageUpdated", plan: null, limits: null, context: bare(5, 10) },
+    ]);
+    expect(view.usage).toEqual({ plan: "Max", limits: [weekly], context: bare(5, 10) });
+    expect(view.entries).toEqual([]);
+    expect(applyEvent(view, { type: "exited", code: 0 }).usage).toBeNull();
+    expect(EMPTY_SESSION.usage).toBeNull();
+  });
+
+  it("notes a cancelled turn and an exit, and drops open permissions on exit", () => {
+    const options = [{ id: "allow", label: "Allow", allows: true }];
+    const view = replay([
+      { type: "turnStarted" },
+      { type: "turnEnded", stop: "cancelled", message: null },
+      { type: "permissionRequested", requestId: "p1", title: "Run?", detail: "", reason: null, options, complete: true },
+      { type: "exited", code: 0 },
+    ]);
+    expect(view.entries.map((e) => (e.kind === "notice" ? e.text : e.kind))).toEqual([
+      "Stopped.",
+      "The session has ended.",
+    ]);
+    expect(view.permissions).toEqual([]);
+    expect(view.exited).toBe(true);
+  });
+
+  it("clears the ended state on resume, before the CLI reports its start", () => {
+    const ended = replay([{ type: "exited", code: 0 }]);
+    expect(ended.exited).toBe(true);
+    const resumed = applyEvent(ended, { type: "resumed" });
+    expect(resumed.exited).toBe(false);
+    expect(resumed.entries[resumed.entries.length - 1]).toMatchObject({
+      kind: "notice",
+      tone: "info",
+      text: "Resumed this session.",
+    });
+  });
+
+  it("clears the ended state when the app resumes a session after a restart", () => {
+    const view = replay([{ type: "exited", code: 0 }, { type: "resumedAfterRestart" }]);
+    expect(view.exited).toBe(false);
+  });
+});
+
+describe("usage display", () => {
+  it("grades context use like the CLI grades limits", () => {
+    expect(contextPercent(bare(50, 200))).toBe(25);
+    expect(contextPercent(bare(1, 0))).toBe(0);
+    expect([10, 75, 90].map(severityOf)).toEqual(["normal", "warning", "danger"]);
+  });
+
+  it("splits the context window into parts, reserved space and free space", () => {
+    const context: ContextUsage = {
+      usedTokens: 300,
+      maxTokens: 1000,
+      autoCompactAt: 900,
+      parts: [
+        { label: "System tools", tokens: 200, kind: "used" },
+        { label: "MCP tools (deferred)", tokens: 50, kind: "deferred" },
+        { label: "Autocompact buffer", tokens: 100, kind: "reserved" },
+        { label: "Messages", tokens: 100, kind: "used" },
+      ],
+    };
+    expect(contextSegments(context).map((s) => [s.label, s.tokens, s.percent])).toEqual([
+      ["System tools", 200, 20],
+      ["Messages", 100, 10],
+      ["Autocompact buffer", 100, 10],
+      ["Free space", 600, 60],
+    ]);
+    expect(new Set(contextSegments(context).map((s) => s.barClass)).size).toBe(4);
+    expect(deferredParts(context).map((p) => p.label)).toEqual(["MCP tools (deferred)"]);
+  });
+
+  it("has no segments without a breakdown, and never negative free space", () => {
+    expect(contextSegments(bare(5, 10))).toEqual([]);
+    const over: ContextUsage = { ...bare(990, 1000), parts: [{ label: "Buffer", tokens: 50, kind: "reserved" }] };
+    expect(contextSegments(over)[1]).toMatchObject({ label: "Free space", tokens: 0, percent: 0 });
+  });
+
+  it("shortens token counts", () => {
+    expect([950, 1000, 12_340, 201_500, 1_000_000, 1_250_000].map(formatTokens)).toEqual([
+      "950",
+      "1K",
+      "12.3K",
+      "201.5K",
+      "1M",
+      "1.3M",
+    ]);
+  });
+
+  it("labels reset times by how far away they are", () => {
+    const now = new Date(2026, 11, 8, 9, 0);
+    const at = (d: Date) => d.getTime() / 1000;
+    expect(resetLabel(at(new Date(2026, 11, 8, 15, 40)), now)).toMatch(/^today /);
+    const weekday = new Date(2026, 11, 10, 13, 0).toLocaleDateString(undefined, { weekday: "short" });
+    expect(resetLabel(at(new Date(2026, 11, 10, 13, 0)), now).startsWith(weekday)).toBe(true);
+    expect(resetLabel(at(new Date(2026, 11, 20, 13, 0)), now)).toContain("20");
+  });
+});
+
+describe("plan pace", () => {
+  const now = new Date(2026, 11, 9, 8, 27);
+
+  /** A limit at `used` percent, with `passed` of its window gone at `now`. */
+  const limit = (used: number, passed: number, overrides: Partial<UsageLimit> = {}): UsageLimit => {
+    const windowMinutes = overrides.windowMinutes ?? 10080;
+    return {
+      label: "Weekly",
+      percent: used,
+      resetsAt: (now.getTime() + (1 - passed) * windowMinutes * 60_000) / 1000,
+      windowMinutes,
+      severity: "normal",
+      model: null,
+      ...overrides,
+    };
+  };
+
+  it("reads the share of the window passed against the share used", () => {
+    expect(paceReading(limit(6, 0.11), now)).toEqual({ evenPercent: 11, usedPercent: 6, gap: 5 });
+    expect(paceReading(limit(40, 0.11), now)).toEqual({ evenPercent: 11, usedPercent: 40, gap: -29 });
+  });
+
+  it("reads a five-hour window from its own length", () => {
+    expect(paceReading(limit(20, 0.5, { label: "5-hour", windowMinutes: 300 }), now)).toEqual({
+      evenPercent: 50,
+      usedPercent: 20,
+      gap: 30,
+    });
+  });
+
+  it("clamps the even pace to the window", () => {
+    expect(paceReading(limit(10, 1.2), now)?.evenPercent).toBe(100);
+    expect(paceReading(limit(10, -0.2), now)?.evenPercent).toBe(0);
+  });
+
+  it("has no pace without a reset time or a window length", () => {
+    expect(paceReading(limit(6, 0.11, { resetsAt: null }), now)).toBeNull();
+    expect(paceReading(limit(6, 0.11, { windowMinutes: null }), now)).toBeNull();
+    expect(paceReading(limit(6, 0.11, { windowMinutes: 0 }), now)).toBeNull();
+  });
+
+  it("labels the pace by which side of it the limit is on", () => {
+    expect(paceLabel({ evenPercent: 11, usedPercent: 6, gap: 5 })).toBe("Even pace 11% · 5 under pace");
+    expect(paceLabel({ evenPercent: 11, usedPercent: 40, gap: -29 })).toBe("Even pace 11% · 29 over pace");
+    expect(paceLabel({ evenPercent: 11, usedPercent: 11, gap: 0 })).toBe("Even pace 11% · on pace");
+  });
+
+  it("colours the bar green on or under pace, orange over it, and red at danger", () => {
+    expect(limitBarClass(limit(6, 0.11), now)).toBe("bg-success");
+    expect(limitBarClass(limit(11, 0.11), now)).toBe("bg-success");
+    expect(limitBarClass(limit(40, 0.11), now)).toBe("bg-warning");
+    expect(limitBarClass(limit(95, 0.99, { severity: "danger" }), now)).toBe("bg-danger");
+  });
+
+  it("keeps the severity colour when there is no pace", () => {
+    expect(limitBarClass(limit(84, 0.11, { resetsAt: null, severity: "warning" }), now)).toBe("bg-warning");
+    expect(limitBarClass(limit(6, 0.11, { resetsAt: null }), now)).toBe("bg-text-muted");
+  });
+});
+
+describe("answerableOptions", () => {
+  it("offers only refusing options when the action was cut short", () => {
+    const options = [
+      { id: "allow", label: "Allow", allows: true },
+      { id: "deny", label: "Deny", allows: false },
+    ];
+    const base = { requestId: "p", title: "T", detail: "D", reason: null, options };
+    expect(answerableOptions({ ...base, complete: true }).map((o) => o.id)).toEqual(["allow", "deny"]);
+    expect(answerableOptions({ ...base, complete: false }).map((o) => o.id)).toEqual(["deny"]);
+  });
+});
+
+describe("session feed", () => {
+  const live = (seq: number, event: SessionEvent) => ({ sessionId: "s1", seq, event });
+
+  it("applies the transcript, then only the live events after it", () => {
+    let feed = newFeed("s1");
+    // Live events arrive while the transcript loads; seq 2 is in both.
+    feed = withLiveEvent(feed, live(2, { type: "messageChunk", text: "B" }));
+    feed = withLiveEvent(feed, live(3, { type: "messageChunk", text: "C" }));
+    expect(feed.view.entries).toEqual([]);
+    feed = withTranscript(feed, [
+      { seq: 1, event: { type: "userPrompt", text: "hi" } },
+      { seq: 2, event: { type: "messageChunk", text: "B" } },
+    ]);
+    expect(feed.lastSeq).toBe(3);
+    expect(feed.view.entries).toEqual([
+      { kind: "user", text: "hi", attachments: [] },
+      { kind: "assistant", text: "BC" },
+    ]);
+    feed = withLiveEvent(feed, live(3, { type: "messageChunk", text: "C" }));
+    feed = withLiveEvent(feed, live(4, { type: "messageChunk", text: "D" }));
+    expect(feed.view.entries[1]).toEqual({ kind: "assistant", text: "BCD" });
+  });
+
+  it("ignores other sessions' events", () => {
+    const feed = withTranscript(newFeed("s1"), []);
+    expect(withLiveEvent(feed, { sessionId: "s2", seq: 1, event: { type: "turnStarted" } })).toBe(feed);
+  });
+
+  it("shows a resumed session as running again", () => {
+    const ended = replay([{ type: "exited", code: 0 }]);
+    expect(applyEvent(ended, { type: "started", agentSessionId: "a", model: null }).exited).toBe(false);
+  });
+});
+
+describe("trust settings", () => {
+  const setting = (kind: RepoSetting["kind"], file: string, addedByAutomatic = false): RepoSetting => ({
+    file,
+    kind,
+    detail: kind,
+    addedByAutomatic,
+  });
+
+  it("puts riskier settings first and never hides hooks marked as Automatic's", () => {
+    const sorted = sortTrustSettings([
+      setting("other", ".claude/settings.json"),
+      setting("mcpServer", ".mcp.json"),
+      setting("hook", ".claude/settings.json", true),
+      setting("allowedTool", ".claude/settings.json"),
+    ]);
+    expect(sorted.map((s) => s.kind)).toEqual(["hook", "allowedTool", "mcpServer", "other"]);
+  });
+
+  it("names each file once", () => {
+    expect(settingFiles([setting("hook", "a"), setting("env", "b"), setting("other", "a")])).toEqual(["a", "b"]);
+  });
+});
+
+describe("whenLabel", () => {
+  const now = new Date("2026-12-07T12:00:00Z");
+  it("uses short relative labels", () => {
+    expect(whenLabel("2026-12-07T11:59:40Z", now)).toBe("just now");
+    expect(whenLabel("2026-12-07T11:55:00Z", now)).toBe("5 min ago");
+    expect(whenLabel("2026-12-07T09:00:00Z", now)).toBe("3 h ago");
+    expect(whenLabel("2026-12-06T09:00:00Z", now)).toBe("yesterday");
+    expect(whenLabel("not a date", now)).toBe("");
+  });
+});
+
+describe("model choice", () => {
+  const opus: ModelOption = { id: "opus", label: "Opus", efforts: ["low", "high"], isDefault: false, defaultEffort: null };
+  const haiku: ModelOption = { id: "haiku", label: "Haiku", efforts: ["low"], isDefault: false, defaultEffort: null };
+  const gpt: ModelOption = { id: "gpt", label: "GPT", efforts: ["ultra"], isDefault: true, defaultEffort: null };
+
+  it("offers the chosen model's efforts, or the default model's", () => {
+    expect(effortsFor([opus, haiku], "opus")).toEqual(["low", "high"]);
+    expect(effortsFor([opus, gpt], null)).toEqual(["ultra"]);
+    // No default named: only the efforts every model accepts.
+    expect(effortsFor([opus, haiku], null)).toEqual(["low"]);
+    expect(effortsFor([], null)).toEqual([]);
+    expect(effortsFor([opus], "gone")).toEqual([]);
+  });
+
+  it("resets the parts of a choice the models no longer offer", () => {
+    expect(fitChoice({ model: "opus", effort: "high" }, [opus, haiku])).toEqual({ model: "opus", effort: "high" });
+    expect(fitChoice({ model: "gone", effort: "low" }, [opus, haiku])).toEqual({ model: null, effort: "low" });
+    expect(fitChoice({ model: "haiku", effort: "high" }, [opus, haiku])).toEqual({ model: "haiku", effort: null });
+    expect(fitChoice({ model: "opus", effort: "high" }, [])).toEqual({ model: null, effort: null });
+  });
+
+  it("remembers each model's effort for each project and agent", () => {
+    localStorage.clear();
+    saveEffort("key-app", "claude", "opus", "medium");
+    saveEffort("key-app", "claude", "haiku", "xhigh");
+    expect(savedEffort("key-app", "claude", "opus")).toBe("medium");
+    expect(savedEffort("key-app", "claude", "haiku")).toBe("xhigh");
+    // Another project, another agent, and the CLI's default model each have their own.
+    expect(savedEffort("key-site", "claude", "opus")).toBeNull();
+    expect(savedEffort("key-app", "codex", "opus")).toBeNull();
+    expect(savedEffort("key-app", "claude", null)).toBeNull();
+    // Default effort forgets the saved one.
+    saveEffort("key-app", "claude", "opus", null);
+    expect(savedEffort("key-app", "claude", "opus")).toBeNull();
+    localStorage.clear();
+  });
+
+  it("remembers the model for each project and agent, including the CLI's default", () => {
+    localStorage.clear();
+    expect(savedModel("key-app", "claude")).toBeNull();
+    saveModel("key-app", "claude", "haiku");
+    saveModel("key-site", "claude", "opus");
+    expect(savedModel("key-app", "claude")).toBe("haiku");
+    expect(savedModel("key-site", "claude")).toBe("opus");
+    expect(savedModel("key-app", "codex")).toBeNull();
+    saveModel("key-app", "claude", null);
+    expect(savedModel("key-app", "claude")).toBeNull();
+    localStorage.clear();
+  });
+
+  it("gives a picked model its own effort in the project, not the previous model's", () => {
+    localStorage.clear();
+    const opusFull: ModelOption = { id: "opus", label: "Opus", efforts: ["medium", "xhigh"], isDefault: false, defaultEffort: null };
+    const haikuFull: ModelOption = { id: "haiku", label: "Haiku", efforts: ["low", "xhigh"], isDefault: false, defaultEffort: null };
+    const models = [opusFull, haikuFull];
+
+    // A model's first use in a project starts at Default effort.
+    expect(choiceForModel("key-app", "claude", "opus", models)).toEqual({ model: "opus", effort: null });
+    saveEffort("key-app", "claude", "opus", "medium");
+    expect(choiceForModel("key-app", "claude", "haiku", models)).toEqual({ model: "haiku", effort: null });
+    saveEffort("key-app", "claude", "haiku", "xhigh");
+    // Back to Opus: its medium is still there.
+    expect(choiceForModel("key-app", "claude", "opus", models)).toEqual({ model: "opus", effort: "medium" });
+    // A saved effort the model no longer offers reads as Default.
+    saveEffort("key-app", "claude", "opus", "gone");
+    expect(choiceForModel("key-app", "claude", "opus", models)).toEqual({ model: "opus", effort: null });
+    localStorage.clear();
+  });
+
+  it("starts a chat on the project's last model with that model's effort", () => {
+    localStorage.clear();
+    const opusFull: ModelOption = { id: "opus", label: "Opus", efforts: ["medium", "xhigh"], isDefault: false, defaultEffort: null };
+    const haikuFull: ModelOption = { id: "haiku", label: "Haiku", efforts: ["low", "xhigh"], isDefault: false, defaultEffort: null };
+    const models = [opusFull, haikuFull];
+    saveEffort("key-app", "claude", "opus", "medium");
+    saveEffort("key-app", "claude", "haiku", "xhigh");
+    saveModel("key-app", "claude", "haiku");
+    expect(startingChoice("key-app", "claude", models)).toEqual({ model: "haiku", effort: "xhigh" });
+    // A project with no saved model starts on the CLI's default.
+    expect(startingChoice("key-site", "claude", models)).toEqual({ model: null, effort: null });
+    // Until the model list loads, the chat starts on the CLI's default.
+    expect(startingChoice("key-app", "claude", [])).toEqual({ model: null, effort: null });
+    localStorage.clear();
+  });
+
+  it("labels efforts", () => {
+    expect(effortLabel("xhigh")).toBe("XHigh");
+    expect(effortLabel("medium")).toBe("Medium");
+  });
+
+  it("gives efforts a size in the footer", () => {
+    expect(["minimal", "low", "medium", "high", "xhigh", "max"].map(effortShortLabel)).toEqual([
+      "XS",
+      "S",
+      "M",
+      "L",
+      "XL",
+      "Max",
+    ]);
+    expect(effortShortLabel("none")).toBe("None");
+  });
+
+  it("shortens model ids and names providers for the footer", () => {
+    expect(modelShortLabel("claude-opus-5-5")).toBe("Opus 5.5");
+    expect(modelShortLabel("claude-sonnet-5-5-20261101")).toBe("Sonnet 5.5");
+    expect(modelShortLabel("claude-fable-5")).toBe("Fable 5");
+    expect(modelShortLabel("opus")).toBe("Opus");
+    expect(modelShortLabel("gpt-5.5-codex")).toBe("gpt-5.5-codex");
+    expect(providerLabel("claude")).toBe("Claude");
+    expect(providerLabel("codex")).toBe("Codex");
+  });
+
+  it("names a model's family, and shows a model limit only for that family", () => {
+    expect(modelFamily("fable")).toBe("fable");
+    expect(modelFamily("claude-fable-5")).toBe("fable");
+    expect(modelFamily("claude-opus-5-5-20261201")).toBe("opus");
+    expect(modelFamily("gpt-5.5-codex")).toBeNull();
+
+    const everyModel = { label: "Weekly", percent: 1, resetsAt: null, windowMinutes: 10080, severity: "normal" as const, model: null };
+    const fable = {
+      label: "Weekly · Fable",
+      percent: 0,
+      resetsAt: null,
+      windowMinutes: 10080,
+      severity: "normal" as const,
+      model: "Fable",
+    };
+    expect(limitApplies(everyModel, "haiku")).toBe(true);
+    expect(limitApplies(everyModel, null)).toBe(true);
+    expect(limitApplies(fable, "fable")).toBe(true);
+    expect(limitApplies(fable, "claude-fable-5")).toBe(true);
+    expect(limitApplies(fable, "haiku")).toBe(false);
+    expect(limitApplies(fable, "claude-opus-5-5")).toBe(false);
+    expect(limitApplies(fable, null)).toBe(false);
+  });
+});
+
+describe("permission modes", () => {
+  it("labels every mode and colours the risky ones", () => {
+    expect(PERMISSION_MODES.map(modeLabel)).toEqual(["Ask", "Accept edits", "Auto", "Plan", "Allow all"]);
+    expect(modeToneClass("auto")).toBe("text-warning");
+    expect(modeToneClass("allowAll")).toBe("text-danger");
+    expect(modeToneClass("ask")).toBe("");
+  });
+
+  it("remembers the last mode for each project, but never Allow all", () => {
+    localStorage.clear();
+    expect(savedMode("key-app")).toBe("ask");
+    saveMode("key-app", "acceptEdits");
+    saveMode("key-site", "plan");
+    expect(savedMode("key-app")).toBe("acceptEdits");
+    expect(savedMode("key-site")).toBe("plan");
+    // Allow all keeps the mode saved before it.
+    saveMode("key-app", "allowAll");
+    expect(savedMode("key-app")).toBe("acceptEdits");
+  });
+
+  it("starts in Ask when the saved mode is unknown or Allow all", () => {
+    localStorage.clear();
+    localStorage.setItem("automatic.agentSessions.mode.key-app", "yolo");
+    expect(savedMode("key-app")).toBe("ask");
+    localStorage.setItem("automatic.agentSessions.mode.key-app", "allowAll");
+    expect(savedMode("key-app")).toBe("ask");
+  });
+});
+
+describe("verbosity", () => {
+  const tool: TranscriptEntry = {
+    kind: "tool",
+    toolCallId: "t1",
+    name: "Bash",
+    title: "ls",
+    status: "failed",
+    output: "",
+  };
+  const others: TranscriptEntry[] = [
+    { kind: "user", text: "hi", attachments: [] },
+    { kind: "assistant", text: "hello" },
+    { kind: "thought", text: "hmm" },
+    { kind: "notice", tone: "error", text: "The turn failed." },
+  ];
+
+  it("shows every entry at All messages", () => {
+    for (const entry of [tool, ...others]) expect(isEntryVisible(entry, "all")).toBe(true);
+  });
+
+  it("hides only tool calls, failed ones included, at Hide tool calls", () => {
+    expect(isEntryVisible(tool, "hideTools")).toBe(false);
+    for (const entry of others) expect(isEntryVisible(entry, "hideTools")).toBe(true);
+  });
+
+  it("remembers the chosen verbosity", () => {
+    expect(savedVerbosity()).toBe("all");
+    saveVerbosity("hideTools");
+    expect(savedVerbosity()).toBe("hideTools");
+    localStorage.clear();
+  });
+
+  it("reads an unknown saved verbosity as All messages", () => {
+    localStorage.setItem("automatic.agentSessions.verbosity", "loud");
+    expect(savedVerbosity()).toBe("all");
+    localStorage.clear();
+  });
+});
+
+describe("session groups", () => {
+  const session = (id: string, running: boolean, activity: SessionSummary["activity"]): SessionSummary => ({
+    id,
+    agent: "claude",
+    project: "p",
+    folder: "/p",
+    title: id,
+    agentSessionId: null,
+    startedAt: "2026-12-07T00:00:00Z",
+    updatedAt: "2026-12-07T00:00:00Z",
+    running,
+    activity,
+    activitySince: running ? "2026-12-07T00:00:00Z" : null,
+  });
+
+  it("shows the groups as needs you, waiting, working, then earlier", () => {
+    expect(SESSION_GROUPS.map((group) => group.key)).toEqual(["needsYou", "waiting", "working", "earlier"]);
+  });
+
+  it("puts open questions and approvals first, then working, waiting and ended", () => {
+    const groups = groupSessions([
+      session("ended", false, null),
+      session("busy", true, "working"),
+      session("ask", true, "question"),
+      session("idle", true, "waiting"),
+      session("approve", true, "needsApproval"),
+    ]);
+    const ids = (list: SessionSummary[]) => list.map((s) => s.id);
+    expect(ids(groups.needsYou)).toEqual(["ask", "approve"]);
+    expect(ids(groups.working)).toEqual(["busy"]);
+    expect(ids(groups.waiting)).toEqual(["idle"]);
+    expect(ids(groups.earlier)).toEqual(["ended"]);
+  });
+
+  it("gives a running session one state, and an ended session none", () => {
+    expect(sessionState(session("ended", false, null))).toBeNull();
+    expect(sessionState(session("ask", true, "question"))).toBe("needsYou");
+    expect(sessionState(session("approve", true, "needsApproval"))).toBe("needsYou");
+    expect(sessionState(session("busy", true, "working"))).toBe("working");
+    expect(sessionState(session("idle", true, "waiting"))).toBe("waiting");
+  });
+
+  it("picks the most urgent state, with waiting above working", () => {
+    expect(mostUrgentState(["working", "waiting"])).toBe("waiting");
+    expect(mostUrgentState(["working", null, "needsYou"])).toBe("needsYou");
+    expect(mostUrgentState(["working"])).toBe("working");
+    expect(mostUrgentState([null, null])).toBeNull();
+    expect(mostUrgentState([])).toBeNull();
+  });
+
+  it("labels only what needs the user", () => {
+    expect(attentionLabel("question")).toBe("Question");
+    expect(attentionLabel("needsApproval")).toBe("Approval needed");
+    expect(attentionLabel("working")).toBeNull();
+    expect(attentionLabel(null)).toBeNull();
+  });
+});
+
+describe("archived sessions", () => {
+  const listed = (running: boolean, activity: SessionSummary["activity"]): SessionSummary => ({
+    id: "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11",
+    agent: "claude",
+    project: "p",
+    folder: "/p",
+    title: "t",
+    agentSessionId: null,
+    startedAt: "2026-12-07T00:00:00Z",
+    updatedAt: "2026-12-07T00:00:00Z",
+    running,
+    activity,
+    activitySince: null,
+  });
+
+  it("keeps an ended archived session under Archived", () => {
+    expect(isArchivedSession({ ...listed(false, null), archived: true })).toBe(true);
+  });
+
+  it("never keeps a running session out of view, archived or not", () => {
+    expect(isArchivedSession({ ...listed(true, "question"), archived: true })).toBe(false);
+  });
+
+  it("treats a session saved before archiving existed as not archived", () => {
+    expect(isArchivedSession(listed(false, null))).toBe(false);
+  });
+});
+
+describe("questions", () => {
+  const single: Question = {
+    id: "0",
+    header: "Colour",
+    question: "Which colour?",
+    options: [
+      { label: "Red", description: null },
+      { label: "Blue", description: null },
+    ],
+    multiSelect: false,
+    allowOther: true,
+    secret: false,
+  };
+  const multi: Question = { ...single, id: "1", question: "Which days?", multiSelect: true };
+  const empty = { chosen: [], other: "" };
+
+  it("drops what was open when the app restarted, but keeps a question answered by message", () => {
+    const options = [{ id: "allow", label: "Allow", allows: true }];
+    const view = replay([
+      { type: "turnStarted" },
+      { type: "permissionRequested", requestId: "p1", title: "Run?", detail: "", reason: null, options, complete: true },
+      { type: "questionAsked", requestId: "q1", questions: [single], answerAsMessage: false },
+      { type: "questionAsked", requestId: "q2", questions: [single], answerAsMessage: true },
+      { type: "resumedAfterRestart" },
+      { type: "started", agentSessionId: "a", model: null },
+    ]);
+    expect(view.turnActive).toBe(false);
+    expect(view.exited).toBe(false);
+    expect(view.permissions).toEqual([]);
+    expect(view.questions.map((q) => q.requestId)).toEqual(["q2"]);
+    expect(view.entries[view.entries.length - 1]).toMatchObject({ kind: "notice", tone: "info" });
+  });
+
+  it("opens a card on questionAsked and closes it on permissionResolved or exit", () => {
+    let view = applyEvent(EMPTY_SESSION, { type: "questionAsked", requestId: "q1", questions: [single], answerAsMessage: true });
+    expect(view.questions).toEqual([{ requestId: "q1", questions: [single], answerAsMessage: true }]);
+    // A question answered by message stays open after the turn.
+    expect(applyEvent(view, { type: "turnEnded", stop: "completed", message: null }).questions).toHaveLength(1);
+    expect(applyEvent(view, { type: "permissionResolved", requestId: "q1" }).questions).toEqual([]);
+    view = applyEvent(view, { type: "exited", code: 0 });
+    expect(view.questions).toEqual([]);
+  });
+
+  it("keeps one choice for a single-select question and several for multi-select", () => {
+    let draft = toggleChoice(single, empty, "Red");
+    draft = toggleChoice(single, draft, "Blue");
+    expect(draft.chosen).toEqual(["Blue"]);
+    expect(typeOther(single, draft, "Green")).toEqual({ chosen: [], other: "Green" });
+
+    let many = toggleChoice(multi, empty, "Red");
+    many = toggleChoice(multi, many, "Blue");
+    many = toggleChoice(multi, many, "Red");
+    expect(many.chosen).toEqual(["Blue"]);
+    expect(typeOther(multi, many, "Green")).toEqual({ chosen: ["Blue"], other: "Green" });
+  });
+
+  it("is ready to send only when every question has an answer", () => {
+    expect(draftAnswers([single, multi], { "0": { chosen: ["Red"], other: "" } })).toBeNull();
+    expect(draftAnswers([single], { "0": { chosen: [], other: "  " } })).toBeNull();
+    expect(
+      draftAnswers([single, multi], {
+        "0": { chosen: [], other: " Green " },
+        "1": { chosen: ["Red"], other: "Blue" },
+      }),
+    ).toEqual({ "0": ["Green"], "1": ["Red", "Blue"] });
+  });
+});
+
+describe("model switch confirmation", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("asks until turned off, and only once the session has a message", () => {
+    expect(confirmsContextResend()).toBe(true);
+    stopConfirmingContextResend();
+    expect(confirmsContextResend()).toBe(false);
+    expect(hasConversation(EMPTY_SESSION)).toBe(false);
+    expect(hasConversation(replay([{ type: "userPrompt", text: "hi" }]))).toBe(true);
+  });
+});
+
+/** A context use with no breakdown. */
+function bare(usedTokens: number, maxTokens: number): ContextUsage {
+  return { usedTokens, maxTokens, parts: [], autoCompactAt: null };
+}
+
+describe("the CLI's default choice", () => {
+  const sol: ModelOption = { id: "sol", label: "Sol", efforts: ["low", "medium"], isDefault: true, defaultEffort: "medium" };
+  const astra: ModelOption = { id: "astra", label: "Astra", efforts: ["high"], isDefault: false, defaultEffort: "high" };
+  const opus: ModelOption = { id: "opus", label: "Opus", efforts: ["low", "high"], isDefault: false, defaultEffort: null };
+  const none = { model: null, effort: null };
+
+  it("prefers the settings, then the marked default, then the last reported model", () => {
+    expect(cliDefaultChoice([opus], { model: "sonnet", effort: "high" }, "claude-opus-5-5", null)).toEqual({
+      model: "sonnet",
+      effort: "high",
+    });
+    expect(cliDefaultChoice([sol, astra], none, "astra", null)).toEqual({ model: "sol", effort: "medium" });
+    expect(cliDefaultChoice([opus], none, "claude-opus-5-5", null)).toEqual({ model: "claude-opus-5-5", effort: null });
+    expect(cliDefaultChoice([opus], none, null, null)).toEqual(none);
+  });
+
+  it("takes the default effort of the chosen model", () => {
+    expect(cliDefaultChoice([sol, astra], none, null, "astra")).toEqual({ model: "sol", effort: "high" });
+  });
+});

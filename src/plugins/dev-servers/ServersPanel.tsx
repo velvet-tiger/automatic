@@ -22,9 +22,10 @@ import {
   formatServerUrlLabel,
   PACKAGE_MANAGERS,
   applyDetectedPackageManager,
-  describeServerCommand,
+  describeServerDetails,
   packageManagerBadge,
   packageManagerLabel,
+  serverDisplayName,
   type DevServerStatus,
   type LogLine,
   type NpmScriptEntry,
@@ -226,7 +227,7 @@ export default function ServersPanel({ projectKey, projectDirectory }: ServersPa
   };
 
   const handleDelete = async (config: ServerConfig) => {
-    const confirmed = await ask(`Delete "${config.name}"? This cannot be undone.`, {
+    const confirmed = await ask(`Delete "${serverDisplayName(config)}"? This cannot be undone.`, {
       title: "Delete server",
       kind: "warning",
     });
@@ -304,12 +305,10 @@ export default function ServersPanel({ projectKey, projectDirectory }: ServersPa
 
   const handleSave = async () => {
     if (!form) return;
+    // A blank name is saved as empty, so the server is shown by its
+    // command line (see serverDisplayName).
     const name = form.name.trim();
     const script = form.script.trim();
-    if (!name) {
-      setFormError("Name is required.");
-      return;
-    }
     if (!script) {
       setFormError(form.packageManager === "command" ? "Command is required." : "Script is required.");
       return;
@@ -504,6 +503,10 @@ function ServerRow({
   // tree alive after the real server dies, so `running` alone would show
   // green. The backend reports the crash line separately.
   const crashed = running && lastError !== null;
+  const details = describeServerDetails(
+    { ...config, name: serverDisplayName(config) },
+    running ? status?.pid : null
+  );
   const logScrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
   const [copied, setCopied] = useState(false);
@@ -567,16 +570,12 @@ function ServerRow({
 
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <span className="text-[13px] font-medium text-text-base truncate">{config.name}</span>
+            <span className="text-[13px] font-medium text-text-base truncate">{serverDisplayName(config)}</span>
             <span className="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-bg-sidebar text-text-muted shrink-0">
               {packageManagerBadge(config.package_manager)}
             </span>
           </div>
-          <p className="text-[11px] text-text-muted truncate mt-0.5">
-            {describeServerCommand(config)}
-            {config.subdirectory ? ` — ${config.subdirectory}` : ""}
-            {running && status?.pid ? ` — pid ${status.pid}` : ""}
-          </p>
+          {details && <p className="text-[11px] text-text-muted truncate mt-0.5">{details}</p>}
           {lastError && (
             <p className="text-[11px] text-warning truncate mt-0.5" title={lastError}>
               {lastError}
@@ -739,6 +738,12 @@ function ServerFormDialog({
 }: ServerFormDialogProps) {
   const update = (patch: Partial<FormState>) => setForm((prev) => (prev ? { ...prev, ...patch } : prev));
   const isCommand = form.packageManager === "command";
+  // Show the command as the name placeholder, since a blank name defaults to it.
+  const namePlaceholder = form.script.trim()
+    ? serverDisplayName({ name: "", package_manager: form.packageManager, script: form.script })
+    : isCommand
+      ? "make serve"
+      : "npm run dev";
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4">
@@ -760,12 +765,14 @@ function ServerFormDialog({
           )}
 
           <div>
-            <label className="block text-[11px] font-medium text-text-muted mb-1">Name</label>
+            <label className="block text-[11px] font-medium text-text-muted mb-1">
+              Name <span className="text-text-muted/60">(optional, defaults to the command)</span>
+            </label>
             <input
               type="text"
               value={form.name}
               onChange={(e) => update({ name: e.target.value })}
-              placeholder="web"
+              placeholder={namePlaceholder}
               autoCapitalize="off"
               autoCorrect="off"
               spellCheck={false}

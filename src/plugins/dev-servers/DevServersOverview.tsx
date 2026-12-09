@@ -5,7 +5,7 @@ import { openExternalUrl } from "../../lib/externalLinks";
 import { loadProjectSummaries, projectLabelFor, projectLabels, rowProjectKey } from "../../lib/projectIdentity";
 import { ProjectNameLabel } from "../../components/ProjectNameLabel";
 import type { ProjectSummary } from "../../pages/workspace/projects/types";
-import { describeServerCommand, formatServerUrlLabel, packageManagerBadge, type DevServerStatus } from "./types";
+import { describeServerDetails, formatServerUrlLabel, packageManagerBadge, type DevServerStatus } from "./types";
 import {
   SERVER_SORT_ORDERS,
   loadServerSortOrder,
@@ -221,10 +221,11 @@ export default function DevServersOverview({ onNavigateToProject }: DevServersOv
                             {packageManagerBadge(status.package_manager)}
                           </span>
                         </div>
-                        <p className="text-[11px] text-text-muted truncate mt-0.5">
-                          {describeServerCommand(status)}
-                          {status.subdirectory ? ` — ${status.subdirectory}` : ""}
-                        </p>
+                        {describeServerDetails(status) && (
+                          <p className="text-[11px] text-text-muted truncate mt-0.5">
+                            {describeServerDetails(status)}
+                          </p>
+                        )}
                         {status.last_error && (
                           <p className="text-[11px] text-warning truncate mt-0.5" title={status.last_error}>
                             {status.last_error}

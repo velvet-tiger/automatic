@@ -1,0 +1,5 @@
+{"type": "system", "subtype": "init", "session_id": "15e2ed4f-b6ff-42c9-a25f-d098aba88b88", "model": "claude-opus-5-5", "permissionMode": "default"}
+{"type": "control_response", "response": {"subtype": "success", "request_id": "automatic-2", "response": {"mode": "bypassPermissions"}}}
+{"type": "system", "subtype": "status", "status": null, "permissionMode": "bypassPermissions", "uuid": "00a15b3a-33e8-4351-8dc9-5dbc03cc5549", "session_id": "15e2ed4f-b6ff-42c9-a25f-d098aba88b88"}
+{"type": "control_response", "response": {"subtype": "success", "request_id": "automatic-3", "response": {"mode": "auto"}}}
+{"type": "system", "subtype": "status", "status": null, "permissionMode": "auto", "uuid": "e8f23911-0586-4b9f-9262-abfacaabc641", "session_id": "15e2ed4f-b6ff-42c9-a25f-d098aba88b88"}

@@ -1,0 +1,401 @@
+//! The one event vocabulary every agent protocol maps onto.
+//!
+//! The frontend sees only these. Each protocol module turns its CLI's own
+//! messages into them, so the GUI does not know which agent it is showing.
+
+use serde::{Deserialize, Serialize};
+
+use super::mode::PermissionMode;
+use super::usage::{ContextUsage, UsageLimit};
+use super::AgentKind;
+
+/// A file attached to a message, as the transcript keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachedFile {
+    /// The original file name, shown to the user.
+    pub name: String,
+    /// The path of the copy the agent read, for a handover to another
+    /// agent.
+    pub path: String,
+}
+
+/// Something that happened in a session, sent to the frontend as the
+/// `event` field of an `agent-session-event`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum SessionEvent {
+    /// The CLI is up and has a session of its own.
+    #[serde(rename_all = "camelCase")]
+    Started {
+        agent_session_id: String,
+        model: Option<String>,
+    },
+    /// The user sent a message, which the agent took, with the files
+    /// attached to it. Transcripts saved before attachments existed have
+    /// none.
+    UserPrompt {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<AttachedFile>,
+    },
+    /// The agent is working on a turn.
+    TurnStarted,
+    /// A piece of the agent's reply text.
+    MessageChunk { text: String },
+    /// A piece of the agent's visible reasoning.
+    ThoughtChunk { text: String },
+    /// The agent called a tool.
+    #[serde(rename_all = "camelCase")]
+    ToolCall {
+        tool_call_id: String,
+        name: String,
+        /// A short human-readable summary, such as the file path.
+        title: String,
+    },
+    /// A tool call finished.
+    #[serde(rename_all = "camelCase")]
+    ToolCallUpdate {
+        tool_call_id: String,
+        status: ToolStatus,
+        output: String,
+    },
+    /// The agent needs the user's permission before it goes on.
+    #[serde(rename_all = "camelCase")]
+    PermissionRequested {
+        request_id: String,
+        title: String,
+        /// What will actually happen, built from the tool input: the
+        /// command, or the paths and content of a change. Never text the
+        /// model wrote, so the user approves the real action.
+        detail: String,
+        /// The model's own explanation, if it gave one. Shown as
+        /// secondary text: it can be wrong or misleading.
+        reason: Option<String>,
+        options: Vec<PermissionOption>,
+        /// False when `detail` had to be cut short. The GUI then offers
+        /// only the options that refuse, since the user cannot see the
+        /// whole action.
+        complete: bool,
+    },
+    /// The agent asked the user one or more questions and waits for the
+    /// answers. Answered with `agent_session_answer_question`, closed with
+    /// [`SessionEvent::PermissionResolved`].
+    #[serde(rename_all = "camelCase")]
+    QuestionAsked {
+        request_id: String,
+        questions: Vec<Question>,
+        /// The answer goes back as the user's next message, not as a reply
+        /// to a request. Codex asks this way in its messages. The question
+        /// stays open after the turn ends.
+        answer_as_message: bool,
+    },
+    /// A permission request or question was answered or withdrawn.
+    #[serde(rename_all = "camelCase")]
+    PermissionResolved { request_id: String },
+    /// The session's permission mode changed. Sent once the CLI has taken
+    /// the change, or when the CLI reports a mode change of its own.
+    #[serde(rename_all = "camelCase")]
+    ModeChanged {
+        mode: PermissionMode,
+        /// The change applies from the next message, not the turn that is
+        /// running. Codex reads its mode only when a turn starts.
+        next_turn: bool,
+    },
+    /// The session's model or effort changed. Sent once the CLI has taken
+    /// the change. Both fields hold the whole choice after the change.
+    /// `None` is the value the session started with.
+    #[serde(rename_all = "camelCase")]
+    ChoiceChanged {
+        model: Option<String>,
+        effort: Option<String>,
+        /// The change applies from the next message, not the turn that is
+        /// running. Codex reads its model and effort only when a turn starts.
+        next_turn: bool,
+    },
+    /// The session moved to another agent CLI. The new one has none of the
+    /// conversation; the user's next message carries it over as text.
+    /// `model` and `effort` are the new agent's choice; `None` is its default.
+    AgentChanged {
+        agent: AgentKind,
+        model: Option<String>,
+        effort: Option<String>,
+    },
+    /// The CLI reported plan limits or context use. A `None` field did not
+    /// change. Only true while the session runs: a saved one is history.
+    #[serde(rename_all = "camelCase")]
+    UsageUpdated {
+        plan: Option<String>,
+        limits: Option<Vec<UsageLimit>>,
+        context: Option<ContextUsage>,
+    },
+    /// The turn is over.
+    #[serde(rename_all = "camelCase")]
+    TurnEnded { stop: TurnStop, message: Option<String> },
+    /// The CLI is not signed in. `hint` says how to sign in.
+    AuthRequired { hint: String },
+    /// Something went wrong that the user should see. The session may go on.
+    Error { message: String },
+    /// The CLI process ended. The session cannot be used any more.
+    Exited { code: Option<i32> },
+    /// Automatic quit or crashed while the session ran, and resumed it on
+    /// its next start. A turn, permission request or question that was
+    /// open then is gone.
+    ResumedAfterRestart,
+    /// The user resumed a session that had ended. The CLI may not report
+    /// its start until the first message, so this marks the new run.
+    Resumed,
+}
+
+/// The most a permission card carries of one action. Far more than any
+/// real command or edit, so only a runaway input is cut.
+pub const MAX_ACTION_CHARS: usize = 100_000;
+
+/// Cap a permission detail at [`MAX_ACTION_CHARS`]. Returns the text and
+/// whether it is whole.
+pub fn capped_detail(mut text: String) -> (String, bool) {
+    match text.char_indices().nth(MAX_ACTION_CHARS) {
+        Some((cut, _)) => {
+            text.truncate(cut);
+            text.push_str("\n… (cut short)");
+            (text, false)
+        }
+        None => (text, true),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ToolStatus {
+    Completed,
+    Failed,
+    Declined,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TurnStop {
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+/// One answer the user can give to a permission request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionOption {
+    /// Sent back unchanged in `agent_session_respond_permission`.
+    pub id: String,
+    pub label: String,
+    pub allows: bool,
+}
+
+impl PermissionOption {
+    pub fn new(id: &str, label: &str, allows: bool) -> Self {
+        Self {
+            id: id.to_string(),
+            label: label.to_string(),
+            allows,
+        }
+    }
+}
+
+/// One question the agent asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Question {
+    /// Identifies the question in the answers the GUI sends back.
+    pub id: String,
+    /// A short label for the question. May be empty.
+    pub header: String,
+    pub question: String,
+    /// The choices offered. Empty: the user types the answer.
+    pub options: Vec<QuestionOption>,
+    /// The user may pick more than one option.
+    pub multi_select: bool,
+    /// The user may type an answer of their own instead of an option.
+    pub allow_other: bool,
+    /// The answer is a secret, such as a password. The GUI hides it.
+    pub secret: bool,
+}
+
+/// One choice offered for a [`Question`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionOption {
+    /// Shown to the user and sent back as the answer.
+    pub label: String,
+    pub description: Option<String>,
+}
+
+/// The user's answers, by [`Question::id`]. Each holds the chosen option
+/// labels or the typed text.
+pub type Answers = std::collections::HashMap<String, Vec<String>>;
+
+/// Check `answers` names only questions in `questions`, and that each
+/// question has an answer. Returns an error message for the user.
+pub fn check_answers(questions: &[Question], answers: &Answers) -> Result<(), String> {
+    if let Some(unknown) = answers.keys().find(|id| !questions.iter().any(|q| &q.id == *id)) {
+        return Err(format!("No question '{}' in this request", unknown));
+    }
+    for question in questions {
+        let given = answers.get(&question.id).map(|a| a.iter().any(|s| !s.trim().is_empty()));
+        if given != Some(true) {
+            return Err(format!("Answer the question \"{}\" first", question.question));
+        }
+        if !question.multi_select && answers[&question.id].len() > 1 {
+            return Err(format!("Pick one answer for \"{}\"", question.question));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_sessions::usage::{ContextPart, ContextPartKind};
+    use serde_json::json;
+
+    /// `src/lib/agentSessions.ts` mirrors this shape by hand.
+    #[test]
+    fn events_serialise_in_the_shape_the_frontend_reads() {
+        let cases = [
+            (
+                SessionEvent::Started { agent_session_id: "a".into(), model: None },
+                json!({ "type": "started", "agentSessionId": "a", "model": null }),
+            ),
+            (SessionEvent::TurnStarted, json!({ "type": "turnStarted" })),
+            (
+                SessionEvent::UserPrompt { text: "hi".into(), attachments: vec![] },
+                json!({ "type": "userPrompt", "text": "hi" }),
+            ),
+            (
+                SessionEvent::UserPrompt {
+                    text: "hi".into(),
+                    attachments: vec![AttachedFile { name: "a.png".into(), path: "/x/1-a.png".into() }],
+                },
+                json!({ "type": "userPrompt", "text": "hi", "attachments": [{ "name": "a.png", "path": "/x/1-a.png" }] }),
+            ),
+            (
+                SessionEvent::ToolCallUpdate { tool_call_id: "t".into(), status: ToolStatus::Declined, output: "".into() },
+                json!({ "type": "toolCallUpdate", "toolCallId": "t", "status": "declined", "output": "" }),
+            ),
+            (
+                SessionEvent::PermissionRequested {
+                    request_id: "p".into(),
+                    title: "T".into(),
+                    detail: "D".into(),
+                    reason: Some("R".into()),
+                    options: vec![PermissionOption::new("allow", "Allow", true)],
+                    complete: true,
+                },
+                json!({ "type": "permissionRequested", "requestId": "p", "title": "T", "detail": "D", "reason": "R",
+                        "options": [{ "id": "allow", "label": "Allow", "allows": true }], "complete": true }),
+            ),
+            (
+                SessionEvent::TurnEnded { stop: TurnStop::Cancelled, message: None },
+                json!({ "type": "turnEnded", "stop": "cancelled", "message": null }),
+            ),
+            (
+                SessionEvent::ModeChanged { mode: PermissionMode::AllowAll, next_turn: true },
+                json!({ "type": "modeChanged", "mode": "allowAll", "nextTurn": true }),
+            ),
+            (
+                SessionEvent::AgentChanged { agent: AgentKind::Codex, model: None, effort: Some("high".into()) },
+                json!({ "type": "agentChanged", "agent": "codex", "model": null, "effort": "high" }),
+            ),
+            (
+                SessionEvent::ChoiceChanged { model: Some("opus".into()), effort: None, next_turn: false },
+                json!({ "type": "choiceChanged", "model": "opus", "effort": null, "nextTurn": false }),
+            ),
+            (
+                SessionEvent::QuestionAsked {
+                    request_id: "q".into(),
+                    questions: vec![Question {
+                        id: "0".into(),
+                        header: "H".into(),
+                        question: "Q?".into(),
+                        options: vec![QuestionOption { label: "A".into(), description: None }],
+                        multi_select: false,
+                        allow_other: true,
+                        secret: false,
+                    }],
+                    answer_as_message: false,
+                },
+                json!({ "type": "questionAsked", "requestId": "q", "answerAsMessage": false, "questions": [{
+                    "id": "0", "header": "H", "question": "Q?",
+                    "options": [{ "label": "A", "description": null }],
+                    "multiSelect": false, "allowOther": true, "secret": false }] }),
+            ),
+            (
+                SessionEvent::UsageUpdated {
+                    plan: Some("Max".into()),
+                    limits: Some(vec![UsageLimit {
+                        label: "Weekly".into(),
+                        percent: 84.0,
+                        resets_at: Some(1),
+                        window_minutes: Some(10080),
+                        severity: crate::agent_sessions::usage::UsageSeverity::Warning,
+                        model: None,
+                    }]),
+                    context: Some(ContextUsage {
+                        used_tokens: 10,
+                        max_tokens: 100,
+                        parts: vec![ContextPart {
+                            label: "Skills".into(),
+                            tokens: 4,
+                            kind: ContextPartKind::Reserved,
+                        }],
+                        auto_compact_at: Some(90),
+                    }),
+                },
+                json!({ "type": "usageUpdated", "plan": "Max",
+                        "limits": [{ "label": "Weekly", "percent": 84.0, "resetsAt": 1, "windowMinutes": 10080, "severity": "warning", "model": null }],
+                        "context": { "usedTokens": 10, "maxTokens": 100,
+                                     "parts": [{ "label": "Skills", "tokens": 4, "kind": "reserved" }],
+                                     "autoCompactAt": 90 } }),
+            ),
+            (SessionEvent::Exited { code: Some(0) }, json!({ "type": "exited", "code": 0 })),
+            (SessionEvent::ResumedAfterRestart, json!({ "type": "resumedAfterRestart" })),
+            (SessionEvent::Resumed, json!({ "type": "resumed" })),
+        ];
+        for (event, expected) in cases {
+            assert_eq!(serde_json::to_value(&event).unwrap(), expected);
+        }
+        // A prompt saved before attachments existed still loads.
+        let old: SessionEvent = serde_json::from_value(json!({ "type": "userPrompt", "text": "hi" })).unwrap();
+        assert_eq!(old, SessionEvent::UserPrompt { text: "hi".into(), attachments: vec![] });
+    }
+
+    #[test]
+    fn capped_detail_marks_cut_text_as_incomplete() {
+        assert_eq!(capped_detail("ls".into()), ("ls".to_string(), true));
+        let (text, complete) = capped_detail("e".repeat(MAX_ACTION_CHARS + 1));
+        assert!(!complete);
+        assert!(text.ends_with("(cut short)"));
+    }
+
+    fn one_question(multi_select: bool) -> Vec<Question> {
+        vec![Question {
+            id: "0".into(),
+            header: String::new(),
+            question: "Which?".into(),
+            options: Vec::new(),
+            multi_select,
+            allow_other: true,
+            secret: false,
+        }]
+    }
+
+    #[test]
+    fn check_answers_needs_every_question_and_no_strangers() {
+        let answers = |pairs: &[(&str, &[&str])]| -> Answers {
+            pairs.iter().map(|(k, v)| (k.to_string(), v.iter().map(|s| s.to_string()).collect())).collect()
+        };
+        assert!(check_answers(&one_question(false), &answers(&[("0", &["A"])])).is_ok());
+        assert!(check_answers(&one_question(false), &answers(&[])).is_err(), "missing");
+        assert!(check_answers(&one_question(false), &answers(&[("0", &["  "])])).is_err(), "blank");
+        assert!(check_answers(&one_question(false), &answers(&[("0", &["A"]), ("1", &["B"])])).is_err(), "unknown id");
+        assert!(check_answers(&one_question(false), &answers(&[("0", &["A", "B"])])).is_err(), "two for single");
+        assert!(check_answers(&one_question(true), &answers(&[("0", &["A", "B"])])).is_ok());
+    }
+}

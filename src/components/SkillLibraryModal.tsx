@@ -5,9 +5,11 @@
  * Only skills already in the library can be added. Collection skills that
  * the library does not hold are counted and skipped, never imported.
  *
- * Skill metadata comes from `get_skills`. Collections come from
- * `search_collections`. Both load once when the modal opens. A failed load
- * shows an error in the modal rather than an empty list.
+ * Skill metadata comes from `get_skills`. Collections are skill collections
+ * from `get_skill_collections`: the groups in `skill-collections.json`, which
+ * a skills.sh import names after its source repository (`owner/repo`). They
+ * are not the Discover catalogue collections. Both load once when the modal
+ * opens. A failed load shows an error in the modal rather than an empty list.
  */
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -22,19 +24,11 @@ interface LibrarySkillEntry {
   license?: string;
 }
 
-/** Subset of a catalogue collection returned by `search_collections`. */
-interface CatalogueSkill {
+/** Mirrors the Rust `SkillCollection` returned by `get_skill_collections`. */
+interface SkillCollection {
   name: string;
-  display_name: string;
-  description: string;
-}
-
-interface CatalogueCollection {
-  id: string;
-  name: string;
-  slug: string;
-  description: string;
-  skills: CatalogueSkill[];
+  /** Member skill names. May name skills the library no longer holds. */
+  skills: string[];
 }
 
 type Tab = "skills" | "collections";
@@ -72,11 +66,11 @@ export function SkillLibraryModal({
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<SkillFilter>("all");
   const [entries, setEntries] = useState<Record<string, LibrarySkillEntry>>({});
-  const [collections, setCollections] = useState<CatalogueCollection[]>([]);
+  const [collections, setCollections] = useState<SkillCollection[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedName, setSelectedName] = useState<string | null>(null);
-  const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
+  const [selectedCollectionName, setSelectedCollectionName] = useState<string | null>(null);
   const [previews, setPreviews] = useState<Record<string, string>>({});
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -85,15 +79,15 @@ export function SkillLibraryModal({
     let cancelled = false;
     async function load(): Promise<void> {
       try {
-        const [skillList, catalogueJson] = await Promise.all([
+        const [skillList, skillCollections] = await Promise.all([
           invoke<LibrarySkillEntry[]>("get_skills"),
-          invoke<string>("search_collections", { query: "" }),
+          invoke<SkillCollection[]>("get_skill_collections"),
         ]);
         if (cancelled) return;
         const byKey: Record<string, LibrarySkillEntry> = {};
         for (const entry of skillList) byKey[entry.name] = entry;
         setEntries(byKey);
-        setCollections(JSON.parse(catalogueJson) as CatalogueCollection[]);
+        setCollections(skillCollections);
       } catch (err) {
         if (!cancelled) setLoadError(`Could not load the library: ${String(err)}`);
       } finally {
@@ -132,20 +126,28 @@ export function SkillLibraryModal({
   const collectionRows = useMemo(() => {
     return collections
       .map((collection) => {
-        const inLibrary = collection.skills.filter((s) => libraryNames.has(s.name));
-        const toAdd = inLibrary.filter((s) => !selectedSet.has(s.name));
+        const inLibrary = collection.skills.filter((s) => libraryNames.has(s));
+        const toAdd = inLibrary.filter((s) => !selectedSet.has(s));
         return { collection, inLibrary, toAdd, missing: collection.skills.length - inLibrary.length };
       })
-      .filter(({ collection }) => {
+      // The registry can still name skills deleted from the library. A
+      // collection with none left has nothing to add, so it is hidden.
+      .filter(({ inLibrary }) => inLibrary.length > 0)
+      .filter(({ collection, inLibrary }) => {
         if (!needle) return true;
         return (
           collection.name.toLowerCase().includes(needle) ||
-          collection.description.toLowerCase().includes(needle)
+          inLibrary.some((s) => s.toLowerCase().includes(needle))
         );
       });
   }, [collections, libraryNames, selectedSet, needle]);
 
-  const selectedCollection = collectionRows.find((r) => r.collection.slug === selectedSlug) ?? null;
+  const collectionCount = useMemo(
+    () => collections.filter((c) => c.skills.some((s) => libraryNames.has(s))).length,
+    [collections, libraryNames],
+  );
+
+  const selectedCollection = collectionRows.find((r) => r.collection.name === selectedCollectionName) ?? null;
 
   useEffect(() => {
     if (!selectedName || !onReadSkill || previews[selectedName] !== undefined) return;
@@ -217,7 +219,7 @@ export function SkillLibraryModal({
                 onClick={() => setTab(t)}
                 className={`text-[12px] px-2.5 py-1 rounded-md ${tab === t ? "bg-bg-input text-text-base" : "text-text-muted hover:text-text-base"}`}
               >
-                {t === "skills" ? `Skills (${libraryNames.size})` : `Collections (${collections.length})`}
+                {t === "skills" ? `Skills (${libraryNames.size})` : `Collections (${collectionCount})`}
               </button>
             ))}
           </div>
@@ -227,7 +229,7 @@ export function SkillLibraryModal({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={tab === "skills" ? "Search skills by name, description or collection" : "Search collections"}
+              placeholder={tab === "skills" ? "Search skills by name, description or collection" : "Search collections by name or skill"}
               className="w-full pl-7 pr-2 py-1.5 text-[12px] bg-bg-input border border-border-strong/40 rounded-md text-text-base"
             />
           </div>
@@ -291,20 +293,23 @@ export function SkillLibraryModal({
                 );
               })}
             {!loading && tab === "collections" && collectionRows.length === 0 && (
-              <p className="p-4 text-[12px] text-text-muted">No collections match.</p>
+              <p className="p-4 text-[12px] text-text-muted">
+                {needle
+                  ? "No collections match."
+                  : "No skill collections in your library. Skills imported from a repository are grouped here."}
+              </p>
             )}
             {!loading && tab === "collections" &&
               collectionRows.map(({ collection, inLibrary, toAdd }) => (
                 <div
-                  key={collection.slug}
-                  onClick={() => setSelectedSlug(collection.slug)}
-                  className={`px-3 py-2 cursor-pointer border-b border-border-strong/20 ${selectedSlug === collection.slug ? "bg-bg-input" : "hover:bg-bg-input/60"}`}
+                  key={collection.name}
+                  onClick={() => setSelectedCollectionName(collection.name)}
+                  className={`px-3 py-2 cursor-pointer border-b border-border-strong/20 ${selectedCollectionName === collection.name ? "bg-bg-input" : "hover:bg-bg-input/60"}`}
                 >
                   <div className="flex items-center gap-2">
                     <Layers size={12} className="text-icon-skill" />
                     <span className="text-[12px] font-medium text-text-base truncate">{collection.name}</span>
                   </div>
-                  <div className="text-[11px] text-text-muted line-clamp-2">{collection.description}</div>
                   <div className="text-[11px] text-text-muted mt-0.5">
                     {inLibrary.length} in library
                     {toAdd.length === 0 && inLibrary.length > 0 ? " · all added" : ""}
@@ -344,15 +349,6 @@ export function SkillLibraryModal({
                   {activeSkill?.license && (
                     <div><dt className="inline font-medium">License: </dt><dd className="inline">{activeSkill.license}</dd></div>
                   )}
-                  <div>
-                    <dt className="inline font-medium">Catalogue collections: </dt>
-                    <dd className="inline">
-                      {collections
-                        .filter((c) => c.skills.some((s) => s.name === selectedName))
-                        .map((c) => c.name)
-                        .join(", ") || "None"}
-                    </dd>
-                  </div>
                 </dl>
                 {previewError && <p className="text-[12px] text-danger">{previewError}</p>}
                 {onReadSkill && activePreview !== undefined && (
@@ -370,7 +366,6 @@ export function SkillLibraryModal({
               <div className="space-y-3">
                 <div>
                   <h3 className="text-[14px] font-semibold text-text-base">{selectedCollection.collection.name}</h3>
-                  <p className="text-[12px] text-text-muted">{selectedCollection.collection.description}</p>
                 </div>
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-[12px] text-text-muted">
@@ -378,7 +373,7 @@ export function SkillLibraryModal({
                   </span>
                   <button
                     disabled={busy || selectedCollection.toAdd.length === 0}
-                    onClick={() => void addNames(selectedCollection.toAdd.map((s) => s.name))}
+                    onClick={() => void addNames(selectedCollection.toAdd)}
                     className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover disabled:opacity-50"
                   >
                     <Plus size={12} /> Add {selectedCollection.toAdd.length} skill{selectedCollection.toAdd.length === 1 ? "" : "s"}
@@ -391,13 +386,14 @@ export function SkillLibraryModal({
                 )}
                 <ul className="space-y-1">
                   {selectedCollection.collection.skills.map((s) => {
-                    const inLibrary = libraryNames.has(s.name);
-                    const added = selectedSet.has(s.name);
+                    const inLibrary = libraryNames.has(s);
+                    const added = selectedSet.has(s);
+                    const description = entries[s]?.description;
                     return (
-                      <li key={s.name} className="flex items-start gap-2 text-[12px]">
+                      <li key={s} className="flex items-start gap-2 text-[12px]">
                         <span className="flex-1 min-w-0">
-                          <span className={inLibrary ? "text-text-base" : "text-text-muted"}>{s.name}</span>
-                          {s.description && <span className="block text-[11px] text-text-muted">{s.description}</span>}
+                          <span className={inLibrary ? "text-text-base" : "text-text-muted"}>{s}</span>
+                          {description && <span className="block text-[11px] text-text-muted">{description}</span>}
                         </span>
                         <span className="text-[11px] text-text-muted shrink-0">
                           {added ? "Added" : inLibrary ? "" : "Not in library"}

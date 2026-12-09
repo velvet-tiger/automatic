@@ -23,6 +23,7 @@
 pub mod account;
 pub mod activity;
 pub mod agent;
+pub mod agent_sessions;
 pub mod bootstrap;
 pub mod cli;
 pub mod context;
@@ -54,8 +55,11 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_deep_link::init())
         .on_window_event(handle_window_event)
+        .manage(agent_sessions::registry::SessionRegistry::default())
+        .manage(agent_sessions::attachments::OfferedFiles::default())
         .setup(|app| {
             // ── Deep-link handler ────────────────────────────���────────────
             // Listens for automatic:// URLs from the OS and emits a Tauri
@@ -75,6 +79,17 @@ pub fn run() {
                         }
                     }
                 });
+            }
+
+            // Resume the agent sessions that were running when the app last
+            // quit or crashed. Only when the beta is on: otherwise they
+            // stay live and resume at the first start with the beta on.
+            match core::read_settings() {
+                Ok(settings) if settings.agent_sessions_enabled => {
+                    tauri::async_runtime::spawn(commands::resume_live_sessions(app.handle().clone()));
+                }
+                Ok(_) => {}
+                Err(e) => eprintln!("[automatic] could not read settings to resume agent sessions: {}", e),
             }
 
             // Library saves queue their project updates on this worker, so
@@ -279,6 +294,8 @@ pub fn run() {
             list_accepted_mcp_scope_ids,
             get_mcp_server_usage,
             list_mcp_server_connections,
+            list_mcp_server_local_status,
+            check_mcp_server_connections,
             attach_mcp_server_to_project,
             detach_mcp_server_from_project,
             add_mcp_server_to_profile,
@@ -402,6 +419,7 @@ pub fn run() {
             open_skill_source_dir,
             open_directory_dialog,
             open_file_dialog,
+            save_text_file,
             subscribe_newsletter,
             unsubscribe_newsletter,
             authorize_mcp_server,
@@ -479,6 +497,30 @@ pub fn run() {
             start_maildev,
             stop_maildev,
             get_maildev_status,
+            agent_session_list_agents,
+            agent_session_models,
+            agent_session_default_choice,
+            agent_session_start,
+            agent_session_folder_trust,
+            agent_session_trust_folder,
+            agent_session_create_worktree,
+            agent_session_worktree_repositories,
+            agent_session_trust_worktree,
+            agent_session_prompt,
+            agent_session_check_attachments,
+            agent_session_pick_files,
+            agent_session_cancel,
+            agent_session_respond_permission,
+            agent_session_answer_question,
+            agent_session_set_permission_mode,
+            agent_session_set_choice,
+            agent_session_switch_agent,
+            agent_session_stop,
+            agent_session_resume,
+            agent_session_list,
+            agent_session_transcript,
+            agent_session_set_archived,
+            agent_session_delete,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -492,22 +534,27 @@ pub fn run() {
 /// added later) stays available so the user can bring the window back
 /// without relaunching. Other platforms keep Tauri's default behaviour of
 /// exiting when the last window closes.
-#[cfg(target_os = "macos")]
+///
+/// Files dropped on the window are remembered as offered by the user, so
+/// an agent session message can attach them.
 fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+        tauri::Manager::state::<agent_sessions::attachments::OfferedFiles>(window)
+            .offer(paths.iter().cloned());
+    }
+    #[cfg(target_os = "macos")]
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
         api.prevent_close();
         let _ = window.hide();
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn handle_window_event(_window: &tauri::Window, _event: &tauri::WindowEvent) {}
-
 /// Clicking the Dock icon while the window is hidden (see
 /// [`handle_window_event`]) brings it back, matching the standard macOS
 /// app-reopen convention.
 #[cfg(target_os = "macos")]
 fn handle_run_event(app_handle: &tauri::AppHandle, event: tauri::RunEvent) {
+    end_agent_sessions_on_exit(app_handle, &event);
     if let tauri::RunEvent::Reopen {
         has_visible_windows,
         ..
@@ -524,4 +571,17 @@ fn handle_run_event(app_handle: &tauri::AppHandle, event: tauri::RunEvent) {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn handle_run_event(_app_handle: &tauri::AppHandle, _event: tauri::RunEvent) {}
+fn handle_run_event(app_handle: &tauri::AppHandle, event: tauri::RunEvent) {
+    end_agent_sessions_on_exit(app_handle, &event);
+}
+
+/// Agent CLIs run in process groups of their own, so they would outlive
+/// the app. Signal them as it exits.
+fn end_agent_sessions_on_exit(app_handle: &tauri::AppHandle, event: &tauri::RunEvent) {
+    if let tauri::RunEvent::Exit = event {
+        use tauri::Manager;
+        app_handle
+            .state::<agent_sessions::registry::SessionRegistry>()
+            .terminate_all();
+    }
+}

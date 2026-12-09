@@ -12,8 +12,9 @@ import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ProjectsOverview } from "./projects/overview/ProjectsOverview";
 import { ProjectEditor } from "./projects/editor/ProjectEditor";
-import type { Project, ProjectTemplate, DriftReport, ProjectDriftState, ProjectSummary } from "./projects/types";
-import { driftChecked, driftCheckFailed, isDrifted } from "./projects/helpers";
+import type { Project, ProjectTemplate, ProjectSummary } from "./projects/types";
+import { driftChecked, isDrifted } from "./projects/helpers";
+import { useDriftSweep } from "./projects/useDriftSweep";
 import { trackProjectCreated, trackProjectSynced } from "../../lib/analytics";
 import { ProjectDiscoveryDialog } from "../../components/ProjectDiscoveryDialog";
 import { announceAddedProjects, type AddedProject } from "../../components/ProjectDiscovery";
@@ -38,6 +39,8 @@ interface ProjectsProps {
   onNavigateToCommand?: (commandId: string) => void;
   onNavigateToRule?: (ruleId: string) => void;
   onNavigateToContexts?: () => void;
+  /** Shows the Workspace session pane, for opening a session from a project's Sessions tab. */
+  onShowAgentSessions?: () => void;
   /** When set, opens the new project wizard at step 3 with this template pre-selected. */
   initialCreateWithTemplate?: string | null;
   onInitialCreateWithTemplateConsumed?: () => void;
@@ -86,6 +89,7 @@ export default function Projects({
   onNavigateToCommand,
   onNavigateToRule,
   onNavigateToContexts,
+  onShowAgentSessions,
   initialCreateWithTemplate = null,
   onInitialCreateWithTemplateConsumed,
   filterGroup = null,
@@ -97,7 +101,6 @@ export default function Projects({
   const [projects, setProjects] = useState<string[]>([]);
   const [projectsLoading, setProjectsLoading] = useState(true);
   const [projectDetailsMap, setProjectDetailsMap] = useState<Map<string, Project>>(new Map());
-  const [driftByProject, setDriftByProject] = useState<Record<string, ProjectDriftState>>({});
   const [syncAllStatus, setSyncAllStatus] = useState<"idle" | "syncing">("idle");
 
   // ── Selection / wizard state ─────────────────────────────────────────────
@@ -183,49 +186,17 @@ export default function Projects({
     () => new Set(summaries.filter((s) => s.read_only === true).map(projectKeyOf)),
     [summaries],
   );
-  const readOnlyKeyList = [...readOnlyKeys].sort().join("\n");
 
-  // ── Background drift check for all projects (for sidebar/overview indicators) ─
-  useEffect(() => {
-    if (projects.length === 0) return;
-    let cancelled = false;
-    const checkAll = async () => {
-      for (const key of projects) {
-        if (cancelled) return;
-        if (readOnlyKeys.has(key)) {
-          setDriftByProject((prev) => {
-            const { [key]: _skipped, ...rest } = prev;
-            return rest;
-          });
-          continue;
-        }
-        try {
-          const raw: string = await invoke("check_project_drift", { name: key });
-          const report = JSON.parse(raw) as DriftReport;
-          if (!cancelled) {
-            setDriftByProject((prev) => ({ ...prev, [key]: driftChecked(report.drifted) }));
-          }
-        } catch (e) {
-          // The check could not run, so the last answer may be out of date.
-          // Replace it with the failure: the card then says the check failed
-          // and why, never "in sync".
-          if (!cancelled) {
-            setDriftByProject((prev) => ({ ...prev, [key]: driftCheckFailed(e) }));
-          }
-        }
-        await new Promise((res) => setTimeout(res, 200));
-      }
-    };
-    void checkAll();
-    const interval = setInterval(checkAll, 60_000);
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-    };
-    // `readOnlyKeyList` stands in for `readOnlyKeys`, whose identity changes
-    // on every summaries load.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projects, readOnlyKeyList]);
+  // ── Drift sweep for all projects (overview badges and health bar) ───────
+  // Throttled to once every 5 minutes across visits (VEL-505). Sync, save and
+  // the editor's own poll still write results straight away.
+  const {
+    driftByProject,
+    setDriftByProject,
+    sweeping: driftSweeping,
+    lastSweepAt: lastDriftSweepAt,
+    refresh: refreshDrift,
+  } = useDriftSweep(projects, readOnlyKeys);
 
   // ── Window event listeners (cross-app navigation) ────────────────────────
   useEffect(() => {
@@ -379,7 +350,11 @@ export default function Projects({
           onFindProjects={() => setShowDiscovery(true)}
           onSyncAll={handleSyncAll}
           syncAllStatus={syncAllStatus}
+          onRefreshChecks={refreshDrift}
+          checksRunning={driftSweeping}
+          lastCheckedAt={lastDriftSweepAt}
           filterGroup={filterGroup}
+          onOpenGroupSettings={onNavigateToGroup}
         />
         <ProjectDiscoveryDialog
           isOpen={showDiscovery}
@@ -416,6 +391,7 @@ export default function Projects({
       onNavigateToCommand={onNavigateToCommand}
       onNavigateToRule={onNavigateToRule}
       onNavigateToContexts={onNavigateToContexts}
+      onShowAgentSessions={onShowAgentSessions}
     />
   );
 }

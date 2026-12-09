@@ -1,10 +1,12 @@
 // ── OAuth Commands ────────────────────────────────────────────────────────────
 
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde::Serialize;
 
-const MCP_PROTOCOL_VERSION_HEADER: &str = "mcp-protocol-version";
-const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
+use crate::core::{self, McpTransport};
+
+/// How long the detail panel's token check may take. It runs for one server
+/// the user opened, so it can wait longer than the list's checks.
+const DETAIL_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -21,7 +23,10 @@ pub struct McpOAuthTokenStatus {
 /// that reference this server so the proxy config is written immediately.
 #[tauri::command]
 pub async fn authorize_mcp_server(server_name: String, mcp_url: String) -> Result<String, String> {
-    let token = crate::oauth::authorize_server(&server_name, &mcp_url).await?;
+    let token = crate::oauth::authorize_server(&server_name, &mcp_url).await;
+    // A failed sign-in may still have changed what is stored.
+    core::invalidate_connection_status(&server_name);
+    let token = token?;
     // Storing a token flips the rendered config from direct-entry to a
     // local `mcp-proxy` stub, so global assignments must re-emit too.
     crate::commands::mcp_servers::queue_mcp_server_sweep(&server_name);
@@ -62,70 +67,36 @@ pub async fn get_mcp_oauth_token_status(
         });
     };
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| format!("failed to build HTTP client: {}", e))?;
-
-    let mut headers = HeaderMap::new();
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    headers.insert(
-        ACCEPT,
-        HeaderValue::from_static("application/json, text/event-stream"),
-    );
-    headers.insert(
-        AUTHORIZATION,
-        HeaderValue::from_str(&format!("Bearer {}", token))
-            .map_err(|e| format!("invalid stored token: {}", e))?,
-    );
-    headers.insert(
-        HeaderName::from_static(MCP_PROTOCOL_VERSION_HEADER),
-        HeaderValue::from_static(MCP_PROTOCOL_VERSION),
-    );
-
-    let probe = serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": "automatic-auth-check",
-        "method": "initialize",
-        "params": {
-            "protocolVersion": MCP_PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": {
-                "name": "Automatic",
-                "version": env!("CARGO_PKG_VERSION"),
-            }
-        }
-    });
-
-    let response = client
-        .post(&mcp_url)
-        .headers(headers)
-        .json(&probe)
-        .send()
+    let headers = core::probe_headers(McpTransport::Http, core::bearer_header(&token)?);
+    let outcome = core::probe_mcp_endpoint(&mcp_url, McpTransport::Http, headers, DETAIL_PROBE_TIMEOUT)
         .await
         .map_err(|e| format!("token validation request failed: {}", e))?;
+    let status = token_status_of(&outcome);
+    if status.revoked {
+        // An agent's proxy may have refreshed the token since this process
+        // read it, so the next check reads the keychain again.
+        crate::proxy::forget_cached_oauth_token_value(&server_name, &mcp_url);
+    }
+    Ok(status)
+}
 
-    let status = response.status();
-    if status.is_success() {
-        return Ok(McpOAuthTokenStatus {
+/// What the detail panel says about a stored token, from a probe that sent
+/// it.
+fn token_status_of(outcome: &core::ProbeOutcome) -> McpOAuthTokenStatus {
+    if (200..300).contains(&outcome.status) {
+        return McpOAuthTokenStatus {
             has_token: true,
             valid: true,
             revoked: false,
             message: None,
-        });
+        };
     }
 
-    let body = response.text().await.unwrap_or_default();
-    let body_lower = body.to_lowercase();
-    let revoked = status.as_u16() == 401
-        || status.as_u16() == 403
-        || body_lower.contains("invalid_token")
-        || body_lower.contains("token revoked")
-        || body_lower.contains("revoked token")
-        || body_lower.contains("token has been revoked")
-        || body_lower.contains("invalid_grant");
-
-    Ok(McpOAuthTokenStatus {
+    let revoked = outcome.status == 401
+        || outcome.status == 403
+        || core::body_says_token_refused(&outcome.body);
+    let body = &outcome.body;
+    McpOAuthTokenStatus {
         has_token: true,
         valid: false,
         revoked,
@@ -134,16 +105,15 @@ pub async fn get_mcp_oauth_token_status(
         } else if body.trim().is_empty() {
             format!(
                 "Automatic could not verify this token right now (HTTP {}).",
-                status.as_u16()
+                outcome.status
             )
         } else {
             format!(
                 "Automatic could not verify this token right now (HTTP {}): {}",
-                status.as_u16(),
-                body
+                outcome.status, body
             )
         }),
-    })
+    }
 }
 
 /// Remove the stored OAuth token and refresh credentials for a given MCP
@@ -158,9 +128,11 @@ pub async fn get_mcp_oauth_token_status(
 #[tauri::command]
 pub fn revoke_mcp_oauth_token(server_name: String) -> Result<(), String> {
     let url = saved_url(&server_name)?;
-    crate::proxy::delete_legacy_oauth_secrets(&server_name)?;
-    crate::proxy::delete_oauth_credentials(&server_name, &url)?;
-    crate::proxy::delete_oauth_token(&server_name, &url)
+    let revoked = crate::proxy::revoke_oauth_secrets(&server_name, &url);
+    // After the deletes, whether or not they all worked, so a list check that
+    // read the token before them cannot keep its "Signed in".
+    core::invalidate_connection_status(&server_name);
+    revoked
 }
 
 /// The saved URL of a server, which its OAuth secrets are filed under.
@@ -177,7 +149,9 @@ fn saved_url(server_name: &str) -> Result<String, String> {
 #[tauri::command]
 pub async fn refresh_mcp_oauth_token(server_name: String) -> Result<String, String> {
     let url = saved_url(&server_name)?;
-    crate::oauth::refresh_token(&server_name, &url).await
+    let token = crate::oauth::refresh_token(&server_name, &url).await;
+    core::invalidate_connection_status(&server_name);
+    token
 }
 
 #[cfg(test)]
@@ -202,6 +176,37 @@ mod tests {
     fn save_server(server: &str, url: &str) {
         let config = serde_json::json!({ "type": "http", "url": url }).to_string();
         crate::core::save_mcp_server_config(server, &config).expect("save");
+    }
+
+    fn outcome(status: u16, body: &str) -> core::ProbeOutcome {
+        core::ProbeOutcome {
+            status,
+            www_authenticate: false,
+            body: body.to_string(),
+            session_id: None,
+        }
+    }
+
+    #[test]
+    fn the_token_status_keeps_its_shape() {
+        let ok = token_status_of(&outcome(200, ""));
+        assert!(ok.has_token && ok.valid && !ok.revoked && ok.message.is_none());
+
+        let refused = token_status_of(&outcome(401, ""));
+        assert!(!refused.valid && refused.revoked);
+
+        let bad_grant = token_status_of(&outcome(400, "{\"error\":\"invalid_grant\"}"));
+        assert!(bad_grant.revoked);
+
+        let down = token_status_of(&outcome(503, "maintenance"));
+        assert!(!down.valid && !down.revoked);
+        assert!(down.message.unwrap().contains("HTTP 503): maintenance"));
+
+        let empty = token_status_of(&outcome(500, " "));
+        assert_eq!(
+            empty.message.as_deref(),
+            Some("Automatic could not verify this token right now (HTTP 500).")
+        );
     }
 
     #[test]
@@ -314,6 +319,68 @@ mod tests {
             assert!(crate::proxy::load_oauth_credentials(server, URL).is_err());
             assert_eq!(crate::proxy::has_oauth_token(server, URL), Ok(false));
         });
+    }
+
+    #[test]
+    fn revoke_drops_the_cached_connection_status_whether_or_not_it_works() {
+        let server = "revoke-test-status-fixture";
+        with_saved_server(server, || {
+            let cached = || core::cached_connection_statuses().contains_key(server);
+
+            crate::proxy::store_oauth_token(server, URL, "access-token").unwrap();
+            core::remember_test_connection_status(server);
+            revoke_mcp_oauth_token(server.to_string()).unwrap();
+            assert!(!cached(), "after a revoke that worked");
+
+            // Nothing is stored now, so this revoke fails after its deletes.
+            core::remember_test_connection_status(server);
+            assert!(revoke_mcp_oauth_token(server.to_string()).is_err());
+            assert!(!cached(), "after a revoke that failed");
+        });
+    }
+
+    fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+            .block_on(future)
+    }
+
+    #[test]
+    fn a_failed_sign_in_drops_the_cached_connection_status() {
+        let server = "authorize-test-status-fixture";
+        with_saved_server(server, || {
+            core::remember_test_connection_status(server);
+
+            // Sign-in is refused before any request for a URL that is not
+            // the saved one.
+            let result = block_on(authorize_mcp_server(server.to_string(), OTHER_URL.to_string()));
+
+            assert!(result.is_err());
+            assert!(!core::cached_connection_statuses().contains_key(server));
+        });
+    }
+
+    #[test]
+    fn a_failed_refresh_drops_the_cached_connection_status() {
+        let server = "refresh-test-status-fixture";
+        with_saved_server(server, || {
+            core::remember_test_connection_status(server);
+
+            // No credentials are stored, so the refresh fails before any
+            // request.
+            let result = block_on(refresh_mcp_oauth_token(server.to_string()));
+
+            assert!(result.is_err());
+            assert!(!core::cached_connection_statuses().contains_key(server));
+        });
+    }
+
+    #[test]
+    fn a_redirect_does_not_validate_the_token() {
+        let status = token_status_of(&outcome(302, ""));
+        assert!(!status.valid && !status.revoked);
     }
 
     #[test]

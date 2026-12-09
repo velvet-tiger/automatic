@@ -92,9 +92,9 @@ fn extract_frontmatter_field(content: &str, field: &str) -> Option<String> {
     let prefix = format!("{}:", field);
     for line in inner[..end].lines() {
         if let Some(rest) = line.strip_prefix(&*prefix) {
-            let val = rest.trim().trim_matches('"').trim_matches('\'');
+            let val = super::frontmatter_scalar::unquote_yaml_scalar(rest);
             if !val.is_empty() {
-                return Some(val.to_string());
+                return Some(val);
             }
         }
     }
@@ -1143,6 +1143,20 @@ mod tests {
             Some("Lints the thing")
         );
         assert_eq!(extract_frontmatter_description("# no frontmatter\n"), None);
+    }
+
+    #[test]
+    fn extract_frontmatter_description_unescapes_quoted_text() {
+        // The skill editor always writes a double-quoted, escaped description.
+        let content = "---\nname: demo\ndescription: \"two: lines\\nwith \\\"quotes\\\"\"\n---\n";
+        assert_eq!(
+            extract_frontmatter_description(content).as_deref(),
+            Some("two: lines\nwith \"quotes\"")
+        );
+        assert_eq!(
+            extract_frontmatter_name("---\nname: 'it''s'\n---\n").as_deref(),
+            Some("it's")
+        );
     }
 
     const SOURCE: &str = "example/skills";

@@ -34,6 +34,33 @@ export function describeServerCommand(server: { package_manager: PackageManager;
   return server.package_manager === "command" ? server.script : `${server.package_manager} run ${server.script}`;
 }
 
+/**
+ * The name shown for a server: its own name, or its command line when the
+ * name is blank (VEL-508). Mirrors `ServerConfig::display_name` in Rust.
+ */
+export function serverDisplayName(server: { name: string; package_manager: PackageManager; script: string }): string {
+  const name = server.name.trim();
+  return name || describeServerCommand({ package_manager: server.package_manager, script: server.script.trim() });
+}
+
+/**
+ * The muted detail line under a server's name: command line, subdirectory
+ * and pid, joined by " — ". The command is left out when the shown name
+ * already is the command (a nameless server), so it does not show twice.
+ * `name` is the name as shown, i.e. after `serverDisplayName`.
+ */
+export function describeServerDetails(
+  server: { name: string; package_manager: PackageManager; script: string; subdirectory: string },
+  pid?: number | null
+): string {
+  const command = describeServerCommand(server);
+  const parts: string[] = [];
+  if (server.name.trim() !== command.trim()) parts.push(command);
+  if (server.subdirectory) parts.push(server.subdirectory);
+  if (pid) parts.push(`pid ${pid}`);
+  return parts.join(" — ");
+}
+
 export interface ServerConfig {
   id: string;
   name: string;

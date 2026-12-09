@@ -26,6 +26,7 @@ import { HookSelector } from "../../components/HookSelector";
 import { ContextSelector } from "../../components/ContextSelector";
 import { AssetTable } from "../../components/AssetTable";
 import { AssetDrawer } from "../../components/AssetDrawer";
+import { DrawerSidePanes } from "../../components/DrawerSidePanes";
 import { useBulkSelection } from "../../lib/useBulkSelection";
 import type { HookEntry, ProjectProfile, UserCommandEntry } from "./projects/types";
 import {
@@ -779,205 +780,212 @@ export default function Profiles({
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-6 custom-scrollbar" onClick={() => setConfirmDelete(null)}>
-              <div className="max-w-2xl space-y-8">
-                <section className="pb-2 border-b border-border-strong/40">
-                  <AuthorSection descriptor={(profile._author as AuthorDescriptor | undefined) ?? { type: "local" }} />
-                </section>
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
-                    Description
-                  </label>
-                  <textarea
-                    value={profile.description}
-                    onChange={(e) => updateField("description", e.target.value)}
-                    placeholder="What is this profile for? Which projects should attach it?"
-                    rows={2}
-                    className="w-full bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-2 text-[13px] text-text-base placeholder-text-muted/40 outline-none resize-none transition-colors"
-                  />
-                </div>
-
-                <AgentSelector
-                  agentIds={profile.agents}
-                  availableAgents={availableAgents}
-                  onAdd={(id) => addItem("agents", id)}
-                  onRemove={(idx) => removeItem("agents", idx)}
-                />
-
-                <SubAgentSelector
-                  agentIds={profile.user_agents}
-                  available={availableUserAgents}
-                  onAdd={(id) => addItem("user_agents", id)}
-                  onRemove={(idx) => removeItem("user_agents", idx)}
-                />
-
-                <CommandSelector
-                  commandIds={profile.user_commands}
-                  available={availableUserCommands}
-                  onAdd={(id) => addItem("user_commands", id)}
-                  onRemove={(idx) => removeItem("user_commands", idx)}
-                />
-
-                <HookSelector
-                  hookIds={profile.hooks}
-                  available={availableHooks}
-                  onAdd={(id) => addItem("hooks", id)}
-                  onRemove={(idx) => removeItem("hooks", idx)}
-                />
-
-                {/* Rules */}
-                <div>
-                  <div className="flex items-center gap-2 mb-2">
-                    <ScrollText size={12} className="text-accent-hover" />
-                    <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Rules</span>
-                    {profile.rules.length > 0 && (
-                      <span className="text-[10px] text-accent-hover bg-accent-hover/10 px-1.5 py-0.5 rounded">
-                        {profile.rules.length}
-                      </span>
+            <DrawerSidePanes
+              panes={
+                !isCreating && (referencingGroups.length > 0 || referencingProjects.length > 0) ? (
+                  <>
+                    {referencingGroups.length > 0 && (
+                      <div className="px-6 py-4 @[1024px]:px-4">
+                        <div className="flex items-center gap-2 mb-3">
+                          <Layers size={13} className="text-text-muted" />
+                          <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+                            Used in {referencingGroups.length} {referencingGroups.length === 1 ? "group" : "groups"}
+                          </span>
+                        </div>
+                        <ul className="space-y-1.5 max-h-[72px] overflow-y-auto custom-scrollbar">
+                          {referencingGroups.map((groupName) => (
+                            <li key={groupName} className="flex items-center justify-between gap-3 py-1">
+                              <button
+                                onClick={() => onNavigateToGroup?.(groupName)}
+                                className="flex items-center gap-2 min-w-0 text-left hover:text-brand transition-colors"
+                                title="Every project in this group receives the profile."
+                              >
+                                <Layers size={12} className="text-text-muted flex-shrink-0" />
+                                <span className="text-[13px] text-text-base truncate">{groupName}</span>
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
                     )}
+                    {referencingProjects.length > 0 && (
+                      <div className="px-6 py-4 @[1024px]:px-4">
+                        <div className="flex items-center gap-2 mb-3">
+                          <FolderGit2 size={13} className="text-text-muted" />
+                          <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+                            Used in {referencingProjects.length} {referencingProjects.length === 1 ? "project" : "projects"}
+                          </span>
+                        </div>
+                        <ul className="space-y-1.5 max-h-[108px] overflow-y-auto custom-scrollbar">
+                          {referencingProjects.map((p) => (
+                            <li key={refKey(p)} className="flex items-center justify-between gap-3 py-1">
+                              <button
+                                onClick={() => onNavigateToProject?.(refKey(p))}
+                                className="flex items-center gap-2 min-w-0 text-left hover:text-brand transition-colors"
+                                title={p.directory || undefined}
+                              >
+                                <Folder size={12} className="text-text-muted flex-shrink-0" />
+                                <ProjectNameLabel label={projectLabelFor(labels, refKey(p), p.name)} className="text-[13px] text-text-base truncate" />
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </>
+                ) : null
+              }
+            >
+              <div className="flex-1 overflow-y-auto p-6 custom-scrollbar" onClick={() => setConfirmDelete(null)}>
+                <div className="max-w-2xl space-y-8">
+                  <section className="pb-2 border-b border-border-strong/40">
+                    <AuthorSection descriptor={(profile._author as AuthorDescriptor | undefined) ?? { type: "local" }} />
+                  </section>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-2">
+                      Description
+                    </label>
+                    <textarea
+                      value={profile.description}
+                      onChange={(e) => updateField("description", e.target.value)}
+                      placeholder="What is this profile for? Which projects should attach it?"
+                      rows={2}
+                      className="w-full bg-bg-input border border-border-strong/40 hover:border-border-strong focus:border-brand rounded-md px-3 py-2 text-[13px] text-text-base placeholder-text-muted/40 outline-none resize-none transition-colors"
+                    />
                   </div>
-                  {availableRules.length > 0 ? (
-                    <div className="flex flex-wrap gap-1.5">
-                      {availableRules.map((rule) => {
-                        const isSelected = profile.rules.includes(rule.id);
-                        return (
-                          <button
-                            key={rule.id}
-                            onClick={() => {
-                              const updated = isSelected
-                                ? profile.rules.filter((r) => r !== rule.id)
-                                : [...profile.rules, rule.id];
-                              updateField("rules", updated);
-                            }}
-                            className={`px-2.5 py-1 text-[12px] rounded border transition-colors flex items-center gap-1.5 ${
-                              isSelected
-                                ? "bg-bg-sidebar border-brand/40 font-medium text-text-base"
-                                : "bg-bg-sidebar border-border-strong/40 text-text-muted hover:text-text-base hover:border-border-strong"
-                            }`}
-                          >
-                            <ScrollText size={10} className={isSelected ? "text-brand" : ""} />
-                            {rule.name}
-                            {isSelected && <Check size={10} className="text-brand" />}
-                          </button>
-                        );
-                      })}
+
+                  <AgentSelector
+                    agentIds={profile.agents}
+                    availableAgents={availableAgents}
+                    onAdd={(id) => addItem("agents", id)}
+                    onRemove={(idx) => removeItem("agents", idx)}
+                  />
+
+                  <SubAgentSelector
+                    agentIds={profile.user_agents}
+                    available={availableUserAgents}
+                    onAdd={(id) => addItem("user_agents", id)}
+                    onRemove={(idx) => removeItem("user_agents", idx)}
+                  />
+
+                  <CommandSelector
+                    commandIds={profile.user_commands}
+                    available={availableUserCommands}
+                    onAdd={(id) => addItem("user_commands", id)}
+                    onRemove={(idx) => removeItem("user_commands", idx)}
+                  />
+
+                  <HookSelector
+                    hookIds={profile.hooks}
+                    available={availableHooks}
+                    onAdd={(id) => addItem("hooks", id)}
+                    onRemove={(idx) => removeItem("hooks", idx)}
+                  />
+
+                  {/* Rules */}
+                  <div>
+                    <div className="flex items-center gap-2 mb-2">
+                      <ScrollText size={12} className="text-accent-hover" />
+                      <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">Rules</span>
+                      {profile.rules.length > 0 && (
+                        <span className="text-[10px] text-accent-hover bg-accent-hover/10 px-1.5 py-0.5 rounded">
+                          {profile.rules.length}
+                        </span>
+                      )}
                     </div>
-                  ) : (
-                    <p className="text-[11px] text-text-muted italic">
-                      No rules created yet. Create rules in the Rules section to attach them here.
-                    </p>
-                  )}
-                </div>
-
-                <ContextSelector
-                  selected={profile.contexts}
-                  available={availableContexts}
-                  onChange={(next) => updateField("contexts", next)}
-                />
-
-                <SkillSelector
-                  skills={profile.skills}
-                  availableSkills={availableSkills}
-                  onAddMany={addSkills}
-                  onRemove={(idx) => removeItem("skills", idx)}
-                  showRemoveButtonAlways
-                />
-
-                <McpSelector
-                  servers={profile.mcp_servers}
-                  availableServers={availableMcpServers}
-                  onAdd={(s) => addItem("mcp_servers", s)}
-                  onRemove={(idx) => removeItem("mcp_servers", idx)}
-                  showRemoveButtonAlways
-                />
-
-                {/* Delete */}
-                {!isCreating && selectedName && !dirty && (
-                  <div className="pt-2 border-t border-border-strong/40 flex items-center justify-between">
-                    <p className="text-[11px] text-text-muted">
-                      {referencingProjects.length > 0
-                        ? `Deleting this profile removes what it added from ${referencingProjects.length} project${referencingProjects.length === 1 ? "" : "s"}.`
-                        : "This profile is not attached to any project."}
-                    </p>
-                    {confirmDelete === selectedName ? (
-                      <div className="flex items-center gap-2">
-                        <span className="text-[11px] text-text-muted">Are you sure?</span>
-                        <button
-                          onClick={() => handleDelete(selectedName)}
-                          className="px-2.5 py-1 text-[12px] font-medium text-white bg-danger hover:bg-danger-hover rounded transition-colors"
-                        >
-                          Delete
-                        </button>
-                        <button
-                          onClick={() => setConfirmDelete(null)}
-                          className="px-2.5 py-1 text-[12px] text-text-muted hover:text-text-base bg-bg-sidebar hover:bg-surface rounded transition-colors"
-                        >
-                          Cancel
-                        </button>
+                    {availableRules.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {availableRules.map((rule) => {
+                          const isSelected = profile.rules.includes(rule.id);
+                          return (
+                            <button
+                              key={rule.id}
+                              onClick={() => {
+                                const updated = isSelected
+                                  ? profile.rules.filter((r) => r !== rule.id)
+                                  : [...profile.rules, rule.id];
+                                updateField("rules", updated);
+                              }}
+                              className={`px-2.5 py-1 text-[12px] rounded border transition-colors flex items-center gap-1.5 ${
+                                isSelected
+                                  ? "bg-bg-sidebar border-brand/40 font-medium text-text-base"
+                                  : "bg-bg-sidebar border-border-strong/40 text-text-muted hover:text-text-base hover:border-border-strong"
+                              }`}
+                            >
+                              <ScrollText size={10} className={isSelected ? "text-brand" : ""} />
+                              {rule.name}
+                              {isSelected && <Check size={10} className="text-brand" />}
+                            </button>
+                          );
+                        })}
                       </div>
                     ) : (
-                      <button
-                        onClick={(e) => { e.stopPropagation(); handleDelete(selectedName); }}
-                        className="flex items-center gap-1.5 px-3 py-1.5 text-text-muted hover:text-danger text-[12px] transition-colors"
-                      >
-                        <Trash2 size={12} /> Delete
-                      </button>
+                      <p className="text-[11px] text-text-muted italic">
+                        No rules created yet. Create rules in the Rules section to attach them here.
+                      </p>
                     )}
                   </div>
-                )}
-              </div>
-            </div>
 
-            {/* Used by projects, pinned at the bottom */}
-            {!isCreating && referencingGroups.length > 0 && (
-              <div className="flex-shrink-0 border-t border-border-strong/40 px-6 py-4 bg-bg-input/30">
-                <div className="flex items-center gap-2 mb-3">
-                  <Layers size={13} className="text-text-muted" />
-                  <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                    Used in {referencingGroups.length} {referencingGroups.length === 1 ? "group" : "groups"}
-                  </span>
+                  <ContextSelector
+                    selected={profile.contexts}
+                    available={availableContexts}
+                    onChange={(next) => updateField("contexts", next)}
+                  />
+
+                  <SkillSelector
+                    skills={profile.skills}
+                    availableSkills={availableSkills}
+                    onAddMany={addSkills}
+                    onRemove={(idx) => removeItem("skills", idx)}
+                    showRemoveButtonAlways
+                  />
+
+                  <McpSelector
+                    servers={profile.mcp_servers}
+                    availableServers={availableMcpServers}
+                    onAdd={(s) => addItem("mcp_servers", s)}
+                    onRemove={(idx) => removeItem("mcp_servers", idx)}
+                    showRemoveButtonAlways
+                  />
+
+                  {/* Delete */}
+                  {!isCreating && selectedName && !dirty && (
+                    <div className="pt-2 border-t border-border-strong/40 flex items-center justify-between">
+                      <p className="text-[11px] text-text-muted">
+                        {referencingProjects.length > 0
+                          ? `Deleting this profile removes what it added from ${referencingProjects.length} project${referencingProjects.length === 1 ? "" : "s"}.`
+                          : "This profile is not attached to any project."}
+                      </p>
+                      {confirmDelete === selectedName ? (
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] text-text-muted">Are you sure?</span>
+                          <button
+                            onClick={() => handleDelete(selectedName)}
+                            className="px-2.5 py-1 text-[12px] font-medium text-white bg-danger hover:bg-danger-hover rounded transition-colors"
+                          >
+                            Delete
+                          </button>
+                          <button
+                            onClick={() => setConfirmDelete(null)}
+                            className="px-2.5 py-1 text-[12px] text-text-muted hover:text-text-base bg-bg-sidebar hover:bg-surface rounded transition-colors"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          onClick={(e) => { e.stopPropagation(); handleDelete(selectedName); }}
+                          className="flex items-center gap-1.5 px-3 py-1.5 text-text-muted hover:text-danger text-[12px] transition-colors"
+                        >
+                          <Trash2 size={12} /> Delete
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
-                <ul className="space-y-1.5 max-h-[72px] overflow-y-auto custom-scrollbar">
-                  {referencingGroups.map((groupName) => (
-                    <li key={groupName} className="flex items-center justify-between gap-3 py-1">
-                      <button
-                        onClick={() => onNavigateToGroup?.(groupName)}
-                        className="flex items-center gap-2 min-w-0 text-left hover:text-brand transition-colors"
-                        title="Every project in this group receives the profile."
-                      >
-                        <Layers size={12} className="text-text-muted flex-shrink-0" />
-                        <span className="text-[13px] text-text-base truncate">{groupName}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
               </div>
-            )}
-            {!isCreating && referencingProjects.length > 0 && (
-              <div className="flex-shrink-0 border-t border-border-strong/40 px-6 py-4 bg-bg-input/30">
-                <div className="flex items-center gap-2 mb-3">
-                  <FolderGit2 size={13} className="text-text-muted" />
-                  <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                    Used in {referencingProjects.length} {referencingProjects.length === 1 ? "project" : "projects"}
-                  </span>
-                </div>
-                <ul className="space-y-1.5 max-h-[108px] overflow-y-auto custom-scrollbar">
-                  {referencingProjects.map((p) => (
-                    <li key={refKey(p)} className="flex items-center justify-between gap-3 py-1">
-                      <button
-                        onClick={() => onNavigateToProject?.(refKey(p))}
-                        className="flex items-center gap-2 min-w-0 text-left hover:text-brand transition-colors"
-                        title={p.directory || undefined}
-                      >
-                        <Folder size={12} className="text-text-muted flex-shrink-0" />
-                        <ProjectNameLabel label={projectLabelFor(labels, refKey(p), p.name)} className="text-[13px] text-text-base truncate" />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
+            </DrawerSidePanes>
           </div>
         )}
       </AssetDrawer>

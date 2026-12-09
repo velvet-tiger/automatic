@@ -21,6 +21,7 @@ import {
   scanAssetContent,
   warningFindings,
 } from "../../lib/assetSecurity";
+import { parseFrontmatter } from "../../lib/frontmatter";
 
 interface RemoteSkillResult {
   id: string;
@@ -33,54 +34,6 @@ function formatInstalls(count: number): string {
   if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
   if (count >= 1_000) return `${(count / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
   return `${count}`;
-}
-
-// ── Frontmatter parser ──────────────────────────────────────────────────────
-
-interface Frontmatter {
-  name?: string;
-  description?: string;
-  [key: string]: string | undefined;
-}
-
-function parseFrontmatter(raw: string): { meta: Frontmatter; body: string } {
-  const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-  if (!match) return { meta: {}, body: raw };
-
-  const yamlBlock = match[1]!;
-  const body = match[2]!.trimStart();
-  const meta: Frontmatter = {};
-
-  const lines = yamlBlock.split("\n");
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i]!;
-    const colonIdx = line.indexOf(":");
-    if (colonIdx === -1) { i++; continue; }
-
-    const key = line.slice(0, colonIdx).trim();
-    const rest = line.slice(colonIdx + 1).trim();
-
-    if (!key) { i++; continue; }
-
-    // YAML block scalar: `key: >`, `key: >-`, `key: |`, `key: |-`
-    if (rest === ">" || rest === ">-" || rest === "|" || rest === "|-") {
-      i++;
-      const blockLines: string[] = [];
-      // Collect indented continuation lines
-      while (i < lines.length && (lines[i]!.startsWith(" ") || lines[i]!.startsWith("\t"))) {
-        blockLines.push(lines[i]!.trim());
-        i++;
-      }
-      // `>` folds newlines into spaces; `|` preserves them — for description we just want the text
-      meta[key] = blockLines.join(rest.startsWith("|") ? "\n" : " ");
-    } else {
-      meta[key] = rest.replace(/^["']|["']$/g, "");
-      i++;
-    }
-  }
-
-  return { meta, body };
 }
 
 // ── Markdown renderer ───────────────────────────────────────────────────────
@@ -197,20 +150,20 @@ function renderMarkdown(md: string): React.ReactElement {
       continue;
     }
 
-    // Unordered list item
+    // Unordered list item. Native outside markers sit on the first line, as in
+    // MarkdownPreview; a flex-row dot drifts high (VEL-500).
     if (/^[-*] /.test(line)) {
       const items: React.ReactElement[] = [];
       while (i < lines.length && /^[-*] /.test(lines[i]!)) {
         items.push(
-          <li key={nextKey()} className="flex gap-2 text-[13px] text-text-base leading-relaxed">
-            <span className="mt-1.5 w-1 h-1 rounded-full bg-text-muted flex-shrink-0" />
-            <span>{inlineFormat(lines[i]!.replace(/^[-*] /, ""))}</span>
+          <li key={nextKey()} className="text-[13px] text-text-base leading-relaxed">
+            {inlineFormat(lines[i]!.replace(/^[-*] /, ""))}
           </li>
         );
         i++;
       }
       elements.push(
-        <ul key={nextKey()} className="my-2 space-y-1.5 pl-1">
+        <ul key={nextKey()} className="my-2 space-y-1.5 pl-4 list-disc list-outside marker:text-text-muted">
           {items}
         </ul>
       );

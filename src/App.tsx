@@ -29,6 +29,12 @@ import LibraryGenerator from "./pages/tools/LibraryGenerator";
 import McpSetup from "./pages/tools/McpSetup";
 import TokenEstimator from "./pages/utilities/TokenEstimator";
 import AiPlayground from "./pages/utilities/AiPlayground";
+import AgentSessions from "./pages/utilities/AgentSessions";
+import { AgentSessionsProvider } from "./pages/utilities/agent-sessions/AgentSessionsProvider";
+import SessionList from "./pages/utilities/agent-sessions/SessionList";
+import ProjectColumn from "./pages/utilities/agent-sessions/ProjectColumn";
+import { useAgentSessions } from "./pages/utilities/agent-sessions/AgentSessionsProvider";
+import { useNewSessionShortcut } from "./pages/utilities/agent-sessions/useNewSessionShortcut";
 import Recommendations from "./pages/Recommendations";
 import Settings from "./pages/Settings";
 import Library from "./pages/library/Library";
@@ -45,53 +51,31 @@ import SettingsFileBanner from "./components/SettingsFileBanner";
 import WhatsNewModal from "./components/WhatsNewModal";
 import RemoteInstallDialog from "./components/RemoteInstallDialog";
 import WorkspaceSidebar from "./components/WorkspaceSidebar";
+import ColumnResizeHandle from "./components/ColumnResizeHandle";
 import Featured from "./pages/community/Featured";
 import DevServersOverview from "./plugins/dev-servers/DevServersOverview";
 import MaildevOverview from "./plugins/maildev/MaildevOverview";
 import { usePlugin } from "./plugins/usePlugin";
 import { ClipboardList, Code, Server, ServerCog, LayoutTemplate, Bot, Layers, BookMarked, Library as LibraryIcon, Store, Settings as SettingsIcon, ScrollText, Sparkles, PackageOpen, Puzzle, Lightbulb, List, Wrench, MessagesSquare, Terminal, Webhook, PanelLeft, Star, RefreshCw, Hash, FlaskConical, Mail } from "lucide-react";
 import { flag } from "./lib/flags";
-import { migrateSavedSection, migrateSavedTab } from "./lib/savedNavigation";
+import { useAgentSessionsEnabled } from "./lib/agentSessionsSetting";
+import { migrateSavedSection, migrateSavedTab, migrateSidebarStates } from "./lib/savedNavigation";
+import { clampProjectWidth, clampSidebarWidth } from "./lib/sessionColumns";
+import { useSessionColumnWidths } from "./lib/useSessionColumnWidths";
+import { DEFAULT_TAB, SECTION_LABELS, knownTabs, sectionForTab, shownSections, type Section } from "./lib/sections";
 import CloudSync from "./pages/CloudSync";
 import graphLogo from "../logos/graph_5.svg";
 import "./App.css";
 
 // ── Section / Tab mapping ────────────────────────────────────────────────────
 
-type Section = "workspace" | "library" | "discover" | "tools";
-
-const SECTION_TABS: Record<Section, string[]> = {
-  workspace: ["projects", "project-groups"],
-  library: ["library-home", "templates", "profiles", "contexts", "instructions", "rules", "subagents", "commands", "hooks", "skills", "mcp", "providers", "tools"],
-  discover: ["discover-home", "community-featured", "discover-collections", "discover-templates", "skill-store", "discover-mcp"],
-  tools: ["tools-home", "library-generator", "token-estimator", "ai-playground", "recommendations", "mcp-setup", "dev-servers", "maildev"],
-};
-
-const DEFAULT_TAB: Record<Section, string> = {
-  workspace: "projects",
-  library: "library-home",
-  discover: "discover-home",
-  tools: "tools-home",
-};
-
-const SECTIONS = Object.keys(SECTION_TABS) as Section[];
-
-/** Every tab id the content area renders: the section tabs plus the two that sit outside any section. */
-const KNOWN_TABS: ReadonlySet<string> = new Set([...Object.values(SECTION_TABS).flat(), "settings", "sync"]);
-
-const SECTION_LABELS: Record<Section, string> = {
-  workspace: "Workspace",
-  library: "Library",
-  discover: "Discover",
-  tools: "Tools",
-};
-
-function sectionForTab(tabId: string): Section {
-  for (const [section, tabs] of Object.entries(SECTION_TABS)) {
-    if (tabs.includes(tabId)) return section as Section;
-  }
-  return "workspace";
-}
+/**
+ * Every section, Workspace included. Saved navigation is read against these,
+ * because the Enable agents setting loads after the first render; Workspace
+ * is hidden once the setting reads as off.
+ */
+const ALL_SECTIONS = shownSections(true);
+const ALL_TABS = knownTabs(ALL_SECTIONS);
 
 // ── Small helper components ──────────────────────────────────────────────────
 
@@ -143,8 +127,25 @@ function AnalyticsBootstrap() {
   return null;
 }
 
+/**
+ * Starts a new agent session on ⌘N (Ctrl+N off macOS) while `enabled`.
+ * It does what the sidebar's "New session" button does. Rendered inside
+ * AgentSessionsProvider so it can reach `showNew`.
+ */
+function NewSessionShortcut({ enabled, onShowSessions }: { enabled: boolean; onShowSessions: () => void }) {
+  const { showNew } = useAgentSessions();
+  useNewSessionShortcut(enabled, () => {
+    onShowSessions();
+    showNew();
+  });
+  return null;
+}
+
 function App() {
   const devServersEnabled = usePlugin("dev-servers");
+  // null until settings.json is read.
+  const agentSessionsEnabled = useAgentSessionsEnabled();
+  const sections = shownSections(agentSessionsEnabled === true);
   const maildevEnabled = usePlugin("maildev");
 
   // ── Active tab + section state ───────────────────────────────────────────
@@ -156,20 +157,21 @@ function App() {
       localStorage.removeItem("nexus.activeTab");
     }
     const saved = localStorage.getItem("automatic.activeTab") || legacy;
-    return migrateSavedTab(saved, KNOWN_TABS);
+    return migrateSavedTab(saved, ALL_TABS);
   });
 
   const [activeSection, setActiveSection] = useState<Section>(() => {
     if (activeTab === "settings") {
       // When settings is active, restore last real section for the sidebar
-      return migrateSavedSection(localStorage.getItem("automatic.activeSection"), SECTIONS);
+      return migrateSavedSection(localStorage.getItem("automatic.activeSection"), ALL_SECTIONS);
     }
     return sectionForTab(activeTab);
   });
 
   // ── Per-section sidebar collapsed state ────────────────────────────────────
   const SIDEBAR_COLLAPSED_DEFAULTS: Record<Section, boolean> = {
-    workspace: false,
+    projects: false,
+    sessions: false,
     library: false,
     discover: false,
     tools: false,
@@ -181,21 +183,26 @@ function App() {
       if (saved) {
         const parsed = JSON.parse(saved) as Record<string, boolean>;
         // Merge with defaults so new sections get their default value.
-        // The legacy "community" and "start" keys are intentionally dropped via destructure.
-        const { community: _community, start: _start, ...rest } = parsed;
-        return { ...SIDEBAR_COLLAPSED_DEFAULTS, ...rest } as Record<Section, boolean>;
+        return { ...SIDEBAR_COLLAPSED_DEFAULTS, ...migrateSidebarStates(parsed, ALL_SECTIONS) };
       }
     } catch { /* ignore parse errors */ }
     // Migrate legacy single-value setting
     const legacy = localStorage.getItem("automatic.sidebarCollapsed");
     if (legacy !== null) {
       const val = legacy === "true";
-      return { workspace: val, library: val, discover: val, tools: val };
+      return { projects: val, sessions: val, library: val, discover: val, tools: val };
     }
     return { ...SIDEBAR_COLLAPSED_DEFAULTS };
   });
 
   const sidebarCollapsed = sidebarBySection[activeSection] ?? false;
+  /** The Workspace sidebar holds two columns: projects, then sessions. */
+  const sessionsTwoColumn = agentSessionsEnabled === true && activeSection === "sessions";
+  const sidebarHidden = sidebarCollapsed || activeTab === "settings" || activeTab === "sync";
+  /** The two Workspace dividers, and whether a drag is in progress. */
+  const [columnWidths, setColumnWidths] = useSessionColumnWidths();
+  const [columnDragging, setColumnDragging] = useState(false);
+  const sessionsSidebarShown = sessionsTwoColumn && !sidebarHidden;
 
   const setSidebarCollapsed = useCallback((valueOrFn: boolean | ((prev: boolean) => boolean)) => {
     setSidebarBySection((prev) => {
@@ -329,6 +336,13 @@ function App() {
     localStorage.setItem("automatic.activeSection", activeSection);
   }, [activeSection, activeTab]);
 
+  // Agents turned off (or off at launch): leave Workspace for Projects.
+  useEffect(() => {
+    if (agentSessionsEnabled !== false) return;
+    if (activeSection === "sessions") setActiveSection("projects");
+    if (activeTab === "agent-sessions") setActiveTab("projects");
+  }, [agentSessionsEnabled, activeSection, activeTab]);
+
   // ── Section-aware tab setter ─────────────────────────────────────────────
   const setActiveTabWithSection = useCallback((tabId: string) => {
     const section = sectionForTab(tabId);
@@ -439,7 +453,7 @@ function App() {
   const handleSectionClick = (section: Section) => {
     const tab = DEFAULT_TAB[section];
     // If we're already on the destination tab, reset its internal state so
-    // e.g. clicking "Workspace" while inside a project returns to the project
+    // e.g. clicking "Projects" while inside a project returns to the project
     // list rather than no-opping.
     if (section === activeSection && activeTab === tab) {
       REFRESHABLE_TABS[tab]?.();
@@ -473,13 +487,32 @@ function App() {
     );
   };
 
-  // ── Compute grouped projects for workspace sidebar ───────────────────────
+  // Theme switcher and app version. The Sessions view has two columns in the
+  // sidebar, so it renders this under the project column instead of the whole sidebar.
+  const sidebarFooter = (
+    <>
+      <SidebarThemeSwitcher />
+      <div className="px-3 py-3 border-t border-border-strong/60">
+        <div className="flex items-center gap-2 px-3 py-1.5 text-[14px] font-semibold text-text-base">
+          <img src={graphLogo} width="16" height="16" alt="Automatic" className="shrink-0" />
+          <span className="min-w-0 truncate">Automatic</span>
+          {appVersion && <span className="ml-auto shrink-0 text-[11px] font-normal text-text-muted">v{appVersion}</span>}
+        </div>
+      </div>
+    </>
+  );
+
   // ── Render ───────────────────────────────────────────────────────────────
   return (
     <UpdateProvider>
     <TaskLogProvider>
     <ProfileProvider>
+    <AgentSessionsProvider active={agentSessionsEnabled === true && activeSection === "sessions" && activeTab === "agent-sessions"}>
     <AnalyticsBootstrap />
+    <NewSessionShortcut
+      enabled={agentSessionsEnabled === true && activeSection === "sessions"}
+      onShowSessions={() => handleTabClick("agent-sessions")}
+    />
     {showWizard === true && (
       <FirstRunWizard
         onComplete={handleWizardComplete}
@@ -521,7 +554,7 @@ function App() {
         {/* Center: section toggle pill */}
         <div className="absolute left-0 right-0 flex items-center justify-center pointer-events-none z-0">
           <div className="flex items-center bg-bg-input border border-border-strong/40 rounded-lg p-0.5 pointer-events-auto">
-            {(["workspace", "library", "discover", "tools"] as const).map((section) => {
+            {sections.map((section) => {
               const isActive = activeSection === section && activeTab !== "settings" && activeTab !== "sync";
               return (
                 <button
@@ -602,13 +635,16 @@ function App() {
       {/* ── Sidebar + Main content ────────────────────────────────────── */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
       {/* ── Sidebar ─────────────────────────────────────────────────────── */}
-      <aside className={`flex-shrink-0 bg-bg-input border-r border-border-strong/40 flex flex-col transition-all duration-200 overflow-hidden ${sidebarCollapsed || activeTab === "settings" || activeTab === "sync" ? "w-0 border-r-0" : "w-[270px]"}`}>
+      <aside
+        className={`flex-shrink-0 bg-bg-input border-r border-border-strong/40 flex flex-col overflow-hidden ${columnDragging ? "" : "transition-all duration-200"} ${sidebarHidden ? "w-0 border-r-0" : sessionsTwoColumn ? "" : "w-[270px]"}`}
+        style={sessionsSidebarShown ? { width: columnWidths.sidebar } : undefined}
+      >
 
         {/* Section-specific navigation */}
-        <nav className="flex-1 min-h-0 flex flex-col overflow-y-auto py-3 px-3 custom-scrollbar">
+        <nav className={`flex-1 min-h-0 flex flex-col ${sessionsTwoColumn ? "" : "overflow-y-auto py-3 px-3 custom-scrollbar"}`}>
 
-          {/* ── Workspace sidebar ──────────────────────────────────────── */}
-          {activeSection === "workspace" && (
+          {/* ── Projects sidebar ───────────────────────────────────────── */}
+          {activeSection === "projects" && (
             <WorkspaceSidebar
               activeTab={activeTab}
               onTabClick={handleTabClick}
@@ -617,6 +653,28 @@ function App() {
               onFilterByGroup={setActiveGroupFilter}
               activeProjectKey={activeProjectKey}
             />
+          )}
+
+          {/* ── Workspace sidebar: projects column, then agent sessions ──── */}
+          {agentSessionsEnabled === true && activeSection === "sessions" && (
+            <div className="flex flex-1 min-h-0">
+              <div className="shrink-0 flex flex-col min-h-0 border-r border-border-strong/40" style={{ width: columnWidths.projects }}>
+                <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar py-3 px-3">
+                  <ProjectColumn onShowSessions={() => handleTabClick("agent-sessions")} />
+                </div>
+                {sidebarFooter}
+              </div>
+              <ColumnResizeHandle
+                label="Resize the project column"
+                width={columnWidths.projects}
+                clamp={(width) => clampProjectWidth(width, columnWidths.sidebar)}
+                onChange={(projects) => setColumnWidths((prev) => ({ ...prev, projects }))}
+                onDragChange={setColumnDragging}
+              />
+              <div className="flex-1 min-w-0 overflow-y-auto custom-scrollbar py-3 px-3">
+                <SessionList onShowSessions={() => handleTabClick("agent-sessions")} />
+              </div>
+            </div>
           )}
 
           {/* ── Library sidebar ─────────────────────────────────────────── */}
@@ -679,16 +737,18 @@ function App() {
 
         </nav>
 
-        <SidebarThemeSwitcher />
-        {/* Sidebar footer — branding */}
-        <div className="px-3 py-3 border-t border-border-strong/60">
-          <div className="flex items-center gap-2 px-3 py-1.5 text-[14px] font-semibold text-text-base">
-            <img src={graphLogo} width="16" height="16" alt="Automatic" />
-            <span>Automatic</span>
-            {appVersion && <span className="ml-auto text-[11px] font-normal text-text-muted">v{appVersion}</span>}
-          </div>
-        </div>
+        {!sessionsTwoColumn && sidebarFooter}
       </aside>
+
+      {sessionsSidebarShown && (
+        <ColumnResizeHandle
+          label="Resize the sessions sidebar"
+          width={columnWidths.sidebar}
+          clamp={(width) => clampSidebarWidth(width, columnWidths.projects, window.innerWidth)}
+          onChange={(sidebar) => setColumnWidths((prev) => ({ ...prev, sidebar }))}
+          onDragChange={setColumnDragging}
+        />
+      )}
 
       {/* ── Main Content ────────────────────────────────────────────────── */}
       <main className="flex-1 flex flex-col min-w-0">
@@ -717,6 +777,7 @@ function App() {
                 onNavigateToCommand={navigateToCommand}
                 onNavigateToRule={navigateToRule}
                 onNavigateToContexts={() => setActiveTabWithSection("contexts")}
+                onShowAgentSessions={() => setActiveTabWithSection("agent-sessions")}
                 initialCreateWithTemplate={pendingCreateWithTemplate}
                 onInitialCreateWithTemplateConsumed={() => setPendingCreateWithTemplate(null)}
                 filterGroup={activeGroupFilter}
@@ -802,6 +863,11 @@ function App() {
           {flag("ai_playground") && activeTab === "ai-playground" && (
             <div className="flex-1 h-full">
               <AiPlayground />
+            </div>
+          )}
+          {agentSessionsEnabled === true && activeTab === "agent-sessions" && (
+            <div className="flex-1 h-full">
+              <AgentSessions />
             </div>
           )}
           {devServersEnabled && activeTab === "dev-servers" && (
@@ -939,6 +1005,7 @@ function App() {
       <TaskLog />
     </div>{/* end sidebar+main flex wrapper */}
     </div>
+    </AgentSessionsProvider>
     </ProfileProvider>
     </TaskLogProvider>
     </UpdateProvider>

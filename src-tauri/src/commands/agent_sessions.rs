@@ -1,0 +1,904 @@
+// ── Agent session commands ───────────────────────────────────────────────────
+//
+// Thin wrappers over `crate::agent_sessions`. Every session event reaches the
+// frontend as one `agent-session-event` with `{ sessionId, seq, event }`, and
+// is saved to the session's transcript first.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::agent_sessions::attachments::{self, OfferedFiles};
+use crate::agent_sessions::choice::{self, ModelChoice, ModelOption};
+use crate::agent_sessions::defaults;
+use crate::agent_sessions::activity::{Attention, SessionActivity};
+use crate::agent_sessions::events::{Answers, SessionEvent};
+use crate::agent_sessions::handover::{handover_text, HANDOVER_LIMIT};
+use crate::agent_sessions::mode::PermissionMode;
+use crate::agent_sessions::model_list;
+use crate::agent_sessions::notice::{notice_for, Notice};
+use crate::agent_sessions::registry::{self, AttentionSink, Emit, SessionRegistry};
+use crate::agent_sessions::session::SessionCommand;
+use crate::agent_sessions::setup::{self, AgentSetup};
+use crate::agent_sessions::transcript::{Recorder, SavedEvent, SessionRecord, TranscriptStore};
+use crate::agent_sessions::trust::{FolderTrust, TrustStore};
+use crate::agent_sessions::AgentKind;
+use crate::sync::{CreatedWorktree, SessionRepositories};
+
+const SESSION_EVENT: &str = "agent-session-event";
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct SessionEventPayload<'a> {
+    session_id: &'a str,
+    seq: u64,
+    event: SessionEvent,
+}
+
+/// A saved session, whether it is running now, and what it is doing.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSummary {
+    #[serde(flatten)]
+    record: SessionRecord,
+    running: bool,
+    /// What a running session is doing. `None` when it is not running.
+    activity: Option<SessionActivity>,
+    /// When `activity` last changed, as RFC 3339.
+    activity_since: Option<String>,
+}
+
+/// Whether each supported agent CLI is installed, new enough and signed
+/// in, with the command that fixes it when not.
+#[tauri::command]
+pub async fn agent_session_list_agents() -> Result<Vec<AgentSetup>, String> {
+    tauri::async_runtime::spawn_blocking(|| AgentKind::ALL.iter().map(|k| setup::check_agent(*k)).collect())
+        .await
+        .map_err(|e| format!("could not check the agent CLIs: {}", e))
+}
+
+/// The project's folder. Errors when the project has none.
+fn project_folder(project: &str) -> Result<PathBuf, String> {
+    crate::core::project_directory(project)?
+        .map(PathBuf::from)
+        .ok_or_else(|| format!("Project '{}' has no folder set", project))
+}
+
+/// Whether `project`'s folder is trusted, and what its own agent settings
+/// would do in a session.
+#[tauri::command]
+pub async fn agent_session_folder_trust(project: String) -> Result<FolderTrust, String> {
+    let folder = project_folder(&project)?;
+    let trust = TrustStore::default_location()?;
+    tauri::async_runtime::spawn_blocking(move || trust.folder_trust(&folder))
+        .await
+        .map_err(|e| format!("could not check the folder: {}", e))?
+}
+
+/// Trust `project`'s folder for agent sessions on this machine.
+/// `fingerprint` is the one `agent_session_folder_trust` returned.
+#[tauri::command]
+pub async fn agent_session_trust_folder(project: String, fingerprint: String) -> Result<(), String> {
+    let folder = project_folder(&project)?;
+    let trust = TrustStore::default_location()?;
+    tauri::async_runtime::spawn_blocking(move || trust.trust(&folder, &fingerprint))
+        .await
+        .map_err(|e| format!("could not trust the folder: {}", e))?
+}
+
+/// A worktree made for a session, and whether a session may start there.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionWorktree {
+    #[serde(flatten)]
+    created: CreatedWorktree,
+    /// The worktree's trust. It is trusted already when the project folder
+    /// is trusted and the worktree's agent settings add nothing to it.
+    trust: FolderTrust,
+}
+
+/// Which repositories a session worktree of `project` can be made from:
+/// the project folder itself, or the repositories inside it when the folder
+/// is not one.
+#[tauri::command]
+pub async fn agent_session_worktree_repositories(project: String) -> Result<SessionRepositories, String> {
+    let folder = project_folder(&project)?;
+    tauri::async_runtime::spawn_blocking(move || crate::sync::session_repositories(&folder))
+        .await
+        .map_err(|e| format!("could not list the repositories: {}", e))?
+}
+
+/// Create a git worktree for a session to start in, on the new branch
+/// `branch`. It is made from `project`'s folder, or from `repository`, a
+/// name `agent_session_worktree_repositories` listed, when the folder is not
+/// a repository. The project's agent config is copied in. The worktree is
+/// trusted without asking only when its settings add nothing to a trusted
+/// project folder's; otherwise `trust` is what the user must review.
+#[tauri::command]
+pub async fn agent_session_create_worktree(
+    project: String,
+    branch: String,
+    repository: Option<String>,
+) -> Result<SessionWorktree, String> {
+    let folder = project_folder(&project)?;
+    let trust = TrustStore::default_location()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let raw = crate::core::read_project(&project)?;
+        let parsed: crate::core::Project =
+            serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", project, e))?;
+        let created = crate::sync::create_session_worktree(&parsed, repository.as_deref(), &branch)?;
+        let worktree = PathBuf::from(&created.folder);
+        trust.trust_matching_worktree(&folder, &worktree)?;
+        let trust = trust.folder_trust(&worktree)?;
+        Ok(SessionWorktree { created, trust })
+    })
+    .await
+    .map_err(|e| format!("could not create the worktree: {}", e))?
+}
+
+/// Trust a worktree of `project`'s folder for agent sessions on this
+/// machine. `fingerprint` is the one `agent_session_create_worktree`
+/// returned.
+#[tauri::command]
+pub async fn agent_session_trust_worktree(project: String, worktree: String, fingerprint: String) -> Result<(), String> {
+    let main = project_folder(&project)?;
+    let trust = TrustStore::default_location()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let folder = worktree_of(&main, Path::new(&worktree))?;
+        trust.trust(&folder, &fingerprint)
+    })
+    .await
+    .map_err(|e| format!("could not trust the worktree: {}", e))?
+}
+
+/// `worktree` as a canonical path, if it is a linked git worktree whose
+/// main checkout is `project_dir`, or a session worktree of a repository
+/// inside `project_dir`. Keeps the GUI from starting a session in, or
+/// trusting, a folder outside the project it named. Blocks.
+fn worktree_of(project_dir: &Path, worktree: &Path) -> Result<PathBuf, String> {
+    let canonical = |p: &Path| {
+        std::fs::canonicalize(p).map_err(|e| format!("Could not find the folder {}: {}", p.display(), e))
+    };
+    let folder = canonical(worktree)?;
+    let main = canonical(&crate::sync::main_checkout_of(&folder)?)?;
+    let project_dir = canonical(project_dir)?;
+    if main != project_dir && !crate::core::is_nested_session_worktree(&project_dir, &folder) {
+        return Err(format!("{} is not a worktree of this project", folder.display()));
+    }
+    Ok(folder)
+}
+
+/// The worktree a session starts in, as `agent_session_create_worktree`
+/// returned it.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartWorktree {
+    folder: String,
+    branch: String,
+}
+
+/// Codex's model list, kept after the first successful read until the
+/// app restarts. A failed read is not kept, so the next call tries again.
+static CODEX_MODELS: Mutex<Option<Vec<ModelOption>>> = Mutex::new(None);
+
+/// The models a session of `agent` can choose, with the effort levels each
+/// accepts. Codex is asked once per app run; Claude Code's list is fixed.
+#[tauri::command]
+pub async fn agent_session_models(agent: String) -> Result<Vec<ModelOption>, String> {
+    match AgentKind::parse(&agent)? {
+        AgentKind::Claude => Ok(choice::claude_models()),
+        AgentKind::Codex => {
+            if let Some(models) = CODEX_MODELS.lock().unwrap().clone() {
+                return Ok(models);
+            }
+            let program = tauri::async_runtime::spawn_blocking(|| setup::ready_program(AgentKind::Codex))
+                .await
+                .map_err(|e| format!("could not find Codex: {}", e))??;
+            let models = model_list::read_codex_models(program).await?;
+            *CODEX_MODELS.lock().unwrap() = Some(models.clone());
+            Ok(models)
+        }
+    }
+}
+
+/// The model and effort `agent`'s CLI picks in `project`'s folder when a
+/// session chooses none, as far as its settings say. Both are `None` when
+/// the settings name nothing. Codex reports its defaults in
+/// `agent_session_models`, so it always gets `None` here.
+#[tauri::command]
+pub async fn agent_session_default_choice(project: String, agent: String) -> Result<ModelChoice, String> {
+    match AgentKind::parse(&agent)? {
+        AgentKind::Codex => Ok(ModelChoice::default()),
+        AgentKind::Claude => {
+            let folder = project_folder(&project)?;
+            let home = crate::core::home_dir()?;
+            tauri::async_runtime::spawn_blocking(move || defaults::read_claude_defaults(&home, &folder))
+                .await
+                .map_err(|e| format!("could not read Claude's settings: {}", e))
+        }
+    }
+}
+
+/// Start a session of `agent` in `project`'s folder and return its id.
+/// `model` and `effort` are optional; `None` keeps the CLI's own setting.
+/// `permission_mode` is how much the agent asks before it acts.
+/// `worktree`, when given, is a worktree of the project to run in instead
+/// of the project folder, from `agent_session_create_worktree`.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn agent_session_start(
+    app: AppHandle,
+    sessions: State<'_, SessionRegistry>,
+    project: String,
+    agent: String,
+    model: Option<String>,
+    effort: Option<String>,
+    permission_mode: PermissionMode,
+    worktree: Option<StartWorktree>,
+) -> Result<String, String> {
+    let kind = AgentKind::parse(&agent)?;
+    let choice = ModelChoice { model, effort };
+    choice.check(kind)?;
+    let project_dir = project_folder(&project)?;
+    let (folder, worktree_branch) = match worktree {
+        Some(w) => {
+            let folder = tauri::async_runtime::spawn_blocking(move || worktree_of(&project_dir, Path::new(&w.folder)))
+                .await
+                .map_err(|e| format!("could not check the worktree: {}", e))??;
+            (folder, Some(w.branch))
+        }
+        None => (project_dir, None),
+    };
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut record = SessionRecord::new(
+        &id,
+        kind,
+        &project,
+        &folder.to_string_lossy(),
+        &choice,
+        permission_mode,
+        &chrono::Utc::now().to_rfc3339(),
+    );
+    record.worktree_branch = worktree_branch;
+    launch(&app, &sessions, record, None, None).await?;
+    Ok(id)
+}
+
+/// Continue a saved session that is not running, in the same transcript,
+/// with the model and effort it started with and the permission mode it
+/// last ran in.
+#[tauri::command]
+pub async fn agent_session_resume(
+    app: AppHandle,
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+) -> Result<(), String> {
+    let store = TranscriptStore::default_location()?;
+    let record = store.load_record(&session_id)?;
+    let resume = record
+        .agent_session_id
+        .clone()
+        .ok_or("This session ended before the agent started, so there is nothing to resume")?;
+    launch(&app, &sessions, record, Some(resume), Some(SessionEvent::Resumed)).await
+}
+
+/// How long a switch waits for the old agent to stop.
+const SWITCH_STOP_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Move a running session to another agent CLI, with the model and effort
+/// in `model` and `effort`. The permission mode carries over. The new CLI
+/// starts fresh in the same folder and transcript; the user's next message
+/// carries the conversation so far to it.
+///
+/// Refused while a turn runs or a request waits for the user. The new
+/// agent is checked before the old one stops, so a refused switch leaves
+/// the session as it was.
+#[tauri::command]
+pub async fn agent_session_switch_agent(
+    app: AppHandle,
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+    agent: String,
+    model: Option<String>,
+    effort: Option<String>,
+) -> Result<(), String> {
+    let kind = AgentKind::parse(&agent)?;
+    let choice = ModelChoice { model, effort };
+    choice.check(kind)?;
+    match sessions.activity(&session_id) {
+        Some(SessionActivity::Waiting) => {}
+        Some(_) => return Err("Wait for the agent to finish, or stop it, before switching".into()),
+        None => return Err("Only a running session can switch agent".into()),
+    }
+    let store = TranscriptStore::default_location()?;
+    let old = store.load_record(&session_id)?;
+    if old.agent == kind {
+        return Err(format!("This session already uses {}", kind.label()));
+    }
+    let record = switched_record(&old, kind, &choice);
+    // The same checks the launch makes, before anything stops.
+    let check = record.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let trust = TrustStore::default_location()?;
+        registry::prepare_launch(kind, Path::new(&check.folder), &trust, None, &check.choice(), check.permission_mode)
+    })
+    .await
+    .map_err(|e| format!("could not check the agent: {}", e))??;
+
+    sessions.stop_and_wait(&session_id, SWITCH_STOP_LIMIT).await?;
+    let changed = SessionEvent::AgentChanged { agent: kind, model: choice.model, effort: choice.effort };
+    launch(&app, &sessions, record, None, Some(changed)).await
+}
+
+/// `old` moved to `kind`: a new CLI session, the new choice, and the
+/// conversation still to hand over.
+fn switched_record(old: &SessionRecord, kind: AgentKind, choice: &ModelChoice) -> SessionRecord {
+    SessionRecord {
+        agent: kind,
+        agent_session_id: None,
+        model: choice.model.clone(),
+        effort: choice.effort.clone(),
+        handover_pending: true,
+        ..old.clone()
+    }
+}
+
+/// The conversation to send ahead of `session_id`'s next message, if the
+/// session switched agent since its last one.
+fn pending_handover(store: &TranscriptStore, session_id: &str) -> Result<Option<String>, String> {
+    if !store.load_record(session_id)?.handover_pending {
+        return Ok(None);
+    }
+    Ok(handover_text(&store.read_events(session_id)?, HANDOVER_LIMIT))
+}
+
+/// Resume every session that was running when the app last quit or
+/// crashed. Runs once at startup. A session that cannot resume is ended,
+/// with the reason saved in its transcript.
+pub async fn resume_live_sessions(app: AppHandle) {
+    let store = match TranscriptStore::default_location() {
+        Ok(store) => store,
+        Err(e) => {
+            eprintln!("[automatic] could not resume agent sessions: {}", e);
+            return;
+        }
+    };
+    let list_store = store.clone();
+    let listed = tauri::async_runtime::spawn_blocking(move || list_store.list_records()).await;
+    let records = match listed.map_err(|e| e.to_string()).and_then(|r| r) {
+        Ok(records) => records,
+        Err(e) => {
+            eprintln!("[automatic] could not resume agent sessions: {}", e);
+            return;
+        }
+    };
+    let sessions = app.state::<SessionRegistry>();
+    for record in records.into_iter().filter(|r| r.live) {
+        let id = record.id.clone();
+        let result = match record.agent_session_id.clone() {
+            Some(resume) => {
+                launch(&app, &sessions, record.clone(), Some(resume), Some(SessionEvent::ResumedAfterRestart)).await
+            }
+            None => Err("The session ended before the agent started, so it could not resume".into()),
+        };
+        if let Err(message) = result {
+            eprintln!("[automatic] could not resume agent session {}: {}", id, message);
+            let store = store.clone();
+            let saved = tauri::async_runtime::spawn_blocking(move || end_unresumable(&store, record, &message)).await;
+            if let Err(e) = saved.map_err(|e| e.to_string()).and_then(|r| r) {
+                eprintln!("[automatic] could not end agent session {}: {}", id, e);
+            }
+        }
+    }
+}
+
+/// Save why a live session could not resume, and end it, so it shows as
+/// ended and is not tried again at the next start. Blocks.
+fn end_unresumable(store: &TranscriptStore, record: SessionRecord, message: &str) -> Result<(), String> {
+    let last_seq = store.last_seq(&record.id)?;
+    let recorder = Recorder::new(store.clone(), record, last_seq);
+    recorder.record(&SessionEvent::Error {
+        message: format!("Automatic could not resume this session after it restarted: {}", message),
+    });
+    // `exited` clears the record's live flag.
+    recorder.record(&SessionEvent::Exited { code: None });
+    Ok(())
+}
+
+/// Check, start and record a session. `resume` is the CLI's own session
+/// or thread id to continue. `notice`, if any, is recorded once the CLI
+/// has started. The record is saved as live.
+async fn launch(
+    app: &AppHandle,
+    sessions: &SessionRegistry,
+    record: SessionRecord,
+    resume: Option<String>,
+    notice: Option<SessionEvent>,
+) -> Result<(), String> {
+    let record = SessionRecord { live: true, ..record };
+    if sessions.is_running(&record.id) {
+        return Err("This session is already running".into());
+    }
+    let store = TranscriptStore::default_location()?;
+    let trust = TrustStore::default_location()?;
+    let kind = record.agent;
+    let id = record.id.clone();
+    // Checks the folder's trust and the CLI, then saves the record, so a
+    // refused start leaves nothing behind.
+    let saved = record.clone();
+    let saved_store = store.clone();
+    let (spec, recorder) = tauri::async_runtime::spawn_blocking(move || {
+        let spec = registry::prepare_launch(kind, Path::new(&record.folder), &trust, resume.as_deref(), &record.choice(), record.permission_mode)?;
+        let last_seq = store.last_seq(&record.id)?;
+        store.save_record(&record)?;
+        Ok::<_, String>((spec, Recorder::new(store, record, last_seq)))
+    })
+    .await
+    .map_err(|e| format!("could not prepare the agent: {}", e))??;
+    let on_attention = attention_notifier(app);
+    let app = app.clone();
+    let emit: Emit = Arc::new(move |session_id: &str, seq: u64, event: SessionEvent| {
+        if let Err(e) = app.emit(SESSION_EVENT, SessionEventPayload { session_id, seq, event }) {
+            eprintln!("[automatic] could not send an agent session event: {}", e);
+        }
+    });
+    let sink = registry::recording_sink(Arc::new(recorder), emit);
+    if let Err(e) = sessions.start(kind, &spec, &id, Arc::clone(&sink), on_attention) {
+        // Another start of this session won the race. It is running, so
+        // its record must stay live.
+        if sessions.is_running(&id) {
+            return Err(e);
+        }
+        // The record was saved as live. Save it back as not live, so the
+        // next app start does not try a session that never ran.
+        let not_live = SessionRecord { live: false, ..saved };
+        if let Err(save) = tauri::async_runtime::spawn_blocking(move || saved_store.save_record(&not_live))
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r)
+        {
+            eprintln!("[automatic] could not save agent session {}: {}", id, save);
+        }
+        return Err(e);
+    }
+    if let Some(notice) = notice {
+        sink(&id, notice);
+    }
+    Ok(())
+}
+
+/// An [`AttentionSink`] that shows a system notification when a session
+/// starts to wait for the user. It stays quiet when the user turned
+/// notifications off, or when Automatic's window has focus.
+fn attention_notifier(app: &AppHandle) -> AttentionSink {
+    let app = app.clone();
+    Arc::new(move |session_id: &str, attention: Attention| {
+        let app = app.clone();
+        let session_id = session_id.to_string();
+        // Reads settings and the session record, so keep it off the
+        // session's own task.
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(e) = notify_attention(&app, &session_id, attention) {
+                eprintln!("[automatic] could not notify about agent session {}: {}", session_id, e);
+            }
+        });
+    })
+}
+
+/// Show the notification for `attention` in session `session_id`, unless
+/// the user turned notifications off or is looking at Automatic.
+fn notify_attention(app: &AppHandle, session_id: &str, attention: Attention) -> Result<(), String> {
+    if !crate::core::read_settings()?.session_notifications_enabled {
+        return Ok(());
+    }
+    if main_window_focused(app)? {
+        return Ok(());
+    }
+    let record = TranscriptStore::default_location()?.load_record(session_id)?;
+    let Notice { title, body } = notice_for(
+        attention,
+        record.agent,
+        &project_label(&record),
+        record.worktree_branch.as_deref(),
+    );
+    use tauri_plugin_notification::NotificationExt;
+    app.notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|e| format!("the system refused the notification: {}", e))
+}
+
+/// Whether the main window has focus. A missing window counts as not
+/// focused, so a notification still reaches the user.
+fn main_window_focused(app: &AppHandle) -> Result<bool, String> {
+    match app.get_webview_window("main") {
+        Some(window) => window
+            .is_focused()
+            .map_err(|e| format!("could not tell whether the window has focus: {}", e)),
+        None => Ok(false),
+    }
+}
+
+/// The project's name for a notification. A session whose project is no
+/// longer registered, or whose registry cannot be read, is named by its
+/// folder instead, since the notification must still say where it is.
+fn project_label(record: &SessionRecord) -> String {
+    match crate::core::resolve_registry_entry(&record.project) {
+        Ok(Some(entry)) => return entry.name,
+        Ok(None) => {}
+        Err(e) => eprintln!("[automatic] could not read the project registry for a notification: {}", e),
+    }
+    Path::new(&record.folder)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| record.folder.clone())
+}
+
+/// Every saved session, most recently used first, and whether each is
+/// running now.
+#[tauri::command]
+pub async fn agent_session_list(sessions: State<'_, SessionRegistry>) -> Result<Vec<SessionSummary>, String> {
+    let mut live = sessions.activities();
+    let store = TranscriptStore::default_location()?;
+    let records = tauri::async_runtime::spawn_blocking(move || store.list_records())
+        .await
+        .map_err(|e| format!("could not list the sessions: {}", e))??;
+    Ok(records
+        .into_iter()
+        .map(|record| {
+            let activity = live.remove(&record.id);
+            SessionSummary {
+                running: activity.is_some(),
+                activity: activity.as_ref().map(|a| a.state),
+                activity_since: activity.map(|a| a.since),
+                record,
+            }
+        })
+        .collect())
+}
+
+/// How long archiving or deleting waits for a running session to stop.
+const STOP_BEFORE_CHANGE_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Stops a running session and waits until it has ended. Changing its
+/// transcript while the CLI runs would pull the file out from under it, so
+/// archive and delete end the session first. A session that is not running
+/// returns at once.
+async fn stop_before_change(sessions: &SessionRegistry, session_id: &str) -> Result<(), String> {
+    sessions
+        .stop_and_wait(session_id, STOP_BEFORE_CHANGE_LIMIT)
+        .await
+        .map_err(|e| format!("Could not end the session before changing it: {}", e))
+}
+
+/// Hide a saved session from the list, or show it again. Its transcript is
+/// kept either way. Archiving ends a running session first. Unarchiving a
+/// running one is refused: the live session writes its own copy of the
+/// record back, which would undo the change.
+#[tauri::command]
+pub async fn agent_session_set_archived(
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+    archived: bool,
+) -> Result<(), String> {
+    if archived {
+        stop_before_change(&sessions, &session_id).await?;
+    } else if sessions.is_running(&session_id) {
+        return Err("End the session before you unarchive it".into());
+    }
+    let store = TranscriptStore::default_location()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let record = store.load_record(&session_id)?;
+        store.save_record(&SessionRecord { archived, ..record })
+    })
+    .await
+    .map_err(|e| format!("could not change the session: {}", e))?
+}
+
+/// Delete a saved session: its attachment copies, its transcript and its
+/// record, in that order, so a failure leaves it listed to try again. A
+/// running session is ended first. The agent's own history for the session
+/// (Claude Code or Codex files) is not touched.
+#[tauri::command]
+pub async fn agent_session_delete(sessions: State<'_, SessionRegistry>, session_id: String) -> Result<(), String> {
+    stop_before_change(&sessions, &session_id).await?;
+    let store = TranscriptStore::default_location()?;
+    let attachments_root = attachments::default_root()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        attachments::remove_session(&attachments_root, &session_id)?;
+        store.delete(&session_id)
+    })
+    .await
+    .map_err(|e| format!("could not delete the session: {}", e))?
+}
+
+/// A session's saved events, in order. A page reattaching to a running
+/// session reads these, then applies live events with a higher `seq`.
+#[tauri::command]
+pub async fn agent_session_transcript(session_id: String) -> Result<Vec<SavedEvent>, String> {
+    let store = TranscriptStore::default_location()?;
+    tauri::async_runtime::spawn_blocking(move || store.read_events(&session_id))
+        .await
+        .map_err(|e| format!("could not read the session: {}", e))?
+}
+
+/// What became of a message the session did not refuse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PromptStatus {
+    /// The session took the message.
+    Sent,
+    /// The session did not answer in time. It may still take the message.
+    Pending,
+}
+
+/// How long a send waits for the session to take the message. The session
+/// handles commands at once unless a write to the agent is stuck, which
+/// itself times out after 10 seconds.
+const PROMPT_REPLY_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Send the user's message. After a switch of agent, the first message
+/// also carries the conversation so far. `attachments` are the absolute
+/// paths of files the user attached, each dropped on the window or
+/// picked with [`agent_session_pick_files`]. Each is copied into the
+/// session's attachments folder first, and the agent gets the copies.
+/// Fails, with no copies left behind, when the session does not take the
+/// message. Returns [`PromptStatus::Pending`] when the session has not
+/// answered in time: the message may still arrive, so it must not be
+/// offered for sending again.
+#[tauri::command]
+pub async fn agent_session_prompt(
+    sessions: State<'_, SessionRegistry>,
+    offered: State<'_, OfferedFiles>,
+    session_id: String,
+    text: String,
+    attachments: Vec<String>,
+) -> Result<PromptStatus, String> {
+    if text.trim().is_empty() {
+        return Err("The message is empty".into());
+    }
+    offered.check(&attachments)?;
+    // Checked before copying, so a stopped session leaves no copies behind.
+    if !sessions.is_running(&session_id) {
+        return Err(format!("No running session '{}'", session_id));
+    }
+    let store = TranscriptStore::default_location()?;
+    let root = attachments::default_root()?;
+    let id = session_id.clone();
+    // A long transcript and the file copies are read off the main thread.
+    let (handover, attachments) = tauri::async_runtime::spawn_blocking(move || {
+        let handover = pending_handover(&store, &id)?;
+        let attachments = attachments::copy_into_session(&root, &id, &attachments)?;
+        Ok::<_, String>((handover, attachments))
+    })
+    .await
+    .map_err(|e| format!("could not read the session: {}", e))??;
+
+    let (reply, taken) = tokio::sync::oneshot::channel();
+    let command = match handover {
+        Some(context) => SessionCommand::PromptWithContext {
+            text,
+            context,
+            attachments: attachments.clone(),
+            reply: Some(reply),
+        },
+        None => SessionCommand::Prompt {
+            text,
+            attachments: attachments.clone(),
+            reply: Some(reply),
+        },
+    };
+    if let Err(e) = sessions.send(&session_id, command) {
+        attachments::remove_copies(&attachments);
+        return Err(e);
+    }
+    match tokio::time::timeout(PROMPT_REPLY_WAIT, taken).await {
+        // A refused message has already had its copies removed.
+        Ok(Ok(result)) => result.map(|()| PromptStatus::Sent),
+        // The session ended without handling the message.
+        Ok(Err(_)) => {
+            attachments::remove_copies(&attachments);
+            Err("The session ended before it took the message".into())
+        }
+        // The session may still send it, so its copies stay.
+        Err(_) => Ok(PromptStatus::Pending),
+    }
+}
+
+/// Check that the files at `attachments` (absolute paths) can be attached,
+/// without copying them. A new chat calls this before it starts a session,
+/// so a bad file does not start an empty one.
+#[tauri::command]
+pub async fn agent_session_check_attachments(
+    offered: State<'_, OfferedFiles>,
+    attachments: Vec<String>,
+) -> Result<(), String> {
+    offered.check(&attachments)?;
+    tauri::async_runtime::spawn_blocking(move || attachments::check_sources(&attachments))
+        .await
+        .map_err(|e| format!("could not check the files: {}", e))?
+}
+
+/// Ask the user to pick files to attach. Returns their absolute paths, or
+/// none when the user cancels. The paths count as offered, so a message
+/// can attach them.
+#[tauri::command]
+pub async fn agent_session_pick_files(app: AppHandle, offered: State<'_, OfferedFiles>) -> Result<Vec<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog().file().set_title("Attach files").pick_files(move |files| {
+        // The command may have been dropped; nobody is left to tell.
+        let _ = tx.send(files);
+    });
+    let picked = rx.await.map_err(|_| "The file picker closed without an answer".to_string())?;
+    let paths = picked
+        .unwrap_or_default()
+        .into_iter()
+        .map(|file| file.into_path().map_err(|e| format!("Could not read a picked file's path: {}", e)))
+        .collect::<Result<Vec<_>, _>>()?;
+    offered.offer(paths.iter().cloned());
+    Ok(paths.into_iter().map(|p| p.to_string_lossy().into_owned()).collect())
+}
+
+#[tauri::command]
+pub fn agent_session_cancel(sessions: State<'_, SessionRegistry>, session_id: String) -> Result<(), String> {
+    sessions.send(&session_id, SessionCommand::Cancel)
+}
+
+#[tauri::command]
+pub fn agent_session_respond_permission(
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+    request_id: String,
+    option_id: String,
+) -> Result<(), String> {
+    sessions.send(
+        &session_id,
+        SessionCommand::RespondPermission {
+            request_id,
+            option_id,
+        },
+    )
+}
+
+/// Answer a question the agent asked. `answers` maps each question id to
+/// the chosen labels or typed text. `None` skips the question.
+#[tauri::command]
+pub fn agent_session_answer_question(
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+    request_id: String,
+    answers: Option<Answers>,
+) -> Result<(), String> {
+    sessions.send(&session_id, SessionCommand::AnswerQuestion { request_id, answers })
+}
+
+/// Change a running session's permission mode. A `modeChanged` event
+/// follows once the agent has taken the change.
+#[tauri::command]
+pub fn agent_session_set_permission_mode(
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+    mode: PermissionMode,
+) -> Result<(), String> {
+    sessions.send(&session_id, SessionCommand::SetMode(mode))
+}
+
+/// Change a running session's model and effort. `None` returns that part
+/// to the value the session started with. A `choiceChanged` event follows
+/// once the agent has taken the change.
+#[tauri::command]
+pub fn agent_session_set_choice(
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+    model: Option<String>,
+    effort: Option<String>,
+) -> Result<(), String> {
+    sessions.send(&session_id, SessionCommand::SetChoice(ModelChoice { model, effort }))
+}
+
+/// End a session. Its `exited` event follows once the CLI has stopped.
+/// The transcript stays, so the session can be resumed.
+#[tauri::command]
+pub fn agent_session_stop(sessions: State<'_, SessionRegistry>, session_id: String) -> Result<(), String> {
+    sessions.send(&session_id, SessionCommand::Stop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+
+    #[tokio::test]
+    async fn archiving_or_deleting_a_running_session_stops_it_first() {
+        use crate::agent_sessions::launch::LaunchSpec;
+        let dir = tempfile::tempdir().unwrap();
+        // `cat` stays alive until its input closes, like an idle CLI.
+        let spec = LaunchSpec {
+            program: "/bin/cat".into(),
+            args: Vec::new(),
+            cwd: dir.path().to_path_buf(),
+            removed_env: &[],
+            resume: None,
+            choice: ModelChoice::default(),
+            mode: PermissionMode::Ask,
+        };
+        let registry = SessionRegistry::default();
+        registry.start(AgentKind::Claude, &spec, ID, Arc::new(|_: &str, _: SessionEvent| {}), Arc::new(|_: &str, _| {})).unwrap();
+        assert!(registry.is_running(ID));
+        stop_before_change(&registry, ID).await.unwrap();
+        assert!(!registry.is_running(ID));
+        // A session that is not running has nothing to stop.
+        stop_before_change(&registry, "7b1c0f2e-9a4d-4c3e-8f21-5d6e7a8b9c0d").await.unwrap();
+    }
+
+    fn claude_record() -> SessionRecord {
+        let choice = ModelChoice { model: Some("opus".into()), effort: Some("high".into()) };
+        let mut record = SessionRecord::new(ID, AgentKind::Claude, "proj", "/work/proj", &choice, PermissionMode::Auto, "t0");
+        record.agent_session_id = Some("claude-session".into());
+        record.title = Some("Fix the build".into());
+        record
+    }
+
+    #[test]
+    fn a_switched_record_starts_fresh_and_keeps_the_rest() {
+        let choice = ModelChoice { model: None, effort: Some("low".into()) };
+        let switched = switched_record(&claude_record(), AgentKind::Codex, &choice);
+        assert_eq!(switched.agent, AgentKind::Codex);
+        assert_eq!(switched.agent_session_id, None, "the old CLI's session cannot be resumed by the new one");
+        assert_eq!(switched.choice(), choice);
+        assert!(switched.handover_pending);
+        assert_eq!((switched.permission_mode, switched.title.as_deref()), (PermissionMode::Auto, Some("Fix the build")));
+    }
+
+    #[test]
+    fn only_a_pending_session_gets_a_handover() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let recorder = Recorder::new(store.clone(), claude_record(), 0);
+        recorder.record(&SessionEvent::UserPrompt { text: "The codeword is HERON".into(), attachments: vec![] });
+        assert_eq!(pending_handover(&store, ID).unwrap(), None);
+
+        let switched = switched_record(&store.load_record(ID).unwrap(), AgentKind::Codex, &ModelChoice::default());
+        store.save_record(&switched).unwrap();
+        let text = pending_handover(&store, ID).unwrap().expect("a handover");
+        assert!(text.contains("User: The codeword is HERON"), "{}", text);
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .expect("git");
+        assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[test]
+    fn only_the_projects_session_worktrees_of_its_repositories_are_accepted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap().join("suite");
+        let crm = root.join("crm");
+        std::fs::create_dir_all(&crm).unwrap();
+        git(&crm, &["init", "-q"]);
+        git(&crm, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        git(&crm, &["worktree", "add", "-q", "-b", "fix", "../.automatic/worktrees/crm/fix"]);
+        git(&crm, &["worktree", "add", "-q", "-b", "other", "../../elsewhere"]);
+
+        let session = root.join(".automatic/worktrees/crm/fix");
+        assert_eq!(worktree_of(&root, &session).unwrap(), session);
+        let elsewhere = tmp.path().join("elsewhere");
+        assert!(worktree_of(&root, &elsewhere).unwrap_err().contains("not a worktree of this project"));
+        // The repository's own project accepts both, as before.
+        assert!(worktree_of(&crm, &session).is_ok());
+        assert!(worktree_of(&crm, &elsewhere).is_ok());
+    }
+}

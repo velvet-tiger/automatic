@@ -192,6 +192,7 @@ pub(crate) fn save_mcp_server_config(name: &str, data: &str) -> Result<(), Strin
     tidy_oauth_secrets_on_url_change(name, &config)?;
     let serialized = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
     fs::write(&path, serialized).map_err(|e| e.to_string())?;
+    super::invalidate_connection_status(name);
 
     if is_new {
         record_recently_added("mcp_servers", name);
@@ -311,6 +312,7 @@ pub(crate) fn create_mcp_server_config(name: &str, data: &str) -> Result<(), Str
         let _ = fs::remove_file(&path);
         return Err(format!("Failed to write MCP server '{}': {}", name, e));
     }
+    super::invalidate_connection_status(name);
     record_recently_added("mcp_servers", name);
     Ok(())
 }
@@ -677,6 +679,7 @@ pub fn delete_mcp_server_config_reporting(name: &str) -> Result<Vec<String>, Str
     if path.exists() {
         fs::remove_file(&path).map_err(|e| e.to_string())?;
     }
+    super::invalidate_connection_status(name);
 
     remove_recently_added("mcp_servers", name);
 
@@ -712,7 +715,6 @@ pub fn rename_mcp_server_config(old_name: &str, new_name: &str) -> Result<Vec<St
     if is_builtin_mcp_server(old_name) {
         return Err("Built-in servers cannot be renamed".into());
     }
-
     let dir = get_mcp_servers_dir()?;
     let old_path = dir.join(format!("{}.json", old_name));
     let new_path = dir.join(format!("{}.json", new_name));
@@ -750,6 +752,10 @@ pub fn rename_mcp_server_config(old_name: &str, new_name: &str) -> Result<Vec<St
     if let StoredUrl::Known(Some(url)) = url {
         crate::proxy::move_oauth_secrets(old_name, new_name, &url);
     }
+    // After the file and the secrets have moved, so a check that ran in
+    // between cannot keep its answer.
+    super::invalidate_connection_status(old_name);
+    super::invalidate_connection_status(new_name);
 
     remove_recently_added("mcp_servers", old_name);
 

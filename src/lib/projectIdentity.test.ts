@@ -216,6 +216,9 @@ describe("withCheckoutDecisions", () => {
       pending_contexts: [],
       contexts: [],
       group_context_contributions: {},
+      profiles: [],
+      group_profile_contributions: {},
+      profile_contributions: {},
       local_awaiting_confirmation: false,
       local_writable_folders: ["/Users/me/docs"],
       local_writable_folders_notice_hidden: false,
@@ -244,6 +247,48 @@ describe("withCheckoutDecisions", () => {
       description: "unsaved",
       contexts: ["added", "own"],
       group_context_contributions: {},
+    });
+  });
+});
+
+describe("withCheckoutDecisions profiles", () => {
+  it("drops the profiles of a group the project left and keeps their record for the save", () => {
+    const held = {
+      description: "unsaved",
+      skills: ["own-skill", "team-skill"],
+      profiles: ["own", "team-profile"],
+      group_profile_contributions: { team: ["team-profile"] },
+      profile_contributions: { own: { skills: ["own-skill"] }, "team-profile": { skills: ["team-skill"] } },
+    };
+    const fresh = {
+      profiles: ["own"],
+      group_profile_contributions: {},
+      profile_contributions: { own: { skills: ["own-skill"] } },
+      pending_profiles: [],
+    };
+
+    expect(withCheckoutDecisions(held, fresh)).toMatchObject({
+      description: "unsaved",
+      skills: ["own-skill", "team-skill"],
+      profiles: ["own"],
+      group_profile_contributions: {},
+      profile_contributions: { own: { skills: ["own-skill"] }, "team-profile": { skills: ["team-skill"] } },
+      pending_profiles: [],
+    });
+  });
+
+  it("takes a profile a group added, with its stored record", () => {
+    const held = { profiles: [], profile_contributions: {} };
+    const fresh = {
+      profiles: ["base"],
+      group_profile_contributions: { team: ["base"] },
+      profile_contributions: { base: { rules: ["r"] } },
+    };
+
+    expect(withCheckoutDecisions(held, fresh)).toMatchObject({
+      profiles: ["base"],
+      group_profile_contributions: { team: ["base"] },
+      profile_contributions: { base: { rules: ["r"] } },
     });
   });
 });

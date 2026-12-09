@@ -860,9 +860,9 @@ fn extract_frontmatter_name(content: &str) -> Option<String> {
     for line in body[..end].lines() {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix("name:") {
-            let value = rest.trim().trim_matches('"').trim_matches('\'');
+            let value = super::frontmatter_scalar::unquote_yaml_scalar(rest);
             if !value.is_empty() {
-                return Some(value.to_string());
+                return Some(value);
             }
         }
     }
@@ -2072,5 +2072,9 @@ mod tests {
             Some("Quoted".to_string())
         );
         assert_eq!(extract_frontmatter_name("no frontmatter here"), None);
+        assert_eq!(
+            extract_frontmatter_name("---\nname: \"Say \\\"hi\\\"\"\n---\nbody"),
+            Some("Say \"hi\"".to_string())
+        );
     }
 }

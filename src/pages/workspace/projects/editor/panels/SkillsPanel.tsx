@@ -4,6 +4,8 @@ import { saveProject } from "../../../../../lib/projectSaves";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, Code, Edit2, Plus, RefreshCw, Search, Sparkles, Trash2, Upload, X } from "lucide-react";
 import { SkillSelector } from "../../../../../components/SkillSelector";
+import { SkillLabel } from "../../../../../components/SkillLabel";
+import { skillDisplayName } from "../../../../../lib/skillDisplayName";
 import { LineNumberedTextarea } from "../../../../../components/LineNumberedTextarea";
 import { SkillAddButton } from "../SkillAddButton";
 import type { CustomSkill, ProfileLockMap, Project, ProjectRecommendation } from "../../types";
@@ -200,12 +202,11 @@ export function SkillsPanel(props: SkillsPanelProps) {
                     <div className="flex items-center gap-3 px-3 py-2.5">
                       <Code size={14} className="flex-shrink-0 text-text-muted" />
                       <div className="flex-1 min-w-0">
-                        <div className="text-[13px] font-medium text-text-base truncate font-mono">{skill.name || "untitled-skill"}</div>
-                        {skill.content.trim() ? (
-                          <div className="text-[11px] text-text-muted truncate mt-0.5">
-                            {skill.content.trim().split("\n").find(l => l.trim() && !l.startsWith("---"))?.slice(0, 60) || "Custom skill"}
-                          </div>
-                        ) : (
+                        <SkillLabel
+                          machineName={skill.name || "untitled-skill"}
+                          displayName={skillDisplayName(skill.content, skill.name || "untitled-skill")}
+                        />
+                        {!skill.content.trim() && (
                           <div className="text-[11px] text-text-muted/60 italic mt-0.5">Empty</div>
                         )}
                       </div>
@@ -273,6 +274,7 @@ export function SkillsPanel(props: SkillsPanelProps) {
           onAddMany={(names) => { void addSkills(names); }}
           onRemove={(i) => removeItem("skills", i)}
           showRemoveButtonAlways
+          showDisplayNames
           lockedSkills={pluginLockedSkills}
           lockedLabel={(s) => profileLocks.skills[s]}
           emptyMessage="No skills attached."

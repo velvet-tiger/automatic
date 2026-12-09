@@ -361,6 +361,7 @@ const CLAUDE_CODE_EVENTS: &[&str] = &[
     "PreSkillShellCommand",
     "Stop",
     "StopFailure",
+    "Interrupt",
     "PreToolUse",
     "PermissionRequest",
     "PermissionDenied",
@@ -443,13 +444,17 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn hook_events_declares_all_thirty_four_events_including_pre_skill_shell_command() {
+    fn hook_events_declares_all_thirty_five_events_including_interrupt() {
         let events = ClaudeCode.hook_events();
         assert_eq!(
             events.len(),
-            34,
-            "expected 34 documented Claude Code hook events, found {}",
+            35,
+            "expected 35 documented Claude Code hook events, found {}",
             events.len()
+        );
+        assert!(
+            events.contains(&"Interrupt"),
+            "Interrupt is documented but missing from CLAUDE_CODE_EVENTS"
         );
         assert!(
             events.contains(&"PreSkillShellCommand"),

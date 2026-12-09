@@ -1,0 +1,526 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  AlertCircle,
+  Brain,
+  CircleCheck,
+  CircleHelp,
+  CircleSlash,
+  CircleX,
+  FileText,
+  Folder,
+  GitBranch,
+  Loader2,
+  Play,
+  Square,
+} from "lucide-react";
+import { MarkdownPreview } from "../../../components/MarkdownPreview";
+import {
+  answerableOptions,
+  draftAnswers,
+  toggleChoice,
+  typeOther,
+  type Answers,
+  type PendingQuestion,
+  type QuestionDraft,
+  canStartWith,
+  choiceForModel,
+  DEFAULT_MODE,
+  hasConversation,
+  isEntryVisible,
+  providerLabel,
+  saveLastDefaultModel,
+  savedVerbosity,
+  saveVerbosity,
+  type AgentId,
+  type AgentSetup,
+  type ModelChoice,
+  type PendingPermission,
+  type PermissionMode,
+  type SessionSummary,
+  type SessionView,
+  type ToolEntryStatus,
+  type TranscriptEntry,
+  type Verbosity,
+} from "../../../lib/agentSessions";
+import ChoiceSelect, { useAgentModels } from "./ChoiceSelect";
+import { addAttachments, type ComposerAttachment } from "./attachments";
+import Composer, { DropOverlay, FooterLabel, FooterSelect } from "./Composer";
+import { confirmContextResend } from "./confirmContextResend";
+import ModeSelect from "./ModeSelect";
+import UsageBars from "./UsageBars";
+import VerbositySelect from "./VerbositySelect";
+import { useFileDrop } from "./useFileDrop";
+
+/**
+ * One session, laid out like Claude Code: a slim title line, the
+ * conversation, open permission requests, and the message box at the
+ * bottom. A session that is not running can be resumed. Files dropped on
+ * a running session are attached to the next message.
+ */
+export default function SessionPanel({
+  session,
+  agents,
+  projectName,
+  view,
+  loading,
+  error,
+  onSend,
+  onCancel,
+  onAnswer,
+  onAnswerQuestion,
+  onSetMode,
+  onSetChoice,
+  onSwitchAgent,
+  onStop,
+  onResume,
+}: {
+  session: SessionSummary;
+  /** Every agent CLI and whether it can start, for the agent picker. */
+  agents: AgentSetup[];
+  projectName: string;
+  view: SessionView;
+  loading: boolean;
+  error: string | null;
+  /** Send a message with the absolute paths of its attached files.
+   * Resolves true once it is sent, false when it failed. */
+  onSend: (text: string, attachments: string[]) => Promise<boolean>;
+  onCancel: () => void;
+  onAnswer: (requestId: string, optionId: string) => void;
+  /** The user answered a question. `answers` null: they skipped it. */
+  onAnswerQuestion: (requestId: string, answers: Answers | null) => void;
+  /** The user picked a mode. The view changes once the agent confirms it. */
+  onSetMode: (mode: PermissionMode) => void;
+  /** The user picked a model or effort. The view changes once the agent
+   * confirms it. */
+  onSetChoice: (choice: ModelChoice) => void;
+  /** The user picked another agent. The view changes once it has started. */
+  onSwitchAgent: (agent: AgentId) => void;
+  onStop: () => void;
+  /** Settles once the resume has started or failed. */
+  onResume: () => Promise<void>;
+}) {
+  const [input, setInput] = useState("");
+  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const dropZone = useRef<HTMLDivElement>(null);
+  const [resuming, setResuming] = useState(false);
+  const [verbosity, setVerbosity] = useState<Verbosity>(savedVerbosity);
+  const conversationRef = useRef<HTMLDivElement>(null);
+  const running = session.running && !view.exited;
+  const attach = (paths: string[]) => setAttachments((current) => addAttachments(current, paths));
+  const dragOver = useFileDrop(dropZone, attach, running);
+  const turnRunning = running && view.turnActive;
+  // The last change in this session's events, else the saved record's.
+  const mode = view.mode ?? session.permissionMode ?? DEFAULT_MODE;
+  const choice = view.choice ?? { model: session.model ?? null, effort: session.effort ?? null };
+  // The model the CLI reported at start is its default only when the
+  // session started without a chosen model.
+  const reportedModel = view.choice === null && !session.model ? view.model : null;
+  // The model the footer shows: the chosen one, else the CLI's default.
+  const selectedModel = choice.model ?? reportedModel;
+  // A new chat in this project shows it before its own session starts.
+  useEffect(() => {
+    if (reportedModel) saveLastDefaultModel(session.project, view.agent ?? session.agent, reportedModel);
+  }, [reportedModel, session.project, view.agent, session.agent]);
+  // The last switch in this session's events, else the saved record's.
+  const agent = view.agent ?? session.agent;
+  const models = useAgentModels(agent);
+  // A switch waits for the agent: no turn, and nothing waiting on the user.
+  const canSwitchAgent = running && !view.turnActive && view.permissions.length === 0 && view.questions.length === 0;
+  // The current agent, and the others that can start.
+  const agentOptions = agents
+    .filter((a) => a.agent === agent || canStartWith(a))
+    .map((a) => ({ value: a.agent, label: providerLabel(a.agent) }));
+
+  const pickAgent = async (next: AgentId) => {
+    if (next === agent) return;
+    if (hasConversation(view) && !(await confirmContextResend("agent"))) return;
+    onSwitchAgent(next);
+  };
+
+  // A new model must read the whole conversation again, so ask first.
+  // An effort change keeps the model's cache. A new model starts at the
+  // effort it last used in this project.
+  const pickChoice = async (picked: ModelChoice) => {
+    const next = picked.model === choice.model ? picked : choiceForModel(session.project, agent, picked.model, models);
+    if (next.model !== choice.model && hasConversation(view) && !(await confirmContextResend("model"))) return;
+    onSetChoice(next);
+  };
+
+  useEffect(() => {
+    // Scroll the conversation itself. scrollIntoView would also scroll every
+    // ancestor that overflows, including the overflow-hidden app root, and
+    // move the whole window.
+    const el = conversationRef.current;
+    el?.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  }, [view.entries, view.permissions, view.questions, view.turnActive]);
+
+  const pickVerbosity = (next: Verbosity) => {
+    setVerbosity(next);
+    saveVerbosity(next);
+  };
+
+  const send = () => {
+    const text = input.trim();
+    if (!text) return;
+    const files = attachments.map((a) => a.path);
+    setInput("");
+    // The files stay attached until the message is sent, and a message
+    // that fails comes back, so a refused file can be removed and the
+    // rest sent again.
+    void onSend(text, files).then((sent) => {
+      if (sent) setAttachments((current) => current.filter((a) => !files.includes(a.path)));
+      else setInput((current) => (current === "" ? text : current));
+    });
+  };
+
+  const last = view.entries[view.entries.length - 1];
+  // Claude Code shows that the agent is busy until its reply starts.
+  const working =
+    turnRunning && view.permissions.length === 0 && view.questions.length === 0 && last?.kind !== "assistant";
+
+  return (
+    <div ref={dropZone} className="relative flex-1 flex flex-col min-w-0">
+      <DropOverlay active={dragOver} />
+      {/* ── Title line ── */}
+      <div className="px-5 py-2 flex items-center gap-2 shrink-0 text-[13px]">
+        {running && <span className="text-success text-[10px]">●</span>}
+        <span className="truncate font-medium text-text-base">{session.title ?? "New session"}</span>
+        {session.worktreeBranch && (
+          <span
+            className="flex items-center gap-1 min-w-0 shrink text-[11px] text-text-muted font-mono"
+            title={`Worktree: ${session.folder}`}
+          >
+            <GitBranch size={11} className="shrink-0" />
+            <span className="truncate">{session.worktreeBranch}</span>
+          </span>
+        )}
+        <div className="ml-auto shrink-0">
+          {running ? (
+            <button
+              onClick={onStop}
+              className="flex items-center gap-1.5 px-2 py-1 rounded-md text-[12px] text-text-muted hover:bg-surface-hover hover:text-danger transition-colors"
+            >
+              <Square size={11} />
+              End session
+            </button>
+          ) : (
+            session.agentSessionId && (
+              <button
+                onClick={() => {
+                  setResuming(true);
+                  void onResume().finally(() => setResuming(false));
+                }}
+                disabled={resuming}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-40"
+              >
+                {resuming ? <Loader2 size={11} className="animate-spin" /> : <Play size={11} />}
+                Resume
+              </button>
+            )
+          )}
+        </div>
+      </div>
+
+      {/* ── Conversation ── */}
+      {/* The app body is select-none, so the conversation opts back in. */}
+      <div ref={conversationRef} className="flex-1 overflow-y-auto custom-scrollbar select-text">
+        <div className="max-w-[760px] mx-auto px-6 py-4 space-y-4">
+          {loading && (
+            <p className="flex items-center gap-2 text-[12px] text-text-muted">
+              <Loader2 size={12} className="animate-spin" />
+              Loading the conversation
+            </p>
+          )}
+          {/* Keys stay the full-list index, so changing the verbosity keeps
+              each open or closed block with its own entry. */}
+          {view.entries.map((entry, i) => isEntryVisible(entry, verbosity) && <Entry key={i} entry={entry} />)}
+          {view.permissions.map((permission) => (
+            <PermissionCard
+              key={permission.requestId}
+              permission={permission}
+              onAnswer={(optionId) => onAnswer(permission.requestId, optionId)}
+            />
+          ))}
+          {view.questions.map((pending) => (
+            <QuestionCard
+              key={pending.requestId}
+              pending={pending}
+              onAnswer={(answers) => onAnswerQuestion(pending.requestId, answers)}
+            />
+          ))}
+          {working && (
+            <p className="flex items-center gap-2 text-[13px] text-text-muted">
+              <Loader2 size={13} className="animate-spin" />
+              Working
+            </p>
+          )}
+          {error && (
+            <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
+              <AlertCircle size={14} className="mt-0.5 shrink-0" />
+              <span className="break-words">{error}</span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* ── Message box ── */}
+      <div className="px-6 pb-5 pt-1 shrink-0">
+        <div className="max-w-[760px] mx-auto">
+          {running && <UsageBars usage={view.usage} selectedModel={selectedModel} />}
+          <Composer
+            value={input}
+            onChange={setInput}
+            onSubmit={send}
+            disabled={!running}
+            canSend={running && !view.turnActive}
+            attachments={attachments}
+            onAttach={running ? attach : undefined}
+            onRemoveAttachment={(path) => setAttachments((current) => current.filter((a) => a.path !== path))}
+            onStop={turnRunning ? onCancel : undefined}
+            placeholder={
+              running
+                ? "Reply to the agent"
+                : session.agentSessionId
+                  ? "This session has ended. Resume it to continue."
+                  : "This session has ended."
+            }
+            left={<FooterLabel icon={<Folder size={13} className="shrink-0" />}>{projectName}</FooterLabel>}
+            right={
+              <>
+                <VerbositySelect value={verbosity} onChange={pickVerbosity} />
+                <ModeSelect
+                  value={mode}
+                  onChange={onSetMode}
+                  disabled={!running}
+                  confirmed={session.permissionMode === "allowAll"}
+                />
+                {agentOptions.length > 1 ? (
+                  <FooterSelect
+                    label="Agent"
+                    value={agent}
+                    options={agentOptions}
+                    onChange={(next) => void pickAgent(next)}
+                    disabled={!canSwitchAgent}
+                  />
+                ) : (
+                  <FooterLabel>{providerLabel(agent)}</FooterLabel>
+                )}
+                <ChoiceSelect
+                  models={models}
+                  value={choice}
+                  onChange={(next) => void pickChoice(next)}
+                  disabled={!running}
+                  compact
+                  reportedModel={reportedModel}
+                />
+              </>
+            }
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Entry({ entry }: { entry: TranscriptEntry }) {
+  switch (entry.kind) {
+    case "user":
+      return (
+        <div className="flex flex-col items-end gap-1">
+          <div className="max-w-[80%] rounded-2xl px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap break-words bg-surface-hover text-text-base">
+            {entry.text}
+          </div>
+          {entry.attachments.length > 0 && (
+            <ul aria-label="Attached files" className="flex flex-wrap justify-end gap-1.5 max-w-[80%]">
+              {entry.attachments.map((name, i) => (
+                <li key={i} className="flex items-center gap-1 min-w-0 text-[12px] text-text-muted">
+                  <FileText size={12} className="shrink-0" />
+                  <span className="truncate">{name}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      );
+    case "assistant":
+      return (
+        <MarkdownPreview
+          content={entry.text}
+          className="text-text-base break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+          codeBlockActions
+        />
+      );
+    case "thought":
+      return (
+        <details className="text-[12px] text-text-muted">
+          <summary className="flex items-center gap-1.5 cursor-pointer select-none hover:text-text-base">
+            <Brain size={12} />
+            Thinking
+          </summary>
+          <p className="mt-1 pl-5 whitespace-pre-wrap break-words">{entry.text}</p>
+        </details>
+      );
+    case "tool":
+      return (
+        <details className="group text-[12px]">
+          <summary className="flex items-center gap-2 cursor-pointer select-none text-text-muted hover:text-text-base">
+            <ToolStatusIcon status={entry.status} />
+            <span className="font-medium text-text-base">{entry.name}</span>
+            <span className="truncate font-mono">{entry.title}</span>
+          </summary>
+          {entry.output && (
+            <pre className="mt-1.5 ml-5 px-3 py-2 rounded-md border border-border-strong/40 bg-bg-input text-[11px] text-text-muted whitespace-pre-wrap break-words max-h-64 overflow-y-auto custom-scrollbar">
+              {entry.output}
+            </pre>
+          )}
+        </details>
+      );
+    case "notice":
+      return <p className={`text-[12px] ${entry.tone === "error" ? "text-danger" : "text-text-muted"}`}>{entry.text}</p>;
+  }
+}
+
+function ToolStatusIcon({ status }: { status: ToolEntryStatus }) {
+  switch (status) {
+    case "running":
+      return <Loader2 size={12} className="animate-spin text-text-muted shrink-0" />;
+    case "completed":
+      return <CircleCheck size={12} className="text-success shrink-0" />;
+    case "declined":
+      return <CircleSlash size={12} className="text-text-muted shrink-0" />;
+    case "failed":
+      return <CircleX size={12} className="text-danger shrink-0" />;
+  }
+}
+
+function PermissionCard({
+  permission,
+  onAnswer,
+}: {
+  permission: PendingPermission;
+  onAnswer: (optionId: string) => void;
+}) {
+  return (
+    <div className="rounded-xl border border-border-strong/60 bg-bg-input px-4 py-3 text-[12px] space-y-2.5 shadow-sm">
+      <p className="text-[13px] font-medium text-text-base">{permission.title}</p>
+      <pre className="font-mono text-[11px] text-text-base whitespace-pre-wrap break-words max-h-64 overflow-y-auto custom-scrollbar rounded-md bg-bg-base px-3 py-2">
+        {permission.detail}
+      </pre>
+      {permission.reason && (
+        <p className="text-[12px] text-text-muted">
+          <span className="font-medium">The agent says:</span> {permission.reason}
+        </p>
+      )}
+      {!permission.complete && (
+        <p className="text-[12px] text-danger">This action is too long to show in full, so it can only be denied.</p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        {answerableOptions(permission).map((option) => (
+          <button
+            key={option.id}
+            onClick={() => onAnswer(option.id)}
+            className={`px-3 py-1.5 rounded-md transition-colors ${
+              option.allows
+                ? "bg-brand hover:bg-brand-hover text-white"
+                : "border border-border-strong/40 text-text-base hover:bg-surface-hover"
+            }`}
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The agent's questions, one block each, with Submit and Skip. Submit is
+ * ready once every question has an answer.
+ */
+function QuestionCard({
+  pending,
+  onAnswer,
+}: {
+  pending: PendingQuestion;
+  onAnswer: (answers: Answers | null) => void;
+}) {
+  const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({});
+  const answers = draftAnswers(pending.questions, drafts);
+  const draftOf = (id: string): QuestionDraft => drafts[id] ?? { chosen: [], other: "" };
+  const update = (id: string, next: QuestionDraft) => setDrafts((prev) => ({ ...prev, [id]: next }));
+
+  return (
+    <div className="rounded-xl border border-warning/40 bg-bg-input px-4 py-3 text-[12px] space-y-4 shadow-sm">
+      <p className="flex items-center gap-1.5 text-[13px] font-medium text-text-base">
+        <CircleHelp size={14} className="text-warning shrink-0" />
+        {pending.questions.length === 1 ? "The agent has a question" : "The agent has some questions"}
+      </p>
+      {pending.questions.map((question) => {
+        const draft = draftOf(question.id);
+        return (
+          <fieldset key={question.id} className="space-y-2">
+            <legend className="text-[13px] text-text-base">
+              {question.header && <span className="mr-1.5 text-text-muted">{question.header}:</span>}
+              {question.question}
+            </legend>
+            {question.options.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {question.options.map((option) => {
+                  const picked = draft.chosen.includes(option.label);
+                  return (
+                    <button
+                      key={option.label}
+                      type="button"
+                      role={question.multiSelect ? "checkbox" : "radio"}
+                      aria-checked={picked}
+                      title={option.description ?? undefined}
+                      onClick={() => update(question.id, toggleChoice(question, draft, option.label))}
+                      className={`text-left px-3 py-1.5 rounded-md border transition-colors ${
+                        picked
+                          ? "border-brand bg-brand/15 text-text-base"
+                          : "border-border-strong/40 text-text-base hover:bg-surface-hover"
+                      }`}
+                    >
+                      <span className="block">{option.label}</span>
+                      {option.description && <span className="block text-[11px] text-text-muted">{option.description}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {question.allowOther && (
+              <input
+                type={question.secret ? "password" : "text"}
+                value={draft.other}
+                onChange={(e) => update(question.id, typeOther(question, draft, e.target.value))}
+                placeholder={question.options.length > 0 ? "Or type your own answer" : "Type your answer"}
+                aria-label={`Answer to: ${question.question}`}
+                autoComplete="off"
+                className="w-full px-3 py-1.5 rounded-md border border-border-strong/40 bg-bg-base text-[12px] text-text-base placeholder:text-text-muted focus:outline-none focus:border-brand"
+              />
+            )}
+            {question.multiSelect && <p className="text-[11px] text-text-muted">Pick one or more.</p>}
+          </fieldset>
+        );
+      })}
+      {pending.answerAsMessage && (
+        <p className="text-[11px] text-text-muted">Your answer is sent to the agent as your reply.</p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <button
+          onClick={() => answers && onAnswer(answers)}
+          disabled={answers === null}
+          className="px-3 py-1.5 rounded-md bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-40"
+        >
+          Submit
+        </button>
+        <button
+          onClick={() => onAnswer(null)}
+          className="px-3 py-1.5 rounded-md border border-border-strong/40 text-text-base hover:bg-surface-hover transition-colors"
+        >
+          Skip
+        </button>
+      </div>
+    </div>
+  );
+}

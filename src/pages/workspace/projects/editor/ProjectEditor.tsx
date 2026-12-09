@@ -12,6 +12,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import { handleExternalLinkClick } from "../../../../lib/externalLinks";
 import { useProjectNavLayout } from "../../../../lib/projectNavLayout";
+import { useProjectSweepFinished } from "../../../../lib/projectSweeps";
 import {
   loadProjectSummaries,
   projectLabelFor,
@@ -103,6 +104,8 @@ import { DocsFilesPanel } from "./panels/DocsFilesPanel";
 import { DocsLinksPanel } from "./panels/DocsLinksPanel";
 import { DocsNotesPanel } from "./panels/DocsNotesPanel";
 import { SummaryPanel } from "./panels/SummaryPanel";
+import { SessionsPanel } from "./panels/SessionsPanel";
+import { useAgentSessionsEnabled } from "../../../../lib/agentSessionsSetting";
 import { useProjectActivity } from "./useProjectActivity";
 import { AgentsPanel } from "./panels/AgentsPanel";
 import { SkillsPanel } from "./panels/SkillsPanel";
@@ -228,6 +231,8 @@ interface ProjectEditorProps {
   onNavigateToRule?: (ruleId: string) => void;
   /** Opens Library → Contexts, where contexts are created. */
   onNavigateToContexts?: () => void;
+  /** Shows the Workspace session pane, for opening a session from the Sessions tab. */
+  onShowAgentSessions?: () => void;
 }
 
 export function ProjectEditor({
@@ -254,6 +259,7 @@ export function ProjectEditor({
   onNavigateToCommand,
   onNavigateToRule,
   onNavigateToContexts,
+  onShowAgentSessions,
 }: ProjectEditorProps) {
   const { userId } = useCurrentUser();
   const { log, update } = useTaskLog();
@@ -616,10 +622,12 @@ export function ProjectEditor({
   const [availableRules, setAvailableRules] = useState<{ id: string; name: string }[]>([]);
 
   const navLayout = useProjectNavLayout();
+  // The Sessions tab lists Workspace agent sessions, so it follows the beta setting.
+  const agentSessionsEnabled = useAgentSessionsEnabled();
 
   // Tab navigation within a project
-  type ProjectTab = "summary" | "agents" | "commands" | "hooks" | "custom_agents" | "skills" | "mcp_servers" | "groups" | "profiles" | "contexts" | "project_file" | "rules" | "docs_files" | "docs_links" | "docs_notes" | "memory" | "activity" | "recommendations" | "tools" | "settings";
-  type ProjectGroup = "summary" | "project_file" | "rules" | "skills" | "mcp_servers" | "custom_agents" | "commands" | "hooks" | "contexts" | "configuration" | "documentation" | "memory" | "activity" | "insights";
+  type ProjectTab = "summary" | "sessions" | "agents" | "commands" | "hooks" | "custom_agents" | "skills" | "mcp_servers" | "groups" | "profiles" | "contexts" | "project_file" | "rules" | "docs_files" | "docs_links" | "docs_notes" | "memory" | "activity" | "recommendations" | "tools" | "settings";
+  type ProjectGroup = "summary" | "sessions" | "project_file" | "rules" | "skills" | "mcp_servers" | "custom_agents" | "commands" | "hooks" | "contexts" | "configuration" | "documentation" | "memory" | "activity" | "insights";
 
   const PROJECT_GROUPS: {
     id: ProjectGroup;
@@ -627,6 +635,7 @@ export function ProjectEditor({
     tabs: { id: ProjectTab; label: string }[];
   }[] = [
     { id: "summary", label: "Summary", tabs: [] },
+    { id: "sessions", label: "Sessions", tabs: [{ id: "sessions", label: "Sessions" }] },
     { id: "project_file", label: "Instructions", tabs: [{ id: "project_file", label: "Instructions" }] },
     { id: "rules", label: "Rules", tabs: [{ id: "rules", label: "Rules" }] },
     { id: "skills", label: "Skills", tabs: [{ id: "skills", label: "Skills" }] },
@@ -646,7 +655,7 @@ export function ProjectEditor({
     },
   ];
 
-  // Project controls — rendered in a secondary bar above the title area, right-aligned.
+  // Project controls: secondary views (Configuration, Insights, Activity, Memory) opened from the controls bar.
   const PROJECT_CONTROLS: {
     id: ProjectGroup;
     label: string;
@@ -667,6 +676,11 @@ export function ProjectEditor({
     { id: "activity", label: "Activity", tabs: [{ id: "activity", label: "Activity" }] },
     { id: "memory", label: "Memory", tabs: [{ id: "memory", label: "Memory" }] },
   ];
+
+  /** The primary nav groups, without Sessions while agents are turned off. */
+  const shownGroups = agentSessionsEnabled === true
+    ? PROJECT_GROUPS
+    : PROJECT_GROUPS.filter((g) => g.id !== "sessions");
 
   /** Derive the group for a given tab id */
   function groupForTab(tab: ProjectTab): ProjectGroup {
@@ -776,6 +790,34 @@ export function ProjectEditor({
       selectGroup(returnView.group);
     }
   }
+
+  /**
+   * True when a group with these tabs renders a sub-tab bar. The sub-tab bar
+   * and the secondary close button both use this rule, so a secondary view
+   * always has exactly one close button.
+   */
+  function showsSubTabBar(tabs: readonly { id: ProjectTab }[]): boolean {
+    return tabs.length > 1;
+  }
+
+  /** True when a secondary group has more than one sub-tab, so it renders a sub-tab bar. */
+  function secondaryGroupHasSubTabs(group: ProjectGroup): boolean {
+    const controls = PROJECT_CONTROLS.find((c) => c.id === group);
+    return controls !== undefined && showsSubTabBar(controls.tabs);
+  }
+
+  /** Close button for a secondary view. It sits at the end of the sub-tab bar, or in a thin bar of its own. */
+  const secondaryCloseButton = (
+    <button
+      type="button"
+      onClick={closeSecondaryView}
+      aria-label="Close and return to previous view"
+      title="Close"
+      className="p-1 text-text-muted hover:text-text-base transition-colors"
+    >
+      <X size={14} />
+    </button>
+  );
 
   const { selectedMemories, loadingMemories, memoriesLoadFailed, loadMemories } = useProjectMemories(selectedKey, setError);
 
@@ -994,10 +1036,16 @@ export function ProjectEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedKey]);
 
+  // Agents turned off while the Sessions tab is open: fall back to Summary.
+  useEffect(() => {
+    if (agentSessionsEnabled === false && projectGroup === "sessions") selectGroup("summary");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agentSessionsEnabled, projectGroup]);
+
   // After a project is selected via the router, switch to the requested tab.
   useEffect(() => {
     if (!initialProjectTab) return;
-    const validTabs = ["summary", "agents", "skills", "mcp_servers", "commands", "hooks", "custom_agents", "groups", "profiles", "contexts", "project_file", "rules", "memory", "activity", "recommendations", "settings"] as const;
+    const validTabs = ["summary", "sessions", "agents", "skills", "mcp_servers", "commands", "hooks", "custom_agents", "groups", "profiles", "contexts", "project_file", "rules", "memory", "activity", "recommendations", "settings"] as const;
     type ProjectTab = typeof validTabs[number];
     if (validTabs.includes(initialProjectTab as ProjectTab)) {
       selectTab(initialProjectTab as ProjectTab);
@@ -1638,6 +1686,14 @@ export function ProjectEditor({
       console.warn(`Could not refresh '${projectKey}' after a group change:`, err);
     }
   };
+
+  // A group save changes its members' profiles in a background update, after
+  // the save returns. Without this the editor keeps the old profiles and a
+  // later save would bring a left group's profiles back (VEL-603).
+  useProjectSweepFinished(() => {
+    if (isCreating || !selectedKey) return;
+    void refreshAfterGroupChange(selectedKey);
+  });
 
   /** A save took the list, so the attaches it holds are saved. A later one is not. */
   const noteContextsSaved = (contexts: string[] | undefined) => {
@@ -4202,25 +4258,19 @@ export function ProjectEditor({
 
             {/* Tab bar + content (hidden while in new-project setup) */}
             {!isCreating && <>
-            {/* When a secondary (controls bar) view is active, replace the primary tab strip
-                with a thin bar containing only the close button. */}
-            {activeToolName === null && isSecondaryGroup(projectGroup) && (
+            {/* A secondary (controls bar) view replaces the primary tab strip. When the view
+                has sub-tabs, the close button sits at the end of that sub-tab bar (VEL-503).
+                A single-tab view has no sub-tab bar, so it keeps a thin bar holding only the
+                close button. */}
+            {activeToolName === null && isSecondaryGroup(projectGroup) && !secondaryGroupHasSubTabs(projectGroup) && (
               <div className="flex items-center justify-end px-6 py-1 border-b border-border-strong/40 bg-bg-input/20 flex-shrink-0">
-                <button
-                  type="button"
-                  onClick={closeSecondaryView}
-                  aria-label="Close and return to previous view"
-                  title="Close"
-                  className="p-1 text-text-muted hover:text-text-base transition-colors"
-                >
-                  <X size={14} />
-                </button>
+                {secondaryCloseButton}
               </div>
             )}
             {/* Primary group tabs — hidden when a secondary (controls bar) view is active, or when using sidebar layout. */}
             {navLayout === "horizontal" && !(activeToolName === null && isSecondaryGroup(projectGroup)) && (
             <div className="flex flex-shrink-0 items-center gap-0 border-b border-border-strong/35 px-6">
-              {PROJECT_GROUPS.map((group) => (
+              {shownGroups.map((group) => (
                 <button
                   key={group.id}
                   onClick={() => selectGroup(group.id)}
@@ -4267,7 +4317,7 @@ export function ProjectEditor({
               const activeGroup =
                 PROJECT_GROUPS.find((g) => g.id === projectGroup) ??
                 PROJECT_CONTROLS.find((g) => g.id === projectGroup);
-              if (!activeGroup || activeGroup.tabs.length <= 1) return null;
+              if (!activeGroup || !showsSubTabBar(activeGroup.tabs)) return null;
               return (
                 <div className="flex flex-shrink-0 items-center gap-0 border-b border-border-strong/20 bg-bg-input/20 px-6">
                   {activeGroup.tabs.map((tab) => (
@@ -4286,6 +4336,9 @@ export function ProjectEditor({
                       )}
                     </button>
                   ))}
+                  {isSecondaryActive && (
+                    <div className="ml-auto flex items-center">{secondaryCloseButton}</div>
+                  )}
                 </div>
               );
             })()}
@@ -4486,6 +4539,15 @@ export function ProjectEditor({
                     availableAgents={availableAgents}
                     selectTab={selectTab}
                     updateField={updateField}
+                  />
+                )}
+
+                {/* ── Sessions tab ─────────────────────────────────────── */}
+                {projectTab === "sessions" && agentSessionsEnabled === true && project && selectedKey && (
+                  <SessionsPanel
+                    projectKey={selectedKey}
+                    projectName={project.name}
+                    onShowSessions={() => onShowAgentSessions?.()}
                   />
                 )}
 
@@ -4759,7 +4821,7 @@ export function ProjectEditor({
                   <div className="flex-1 flex min-h-0">
                     <aside className="w-[168px] flex-shrink-0 border-r border-border-strong/35 bg-bg-input/10 py-2 overflow-y-auto">
                       <nav className="flex flex-col gap-0.5 px-2">
-                        {PROJECT_GROUPS.map((group) => (
+                        {shownGroups.map((group) => (
                           <button
                             key={group.id}
                             onClick={() => selectGroup(group.id)}

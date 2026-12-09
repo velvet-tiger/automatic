@@ -10,6 +10,7 @@ import { AuthorSection, type AuthorDescriptor } from "../../components/AuthorPan
 import { TokenPill } from "../../components/TokenPill";
 import { AssetTable } from "../../components/AssetTable";
 import { AssetDrawer } from "../../components/AssetDrawer";
+import { DrawerSidePanes } from "../../components/DrawerSidePanes";
 import { BuiltInBadge, ReadOnlyBadge, LockCell } from "../../components/ProtectionBadge";
 import { useBulkSelection } from "../../lib/useBulkSelection";
 import { loadProjectSummaries, projectLabelFor, projectLabels, projectLabelText } from "../../lib/projectIdentity";
@@ -771,7 +772,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
             />
           )}
 
-          {/* Body — flex column so the projects panel is always pinned at the bottom */}
+          {/* Body. The "Used in" panel sits beside the content when wide, and under it when narrow. */}
           <div className="flex-1 min-h-0 flex flex-col">
             {isEditing ? (
               <LineNumberedTextarea
@@ -781,7 +782,86 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                 placeholder="Write your rule content here in Markdown. Rules are reusable content blocks that can be appended to project instruction files..."
               />
             ) : (
-              <>
+              <DrawerSidePanes
+                panes={
+                  !isCreating && referencingProjects.length > 0 ? (
+                    <div className="px-6 py-4 @[1024px]:px-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                        <div className="flex items-center gap-2">
+                          <FolderGit2 size={13} className="text-text-muted" />
+                          <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
+                            Used in {referencingProjects.length} {referencingProjects.length === 1 ? "project" : "projects"}
+                          </span>
+                        </div>
+                        {syncAllState === "synced" ? (
+                          <span className="flex items-center gap-1.5 px-3 py-1 text-[11px] font-medium text-success">
+                            In sync
+                          </span>
+                        ) : (
+                          <button
+                            onClick={handleSyncAll}
+                            disabled={syncAllState === "syncing"}
+                            className={`flex items-center gap-1.5 px-3 py-1 rounded text-[11px] font-medium transition-colors ${
+                              syncAllState === "error"
+                                ? "text-danger bg-danger/10"
+                                : syncAllState === "needs-sync"
+                                ? "text-warning bg-warning/10 hover:bg-warning/20"
+                                : "text-text-muted hover:text-text-base hover:bg-bg-sidebar"
+                            } disabled:opacity-50 disabled:cursor-not-allowed`}
+                            title="Push this rule's latest content to all referencing projects"
+                          >
+                            <RefreshCw size={11} className={syncAllState === "syncing" ? "animate-spin" : ""} />
+                            {syncAllState === "error" ? "Some failed" : "Update all"}
+                          </button>
+                        )}
+                      </div>
+                      {/* Max 3 rows visible; scrollable if more */}
+                      <ul className="space-y-1.5 max-h-[108px] overflow-y-auto custom-scrollbar">
+                        {referencingProjects.map(({ key: projectKey, name: projectName }) => {
+                          const state = projectSyncState[projectKey] ?? "needs-sync";
+                          const label = projectLabelFor(labels, projectKey, projectName);
+                          return (
+                            <li key={projectKey} className="flex items-center justify-between gap-3 py-1">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <div className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
+                                  state === "synced"
+                                    ? "bg-success"
+                                    : state === "error"
+                                    ? "bg-danger"
+                                    : state === "read-only"
+                                    ? "bg-text-muted/40"
+                                    : "bg-warning"
+                                }`} />
+                                <ProjectNameLabel label={label} className="text-[13px] text-text-base truncate" />
+                              </div>
+                              {state === "read-only" && (
+                                <span className="text-[11px] text-text-muted flex-shrink-0">Read only</span>
+                              )}
+                              {state !== "synced" && state !== "read-only" && (
+                                <button
+                                  onClick={() => handleSyncProject(projectKey, projectName)}
+                                  disabled={state === "syncing"}
+                                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium transition-colors flex-shrink-0 ${
+                                    state === "error"
+                                      ? "text-danger bg-danger/10"
+                                      : state === "needs-sync"
+                                      ? "text-warning bg-warning/10 hover:bg-warning/20"
+                                      : "text-text-muted hover:text-text-base hover:bg-bg-sidebar"
+                                  } disabled:opacity-50 disabled:cursor-not-allowed`}
+                                  title={`Push rule to ${projectLabelText(label)}`}
+                                >
+                                  <RefreshCw size={10} className={state === "syncing" ? "animate-spin" : ""} />
+                                  {state === "error" ? "Failed" : "Update"}
+                                </button>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  ) : null
+                }
+              >
                 {/* Scrollable content area */}
                 <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
                   {/* Author section */}
@@ -800,85 +880,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                     {ruleContent || <span className="text-text-muted italic">This rule is empty. Click edit to add content.</span>}
                   </div>
                 </div>
-
-                {/* Used by projects panel — pinned at bottom, always visible */}
-                {!isCreating && referencingProjects.length > 0 && (
-                  <div className="flex-shrink-0 border-t border-border-strong/40 px-6 py-4 bg-bg-input/30">
-                    <div className="flex items-center justify-between mb-3">
-                      <div className="flex items-center gap-2">
-                        <FolderGit2 size={13} className="text-text-muted" />
-                        <span className="text-[11px] font-semibold text-text-muted tracking-wider uppercase">
-                          Used in {referencingProjects.length} {referencingProjects.length === 1 ? "project" : "projects"}
-                        </span>
-                      </div>
-                      {syncAllState === "synced" ? (
-                        <span className="flex items-center gap-1.5 px-3 py-1 text-[11px] font-medium text-success">
-                          In sync
-                        </span>
-                      ) : (
-                        <button
-                          onClick={handleSyncAll}
-                          disabled={syncAllState === "syncing"}
-                          className={`flex items-center gap-1.5 px-3 py-1 rounded text-[11px] font-medium transition-colors ${
-                            syncAllState === "error"
-                              ? "text-danger bg-danger/10"
-                              : syncAllState === "needs-sync"
-                              ? "text-warning bg-warning/10 hover:bg-warning/20"
-                              : "text-text-muted hover:text-text-base hover:bg-bg-sidebar"
-                          } disabled:opacity-50 disabled:cursor-not-allowed`}
-                          title="Push this rule's latest content to all referencing projects"
-                        >
-                          <RefreshCw size={11} className={syncAllState === "syncing" ? "animate-spin" : ""} />
-                          {syncAllState === "error" ? "Some failed" : "Update all"}
-                        </button>
-                      )}
-                    </div>
-                    {/* Max 3 rows visible; scrollable if more */}
-                    <ul className="space-y-1.5 max-h-[108px] overflow-y-auto custom-scrollbar">
-                      {referencingProjects.map(({ key: projectKey, name: projectName }) => {
-                        const state = projectSyncState[projectKey] ?? "needs-sync";
-                        const label = projectLabelFor(labels, projectKey, projectName);
-                        return (
-                          <li key={projectKey} className="flex items-center justify-between gap-3 py-1">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <div className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
-                                state === "synced"
-                                  ? "bg-success"
-                                  : state === "error"
-                                  ? "bg-danger"
-                                  : state === "read-only"
-                                  ? "bg-text-muted/40"
-                                  : "bg-warning"
-                              }`} />
-                              <ProjectNameLabel label={label} className="text-[13px] text-text-base truncate" />
-                            </div>
-                            {state === "read-only" && (
-                              <span className="text-[11px] text-text-muted flex-shrink-0">Read only</span>
-                            )}
-                            {state !== "synced" && state !== "read-only" && (
-                              <button
-                                onClick={() => handleSyncProject(projectKey, projectName)}
-                                disabled={state === "syncing"}
-                                className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium transition-colors flex-shrink-0 ${
-                                  state === "error"
-                                    ? "text-danger bg-danger/10"
-                                    : state === "needs-sync"
-                                    ? "text-warning bg-warning/10 hover:bg-warning/20"
-                                    : "text-text-muted hover:text-text-base hover:bg-bg-sidebar"
-                                } disabled:opacity-50 disabled:cursor-not-allowed`}
-                                title={`Push rule to ${projectLabelText(label)}`}
-                              >
-                                <RefreshCw size={10} className={state === "syncing" ? "animate-spin" : ""} />
-                                {state === "error" ? "Failed" : "Update"}
-                              </button>
-                            )}
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </div>
-                )}
-              </>
+              </DrawerSidePanes>
             )}
           </div>
         </div>

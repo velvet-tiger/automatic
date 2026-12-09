@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AgentIcon } from "../../../../components/AgentIcon";
 import {
-  AlertCircle, ChevronDown, FolderOpen, FolderSearch, Layers, LayoutGrid, Plus, RefreshCw, Search, Table2,
+  AlertCircle, ChevronDown, FolderOpen, FolderSearch, Layers, LayoutGrid, Plus, RefreshCw, Search, Settings, Table2,
 } from "lucide-react";
 import { isCheckFailed, isDrifted, isInSync, relativeTime } from "../helpers";
 import type { Project, ProjectDriftState, ProjectSummary } from "../types";
@@ -16,6 +16,13 @@ import {
   type ProjectLabel,
 } from "../../../../lib/projectIdentity";
 import { ProjectNameLabel } from "../../../../components/ProjectNameLabel";
+import {
+  TOOLBAR_FIELD,
+  TOOLBAR_ICON_SIZE,
+  TOOLBAR_SEGMENTED_GROUP,
+  toolbarButton,
+  toolbarSegment,
+} from "./toolbar";
 
 /** One section in the grouped projects view (a named group, or ungrouped). */
 interface ProjectGroupSection {
@@ -41,8 +48,16 @@ interface ProjectsOverviewProps {
   onFindProjects?: () => void;
   onSyncAll?: () => void;
   syncAllStatus?: "idle" | "syncing";
+  /** Checks every project for drift now, ignoring the 5-minute throttle. */
+  onRefreshChecks?: () => void;
+  /** True while a check of every project runs. */
+  checksRunning?: boolean;
+  /** Epoch milliseconds when the last check of every project finished, or null. */
+  lastCheckedAt?: number | null;
   /** When set, only show projects belonging to this group. */
   filterGroup?: string | null;
+  /** Opens a project group's settings page. Shown as a button when a group is selected (VEL-507). */
+  onOpenGroupSettings?: (groupName: string) => void;
 }
 
 /** Read-only on this machine, on its own or through a read-only parent folder. */
@@ -199,9 +214,21 @@ interface ProjectsHealthBarProps {
   driftByProject: Record<string, ProjectDriftState>;
   /** Optional label shown on the left (group name or "Projects"). */
   label?: string;
+  /** Runs the check now. The Refresh button is hidden without it. */
+  onRefresh?: () => void;
+  refreshing?: boolean;
+  lastCheckedAt?: number | null;
 }
 
-function ProjectsHealthBar({ projects, projectDetails, driftByProject, label }: ProjectsHealthBarProps) {
+function ProjectsHealthBar({
+  projects,
+  projectDetails,
+  driftByProject,
+  label,
+  onRefresh,
+  refreshing = false,
+  lastCheckedAt = null,
+}: ProjectsHealthBarProps) {
   if (projects.length === 0) return null;
 
   const total = projects.length;
@@ -269,6 +296,22 @@ function ProjectsHealthBar({ projects, projectDetails, driftByProject, label }: 
           <span>{total - fullyConfigured} unconfigured</span>
         )}
       </div>
+
+      {onRefresh && (
+        <button
+          onClick={onRefresh}
+          disabled={refreshing}
+          title={
+            lastCheckedAt === null
+              ? "Check every project for changes now"
+              : `Last checked at ${new Date(lastCheckedAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}. Check every project for changes now.`
+          }
+          className={`${toolbarButton()} ml-auto`}
+        >
+          <RefreshCw size={TOOLBAR_ICON_SIZE} className={refreshing ? "animate-spin" : ""} />
+          {refreshing ? "Checking…" : "Refresh"}
+        </button>
+      )}
     </div>
   );
 }
@@ -320,7 +363,7 @@ function GroupSectionHeader({
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-export function ProjectsOverview({ projects, summaries, projectsLoading, projectDetails, driftByProject, onSelect, onCreate, onFindProjects, onSyncAll, syncAllStatus, filterGroup = null }: ProjectsOverviewProps) {
+export function ProjectsOverview({ projects, summaries, projectsLoading, projectDetails, driftByProject, onSelect, onCreate, onFindProjects, onSyncAll, syncAllStatus, onRefreshChecks, checksRunning = false, lastCheckedAt = null, filterGroup = null, onOpenGroupSettings }: ProjectsOverviewProps) {
   const nameByKey = new Map(summaries.map((s) => [projectKeyOf(s), s.name] as const));
   const displayName = (key: string): string => nameByKey.get(key) ?? key;
   const labels = useMemo(() => projectLabels(summaries), [summaries]);
@@ -627,45 +670,49 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
     <div className="flex-1 h-full overflow-y-auto custom-scrollbar bg-bg-base">
       {/* Top bar */}
       <div className="px-6 py-3 border-b border-border-strong/40 flex items-center justify-between bg-bg-base/50 flex-shrink-0">
-        <span className="text-[13px] font-semibold text-text-muted tracking-wide uppercase">
-          {filterGroup === "__ungrouped__" ? "Other Projects" : filterGroup ? filterGroup : "Projects"}
-        </span>
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate text-[13px] font-semibold text-text-muted tracking-wide uppercase">
+            {filterGroup === "__ungrouped__" ? "Other Projects" : filterGroup ? filterGroup : "Projects"}
+          </span>
+          {/* "__ungrouped__" is the Other Projects view, not a group, so it has no settings. */}
+          {onOpenGroupSettings && filterGroup && filterGroup !== "__ungrouped__" && (
+            <button
+              onClick={() => onOpenGroupSettings(filterGroup)}
+              title={`Open the settings for ${filterGroup}`}
+              className={toolbarButton()}
+            >
+              <Settings size={TOOLBAR_ICON_SIZE} /> Group Settings
+            </button>
+          )}
+        </div>
         <div className="flex items-center gap-2">
           <div className="relative">
-            <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-text-muted" />
+            <Search size={TOOLBAR_ICON_SIZE} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-text-muted" />
             <input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search projects"
-              className="h-7 w-44 rounded-md border border-border-strong/50 bg-bg-input pl-7 pr-2 text-[12px] text-text-base placeholder:text-text-muted focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60"
+              className={`${TOOLBAR_FIELD} w-44 pl-7 pr-2`}
             />
           </div>
-          <div className="flex items-center rounded-md border border-border-strong/50 bg-bg-input p-0.5" role="group" aria-label="Project view mode">
+          <div className={TOOLBAR_SEGMENTED_GROUP} role="group" aria-label="Project view mode">
             <button
               onClick={() => selectViewMode("grid")}
               aria-label="Card view"
               aria-pressed={viewMode === "grid"}
               title="Card view"
-              className={`flex h-6 w-6 items-center justify-center rounded transition-colors ${
-                viewMode === "grid"
-                  ? "bg-brand/15 text-brand"
-                  : "text-text-muted hover:text-text-base"
-              }`}
+              className={toolbarSegment(viewMode === "grid")}
             >
-              <LayoutGrid size={13} />
+              <LayoutGrid size={TOOLBAR_ICON_SIZE} />
             </button>
             <button
               onClick={() => selectViewMode("table")}
               aria-label="Table view"
               aria-pressed={viewMode === "table"}
               title="Table view"
-              className={`flex h-6 w-6 items-center justify-center rounded transition-colors ${
-                viewMode === "table"
-                  ? "bg-brand/15 text-brand"
-                  : "text-text-muted hover:text-text-base"
-              }`}
+              className={toolbarSegment(viewMode === "table")}
             >
-              <Table2 size={13} />
+              <Table2 size={TOOLBAR_ICON_SIZE} />
             </button>
           </div>
           {!filterGroup && (
@@ -673,13 +720,9 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
               onClick={toggleShowGroups}
               aria-pressed={showGroups}
               title={showGroups ? "Show all projects in one list" : "Group projects by Project Group"}
-              className={`flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[12px] font-medium transition-colors ${
-                showGroups
-                  ? "border-brand/40 bg-brand/15 text-brand"
-                  : "border-border-strong/50 bg-bg-input text-text-muted hover:text-text-base"
-              }`}
+              className={toolbarButton(showGroups ? "active" : "default")}
             >
-              <Layers size={12} />
+              <Layers size={TOOLBAR_ICON_SIZE} />
               Show Groups
             </button>
           )}
@@ -687,7 +730,7 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
             <select
               value={sortOrder}
               onChange={(e) => setSortOrder(e.target.value as "alphabetical" | "created" | "updated" | "last_activity")}
-              className="h-7 min-w-[120px] appearance-none rounded-md border border-border-strong/50 bg-bg-input px-2.5 pr-7 text-[12px] text-text-base shadow-none focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60"
+              className={`${TOOLBAR_FIELD} min-w-[120px] appearance-none px-2.5 pr-7 shadow-none`}
               aria-label="Sort projects"
             >
               <option value="alphabetical">Alphabetical</option>
@@ -696,7 +739,7 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
               <option value="last_activity">Last Activity</option>
             </select>
             <ChevronDown
-              size={12}
+              size={TOOLBAR_ICON_SIZE}
               className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-text-muted"
             />
           </div>
@@ -704,25 +747,19 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
             <button
               onClick={onSyncAll}
               disabled={syncAllStatus === "syncing"}
-              className="flex h-7 items-center gap-1.5 rounded-md border border-border-strong/50 bg-transparent px-3 text-[12px] font-medium text-text-muted transition-colors hover:bg-bg-input hover:text-text-base disabled:cursor-not-allowed disabled:opacity-60"
+              className={toolbarButton()}
             >
-              <RefreshCw size={12} className={syncAllStatus === "syncing" ? "animate-spin" : ""} />
+              <RefreshCw size={TOOLBAR_ICON_SIZE} className={syncAllStatus === "syncing" ? "animate-spin" : ""} />
               {syncAllStatus === "syncing" ? "Syncing…" : "Sync all"}
             </button>
           )}
           {onFindProjects && (
-            <button
-              onClick={onFindProjects}
-              className="flex h-7 items-center gap-1.5 rounded-md border border-border-strong/50 bg-transparent px-3 text-[12px] font-medium text-text-muted transition-colors hover:bg-bg-input hover:text-text-base"
-            >
-              <FolderSearch size={12} /> Find Projects
+            <button onClick={onFindProjects} className={toolbarButton()}>
+              <FolderSearch size={TOOLBAR_ICON_SIZE} /> Find Projects
             </button>
           )}
-          <button
-            onClick={onCreate}
-            className="flex h-7 items-center gap-1.5 rounded bg-brand px-3 text-[12px] font-medium text-white shadow-sm transition-colors hover:bg-brand-hover"
-          >
-            <Plus size={12} /> Add Project
+          <button onClick={onCreate} className={toolbarButton("primary")}>
+            <Plus size={TOOLBAR_ICON_SIZE} /> Add Project
           </button>
         </div>
       </div>
@@ -734,6 +771,9 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
           projectDetails={projectDetails}
           driftByProject={driftByProject}
           label={filterGroup === "__ungrouped__" ? "Other Projects" : filterGroup ? filterGroup : "Projects"}
+          onRefresh={onRefreshChecks}
+          refreshing={checksRunning}
+          lastCheckedAt={lastCheckedAt}
         />
       )}
 
