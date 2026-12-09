@@ -464,7 +464,7 @@ function QuestionCard({
               {question.question}
             </legend>
             {question.options.length > 0 && (
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-col gap-2">
                 {question.options.map((option) => {
                   const picked = draft.chosen.includes(option.label);
                   return (
@@ -475,7 +475,7 @@ function QuestionCard({
                       aria-checked={picked}
                       title={option.description ?? undefined}
                       onClick={() => update(question.id, toggleChoice(question, draft, option.label))}
-                      className={`text-left px-3 py-1.5 rounded-md border transition-colors ${
+                      className={`w-full text-left px-3 py-1.5 rounded-md border transition-colors ${
                         picked
                           ? "border-brand bg-brand/15 text-text-base"
                           : "border-border-strong/40 text-text-base hover:bg-surface-hover"
