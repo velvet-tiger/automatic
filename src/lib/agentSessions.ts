@@ -978,7 +978,33 @@ export function saveVerbosity(verbosity: Verbosity): void {
   }
 }
 
-const CONTEXT_RESEND_CONFIRM_KEY = "automatic.agentSessions.contextResendConfirmOff";
+const DETAILS_SIDEBAR_KEY = "automatic.agentSessions.detailsSidebarOpen";
+
+/** Whether the session's right sidebar was left open. Closed by default. */
+export function savedDetailsSidebarOpen(): boolean {
+  try {
+    const raw = localStorage.getItem(DETAILS_SIDEBAR_KEY);
+    if (raw !== null && raw !== "true" && raw !== "false") {
+      console.warn("[agent-sessions] ignored an unknown saved sidebar state", raw);
+    }
+    return raw === "true";
+  } catch (e: unknown) {
+    // Storage can be unavailable. Closed is the default, so nothing is lost.
+    console.warn("[agent-sessions] could not read the saved sidebar state", e);
+    return false;
+  }
+}
+
+/** Remember whether the session's right sidebar is open, for every session. */
+export function saveDetailsSidebarOpen(open: boolean): void {
+  try {
+    localStorage.setItem(DETAILS_SIDEBAR_KEY, String(open));
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not save the sidebar state", e);
+  }
+}
+
+const CONTEXT_RESEND_CONFIRM_KEY ="automatic.agentSessions.contextResendConfirmOff";
 
 /**
  * Whether to ask before a change that sends the whole conversation again:

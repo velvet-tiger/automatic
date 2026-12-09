@@ -13,6 +13,7 @@ import {
   severityOf,
   severityTextClass,
   type ContextUsage,
+  type UsageLimit,
   type SessionUsage,
   type UsageSeverity,
 } from "../../../lib/agentSessions";
@@ -45,7 +46,7 @@ export default function UsageBars({ usage, selectedModel }: { usage: SessionUsag
     };
   }, [open]);
 
-  const limits = usage?.limits.filter((limit) => limitApplies(limit, selectedModel)) ?? [];
+  const limits = usage ? appliedLimits(usage, selectedModel) : [];
   if (!usage || (limits.length === 0 && !usage.context)) return null;
   const context = usage.context ? contextPercent(usage.context) : null;
   const now = new Date();
@@ -78,38 +79,57 @@ export default function UsageBars({ usage, selectedModel }: { usage: SessionUsag
           aria-label="Plan limits and context use"
           className="absolute right-0 bottom-full mb-1 z-50 w-[320px] rounded-md bg-bg-input border border-border-strong/40 shadow-lg p-3 text-[12px]"
         >
-          {usage.plan && <p className="text-text-base mb-2">{usage.plan} plan</p>}
-          <ul className="space-y-1.5">
-            {limits.map((limit) => {
-              const pace = paceReading(limit, now);
-              return (
-                <li key={limit.label}>
-                  <div className="flex items-baseline justify-between gap-3">
-                    <span className="text-text-base truncate">{limit.label}</span>
-                    <span className={`shrink-0 text-right ${severityTextClass(limit.severity) || "text-text-muted"}`}>
-                      {Math.round(limit.percent)}% used
-                      {limit.resetsAt !== null ? ` · resets ${resetLabel(limit.resetsAt)}` : ""}
-                    </span>
-                  </div>
-                  {pace !== null && <p className="text-right text-text-muted">{paceLabel(pace)}</p>}
-                </li>
-              );
-            })}
-          </ul>
-          {usage.context && (
-            <div className={limits.length > 0 ? "mt-2 pt-2 border-t border-border-strong/40" : ""}>
-              <div className="flex items-baseline justify-between gap-3">
-                <span className="text-text-base">Context</span>
-                <span className="text-text-muted text-right">
-                  {usage.context.usedTokens.toLocaleString()} of {usage.context.maxTokens.toLocaleString()} tokens
-                </span>
-              </div>
-              <ContextBreakdown context={usage.context} />
-            </div>
-          )}
+          <UsageDetails usage={usage} limits={limits} now={now} />
         </div>
       )}
     </div>
+  );
+}
+
+/** The limits that apply while `selectedModel` is selected. */
+export function appliedLimits(usage: SessionUsage, selectedModel: string | null): UsageLimit[] {
+  return usage.limits.filter((limit) => limitApplies(limit, selectedModel));
+}
+
+/**
+ * The full plan and context reading: the plan, each limit with its reset
+ * time and pace, and the context tokens with what fills them. The usage
+ * popover and the session's right sidebar both show it. `limits` are the
+ * ones that apply to the selected model.
+ */
+export function UsageDetails({ usage, limits, now }: { usage: SessionUsage; limits: UsageLimit[]; now: Date }) {
+  return (
+    <>
+      {usage.plan && <p className="text-text-base mb-2">{usage.plan} plan</p>}
+      <ul className="space-y-1.5">
+        {limits.map((limit) => {
+          const pace = paceReading(limit, now);
+          return (
+            <li key={limit.label}>
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="text-text-base truncate">{limit.label}</span>
+                <span className={`shrink-0 text-right ${severityTextClass(limit.severity) || "text-text-muted"}`}>
+                  {Math.round(limit.percent)}% used
+                  {limit.resetsAt !== null ? ` · resets ${resetLabel(limit.resetsAt)}` : ""}
+                </span>
+              </div>
+              {pace !== null && <p className="text-right text-text-muted">{paceLabel(pace)}</p>}
+            </li>
+          );
+        })}
+      </ul>
+      {usage.context && (
+        <div className={limits.length > 0 ? "mt-2 pt-2 border-t border-border-strong/40" : ""}>
+          <div className="flex items-baseline justify-between gap-3">
+            <span className="text-text-base">Context</span>
+            <span className="text-text-muted text-right">
+              {usage.context.usedTokens.toLocaleString()} of {usage.context.maxTokens.toLocaleString()} tokens
+            </span>
+          </div>
+          <ContextBreakdown context={usage.context} />
+        </div>
+      )}
+    </>
   );
 }
 
