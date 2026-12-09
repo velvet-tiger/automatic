@@ -10,6 +10,7 @@ import {
   Folder,
   GitBranch,
   Loader2,
+  PanelRight,
   Play,
 } from "lucide-react";
 import { MarkdownPreview } from "../../../components/MarkdownPreview";
@@ -28,6 +29,8 @@ import {
   isEntryVisible,
   providerLabel,
   saveLastDefaultModel,
+  savedDetailsSidebarOpen,
+  saveDetailsSidebarOpen,
   savedVerbosity,
   saveVerbosity,
   type AgentId,
@@ -46,6 +49,7 @@ import { addAttachments, type ComposerAttachment } from "./attachments";
 import Composer, { DropOverlay, FooterLabel, FooterSelect } from "./Composer";
 import { confirmContextResend } from "./confirmContextResend";
 import ModeSelect from "./ModeSelect";
+import SessionSidebar from "./SessionSidebar";
 import UsageBars from "./UsageBars";
 import VerbositySelect from "./VerbositySelect";
 import { useFileDrop } from "./useFileDrop";
@@ -54,7 +58,8 @@ import { useFileDrop } from "./useFileDrop";
  * One session, laid out like Claude Code: a slim title line, the
  * conversation, open permission requests, and the message box at the
  * bottom. A session that is not running can be resumed. Files dropped on
- * a running session are attached to the next message.
+ * a running session are attached to the next message. A toggle in the
+ * title line opens a right sidebar with the session's usage.
  */
 export default function SessionPanel({
   session,
@@ -101,6 +106,7 @@ export default function SessionPanel({
   const dropZone = useRef<HTMLDivElement>(null);
   const [resuming, setResuming] = useState(false);
   const [verbosity, setVerbosity] = useState<Verbosity>(savedVerbosity);
+  const [sidebarOpen, setSidebarOpen] = useState(savedDetailsSidebarOpen);
   const conversationRef = useRef<HTMLDivElement>(null);
   const running = session.running && !view.exited;
   const attach = (paths: string[]) => setAttachments((current) => addAttachments(current, paths));
@@ -151,6 +157,12 @@ export default function SessionPanel({
     el?.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, [view.entries, view.permissions, view.questions, view.turnActive]);
 
+  const toggleSidebar = () => {
+    const next = !sidebarOpen;
+    setSidebarOpen(next);
+    saveDetailsSidebarOpen(next);
+  };
+
   const pickVerbosity = (next: Verbosity) => {
     setVerbosity(next);
     saveVerbosity(next);
@@ -176,136 +188,151 @@ export default function SessionPanel({
     turnRunning && view.permissions.length === 0 && view.questions.length === 0 && last?.kind !== "assistant";
 
   return (
-    <div ref={dropZone} className="relative flex-1 flex flex-col min-w-0">
-      <DropOverlay active={dragOver} />
-      {/* ── Title line ── */}
-      <div className="px-5 py-2 flex items-center gap-2 shrink-0 text-[13px]">
-        {running && <span className="text-success text-[10px]">●</span>}
-        <span className="truncate font-medium text-text-base">{session.title ?? "New session"}</span>
-        {session.worktreeBranch && (
-          <span
-            className="flex items-center gap-1 min-w-0 shrink text-[11px] text-text-muted font-mono"
-            title={`Worktree: ${session.folder}`}
-          >
-            <GitBranch size={11} className="shrink-0" />
-            <span className="truncate">{session.worktreeBranch}</span>
-          </span>
-        )}
-        <div className="ml-auto shrink-0">
-          {!running && session.agentSessionId && (
-            <button
-              onClick={() => {
-                setResuming(true);
-                void onResume().finally(() => setResuming(false));
-              }}
-              disabled={resuming}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-40"
+    <div className="flex-1 flex min-w-0">
+      <div ref={dropZone} className="relative flex-1 flex flex-col min-w-0">
+        <DropOverlay active={dragOver} />
+        {/* ── Title line ── */}
+        <div className="px-5 py-2 flex items-center gap-2 shrink-0 text-[13px]">
+          {running && <span className="text-success text-[10px]">●</span>}
+          <span className="truncate font-medium text-text-base">{session.title ?? "New session"}</span>
+          {session.worktreeBranch && (
+            <span
+              className="flex items-center gap-1 min-w-0 shrink text-[11px] text-text-muted font-mono"
+              title={`Worktree: ${session.folder}`}
             >
-              {resuming ? <Loader2 size={11} className="animate-spin" /> : <Play size={11} />}
-              Resume
+              <GitBranch size={11} className="shrink-0" />
+              <span className="truncate">{session.worktreeBranch}</span>
+            </span>
+          )}
+          <div className="ml-auto shrink-0 flex items-center gap-1">
+            {!running && session.agentSessionId && (
+              <button
+                onClick={() => {
+                  setResuming(true);
+                  void onResume().finally(() => setResuming(false));
+                }}
+                disabled={resuming}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-40"
+              >
+                {resuming ? <Loader2 size={11} className="animate-spin" /> : <Play size={11} />}
+                Resume
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              aria-pressed={sidebarOpen}
+              aria-label={sidebarOpen ? "Hide session details" : "Show session details"}
+              title={sidebarOpen ? "Hide session details" : "Show session details"}
+              className={`flex items-center justify-center w-[26px] h-[26px] rounded-md transition-colors hover:bg-surface-hover hover:text-text-base ${
+                sidebarOpen ? "text-text-base" : "text-text-muted"
+              }`}
+            >
+              <PanelRight size={14} />
             </button>
-          )}
+          </div>
         </div>
-      </div>
 
-      {/* ── Conversation ── */}
-      {/* The app body is select-none, so the conversation opts back in. */}
-      <div ref={conversationRef} className="flex-1 overflow-y-auto custom-scrollbar select-text">
-        <div className="max-w-[760px] mx-auto px-6 py-4 space-y-4">
-          {loading && (
-            <p className="flex items-center gap-2 text-[12px] text-text-muted">
-              <Loader2 size={12} className="animate-spin" />
-              Loading the conversation
-            </p>
-          )}
-          {/* Keys stay the full-list index, so changing the verbosity keeps
-              each open or closed block with its own entry. */}
-          {view.entries.map((entry, i) => isEntryVisible(entry, verbosity) && <Entry key={i} entry={entry} />)}
-          {view.permissions.map((permission) => (
-            <PermissionCard
-              key={permission.requestId}
-              permission={permission}
-              onAnswer={(optionId) => onAnswer(permission.requestId, optionId)}
-            />
-          ))}
-          {view.questions.map((pending) => (
-            <QuestionCard
-              key={pending.requestId}
-              pending={pending}
-              onAnswer={(answers) => onAnswerQuestion(pending.requestId, answers)}
-            />
-          ))}
-          {working && (
-            <p className="flex items-center gap-2 text-[13px] text-text-muted">
-              <Loader2 size={13} className="animate-spin" />
-              Working
-            </p>
-          )}
-          {error && (
-            <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
-              <AlertCircle size={14} className="mt-0.5 shrink-0" />
-              <span className="break-words">{error}</span>
-            </div>
-          )}
+        {/* ── Conversation ── */}
+        {/* The app body is select-none, so the conversation opts back in. */}
+        <div ref={conversationRef} className="flex-1 overflow-y-auto custom-scrollbar select-text">
+          <div className="max-w-[760px] mx-auto px-6 py-4 space-y-4">
+            {loading && (
+              <p className="flex items-center gap-2 text-[12px] text-text-muted">
+                <Loader2 size={12} className="animate-spin" />
+                Loading the conversation
+              </p>
+            )}
+            {/* Keys stay the full-list index, so changing the verbosity keeps
+                each open or closed block with its own entry. */}
+            {view.entries.map((entry, i) => isEntryVisible(entry, verbosity) && <Entry key={i} entry={entry} />)}
+            {view.permissions.map((permission) => (
+              <PermissionCard
+                key={permission.requestId}
+                permission={permission}
+                onAnswer={(optionId) => onAnswer(permission.requestId, optionId)}
+              />
+            ))}
+            {view.questions.map((pending) => (
+              <QuestionCard
+                key={pending.requestId}
+                pending={pending}
+                onAnswer={(answers) => onAnswerQuestion(pending.requestId, answers)}
+              />
+            ))}
+            {working && (
+              <p className="flex items-center gap-2 text-[13px] text-text-muted">
+                <Loader2 size={13} className="animate-spin" />
+                Working
+              </p>
+            )}
+            {error && (
+              <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
+                <AlertCircle size={14} className="mt-0.5 shrink-0" />
+                <span className="break-words">{error}</span>
+              </div>
+            )}
+          </div>
         </div>
-      </div>
 
-      {/* ── Message box ── */}
-      <div className="px-6 pb-5 pt-1 shrink-0">
-        <div className="max-w-[760px] mx-auto">
-          {running && <UsageBars usage={view.usage} selectedModel={selectedModel} />}
-          <Composer
-            value={input}
-            onChange={setInput}
-            onSubmit={send}
-            disabled={!running}
-            canSend={running && !view.turnActive}
-            attachments={attachments}
-            onAttach={running ? attach : undefined}
-            onRemoveAttachment={(path) => setAttachments((current) => current.filter((a) => a.path !== path))}
-            onStop={turnRunning ? onCancel : undefined}
-            placeholder={
-              running
-                ? "Reply to the agent"
-                : session.agentSessionId
-                  ? "This session has ended. Resume it to continue."
-                  : "This session has ended."
-            }
-            left={<FooterLabel icon={<Folder size={13} className="shrink-0" />}>{projectName}</FooterLabel>}
-            right={
-              <>
-                <VerbositySelect value={verbosity} onChange={pickVerbosity} />
-                <ModeSelect
-                  value={mode}
-                  onChange={onSetMode}
-                  disabled={!running}
-                  confirmed={session.permissionMode === "allowAll"}
-                />
-                {agentOptions.length > 1 ? (
-                  <FooterSelect
-                    label="Agent"
-                    align="end"
-                    value={agent}
-                    options={agentOptions}
-                    onChange={(next) => void pickAgent(next)}
-                    disabled={!canSwitchAgent}
+        {/* ── Message box ── */}
+        <div className="px-6 pb-5 pt-1 shrink-0">
+          <div className="max-w-[760px] mx-auto">
+            {running && <UsageBars usage={view.usage} selectedModel={selectedModel} />}
+            <Composer
+              value={input}
+              onChange={setInput}
+              onSubmit={send}
+              disabled={!running}
+              canSend={running && !view.turnActive}
+              attachments={attachments}
+              onAttach={running ? attach : undefined}
+              onRemoveAttachment={(path) => setAttachments((current) => current.filter((a) => a.path !== path))}
+              onStop={turnRunning ? onCancel : undefined}
+              placeholder={
+                running
+                  ? "Reply to the agent"
+                  : session.agentSessionId
+                    ? "This session has ended. Resume it to continue."
+                    : "This session has ended."
+              }
+              left={<FooterLabel icon={<Folder size={13} className="shrink-0" />}>{projectName}</FooterLabel>}
+              right={
+                <>
+                  <VerbositySelect value={verbosity} onChange={pickVerbosity} />
+                  <ModeSelect
+                    value={mode}
+                    onChange={onSetMode}
+                    disabled={!running}
+                    confirmed={session.permissionMode === "allowAll"}
                   />
-                ) : (
-                  <FooterLabel>{providerLabel(agent)}</FooterLabel>
-                )}
-                <ChoiceSelect
-                  models={models}
-                  value={choice}
-                  onChange={(next) => void pickChoice(next)}
-                  disabled={!running}
-                  compact
-                  reportedModel={reportedModel}
-                />
-              </>
-            }
-          />
+                  {agentOptions.length > 1 ? (
+                    <FooterSelect
+                      label="Agent"
+                      align="end"
+                      value={agent}
+                      options={agentOptions}
+                      onChange={(next) => void pickAgent(next)}
+                      disabled={!canSwitchAgent}
+                    />
+                  ) : (
+                    <FooterLabel>{providerLabel(agent)}</FooterLabel>
+                  )}
+                  <ChoiceSelect
+                    models={models}
+                    value={choice}
+                    onChange={(next) => void pickChoice(next)}
+                    disabled={!running}
+                    compact
+                    reportedModel={reportedModel}
+                  />
+                </>
+              }
+            />
+          </div>
         </div>
       </div>
+      {sidebarOpen && <SessionSidebar usage={view.usage} selectedModel={selectedModel} running={running} />}
     </div>
   );
 }
