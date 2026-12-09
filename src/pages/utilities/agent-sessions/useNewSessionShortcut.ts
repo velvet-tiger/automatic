@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 
-const IS_MAC = navigator.userAgent.includes("Mac");
+/** True on macOS, where shortcuts use ⌘ rather than Ctrl. */
+export const IS_MAC = navigator.userAgent.includes("Mac");
 
 /** The shortcut as the user sees it, for tooltips: ⌘N on macOS, Ctrl+N elsewhere. */
 export const NEW_SESSION_SHORTCUT_LABEL = IS_MAC ? "⌘N" : "Ctrl+N";

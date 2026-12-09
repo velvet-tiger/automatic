@@ -44,9 +44,9 @@ import {
   type TranscriptEntry,
   type Verbosity,
 } from "../../../lib/agentSessions";
-import ChoiceSelect, { useAgentModels } from "./ChoiceSelect";
+import ModelPicker, { useAgentModels } from "./ModelPicker";
 import { addAttachments, type ComposerAttachment } from "./attachments";
-import Composer, { DropOverlay, FooterLabel, FooterSelect } from "./Composer";
+import Composer, { DropOverlay, FooterLabel } from "./Composer";
 import { confirmContextResend } from "./confirmContextResend";
 import ModeSelect from "./ModeSelect";
 import SessionSidebar from "./SessionSidebar";
@@ -136,7 +136,7 @@ export default function SessionPanel({
   // The current agent, and the others that can start.
   const agentOptions = agents
     .filter((a) => a.agent === agent || canStartWith(a))
-    .map((a) => ({ value: a.agent, label: providerLabel(a.agent) }));
+    .map((a) => ({ agent: a.agent, label: providerLabel(a.agent) }));
 
   const pickAgent = async (next: AgentId) => {
     if (next === agent) return;
@@ -318,19 +318,11 @@ export default function SessionPanel({
                     disabled={!running}
                     confirmed={session.permissionMode === "allowAll"}
                   />
-                  {agentOptions.length > 1 ? (
-                    <FooterSelect
-                      label="Agent"
-                      align="end"
-                      value={agent}
-                      options={agentOptions}
-                      onChange={(next) => void pickAgent(next)}
-                      disabled={!canSwitchAgent}
-                    />
-                  ) : (
-                    <FooterLabel>{providerLabel(agent)}</FooterLabel>
-                  )}
-                  <ChoiceSelect
+                  <ModelPicker
+                    agents={agentOptions}
+                    agent={agent}
+                    onAgentChange={(next) => void pickAgent(next)}
+                    agentDisabled={!canSwitchAgent}
                     models={models}
                     value={choice}
                     onChange={(next) => void pickChoice(next)}
