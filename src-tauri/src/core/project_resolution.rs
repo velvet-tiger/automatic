@@ -233,28 +233,95 @@ where
         .cloned()
 }
 
+/// Where Automatic creates worktrees for agent sessions, relative to the
+/// project folder.
+pub(crate) const SESSION_WORKTREE_DIR: &str = ".automatic/worktrees";
+
 /// Whether a folder from `folder` up to, but not including, `root` starts
-/// another repository. `root`'s own linked worktrees do not count.
+/// another repository. `root`'s own linked worktrees do not count, and
+/// neither do session worktrees of the repositories inside `root` (see
+/// [`is_nested_session_worktree`]).
 fn repository_boundary_between(folder: &Path, root: &Path) -> bool {
     let common = git_common_dir(root);
     folder
         .ancestors()
         .take_while(|dir| *dir != root)
-        .any(|dir| starts_a_repository(dir, common.as_deref()))
+        .any(|dir| starts_a_repository(dir, root, common.as_deref()))
 }
 
 /// Whether `dir` holds a `.git` or an `.automatic.json` of its own. Anything
 /// that cannot be checked counts. A worktree of `common` carries the project's
-/// committed `.automatic.json`, so it is settled by its `.git` file alone.
-fn starts_a_repository(dir: &Path, common: Option<&Path>) -> bool {
+/// committed `.automatic.json`, so it is settled by its `.git` file alone. A
+/// session worktree of a repository nested in `root` belongs to `root`'s
+/// project unless its branch commits an `.automatic.json`, which makes that
+/// repository a project of its own.
+fn starts_a_repository(dir: &Path, root: &Path, common: Option<&Path>) -> bool {
     let absent = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     match std::fs::symlink_metadata(dir.join(".git")) {
-        Ok(meta) if meta.is_file() => return !is_linked_worktree(dir, common),
+        Ok(meta) if meta.is_file() => {
+            if is_linked_worktree(dir, common) {
+                return false;
+            }
+            if !is_nested_session_worktree(root, dir) {
+                return true;
+            }
+        }
         Ok(_) => return true,
         Err(e) if absent(&e) => {}
         Err(_) => return true,
     }
     !matches!(std::fs::symlink_metadata(dir.join(".automatic.json")), Err(e) if absent(&e))
+}
+
+/// The git repositories directly inside `project_dir`, for a project folder
+/// that holds several repositories but is not one itself. Each is a real
+/// folder (not a link) with a `.git` folder of its own, so it is a main
+/// checkout. Hidden folders are skipped. Sorted by path. Empty when the
+/// folder cannot be read.
+pub(crate) fn nested_repositories(project_dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(project_dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|entry| entry.path())
+        .filter(|dir| is_main_checkout(dir))
+        .collect();
+    found.sort();
+    found
+}
+
+/// Whether `dir` is a real folder with a real `.git` folder in it.
+fn is_main_checkout(dir: &Path) -> bool {
+    let real_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+    real_dir(dir) && real_dir(&dir.join(".git"))
+}
+
+/// Whether `dir` is a session worktree Automatic made for a repository
+/// nested in the project folder `root`: a linked worktree at
+/// `<root>/.automatic/worktrees/<repo>/<name>` of the main checkout
+/// `<root>/<repo>`, which git's own record confirms. `root` and `dir` must
+/// be canonical paths.
+pub(crate) fn is_nested_session_worktree(root: &Path, dir: &Path) -> bool {
+    let Some(repo_folder) = dir.parent() else {
+        return false;
+    };
+    if repo_folder.parent() != Some(root.join(SESSION_WORKTREE_DIR).as_path()) {
+        return false;
+    }
+    let Some(repo) = repo_folder.file_name() else {
+        return false;
+    };
+    let main = root.join(repo);
+    if !is_main_checkout(&main) {
+        return false;
+    }
+    let Ok(common) = std::fs::canonicalize(main.join(".git")) else {
+        return false;
+    };
+    is_linked_worktree(dir, Some(&common))
 }
 
 /// The folder a `.git` file in `dir` points at.
@@ -804,6 +871,66 @@ mod tests {
             .expect("record");
         assert!(!reads_as_root(&root, &foreign));
         assert!(reads_as_root(&root, &worktree));
+    }
+
+    /// A project folder that is not a repository, holding the repository
+    /// `crm` and a hand-made worktree of it at `worktree_at` (relative to
+    /// the project folder) with git's record pointing back at it.
+    fn folder_of_repositories(worktree_at: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = std::fs::canonicalize(tmp.path()).expect("canonical");
+        let git_dir = root.join("crm/.git/worktrees/wt");
+        std::fs::create_dir_all(&git_dir).expect("mkdir");
+        let worktree = root.join(worktree_at);
+        std::fs::create_dir_all(worktree.join("src")).expect("mkdir");
+        std::fs::write(worktree.join(".git"), format!("gitdir: {}\n", git_dir.display()))
+            .expect("link");
+        std::fs::write(git_dir.join("gitdir"), format!("{}\n", worktree.join(".git").display()))
+            .expect("record");
+        (tmp, root, worktree)
+    }
+
+    #[test]
+    fn a_session_worktree_of_a_nested_repository_reads_as_the_parent() {
+        let (_tmp, root, worktree) = folder_of_repositories(".automatic/worktrees/crm/wt");
+        assert!(is_nested_session_worktree(&root, &worktree));
+        assert!(reads_as_root(&root, &worktree));
+        assert!(reads_as_root(&root, &worktree.join("src")));
+        // The repository's own main checkout is still its own.
+        assert!(!reads_as_root(&root, &root.join("crm")));
+        assert_eq!(nested_repositories(&root), vec![root.join("crm")]);
+
+        // A branch that commits its own config makes it a project of its own.
+        std::fs::write(worktree.join(".automatic.json"), "{}").expect("config");
+        assert!(!reads_as_root(&root, &worktree));
+    }
+
+    #[test]
+    fn a_nested_repository_worktree_elsewhere_is_not_the_parents() {
+        // Not under `.automatic/worktrees/<repo>/`.
+        let (_tmp, root, worktree) = folder_of_repositories("wt");
+        assert!(!is_nested_session_worktree(&root, &worktree));
+        assert!(!reads_as_root(&root, &worktree));
+
+        // Under the folder of a different repository name.
+        let (_tmp, root, worktree) = folder_of_repositories(".automatic/worktrees/other/wt");
+        assert!(!is_nested_session_worktree(&root, &worktree));
+        assert!(!reads_as_root(&root, &worktree));
+    }
+
+    #[test]
+    fn nested_repositories_skips_hidden_folders_links_and_plain_folders() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = std::fs::canonicalize(tmp.path()).expect("canonical");
+        for dir in ["b/.git", "a/.git", ".hidden/.git", "plain"] {
+            std::fs::create_dir_all(root.join(dir)).expect("mkdir");
+        }
+        // A `.git` file is a worktree or submodule, not a main checkout.
+        std::fs::create_dir_all(root.join("filed")).expect("mkdir");
+        std::fs::write(root.join("filed/.git"), "gitdir: /elsewhere\n").expect("write");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("a"), root.join("linked")).expect("symlink");
+        assert_eq!(nested_repositories(&root), vec![root.join("a"), root.join("b")]);
     }
 
     #[test]
