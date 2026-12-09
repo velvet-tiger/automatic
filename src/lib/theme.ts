@@ -1,3 +1,6 @@
+import { isTauri } from "@tauri-apps/api/core";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+
 export type Theme = "system" | "dark" | "light" | "corporate-dark" | "corporate-light" | "accessible" | "cyberpunk" | "synthwave-glow" | "coral" | "arctic-light";
 
 export const THEMES: { id: Theme; name: string; description: string; colors: { primary: string; surface: string } }[] = [
@@ -79,6 +82,28 @@ export function applyTheme(theme: string) {
   } else {
     document.documentElement.setAttribute("data-theme", theme);
   }
+
+  syncWindowBackground();
+}
+
+/**
+ * Paint the native window and webview with the page's background colour.
+ *
+ * During a resize the window grows before the page redraws. Whatever the
+ * native layers show fills that gap, and their default is white. Reading the
+ * computed `body` colour keeps the CSS as the single source of theme colours.
+ */
+function syncWindowBackground(): void {
+  if (!isTauri()) return;
+  const rgb = getComputedStyle(document.body).backgroundColor.match(/\d+(\.\d+)?/g);
+  if (!rgb || rgb.length < 3) {
+    console.warn("[theme] cannot parse body background colour; window background left unchanged");
+    return;
+  }
+  const [r, g, b] = rgb.slice(0, 3).map((n) => Math.round(Number(n)));
+  getCurrentWebviewWindow()
+    .setBackgroundColor([r, g, b, 255])
+    .catch((err: unknown) => console.error("[theme] failed to set window background colour:", err));
 }
 
 const THEME_STORAGE_KEY = "automatic.theme";
