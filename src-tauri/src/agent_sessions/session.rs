@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::attachments::{self, Attachment};
 use super::choice::ModelChoice;
 use super::events::{Answers, AttachedFile, SessionEvent};
-use super::jsonl::{write_json_while_read, JsonLineReader, Line, WriteError};
+use super::jsonl::{json_line, write_line, JsonLineReader, Line};
 use super::mode::PermissionMode;
 
 /// What a protocol wants done after handling an input: events for the GUI
@@ -161,11 +161,6 @@ fn attached_files(attachments: &[Attachment]) -> Vec<AttachedFile> {
         .collect()
 }
 
-/// How long the CLI may go without taking any bytes of a message before
-/// the session fails. The limit is on progress, not on the whole write, so
-/// a large message to a slow CLI still arrives.
-const WRITE_STALL: std::time::Duration = std::time::Duration::from_secs(10);
-
 /// Why [`run_session`] returned.
 #[derive(Debug, PartialEq, Eq)]
 pub enum SessionEnd {
@@ -175,10 +170,6 @@ pub enum SessionEnd {
     Stopped,
     /// Reading or writing failed.
     Failed(String),
-    /// The CLI stopped reading partway through a message. Its input now
-    /// ends in a cut-off line, so the caller must stop the CLI rather than
-    /// close its input and let it parse that line.
-    Stalled(String),
 }
 
 /// Drive `protocol` until the CLI's output ends or the GUI stops the
@@ -198,15 +189,36 @@ where
 {
     let mut reader = JsonLineReader::new(output);
 
-    if let Err(end) = apply(protocol.start(), &mut input, &emit, WRITE_STALL).await {
+    // A CLI can stop reading its input for a while. Claude Code does so
+    // until its startup, MCP servers included, is done, which can take
+    // tens of seconds. Writing in a future of its own keeps the loop
+    // reading output and taking commands, Stop included, meanwhile, so a
+    // pause needs no time limit. Lines go out in the order queued.
+    let (outbox, mut queued) = mpsc::unbounded_channel::<Vec<u8>>();
+    let writer = async move {
+        while let Some(line) = queued.recv().await {
+            if let Err(e) = write_line(&mut input, &line).await {
+                return e;
+            }
+        }
+        // The loop below holds `outbox` until it returns, so the queue
+        // never closes while this future is polled.
+        std::future::pending().await
+    };
+    tokio::pin!(writer);
+
+    if let Err(end) = apply(protocol.start(), &outbox, &emit) {
         return end;
     }
 
     loop {
         tokio::select! {
+            error = &mut writer => {
+                return SessionEnd::Failed(format!("could not write to the agent: {}", error));
+            }
             line = reader.next() => match line {
                 Ok(Some(Line::Json(message))) => {
-                    if let Err(end) = apply(protocol.on_message(&message), &mut input, &emit, WRITE_STALL).await {
+                    if let Err(end) = apply(protocol.on_message(&message), &outbox, &emit) {
                         return end;
                     }
                     if let Some(reason) = protocol.take_fatal() {
@@ -245,7 +257,7 @@ where
                     Some(SessionCommand::Stop) | None => return SessionEnd::Stopped,
                 };
                 let step = step.unwrap_or_else(|message| Step::event(SessionEvent::Error { message }));
-                if let Err(end) = apply(step, &mut input, &emit, WRITE_STALL).await {
+                if let Err(end) = apply(step, &outbox, &emit) {
                     return end;
                 }
             }
@@ -253,34 +265,25 @@ where
     }
 }
 
-/// Emit `step`'s events, then write its messages to the CLI. Returns how
-/// the session ends when a write fails.
-async fn apply<W, E>(step: Step, input: &mut W, emit: &E, stall: std::time::Duration) -> Result<(), SessionEnd>
+/// Emit `step`'s events, then queue its messages for the CLI. Returns how
+/// the session ends when a message cannot be queued.
+fn apply<E>(step: Step, outbox: &mpsc::UnboundedSender<Vec<u8>>, emit: &E) -> Result<(), SessionEnd>
 where
-    W: AsyncWrite + Unpin,
     E: Fn(SessionEvent),
 {
     for event in step.events {
         emit(event);
     }
     for message in &step.send {
-        // A CLI that stopped reading would otherwise block the loop, and
-        // with it every command, Stop included.
-        write_json_while_read(input, message, stall).await.map_err(|e| match e {
-            WriteError::Stalled { written, total } => SessionEnd::Stalled(format!(
-                "The agent stopped reading its input partway through a {} message ({} received).",
-                kilobytes(total),
-                kilobytes(written)
-            )),
-            WriteError::Io(e) => SessionEnd::Failed(format!("could not write to the agent: {}", e)),
-        })?;
+        let line = json_line(message)
+            .map_err(|e| SessionEnd::Failed(format!("could not encode a message for the agent: {}", e)))?;
+        // The queue closes only when the writer failed. The loop returns
+        // that failure on its next turn, with the write error in it.
+        outbox
+            .send(line)
+            .map_err(|_| SessionEnd::Failed("could not write to the agent: its input is closed".into()))?;
     }
     Ok(())
-}
-
-/// `bytes` as whole kilobytes, rounded up, for messages.
-fn kilobytes(bytes: usize) -> String {
-    format!("{} KB", bytes.div_ceil(1024))
 }
 
 #[cfg(test)]
@@ -424,54 +427,66 @@ mod tests {
         assert!(matches!(end, SessionEnd::Failed(_) | SessionEnd::OutputClosed));
     }
 
-    /// A Claude prompt carrying a `len`-byte base64 image, as the step
-    /// the protocol builds for it.
-    fn image_prompt(len: usize) -> Step {
+    /// A Claude prompt for "look" carrying a `len`-byte base64 image.
+    fn image_prompt(len: usize) -> SessionCommand {
         let image = Attachment {
             name: "shot.png".into(),
             path: "/a/shot.png".into(),
             image: Some(attachments::Image { media_type: "image/png", data: "A".repeat(len) }),
         };
-        ClaudeProtocol::new().prompt("look", &[image]).unwrap()
+        SessionCommand::Prompt { text: "look".into(), attachments: vec![image], reply: None }
     }
 
+    /// Guards a test against a session loop that blocks for good.
+    const HANG: std::time::Duration = std::time::Duration::from_secs(5);
+
     #[tokio::test]
-    async fn a_large_image_reaches_a_slow_cli_whole() {
-        let (mut ours, theirs) = duplex(4 * 1024);
-        let step = image_prompt(512 * 1024);
-        let sent = step.send.last().unwrap().clone();
-        // The CLI takes 8 KB every 5 ms: about 330 ms in all, but never a
-        // wait near the stall limit.
+    async fn a_large_message_waits_for_a_cli_that_pauses_reading_at_startup() {
+        // A 4 KB pipe, so the image blocks the write until the CLI reads.
+        let (ours, theirs) = duplex(4 * 1024);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&events);
+        let watched = Arc::clone(&events);
+        // Like Claude Code at startup: report init, read nothing until the
+        // session has shown it, then take the whole input.
         let cli = tokio::spawn(async move {
-            let (mut read, _write) = split(theirs);
-            let mut got = Vec::new();
-            let mut buf = [0u8; 8 * 1024];
-            loop {
+            let (read, mut write) = split(theirs);
+            write_json(&mut write, &json!({ "type": "system", "subtype": "init", "session_id": "s1", "model": "m" }))
+                .await
+                .unwrap();
+            while !watched.lock().unwrap().iter().any(|e| matches!(e, SessionEvent::Started { .. })) {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-                match tokio::io::AsyncReadExt::read(&mut read, &mut buf).await.unwrap() {
-                    0 => return got,
-                    n => got.extend_from_slice(&buf[..n]),
-                }
             }
+            let mut lines = JsonLineReader::new(read);
+            assert_eq!(next_json(&mut lines).await["request"]["subtype"], "initialize");
+            let prompt = next_user_request(&mut lines).await;
+            (prompt, write)
         });
-        apply(step, &mut ours, &|_| {}, std::time::Duration::from_millis(100)).await.unwrap();
-        drop(ours);
-        let got = cli.await.unwrap();
-        let last = got.split(|b| *b == b'\n').rfind(|l| !l.is_empty()).unwrap();
-        assert_eq!(serde_json::from_slice::<Value>(last).unwrap(), sent);
+        let (read, write) = split(ours);
+        let (commands, receiver) = mpsc::channel(4);
+        commands.send(image_prompt(512 * 1024)).await.unwrap();
+        let session = tokio::spawn(run_session(ClaudeProtocol::new(), read, write, receiver, move |e| {
+            seen.lock().unwrap().push(e)
+        }));
+
+        let (prompt, _write) = tokio::time::timeout(HANG, cli).await.expect("the loop stopped reading").unwrap();
+        let image = &prompt["message"]["content"][1]["source"]["data"];
+        assert_eq!(image.as_str().map(str::len), Some(512 * 1024));
+        commands.send(SessionCommand::Stop).await.unwrap();
+        assert_eq!(session.await.unwrap(), SessionEnd::Stopped);
     }
 
     #[tokio::test]
-    async fn a_cli_that_stops_reading_mid_message_ends_the_session_as_stalled() {
-        let (mut ours, _theirs) = duplex(4 * 1024);
-        let end = apply(image_prompt(512 * 1024), &mut ours, &|_| {}, std::time::Duration::from_millis(50))
+    async fn stop_ends_the_session_while_the_cli_is_not_reading() {
+        let (ours, _theirs) = duplex(4 * 1024);
+        let (read, write) = split(ours);
+        let (commands, receiver) = mpsc::channel(4);
+        commands.send(image_prompt(512 * 1024)).await.unwrap();
+        commands.send(SessionCommand::Stop).await.unwrap();
+        let end = tokio::time::timeout(HANG, run_session(ClaudeProtocol::new(), read, write, receiver, |_| {}))
             .await
-            .unwrap_err();
-        assert!(
-            matches!(&end, SessionEnd::Stalled(m) if m.contains("partway through a 51") && m.contains("(4 KB received)")),
-            "{:?}",
-            end
-        );
+            .expect("Stop waited for the write");
+        assert_eq!(end, SessionEnd::Stopped);
     }
 
     #[tokio::test]
