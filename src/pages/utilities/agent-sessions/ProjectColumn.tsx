@@ -100,12 +100,16 @@ export default function ProjectColumn({ onShowSessions }: {
     <span className="shrink-0 text-[11px] tabular-nums text-text-muted/40">{n > 0 ? n : ""}</span>
   );
 
-  /** The state dot, with the state's name for screen readers. Nothing when no session runs. */
+  /** The state dot, with the state's name for screen readers. Nothing when no session runs.
+   * The wrapper is `relative` so the `sr-only` label, which is absolutely
+   * positioned, stays inside the scrolling list. Without it the label's
+   * containing block is the app root, which then overflows, and a
+   * `scrollIntoView` in the session panel scrolls the whole window. */
   const stateMark = (state: SessionState | null) => {
     if (state === null) return null;
     const title = SESSION_GROUPS.find((group) => group.key === state)?.title ?? state;
     return (
-      <span className="shrink-0">
+      <span className="relative shrink-0">
         <SessionDot state={state} />
         <span className="sr-only">{title}</span>
       </span>

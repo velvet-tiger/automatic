@@ -104,7 +104,7 @@ export default function SessionPanel({
   const dropZone = useRef<HTMLDivElement>(null);
   const [resuming, setResuming] = useState(false);
   const [verbosity, setVerbosity] = useState<Verbosity>(savedVerbosity);
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const conversationRef = useRef<HTMLDivElement>(null);
   const running = session.running && !view.exited;
   const attach = (paths: string[]) => setAttachments((current) => addAttachments(current, paths));
   const dragOver = useFileDrop(dropZone, attach, running);
@@ -147,7 +147,11 @@ export default function SessionPanel({
   };
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    // Scroll the conversation itself. scrollIntoView would also scroll every
+    // ancestor that overflows, including the overflow-hidden app root, and
+    // move the whole window.
+    const el = conversationRef.current;
+    el?.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, [view.entries, view.permissions, view.questions, view.turnActive]);
 
   const pickVerbosity = (next: Verbosity) => {
@@ -219,7 +223,7 @@ export default function SessionPanel({
 
       {/* ── Conversation ── */}
       {/* The app body is select-none, so the conversation opts back in. */}
-      <div className="flex-1 overflow-y-auto custom-scrollbar select-text">
+      <div ref={conversationRef} className="flex-1 overflow-y-auto custom-scrollbar select-text">
         <div className="max-w-[760px] mx-auto px-6 py-4 space-y-4">
           {loading && (
             <p className="flex items-center gap-2 text-[12px] text-text-muted">
@@ -256,7 +260,6 @@ export default function SessionPanel({
               <span className="break-words">{error}</span>
             </div>
           )}
-          <div ref={bottomRef} />
         </div>
       </div>
 
