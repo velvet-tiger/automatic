@@ -406,7 +406,9 @@ export type SessionEvent =
   | { type: "turnEnded"; stop: TurnStop; message: string | null }
   | { type: "authRequired"; hint: string }
   | { type: "error"; message: string }
-  | { type: "exited"; code: number | null }
+  /** `requested`: Automatic asked the CLI to stop. Absent in transcripts
+   * saved before the field existed. */
+  | { type: "exited"; code: number | null; requested?: boolean }
   /** Automatic restarted while the session ran, and resumed it. */
   | { type: "resumedAfterRestart" }
   /** The user resumed the session after it had ended. */
@@ -1321,24 +1323,23 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       return { ...view, entries: [...view.entries, { kind: "notice", tone: "error", text: event.hint }] };
     case "error":
       return { ...view, entries: [...view.entries, { kind: "notice", tone: "error", text: event.message }] };
-    case "resumedAfterRestart":
+    case "resumedAfterRestart": {
       // Whatever was open when the app quit is gone. A question Codex
-      // takes as the next message can still be answered.
+      // takes as the next message can still be answered. An idle session
+      // resumes at every app start, so one notice stands for a run of them.
+      const last = view.entries[view.entries.length - 1];
+      const repeated = last?.kind === "notice" && last.text === RESUMED_AFTER_RESTART_TEXT;
       return {
         ...view,
         turnActive: false,
         exited: false,
         permissions: [],
         questions: view.questions.filter((q) => q.answerAsMessage),
-        entries: [
-          ...view.entries,
-          {
-            kind: "notice",
-            tone: "info",
-            text: "Automatic restarted and resumed this session. Any turn or request that was in progress was stopped.",
-          },
-        ],
+        entries: repeated
+          ? view.entries
+          : [...view.entries, { kind: "notice", tone: "info", text: RESUMED_AFTER_RESTART_TEXT }],
       };
+    }
     case "resumed":
       // The user resumed an ended session. The CLI may not report its
       // start until a message, so this event is what clears the ended state.
@@ -1361,6 +1362,9 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
 }
 
 const ENDED_TEXT = "The session has ended.";
+
+const RESUMED_AFTER_RESTART_TEXT =
+  "Automatic restarted and resumed this session. Any turn or request that was in progress was stopped.";
 
 function appendText(entries: TranscriptEntry[], kind: "assistant" | "thought", text: string): TranscriptEntry[] {
   const last = entries[entries.length - 1];

@@ -136,7 +136,15 @@ pub enum SessionEvent {
     /// Something went wrong that the user should see. The session may go on.
     Error { message: String },
     /// The CLI process ended. The session cannot be used any more.
-    Exited { code: Option<i32> },
+    /// `requested` is true when Automatic asked it to stop: the user ended,
+    /// archived, deleted or switched the session, or it could not resume.
+    /// A CLI that ended by itself stays resumable at the next app start.
+    /// Transcripts saved before the field existed load it as false.
+    Exited {
+        code: Option<i32>,
+        #[serde(default)]
+        requested: bool,
+    },
     /// Automatic quit or crashed while the session ran, and resumed it on
     /// its next start. A turn, permission request or question that was
     /// open then is gone.
@@ -354,7 +362,10 @@ mod tests {
                                      "parts": [{ "label": "Skills", "tokens": 4, "kind": "reserved" }],
                                      "autoCompactAt": 90 } }),
             ),
-            (SessionEvent::Exited { code: Some(0) }, json!({ "type": "exited", "code": 0 })),
+            (
+                SessionEvent::Exited { code: Some(0), requested: true },
+                json!({ "type": "exited", "code": 0, "requested": true }),
+            ),
             (SessionEvent::ResumedAfterRestart, json!({ "type": "resumedAfterRestart" })),
             (SessionEvent::Resumed, json!({ "type": "resumed" })),
         ];

@@ -402,8 +402,8 @@ fn end_unresumable(store: &TranscriptStore, record: SessionRecord, message: &str
     recorder.record(&SessionEvent::Error {
         message: format!("Automatic could not resume this session after it restarted: {}", message),
     });
-    // `exited` clears the record's live flag.
-    recorder.record(&SessionEvent::Exited { code: None });
+    // A requested `exited` clears the record's live flag.
+    recorder.record(&SessionEvent::Exited { code: None, requested: true });
     Ok(())
 }
 
@@ -593,7 +593,10 @@ pub async fn agent_session_set_archived(
     let store = TranscriptStore::default_location()?;
     tauri::async_runtime::spawn_blocking(move || {
         let record = store.load_record(&session_id)?;
-        store.save_record(&SessionRecord { archived, ..record })
+        // A CLI that ended by itself leaves its record live, to resume at
+        // the next start. An archived session must not resume.
+        let live = record.live && !archived;
+        store.save_record(&SessionRecord { archived, live, ..record })
     })
     .await
     .map_err(|e| format!("could not change the session: {}", e))?

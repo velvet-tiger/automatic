@@ -242,7 +242,8 @@ impl SessionRegistry {
                 }
             }
             sessions.lock().unwrap().remove(&id);
-            sink(&id, SessionEvent::Exited { code });
+            let requested = end == SessionEnd::Stopped;
+            sink(&id, SessionEvent::Exited { code, requested });
             // Nobody may be waiting, so a send with no receiver is fine.
             let _ = ended_tx.send(true);
         });
@@ -483,14 +484,49 @@ mod tests {
         panic!("the session did not end");
     }
 
+    /// The session leaves the registry just before `Exited` goes out, so
+    /// a test of the exit waits for the event itself.
+    async fn wait_for_exit(events: &Mutex<Vec<SessionEvent>>) {
+        for _ in 0..200 {
+            if events.lock().unwrap().iter().any(|e| matches!(e, SessionEvent::Exited { .. })) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the session recorded no exit");
+    }
+
     #[tokio::test]
     async fn a_stopped_session_records_its_exit() {
         let dir = tempfile::tempdir().unwrap();
         let registry = SessionRegistry::default();
         let events = start_cat(&registry, dir.path());
         registry.send(S1, SessionCommand::Stop).unwrap();
-        wait_until_gone(&registry).await;
-        assert!(events.lock().unwrap().iter().any(|e| matches!(e, SessionEvent::Exited { .. })));
+        wait_for_exit(&events).await;
+        assert!(events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, SessionEvent::Exited { requested: true, .. })));
+    }
+
+    #[tokio::test]
+    async fn a_cli_that_ends_by_itself_records_an_exit_nobody_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = SessionRegistry::default();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&events);
+        let sink: EventSink = Arc::new(move |_: &str, event: SessionEvent| seen.lock().unwrap().push(event));
+        // `true` exits at once, as a CLI that crashed or quit would.
+        let spec = LaunchSpec { program: "/usr/bin/true".into(), ..cat_spec(dir.path()) };
+        registry.start(AgentKind::Claude, &spec, S1, sink, quiet()).unwrap();
+        wait_for_exit(&events).await;
+        let events = events.lock().unwrap();
+        assert!(
+            events.iter().any(|e| matches!(e, SessionEvent::Exited { requested: false, .. })),
+            "events: {:?}",
+            *events
+        );
     }
 
     #[tokio::test]

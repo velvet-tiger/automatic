@@ -202,7 +202,7 @@ mod tests {
         activity.apply(&question("q1"), "t5");
         activity.apply(&SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None }, "t6");
         assert_eq!(activity.state(), SessionActivity::Question, "a message question outlives the turn");
-        activity.apply(&SessionEvent::Exited { code: Some(0) }, "t7");
+        activity.apply(&SessionEvent::Exited { code: Some(0), requested: true }, "t7");
         assert_eq!(activity.state(), SessionActivity::Waiting);
     }
 
@@ -251,7 +251,7 @@ mod tests {
         let mut activity = Activity::new("t0");
         assert_eq!(activity.apply(&ended(TurnStop::Completed), "t1"), None, "no turn was running");
         activity.apply(&SessionEvent::TurnStarted, "t2");
-        assert_eq!(activity.apply(&SessionEvent::Exited { code: Some(1) }, "t3"), None);
+        assert_eq!(activity.apply(&SessionEvent::Exited { code: Some(1), requested: false }, "t3"), None);
     }
 
     #[test]
