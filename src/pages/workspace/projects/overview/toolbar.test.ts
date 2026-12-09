@@ -28,6 +28,12 @@ describe("projects overview toolbar classes (VEL-506)", () => {
     }
   });
 
+  it("gives plain buttons the same filled surface as fields, so their edges show", () => {
+    for (const item of [TOOLBAR_FIELD, toolbarButton("default")]) {
+      expect(classes(item)).toContain("bg-bg-input");
+    }
+  });
+
   it("marks toggled-on controls with the brand tint", () => {
     expect(classes(toolbarButton("active"))).toContain("bg-brand/15");
     expect(classes(toolbarSegment(true))).toContain("bg-brand/15");
