@@ -11,6 +11,12 @@ describe("skillInvocation", () => {
     expect(skillInvocation("codex", "git-commit", "")).toBe("$git-commit");
   });
 
+  it("refuses a name that would split the message", () => {
+    expect(() => skillInvocation("claude", "a b", "")).toThrow("not a skill name");
+    expect(() => skillInvocation("claude", "a\nb", "")).toThrow("not a skill name");
+    expect(() => skillInvocation("codex", "", "")).toThrow("not a skill name");
+  });
+
   it("sends the typed text after the name, trimmed", () => {
     expect(skillInvocation("claude", "release-prep", "  1.2.0 \n")).toBe("/release-prep 1.2.0");
     expect(skillInvocation("codex", "release-prep", "1.2.0")).toBe("$release-prep 1.2.0");
@@ -52,6 +58,11 @@ describe("sessionSkillList", () => {
       { name: "gone", description: null },
       { name: "Zeta", description: null },
     ]);
+  });
+
+  it("leaves out names that cannot be run", () => {
+    const list = sessionSkillList({ skills: ["ok", "has space", "tab\tname"], customSkills: [] }, []);
+    expect(list.map((s) => s.name)).toEqual(["ok"]);
   });
 
   it("reads a custom skill's description from its frontmatter, over the library's", () => {

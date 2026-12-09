@@ -23,11 +23,23 @@ interface LibrarySkill {
 }
 
 /**
+ * Whether `name` can be sent as a skill name. Whitespace or a control
+ * character would split the message, so part of the name would reach the
+ * agent as input.
+ */
+export function isRunnableSkillName(name: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  return name !== "" && !/[\s\u0000-\u001f\u007f]/.test(name);
+}
+
+/**
  * The message that runs `skill` in a session. Claude Code runs a skill
  * from `/name`, and Codex from a `$name` mention. `args` is the text the
- * user typed, sent after the name as the skill's input.
+ * user typed, sent after the name as the skill's input. Throws on a name
+ * `isRunnableSkillName` refuses.
  */
 export function skillInvocation(agent: AgentId, skill: string, args: string): string {
+  if (!isRunnableSkillName(skill)) throw new Error(`"${skill}" is not a skill name that can be run.`);
   const prefix = agent === "codex" ? "$" : "/";
   const input = args.trim();
   return input === "" ? `${prefix}${skill}` : `${prefix}${skill} ${input}`;
@@ -64,7 +76,7 @@ export function parseProjectSkillFields(raw: string): ProjectSkillFields {
  * The project's skills, sorted by name, each with its description. Library
  * skills take theirs from `library`. Custom skills take theirs from their
  * own frontmatter, and win over a library skill of the same name, as sync
- * writes them last.
+ * writes them last. Names `isRunnableSkillName` refuses are left out.
  */
 export function sessionSkillList(project: ProjectSkillFields, library: LibrarySkill[]): SessionSkill[] {
   const descriptions = new Map(library.map((s) => [s.name, s.description]));
@@ -76,7 +88,9 @@ export function sessionSkillList(project: ProjectSkillFields, library: LibrarySk
     const description = parseFrontmatter(custom.content).meta.description?.trim();
     byName.set(custom.name, { name: custom.name, description: description || null });
   }
-  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  return [...byName.values()]
+    .filter((s) => isRunnableSkillName(s.name))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
 }
 
 /**
