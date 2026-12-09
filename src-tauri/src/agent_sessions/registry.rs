@@ -297,13 +297,17 @@ impl SessionRegistry {
             let Some(handle) = sessions.get(session_id) else {
                 return Ok(());
             };
-            handle
-                .commands
-                .try_send(SessionCommand::Stop)
-                .map_err(|e| format!("The session could not take the command: {}", e))?;
+            match handle.commands.try_send(SessionCommand::Stop) {
+                // A closed queue means the session already stopped reading
+                // commands and is shutting down, for example after an
+                // earlier stop. It stays listed until its CLI has exited,
+                // so wait for that like any other stop.
+                Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
+                Err(e) => return Err(format!("The session could not take the command: {}", e)),
+            }
             handle.ended.clone()
         };
-        // A closed channel means the task is gone, which is also an end.
+        // A dropped `ended` sender means the task is gone, which is also an end.
         let finished = tokio::time::timeout(limit, ended.wait_for(|done| *done)).await.is_ok();
         if finished {
             Ok(())
@@ -554,5 +558,28 @@ mod tests {
         assert!(matches!(events.lock().unwrap().last(), Some(SessionEvent::Exited { .. })));
         // Not running any more: nothing to wait for.
         registry.stop_and_wait(S1, Duration::from_secs(1)).await.unwrap();
+    }
+
+    /// A session that already took a stop no longer reads commands, but
+    /// stays listed until its CLI exits. A second stop in that gap, such as
+    /// a second Archive click, waits for the end instead of failing.
+    #[tokio::test]
+    async fn stop_and_wait_waits_for_a_session_that_is_already_stopping() {
+        let registry = SessionRegistry::default();
+        let (commands, receiver) = mpsc::channel(COMMAND_QUEUE);
+        drop(receiver);
+        let (ended_tx, ended) = watch::channel(false);
+        registry.sessions.lock().unwrap().insert(
+            S1.to_string(),
+            SessionHandle { commands, pid: None, activity: Activity::new(&now()), ended },
+        );
+        let sessions = Arc::clone(&registry.sessions);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            sessions.lock().unwrap().remove(S1);
+            let _ = ended_tx.send(true);
+        });
+        registry.stop_and_wait(S1, Duration::from_secs(5)).await.unwrap();
+        assert!(!registry.is_running(S1));
     }
 }
