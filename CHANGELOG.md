@@ -4,6 +4,37 @@ All notable changes to Automatic are documented here.
 
 ## [Unreleased]
 
+## [1.48.0] - 2026-12-09
+
+### Added
+
+- Start a Workspace session in a new git worktree. New Session has a Where picker and a branch field. The worktree goes in `.automatic/worktrees/` and gets the project's agent config.
+- A project folder that holds several git repositories can start a worktree session. Pick the repository first.
+- Drop files and images on the message box to attach them to a message.
+- A system notification shows when a session finishes, stops on an error, asks a question or needs an approval while Automatic is in the background. Turn it off in Settings > Workspace.
+- Archive and delete saved sessions from the Workspace list. Archived sessions sit in a collapsed Archived group and keep their transcripts.
+- The project column marks each project with the state of its most urgent session.
+- Plan limits show an even pace, so you can see whether use is ahead of or behind the window.
+- Each project remembers the model for each agent, the effort for each model and the last permission mode.
+- Sessions ask agents to offer choices through their question tool, so choices appear as buttons.
+- Press Cmd+N in the Sessions view to start a new session.
+
+### Changed
+
+- The new-session footer fits its space and names the default model and effort.
+- Session lists show Needs you, Waiting, Working, then Earlier.
+- The working dot uses the brand colour.
+
+### Fixed
+
+- A resumed session no longer stays marked as ended.
+- Archive and delete work on a running session. They end it first, and ask when that would cut off work.
+- Large image messages no longer time out while the agent is still reading them.
+- A new worktree is trusted without a second review when its settings add nothing to the trusted project folder.
+- The Fable plan limit shows only while a Fable model is selected.
+- A message refused after the send stopped waiting now shows as refused.
+- Sessions handle a prompt timeout and folder paths that are not UTF-8.
+
 ## [1.47.0] - 2026-12-08
 
 ### Added
