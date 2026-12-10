@@ -7,6 +7,8 @@ export const invokeMock = vi.fn();
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...a: unknown[]) => (invokeMock as unknown as (...args: unknown[]) => unknown)(...a),
+  // Theme changes call isTauri() before painting the native window, which tests do not have.
+  isTauri: () => false,
 }));
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({

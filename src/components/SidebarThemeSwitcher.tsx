@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ChevronDown } from "lucide-react";
-import { getStoredTheme, onThemeChanged, setStoredTheme, Theme, THEMES } from "../lib/theme";
+import { availableThemes, getStoredTheme, onThemeChanged, setStoredTheme, Theme } from "../lib/theme";
 
 /** "System" follows the OS and is not in THEMES, so it gets its own entry. */
 const SYSTEM_OPTION = {
@@ -9,15 +9,18 @@ const SYSTEM_OPTION = {
   colors: { primary: "#71717a" },
 };
 
-const OPTIONS: { id: Theme; name: string; colors: { primary: string } }[] = [SYSTEM_OPTION, ...THEMES];
-
 export function SidebarThemeSwitcher() {
   const [open, setOpen] = useState(false);
   const [activeTheme, setActiveTheme] = useState<Theme>(getStoredTheme);
 
   useEffect(() => onThemeChanged(setActiveTheme), []);
 
-  const current = OPTIONS.find((t) => t.id === activeTheme) ?? SYSTEM_OPTION;
+  // Worked out on each render so seasonal themes appear and drop out as the month changes.
+  const options: { id: Theme; name: string; colors: { primary: string } }[] = [
+    SYSTEM_OPTION,
+    ...availableThemes(new Date()),
+  ];
+  const current = options.find((t) => t.id === activeTheme) ?? SYSTEM_OPTION;
 
   return (
     <div className="px-3 pt-3 pb-1 relative">
@@ -34,7 +37,7 @@ export function SidebarThemeSwitcher() {
       </button>
       {open && (
         <div className="absolute bottom-full left-3 right-3 mb-1 rounded-md overflow-hidden bg-bg-input border border-border-strong/40">
-          {OPTIONS.map((t) => (
+          {options.map((t) => (
             <button
               key={t.id}
               onClick={() => {

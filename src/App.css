@@ -428,6 +428,121 @@
   --scrollbar-thumb-hover: #a8adb8;
 }
 
+/* Seasonal: offered in December only (see THEMES in src/lib/theme.ts). */
+[data-theme="christmas"] {
+  --icon-agent: var(--brand-hover);
+  --icon-skill: var(--success);
+  --icon-mcp: var(--warning);
+  --icon-file-template: var(--accent);
+  --icon-rule: var(--accent-hover);
+  --icon-command: var(--brand-light);
+
+  /* Avatar palette — cranberry, gold and pine */
+  --avatar-0: var(--brand);
+  --avatar-1: var(--accent);
+  --avatar-2: var(--brand-active);
+  --avatar-3: #15803d; /* holly */
+  --avatar-4: #a16207; /* dark gold */
+  --avatar-5: var(--surface-active);
+
+  --brand: #dc2626; /* Cranberry — white text 4.6:1 */
+  --brand-hover: #ef4444;
+  --brand-active: #b91c1c;
+  --brand-light: #fecaca;
+
+  --accent: #eab308; /* Gold */
+  --accent-hover: #facc15;
+  --accent-light: #fde047;
+  --accent-hover-light: #fef08a;
+
+  --bg-base: #0f2a1d; /* Pine */
+  --bg-sidebar: #0a1f15;
+  --bg-input: #1f4d36;
+  --bg-input-dark: #0f2a1d;
+
+  --surface: #173d2a;
+  --surface-hover: #1f4d36;
+  --surface-active: #2a5f44;
+
+  --border-strong: #2a5f44;
+
+  --text-base: #f8fafc; /* Snow — 14.7:1 on bg-base */
+  --text-muted: #a7c4b5; /* Frosted sage — 5.2:1 on bg-input */
+  --text-placeholder: #c8d6ce; /* 6.4:1 on bg-input */
+
+  --success: #4ade80;
+  --success-light: #86efac;
+  --success-active: #22c55e;
+  --warning: #facc15;
+  --warning-hover: #fde047;
+  --danger: #fb7185;
+  --danger-hover: #fda4af;
+
+  --health-synced: #4ade80;
+  --health-drifted: #facc15;
+  --health-checking: #2a5f44;
+
+  --scrollbar-thumb: #2a5f44;
+  --scrollbar-thumb-hover: #3a7556;
+}
+
+[data-theme="christmas-light"] {
+  --icon-agent: var(--brand);
+  --icon-skill: var(--success);
+  --icon-mcp: var(--warning);
+  --icon-file-template: #15803d;
+  --icon-rule: var(--accent);
+  --icon-command: var(--brand-active);
+
+  /* Avatar palette — cranberry, pine and gold */
+  --avatar-0: var(--brand);
+  --avatar-1: #15803d; /* holly */
+  --avatar-2: var(--brand-active);
+  --avatar-3: #14532d; /* pine */
+  --avatar-4: #a16207; /* dark gold */
+  --avatar-5: #4b6358; /* sage */
+
+  --brand: #b91c1c; /* Cranberry — white text 6.5:1 */
+  --brand-hover: #dc2626;
+  --brand-active: #991b1b;
+  --brand-light: #fca5a5;
+
+  --accent: #ca8a04; /* Gold — use dark text on it */
+  --accent-hover: #eab308;
+  --accent-light: #fde047;
+  --accent-hover-light: #fef08a;
+
+  --bg-base: #fffdf7; /* Warm snow */
+  --bg-sidebar: #f3efe4;
+  --bg-input: #ffffff;
+  --bg-input-dark: #fffdf7;
+
+  --surface: #ffffff;
+  --surface-hover: #f7f3e8;
+  --surface-active: #e3eee6;
+
+  --border-strong: #d6d0c0;
+
+  --text-base: #14532d; /* Pine — 9.0:1 on bg-base */
+  --text-muted: #4b6358; /* Sage — 5.7:1 on bg-sidebar */
+  --text-placeholder: #5f7066; /* 5.1:1 on white bg-input */
+
+  --success: #15803d;
+  --success-light: #22c55e;
+  --success-active: #166534;
+  --warning: #a16207;
+  --warning-hover: #ca8a04;
+  --danger: #b91c1c;
+  --danger-hover: #dc2626;
+
+  --health-synced: #15803d;
+  --health-drifted: #ca8a04;
+  --health-checking: #e3eee6;
+
+  --scrollbar-thumb: #d6d0c0;
+  --scrollbar-thumb-hover: #bdb6a3;
+}
+
 [data-theme="corporate-light"] {
   /* Health bar: luminance steps on a light background */
   --health-synced: #2a2a2a;   /* near-black — synced   */
@@ -623,7 +738,8 @@
 [data-theme="light"] .agent-icon,
 [data-theme="arctic-light"] .agent-icon,
 [data-theme="corporate-light"] .agent-icon,
-[data-theme="accessible"] .agent-icon {
+[data-theme="accessible"] .agent-icon,
+[data-theme="christmas-light"] .agent-icon {
   /* Light themes: force the icons to dark grey to match text-base */
   /* brightness(0) makes them black, opacity lightens them slightly to match dark slate/zinc */
   filter: brightness(0);
@@ -656,7 +772,9 @@ body {
 [data-theme="light"] body,
 [data-theme="arctic-light"] body,
 [data-theme="corporate-light"] body,
-[data-theme="accessible"] body {
+[data-theme="accessible"] body,
+[data-theme="christmas"] body,
+[data-theme="christmas-light"] body {
   background-color: var(--bg-base);
   color: var(--text-base);
 }
@@ -808,6 +926,24 @@ body {
   --chart-hooks: #6250d6;
 }
 
+[data-theme="christmas"] {
+  --chart-skills: #7dd3fc;
+  --chart-rules: #4ade80;
+  --chart-mcp: #f87171;
+  --chart-agents: #facc15;
+  --chart-commands: #fda4af;
+  --chart-hooks: #e2e8f0;
+}
+
+[data-theme="christmas-light"] {
+  --chart-skills: #2a78d6;
+  --chart-rules: #15803d;
+  --chart-mcp: #b91c1c;
+  --chart-agents: #a86f00;
+  --chart-commands: #c9447a;
+  --chart-hooks: #4b6358;
+}
+
 [data-theme="synthwave-glow"] {
   --chart-skills: #7db8ff;
   --chart-rules: #4fe0ae;
@@ -858,7 +994,8 @@ body {
 [data-theme="light"],
 [data-theme="arctic-light"],
 [data-theme="corporate-light"],
-[data-theme="accessible"] {
+[data-theme="accessible"],
+[data-theme="christmas-light"] {
   --shiki-token-keyword: #a3277d;
   --shiki-token-constant: #0b5cad;
   --shiki-token-string: #1f6f3a;
@@ -870,4 +1007,12 @@ body {
   --shiki-token-inserted: #116329;
   --shiki-token-deleted: #b42318;
   --shiki-token-changed: #8a5a00;
+}
+
+/* Christmas cards are green, so three dark syntax colours need lighter tones
+   to keep 4.5:1 against --bg-input #1f4d36. */
+[data-theme="christmas"] {
+  --shiki-token-keyword: #ffa3b8;
+  --shiki-token-comment: #b4c4bb;
+  --shiki-token-deleted: #ff9f9a;
 }
