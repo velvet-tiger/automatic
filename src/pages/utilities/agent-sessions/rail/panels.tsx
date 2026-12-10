@@ -1,5 +1,5 @@
 import type { ComponentType } from "react";
-import type { ProjectEditorTab, RailChipId } from "../../../../lib/contextRail";
+import { attachedContexts, type ProjectEditorTab, type RailChipId } from "../../../../lib/contextRail";
 import type { RailValue } from "./RailContext";
 import { ContextsPanel } from "./ContextsPanel";
 import { FeaturePanel } from "./FeaturePanel";
@@ -20,6 +20,7 @@ export interface PanelSpec {
   tab?: ProjectEditorTab;
 }
 
+/** `n` with the singular or plural noun. */
 function count(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
 }
@@ -40,7 +41,7 @@ export const PANELS: Record<RailChipId, PanelSpec> = {
   contexts: {
     title: "Contexts",
     Body: ContextsPanel,
-    footer: (rail) => `${(rail.project.project?.contexts ?? []).length} attached`,
+    footer: (rail) => `${rail.project.project ? attachedContexts(rail.project.project).length : 0} attached`,
     tab: "contexts",
   },
   notes: {
@@ -63,7 +64,7 @@ export const PANELS: Record<RailChipId, PanelSpec> = {
   git: {
     title: "Git",
     Body: GitPanel,
-    footer: (rail) => (rail.worktree ? "Counts describe the project folder" : "Project folder"),
+    footer: (rail) => (rail.worktree ? "This session's worktree" : "Project folder"),
     tab: "activity",
   },
   loadout: {

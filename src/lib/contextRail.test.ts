@@ -3,7 +3,11 @@ import {
   appendToMessage,
   attentionNotices,
   classifyDocs,
+  attachedContexts,
   fitChipCount,
+  fitChipCountWithMore,
+  forgetFeatureChoice,
+  noteFileName,
   loadoutCounts,
   logLinesBlock,
   memorySource,
@@ -56,10 +60,30 @@ describe("saved preferences", () => {
     expect(savedPinnedPanels()).toEqual([]);
   });
 
-  it("remembers the feature per session", () => {
+  it("remembers the feature per session, until the session is deleted", () => {
     saveFeatureChoice("s1", "f-1");
     expect(savedFeatureChoice("s1")).toBe("f-1");
     expect(savedFeatureChoice("s2")).toBeNull();
+    forgetFeatureChoice("s1");
+    expect(savedFeatureChoice("s1")).toBeNull();
+  });
+
+  it("fits every chip beside the bare more button, else counts against the wide one", () => {
+    expect(fitChipCountWithMore([100, 100], 240, 20, 40, 4)).toBe(2);
+    expect(fitChipCountWithMore([100, 100, 100], 260, 20, 40, 4)).toBe(2);
+    expect(fitChipCountWithMore([100, 100, 100], 250, 20, 60, 4)).toBe(1);
+  });
+
+  it("names only a note directly in the notes folder", () => {
+    expect(noteFileName("/work/app", ".automatic/docs/release.md")).toBe("release.md");
+    expect(noteFileName("/work/app", ".automatic/docs/sub/x.md")).toBeNull();
+    expect(noteFileName("/work/app", ".automatic/docs/../../x.md")).toBeNull();
+    expect(noteFileName("/work/app", "docs/x.md")).toBeNull();
+  });
+
+  it("counts attached contexts without the pending ones", () => {
+    const p = { contexts: ["a", "b"], pending_contexts: ["b"] } as Partial<Project> as Project;
+    expect(attachedContexts(p)).toEqual(["a"]);
   });
 
   it("adds and removes ids", () => {
@@ -141,11 +165,7 @@ describe("docs", () => {
       relative: "docs/a.md",
       absolute: "/work/app/docs/a.md",
     });
-    expect(resolveProjectDocPath("/work/app", "docs/../notes/./b.md")).toEqual({
-      ok: true,
-      relative: "notes/b.md",
-      absolute: "/work/app/notes/b.md",
-    });
+    expect(resolveProjectDocPath("/work/app", "docs/./notes/b.md")).toMatchObject({ ok: true, relative: "docs/notes/b.md" });
     expect(resolveProjectDocPath("/work/app", "docs\\win\\c.md")).toMatchObject({ ok: true, relative: "docs/win/c.md" });
   });
 
@@ -154,6 +174,7 @@ describe("docs", () => {
     ["home", "~/.ssh/id_rsa"],
     ["parent", "../secrets.txt"],
     ["nested escape", "docs/../../etc/passwd"],
+    ["parent inside the folder", "docs/../notes/b.md"],
     ["Windows escape", "docs\\..\\..\\x.txt"],
     ["Windows drive", "C:\\Users\\me\\x.txt"],
     ["drive-relative", "C:x.txt"],

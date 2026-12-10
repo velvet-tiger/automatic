@@ -57,7 +57,7 @@ import VerbositySelect from "./VerbositySelect";
 import { useFileDrop } from "./useFileDrop";
 import { appendToMessage, quoteText, type ProjectEditorTab } from "../../../lib/contextRail";
 import ContextRail from "./rail/ContextRail";
-import { RailProvider } from "./rail/RailContext";
+import { RailProvider, useOptionalRail } from "./rail/RailContext";
 import { PinnedPanels } from "./rail/RailPanel";
 import { SaveMemoryDialog } from "./rail/SaveMemoryDialog";
 import { ASSISTANT_REPLY_ATTR, SelectionMenu } from "./rail/SelectionMenu";
@@ -231,16 +231,7 @@ export default function SessionPanel({
         <div className="px-5 py-2 flex items-center gap-2 shrink-0 text-[13px]">
           {running && <span className="text-success text-[10px]">●</span>}
           <span className="truncate font-medium text-text-base">{session.title ?? "New session"}</span>
-          {/* The rail's Git chip shows the branch when there is a rail. */}
-          {session.worktreeBranch && !hasRail && (
-            <span
-              className="flex items-center gap-1 min-w-0 shrink text-[11px] text-text-muted font-mono"
-              title={`Worktree: ${session.folder}`}
-            >
-              <GitBranch size={11} className="shrink-0" />
-              <span className="truncate">{session.worktreeBranch}</span>
-            </span>
-          )}
+          {session.worktreeBranch && <WorktreeLabel branch={session.worktreeBranch} folder={session.folder} />}
           <div className="ml-auto shrink-0 flex items-center gap-1">
             {!running && session.agentSessionId && (
               <button
@@ -392,13 +383,15 @@ export default function SessionPanel({
     </div>
   );
 
-  if (!hasRail) return panel;
+  // The provider stays mounted whether or not the project is known yet, so
+  // a late project load does not remount the session panel.
   return (
     <RailProvider
       sessionId={session.id}
       projectKey={session.project}
       directory={projectDirectory}
       worktree={session.worktreeBranch ? { branch: session.worktreeBranch, folder: session.folder } : null}
+      turnActive={turnRunning}
       insert={insert}
       attach={attach}
       openProject={onOpenProject}
@@ -407,6 +400,22 @@ export default function SessionPanel({
     >
       {panel}
     </RailProvider>
+  );
+}
+
+/**
+ * The worktree branch in the title line. Hidden while the rail's Git chip
+ * shows it, and shown again when that chip is turned off or moved into the
+ * rail's menu.
+ */
+function WorktreeLabel({ branch, folder }: { branch: string; folder: string }) {
+  const rail = useOptionalRail();
+  if (rail?.gitInRail) return null;
+  return (
+    <span className="flex items-center gap-1 min-w-0 shrink text-[11px] text-text-muted font-mono" title={`Worktree: ${folder}`}>
+      <GitBranch size={11} className="shrink-0" />
+      <span className="truncate">{branch}</span>
+    </span>
   );
 }
 

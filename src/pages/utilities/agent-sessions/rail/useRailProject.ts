@@ -9,6 +9,7 @@ import type {
   ProjectProblemsReport,
 } from "../../../workspace/projects/types";
 import type { Context } from "../../../workspace/contexts/types";
+import { parseDriftReport, parseProblemsReport, parseProject } from "./parse";
 
 /** How often the rail checks the project for drift and problems while mounted. */
 export const HEALTH_CHECK_MS = 60_000;
@@ -33,9 +34,10 @@ export interface RailProject {
  * Reads a session's project for the rail: the project record (with the
  * contexts and profiles waiting for this checkout), the context library,
  * and a drift and problems check when the session opens and every
- * HEALTH_CHECK_MS while mounted. Side effects: Tauri calls only.
+ * HEALTH_CHECK_MS while mounted. Reads nothing while `enabled` is false.
+ * Side effects: Tauri calls only.
  */
-export function useRailProject(projectKey: string): RailProject {
+export function useRailProject(projectKey: string, enabled: boolean): RailProject {
   const [project, setProject] = useState<Project | null>(null);
   const [projectError, setProjectError] = useState<string | null>(null);
   const [library, setLibrary] = useState<Context[]>([]);
@@ -56,9 +58,10 @@ export function useRailProject(projectKey: string): RailProject {
   }, []);
 
   const reloadProject = useCallback(async () => {
+    if (!enabled) return;
     try {
       const raw = await invoke<string>("read_project", { name: projectKey, includePending: true });
-      const parsed = JSON.parse(raw) as Project;
+      const parsed = parseProject(raw);
       if (!mounted.current) return;
       setProject(parsed);
       setProjectError(null);
@@ -67,7 +70,7 @@ export function useRailProject(projectKey: string): RailProject {
       setProject(null);
       setProjectError(checkErrorText(e));
     }
-  }, [projectKey]);
+  }, [projectKey, enabled]);
 
   const recheck = useCallback(async () => {
     const [driftResult, problemsResult] = await Promise.allSettled([
@@ -75,8 +78,8 @@ export function useRailProject(projectKey: string): RailProject {
       invoke<string>("check_project_problems", { name: projectKey }),
     ]);
     if (!mounted.current) return;
-    setDrift(parseCheck<DriftReport>(driftResult));
-    setProblems(parseCheck<ProjectProblemsReport>(problemsResult));
+    setDrift(parseCheck(driftResult, parseDriftReport));
+    setProblems(parseCheck(problemsResult, parseProblemsReport));
     setCheckedAt(new Date());
   }, [projectKey]);
 
@@ -86,7 +89,7 @@ export function useRailProject(projectKey: string): RailProject {
 
   // Only a project with a folder and agents can drift. The editor applies
   // the same rule before it checks.
-  const checkable = Boolean(project?.directory) && (project?.agents.length ?? 0) > 0;
+  const checkable = enabled && Boolean(project?.directory) && (project?.agents.length ?? 0) > 0;
   useEffect(() => {
     if (!checkable) return;
     void recheck();
@@ -95,6 +98,7 @@ export function useRailProject(projectKey: string): RailProject {
   }, [checkable, recheck]);
 
   useEffect(() => {
+    if (!enabled) return;
     let current = true;
     invoke<Context[]>("list_contexts")
       .then(async (contexts) => {
@@ -106,7 +110,7 @@ export function useRailProject(projectKey: string): RailProject {
     return () => {
       current = false;
     };
-  }, [projectKey]);
+  }, [projectKey, enabled]);
 
   const readOnly = project?.local_read_only === true || Boolean(project?.read_only_owner);
   const notices = project
@@ -127,11 +131,14 @@ export function useRailProject(projectKey: string): RailProject {
   return { project, projectError, reloadProject, library, pageCounts, notices, checkedAt, recheck };
 }
 
-/** A settled check as a report, or as the reason it failed. A reply that is not JSON is a failure. */
-function parseCheck<T>(result: PromiseSettledResult<string>): { report: T | null; error: string | null } {
+/** A settled check as a report, or as the reason it failed. A reply `parse` refuses is a failure. */
+function parseCheck<T>(
+  result: PromiseSettledResult<string>,
+  parse: (raw: string) => T,
+): { report: T | null; error: string | null } {
   if (result.status === "rejected") return { report: null, error: checkErrorText(result.reason) };
   try {
-    return { report: JSON.parse(result.value) as T, error: null };
+    return { report: parse(result.value), error: null };
   } catch (e: unknown) {
     return { report: null, error: checkErrorText(e) };
   }

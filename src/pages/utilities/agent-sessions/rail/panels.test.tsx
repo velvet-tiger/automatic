@@ -2,7 +2,7 @@
  * Each rail panel's actions: they fill the message box, attach files, or
  * call the backend command they name. Nothing is sent to the agent.
  */
-import { invokeMock, resetInvokeMock } from "../../../../test/tauriMock";
+import { invokeMock, resetInvokeMock, type InvokeArgs } from "../../../../test/tauriMock";
 import { beforeEach, describe, expect, it } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -15,7 +15,7 @@ import { MemoryPanel } from "./MemoryPanel";
 import { NotesPanel } from "./NotesPanel";
 import { ServersPanel } from "./ServersPanel";
 import { SyncPanel } from "./SyncPanel";
-import { mockRail, PROJECT_KEY, project, renderInRail } from "./railFixtures";
+import { mockRail, PROJECT_KEY, project, renderInRail, SESSION_ID } from "./railFixtures";
 
 const calls = (command: string) => invokeMock.mock.calls.filter(([cmd]) => cmd === command);
 
@@ -72,26 +72,53 @@ describe("ContextsPanel", () => {
 });
 
 describe("NotesPanel", () => {
-  it("attaches notes and files by absolute path and opens links", async () => {
+  const docs = JSON.stringify({
+    release: { path: ".automatic/docs/release.md", summary: "Release checklist" },
+    plan: { path: "./docs/plan.md" },
+    outside: { path: "/elsewhere/spec.md" },
+    crafted: { path: ".automatic/docs/../../secret.md" },
+    rmcp: { path: "https://docs.rs/rmcp", summary: "rmcp docs" },
+  });
+
+  it("attaches an entry by its key through the backend, and opens links", async () => {
     await mockRail({
-      get_project_docs: JSON.stringify({
-        release: { path: ".automatic/docs/release.md", summary: "Release checklist" },
-        plan: { path: "./docs/plan.md" },
-        outside: { path: "/elsewhere/spec.md" },
-        rmcp: { path: "https://docs.rs/rmcp", summary: "rmcp docs" },
-      }),
+      get_project_docs: docs,
+      agent_session_offer_project_doc: (args: InvokeArgs) => `/real/app/${args?.docKey === "plan" ? "docs/plan.md" : ".automatic/docs/release.md"}`,
     });
     const spies = renderInRail(<NotesPanel />);
     fireEvent.click(await screen.findByRole("button", { name: "Attach release" }));
-    expect(spies.attach).toHaveBeenLastCalledWith(["/work/app/.automatic/docs/release.md"]);
+    await waitFor(() => expect(spies.attach).toHaveBeenLastCalledWith(["/real/app/.automatic/docs/release.md"]));
     fireEvent.click(screen.getByRole("button", { name: "Attach ./docs/plan.md" }));
-    expect(spies.attach).toHaveBeenLastCalledWith(["/work/app/docs/plan.md"]);
+    await waitFor(() => expect(spies.attach).toHaveBeenLastCalledWith(["/real/app/docs/plan.md"]));
+    // The page names only the session, the project and the entry, never a path.
+    expect(calls("agent_session_offer_project_doc")).toEqual([
+      ["agent_session_offer_project_doc", { sessionId: SESSION_ID, project: PROJECT_KEY, docKey: "release" }],
+      ["agent_session_offer_project_doc", { sessionId: SESSION_ID, project: PROJECT_KEY, docKey: "plan" }],
+    ]);
     // docs.json is untrusted: paths outside the project are listed, never attached.
     expect(screen.queryByRole("button", { name: "Attach /elsewhere/spec.md" })).toBeNull();
     expect(screen.getByText("Only paths inside the project folder are attached.")).toBeInTheDocument();
-    expect(spies.attach).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole("button", { name: "Open rmcp docs" }));
     await waitFor(() => expect(openUrl).toHaveBeenCalledWith("https://docs.rs/rmcp"));
+  });
+
+  it("attaches nothing and says why when the backend refuses", async () => {
+    await mockRail({
+      get_project_docs: docs,
+      agent_session_offer_project_doc: () => Promise.reject("Could not attach docs/plan.md. Part of the path is a link."),
+    });
+    const spies = renderInRail(<NotesPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: "Attach ./docs/plan.md" }));
+    expect(await screen.findByText(/Part of the path is a link/)).toBeInTheDocument();
+    expect(spies.attach).not.toHaveBeenCalled();
+  });
+
+  it("reads a note by its file name in the notes folder, never by its key", async () => {
+    await mockRail({ get_project_docs: docs, read_doc_note: "Step one" });
+    renderInRail(<NotesPanel />);
+    fireEvent.click((await screen.findAllByRole("button", { name: "Read" }))[0]);
+    expect(await screen.findByText("Step one")).toBeInTheDocument();
+    expect(calls("read_doc_note")).toEqual([["read_doc_note", { name: PROJECT_KEY, noteName: "release.md" }]]);
   });
 });
 
@@ -176,6 +203,8 @@ describe("FeaturePanel", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Feature state" }));
     fireEvent.click(screen.getByRole("option", { name: "Review" }));
+    // Moving the auto-picked feature keeps it as the session's choice.
+    expect(localStorage.getItem("automatic.agentSessions.rail.feature.session-1")).toBe("f-new");
     await waitFor(() =>
       expect(calls("move_feature")).toEqual([
         ["move_feature", { project: PROJECT_KEY, featureId: "f-new", newState: "review", newPosition: 0 }],
@@ -201,12 +230,16 @@ describe("GitPanel", () => {
     line_stats: true,
   };
 
-  it("shows the counts and asks for a review of a worktree's changes", async () => {
-    await mockRail({ get_project_git_activity: activity });
+  it("reads a worktree session's own git state by session id", async () => {
+    await mockRail({
+      get_project_git_activity: { ...activity, commits: [] },
+      agent_session_worktree_git_activity: { ...activity, repo: { ...activity.repo, branch: "feature/x" } },
+    });
     const spies = renderInRail(<GitPanel />, { branch: "feature/x", folder: "/work/app/.automatic/worktrees/x" });
     expect(await screen.findByText("feat: thing")).toBeInTheDocument();
     expect(screen.getByText(/2 uncommitted files · 1 ahead, 0 behind origin\/main/)).toBeInTheDocument();
-    expect(screen.getByText(/The counts below describe the project folder/)).toBeInTheDocument();
+    expect(calls("agent_session_worktree_git_activity")[0]).toEqual(["agent_session_worktree_git_activity", { sessionId: SESSION_ID }]);
+    expect(calls("get_project_git_activity")).toEqual([]);
     fireEvent.click(screen.getByRole("button", { name: "Ask the agent to review these changes" }));
     expect(spies.insert).toHaveBeenCalledWith("Review the uncommitted changes in this worktree for correctness before we commit.");
   });
@@ -226,5 +259,28 @@ describe("LoadoutPanel", () => {
     expect(screen.getByText(/apply to the next session or on resume/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Run a skill" }));
     expect(spies.openSkills).toHaveBeenCalled();
+  });
+});
+
+describe("failed reads", () => {
+  it("says when the notes or the memories cannot be read", async () => {
+    await mockRail({
+      get_project_docs: () => Promise.reject("docs.json is damaged"),
+      get_project_memories: () => Promise.reject("store locked"),
+    });
+    renderInRail(
+      <>
+        <NotesPanel />
+        <MemoryPanel />
+      </>,
+    );
+    expect(await screen.findByText(/Could not read the notes: docs.json is damaged/)).toBeInTheDocument();
+    expect(await screen.findByText(/Could not read the memories: store locked/)).toBeInTheDocument();
+  });
+
+  it("treats a docs reply that is not an index as a failed read", async () => {
+    await mockRail({ get_project_docs: JSON.stringify({ bad: { summary: "no path" } }) });
+    renderInRail(<NotesPanel />);
+    expect(await screen.findByText(/Could not read the notes: The docs entry 'bad' has no path./)).toBeInTheDocument();
   });
 });

@@ -1,4 +1,4 @@
-import { contextInstruction, contextProvenance } from "../../../../lib/contextRail";
+import { attachedContexts, contextInstruction, contextProvenance } from "../../../../lib/contextRail";
 import { summariseContext } from "../../../workspace/contexts/types";
 import { useRail } from "./RailContext";
 import { Act, Item, List, Muted, Note } from "./ui";
@@ -14,7 +14,7 @@ export function ContextsPanel({ onDone }: { onDone?: () => void }) {
   if (!project) return <Muted>Loading the project</Muted>;
 
   const pending = new Set(project.pending_contexts ?? []);
-  const attached = (project.contexts ?? []).filter((slug) => !pending.has(slug));
+  const attached = attachedContexts(project);
   const bySlug = new Map(library.map((c) => [c.slug, c]));
 
   return (

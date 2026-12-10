@@ -42,15 +42,20 @@ export function FeaturePanel({ onDone }: { onDone?: () => void }) {
     }
   };
 
-  const move = (state: string) =>
-    feature &&
+  // Acting on the feature keeps it as this session's choice, so moving it
+  // out of In Progress does not switch the chip to another feature.
+  const move = (state: string) => {
+    if (!feature) return;
+    rail.chooseFeature(feature.id);
     void act("move the feature", () =>
       invoke("move_feature", { project: rail.projectKey, featureId: feature.id, newState: state, newPosition: 0 }),
     );
+  };
 
   const addUpdate = async () => {
     const content = update.trim();
     if (!feature || content === "") return;
+    rail.chooseFeature(feature.id);
     const ok = await act("add the update", () =>
       invoke("add_feature_update", { project: rail.projectKey, featureId: feature.id, content, author: "user" }),
     );

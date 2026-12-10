@@ -1,17 +1,19 @@
 import { Fragment, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openExternalUrl } from "../../../../lib/externalLinks";
-import { classifyDocs, resolveProjectDocPath, type DocEntry } from "../../../../lib/contextRail";
+import { classifyDocs, noteFileName, resolveProjectDocPath, type DocEntry } from "../../../../lib/contextRail";
 import { checkErrorText } from "../../../workspace/projects/helpers";
 import { useRail } from "./RailContext";
 import { Act, Item, List, Muted, Note, Sub } from "./ui";
 
 /**
- * The project's notes, links and files from `.automatic/docs.json`. Notes
- * and files attach to the next message by absolute path, only when they sit
- * inside the project folder: docs.json comes from the repository, so an
- * entry naming a file elsewhere is shown without Attach. Links open in the
- * browser. Read-only: notes are edited in the project.
+ * The project's notes, links and files from `.automatic/docs.json`.
+ * docs.json comes from the repository, so it is untrusted. Attach names
+ * only the entry: the backend resolves it and attaches a regular file inside
+ * the project folder, reached without links. An entry that names a file
+ * elsewhere is shown without Attach. A note is read by its file name under
+ * `.automatic/docs`, never by its key. Links open in the browser. Read-only:
+ * notes are edited in the project.
  */
 export function NotesPanel() {
   const rail = useRail();
@@ -25,9 +27,13 @@ export function NotesPanel() {
     return <Muted>This project has no notes, links or files yet.</Muted>;
   }
 
-  const attach = (absolute: string) => {
-    rail.attach([absolute]);
-    rail.notify("Attached to the next message");
+  const attach = async (entry: DocEntry) => {
+    setError(null);
+    try {
+      await rail.attachProjectDoc(entry.key);
+    } catch (e: unknown) {
+      setError(checkErrorText(e));
+    }
   };
 
   /** Attach, or the reason the entry cannot be attached. */
@@ -41,7 +47,7 @@ export function NotesPanel() {
       );
     }
     return (
-      <Act aria-label={`Attach ${label}`} title={`Attach ${resolved.relative}`} onClick={() => attach(resolved.absolute)}>
+      <Act aria-label={`Attach ${label}`} title={`Attach ${resolved.relative}`} onClick={() => void attach(entry)}>
         Attach
       </Act>
     );
@@ -53,8 +59,13 @@ export function NotesPanel() {
       return;
     }
     setError(null);
+    const noteName = noteFileName(rail.directory, entry.path);
+    if (noteName === null) {
+      setError(`The note ${entry.key} is not in the project's notes folder, so it is not read.`);
+      return;
+    }
     try {
-      const text = await invoke<string>("read_doc_note", { name: rail.projectKey, noteName: `${entry.key}.md` });
+      const text = await invoke<string>("read_doc_note", { name: rail.projectKey, noteName });
       setPreview({ key: entry.key, text });
     } catch (e: unknown) {
       setError(`Could not read the note: ${checkErrorText(e)}`);

@@ -1,6 +1,8 @@
 /**
- * Selecting text in an agent reply offers "Save as memory" and "Quote in
- * message". Saving stores the memory with the session as its source.
+ * The rail inside a session panel. Selecting text in an agent reply offers
+ * "Save as memory" and "Quote in message". Saving stores the memory with
+ * the session as its source. The worktree branch shows in the title only
+ * while the rail's Git chip does not show it.
  */
 import { invokeMock, resetInvokeMock } from "../../../../test/tauriMock";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -34,11 +36,11 @@ const view: SessionView = {
   ],
 };
 
-function renderPanel(projectDirectory: string | null) {
+function renderPanel(projectDirectory: string | null, over: Partial<SessionSummary> = {}) {
   const noop = () => {};
   render(
     <SessionPanel
-      session={session}
+      session={{ ...session, ...over }}
       agents={[]}
       projectName="App"
       projectDirectory={projectDirectory}
@@ -111,5 +113,24 @@ describe("Save as memory", () => {
     selectReply();
     expect(await screen.findByRole("menuitem", { name: "Quote in message" })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "Save as memory" })).toBeNull();
+  });
+});
+
+describe("Worktree label", () => {
+  const worktree = { worktreeBranch: "feature/drift", folder: "/work/app/.automatic/worktrees/drift" };
+
+  it("leaves the branch to the Git chip while the chip is in the rail", async () => {
+    await mockRail({ agent_session_models: [], agent_session_worktree_git_activity: null });
+    renderPanel("/work/app", worktree);
+    await waitFor(() => expect(document.querySelector('nav [data-chip="git"]')).not.toBeNull());
+    await waitFor(() => expect(screen.queryByTitle("Worktree: /work/app/.automatic/worktrees/drift")).toBeNull());
+  });
+
+  it("shows the branch in the title when the Git chip is turned off", async () => {
+    localStorage.setItem("automatic.agentSessions.rail.hiddenChips", JSON.stringify(["git"]));
+    await mockRail({ agent_session_models: [], agent_session_worktree_git_activity: null });
+    renderPanel("/work/app", worktree);
+    await screen.findByRole("navigation", { name: "Project context" });
+    expect(screen.getByTitle("Worktree: /work/app/.automatic/worktrees/drift")).toHaveTextContent("feature/drift");
   });
 });

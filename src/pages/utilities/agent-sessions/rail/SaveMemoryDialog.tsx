@@ -5,11 +5,13 @@ import { trackSessionMemorySaved } from "../../../../lib/analytics";
 import { memorySource, suggestMemoryKey } from "../../../../lib/contextRail";
 import { checkErrorText } from "../../../workspace/projects/helpers";
 import { useRail } from "./RailContext";
+import { loadedValue } from "./useRailSources";
 
 /**
  * Save text selected in the conversation as a project memory. The key is
  * suggested from the text and both can be edited. The memory records the
- * session it came from as its source.
+ * session it came from as its source. `store_memory` replaces a memory with
+ * the same key, so the dialog asks first when the key is taken.
  */
 export function SaveMemoryDialog({ text, onClose }: { text: string; onClose: () => void }) {
   const rail = useRail();
@@ -18,6 +20,8 @@ export function SaveMemoryDialog({ text, onClose }: { text: string; onClose: () 
   const [value, setValue] = useState(text.trim());
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const memories = loadedValue(rail.memories);
+  const existing = memories?.[key.trim()] ?? null;
 
   useEffect(() => {
     const closeOnEscape = (e: KeyboardEvent) => {
@@ -30,7 +34,7 @@ export function SaveMemoryDialog({ text, onClose }: { text: string; onClose: () 
   const save = async () => {
     const k = key.trim();
     const v = value.trim();
-    if (k === "" || v === "") return;
+    if (k === "" || v === "" || memories === null) return;
     setSaving(true);
     setError(null);
     try {
@@ -83,7 +87,15 @@ export function SaveMemoryDialog({ text, onClose }: { text: string; onClose: () 
             <span className="text-text-muted">Memory</span>
             <textarea value={value} onChange={(e) => setValue(e.target.value)} rows={5} className={`${fieldClass} resize-y`} />
           </label>
-          <p className="text-[11px] text-text-muted">Agents read project memories through the Automatic MCP server.</p>
+          {existing ? (
+            <p role="alert" className="rounded-md border border-warning/35 bg-warning/10 px-3 py-2 text-[11px] text-warning break-words">
+              A memory with this key exists. Saving replaces it: {existing.value}
+            </p>
+          ) : memories === null ? (
+            <p className="text-[11px] text-text-muted">Reading the project's memories, to check the key is free.</p>
+          ) : (
+            <p className="text-[11px] text-text-muted">Agents read project memories through the Automatic MCP server.</p>
+          )}
           {error && (
             <p className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-danger">
               <AlertCircle size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
@@ -102,10 +114,10 @@ export function SaveMemoryDialog({ text, onClose }: { text: string; onClose: () 
           <button
             type="button"
             onClick={() => void save()}
-            disabled={saving || key.trim() === "" || value.trim() === ""}
+            disabled={saving || memories === null || key.trim() === "" || value.trim() === ""}
             className="px-3 py-1.5 rounded-md bg-brand hover:bg-brand-hover text-[12px] text-white transition-colors disabled:opacity-40"
           >
-            {saving ? "Saving" : "Save memory"}
+            {saving ? "Saving" : existing ? "Replace memory" : "Save memory"}
           </button>
         </div>
       </div>

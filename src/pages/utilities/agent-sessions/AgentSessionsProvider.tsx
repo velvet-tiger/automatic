@@ -16,6 +16,7 @@ import {
   type SessionFeed,
   type SessionSummary,
 } from "../../../lib/agentSessions";
+import { forgetFeatureChoice } from "../../../lib/contextRail";
 import { loadProjectSummaries, projectKeyOf } from "../../../lib/projectIdentity";
 import type { ProjectOption } from "./NewSession";
 
@@ -181,6 +182,7 @@ export function AgentSessionsProvider({ active, children }: { active: boolean; c
       setSessionError(null);
       try {
         await deleteSession(sessionId);
+        forgetFeatureChoice(sessionId);
         if (openId.current === sessionId) showNew();
       } catch (e: unknown) {
         setSessionError(`Could not delete the session: ${String(e)}`);

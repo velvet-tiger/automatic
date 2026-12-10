@@ -2,6 +2,7 @@ import type { ButtonHTMLAttributes, ReactNode } from "react";
 
 /** Small building blocks shared by the rail's panels, in the app's design tokens. */
 
+/** One row of a panel: a title, an optional detail line, and actions on the right. */
 export function Item({ title, detail, mono = false, children }: {
   title: ReactNode;
   detail?: ReactNode;
@@ -20,6 +21,7 @@ export function Item({ title, detail, mono = false, children }: {
   );
 }
 
+/** A list of panel rows, named for screen readers by `label`. */
 export function List({ label, children }: { label?: string; children: ReactNode }) {
   return (
     <ul aria-label={label} className="space-y-px">
@@ -28,12 +30,14 @@ export function List({ label, children }: { label?: string; children: ReactNode 
   );
 }
 
+/** A small uppercase heading inside a panel. */
 export function Sub({ children }: { children: ReactNode }) {
   return (
     <h3 className="px-2 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted">{children}</h3>
   );
 }
 
+/** A boxed note: plain, a warning, or an error. */
 export function Note({ tone = "plain", children }: { tone?: "plain" | "warn" | "error"; children: ReactNode }) {
   const toneClass =
     tone === "warn"
@@ -44,6 +48,7 @@ export function Note({ tone = "plain", children }: { tone?: "plain" | "warn" | "
   return <p className={`mx-2 my-1.5 px-2.5 py-2 rounded-md border text-[11px] leading-relaxed ${toneClass}`}>{children}</p>;
 }
 
+/** A small panel button. `primary` uses the brand colour. */
 export function Act({ primary = false, className = "", ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean }) {
   return (
     <button
@@ -58,6 +63,7 @@ export function Act({ primary = false, className = "", ...props }: ButtonHTMLAtt
   );
 }
 
+/** A row of panel buttons. */
 export function Actions({ children }: { children: ReactNode }) {
   return <div className="flex flex-wrap gap-1.5 px-2 py-1.5">{children}</div>;
 }

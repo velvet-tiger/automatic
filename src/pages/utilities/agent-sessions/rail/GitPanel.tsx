@@ -6,9 +6,10 @@ import { Act, Actions, Item, List, Muted, Note, Sub } from "./ui";
 const COMMITS_SHOWN = 5;
 
 /**
- * The project's git state: branch, uncommitted files, ahead and behind, and
- * the last commits. A session in a worktree shows the worktree's branch and
- * path. The counts always describe the project folder.
+ * The git state the session works in: branch, uncommitted files, ahead and
+ * behind, and the last commits. A session in a worktree shows its worktree,
+ * read by the backend from the session record; any other session shows the
+ * project folder.
  */
 export function GitPanel({ onDone }: { onDone?: () => void }) {
   const rail = useRail();
@@ -19,11 +20,11 @@ export function GitPanel({ onDone }: { onDone?: () => void }) {
       {worktree && (
         <Note>
           This session runs in the worktree <span className="font-mono">{worktree.folder}</span> on{" "}
-          <span className="font-mono">{worktree.branch}</span>. The counts below describe the project folder.
+          <span className="font-mono">{worktree.branch}</span>.
         </Note>
       )}
       {git.status === "loading" && <Muted>Reading the git history</Muted>}
-      {git.status === "none" && <Muted>The project folder is not a git repository, or git is not installed.</Muted>}
+      {git.status === "none" && <Muted>This folder is not a git repository, or git is not installed.</Muted>}
       {git.status === "failed" && <Note tone="error">Could not read the git history: {git.error}</Note>}
       {git.status === "loaded" && (
         <>
@@ -56,6 +57,7 @@ export function GitPanel({ onDone }: { onDone?: () => void }) {
   );
 }
 
+/** Uncommitted files, then ahead and behind the upstream, as one line. */
 function repoLine(repo: { uncommitted_files: number; ahead: number | null; behind: number | null; upstream: string | null }): string {
   const parts = [`${repo.uncommitted_files} uncommitted file${repo.uncommitted_files === 1 ? "" : "s"}`];
   if (repo.upstream && repo.ahead !== null && repo.behind !== null) {

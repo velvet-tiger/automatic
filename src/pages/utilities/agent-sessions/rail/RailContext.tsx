@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import type { MemoryRecord } from "../../../../components/MemoryBrowser";
 import type { McpConnectionStatus } from "../../../../components/McpConnectionBadge";
 import type { DevServerStatus } from "../../../../plugins/dev-servers/types";
@@ -17,11 +18,13 @@ import {
 import { useProjectGitActivity, type ProjectGitState } from "../../../workspace/projects/editor/useProjectGitActivity";
 import { useRailProject, type RailProject } from "./useRailProject";
 import {
+  loadedValue,
   useDevServerStatuses,
   useMcpLocalStatus,
   useProjectDocs,
   useProjectFeatures,
   useProjectMemoryRecord,
+  useWorktreeGitActivity,
   type DocsIndex,
   type Loaded,
 } from "./useRailSources";
@@ -55,11 +58,18 @@ export interface RailValue {
   serversOn: boolean;
   servers: Loaded<DevServerStatus[]>;
   reloadServers: () => Promise<void>;
+  /** The worktree's git state for a worktree session, else the project folder's. */
   git: ProjectGitState;
+  /** Read the project, its docs, memories, features and git state again. */
+  refresh: () => void;
   /** Add text to the message box. Nothing is sent. */
   insert: (text: string) => void;
-  /** Attach files, by absolute path, to the next message. */
-  attach: (paths: string[]) => void;
+  /**
+   * Attach docs entry `docKey` to the next message. The backend resolves the
+   * entry and offers the file only when it is safe. Rejects with the
+   * backend's reason when it refuses; nothing is attached then.
+   */
+  attachProjectDoc: (docKey: string) => Promise<void>;
   /** Show a short confirmation in the rail. */
   notify: (text: string) => void;
   notice: string | null;
@@ -69,6 +79,9 @@ export interface RailValue {
   pinned: RailChipId[];
   pin: (id: RailChipId) => void;
   unpin: (id: RailChipId) => void;
+  /** Whether the Git chip is in the rail row now, not turned off or moved into the menu. */
+  gitInRail: boolean;
+  setGitInRail: (shown: boolean) => void;
 }
 
 const RailCtx = createContext<RailValue | null>(null);
@@ -76,8 +89,11 @@ const RailCtx = createContext<RailValue | null>(null);
 export interface RailProviderProps {
   sessionId: string;
   projectKey: string;
-  directory: string;
+  /** The project's folder, or null when the project is not known. Null reads nothing and shows no rail. */
+  directory: string | null;
   worktree: { branch: string; folder: string } | null;
+  /** The agent is working on a turn. The rail reads again when a turn ends. */
+  turnActive: boolean;
   insert: (text: string) => void;
   attach: (paths: string[]) => void;
   openProject: (tab?: ProjectEditorTab) => void;
@@ -87,42 +103,70 @@ export interface RailProviderProps {
   children: ReactNode;
 }
 
+/** A short message that clears itself after NOTICE_MS. */
+function useNotice(): [string | null, (text: string) => void] {
+  const [notice, setNotice] = useState<string | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+    },
+    [],
+  );
+  const notify = useCallback((text: string) => {
+    if (timer.current) clearTimeout(timer.current);
+    setNotice(text);
+    timer.current = setTimeout(() => setNotice(null), NOTICE_MS);
+  }, []);
+  return [notice, notify];
+}
+
 /**
  * Reads the project around a session once, for the rail and the panels
- * pinned in the sidebar. Pinned panels are remembered for every session.
+ * pinned in the sidebar, and reads it again when a turn ends or a panel
+ * opens. Stays mounted while the project loads, so the session panel
+ * inside it is never remounted. Pinned panels are remembered for every session.
  */
 export function RailProvider(props: RailProviderProps) {
-  const { projectKey, onPinned } = props;
-  const project = useRailProject(projectKey);
-  const docs = useProjectDocs(projectKey);
-  const [memories, reloadMemories] = useProjectMemoryRecord(projectKey);
-  const mcpStatus = useMcpLocalStatus(projectKey);
+  const { projectKey, onPinned, sessionId, attach } = props;
+  const enabled = props.directory !== null;
+  const project = useRailProject(projectKey, enabled);
+  const [docs, reloadDocs] = useProjectDocs(projectKey, enabled);
+  const [memories, reloadMemories] = useProjectMemoryRecord(projectKey, enabled);
+  const mcpStatus = useMcpLocalStatus(projectKey, enabled);
   const buildPlugin = usePlugin("build");
   const serversOn = usePlugin("dev-servers");
   // The feature tools refuse a project without the Build tool, so the chip
   // needs both the plugin and the project's tool.
-  const buildOn = buildPlugin && (project.project?.tools ?? []).includes("build");
+  const buildOn = enabled && buildPlugin && (project.project?.tools ?? []).includes("build");
   const [features, reloadFeatures] = useProjectFeatures(projectKey, buildOn);
-  const [servers, reloadServers] = useDevServerStatuses(projectKey, serversOn);
-  const git = useProjectGitActivity(projectKey, undefined);
+  const [servers, reloadServers] = useDevServerStatuses(projectKey, enabled && serversOn);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const inWorktree = props.worktree !== null;
+  const projectGit = useProjectGitActivity(enabled && !inWorktree ? projectKey : null, refreshKey);
+  const worktreeGit = useWorktreeGitActivity(sessionId, enabled && inWorktree, refreshKey);
   const [pinned, setPinned] = useState<RailChipId[]>(savedPinnedPanels);
-  const [featureChoice, setFeatureChoice] = useState<string | null>(() => savedFeatureChoice(props.sessionId));
-  const feature = features.status === "loaded" ? pickFeature(features.value, featureChoice) : null;
-  const [notice, setNotice] = useState<string | null>(null);
-  const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [featureChoice, setFeatureChoice] = useState<string | null>(() => savedFeatureChoice(sessionId));
+  const featureList = loadedValue(features);
+  const feature = featureList ? pickFeature(featureList, featureChoice) : null;
+  const [notice, notify] = useNotice();
+  const [gitInRail, setGitInRail] = useState(false);
 
-  useEffect(
-    () => () => {
-      if (noticeTimer.current) clearTimeout(noticeTimer.current);
-    },
-    [],
-  );
+  const { reloadProject } = project;
+  const refresh = useCallback(() => {
+    void reloadProject();
+    void reloadDocs();
+    void reloadMemories();
+    void reloadFeatures();
+    setRefreshKey((k) => k + 1);
+  }, [reloadProject, reloadDocs, reloadMemories, reloadFeatures]);
 
-  const notify = useCallback((text: string) => {
-    if (noticeTimer.current) clearTimeout(noticeTimer.current);
-    setNotice(text);
-    noticeTimer.current = setTimeout(() => setNotice(null), NOTICE_MS);
-  }, []);
+  // The agent may change memories, features or files during a turn.
+  const wasActive = useRef(props.turnActive);
+  useEffect(() => {
+    if (wasActive.current && !props.turnActive) refresh();
+    wasActive.current = props.turnActive;
+  }, [props.turnActive, refresh]);
 
   const changePinned = useCallback((id: RailChipId, on: boolean) => {
     setPinned((current) => {
@@ -132,46 +176,61 @@ export function RailProvider(props: RailProviderProps) {
     });
   }, []);
 
-  const value: RailValue = {
-    sessionId: props.sessionId,
-    projectKey,
-    directory: props.directory,
-    worktree: props.worktree,
-    project,
-    docs,
-    memories,
-    reloadMemories,
-    mcpStatus,
-    buildOn,
-    features,
-    reloadFeatures,
-    feature,
-    chooseFeature: (featureId) => {
-      setFeatureChoice(featureId);
-      saveFeatureChoice(props.sessionId, featureId);
+  const attachProjectDoc = useCallback(
+    async (docKey: string) => {
+      const path = await invoke<string>("agent_session_offer_project_doc", { sessionId, project: projectKey, docKey });
+      attach([path]);
+      notify("Attached to the next message");
     },
-    serversOn,
-    servers,
-    reloadServers,
-    git,
-    insert: props.insert,
-    attach: props.attach,
-    notify,
-    notice,
-    openProject: props.openProject,
-    openSkills: props.openSkills,
-    pinned,
-    pin: (id) => {
-      changePinned(id, true);
-      onPinned();
-    },
-    unpin: (id) => changePinned(id, false),
-  };
+    [sessionId, projectKey, attach, notify],
+  );
+
+  const value: RailValue | null =
+    props.directory === null
+      ? null
+      : {
+          sessionId,
+          projectKey,
+          directory: props.directory,
+          worktree: props.worktree,
+          project,
+          docs,
+          memories,
+          reloadMemories,
+          mcpStatus,
+          buildOn,
+          features,
+          reloadFeatures,
+          feature,
+          chooseFeature: (featureId) => {
+            setFeatureChoice(featureId);
+            saveFeatureChoice(sessionId, featureId);
+          },
+          serversOn,
+          servers,
+          reloadServers,
+          git: inWorktree ? worktreeGit : projectGit,
+          refresh,
+          insert: props.insert,
+          attachProjectDoc,
+          notify,
+          notice,
+          openProject: props.openProject,
+          openSkills: props.openSkills,
+          pinned,
+          pin: (id) => {
+            changePinned(id, true);
+            onPinned();
+          },
+          unpin: (id) => changePinned(id, false),
+          gitInRail,
+          setGitInRail,
+        };
 
   return <RailCtx.Provider value={value}>{props.children}</RailCtx.Provider>;
 }
 
-/** The rail's state. Throws outside `RailProvider`. */
+/** The rail's state. Throws outside `RailProvider` or in a session with no rail. */
 export function useRail(): RailValue {
   const value = useContext(RailCtx);
   if (!value) throw new Error("useRail must be used inside RailProvider");

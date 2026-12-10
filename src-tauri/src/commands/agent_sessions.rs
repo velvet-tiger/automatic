@@ -747,6 +747,45 @@ pub async fn agent_session_pick_files(app: AppHandle, offered: State<'_, Offered
     Ok(paths.into_iter().map(|p| p.to_string_lossy().into_owned()).collect())
 }
 
+/// Attach a file the session's project lists in `.automatic/docs.json`.
+/// The page names the session, the project and the docs entry, never a
+/// path: the entry is read and resolved here, and only a regular file inside
+/// the project folder, reached without links, is offered. Returns the path
+/// to attach to the next message.
+#[tauri::command]
+pub async fn agent_session_offer_project_doc(
+    offered: State<'_, OfferedFiles>,
+    session_id: String,
+    project: String,
+    doc_key: String,
+) -> Result<String, String> {
+    let store = TranscriptStore::default_location()?;
+    let path = tauri::async_runtime::spawn_blocking(move || {
+        let record = store.load_record(&session_id)?;
+        crate::agent_sessions::rail::session_project_doc(&record, &project, &doc_key)
+    })
+    .await
+    .map_err(|e| format!("could not attach the file: {}", e))??;
+    offered.offer([path.clone()]);
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// The git state of the worktree Automatic made for a session, looked up by
+/// the session's saved record. `None` when git is not installed or the
+/// folder is not a repository.
+#[tauri::command]
+pub async fn agent_session_worktree_git_activity(
+    session_id: String,
+) -> Result<Option<crate::core::git_activity::GitActivity>, String> {
+    let store = TranscriptStore::default_location()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let record = store.load_record(&session_id)?;
+        crate::agent_sessions::rail::session_worktree_git(&record)
+    })
+    .await
+    .map_err(|e| format!("could not read the worktree's git history: {}", e))?
+}
+
 #[tauri::command]
 pub fn agent_session_cancel(sessions: State<'_, SessionRegistry>, session_id: String) -> Result<(), String> {
     sessions.send(&session_id, SessionCommand::Cancel)

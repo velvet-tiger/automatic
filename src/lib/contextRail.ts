@@ -9,6 +9,7 @@ import type { DriftReport, Project, ProjectNotice } from "../pages/workspace/pro
 /** The chips the rail can show, in rail order. */
 export type RailChipId = "sync" | "feature" | "contexts" | "notes" | "memory" | "servers" | "git" | "loadout";
 
+/** Every rail chip with its label, in rail order. */
 export const RAIL_CHIPS: readonly { id: RailChipId; label: string }[] = [
   { id: "sync", label: "Sync health" },
   { id: "feature", label: "Feature" },
@@ -23,6 +24,7 @@ export const RAIL_CHIPS: readonly { id: RailChipId; label: string }[] = [
 /** Sync health shows only when something is wrong, so the user cannot turn it off. */
 export const TOGGLEABLE_CHIPS: readonly RailChipId[] = RAIL_CHIPS.map((c) => c.id).filter((id) => id !== "sync");
 
+/** The chip's label, as the "more" menu and the panels show it. */
 export function railChipLabel(id: RailChipId): string {
   return RAIL_CHIPS.find((c) => c.id === id)?.label ?? id;
 }
@@ -74,6 +76,7 @@ export function savedHiddenChips(): RailChipId[] {
   return readChipList(HIDDEN_CHIPS_KEY, "hidden chips").filter((id) => id !== "sync");
 }
 
+/** Remember the chips the user turned off, for every session. */
 export function saveHiddenChips(ids: readonly RailChipId[]): void {
   writeChipList(HIDDEN_CHIPS_KEY, ids, "hidden chips");
 }
@@ -83,6 +86,7 @@ export function savedPinnedPanels(): RailChipId[] {
   return readChipList(PINNED_PANELS_KEY, "pinned panels");
 }
 
+/** Remember the pinned panels, in pin order, for every session. */
 export function savePinnedPanels(ids: readonly RailChipId[]): void {
   writeChipList(PINNED_PANELS_KEY, ids, "pinned panels");
 }
@@ -104,11 +108,21 @@ export function savedFeatureChoice(sessionId: string): string | null {
   }
 }
 
+/** Remember the feature this session works on. */
 export function saveFeatureChoice(sessionId: string, featureId: string): void {
   try {
     localStorage.setItem(FEATURE_KEY_PREFIX + sessionId, featureId);
   } catch (e: unknown) {
     console.warn("[context-rail] could not save the feature", e);
+  }
+}
+
+/** Forget the feature picked for a session. Called when the session is deleted. */
+export function forgetFeatureChoice(sessionId: string): void {
+  try {
+    localStorage.removeItem(FEATURE_KEY_PREFIX + sessionId);
+  } catch (e: unknown) {
+    console.warn("[context-rail] could not forget the feature", e);
   }
 }
 
@@ -130,6 +144,22 @@ export function fitChipCount(widths: readonly number[], available: number, moreW
     if (used > available) return i;
   }
   return widths.length;
+}
+
+/**
+ * How many chips fit, given both widths the "more" button can have. When
+ * every chip fits beside the bare "⋯" button, all show. Otherwise the button
+ * reads "⋯ N more" and is wider, so the count is taken against that width.
+ */
+export function fitChipCountWithMore(
+  widths: readonly number[],
+  available: number,
+  bareMore: number,
+  wideMore: number,
+  gap: number,
+): number {
+  const all = fitChipCount(widths, available, bareMore, gap);
+  return all === widths.length ? all : fitChipCount(widths, available, wideMore, gap);
 }
 
 /** The "more" button's label. */
@@ -324,9 +354,11 @@ export type ResolvedDocPath =
  * Resolve a doc entry's path for attaching. `.automatic/docs.json` comes from
  * the project's repository, so it is untrusted: an entry could name
  * `~/.ssh/id_rsa` or `../../etc/passwd` and attach it to an agent message.
- * Only a relative path that stays inside the project folder after `.` and
- * `..` are resolved (with either separator) is accepted. Symlinks inside the
- * folder cannot be seen from here; the agent CLI reads the file itself.
+ * For display only: it decides whether to offer Attach and what to show.
+ * The backend (`agent_session_offer_project_doc`) reads docs.json again,
+ * refuses links in any part of the path and anything not a regular file,
+ * and is the only place that offers the file. Any `..` part is refused, as
+ * the backend refuses it.
  */
 export function resolveProjectDocPath(directory: string, path: string): ResolvedDocPath {
   const raw = path.trim();
@@ -339,16 +371,30 @@ export function resolveProjectDocPath(directory: string, path: string): Resolved
   const parts: string[] = [];
   for (const part of raw.split(/[\\/]+/)) {
     if (part === "" || part === ".") continue;
-    if (part === "..") {
-      if (parts.length === 0) return { ok: false, reason: "The path leads out of the project folder." };
-      parts.pop();
-    } else {
-      parts.push(part);
-    }
+    if (part === "..") return { ok: false, reason: "The path leads out of the project folder." };
+    parts.push(part);
   }
   if (parts.length === 0) return { ok: false, reason: "The path is the project folder itself." };
   const relative = parts.join("/");
   return { ok: true, relative, absolute: `${directory.replace(/[\\/]+$/, "")}/${relative}` };
+}
+
+/**
+ * The file name of a note entry, when its path is exactly
+ * `.automatic/docs/<name>`. Null for anything else, so a crafted entry is
+ * never read. The backend checks the name again.
+ */
+export function noteFileName(directory: string, path: string): string | null {
+  const resolved = resolveProjectDocPath(directory, path);
+  if (!resolved.ok) return null;
+  const parts = resolved.relative.split("/");
+  return parts.length === 3 && parts[0] === ".automatic" && parts[1] === "docs" ? parts[2] : null;
+}
+
+/** The contexts agents can read now: attached, and not waiting for approval. */
+export function attachedContexts(project: Project): string[] {
+  const pending = new Set(project.pending_contexts ?? []);
+  return (project.contexts ?? []).filter((slug) => !pending.has(slug));
 }
 
 // ── Dev servers ──────────────────────────────────────────────────────────────
@@ -369,6 +415,7 @@ export function serverFailed(status: ServerHealthInput): boolean {
   return status.exit_code !== undefined && status.exit_code !== null && status.exit_code !== 0;
 }
 
+/** The colour of the Dev servers chip's dot. */
 export type ServersDot = "failed" | "running" | "stopped";
 
 /** The chip's dot: red when any server failed, green when one runs, grey when none runs. */
@@ -400,6 +447,7 @@ export function pickFeature<F extends FeatureLike>(features: readonly F[], saved
   return inProgress.reduce((newest, f) => (Date.parse(f.updated_at) > Date.parse(newest.updated_at) ? f : newest));
 }
 
+/** The Build plugin's feature states, in board order. Mirrors `STATES` in Features.tsx. */
 export const FEATURE_STATES: readonly { id: string; label: string }[] = [
   { id: "backlog", label: "Backlog" },
   { id: "todo", label: "To Do" },
@@ -409,12 +457,14 @@ export const FEATURE_STATES: readonly { id: string; label: string }[] = [
   { id: "cancelled", label: "Cancelled" },
 ];
 
+/** The label for a feature state id, or the id itself when unknown. */
 export function featureStateLabel(state: string): string {
   return FEATURE_STATES.find((s) => s.id === state)?.label ?? state;
 }
 
 // ── Loadout ──────────────────────────────────────────────────────────────────
 
+/** What the project gives its agents, counted by kind. */
 export interface LoadoutCounts {
   skills: number;
   rules: number;
@@ -438,6 +488,7 @@ function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+/** The counts as one line, such as "3 skills · 2 rules · 1 sub-agent · 1 hook". */
 export function loadoutLine(c: LoadoutCounts): string {
   return [
     plural(c.skills, "skill", "skills"),

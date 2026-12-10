@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { ChevronRight, Pin, PinOff } from "lucide-react";
 import type { RailChipId } from "../../../../lib/contextRail";
 import { availableChips } from "./chips";
@@ -63,9 +64,17 @@ export function RailPopover({ id, left, onClose }: { id: RailChipId; left: numbe
  */
 export function PinnedPanels() {
   const rail = useOptionalRail();
+  const available = rail ? availableChips(rail) : [];
+  const shown = rail ? rail.pinned.filter((id) => available.includes(id)) : [];
+  // A pinned panel that appears reads the project again, as an opened popover does.
+  const shownKey = shown.join(",");
+  const refresh = rail?.refresh;
+  useEffect(() => {
+    if (shownKey !== "" && refresh) refresh();
+    // Only a change in which panels show reads again, not every new refresh function.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shownKey]);
   if (!rail) return null;
-  const available = availableChips(rail);
-  const shown = rail.pinned.filter((id) => available.includes(id));
   return (
     <>
       {shown.map((id) => {

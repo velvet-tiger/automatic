@@ -26,6 +26,7 @@ describe("SaveMemoryDialog", () => {
     expect(screen.getByRole("textbox", { name: "Memory" })).toHaveValue("Drift must use entry names.");
 
     fireEvent.change(key, { target: { value: "gotchas/drift" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save memory" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Save memory" }));
     await waitFor(() =>
       expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "store_memory")).toEqual([
@@ -42,9 +43,25 @@ describe("SaveMemoryDialog", () => {
     await mockRail({ store_memory: () => Promise.reject("Invalid project name") });
     const onClose = vi.fn();
     renderInRail(<SaveMemoryDialog text="A learning" onClose={onClose} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save memory" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Save memory" }));
     expect(await screen.findByText(/Could not save the memory: Invalid project name/)).toBeInTheDocument();
     expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe("SaveMemoryDialog replacing", () => {
+  it("warns before it replaces a memory with the same key", async () => {
+    await mockRail({
+      store_memory: "ok",
+      get_project_memories: { "gotchas/drift": { value: "Old learning", timestamp: "2026-12-01T00:00:00Z", source: null } },
+    });
+    renderInRail(<SaveMemoryDialog text="New learning" onClose={vi.fn()} />);
+    fireEvent.change(screen.getByRole("textbox", { name: "Key" }), { target: { value: "gotchas/drift" } });
+    expect(await screen.findByRole("alert")).toHaveTextContent("A memory with this key exists. Saving replaces it: Old learning");
+    expect(screen.queryByRole("button", { name: "Save memory" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Replace memory" }));
+    await waitFor(() => expect(invokeMock.mock.calls.some(([cmd]) => cmd === "store_memory")).toBe(true));
   });
 });
 

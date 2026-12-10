@@ -28,6 +28,7 @@ pub mod bootstrap;
 pub mod cli;
 pub mod context;
 pub mod core;
+pub mod doc_notes;
 pub mod languages;
 pub mod mcp;
 pub mod memory;
@@ -509,6 +510,8 @@ pub fn run() {
             agent_session_prompt,
             agent_session_check_attachments,
             agent_session_pick_files,
+            agent_session_offer_project_doc,
+            agent_session_worktree_git_activity,
             agent_session_cancel,
             agent_session_respond_permission,
             agent_session_answer_question,

@@ -73,11 +73,15 @@ export function ServersPanel({ onDone }: { onDone?: () => void }) {
           );
         })}
       </List>
+      {rail.servers.error && (
+        <Note tone="error">Could not read the dev servers just now: {rail.servers.error}. The list shows the last reading.</Note>
+      )}
       {error && <Note tone="error">{error}</Note>}
     </>
   );
 }
 
+/** The muted line under a server: its URL, its crash line, or how it stopped. */
 function serverDetail(status: DevServerStatus, url: string | null): string {
   if (status.running && status.last_error) return status.last_error;
   if (status.running) return url ? formatServerUrlLabel(url) : "Running";

@@ -588,16 +588,13 @@ pub fn read_doc_note(name: &str, note_name: &str) -> Result<String, String> {
         return Err("Project has no directory configured".into());
     }
 
-    let note_path = std::path::PathBuf::from(&project.directory)
-        .join(".automatic")
-        .join("docs")
-        .join(note_name);
-
-    if !note_path.exists() {
-        return Ok(String::new());
+    // Notes not written yet read as empty, so the editor can treat them as new.
+    match crate::doc_notes::resolve_note(&project.directory, note_name)? {
+        Some(note_path) if note_path.exists() => {
+            std::fs::read_to_string(&note_path).map_err(|e| format!("Failed to read note: {}", e))
+        }
+        _ => Ok(String::new()),
     }
-
-    std::fs::read_to_string(&note_path).map_err(|e| format!("Failed to read note: {}", e))
 }
 
 /// Write a Markdown note to `{project_dir}/.automatic/docs/<name>.md`.
@@ -615,14 +612,10 @@ pub fn save_doc_note(name: &str, note_name: &str, content: &str) -> Result<(), S
         return Err("Project has no directory configured".into());
     }
 
-    let docs_dir = std::path::PathBuf::from(&project.directory)
-        .join(".automatic")
-        .join("docs");
-
-    std::fs::create_dir_all(&docs_dir)
-        .map_err(|e| format!("Failed to create docs directory: {}", e))?;
-
-    let note_path = docs_dir.join(note_name);
+    crate::doc_notes::check_note_name(note_name)?;
+    crate::doc_notes::ensure_notes_dir(&project.directory)?;
+    let note_path = crate::doc_notes::resolve_note(&project.directory, note_name)?
+        .ok_or_else(|| "The notes folder could not be created".to_string())?;
     std::fs::write(&note_path, content).map_err(|e| format!("Failed to save note: {}", e))
 }
 
@@ -641,13 +634,10 @@ pub fn delete_doc_note(name: &str, note_name: &str) -> Result<(), String> {
         return Err("Project has no directory configured".into());
     }
 
-    let note_path = std::path::PathBuf::from(&project.directory)
-        .join(".automatic")
-        .join("docs")
-        .join(note_name);
-
-    if note_path.exists() {
-        std::fs::remove_file(&note_path).map_err(|e| format!("Failed to delete note: {}", e))?;
+    if let Some(note_path) = crate::doc_notes::resolve_note(&project.directory, note_name)? {
+        if note_path.exists() {
+            std::fs::remove_file(&note_path).map_err(|e| format!("Failed to delete note: {}", e))?;
+        }
     }
 
     Ok(())
