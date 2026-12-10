@@ -90,6 +90,11 @@ export const THEMES: ThemeDefinition[] = [
   }
 ];
 
+/** True for the two December themes, which share the snowfall effect. */
+export function isChristmasTheme(theme: Theme): boolean {
+  return theme === "christmas" || theme === "christmas-light";
+}
+
 /** True when `theme` can be used on `date`. "system" and non-seasonal themes always can. */
 export function isThemeAvailable(theme: Theme, date: Date): boolean {
   const months = THEMES.find((t) => t.id === theme)?.months;

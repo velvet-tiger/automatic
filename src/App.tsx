@@ -6,6 +6,7 @@ import { applyTheme, getStoredTheme, retireOutOfSeasonTheme } from "./lib/theme"
 import { applyStoredFonts } from "./lib/typography";
 import { groupRenamedIn } from "./lib/groupEvents";
 import { SidebarThemeSwitcher } from "./components/SidebarThemeSwitcher";
+import { Snowfall } from "./components/Snowfall";
 import { ProfileProvider } from "./contexts/ProfileContext";
 import { useCurrentUser } from "./contexts/ProfileContext";
 import { initAnalytics, setAnalyticsEnabled, trackNavigation } from "./lib/analytics";
@@ -525,6 +526,7 @@ function App() {
     <ProfileProvider>
     <AgentSessionsProvider active={agentSessionsEnabled === true && activeSection === "sessions" && activeTab === "agent-sessions"}>
     <AnalyticsBootstrap />
+    <Snowfall />
     <NewSessionShortcut
       enabled={agentSessionsEnabled === true && activeSection === "sessions"}
       onShowSessions={() => handleTabClick("agent-sessions")}
