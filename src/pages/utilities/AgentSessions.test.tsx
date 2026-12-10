@@ -12,6 +12,7 @@ import { AgentSessionsProvider } from "./agent-sessions/AgentSessionsProvider";
 import SessionList from "./agent-sessions/SessionList";
 import type { AgentSetup, FolderTrust, ModelOption, SavedEvent, SessionSummary } from "../../lib/agentSessions";
 import { saveEffort, saveModel } from "../../lib/agentSessions";
+import { resetSessionDefaultsForTests } from "../../lib/sessionDefaultsSetting";
 import { agentInPicker, choose, chooseAgent, chooseEffort, chooseModel, openModelPicker, shownChoice, shownText } from "../../test/footerPickers";
 
 const SESSION_ID = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
@@ -101,6 +102,7 @@ describe("AgentSessions", () => {
   beforeEach(() => {
     resetInvokeMock();
     localStorage.clear();
+    resetSessionDefaultsForTests();
   });
 
   it("asks to trust a folder, listing its own settings, before the first session", async () => {
@@ -737,6 +739,41 @@ describe("AgentSessions", () => {
       agent: "codex",
       model: "gpt-b",
       effort: "medium",
+    });
+  });
+
+  it("switches to an agent with no last pick on the new session defaults", async () => {
+    vi.mocked(message).mockReset();
+    vi.mocked(message).mockResolvedValue("Switch agent");
+    mockInvoke(
+      routes({
+        agent_session_list: [summary({ running: true, activity: "waiting", activitySince: "2026-12-07T00:00:00Z" })],
+        agent_session_transcript: [{ seq: 1, event: { type: "userPrompt", text: "Fix the build" } }],
+        agent_session_switch_agent: null,
+        read_settings: {
+          agent_session_defaults: {
+            agent: "claude",
+            claude: { model: null, effort: null },
+            codex: { model: "gpt-a", effort: "ultra" },
+            permission_mode: "ask",
+            worktree: false,
+          },
+        },
+      }),
+    );
+    render(page());
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    await screen.findByRole("button", { name: "Model" });
+    await waitFor(() => expect(callsTo("read_settings").length).toBeGreaterThan(0));
+
+    await chooseAgent("Codex");
+    await waitFor(() => expect(callsTo("agent_session_switch_agent")).toHaveLength(1));
+    // The project never picked a Codex model, so the Settings default applies.
+    expect(callsTo("agent_session_switch_agent")[0][1]).toEqual({
+      sessionId: SESSION_ID,
+      agent: "codex",
+      model: "gpt-a",
+      effort: "ultra",
     });
   });
 
