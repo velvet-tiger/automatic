@@ -18,7 +18,6 @@ import {
   startingChoice,
   sendPrompt,
   PROMPT_PENDING_NOTICE,
-  providerLabel,
   settingFiles,
   settingsDefaultChoice,
   settingLabel,
@@ -38,7 +37,7 @@ import {
   type SessionWorktree,
   type SettingTone,
 } from "../../../lib/agentSessions";
-import ChoiceSelect from "./ChoiceSelect";
+import ModelPicker from "./ModelPicker";
 import { addAttachments, type ComposerAttachment } from "./attachments";
 import Composer, { DropOverlay, FooterSelect } from "./Composer";
 import ModeSelect from "./ModeSelect";
@@ -469,22 +468,16 @@ export default function NewSession({
             right={
               <>
                 <ModeSelect value={mode} onChange={pickMode} disabled={locked} />
-                <ChoiceSelect
+                <ModelPicker
+                  agents={agents.map((a) => ({ agent: a.agent, label: a.label }))}
+                  agent={agent}
+                  onAgentChange={setAgent}
                   models={agentModels}
                   value={choice}
                   onChange={choose}
                   disabled={locked}
                   reportedModel={cliDefault.model}
                   defaultEffort={cliDefault.effort}
-                />
-                <FooterSelect
-                  label="Agent"
-                  align="end"
-                  value={agent}
-                  display={providerLabel(agent)}
-                  options={agents.map((a) => ({ value: a.agent, label: a.label }))}
-                  onChange={setAgent}
-                  disabled={locked}
                 />
               </>
             }
