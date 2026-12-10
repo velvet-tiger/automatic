@@ -26,6 +26,7 @@ import {
   canStartWith,
   choiceForModel,
   DEFAULT_MODE,
+  groupSubagents,
   hasConversation,
   isEntryVisible,
   providerLabel,
@@ -53,6 +54,7 @@ import ModeSelect from "./ModeSelect";
 import SessionSidebar from "./SessionSidebar";
 import { skillInvocation } from "./skills";
 import SkillsModal from "./SkillsModal";
+import SubagentGroup from "./SubagentGroup";
 import UsageBars from "./UsageBars";
 import VerbositySelect from "./VerbositySelect";
 import { useFileDrop } from "./useFileDrop";
@@ -259,8 +261,20 @@ export default function SessionPanel({
               </p>
             )}
             {/* Keys stay the full-list index, so changing the verbosity keeps
-                each open or closed block with its own entry. */}
-            {view.entries.map((entry, i) => isEntryVisible(entry, verbosity) && <Entry key={i} entry={entry} />)}
+                each open or closed block with its own entry. Hidden entries
+                are left out before grouping, so they do not split a run of
+                subagents. */}
+            {groupSubagents(
+              view.entries
+                .map((entry, index) => ({ entry, index }))
+                .filter(({ entry }) => isEntryVisible(entry, verbosity)),
+            ).map((item) =>
+              item.kind === "subagents" ? (
+                <SubagentGroup key={item.key} subagents={item.subagents} />
+              ) : (
+                <Entry key={item.key} entry={item.entry} />
+              ),
+            )}
             {view.permissions.map((permission) => (
               <PermissionCard
                 key={permission.requestId}
@@ -425,6 +439,8 @@ function Entry({ entry }: { entry: TranscriptEntry }) {
           )}
         </details>
       );
+    case "subagent":
+      return <SubagentGroup subagents={[entry]} />;
     case "notice":
       return <p className={`text-[12px] ${entry.tone === "error" ? "text-danger" : "text-text-muted"}`}>{entry.text}</p>;
   }

@@ -49,6 +49,15 @@
 //! See [`super::instructions`]. If `config/read` fails, the thread starts
 //! without them, so the user's own setting is never lost.
 //!
+//! Subagents: each runs in a thread of its own, and Codex sends that
+//! thread's notifications on the same connection, with its `threadId`.
+//! They become [`SessionEvent::SubagentUpdated`], never part of the main
+//! transcript, so a subagent's `turn/completed` does not end the user's
+//! turn. On the main thread, a `subAgentActivity` item (`kind` `started`,
+//! `interacted`, `interrupted` or `completed`, with `agentThreadId` and
+//! `agentPath`) marks a subagent's start and end. The older multi-agent
+//! tools send `collabAgentToolCall` items instead.
+//!
 //! In a normal session Codex 0.172.0 does not use `requestUserInput`. It
 //! asks in an `agentMessage` item with `delivery: "async"` and `questions:
 //! [{title, options:[..]}]`, sends no `item/agentMessage/delta` for it,
@@ -65,8 +74,8 @@ use super::attachments::{self, Attachment};
 use super::choice::ModelChoice;
 use super::instructions;
 use super::events::{
-    capped_detail, check_answers, Answers, PermissionOption, Question, QuestionOption, SessionEvent, ToolStatus,
-    TurnStop,
+    capped_detail, check_answers, Answers, PermissionOption, Question, QuestionOption, SessionEvent, SubagentChange,
+    SubagentStatus, ToolStatus, TurnStop,
 };
 use super::mode::PermissionMode;
 use super::session::{AgentProtocol, Step};
@@ -611,7 +620,41 @@ impl CodexProtocol {
         })
     }
 
+    /// Keep what a started command or file change will do, for an
+    /// approval request that names the item, and forget it once the item
+    /// completes.
+    fn track_item_action(&mut self, method: &str, params: &Value) {
+        let Some(item) = params.get("item") else {
+            return;
+        };
+        match method {
+            "item/started" => {
+                if let (Some(id), Some(action)) = (str_at(item, "id"), item_action(item)) {
+                    self.item_actions.insert(id.to_string(), action);
+                }
+            }
+            "item/completed" => {
+                if let Some(id) = str_at(item, "id") {
+                    self.item_actions.remove(id);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn on_notification(&mut self, method: &str, params: &Value) -> Step {
+        // A subagent runs in a thread of its own, and Codex sends its
+        // notifications on the same connection. They describe the
+        // subagent, not the user's conversation. Its approvals still reach
+        // the user, so their resolution and the details of its commands
+        // are handled as the main thread's.
+        if let (Some(thread), Some(main)) = (str_at(params, "threadId"), self.thread_id.as_deref()) {
+            if thread != main && method != "serverRequest/resolved" {
+                let thread = thread.to_string();
+                self.track_item_action(method, params);
+                return subagent_notification(&thread, method, params).map(Step::event).unwrap_or_default();
+            }
+        }
         match method {
             "turn/started" => {
                 if let Some(turn_id) = params.pointer("/turn/id").and_then(Value::as_str) {
@@ -632,8 +675,9 @@ impl CodexProtocol {
                 let Some(item) = params.get("item") else {
                     return Step::default();
                 };
-                if let (Some(id), Some(action)) = (str_at(item, "id"), item_action(item)) {
-                    self.item_actions.insert(id.to_string(), action);
+                self.track_item_action(method, params);
+                if str_at(item, "type") == Some("subAgentActivity") {
+                    return subagent_activity(item).map(Step::event).unwrap_or_default();
                 }
                 tool_call(item).map(Step::event).unwrap_or_default()
             }
@@ -641,11 +685,15 @@ impl CodexProtocol {
                 let Some(item) = params.get("item") else {
                     return Step::default();
                 };
-                if let Some(id) = str_at(item, "id") {
-                    self.item_actions.remove(id);
-                }
+                self.track_item_action(method, params);
                 if str_at(item, "type") == Some("agentMessage") {
                     return self.message_completed(item);
+                }
+                if str_at(item, "type") == Some("collabAgentToolCall") {
+                    return Step {
+                        events: collab_agents(item),
+                        send: Vec::new(),
+                    };
                 }
                 tool_update(item).map(Step::event).unwrap_or_default()
             }
@@ -994,6 +1042,119 @@ fn chunk(params: &Value, make: impl Fn(String) -> SessionEvent) -> Step {
         Some(text) if !text.is_empty() => Step::event(make(text.to_string())),
         _ => Step::default(),
     }
+}
+
+/// The longest subagent title taken from its prompt, in characters.
+const SUBAGENT_TITLE_CHARS: usize = 60;
+
+/// A notification from a subagent's own thread, as a change to that
+/// subagent: what it runs now, its final reply, or its end. Its reasoning
+/// and reply chunks are left out.
+fn subagent_notification(thread: &str, method: &str, params: &Value) -> Option<SessionEvent> {
+    let mut change = SubagentChange::new(thread);
+    match method {
+        "item/started" => match tool_call(params.get("item")?)? {
+            SessionEvent::ToolCall { name, title, .. } => {
+                change.activity = Some(if title.is_empty() { name } else { title });
+            }
+            _ => return None,
+        },
+        "item/completed" => {
+            let item = params.get("item")?;
+            if str_at(item, "type") != Some("agentMessage") {
+                return None;
+            }
+            change.report = str_at(item, "text").filter(|t| !t.trim().is_empty()).map(str::to_string);
+            change.report.as_ref()?;
+        }
+        "turn/completed" => {
+            change.status = match params.pointer("/turn/status").and_then(Value::as_str) {
+                Some("interrupted") => SubagentStatus::Stopped,
+                Some("failed") => SubagentStatus::Failed,
+                _ => SubagentStatus::Completed,
+            };
+        }
+        _ => return None,
+    }
+    Some(change.into_event())
+}
+
+/// A `subAgentActivity` item on the main thread: a subagent started,
+/// finished or was interrupted. `agentPath` names it, such as
+/// `/root/list_count`.
+fn subagent_activity(item: &Value) -> Option<SessionEvent> {
+    let mut change = SubagentChange::new(str_at(item, "agentThreadId")?);
+    match str_at(item, "kind")? {
+        "started" => {
+            change.title = str_at(item, "agentPath")
+                .and_then(|path| path.rsplit('/').next())
+                .and_then(title_from_name);
+        }
+        "completed" => change.status = SubagentStatus::Completed,
+        "interrupted" => change.status = SubagentStatus::Stopped,
+        // "interacted": the main agent messaged it. Nothing to show.
+        _ => return None,
+    }
+    Some(change.into_event())
+}
+
+/// The subagents a finished `collabAgentToolCall` started or reported on.
+/// Codex's older multi-agent tools use these in place of
+/// `subAgentActivity`: `spawnAgent` names the new thread in
+/// `receiverThreadIds`, and any call can carry `agentsStates`.
+fn collab_agents(item: &Value) -> Vec<SessionEvent> {
+    let mut changes: Vec<SubagentChange> = Vec::new();
+    if str_at(item, "tool") == Some("spawnAgent") && str_at(item, "status") == Some("completed") {
+        let title = str_at(item, "prompt").and_then(title_from_prompt);
+        for thread in item.get("receiverThreadIds").and_then(Value::as_array).into_iter().flatten() {
+            if let Some(thread) = thread.as_str() {
+                let mut change = SubagentChange::new(thread);
+                change.title = title.clone();
+                changes.push(change);
+            }
+        }
+    }
+    for (thread, state) in item.get("agentsStates").and_then(Value::as_object).into_iter().flatten() {
+        let status = match state.get("status").and_then(Value::as_str) {
+            Some("pendingInit" | "running") => SubagentStatus::Running,
+            Some("completed") => SubagentStatus::Completed,
+            Some("errored") => SubagentStatus::Failed,
+            Some("interrupted" | "shutdown") => SubagentStatus::Stopped,
+            // "notFound", or a status this code does not know.
+            _ => continue,
+        };
+        let report = state.get("message").and_then(Value::as_str).filter(|m| !m.trim().is_empty());
+        match changes.iter_mut().find(|c| c.subagent_id == *thread) {
+            Some(change) => {
+                change.status = status;
+                change.report = report.map(str::to_string);
+            }
+            None => {
+                let mut change = SubagentChange::new(thread.as_str());
+                change.status = status;
+                change.report = report.map(str::to_string);
+                changes.push(change);
+            }
+        }
+    }
+    changes.into_iter().map(SubagentChange::into_event).collect()
+}
+
+/// A title from a subagent's name, such as `list_count` to "List count".
+fn title_from_name(name: &str) -> Option<String> {
+    let spaced = name.replace(['_', '-'], " ");
+    let mut chars = spaced.trim().chars();
+    let first = chars.next()?;
+    Some(first.to_uppercase().chain(chars).collect())
+}
+
+/// A title from the first line of a subagent's prompt, cut short.
+fn title_from_prompt(prompt: &str) -> Option<String> {
+    let line = prompt.lines().map(str::trim).find(|l| !l.is_empty())?;
+    Some(match line.char_indices().nth(SUBAGENT_TITLE_CHARS) {
+        Some((cut, _)) => format!("{}…", &line[..cut]),
+        None => line.to_string(),
+    })
 }
 
 /// A tool-like item starting: a command, a file change, an MCP tool call or
@@ -1906,5 +2067,89 @@ mod tests {
         let reply = json!({ "id": read["id"], "error": { "code": -32601, "message": "no" } });
         assert_eq!(protocol.on_message(&reply), Step::default());
         assert_eq!(protocol.rate_limits_request, None);
+    }
+
+    /// (id, title, activity, report, status) of every `SubagentUpdated`.
+    type SubagentFields = (String, Option<String>, Option<String>, Option<String>, SubagentStatus);
+
+    fn subagent_updates(events: &[SessionEvent]) -> Vec<SubagentFields> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::SubagentUpdated { subagent_id, title, activity, report, status, .. } => {
+                    Some((subagent_id.clone(), title.clone(), activity.clone(), report.clone(), *status))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn subagent_threads_stay_out_of_the_main_transcript() {
+        let (protocol, events, _) = replay(include_str!("fixtures/codex_subagents.jsonl"), "go");
+        let turn_ends = events.iter().filter(|e| matches!(e, SessionEvent::TurnEnded { .. })).count();
+        assert_eq!(turn_ends, 1, "a subagent's turn/completed does not end the user's turn");
+        assert!(matches!(events.last(), Some(SessionEvent::TurnEnded { stop: TurnStop::Completed, .. })));
+        assert!(
+            events.iter().all(|e| !matches!(e, SessionEvent::ToolCall { .. })),
+            "the subagents' commands are not the main agent's"
+        );
+        let text = text_of(&events);
+        assert!(text.ends_with("Done."));
+        assert!(!text.contains("date"), "a subagent's reply is not part of the main reply: {}", text);
+        assert_eq!(protocol.turn_id, None);
+    }
+
+    #[test]
+    fn subagents_report_their_start_activity_and_end() {
+        let (_, events, _) = replay(include_str!("fixtures/codex_subagents.jsonl"), "go");
+        let updates = subagent_updates(&events);
+        let titles: Vec<&str> = updates.iter().filter_map(|u| u.1.as_deref()).collect();
+        assert_eq!(titles, vec!["List count", "Date check"]);
+        let list = &updates.iter().find(|u| u.1.as_deref() == Some("List count")).unwrap().0;
+        let of_list: Vec<_> = updates.iter().filter(|u| &u.0 == list).collect();
+        assert!(of_list.iter().any(|u| u.2.as_deref() == Some("/bin/zsh -lc ls")));
+        assert!(of_list.iter().any(|u| u.3.as_deref().is_some_and(|r| r.contains("3 entries"))));
+        assert_eq!(of_list.last().unwrap().4, SubagentStatus::Completed);
+    }
+
+    #[test]
+    fn spawned_collab_agents_report_their_states() {
+        let item = json!({ "type": "collabAgentToolCall", "id": "c1", "tool": "spawnAgent", "status": "completed",
+                           "senderThreadId": "main", "receiverThreadIds": ["child"],
+                           "prompt": "Count the files\nthen report", "agentsStates": {
+                               "child": { "status": "running", "message": null },
+                               "other": { "status": "errored", "message": "boom" },
+                               "gone": { "status": "notFound" } } });
+        let updates = subagent_updates(&collab_agents(&item));
+        assert_eq!(updates.len(), 2);
+        assert_eq!(updates[0], ("child".into(), Some("Count the files".into()), None, None, SubagentStatus::Running));
+        assert_eq!(updates[1], ("other".into(), None, None, Some("boom".into()), SubagentStatus::Failed));
+    }
+
+    #[test]
+    fn subagent_titles_read_as_words() {
+        assert_eq!(title_from_name("list_count").as_deref(), Some("List count"));
+        assert_eq!(title_from_name("").as_deref(), None);
+        let long = "x".repeat(SUBAGENT_TITLE_CHARS + 5);
+        assert_eq!(title_from_prompt(&long).unwrap().chars().count(), SUBAGENT_TITLE_CHARS + 1);
+    }
+
+    #[test]
+    fn a_subagent_s_approval_shows_its_command_and_closes_when_resolved() {
+        let (mut protocol, _) = ready(PermissionMode::Ask, None);
+        let child = json!({ "threadId": "child", "turnId": "c", "item": {
+            "type": "commandExecution", "id": "i9", "command": "rm -rf build", "status": "inProgress" } });
+        protocol.on_message(&json!({ "method": "item/started", "params": child }));
+        let step = protocol.on_message(&json!({ "id": 40, "method": "item/commandExecution/requestApproval",
+            "params": { "itemId": "i9", "threadId": "child", "turnId": "c", "startedAtMs": 1 } }));
+        let detail = step.events.iter().find_map(|e| match e {
+            SessionEvent::PermissionRequested { detail, .. } => Some(detail.clone()),
+            _ => None,
+        });
+        assert!(detail.expect("an approval card").contains("rm -rf build"));
+        let step = protocol.on_message(&json!({ "method": "serverRequest/resolved",
+            "params": { "threadId": "child", "requestId": 40 } }));
+        assert_eq!(step.events, vec![SessionEvent::PermissionResolved { request_id: "40".into() }]);
     }
 }

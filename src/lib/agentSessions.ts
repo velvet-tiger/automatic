@@ -83,6 +83,9 @@ export interface FolderTrust {
 }
 
 export type ToolStatus = "completed" | "failed" | "declined";
+
+/** Where a subagent is. "stopped": interrupted, or its session ended first. */
+export type SubagentStatus = "running" | "completed" | "failed" | "stopped";
 export type TurnStop = "completed" | "cancelled" | "failed";
 
 /**
@@ -366,6 +369,20 @@ export type SessionEvent =
   | { type: "thoughtChunk"; text: string }
   | { type: "toolCall"; toolCallId: string; name: string; title: string }
   | { type: "toolCallUpdate"; toolCallId: string; status: ToolStatus; output: string }
+  /** A subagent started or changed. A null field did not change.
+   * `toolCallId`: the call that started it, shown in its place.
+   * `atMs`: when this was reported, in milliseconds since the Unix epoch. */
+  | {
+      type: "subagentUpdated";
+      subagentId: string;
+      toolCallId: string | null;
+      title: string | null;
+      agentType: string | null;
+      activity: string | null;
+      report: string | null;
+      status: SubagentStatus;
+      atMs: number;
+    }
   | {
       type: "permissionRequested";
       requestId: string;
@@ -1143,7 +1160,26 @@ export type TranscriptEntry =
   | { kind: "assistant"; text: string }
   | { kind: "thought"; text: string }
   | { kind: "tool"; toolCallId: string; name: string; title: string; status: ToolEntryStatus; output: string }
+  | SubagentEntry
   | { kind: "notice"; tone: "info" | "error"; text: string };
+
+/** A subagent the agent started, as the transcript shows it. */
+export interface SubagentEntry {
+  kind: "subagent";
+  subagentId: string;
+  /** The tool call that started it, whose result is the report. */
+  toolCallId: string | null;
+  title: string;
+  agentType: string | null;
+  /** What it does now, or last did. */
+  activity: string | null;
+  /** Its final reply. Empty until it has one. */
+  report: string;
+  status: SubagentStatus;
+  startedAtMs: number;
+  /** Null while it runs, and when its end time is not known. */
+  endedAtMs: number | null;
+}
 
 export interface PendingPermission {
   requestId: string;
@@ -1278,12 +1314,21 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
     case "toolCallUpdate":
       return {
         ...view,
-        entries: view.entries.map((entry) =>
-          entry.kind === "tool" && entry.toolCallId === event.toolCallId
-            ? { ...entry, status: event.status, output: event.output }
-            : entry,
-        ),
+        entries: view.entries.map((entry) => {
+          if (entry.kind === "tool" && entry.toolCallId === event.toolCallId) {
+            return { ...entry, status: event.status, output: event.output };
+          }
+          // The call that started a subagent returns its reply. Its status
+          // comes from the subagent's own updates: a background subagent's
+          // call returns while the subagent still runs.
+          if (entry.kind === "subagent" && entry.toolCallId === event.toolCallId && event.output.trim() !== "") {
+            return { ...entry, report: event.output };
+          }
+          return entry;
+        }),
       };
+    case "subagentUpdated":
+      return { ...view, entries: applySubagent(view.entries, event) };
     case "permissionRequested":
       return {
         ...view,
@@ -1377,8 +1422,8 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         permissions: [],
         questions: view.questions.filter((q) => q.answerAsMessage),
         entries: repeated
-          ? view.entries
-          : [...view.entries, { kind: "notice", tone: "info", text }],
+          ? stopSubagents(view.entries)
+          : [...stopSubagents(view.entries), { kind: "notice", tone: "info", text }],
       };
     }
     case "resumed":
@@ -1399,12 +1444,125 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         usage: null,
         permissions: [],
         questions: [],
-        entries: [...view.entries, { kind: "notice", tone: "info", text: ENDED_TEXT }],
+        entries: [...stopSubagents(view.entries), { kind: "notice", tone: "info", text: ENDED_TEXT }],
       };
   }
 }
 
 const ENDED_TEXT = "The session has ended.";
+
+type SubagentUpdate = Extract<SessionEvent, { type: "subagentUpdated" }>;
+
+/**
+ * The entries after a subagent update. An update to a known subagent
+ * changes its entry. A new subagent takes the place of the tool call that
+ * started it, or else goes at the end.
+ */
+function applySubagent(entries: TranscriptEntry[], event: SubagentUpdate): TranscriptEntry[] {
+  const known = entries.findIndex((e) => e.kind === "subagent" && e.subagentId === event.subagentId);
+  if (known >= 0) {
+    return entries.map((entry, i) => (i === known && entry.kind === "subagent" ? updatedSubagent(entry, event) : entry));
+  }
+  const call =
+    event.toolCallId === null
+      ? -1
+      : entries.findIndex((e) => e.kind === "tool" && e.toolCallId === event.toolCallId);
+  const tool = call >= 0 ? entries[call] : undefined;
+  const fresh: SubagentEntry = updatedSubagent(
+    {
+      kind: "subagent",
+      subagentId: event.subagentId,
+      toolCallId: event.toolCallId,
+      title: tool?.kind === "tool" && tool.title !== "" ? tool.title : "Subagent",
+      agentType: null,
+      activity: null,
+      report: tool?.kind === "tool" ? tool.output : "",
+      status: "running",
+      startedAtMs: event.atMs,
+      endedAtMs: null,
+    },
+    event,
+  );
+  return call >= 0 ? entries.map((entry, i) => (i === call ? fresh : entry)) : [...entries, fresh];
+}
+
+function updatedSubagent(entry: SubagentEntry, event: SubagentUpdate): SubagentEntry {
+  const ended = event.status !== "running";
+  return {
+    ...entry,
+    toolCallId: entry.toolCallId ?? event.toolCallId,
+    title: event.title ?? entry.title,
+    agentType: event.agentType ?? entry.agentType,
+    activity: event.activity ?? entry.activity,
+    report: event.report ?? entry.report,
+    status: event.status,
+    // The first end counts: a later update only repeats it.
+    endedAtMs: ended ? (entry.endedAtMs ?? event.atMs) : null,
+  };
+}
+
+/** Running subagents end with their session. When is not known. */
+function stopSubagents(entries: TranscriptEntry[]): TranscriptEntry[] {
+  return entries.map((entry) =>
+    entry.kind === "subagent" && entry.status === "running" ? { ...entry, status: "stopped" } : entry,
+  );
+}
+
+/**
+ * How long a subagent ran, or has run so far at `now`. Null when its end
+ * is not known, such as a subagent stopped when its session ended.
+ */
+export function subagentElapsedMs(subagent: SubagentEntry, now: number): number | null {
+  if (subagent.status === "running") return Math.max(0, now - subagent.startedAtMs);
+  return subagent.endedAtMs === null ? null : Math.max(0, subagent.endedAtMs - subagent.startedAtMs);
+}
+
+/**
+ * From the first subagent's start to the last known end, or to `now` while
+ * any runs. Null when none runs and no end is known.
+ */
+export function subagentGroupElapsedMs(subagents: SubagentEntry[], now: number): number | null {
+  const ends = subagents.some((s) => s.status === "running")
+    ? [now]
+    : subagents.flatMap((s) => (s.endedAtMs === null ? [] : [s.endedAtMs]));
+  if (subagents.length === 0 || ends.length === 0) return null;
+  const start = Math.min(...subagents.map((s) => s.startedAtMs));
+  return Math.max(0, Math.max(...ends) - start);
+}
+
+/** A duration as "46s", "3m 05s" or "1h 02m". */
+export function formatElapsed(ms: number): string {
+  const seconds = Math.floor(ms / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ${String(seconds % 60).padStart(2, "0")}s`;
+  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
+}
+
+/** One item in the transcript as shown: an entry, or a run of subagents. */
+export type TranscriptItem =
+  | { kind: "entry"; entry: TranscriptEntry; key: number }
+  | { kind: "subagents"; subagents: SubagentEntry[]; key: number };
+
+/**
+ * Group subagents that follow each other into one item, so subagents
+ * started together show as one block. `key` is the index of the item's
+ * first entry, which stays the same as entries are added.
+ */
+export function groupSubagents(entries: { entry: TranscriptEntry; index: number }[]): TranscriptItem[] {
+  const items: TranscriptItem[] = [];
+  for (const { entry, index } of entries) {
+    const last = items[items.length - 1];
+    if (entry.kind !== "subagent") {
+      items.push({ kind: "entry", entry, key: index });
+    } else if (last?.kind === "subagents") {
+      last.subagents.push(entry);
+    } else {
+      items.push({ kind: "subagents", subagents: [entry], key: index });
+    }
+  }
+  return items;
+}
 
 const RESUMED_AFTER_RESTART_TEXT =
   "Automatic restarted and resumed this session. Any turn or request that was in progress was stopped.";
