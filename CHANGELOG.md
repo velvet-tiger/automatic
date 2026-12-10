@@ -4,6 +4,10 @@ All notable changes to Automatic are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- The problems check warns when a project uses Junie and has commands. Junie reads every file in `.agents/`, outside `skills/`, as a sub-agent, so it lists each command as one.
+
 ## [1.50.0] - 2026-12-10
 
 ### Added

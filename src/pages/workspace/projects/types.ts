@@ -314,7 +314,8 @@ export type ProjectProblemKind =
   | "silent_mode_stale_root_mcp"
   | "mcp_server_config_invalid"
   | "agent_sync_limits"
-  | "writable_folders_blocked";
+  | "writable_folders_blocked"
+  | "junie_commands_as_subagents";
 
 export interface ProjectProblem {
   kind: ProjectProblemKind;
