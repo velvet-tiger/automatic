@@ -315,16 +315,40 @@ export function classifyDocs(docs: Record<string, { path: string; summary?: stri
   };
 }
 
-function isAbsolutePath(path: string): boolean {
-  return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
-}
+/** A doc entry resolved inside the project folder, or the reason it was refused. */
+export type ResolvedDocPath =
+  | { ok: true; absolute: string; relative: string }
+  | { ok: false; reason: string };
 
-/** The absolute path of a doc entry. Relative paths are relative to the project folder. */
-export function docAbsolutePath(directory: string, path: string): string {
-  if (isAbsolutePath(path)) return path;
-  const relative = path.replace(/^\.\//, "");
-  const base = directory.replace(/[\\/]+$/, "");
-  return relative === "" || relative === "." ? base : `${base}/${relative}`;
+/**
+ * Resolve a doc entry's path for attaching. `.automatic/docs.json` comes from
+ * the project's repository, so it is untrusted: an entry could name
+ * `~/.ssh/id_rsa` or `../../etc/passwd` and attach it to an agent message.
+ * Only a relative path that stays inside the project folder after `.` and
+ * `..` are resolved (with either separator) is accepted. Symlinks inside the
+ * folder cannot be seen from here; the agent CLI reads the file itself.
+ */
+export function resolveProjectDocPath(directory: string, path: string): ResolvedDocPath {
+  const raw = path.trim();
+  if (raw === "") return { ok: false, reason: "The path is empty." };
+  if (raw.includes("\0")) return { ok: false, reason: "The path holds a null character." };
+  if (raw.startsWith("~")) return { ok: false, reason: "Paths in the home folder are not attached." };
+  if (raw.startsWith("/") || raw.startsWith("\\") || /^[A-Za-z]:/.test(raw)) {
+    return { ok: false, reason: "Only paths inside the project folder are attached." };
+  }
+  const parts: string[] = [];
+  for (const part of raw.split(/[\\/]+/)) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      if (parts.length === 0) return { ok: false, reason: "The path leads out of the project folder." };
+      parts.pop();
+    } else {
+      parts.push(part);
+    }
+  }
+  if (parts.length === 0) return { ok: false, reason: "The path is the project folder itself." };
+  const relative = parts.join("/");
+  return { ok: true, relative, absolute: `${directory.replace(/[\\/]+$/, "")}/${relative}` };
 }
 
 // ── Dev servers ──────────────────────────────────────────────────────────────

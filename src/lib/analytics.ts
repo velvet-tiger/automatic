@@ -164,6 +164,14 @@ export function trackMemoryStored(project: string, key: string): void {
   track("memory_stored", { project, key });
 }
 
+/**
+ * A memory saved from text in an agent session. Carries no key, value or
+ * project: those are typed by the user or name their work.
+ */
+export function trackSessionMemorySaved(): void {
+  track("memory_stored", { source: "agent-session" });
+}
+
 export function trackMemoryDeleted(project: string, key: string): void {
   track("memory_deleted", { project, key });
 }

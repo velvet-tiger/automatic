@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertCircle, Brain, X } from "lucide-react";
-import { trackMemoryStored } from "../../../../lib/analytics";
+import { trackSessionMemorySaved } from "../../../../lib/analytics";
 import { memorySource, suggestMemoryKey } from "../../../../lib/contextRail";
 import { checkErrorText } from "../../../workspace/projects/helpers";
 import { useRail } from "./RailContext";
@@ -35,7 +35,7 @@ export function SaveMemoryDialog({ text, onClose }: { text: string; onClose: () 
     setError(null);
     try {
       await invoke("store_memory", { project: rail.projectKey, key: k, value: v, source: memorySource(rail.sessionId) });
-      trackMemoryStored(rail.projectKey, k);
+      trackSessionMemorySaved();
       await rail.reloadMemories();
       rail.notify(`Saved as memory: ${k}`);
       onClose();

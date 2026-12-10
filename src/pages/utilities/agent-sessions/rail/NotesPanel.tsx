@@ -1,14 +1,16 @@
 import { Fragment, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openExternalUrl } from "../../../../lib/externalLinks";
-import { classifyDocs, docAbsolutePath, type DocEntry } from "../../../../lib/contextRail";
+import { classifyDocs, resolveProjectDocPath, type DocEntry } from "../../../../lib/contextRail";
 import { checkErrorText } from "../../../workspace/projects/helpers";
 import { useRail } from "./RailContext";
 import { Act, Item, List, Muted, Note, Sub } from "./ui";
 
 /**
  * The project's notes, links and files from `.automatic/docs.json`. Notes
- * and files attach to the next message by absolute path. Links open in the
+ * and files attach to the next message by absolute path, only when they sit
+ * inside the project folder: docs.json comes from the repository, so an
+ * entry naming a file elsewhere is shown without Attach. Links open in the
  * browser. Read-only: notes are edited in the project.
  */
 export function NotesPanel() {
@@ -23,9 +25,26 @@ export function NotesPanel() {
     return <Muted>This project has no notes, links or files yet.</Muted>;
   }
 
-  const attach = (entry: DocEntry) => {
-    rail.attach([docAbsolutePath(rail.directory, entry.path)]);
+  const attach = (absolute: string) => {
+    rail.attach([absolute]);
     rail.notify("Attached to the next message");
+  };
+
+  /** Attach, or the reason the entry cannot be attached. */
+  const attachControl = (entry: DocEntry, label: string) => {
+    const resolved = resolveProjectDocPath(rail.directory, entry.path);
+    if (!resolved.ok) {
+      return (
+        <span className="shrink-0 text-[10px] text-warning" title={resolved.reason}>
+          Not attachable
+        </span>
+      );
+    }
+    return (
+      <Act aria-label={`Attach ${label}`} title={`Attach ${resolved.relative}`} onClick={() => attach(resolved.absolute)}>
+        Attach
+      </Act>
+    );
   };
 
   const togglePreview = async (entry: DocEntry) => {
@@ -54,7 +73,7 @@ export function NotesPanel() {
                   <Act onClick={() => void togglePreview(entry)} aria-expanded={preview?.key === entry.key}>
                     {preview?.key === entry.key ? "Hide" : "Read"}
                   </Act>
-                  <Act aria-label={`Attach ${entry.key}`} onClick={() => attach(entry)}>Attach</Act>
+                  {attachControl(entry, entry.key)}
                 </Item>
                 {preview?.key === entry.key && (
                   <li>
@@ -87,8 +106,8 @@ export function NotesPanel() {
           <Sub>Files</Sub>
           <List label="Files">
             {files.map((entry) => (
-              <Item key={entry.key} title={entry.path} mono detail={entry.summary || undefined}>
-                <Act aria-label={`Attach ${entry.path}`} onClick={() => attach(entry)}>Attach</Act>
+              <Item key={entry.key} title={entry.path} mono detail={fileDetail(rail.directory, entry)}>
+                {attachControl(entry, entry.path)}
               </Item>
             ))}
           </List>
@@ -97,6 +116,13 @@ export function NotesPanel() {
       {error && <Note tone="error">{error}</Note>}
     </>
   );
+}
+
+/** The entry's summary, or why it cannot be attached. */
+function fileDetail(directory: string, entry: DocEntry): string | undefined {
+  const resolved = resolveProjectDocPath(directory, entry.path);
+  if (!resolved.ok) return resolved.reason;
+  return entry.summary || undefined;
 }
 
 function hostOf(url: string): string {

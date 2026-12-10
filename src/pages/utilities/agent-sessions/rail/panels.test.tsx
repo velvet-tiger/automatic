@@ -86,8 +86,10 @@ describe("NotesPanel", () => {
     expect(spies.attach).toHaveBeenLastCalledWith(["/work/app/.automatic/docs/release.md"]);
     fireEvent.click(screen.getByRole("button", { name: "Attach ./docs/plan.md" }));
     expect(spies.attach).toHaveBeenLastCalledWith(["/work/app/docs/plan.md"]);
-    fireEvent.click(screen.getByRole("button", { name: "Attach /elsewhere/spec.md" }));
-    expect(spies.attach).toHaveBeenLastCalledWith(["/elsewhere/spec.md"]);
+    // docs.json is untrusted: paths outside the project are listed, never attached.
+    expect(screen.queryByRole("button", { name: "Attach /elsewhere/spec.md" })).toBeNull();
+    expect(screen.getByText("Only paths inside the project folder are attached.")).toBeInTheDocument();
+    expect(spies.attach).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole("button", { name: "Open rmcp docs" }));
     await waitFor(() => expect(openUrl).toHaveBeenCalledWith("https://docs.rs/rmcp"));
   });
