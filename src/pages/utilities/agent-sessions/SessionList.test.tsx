@@ -41,12 +41,15 @@ const session = (over: Partial<SessionSummary>): SessionSummary => ({
 /** The sessions the mocked backend holds. Archive and delete change them. */
 let saved: SessionSummary[] = [];
 
-/** Render the sidebar with `list` saved. `over` replaces canned responses. */
-function renderList(list: SessionSummary[], over: Record<string, InvokeRoute> = {}) {
+/** Render the sidebar with `list` saved. `over` replaces canned responses. `carried` selects a project. */
+function renderList(list: SessionSummary[], over: Record<string, InvokeRoute> = {}, carried: string | null = null) {
   saved = list;
   mockInvoke({
     agent_session_list_agents: [ready],
-    get_project_summaries: [{ name: "App", local_key: "key-app", directory: "/work/app" }],
+    get_project_summaries: [
+      { name: "App", local_key: "key-app", directory: "/work/app" },
+      { name: "Docs", local_key: "key-docs", directory: "/work/docs" },
+    ],
     agent_session_list: () => saved,
     agent_session_set_archived: (args: InvokeArgs) => {
       saved = saved.map((s) => (s.id === args?.sessionId ? { ...s, archived: args?.archived === true } : s));
@@ -57,7 +60,7 @@ function renderList(list: SessionSummary[], over: Record<string, InvokeRoute> = 
     ...over,
   });
   return render(
-    <AgentSessionsProvider active>
+    <AgentSessionsProvider active carriedProject={carried}>
       <SessionList onShowSessions={() => {}} />
     </AgentSessionsProvider>,
   );
@@ -170,5 +173,54 @@ describe("SessionList saved sessions", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(argsTo("agent_session_delete")).toHaveLength(1));
     await waitFor(() => expect(screen.getByText("Fix the build")).toBeTruthy());
+  });
+});
+
+describe("SessionList with All projects selected", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    localStorage.clear();
+  });
+
+  const mixed = () => [
+    session({}),
+    session({ id: REFACTOR, title: "Refactor", running: true, activity: "working" }),
+    session({ id: NOTES, title: "Write notes", project: "key-docs", folder: "/work/docs", running: true, activity: "question" }),
+  ];
+
+  /** The heading texts, in order. */
+  const headings = (container: HTMLElement) =>
+    Array.from(container.querySelectorAll("p.uppercase")).map((p) => p.textContent?.replace("●", ""));
+
+  it("groups by status by default, with the project as a pill on each row", async () => {
+    const { container } = renderList(mixed());
+    await screen.findByText("Write notes");
+    expect(headings(container)).toEqual(["Needs you", "Working", "Earlier"]);
+    await waitFor(() => expect(container.querySelectorAll("[data-project-pill]")).toHaveLength(3));
+    expect(screen.getAllByText("App")).toHaveLength(2);
+    expect(screen.getByText("Docs").className).toMatch(/bg-chart-/);
+  });
+
+  it("groups by project when chosen, most urgent first, without pills, and remembers it", async () => {
+    const { container, unmount } = renderList(mixed());
+    await screen.findByText("Write notes");
+    fireEvent.click(screen.getByRole("button", { name: "Group by" }));
+    fireEvent.click(screen.getByRole("option", { name: "Project" }));
+    await waitFor(() => expect(headings(container)).toEqual(["Docs", "App"]));
+    expect(container.querySelectorAll("[data-project-pill]")).toHaveLength(0);
+    expect(localStorage.getItem("automatic.agentSessions.grouping")).toBe("project");
+
+    unmount();
+    const again = renderList(mixed());
+    await screen.findByText("Write notes");
+    await waitFor(() => expect(headings(again.container)).toEqual(["Docs", "App"]));
+  });
+
+  it("hides Group by and the pill when one project is selected", async () => {
+    renderList(mixed(), {}, "key-app");
+    await screen.findByText("Fix the build");
+    expect(screen.queryByRole("button", { name: "Group by" })).toBeNull();
+    expect(screen.queryByText("Write notes")).toBeNull();
+    expect(screen.queryByText("App")).toBeNull();
   });
 });

@@ -549,6 +549,103 @@ export const SESSION_GROUPS: readonly { key: keyof SessionGroups; title: string 
   { key: "earlier", title: "Earlier" },
 ];
 
+/** How the All projects session list groups its sessions. */
+export type SessionGrouping = "status" | "project";
+
+/** The groupings the session list offers, in menu order, with their labels. */
+export const SESSION_GROUPINGS: readonly { value: SessionGrouping; label: string }[] = [
+  { value: "status", label: "Status" },
+  { value: "project", label: "Project" },
+];
+
+const DEFAULT_GROUPING: SessionGrouping = "status";
+const GROUPING_KEY = "automatic.agentSessions.grouping";
+
+/** The grouping last chosen for the All projects session list, or Status. */
+export function savedGrouping(): SessionGrouping {
+  try {
+    const raw = localStorage.getItem(GROUPING_KEY);
+    const known = SESSION_GROUPINGS.find((g) => g.value === raw)?.value;
+    if (raw !== null && known === undefined) {
+      console.warn("[agent-sessions] ignored an unknown saved grouping", raw);
+    }
+    return known ?? DEFAULT_GROUPING;
+  } catch (e: unknown) {
+    // Storage can be unavailable. Status is the default layout, so nothing is lost.
+    console.warn("[agent-sessions] could not read the saved grouping", e);
+    return DEFAULT_GROUPING;
+  }
+}
+
+/** Remember the grouping for the All projects session list. */
+export function saveGrouping(grouping: SessionGrouping): void {
+  try {
+    localStorage.setItem(GROUPING_KEY, grouping);
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not save the grouping", e);
+  }
+}
+
+/** One project's sessions in the list grouped by project. */
+export interface ProjectSessionGroup {
+  /** The project's local key or name, as sessions store it. */
+  project: string;
+  /** The name shown in the heading. */
+  name: string;
+  /** The most urgent state among the project's sessions, or null when none runs. */
+  state: SessionState | null;
+  sessions: SessionSummary[];
+}
+
+/**
+ * Sort sessions into one group per project. Projects with a session that
+ * needs the user come first, then waiting, then working, then the rest.
+ * Ties sort by name. Each group keeps the order the sessions were given.
+ */
+export function groupSessionsByProject(
+  sessions: SessionSummary[],
+  projectName: (key: string) => string,
+): ProjectSessionGroup[] {
+  const byProject = new Map<string, SessionSummary[]>();
+  for (const session of sessions) {
+    const list = byProject.get(session.project);
+    if (list) list.push(session);
+    else byProject.set(session.project, [session]);
+  }
+  const groups = [...byProject].map(([project, list]) => ({
+    project,
+    name: projectName(project),
+    state: mostUrgentState(list.map(sessionState)),
+    sessions: list,
+  }));
+  const rank = (state: SessionState | null) => (state === null ? URGENCY_ORDER.length : URGENCY_ORDER.indexOf(state));
+  return groups.sort((a, b) => rank(a.state) - rank(b.state) || a.name.localeCompare(b.name));
+}
+
+/**
+ * The pill colours for projects, from the theme's chart palette. Each class
+ * string is written out in full so Tailwind generates it.
+ */
+const PROJECT_PILL_CLASSES = [
+  "bg-chart-skills/20",
+  "bg-chart-rules/20",
+  "bg-chart-mcp/20",
+  "bg-chart-agents/20",
+  "bg-chart-commands/20",
+  "bg-chart-hooks/20",
+];
+
+/**
+ * The background class for a project's pill in the session list. The same
+ * key always gets the same colour. With six colours, two projects can share
+ * one; the name in the pill still tells them apart.
+ */
+export function projectPillClass(project: string): string {
+  let hash = 0;
+  for (let i = 0; i < project.length; i++) hash = (hash * 31 + project.charCodeAt(i)) | 0;
+  return PROJECT_PILL_CLASSES[Math.abs(hash) % PROJECT_PILL_CLASSES.length]!;
+}
+
 /** A short label for what a session needs, or null when it needs nothing. */
 export function attentionLabel(activity: SessionActivity | null): string | null {
   if (activity === "question") return "Question";

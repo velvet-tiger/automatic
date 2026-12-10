@@ -8,6 +8,10 @@ import {
   attentionLabel,
   draftAnswers,
   groupSessions,
+  groupSessionsByProject,
+  projectPillClass,
+  saveGrouping,
+  savedGrouping,
   isArchivedSession,
   mostUrgentState,
   SESSION_GROUPS,
@@ -719,6 +723,67 @@ describe("session groups", () => {
     expect(attentionLabel("needsApproval")).toBe("Approval needed");
     expect(attentionLabel("working")).toBeNull();
     expect(attentionLabel(null)).toBeNull();
+  });
+});
+
+describe("grouping by project", () => {
+  const session = (id: string, project: string, running = false, activity: SessionSummary["activity"] = null): SessionSummary => ({
+    id,
+    agent: "claude",
+    project,
+    folder: `/${project}`,
+    title: id,
+    agentSessionId: null,
+    startedAt: "2026-12-07T00:00:00Z",
+    updatedAt: "2026-12-07T00:00:00Z",
+    running,
+    activity,
+    activitySince: running ? "2026-12-07T00:00:00Z" : null,
+  });
+  const names: Record<string, string> = { k1: "Zeta", k2: "Alpha", k3: "Mid", k4: "Beta" };
+  const name = (key: string) => names[key] ?? key;
+
+  it("ranks projects by their most urgent session, then by name, keeping session order", () => {
+    const groups = groupSessionsByProject(
+      [
+        session("a1", "k2"),
+        session("z1", "k1", true, "working"),
+        session("m1", "k3", true, "question"),
+        session("z2", "k1", true, "waiting"),
+        session("a2", "k2"),
+        session("b1", "k4"),
+      ],
+      name,
+    );
+    expect(groups.map((g) => [g.name, g.state])).toEqual([
+      ["Mid", "needsYou"],
+      ["Zeta", "waiting"],
+      ["Alpha", null],
+      ["Beta", null],
+    ]);
+    expect(groups[1]!.sessions.map((s) => s.id)).toEqual(["z1", "z2"]);
+    expect(groups[2]!.sessions.map((s) => s.id)).toEqual(["a1", "a2"]);
+  });
+
+  it("returns no groups for no sessions", () => {
+    expect(groupSessionsByProject([], name)).toEqual([]);
+  });
+
+  it("gives a project the same pill colour every time, from the chart palette", () => {
+    expect(projectPillClass("automatic-app")).toBe(projectPillClass("automatic-app"));
+    expect(projectPillClass("automatic-app")).toMatch(/^bg-chart-[a-z]+\/20$/);
+    const colours = new Set(["a", "b", "c", "d", "e", "f", "g", "h"].map(projectPillClass));
+    expect(colours.size).toBeGreaterThan(1);
+  });
+
+  it("remembers the grouping, and reads an unknown one as Status", () => {
+    localStorage.clear();
+    expect(savedGrouping()).toBe("status");
+    saveGrouping("project");
+    expect(savedGrouping()).toBe("project");
+    localStorage.setItem("automatic.agentSessions.grouping", "agent");
+    expect(savedGrouping()).toBe("status");
+    localStorage.clear();
   });
 });
 
