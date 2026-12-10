@@ -62,6 +62,8 @@ export interface ProjectOption {
   /** local_key, or the name before a key exists. */
   key: string;
   name: string;
+  /** The project's folder. Only projects with a folder are listed. */
+  directory: string;
 }
 
 /**

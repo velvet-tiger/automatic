@@ -1,0 +1,424 @@
+/**
+ * Pure logic for the Context Rail: the strip of chips under an agent
+ * session's title that shows the project around the session. Everything
+ * here is free of React and Tauri, apart from the localStorage helpers,
+ * so it can be unit tested on its own.
+ */
+import type { DriftReport, Project, ProjectNotice } from "../pages/workspace/projects/types";
+
+/** The chips the rail can show, in rail order. */
+export type RailChipId = "sync" | "feature" | "contexts" | "notes" | "memory" | "servers" | "git" | "loadout";
+
+export const RAIL_CHIPS: readonly { id: RailChipId; label: string }[] = [
+  { id: "sync", label: "Sync health" },
+  { id: "feature", label: "Feature" },
+  { id: "contexts", label: "Contexts" },
+  { id: "notes", label: "Notes, links and files" },
+  { id: "memory", label: "Memory" },
+  { id: "servers", label: "Dev servers" },
+  { id: "git", label: "Git" },
+  { id: "loadout", label: "Agent loadout" },
+];
+
+/** Sync health shows only when something is wrong, so the user cannot turn it off. */
+export const TOGGLEABLE_CHIPS: readonly RailChipId[] = RAIL_CHIPS.map((c) => c.id).filter((id) => id !== "sync");
+
+export function railChipLabel(id: RailChipId): string {
+  return RAIL_CHIPS.find((c) => c.id === id)?.label ?? id;
+}
+
+function isRailChipId(value: unknown): value is RailChipId {
+  return typeof value === "string" && RAIL_CHIPS.some((c) => c.id === value);
+}
+
+/** The editor tabs a rail panel can open. They match `validTabs` in ProjectEditor. */
+export type ProjectEditorTab = "summary" | "contexts" | "memory" | "activity" | "mcp_servers";
+
+// ── Persisted preferences ────────────────────────────────────────────────────
+
+const HIDDEN_CHIPS_KEY = "automatic.agentSessions.rail.hiddenChips";
+const PINNED_PANELS_KEY = "automatic.agentSessions.rail.pinnedPanels";
+const FEATURE_KEY_PREFIX = "automatic.agentSessions.rail.feature.";
+
+/** Read a stored list of chip ids. Unknown ids are dropped with a warning. */
+function readChipList(key: string, what: string): RailChipId[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      console.warn(`[context-rail] ignored saved ${what} that is not a list`, raw);
+      return [];
+    }
+    const known = parsed.filter(isRailChipId);
+    if (known.length !== parsed.length) console.warn(`[context-rail] ignored unknown saved ${what}`, raw);
+    return known;
+  } catch (e: unknown) {
+    // Storage can be unavailable or hold broken JSON. An empty list shows
+    // every chip and pins nothing, so nothing is hidden by mistake.
+    console.warn(`[context-rail] could not read the saved ${what}`, e);
+    return [];
+  }
+}
+
+function writeChipList(key: string, ids: readonly RailChipId[], what: string): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(ids));
+  } catch (e: unknown) {
+    console.warn(`[context-rail] could not save the ${what}`, e);
+  }
+}
+
+/** The chips the user turned off, for every session. */
+export function savedHiddenChips(): RailChipId[] {
+  return readChipList(HIDDEN_CHIPS_KEY, "hidden chips").filter((id) => id !== "sync");
+}
+
+export function saveHiddenChips(ids: readonly RailChipId[]): void {
+  writeChipList(HIDDEN_CHIPS_KEY, ids, "hidden chips");
+}
+
+/** The panels pinned into the session sidebar, in pin order, for every session. */
+export function savedPinnedPanels(): RailChipId[] {
+  return readChipList(PINNED_PANELS_KEY, "pinned panels");
+}
+
+export function savePinnedPanels(ids: readonly RailChipId[]): void {
+  writeChipList(PINNED_PANELS_KEY, ids, "pinned panels");
+}
+
+/** `ids` with `id` added at the end, or removed when `on` is false. */
+export function toggleId(ids: readonly RailChipId[], id: RailChipId, on: boolean): RailChipId[] {
+  const without = ids.filter((x) => x !== id);
+  return on ? [...without, id] : without;
+}
+
+/** The feature the user picked for this session, or null when they picked none. */
+export function savedFeatureChoice(sessionId: string): string | null {
+  try {
+    return localStorage.getItem(FEATURE_KEY_PREFIX + sessionId);
+  } catch (e: unknown) {
+    // Without the choice the rail picks the newest feature in progress.
+    console.warn("[context-rail] could not read the saved feature", e);
+    return null;
+  }
+}
+
+export function saveFeatureChoice(sessionId: string, featureId: string): void {
+  try {
+    localStorage.setItem(FEATURE_KEY_PREFIX + sessionId, featureId);
+  } catch (e: unknown) {
+    console.warn("[context-rail] could not save the feature", e);
+  }
+}
+
+// ── Overflow ─────────────────────────────────────────────────────────────────
+
+/**
+ * How many chips fit in the rail, keeping rail order. Chips that do not fit
+ * move into the "more" menu, last chip first. `widths` are the chips' own
+ * widths, `available` the rail's inner width, `moreWidth` the width of the
+ * "more" button (always shown), and `gap` the space between two items.
+ */
+export function fitChipCount(widths: readonly number[], available: number, moreWidth: number, gap: number): number {
+  // A row with no width has not been laid out (it is hidden, or not in a
+  // document yet). Measuring it would move every chip into the menu.
+  if (available <= 0) return widths.length;
+  let used = moreWidth;
+  for (let i = 0; i < widths.length; i++) {
+    used += widths[i] + gap;
+    if (used > available) return i;
+  }
+  return widths.length;
+}
+
+/** The "more" button's label. */
+export function moreLabel(hiddenForSpace: number): string {
+  return hiddenForSpace > 0 ? `⋯ ${hiddenForSpace} more` : "⋯";
+}
+
+// ── Message text ─────────────────────────────────────────────────────────────
+
+/** `current` with `text` added as a new paragraph. */
+export function appendToMessage(current: string, text: string): string {
+  const head = current.trimEnd();
+  return head === "" ? text : `${head}\n\n${text}`;
+}
+
+/** Tell the agent to read a context. Names it rather than pasting its pages, to keep the message small. */
+export function contextInstruction(name: string, slug: string): string {
+  return `Read the "${name}" context (${slug}) with automatic_read_context before you continue.`;
+}
+
+/** A short reference to a stored memory. */
+export function memoryReference(key: string): string {
+  return `Read the project memory "${key}" with automatic_get_memory and take it into account.`;
+}
+
+/** Tell the agent to work on a feature, read through the Build plugin's MCP tool. */
+export function featureInstruction(feature: { id: string; title: string }): string {
+  return `Work on the feature "${feature.title}" (${feature.id}). Read it first with the automatic_get_feature tool.`;
+}
+
+/** Ask for a review of the uncommitted changes in the session's folder. */
+export function reviewChangesInstruction(inWorktree: boolean): string {
+  return inWorktree
+    ? "Review the uncommitted changes in this worktree for correctness before we commit."
+    : "Review the uncommitted changes in this project for correctness before we commit.";
+}
+
+/** The number of log lines "Add log lines" puts in the message. */
+export const LOG_LINES_TO_ADD = 50;
+
+/**
+ * A dev server's last log lines as a fenced code block. The fence is longer
+ * than any backtick run in the log, so a log line cannot close it.
+ */
+export function logLinesBlock(serverName: string, lines: readonly string[]): string {
+  const tail = lines.slice(-LOG_LINES_TO_ADD);
+  const longestRun = Math.max(0, ...tail.map((l) => Math.max(0, ...(l.match(/`+/g) ?? []).map((m) => m.length))));
+  const fence = "`".repeat(Math.max(3, longestRun + 1));
+  return `The dev server "${serverName}" logged this:\n\n${fence}\n${tail.join("\n")}\n${fence}`;
+}
+
+/** `text` as a Markdown quote. */
+export function quoteText(text: string): string {
+  return text
+    .trim()
+    .split("\n")
+    .map((line) => (line === "" ? ">" : `> ${line}`))
+    .join("\n");
+}
+
+// ── Memory ───────────────────────────────────────────────────────────────────
+
+/** The memory `source` for a memory saved from a session. */
+export function memorySource(sessionId: string): string {
+  return `agent-session:${sessionId}`;
+}
+
+const KEY_WORDS = 6;
+const KEY_MAX_LENGTH = 60;
+const STOP_WORDS = new Set(["a", "an", "the", "and", "or", "of", "to", "in", "on", "for", "is", "are", "be", "it", "this", "that"]);
+
+/**
+ * A hierarchical memory key for `text`: `learnings/` and a slug of its first
+ * meaningful words. The user can edit it before saving.
+ */
+export function suggestMemoryKey(text: string): string {
+  const words = text
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^a-z0-9\s-]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w !== "" && !STOP_WORDS.has(w))
+    .slice(0, KEY_WORDS);
+  const slug = words.join("-").replace(/-+/g, "-").slice(0, KEY_MAX_LENGTH).replace(/-$/, "");
+  return `learnings/${slug === "" ? "note" : slug}`;
+}
+
+// ── Sync health ──────────────────────────────────────────────────────────────
+
+/** Notices that need the user. Information-only notices do not show the chip. */
+export function attentionNotices(notices: readonly ProjectNotice[]): ProjectNotice[] {
+  return notices.filter((n) => n.severity !== "notice");
+}
+
+/** The files a drift report says differ from the project. */
+export function driftedPaths(report: DriftReport): string[] {
+  const paths = report.agents.flatMap((agent) => agent.files.map((f) => f.path));
+  for (const c of report.instruction_conflicts ?? []) paths.push(c.filename);
+  for (const c of report.custom_conflicts ?? []) paths.push(c.path);
+  if (report.gitignore) paths.push(report.gitignore.path);
+  return [...new Set(paths)];
+}
+
+function listNames(names: readonly string[]): string {
+  return names.length <= 3 ? names.join(", ") : `${names.slice(0, 3).join(", ")} and ${names.length - 3} more`;
+}
+
+/** One line of title and one of detail for a notice row in the Sync health panel. */
+export function noticeSummary(notice: ProjectNotice): { title: string; detail: string } {
+  const { source } = notice;
+  switch (source.kind) {
+    case "missing_directory":
+      return { title: "Project folder not found", detail: source.directory };
+    case "check_failure":
+      return { title: source.title, detail: source.error };
+    case "problem":
+      return { title: source.problem.title, detail: source.problem.description };
+    case "drift": {
+      const paths = driftedPaths(source.report);
+      return {
+        title: "Agent files differ from the project",
+        detail: paths.length > 0 ? listNames(paths) : "A sync would change the agent files.",
+      };
+    }
+    case "pending_registration":
+      return { title: "An agent registered this project", detail: "Keep it in the project to let agents read it." };
+    case "pending_profiles":
+      return { title: "Profiles wait for approval", detail: listNames(source.names) };
+    case "pending_contexts":
+      return { title: "Contexts wait for approval", detail: `Named in .automatic.json, not attached yet: ${listNames(source.slugs)}` };
+    case "pending_project_mcp_servers":
+      return { title: "Project MCP servers wait for approval", detail: listNames(source.names) };
+    case "silent_mode":
+      return { title: "Silent mode", detail: "Agent files are kept under .automatic/silent." };
+    case "sync_notes":
+      return { title: "Sync notes", detail: listNames(source.notes) };
+    case "writable_folders_target":
+      return { title: "Folders need your approval", detail: "Claude Code's user settings must list some folders." };
+  }
+}
+
+/** The note every config change in the rail carries: a session reads its config when it starts. */
+export const CONFIG_APPLIES_NOTE =
+  "This session read its config when it started. A sync applies when you resume the session or start a new one.";
+
+// ── Contexts ─────────────────────────────────────────────────────────────────
+
+/** Where an attached context comes from: a project group, a profile, or the project itself. */
+export function contextProvenance(project: Project, slug: string): string | null {
+  const groups = Object.entries(project.group_context_contributions ?? {})
+    .filter(([, slugs]) => slugs.includes(slug))
+    .map(([group]) => group)
+    .sort();
+  if (groups.length > 0) return `from group "${groups[0]}"`;
+  for (const [profile, contribution] of Object.entries(project.profile_contributions ?? {})) {
+    if ((contribution.contexts ?? []).includes(slug)) return `from profile "${profile}"`;
+  }
+  return null;
+}
+
+// ── Notes, links and files ───────────────────────────────────────────────────
+
+/** One entry of `.automatic/docs.json`, keyed by its name. */
+export interface DocEntry {
+  key: string;
+  path: string;
+  summary?: string;
+}
+
+/** Split docs the way the project editor's Notes, Links and Files panels do. */
+export function classifyDocs(docs: Record<string, { path: string; summary?: string }>): {
+  notes: DocEntry[];
+  links: DocEntry[];
+  files: DocEntry[];
+} {
+  const entries = Object.entries(docs).map(([key, v]) => ({ key, path: v.path, summary: v.summary }));
+  const isLink = (p: string) => p.startsWith("http://") || p.startsWith("https://");
+  const isNote = (p: string) => p.startsWith(".automatic/docs/");
+  return {
+    notes: entries.filter((e) => isNote(e.path)),
+    links: entries.filter((e) => isLink(e.path)),
+    files: entries.filter((e) => !isLink(e.path) && !isNote(e.path)),
+  };
+}
+
+function isAbsolutePath(path: string): boolean {
+  return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+}
+
+/** The absolute path of a doc entry. Relative paths are relative to the project folder. */
+export function docAbsolutePath(directory: string, path: string): string {
+  if (isAbsolutePath(path)) return path;
+  const relative = path.replace(/^\.\//, "");
+  const base = directory.replace(/[\\/]+$/, "");
+  return relative === "" || relative === "." ? base : `${base}/${relative}`;
+}
+
+// ── Dev servers ──────────────────────────────────────────────────────────────
+
+/** The fields of a dev server status the rail reads. */
+export interface ServerHealthInput {
+  running: boolean;
+  exit_code?: number | null;
+  last_error?: string | null;
+}
+
+/**
+ * A server failed when it exited with an error, or when it still runs under
+ * a watch-mode supervisor that reported a crash line.
+ */
+export function serverFailed(status: ServerHealthInput): boolean {
+  if (status.running) return Boolean(status.last_error);
+  return status.exit_code !== undefined && status.exit_code !== null && status.exit_code !== 0;
+}
+
+export type ServersDot = "failed" | "running" | "stopped";
+
+/** The chip's dot: red when any server failed, green when one runs, grey when none runs. */
+export function serversDot(statuses: readonly ServerHealthInput[]): ServersDot {
+  if (statuses.some(serverFailed)) return "failed";
+  return statuses.some((s) => s.running) ? "running" : "stopped";
+}
+
+// ── Feature ──────────────────────────────────────────────────────────────────
+
+/** The fields of a Build feature the rail reads. */
+export interface FeatureLike {
+  id: string;
+  state: string;
+  updated_at: string;
+  archived: boolean;
+}
+
+/**
+ * The feature the chip shows: the one the user picked for this session, if
+ * it still exists, else the most recently updated feature in progress.
+ */
+export function pickFeature<F extends FeatureLike>(features: readonly F[], savedId: string | null): F | null {
+  const live = features.filter((f) => !f.archived);
+  const saved = savedId === null ? undefined : live.find((f) => f.id === savedId);
+  if (saved) return saved;
+  const inProgress = live.filter((f) => f.state === "in_progress");
+  if (inProgress.length === 0) return null;
+  return inProgress.reduce((newest, f) => (Date.parse(f.updated_at) > Date.parse(newest.updated_at) ? f : newest));
+}
+
+export const FEATURE_STATES: readonly { id: string; label: string }[] = [
+  { id: "backlog", label: "Backlog" },
+  { id: "todo", label: "To Do" },
+  { id: "in_progress", label: "In Progress" },
+  { id: "review", label: "Review" },
+  { id: "complete", label: "Complete" },
+  { id: "cancelled", label: "Cancelled" },
+];
+
+export function featureStateLabel(state: string): string {
+  return FEATURE_STATES.find((s) => s.id === state)?.label ?? state;
+}
+
+// ── Loadout ──────────────────────────────────────────────────────────────────
+
+export interface LoadoutCounts {
+  skills: number;
+  rules: number;
+  subAgents: number;
+  hooks: number;
+}
+
+/** What the project gives its agents, counted. Rules are counted once each across files. */
+export function loadoutCounts(project: Project): LoadoutCounts {
+  const rules = new Set(Object.values(project.file_rules ?? {}).flat());
+  for (const r of project.custom_rules ?? []) rules.add(r.name);
+  return {
+    skills: project.skills.length + (project.custom_skills ?? []).length,
+    rules: rules.size,
+    subAgents: (project.user_agents ?? []).length + (project.custom_agents ?? []).length,
+    hooks: (project.hooks ?? []).length,
+  };
+}
+
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+export function loadoutLine(c: LoadoutCounts): string {
+  return [
+    plural(c.skills, "skill", "skills"),
+    plural(c.rules, "rule", "rules"),
+    plural(c.subAgents, "sub-agent", "sub-agents"),
+    plural(c.hooks, "hook", "hooks"),
+  ].join(" · ");
+}

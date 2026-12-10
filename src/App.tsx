@@ -869,7 +869,7 @@ function App() {
           )}
           {agentSessionsEnabled === true && activeTab === "agent-sessions" && (
             <div className="flex-1 h-full">
-              <AgentSessions />
+              <AgentSessions onNavigateToProject={navigateToProject} />
             </div>
           )}
           {devServersEnabled && activeTab === "dev-servers" && (

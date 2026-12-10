@@ -1,0 +1,163 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { collectProjectNotices } from "../../../workspace/projects/notices";
+import { checkErrorText } from "../../../workspace/projects/helpers";
+import type {
+  DriftReport,
+  Project,
+  ProjectNotice,
+  ProjectProblemsReport,
+} from "../../../workspace/projects/types";
+import type { Context } from "../../../workspace/contexts/types";
+
+/** How often the rail checks the project for drift and problems while mounted. */
+export const HEALTH_CHECK_MS = 60_000;
+
+export interface RailProject {
+  /** The project record, or null while it loads or after a failed load. */
+  project: Project | null;
+  /** Why the project could not be read. */
+  projectError: string | null;
+  reloadProject: () => Promise<void>;
+  /** Every context in the library, for names and descriptions. */
+  library: Context[];
+  /** Pages in each local context's own documentation, by slug. */
+  pageCounts: Record<string, number>;
+  notices: ProjectNotice[];
+  /** When the last health check finished. */
+  checkedAt: Date | null;
+  recheck: () => Promise<void>;
+}
+
+/**
+ * Reads a session's project for the rail: the project record (with the
+ * contexts and profiles waiting for this checkout), the context library,
+ * and a drift and problems check when the session opens and every
+ * HEALTH_CHECK_MS while mounted. Side effects: Tauri calls only.
+ */
+export function useRailProject(projectKey: string): RailProject {
+  const [project, setProject] = useState<Project | null>(null);
+  const [projectError, setProjectError] = useState<string | null>(null);
+  const [library, setLibrary] = useState<Context[]>([]);
+  const [pageCounts, setPageCounts] = useState<Record<string, number>>({});
+  const [drift, setDrift] = useState<{ report: DriftReport | null; error: string | null }>({ report: null, error: null });
+  const [problems, setProblems] = useState<{ report: ProjectProblemsReport | null; error: string | null }>({
+    report: null,
+    error: null,
+  });
+  const [checkedAt, setCheckedAt] = useState<Date | null>(null);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const reloadProject = useCallback(async () => {
+    try {
+      const raw = await invoke<string>("read_project", { name: projectKey, includePending: true });
+      const parsed = JSON.parse(raw) as Project;
+      if (!mounted.current) return;
+      setProject(parsed);
+      setProjectError(null);
+    } catch (e: unknown) {
+      if (!mounted.current) return;
+      setProject(null);
+      setProjectError(checkErrorText(e));
+    }
+  }, [projectKey]);
+
+  const recheck = useCallback(async () => {
+    const [driftResult, problemsResult] = await Promise.allSettled([
+      invoke<string>("check_project_drift", { name: projectKey }),
+      invoke<string>("check_project_problems", { name: projectKey }),
+    ]);
+    if (!mounted.current) return;
+    setDrift(parseCheck<DriftReport>(driftResult));
+    setProblems(parseCheck<ProjectProblemsReport>(problemsResult));
+    setCheckedAt(new Date());
+  }, [projectKey]);
+
+  useEffect(() => {
+    void reloadProject();
+  }, [reloadProject]);
+
+  // Only a project with a folder and agents can drift. The editor applies
+  // the same rule before it checks.
+  const checkable = Boolean(project?.directory) && (project?.agents.length ?? 0) > 0;
+  useEffect(() => {
+    if (!checkable) return;
+    void recheck();
+    const timer = setInterval(() => void recheck(), HEALTH_CHECK_MS);
+    return () => clearInterval(timer);
+  }, [checkable, recheck]);
+
+  useEffect(() => {
+    let current = true;
+    invoke<Context[]>("list_contexts")
+      .then(async (contexts) => {
+        if (!current || !Array.isArray(contexts)) return;
+        setLibrary(contexts);
+        setPageCounts(await countPages(contexts));
+      })
+      .catch((e: unknown) => console.warn("[context-rail] could not list the contexts", e));
+    return () => {
+      current = false;
+    };
+  }, [projectKey]);
+
+  const readOnly = project?.local_read_only === true || Boolean(project?.read_only_owner);
+  const notices = project
+    ? collectProjectNotices({
+        project,
+        selectedKey: projectKey,
+        isCreating: false,
+        dirty: false,
+        readOnly,
+        driftReport: drift.report,
+        driftCheckError: drift.error,
+        problemsReport: problems.report,
+        problemsCheckError: problems.error,
+        checksKey: projectKey,
+      })
+    : [];
+
+  return { project, projectError, reloadProject, library, pageCounts, notices, checkedAt, recheck };
+}
+
+/** A settled check as a report, or as the reason it failed. A reply that is not JSON is a failure. */
+function parseCheck<T>(result: PromiseSettledResult<string>): { report: T | null; error: string | null } {
+  if (result.status === "rejected") return { report: null, error: checkErrorText(result.reason) };
+  try {
+    return { report: JSON.parse(result.value) as T, error: null };
+  } catch (e: unknown) {
+    return { report: null, error: checkErrorText(e) };
+  }
+}
+
+/**
+ * Count each local context's documentation pages. A count that cannot be
+ * read is left out, so the panel shows the context without a number.
+ */
+async function countPages(contexts: Context[]): Promise<Record<string, number>> {
+  const counts: Record<string, number> = {};
+  await Promise.all(
+    contexts.map(async (context) => {
+      if (context.location !== "local") return;
+      const pages = context.sources.find((s) => s.kind === "documentation");
+      if (!pages) return;
+      try {
+        const list = await invoke<string[]>("list_context_documentation_pages", {
+          slug: context.slug,
+          sourceId: pages.id,
+        });
+        if (Array.isArray(list)) counts[context.slug] = list.length;
+      } catch (e: unknown) {
+        console.warn(`[context-rail] could not count the pages of '${context.slug}'`, e);
+      }
+    }),
+  );
+  return counts;
+}

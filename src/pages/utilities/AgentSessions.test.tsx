@@ -73,7 +73,7 @@ function page(active = true) {
   return (
     <AgentSessionsProvider active={active}>
       <SessionList onShowSessions={() => {}} />
-      <AgentSessions />
+      <AgentSessions onNavigateToProject={() => {}} />
     </AgentSessionsProvider>
   );
 }

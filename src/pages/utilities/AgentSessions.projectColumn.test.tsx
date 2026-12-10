@@ -59,7 +59,7 @@ function setup(sessions: SessionSummary[] = DEFAULT_SESSIONS) {
       <nav aria-label="Sessions">
         <SessionList onShowSessions={() => {}} />
       </nav>
-      <AgentSessions />
+      <AgentSessions onNavigateToProject={() => {}} />
     </AgentSessionsProvider>,
   );
 }

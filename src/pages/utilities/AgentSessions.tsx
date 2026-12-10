@@ -16,6 +16,7 @@ import {
   switchAgent,
   setPermissionMode,
 } from "../../lib/agentSessions";
+import type { ProjectEditorTab } from "../../lib/contextRail";
 import { useAgentSessions } from "./agent-sessions/AgentSessionsProvider";
 import NewSession from "./agent-sessions/NewSession";
 import SessionPanel from "./agent-sessions/SessionPanel";
@@ -24,9 +25,14 @@ import SessionPanel from "./agent-sessions/SessionPanel";
  * Agent sessions: chat with the user's own Claude Code or Codex CLI in a
  * project's folder. The session list sits in the Workspace sidebar; this
  * pane shows the open session, or the form to start one. Sessions keep
- * running when the user leaves the section.
+ * running when the user leaves the section. `onNavigateToProject` opens a
+ * project's editor, at a tab when given, from the session's Context Rail.
  */
-export default function AgentSessions() {
+export default function AgentSessions({
+  onNavigateToProject,
+}: {
+  onNavigateToProject: (projectKey: string, tab?: ProjectEditorTab) => void;
+}) {
   const {
     agents,
     projects,
@@ -39,6 +45,7 @@ export default function AgentSessions() {
     refreshSessions,
     open,
     projectName,
+    projectDirectory,
     projectFilter,
   } = useAgentSessions();
 
@@ -64,6 +71,8 @@ export default function AgentSessions() {
             session={openSession}
             agents={agents}
             projectName={projectName(openSession.project)}
+            projectDirectory={projectDirectory(openSession.project)}
+            onOpenProject={(tab) => onNavigateToProject(openSession.project, tab)}
             view={feed.view}
             loading={!feed.loaded}
             error={sessionError}

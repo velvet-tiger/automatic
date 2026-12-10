@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Gauge } from "lucide-react";
 import type { SessionUsage } from "../../../lib/agentSessions";
 import { appliedLimits, UsageDetails } from "./UsageBars";
@@ -7,16 +8,18 @@ import { appliedLimits, UsageDetails } from "./UsageBars";
  * reading that the usage popover above the message box also shows, so the
  * user can keep it in view. A limit for one model shows only while that
  * model is selected. An ended session has no usage: its numbers are out
- * of date.
+ * of date. Panels pinned from the Context Rail follow, as `children`.
  */
 export default function SessionSidebar({
   usage,
   selectedModel,
   running,
+  children,
 }: {
   usage: SessionUsage | null;
   selectedModel: string | null;
   running: boolean;
+  children?: ReactNode;
 }) {
   const limits = usage ? appliedLimits(usage, selectedModel) : [];
   const hasReading = usage !== null && (usage.plan !== null || limits.length > 0 || usage.context !== null);
@@ -39,6 +42,7 @@ export default function SessionSidebar({
           </p>
         )}
       </section>
+      {children}
     </aside>
   );
 }

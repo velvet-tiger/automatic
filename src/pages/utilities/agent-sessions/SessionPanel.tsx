@@ -55,6 +55,12 @@ import SkillsModal from "./SkillsModal";
 import UsageBars from "./UsageBars";
 import VerbositySelect from "./VerbositySelect";
 import { useFileDrop } from "./useFileDrop";
+import { appendToMessage, quoteText, type ProjectEditorTab } from "../../../lib/contextRail";
+import ContextRail from "./rail/ContextRail";
+import { RailProvider } from "./rail/RailContext";
+import { PinnedPanels } from "./rail/RailPanel";
+import { SaveMemoryDialog } from "./rail/SaveMemoryDialog";
+import { ASSISTANT_REPLY_ATTR, SelectionMenu } from "./rail/SelectionMenu";
 
 /**
  * One session, laid out like Claude Code: a slim title line, the
@@ -62,12 +68,16 @@ import { useFileDrop } from "./useFileDrop";
  * bottom. A session that is not running can be resumed. Files dropped on
  * a running session are attached to the next message. A toggle in the
  * title line opens a right sidebar with the session's usage. Skills in
- * the message box runs one of the project's skills in the session.
+ * the message box runs one of the project's skills in the session. A
+ * session in a known project shows the Context Rail under its title, and
+ * text selected in a reply can be saved as a memory or quoted.
  */
 export default function SessionPanel({
   session,
   agents,
   projectName,
+  projectDirectory,
+  onOpenProject,
   view,
   loading,
   error,
@@ -84,6 +94,11 @@ export default function SessionPanel({
   /** Every agent CLI and whether it can start, for the agent picker. */
   agents: AgentSetup[];
   projectName: string;
+  /** The project's folder, or null when the session's project is not known.
+   * The Context Rail shows only for a known project. */
+  projectDirectory: string | null;
+  /** Open the session's project in the project editor, at `tab` when given. */
+  onOpenProject: (tab?: ProjectEditorTab) => void;
   view: SessionView;
   loading: boolean;
   error: string | null;
@@ -111,6 +126,7 @@ export default function SessionPanel({
   const [verbosity, setVerbosity] = useState<Verbosity>(savedVerbosity);
   const [sidebarOpen, setSidebarOpen] = useState(savedDetailsSidebarOpen);
   const [skillsOpen, setSkillsOpen] = useState(false);
+  const [memoryText, setMemoryText] = useState<string | null>(null);
   const conversationRef = useRef<HTMLDivElement>(null);
   const running = session.running && !view.exited;
   const attach = (paths: string[]) => setAttachments((current) => addAttachments(current, paths));
@@ -167,6 +183,15 @@ export default function SessionPanel({
     saveDetailsSidebarOpen(next);
   };
 
+  const openSidebar = () => {
+    setSidebarOpen(true);
+    saveDetailsSidebarOpen(true);
+  };
+
+  /** Add text to the message box for the user to review. Nothing is sent. */
+  const insert = (text: string) => setInput((current) => appendToMessage(current, text));
+  const hasRail = projectDirectory !== null;
+
   const pickVerbosity = (next: Verbosity) => {
     setVerbosity(next);
     saveVerbosity(next);
@@ -198,7 +223,7 @@ export default function SessionPanel({
   const working =
     turnRunning && view.permissions.length === 0 && view.questions.length === 0 && last?.kind !== "assistant";
 
-  return (
+  const panel = (
     <div className="flex-1 flex min-w-0">
       <div ref={dropZone} className="relative flex-1 flex flex-col min-w-0">
         <DropOverlay active={dragOver} />
@@ -206,7 +231,8 @@ export default function SessionPanel({
         <div className="px-5 py-2 flex items-center gap-2 shrink-0 text-[13px]">
           {running && <span className="text-success text-[10px]">●</span>}
           <span className="truncate font-medium text-text-base">{session.title ?? "New session"}</span>
-          {session.worktreeBranch && (
+          {/* The rail's Git chip shows the branch when there is a rail. */}
+          {session.worktreeBranch && !hasRail && (
             <span
               className="flex items-center gap-1 min-w-0 shrink text-[11px] text-text-muted font-mono"
               title={`Worktree: ${session.folder}`}
@@ -243,6 +269,7 @@ export default function SessionPanel({
             </button>
           </div>
         </div>
+        {hasRail && <ContextRail />}
 
         {/* ── Conversation ── */}
         {/* The app body is select-none, so the conversation opts back in. */}
@@ -335,8 +362,19 @@ export default function SessionPanel({
             />
           </div>
         </div>
+        <SelectionMenu
+          container={dropZone}
+          conversation={conversationRef}
+          onSave={hasRail ? setMemoryText : null}
+          onQuote={(text) => insert(quoteText(text))}
+        />
       </div>
-      {sidebarOpen && <SessionSidebar usage={view.usage} selectedModel={selectedModel} running={running} />}
+      {sidebarOpen && (
+        <SessionSidebar usage={view.usage} selectedModel={selectedModel} running={running}>
+          <PinnedPanels />
+        </SessionSidebar>
+      )}
+      {memoryText !== null && <SaveMemoryDialog text={memoryText} onClose={() => setMemoryText(null)} />}
       {skillsOpen && (
         <SkillsModal
           project={session.project}
@@ -352,6 +390,23 @@ export default function SessionPanel({
         />
       )}
     </div>
+  );
+
+  if (!hasRail) return panel;
+  return (
+    <RailProvider
+      sessionId={session.id}
+      projectKey={session.project}
+      directory={projectDirectory}
+      worktree={session.worktreeBranch ? { branch: session.worktreeBranch, folder: session.folder } : null}
+      insert={insert}
+      attach={attach}
+      openProject={onOpenProject}
+      openSkills={() => setSkillsOpen(true)}
+      onPinned={openSidebar}
+    >
+      {panel}
+    </RailProvider>
   );
 }
 
@@ -377,11 +432,13 @@ function Entry({ entry }: { entry: TranscriptEntry }) {
       );
     case "assistant":
       return (
-        <MarkdownPreview
-          content={entry.text}
-          className="text-text-base break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
-          codeBlockActions
-        />
+        <div {...{ [ASSISTANT_REPLY_ATTR]: "" }}>
+          <MarkdownPreview
+            content={entry.text}
+            className="text-text-base break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+            codeBlockActions
+          />
+        </div>
       );
     case "thought":
       return (

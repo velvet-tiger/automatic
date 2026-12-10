@@ -47,6 +47,8 @@ function renderPanel() {
       session={session}
       agents={[]}
       projectName="demo"
+      projectDirectory={null}
+      onOpenProject={noop}
       view={view}
       loading={false}
       error={null}
