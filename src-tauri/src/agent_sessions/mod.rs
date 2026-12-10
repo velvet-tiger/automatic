@@ -22,6 +22,8 @@
 //! - [`activity`] tracks what each session is doing, and [`notice`] words
 //!   the system notification when a session starts to wait for the user.
 //! - [`attachments`] copies the files the user attaches to a message.
+//! - [`next_step`] reads what a session's work needs next, for the Next
+//!   Step bar.
 //! - [`rail`] serves the Context Rail: project docs to attach, and the git
 //!   state of a session's worktree.
 //! - [`trust`] keeps the folders the user trusts. A session starts only in
@@ -43,6 +45,7 @@ pub mod jsonl;
 pub mod launch;
 pub mod mode;
 pub mod model_list;
+pub mod next_step;
 pub mod rail;
 pub mod notice;
 // The live tests wrap the CLI in a shell script, so they run on Unix only.

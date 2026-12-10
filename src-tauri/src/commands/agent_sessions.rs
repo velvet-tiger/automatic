@@ -243,14 +243,22 @@ pub async fn agent_session_start(
     let choice = ModelChoice { model, effort };
     choice.check(kind)?;
     let project_dir = project_folder(&project)?;
-    let (folder, worktree_branch) = match worktree {
+    let (folder, worktree_branch, worktrees_at_start) = match worktree {
         Some(w) => {
             let folder = tauri::async_runtime::spawn_blocking(move || worktree_of(&project_dir, Path::new(&w.folder)))
                 .await
                 .map_err(|e| format!("could not check the worktree: {}", e))??;
-            (folder, Some(w.branch))
+            (folder, Some(w.branch), None)
         }
-        None => (project_dir, None),
+        None => {
+            // The Next Step bar finds a worktree the agent makes by what is
+            // missing from this list.
+            let dir = project_dir.clone();
+            let at_start = tauri::async_runtime::spawn_blocking(move || crate::agent_sessions::next_step::worktrees_now(&dir))
+                .await
+                .map_err(|e| format!("could not list the project's worktrees: {}", e))?;
+            (project_dir, None, Some(at_start))
+        }
     };
     let id = uuid::Uuid::new_v4().to_string();
     let mut record = SessionRecord::new(
@@ -263,6 +271,7 @@ pub async fn agent_session_start(
         &chrono::Utc::now().to_rfc3339(),
     );
     record.worktree_branch = worktree_branch;
+    record.worktrees_at_start = worktrees_at_start;
     launch(&app, &sessions, record, None, None).await?;
     Ok(id)
 }
@@ -854,6 +863,22 @@ pub async fn agent_session_worktree_git_activity(
     })
     .await
     .map_err(|e| format!("could not read the worktree's git history: {}", e))?
+}
+
+/// What a session's work needs next, for the Next Step bar: the git state
+/// of its worktree, of a worktree the agent made, or of its folder. The
+/// folder comes from the saved record, never from the page.
+#[tauri::command]
+pub async fn agent_session_next_step(
+    session_id: String,
+) -> Result<crate::agent_sessions::next_step::NextStep, String> {
+    let store = TranscriptStore::default_location()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let record = store.load_record(&session_id)?;
+        crate::agent_sessions::next_step::session_next_step(&record)
+    })
+    .await
+    .map_err(|e| format!("could not read the session's git state: {}", e))?
 }
 
 #[tauri::command]

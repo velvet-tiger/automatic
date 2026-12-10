@@ -74,6 +74,11 @@ pub struct SessionRecord {
     /// the session started on.
     #[serde(default)]
     pub worktree_branch: Option<String>,
+    /// The linked worktrees of the session folder when the session started,
+    /// so the Next Step bar can find one the agent made. `None` in records
+    /// saved before the snapshot existed, and those never guess.
+    #[serde(default)]
+    pub worktrees_at_start: Option<Vec<String>>,
 }
 
 /// One saved event.
@@ -234,6 +239,7 @@ impl SessionRecord {
             handover_pending: false,
             archived: false,
             worktree_branch: None,
+            worktrees_at_start: None,
         }
     }
 
@@ -378,6 +384,7 @@ mod tests {
             handover_pending: false,
             archived: false,
             worktree_branch: None,
+            worktrees_at_start: None,
         }
     }
 

@@ -49,6 +49,7 @@ export default function AgentSessions({
     projectName,
     projectDirectory,
     projectFilter,
+    setArchived,
   } = useAgentSessions();
 
   const act = (action: () => Promise<void>) => {
@@ -99,6 +100,7 @@ export default function AgentSessions({
                 if ((await restartTurn(openSession.id)) === "pending") setSessionError(PROMPT_PENDING_NOTICE);
               })
             }
+            onArchive={() => void setArchived(openSession.id, true)}
             onCancel={() => act(() => cancelTurn(openSession.id))}
             onAnswer={(requestId, optionId) => act(() => respondPermission(openSession.id, requestId, optionId))}
             onAnswerQuestion={(requestId, answers) => act(() => answerQuestion(openSession.id, requestId, answers))}

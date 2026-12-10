@@ -80,7 +80,7 @@ pub fn check_session_project(record: &SessionRecord, project: &str) -> Result<St
 }
 
 /// Read a registered project by its canonical identifier.
-fn read_project(ident: &str) -> Result<crate::core::Project, String> {
+pub(crate) fn read_project(ident: &str) -> Result<crate::core::Project, String> {
     let raw = crate::core::read_project(ident)?;
     serde_json::from_str(&raw).map_err(|e| format!("Invalid project data: {}", e))
 }

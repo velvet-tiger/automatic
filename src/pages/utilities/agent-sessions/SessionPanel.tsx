@@ -62,6 +62,8 @@ import UsageBars from "./UsageBars";
 import VerbositySelect from "./VerbositySelect";
 import { useFileDrop } from "./useFileDrop";
 import { useFollowLatest } from "./useFollowLatest";
+import NextStepBar, { useNextStep } from "./NextStepBar";
+import { nextStepActions, REWORK_PREFIX, type NextStepAction } from "./nextStep";
 import { appendToMessage, quoteText, type ProjectEditorTab } from "../../../lib/contextRail";
 import ContextRail from "./rail/ContextRail";
 import { RailProvider, useOptionalRail } from "./rail/RailContext";
@@ -97,6 +99,7 @@ export default function SessionPanel({
   onSwitchAgent,
   onResume,
   onRestartTurn,
+  onArchive,
 }: {
   session: SessionSummary;
   /** Every agent CLI and whether it can start, for the agent picker. */
@@ -128,6 +131,8 @@ export default function SessionPanel({
   onResume: () => Promise<void>;
   /** Ask the agent to carry on with the turn Automatic stopped when it quit. */
   onRestartTurn: () => void;
+  /** Archive this session, from the Next Step bar. */
+  onArchive: () => void;
 }) {
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
@@ -232,6 +237,37 @@ export default function SessionPanel({
   const canStartTurn = running && !view.turnActive;
   const canSteer = turnRunning && STEERS_MID_TURN[agent];
   const canSend = canStartTurn || canSteer;
+
+  // The Next Step bar: read from git each time a turn ends with nothing
+  // waiting on the user. Closing it hides it until the next turn.
+  const [focusRequest, setFocusRequest] = useState(0);
+  const [nextStepHidden, setNextStepHidden] = useState(false);
+  const nextStepWanted =
+    canStartTurn && !loading && view.permissions.length === 0 && view.questions.length === 0 && hasConversation(view);
+  useEffect(() => {
+    if (turnRunning) setNextStepHidden(false);
+  }, [turnRunning]);
+  const nextStep = useNextStep(session.id, nextStepWanted);
+  const nextActions = nextStep && nextStepWanted && !nextStepHidden ? nextStepActions(nextStep) : null;
+  const runNextStep = (action: NextStepAction) => {
+    switch (action.kind) {
+      case "send":
+        // Sent on its own: what the user typed or attached stays in the box.
+        jumpToLatest();
+        void onSend(action.message, []);
+        return;
+      case "rework":
+        setInput((current) => (current.trim() === "" ? REWORK_PREFIX : current));
+        setFocusRequest((n) => n + 1);
+        return;
+      case "archive":
+        onArchive();
+        return;
+      case "hide":
+        setNextStepHidden(true);
+        return;
+    }
+  };
   const runSkill = (skill: string) => {
     setSkillsOpen(false);
     send(skillInvocation(agent, skill, input));
@@ -327,6 +363,15 @@ export default function SessionPanel({
                   Working
                 </p>
               )}
+              {nextStep && nextActions && (
+                <NextStepBar
+                  step={nextStep}
+                  actions={nextActions}
+                  sessionFolder={session.folder}
+                  onRun={runNextStep}
+                  onClose={() => setNextStepHidden(true)}
+                />
+              )}
               {error && (
                 <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
                   <AlertCircle size={14} className="mt-0.5 shrink-0" />
@@ -368,6 +413,10 @@ export default function SessionPanel({
               value={input}
               onChange={setInput}
               onSubmit={() => send()}
+              onEmptySubmit={
+                nextActions?.primary.kind === "send" ? () => runNextStep(nextActions.primary) : undefined
+              }
+              focusRequest={focusRequest}
               disabled={!running}
               canSend={canSend}
               attachments={attachments}

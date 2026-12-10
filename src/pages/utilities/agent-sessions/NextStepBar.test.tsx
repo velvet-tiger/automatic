@@ -1,0 +1,138 @@
+/**
+ * The Next Step bar in a session: it shows when a turn ends, its buttons
+ * send their message or act in the app, Return in an empty box runs the
+ * primary button, and closing it hides it.
+ */
+import { invokeMock, mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import SessionPanel from "./SessionPanel";
+import { EMPTY_SESSION, type SessionSummary, type SessionView } from "../../../lib/agentSessions";
+
+const session: SessionSummary = {
+  id: "s1",
+  agent: "claude",
+  project: "demo",
+  folder: "/work/app",
+  title: "Demo",
+  agentSessionId: "cli-1",
+  startedAt: "2026-12-10T00:00:00Z",
+  updatedAt: "2026-12-10T00:00:00Z",
+  running: true,
+  activity: null,
+  activitySince: null,
+};
+
+const ended: SessionView = {
+  ...EMPTY_SESSION,
+  entries: [
+    { kind: "user", text: "Fix the scroll", attachments: [] },
+    { kind: "assistant", text: "Done." },
+  ],
+};
+
+const unmerged = {
+  state: "unmerged",
+  folder: "/work/app/.claude/worktrees/scroll",
+  inWorktree: true,
+  branch: "fix/scroll",
+  mainBranch: "main",
+  uncommittedFiles: 0,
+  aheadOfMain: 1,
+  head: "50a2b9ea",
+};
+
+function renderPanel(view: SessionView, handlers: { onSend?: (text: string, files: string[]) => Promise<boolean>; onArchive?: () => void } = {}) {
+  const noop = () => {};
+  return render(
+    <SessionPanel
+      session={session}
+      agents={[]}
+      projectName="demo"
+      projectDirectory={null}
+      onOpenProject={noop}
+      view={view}
+      loading={false}
+      error={null}
+      onSend={handlers.onSend ?? (() => Promise.resolve(true))}
+      onCancel={noop}
+      onAnswer={noop}
+      onAnswerQuestion={noop}
+      onSetMode={noop}
+      onSetChoice={noop}
+      onSwitchAgent={noop}
+      onResume={() => Promise.resolve()}
+      onRestartTurn={noop}
+      onArchive={handlers.onArchive ?? noop}
+    />,
+  );
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  mockInvoke({ agent_session_models: [], agent_session_next_step: unmerged });
+});
+
+afterEach(() => {
+  resetInvokeMock();
+  localStorage.clear();
+});
+
+describe("Next Step bar", () => {
+  it("shows the git state and sends the primary button's message on its own", async () => {
+    const onSend = vi.fn(() => Promise.resolve(true));
+    renderPanel(ended, { onSend });
+    const merge = await screen.findByRole("button", { name: /Merge to main/ });
+    expect(screen.getByText(/1 commit not in main · 50a2b9ea on fix\/scroll/)).toBeInTheDocument();
+    expect(invokeMock).toHaveBeenCalledWith("agent_session_next_step", { sessionId: "s1" });
+
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "half typed" } });
+    fireEvent.click(merge);
+    expect(onSend).toHaveBeenCalledWith(expect.stringContaining("Merge fix/scroll into main"), []);
+    // What the user typed stays.
+    expect(screen.getByLabelText("Message")).toHaveValue("half typed");
+  });
+
+  it("runs the primary button on Return in an empty message box", async () => {
+    const onSend = vi.fn(() => Promise.resolve(true));
+    renderPanel(ended, { onSend });
+    await screen.findByRole("button", { name: /Merge to main/ });
+    fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter" });
+    expect(onSend).toHaveBeenCalledWith(expect.stringContaining("Merge fix/scroll into main"), []);
+  });
+
+  it("puts the cursor in the message box for Rework", async () => {
+    renderPanel(ended);
+    fireEvent.click(await screen.findByRole("button", { name: "Rework" }));
+    const box = screen.getByLabelText("Message");
+    expect(box).toHaveValue("Change: ");
+    expect(box).toHaveFocus();
+  });
+
+  it("archives a clean session in the app", async () => {
+    mockInvoke({ agent_session_models: [], agent_session_next_step: { ...unmerged, state: "clean", inWorktree: false, folder: "/work/app" } });
+    const onArchive = vi.fn();
+    renderPanel(ended, { onArchive });
+    const archive = await screen.findByRole("button", { name: /Archive chat/ });
+    // Return does not archive: it would end the session by accident.
+    fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter" });
+    expect(onArchive).not.toHaveBeenCalled();
+    fireEvent.click(archive);
+    expect(onArchive).toHaveBeenCalled();
+  });
+
+  it("hides when closed", async () => {
+    renderPanel(ended);
+    await screen.findByRole("button", { name: /Merge to main/ });
+    expect(screen.getByRole("region", { name: "Next step" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Hide until the next reply" }));
+    expect(screen.queryByRole("region", { name: "Next step" })).not.toBeInTheDocument();
+  });
+
+  it("does not read git while a turn runs or before the first message", async () => {
+    renderPanel({ ...ended, turnActive: true });
+    renderPanel(EMPTY_SESSION);
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("agent_session_models", expect.anything()));
+    expect(invokeMock).not.toHaveBeenCalledWith("agent_session_next_step", expect.anything());
+  });
+});

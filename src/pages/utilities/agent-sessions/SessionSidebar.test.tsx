@@ -61,6 +61,7 @@ function renderPanel() {
       onSwitchAgent={noop}
       onResume={() => Promise.resolve()}
       onRestartTurn={() => undefined}
+      onArchive={() => undefined}
     />,
   );
 }

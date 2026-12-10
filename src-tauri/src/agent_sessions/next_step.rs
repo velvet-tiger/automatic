@@ -1,0 +1,498 @@
+//! The Next Step bar: what a session's work needs next, read from git.
+//!
+//! When a turn ends, the panel asks for the state of the folder the work
+//! is in. That is the worktree Automatic made for the session, else a
+//! worktree the agent made during the session, else the session folder.
+//! The state picks the bar's buttons: commit, merge, delete the worktree,
+//! or archive the chat.
+//!
+//! Read-only. Every git call goes through [`git_guard`], because the
+//! repository can be one the user downloaded. Deciding the state is pure
+//! ([`classify`], [`new_worktrees`]), so tests reach it without git.
+//!
+//! [`git_guard`]: crate::core::git_guard
+
+use std::path::{Path, PathBuf};
+use std::process::Output;
+use std::time::Duration;
+
+use serde::Serialize;
+
+use crate::agent_sessions::transcript::SessionRecord;
+use crate::core::git_activity::{read_git_activity, GitActivity};
+use crate::core::git_guard::{
+    check_git_reads_repo_config, check_git_supports, git_command, git_install, parse_repo_config, GitInstall,
+    RepoConfig, REPO_CONFIG_ARGS,
+};
+use crate::core::remote_sources::run_git_limited;
+use crate::core::Project;
+
+/// A local read. A repository slower than this shows no bar.
+const GIT_READ_LIMIT: Duration = Duration::from_secs(20);
+/// Ends the "Update git to ..." sentence when git is too old.
+const PURPOSE: &str = "see what a session needs next";
+/// Branches taken as the merge target, in order, after `origin/HEAD`.
+const MAIN_NAMES: [&str; 2] = ["main", "master"];
+/// Characters of the commit hash the bar shows.
+const SHORT_HASH: usize = 8;
+
+/// Where the session's work stands. Picks the bar's buttons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NextStepState {
+    /// Files changed and not committed.
+    Uncommitted,
+    /// Committed on a branch, with commits main does not have.
+    Unmerged,
+    /// On a branch in a worktree, and main already has every commit.
+    NothingToMerge,
+    /// Nothing to commit or merge.
+    Clean,
+    /// No bar: not a repository, no commits, a detached HEAD, or no main
+    /// branch to compare with.
+    None,
+}
+
+/// The state, and what the bar's header and messages name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NextStep {
+    pub state: NextStepState,
+    /// The folder the state was read in.
+    pub folder: String,
+    /// `folder` is a worktree, not the session folder.
+    pub in_worktree: bool,
+    pub branch: Option<String>,
+    /// The branch work merges into. `None` when there is none to find.
+    pub main_branch: Option<String>,
+    pub uncommitted_files: usize,
+    /// Commits on `branch` that `main_branch` does not have.
+    pub ahead_of_main: Option<u64>,
+    /// The start of the HEAD commit's hash.
+    pub head: Option<String>,
+}
+
+impl NextStep {
+    fn none(folder: &Path, in_worktree: bool) -> Self {
+        Self {
+            state: NextStepState::None,
+            folder: folder.to_string_lossy().into_owned(),
+            in_worktree,
+            branch: None,
+            main_branch: None,
+            uncommitted_files: 0,
+            ahead_of_main: None,
+            head: None,
+        }
+    }
+}
+
+/// What [`classify`] decides from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Facts<'a> {
+    pub has_commits: bool,
+    pub uncommitted_files: usize,
+    pub branch: Option<&'a str>,
+    pub main_branch: Option<&'a str>,
+    pub ahead_of_main: Option<u64>,
+    pub in_worktree: bool,
+}
+
+/// The state for `facts`. Uncommitted files come first, so a branch with
+/// both uncommitted files and unmerged commits asks for a commit.
+pub fn classify(facts: &Facts) -> NextStepState {
+    if facts.uncommitted_files > 0 {
+        return NextStepState::Uncommitted;
+    }
+    if !facts.has_commits {
+        return NextStepState::None;
+    }
+    let (Some(branch), Some(main)) = (facts.branch, facts.main_branch) else {
+        return NextStepState::None;
+    };
+    if branch == main {
+        return NextStepState::Clean;
+    }
+    match facts.ahead_of_main {
+        Some(0) if facts.in_worktree => NextStepState::NothingToMerge,
+        Some(0) => NextStepState::Clean,
+        Some(_) => NextStepState::Unmerged,
+        None => NextStepState::None,
+    }
+}
+
+/// The worktrees in `now` that were not in `at_start`. Both hold canonical
+/// paths, as `linked_worktrees` returns them.
+pub fn new_worktrees(at_start: &[String], now: &[PathBuf]) -> Vec<PathBuf> {
+    now.iter()
+        .filter(|path| !at_start.iter().any(|start| Path::new(start) == path.as_path()))
+        .cloned()
+        .collect()
+}
+
+/// The linked worktrees of the session folder, as strings for the record.
+/// Empty when the folder is not a main checkout.
+pub fn worktrees_now(folder: &Path) -> Vec<String> {
+    crate::sync::linked_worktrees(folder)
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// What `record`'s session needs next. Blocks on git.
+pub fn session_next_step(record: &SessionRecord) -> Result<NextStep, String> {
+    let ident = crate::core::canonical_project_ident(&record.project)?;
+    let project = crate::agent_sessions::rail::read_project(&ident)?;
+    let session_folder = PathBuf::from(&record.folder);
+    if record.worktree_branch.is_some() {
+        return read_next_step(&session_folder, true, &project);
+    }
+    match newest_new_worktree(record, &session_folder, &project)? {
+        Some(worktree) => read_next_step(&worktree, true, &project),
+        None => read_next_step(&session_folder, false, &project),
+    }
+}
+
+/// The worktree made since the session started with the latest HEAD
+/// commit. `None` for a record saved before the snapshot existed, since
+/// every worktree would look new.
+fn newest_new_worktree(
+    record: &SessionRecord,
+    session_folder: &Path,
+    project: &Project,
+) -> Result<Option<PathBuf>, String> {
+    let Some(at_start) = &record.worktrees_at_start else {
+        return Ok(None);
+    };
+    let found = new_worktrees(at_start, &crate::sync::linked_worktrees(session_folder));
+    if found.len() <= 1 {
+        return Ok(found.into_iter().next());
+    }
+    let mut newest: Option<(Option<chrono::DateTime<chrono::FixedOffset>>, PathBuf)> = None;
+    for worktree in found {
+        let at = read_git_activity(&worktree, project)?
+            .and_then(|a| a.commits.first().map(|c| c.timestamp.clone()))
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok());
+        if newest.as_ref().is_none_or(|(best, _)| at >= *best) {
+            newest = Some((at, worktree));
+        }
+    }
+    Ok(newest.map(|(_, path)| path))
+}
+
+/// The state of `folder`.
+fn read_next_step(folder: &Path, in_worktree: bool, project: &Project) -> Result<NextStep, String> {
+    let Some(activity) = read_git_activity(folder, project)? else {
+        return Ok(NextStep::none(folder, in_worktree));
+    };
+    let Some(install) = git_install() else {
+        return Ok(NextStep::none(folder, in_worktree));
+    };
+    let git = GuardedGit::open(install, folder)?;
+    let main_branch = git.main_branch()?;
+    let ahead_of_main = match (&main_branch, activity.repo.has_commits) {
+        (Some(main), true) => git.ahead_of(main)?,
+        _ => None,
+    };
+    Ok(next_step_from(folder, in_worktree, &activity, main_branch, ahead_of_main))
+}
+
+/// Combine what git reported into the reply.
+fn next_step_from(
+    folder: &Path,
+    in_worktree: bool,
+    activity: &GitActivity,
+    main_branch: Option<String>,
+    ahead_of_main: Option<u64>,
+) -> NextStep {
+    let repo = &activity.repo;
+    let state = classify(&Facts {
+        has_commits: repo.has_commits,
+        uncommitted_files: repo.uncommitted_files,
+        branch: repo.branch.as_deref(),
+        main_branch: main_branch.as_deref(),
+        ahead_of_main,
+        in_worktree,
+    });
+    NextStep {
+        state,
+        folder: folder.to_string_lossy().into_owned(),
+        in_worktree,
+        branch: repo.branch.clone(),
+        main_branch,
+        uncommitted_files: repo.uncommitted_files,
+        ahead_of_main,
+        head: activity.commits.first().map(|c| c.hash.chars().take(SHORT_HASH).collect()),
+    }
+}
+
+/// Git in one folder, with the repository's filters blanked.
+struct GuardedGit<'a> {
+    install: &'a GitInstall,
+    dir: &'a Path,
+    config: RepoConfig,
+}
+
+impl<'a> GuardedGit<'a> {
+    /// Read the repository's config and refuse a git or config that could
+    /// run another program.
+    fn open(install: &'a GitInstall, dir: &'a Path) -> Result<Self, String> {
+        check_git_reads_repo_config(install.version, PURPOSE)?;
+        let unchecked = Self { install, dir, config: RepoConfig::default() };
+        let output = unchecked.run(&REPO_CONFIG_ARGS, "config")?;
+        // `git config --get-regexp` exits 1 when nothing matches.
+        if !output.status.success() && output.status.code() != Some(1) {
+            return Err(unchecked.failure("config", &output));
+        }
+        let config = parse_repo_config(&output.stdout);
+        check_git_supports(&config, install.version, PURPOSE)?;
+        Ok(Self { config, ..unchecked })
+    }
+
+    fn run(&self, args: &[&str], what: &str) -> Result<Output, String> {
+        let mut command = git_command(self.install, self.dir, &self.config)?;
+        command.args(args);
+        run_git_limited(&mut command, GIT_READ_LIMIT, what, &self.dir.display().to_string())
+    }
+
+    fn failure(&self, what: &str, output: &Output) -> String {
+        format!(
+            "git {} failed in {}: {}",
+            what,
+            self.dir.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+    }
+
+    /// The branch work merges into: the one `origin/HEAD` names, else
+    /// `main`, else `master`, whichever exists locally first.
+    fn main_branch(&self) -> Result<Option<String>, String> {
+        let origin = self.run(&["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], "symbolic-ref")?;
+        let from_origin = origin
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&origin.stdout).trim().to_string())
+            .and_then(|name| name.strip_prefix("origin/").map(str::to_string))
+            .filter(|name| !name.is_empty());
+        for name in from_origin.iter().map(String::as_str).chain(MAIN_NAMES) {
+            let local = format!("refs/heads/{}", name);
+            if self.run(&["rev-parse", "--verify", "--quiet", &local], "rev-parse")?.status.success() {
+                return Ok(Some(name.to_string()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The commits HEAD has that local branch `main` does not.
+    fn ahead_of(&self, main: &str) -> Result<Option<u64>, String> {
+        let range = format!("refs/heads/{}..HEAD", main);
+        let output = self.run(&["rev-list", "--count", &range], "rev-list")?;
+        if !output.status.success() {
+            return Err(self.failure("rev-list", &output));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().parse().ok())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn facts() -> Facts<'static> {
+        Facts {
+            has_commits: true,
+            uncommitted_files: 0,
+            branch: Some("fix/scroll"),
+            main_branch: Some("main"),
+            ahead_of_main: Some(1),
+            in_worktree: true,
+        }
+    }
+
+    #[test]
+    fn uncommitted_files_come_first() {
+        let f = Facts { uncommitted_files: 3, ..facts() };
+        assert_eq!(classify(&f), NextStepState::Uncommitted);
+        let fresh = Facts { has_commits: false, uncommitted_files: 1, ..facts() };
+        assert_eq!(classify(&fresh), NextStepState::Uncommitted);
+    }
+
+    #[test]
+    fn a_branch_ahead_of_main_is_unmerged() {
+        assert_eq!(classify(&facts()), NextStepState::Unmerged);
+    }
+
+    #[test]
+    fn a_branch_main_already_has_is_nothing_to_merge_only_in_a_worktree() {
+        assert_eq!(classify(&Facts { ahead_of_main: Some(0), ..facts() }), NextStepState::NothingToMerge);
+        let in_folder = Facts { ahead_of_main: Some(0), in_worktree: false, ..facts() };
+        assert_eq!(classify(&in_folder), NextStepState::Clean);
+    }
+
+    #[test]
+    fn main_itself_is_clean() {
+        let f = Facts { branch: Some("main"), ahead_of_main: Some(0), in_worktree: false, ..facts() };
+        assert_eq!(classify(&f), NextStepState::Clean);
+    }
+
+    #[test]
+    fn no_bar_without_commits_branch_or_main() {
+        assert_eq!(classify(&Facts { has_commits: false, ..facts() }), NextStepState::None);
+        assert_eq!(classify(&Facts { branch: None, ..facts() }), NextStepState::None);
+        assert_eq!(classify(&Facts { main_branch: None, ..facts() }), NextStepState::None);
+        assert_eq!(classify(&Facts { ahead_of_main: None, ..facts() }), NextStepState::None);
+    }
+
+    #[test]
+    fn only_worktrees_missing_from_the_snapshot_are_new() {
+        let at_start = vec!["/repo/.claude/worktrees/old".to_string()];
+        let now = vec![PathBuf::from("/repo/.claude/worktrees/old"), PathBuf::from("/repo/.claude/worktrees/new")];
+        assert_eq!(new_worktrees(&at_start, &now), vec![PathBuf::from("/repo/.claude/worktrees/new")]);
+        assert!(new_worktrees(&at_start, &now[..1]).is_empty());
+    }
+
+    // ── Against real repositories ──
+
+    fn git(dir: &Path, args: &[&str]) {
+        let output = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git");
+        assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+    }
+
+    fn project(dir: &Path) -> Project {
+        Project { name: "demo".into(), directory: dir.to_string_lossy().into_owned(), ..Default::default() }
+    }
+
+    /// A repository on `main` with one commit, as a canonical path.
+    fn repo() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap().join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("a.txt"), "a").unwrap();
+        // Worktrees sit inside the checkout, as Claude Code puts them, and
+        // the project ignores them, as Automatic's managed block does.
+        std::fs::write(root.join(".gitignore"), ".claude/\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "init"]);
+        (tmp, root)
+    }
+
+    fn worktree(root: &Path, branch: &str) -> PathBuf {
+        let folder = root.join(".claude/worktrees").join(branch.replace('/', "-"));
+        git(root, &["worktree", "add", "-q", "-b", branch, &folder.to_string_lossy()]);
+        std::fs::canonicalize(folder).unwrap()
+    }
+
+    fn record(folder: &Path, at_start: Option<Vec<String>>) -> SessionRecord {
+        let mut record = SessionRecord::new(
+            "00000000-0000-4000-8000-000000000000",
+            crate::agent_sessions::AgentKind::Claude,
+            "demo",
+            &folder.to_string_lossy(),
+            &Default::default(),
+            Default::default(),
+            "2026-12-11T00:00:00Z",
+        );
+        record.worktrees_at_start = at_start;
+        record
+    }
+
+    #[test]
+    fn reads_each_state_in_a_worktree() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let (_tmp, root) = repo();
+        let p = project(&root);
+        let wt = worktree(&root, "fix/scroll");
+
+        let step = read_next_step(&wt, true, &p).unwrap();
+        assert_eq!(step.state, NextStepState::NothingToMerge);
+        assert_eq!(step.main_branch.as_deref(), Some("main"));
+
+        std::fs::write(wt.join("b.txt"), "b").unwrap();
+        let step = read_next_step(&wt, true, &p).unwrap();
+        assert_eq!((step.state, step.uncommitted_files), (NextStepState::Uncommitted, 1));
+
+        git(&wt, &["add", "."]);
+        git(&wt, &["commit", "-q", "-m", "b"]);
+        let step = read_next_step(&wt, true, &p).unwrap();
+        assert_eq!((step.state, step.ahead_of_main), (NextStepState::Unmerged, Some(1)));
+        assert_eq!(step.branch.as_deref(), Some("fix/scroll"));
+        assert_eq!(step.head.as_ref().map(String::len), Some(SHORT_HASH));
+
+        git(&root, &["merge", "-q", "--ff-only", "fix/scroll"]);
+        let step = read_next_step(&wt, true, &p).unwrap();
+        assert_eq!(step.state, NextStepState::NothingToMerge);
+        assert_eq!(read_next_step(&root, false, &p).unwrap().state, NextStepState::Clean);
+    }
+
+    #[test]
+    fn a_folder_outside_a_repository_has_no_bar() {
+        let tmp = tempfile::tempdir().unwrap();
+        let step = read_next_step(tmp.path(), false, &project(tmp.path())).unwrap();
+        assert_eq!(step.state, NextStepState::None);
+    }
+
+    #[test]
+    fn master_is_the_main_branch_when_there_is_no_main() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let (_tmp, root) = repo();
+        git(&root, &["branch", "-m", "main", "master"]);
+        let step = read_next_step(&root, false, &project(&root)).unwrap();
+        assert_eq!((step.state, step.main_branch.as_deref()), (NextStepState::Clean, Some("master")));
+    }
+
+    #[test]
+    fn finds_the_worktree_the_agent_made_during_the_session() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let (_tmp, root) = repo();
+        let p = project(&root);
+        let old = worktree(&root, "old");
+        let at_start = worktrees_now(&root);
+        assert_eq!(at_start, vec![old.to_string_lossy().into_owned()]);
+        let made = worktree(&root, "fix/scroll");
+
+        let found = newest_new_worktree(&record(&root, Some(at_start)), &root, &p).unwrap();
+        assert_eq!(found, Some(made));
+        // A record saved before the snapshot existed does not guess.
+        assert_eq!(newest_new_worktree(&record(&root, None), &root, &p).unwrap(), None);
+    }
+
+    #[test]
+    fn of_several_new_worktrees_the_one_with_the_latest_commit_wins() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let (_tmp, root) = repo();
+        let p = project(&root);
+        let first = worktree(&root, "first");
+        let second = worktree(&root, "second");
+        let later = |dir: &Path, date: &str| {
+            std::fs::write(dir.join("c.txt"), date).unwrap();
+            git(dir, &["add", "."]);
+            let output = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+                .args(["commit", "-q", "-m", "c"])
+                .env("GIT_COMMITTER_DATE", date)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+        };
+        later(&first, "2030-01-02T00:00:00Z");
+        later(&second, "2030-01-01T00:00:00Z");
+        let found = newest_new_worktree(&record(&root, Some(Vec::new())), &root, &p).unwrap();
+        assert_eq!(found, Some(first));
+    }
+}
