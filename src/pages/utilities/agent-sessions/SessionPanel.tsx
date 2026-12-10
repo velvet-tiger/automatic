@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
+  ArrowDown,
   Brain,
   CircleCheck,
   CircleHelp,
@@ -58,6 +59,7 @@ import SubagentGroup from "./SubagentGroup";
 import UsageBars from "./UsageBars";
 import VerbositySelect from "./VerbositySelect";
 import { useFileDrop } from "./useFileDrop";
+import { useFollowLatest } from "./useFollowLatest";
 import { appendToMessage, quoteText, type ProjectEditorTab } from "../../../lib/contextRail";
 import ContextRail from "./rail/ContextRail";
 import { RailProvider, useOptionalRail } from "./rail/RailContext";
@@ -134,6 +136,7 @@ export default function SessionPanel({
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [memoryText, setMemoryText] = useState<string | null>(null);
   const conversationRef = useRef<HTMLDivElement>(null);
+  const { following, onScroll, follow, jumpToLatest } = useFollowLatest(conversationRef);
   const running = session.running && !view.exited;
   const attach = (paths: string[]) => setAttachments((current) => addAttachments(current, paths));
   const dragOver = useFileDrop(dropZone, attach, running);
@@ -175,13 +178,11 @@ export default function SessionPanel({
     onSetChoice(next);
   };
 
+  // New content shows only while the user is at the bottom, so reading
+  // earlier text is not pulled away.
   useEffect(() => {
-    // Scroll the conversation itself. scrollIntoView would also scroll every
-    // ancestor that overflows, including the overflow-hidden app root, and
-    // move the whole window.
-    const el = conversationRef.current;
-    el?.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-  }, [view.entries, view.permissions, view.questions, view.turnActive]);
+    follow();
+  }, [follow, view.entries, view.permissions, view.questions, view.turnActive]);
 
   const toggleSidebar = () => {
     const next = !sidebarOpen;
@@ -209,6 +210,8 @@ export default function SessionPanel({
     if (!text) return;
     const files = attachments.map((a) => a.path);
     setInput("");
+    // The user wants to see the reply to what they sent.
+    jumpToLatest();
     // The files stay attached until the message is sent, and a message
     // that fails comes back, so a refused file can be removed and the
     // rest sent again.
@@ -270,56 +273,68 @@ export default function SessionPanel({
 
         {/* ── Conversation ── */}
         {/* The app body is select-none, so the conversation opts back in. */}
-        <div ref={conversationRef} className="flex-1 overflow-y-auto custom-scrollbar select-text">
-          <div className="max-w-[760px] mx-auto px-6 py-4 space-y-4">
-            {loading && (
-              <p className="flex items-center gap-2 text-[12px] text-text-muted">
-                <Loader2 size={12} className="animate-spin" />
-                Loading the conversation
-              </p>
-            )}
-            {/* Keys stay the full-list index, so changing the verbosity keeps
-                each open or closed block with its own entry. Hidden entries
-                are left out before grouping, so they do not split a run of
-                subagents. */}
-            {groupSubagents(
-              view.entries
-                .map((entry, index) => ({ entry, index }))
-                .filter(({ entry }) => isEntryVisible(entry, verbosity)),
-            ).map((item) =>
-              item.kind === "subagents" ? (
-                <SubagentGroup key={item.key} subagents={item.subagents} />
-              ) : (
-                <Entry key={item.key} entry={item.entry} />
-              ),
-            )}
-            {view.permissions.map((permission) => (
-              <PermissionCard
-                key={permission.requestId}
-                permission={permission}
-                onAnswer={(optionId) => onAnswer(permission.requestId, optionId)}
-              />
-            ))}
-            {view.questions.map((pending) => (
-              <QuestionCard
-                key={pending.requestId}
-                pending={pending}
-                onAnswer={(answers) => onAnswerQuestion(pending.requestId, answers)}
-              />
-            ))}
-            {working && (
-              <p className="flex items-center gap-2 text-[13px] text-text-muted">
-                <Loader2 size={13} className="animate-spin" />
-                Working
-              </p>
-            )}
-            {error && (
-              <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
-                <AlertCircle size={14} className="mt-0.5 shrink-0" />
-                <span className="break-words">{error}</span>
-              </div>
-            )}
+        <div className="relative flex-1 min-h-0 flex flex-col">
+          <div ref={conversationRef} onScroll={onScroll} className="flex-1 overflow-y-auto custom-scrollbar select-text">
+            <div className="max-w-[760px] mx-auto px-6 py-4 space-y-4">
+              {loading && (
+                <p className="flex items-center gap-2 text-[12px] text-text-muted">
+                  <Loader2 size={12} className="animate-spin" />
+                  Loading the conversation
+                </p>
+              )}
+              {/* Keys stay the full-list index, so changing the verbosity keeps
+                  each open or closed block with its own entry. Hidden entries
+                  are left out before grouping, so they do not split a run of
+                  subagents. */}
+              {groupSubagents(
+                view.entries
+                  .map((entry, index) => ({ entry, index }))
+                  .filter(({ entry }) => isEntryVisible(entry, verbosity)),
+              ).map((item) =>
+                item.kind === "subagents" ? (
+                  <SubagentGroup key={item.key} subagents={item.subagents} />
+                ) : (
+                  <Entry key={item.key} entry={item.entry} />
+                ),
+              )}
+              {view.permissions.map((permission) => (
+                <PermissionCard
+                  key={permission.requestId}
+                  permission={permission}
+                  onAnswer={(optionId) => onAnswer(permission.requestId, optionId)}
+                />
+              ))}
+              {view.questions.map((pending) => (
+                <QuestionCard
+                  key={pending.requestId}
+                  pending={pending}
+                  onAnswer={(answers) => onAnswerQuestion(pending.requestId, answers)}
+                />
+              ))}
+              {working && (
+                <p className="flex items-center gap-2 text-[13px] text-text-muted">
+                  <Loader2 size={13} className="animate-spin" />
+                  Working
+                </p>
+              )}
+              {error && (
+                <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
+                  <AlertCircle size={14} className="mt-0.5 shrink-0" />
+                  <span className="break-words">{error}</span>
+                </div>
+              )}
+            </div>
           </div>
+          {!following && (
+            <button
+              type="button"
+              onClick={jumpToLatest}
+              className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3 py-1 rounded-full border border-border-strong/40 bg-bg-input text-[12px] text-text-muted hover:text-text-base shadow-sm transition-colors"
+            >
+              <ArrowDown size={12} />
+              Jump to latest
+            </button>
+          )}
         </div>
 
         {/* ── Message box ── */}
