@@ -11,6 +11,35 @@ use crate::core::{
     Project,
 };
 
+/// The part of an instruction file the user wrote: the raw text without
+/// Automatic's managed, rules, groups, index and rules-folder blocks.
+pub(crate) fn user_instruction_content(raw: &str) -> String {
+    crate::core::strip_rules_folder_section(&crate::core::strip_index_section(
+        &crate::core::strip_groups_section(&crate::core::strip_rules_section_pub(
+            &crate::core::strip_managed_section_pub(raw),
+        )),
+    ))
+}
+
+/// Whether the user content of an instruction file changed since Automatic
+/// last wrote it.  Drift and sync both decide with this, so a file sync
+/// leaves alone is always one drift reports as a conflict.
+///
+/// The snapshot of the user content is the source of truth, so a change to
+/// a managed block alone is not a change.  Without a snapshot, the hash of
+/// the whole file stands in.  Returns `None` when Automatic has neither
+/// record: the caller decides what an unknown file means.
+pub(crate) fn instruction_user_content_changed(
+    raw: &str,
+    stored_hash: Option<&str>,
+    snapshot: Option<&str>,
+) -> Option<bool> {
+    if let Some(snapshot) = snapshot {
+        return Some(user_instruction_content(raw).trim() != snapshot.trim());
+    }
+    stored_hash.map(|stored| crate::core::compute_content_hash(raw) != stored)
+}
+
 /// Largest project file [`read_project_text`] reads, in bytes.
 pub(crate) const MAX_PROJECT_READ_BYTES: u64 = 1024 * 1024;
 

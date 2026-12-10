@@ -10,8 +10,9 @@ use super::autodetect::{autodetect_inner, AgentAdoption};
 use super::helpers::{
     automatic_project_env_value, build_selected_servers, build_skill_contents, clean_project_file,
     collect_custom_asset_conflicts, conflicting_names, create_project_dir, escaped_silent_dir,
-    project_mcp_selection, project_write_refusal, read_project_text, sync_custom_agents,
-    sync_user_agents, write_project_file, CustomAssetKind,
+    instruction_user_content_changed, project_mcp_selection, project_write_refusal,
+    read_project_text, sync_custom_agents, sync_user_agents, user_instruction_content,
+    write_project_file, CustomAssetKind,
 };
 
 /// One instruction file sync writes, and the first enabled agent that uses it.
@@ -1106,23 +1107,25 @@ pub(super) fn resolve_unified_instruction_content(
     }
     let file_contents: Vec<(String, String)> = raw_contents
         .iter()
-        .map(|(filename, raw)| {
-            let user_content =
-                crate::core::strip_rules_folder_section(&crate::core::strip_index_section(
-                    &crate::core::strip_groups_section(&crate::core::strip_rules_section_pub(
-                        &crate::core::strip_managed_section_pub(raw),
-                    )),
-                ));
-            (filename.clone(), user_content)
-        })
+        .map(|(filename, raw)| (filename.clone(), user_instruction_content(raw)))
         .collect();
 
+    // The same test drift uses, so a file left alone here always shows as a
+    // conflict.  A file Automatic has no record of is not a reason to stop:
+    // the consistency check below still guards it.
     let any_externally_modified = any_refused
         || raw_contents.iter().any(|(filename, raw)| {
-            project
-                .instruction_file_hashes
-                .get(filename)
-                .is_some_and(|stored| &crate::core::compute_content_hash(raw) != stored)
+            let snapshot =
+                crate::core::read_instruction_snapshot(project.directory.as_str(), filename);
+            instruction_user_content_changed(
+                raw,
+                project
+                    .instruction_file_hashes
+                    .get(filename)
+                    .map(String::as_str),
+                snapshot.as_deref(),
+            )
+            .unwrap_or(false)
         });
 
     let all_consistent = if file_contents.len() > 1 {
@@ -2656,6 +2659,90 @@ mod tests {
             resolve_unified_instruction_content(dir.path(), &project, &targets, &read_project_text);
 
         assert!(content.is_none());
+    }
+
+    /// A unified project whose CLAUDE.md and AGENTS.md hold `user` and a
+    /// rules block, with snapshots of `user` and the stored hashes of an
+    /// older rules block.
+    fn unified_project_with_stale_rule_hashes(dir: &Path, user: &str) -> Project {
+        let mut project = claude_project(dir);
+        project.agents.push("codex".into());
+        project.instruction_mode = "unified".into();
+        let directory = dir.display().to_string();
+        for filename in ["CLAUDE.md", "AGENTS.md"] {
+            let older = format!(
+                "{user}\n<!-- automatic:rules:start -->\nRule v1\n<!-- automatic:rules:end -->\n"
+            );
+            let current = older.replace("Rule v1", "Rule v2");
+            fs::write(dir.join(filename), &current).expect("write instruction file");
+            crate::core::save_instruction_snapshot(&directory, filename, user).expect("snapshot");
+            project.instruction_file_hashes.insert(
+                filename.to_string(),
+                crate::core::compute_content_hash(&older),
+            );
+        }
+        project
+    }
+
+    fn unified_targets() -> [InstructionTarget; 2] {
+        [
+            InstructionTarget {
+                agent_id: "claude".into(),
+                filename: "CLAUDE.md".into(),
+            },
+            InstructionTarget {
+                agent_id: "codex".into(),
+                filename: "AGENTS.md".into(),
+            },
+        ]
+    }
+
+    /// A change inside a managed block alone is not an edit by the user, so
+    /// sync replicates, and drift agrees there is no conflict.  Sync used to
+    /// hash the whole file and skip, while drift reported nothing.
+    #[test]
+    fn unified_replication_ignores_a_change_in_managed_blocks_alone() {
+        let dir = tmp();
+        let project = unified_project_with_stale_rule_hashes(dir.path(), "# Shared\n");
+
+        let content = resolve_unified_instruction_content(
+            dir.path(),
+            &project,
+            &unified_targets(),
+            &read_project_text,
+        );
+        let conflicts =
+            crate::sync::collect_instruction_conflicts_pub(&project, &dir.path().to_path_buf());
+
+        assert_eq!(content.as_deref().map(str::trim), Some("# Shared"));
+        assert!(conflicts.is_empty(), "{conflicts:?}");
+    }
+
+    /// An edit to the user content stops replication, and drift reports
+    /// the same files as conflicts, so the user is asked to choose.
+    #[test]
+    fn unified_replication_and_drift_agree_on_a_user_edit() {
+        let dir = tmp();
+        let project = unified_project_with_stale_rule_hashes(dir.path(), "# Shared\n");
+        for filename in ["CLAUDE.md", "AGENTS.md"] {
+            let path = dir.path().join(filename);
+            let raw = fs::read_to_string(&path).expect("read");
+            fs::write(&path, raw.replace("# Shared", "# Edited")).expect("write");
+        }
+
+        let content = resolve_unified_instruction_content(
+            dir.path(),
+            &project,
+            &unified_targets(),
+            &read_project_text,
+        );
+        let conflicts =
+            crate::sync::collect_instruction_conflicts_pub(&project, &dir.path().to_path_buf());
+
+        assert!(content.is_none());
+        let mut names: Vec<&str> = conflicts.iter().map(|c| c.filename.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["AGENTS.md", "CLAUDE.md"]);
     }
 
     /// Case (e): a legacy instruction file that links out of the project is

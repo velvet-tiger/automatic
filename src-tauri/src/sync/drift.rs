@@ -13,8 +13,8 @@ use super::rebuild::agent_file_is_refused;
 use super::helpers::{
     agent_content_notes, automatic_project_env_value, build_selected_servers, build_skill_contents,
     collect_custom_asset_conflicts, collect_mcp_config_notes, conflicting_names,
-    escaped_silent_dir, project_mcp_selection, read_project_text, refused_root_mcp_file,
-    McpConfigSyncNotes, McpServerNote, MAX_PROJECT_READ_BYTES,
+    escaped_silent_dir, instruction_user_content_changed, project_mcp_selection,
+    read_project_text, refused_root_mcp_file, user_instruction_content, McpConfigSyncNotes, McpServerNote, MAX_PROJECT_READ_BYTES,
     CustomAssetConflict, CustomAssetKind,
 };
 
@@ -1364,22 +1364,17 @@ fn collect_instruction_file_conflicts(
 
         let snapshot_content =
             crate::core::read_instruction_snapshot(project.directory.as_str(), &filename);
-        let current_hash = crate::core::compute_content_hash(&raw_disk);
-        let stored_hash = project.instruction_file_hashes.get(&filename);
-
-        let is_externally_modified = match stored_hash {
-            Some(stored) => match snapshot_content.as_ref() {
-                Some(snapshot) => disk_user_content.trim() != snapshot.trim(),
-                None => &current_hash != stored,
-            },
-            // No stored hash means Automatic may never have recorded writing this
-            // file. If we do have a snapshot, compare against that; otherwise
-            // any non-empty user content is treated as external.
-            None => match snapshot_content.as_ref() {
-                Some(snapshot) => disk_user_content.trim() != snapshot.trim(),
-                None => true,
-            },
-        };
+        // With no stored hash and no snapshot, Automatic never recorded
+        // writing this file, so any user content in it is external.
+        let is_externally_modified = instruction_user_content_changed(
+            &raw_disk,
+            project
+                .instruction_file_hashes
+                .get(&filename)
+                .map(String::as_str),
+            snapshot_content.as_deref(),
+        )
+        .unwrap_or(true);
 
         if is_externally_modified {
             file_user_contents.push((filename, disk_user_content));
@@ -1554,15 +1549,6 @@ fn collect_shadowing_legacy_instruction_conflicts(
     conflicts
 }
 
-/// The user-authored part of an instruction file: `raw` with every
-/// Automatic-managed section stripped, as `core::read_project_file` returns.
-fn user_instruction_content(raw: &str) -> String {
-    crate::core::strip_rules_folder_section(&crate::core::strip_index_section(
-        &crate::core::strip_groups_section(&crate::core::strip_rules_section_pub(
-            &crate::core::strip_managed_section_pub(raw),
-        )),
-    ))
-}
 
 /// `AUTOMATIC_PROJECT` values other than the project `id` that `mcp-serve`
 /// resolves to this same project: its `local_key`, and its name when no
