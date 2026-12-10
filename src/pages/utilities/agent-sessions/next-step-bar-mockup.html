@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Next Step Bar — Design Mockup</title>
+  <!--
+    Static design mockup for the Next Step bar in an agent session.
+    Not loaded by the app. Open the file in a browser.
+    The toggle at the top switches between git states. The bar shows the
+    buttons for that state. Hover a button to see the message it sends.
+    Click a button to see the bar while the agent works on it.
+  -->
+  <style>
+    :root {
+      --brand: #6366f1;
+      --brand-hover: #5558e6;
+      --bg-base: #232328;
+      --bg-sidebar: #18181b;
+      --bg-input: #2e2e34;
+      --surface-hover: #3a3a42;
+      --border: rgba(63,63,70,.55);
+      --text: #fafafa;
+      --muted: #a1a1aa;
+      --warning: #f59e0b;
+      --success: #22c55e;
+      --danger: #ef4444;
+      --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; background: #0c0c0e; color: var(--text); font-family: var(--font); }
+    body { display: flex; flex-direction: column; padding: 24px; gap: 16px; }
+    button { font-family: inherit; }
+
+    .banner {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+      padding: 12px 16px; border-radius: 10px; background: #151518; border: 1px solid #2a2a30;
+    }
+    .banner h1 { margin: 0; font-size: 14px; font-weight: 600; }
+    .banner p { margin: 4px 0 0; font-size: 12px; color: var(--muted); max-width: 760px; }
+    .toggle { display: inline-flex; padding: 3px; border-radius: 8px; background: var(--bg-input); border: 1px solid var(--border); flex-wrap: wrap; }
+    .toggle button { border: 0; background: transparent; color: var(--muted); font-size: 12px; padding: 6px 12px; border-radius: 6px; cursor: pointer; }
+    .toggle button.active { background: var(--bg-sidebar); color: var(--text); }
+
+    .shell {
+      min-height: 620px; display: grid; grid-template-columns: 220px 1fr;
+      border-radius: 12px; overflow: hidden; border: 1px solid var(--border); background: var(--bg-base);
+    }
+    .sessions { background: var(--bg-sidebar); border-right: 1px solid var(--border); padding: 12px 8px; font-size: 12px; }
+    .sessions h3 { margin: 4px 8px 8px; font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+    .sessions .row { padding: 6px 8px; border-radius: 6px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+    .sessions .row.on { background: var(--bg-input); color: var(--text); }
+    .sessions .tag { margin-left: auto; font-size: 10px; padding: 1px 6px; border-radius: 4px; background: rgba(99,102,241,.18); color: #c7c8fb; }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: #52525b; flex-shrink: 0; }
+
+    .session { display: flex; flex-direction: column; min-width: 0; }
+    .title { padding: 8px 20px; font-size: 13px; font-weight: 500; border-bottom: 1px solid rgba(63,63,70,.3); }
+
+    .transcript { flex: 1; overflow: auto; padding: 20px 28px; font-size: 13px; line-height: 1.6; }
+    .msg { max-width: 760px; }
+    .msg p { margin: 0 0 10px; }
+    .msg code { font-family: var(--mono); font-size: 12px; background: var(--bg-input); padding: 1px 5px; border-radius: 4px; }
+    .msg .faded { color: var(--muted); }
+
+    /* ── The Next Step bar ── */
+    .next {
+      max-width: 760px; margin-top: 14px; border: 1px solid var(--border); border-radius: 10px;
+      background: var(--bg-sidebar); overflow: hidden;
+    }
+    .next-head {
+      display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: 12px; color: var(--muted);
+      border-bottom: 1px solid rgba(63,63,70,.3);
+    }
+    .next-head .label { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; }
+    .next-head .state { color: var(--text); }
+    .next-head .mono { font-family: var(--mono); font-size: 11px; }
+    .pill { font-size: 10px; padding: 1px 6px; border-radius: 4px; }
+    .pill.warn { background: rgba(245,158,11,.15); color: var(--warning); }
+    .pill.ok { background: rgba(34,197,94,.15); color: var(--success); }
+    .pill.info { background: rgba(99,102,241,.18); color: #c7c8fb; }
+    .next-head .src { margin-left: auto; font-size: 11px; }
+
+    .next-actions { display: flex; align-items: center; gap: 6px; padding: 10px 12px; flex-wrap: wrap; }
+    .btn {
+      height: 30px; padding: 0 12px; border-radius: 7px; font-size: 12px; cursor: pointer;
+      border: 1px solid var(--border); background: var(--bg-input); color: var(--text);
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .btn:hover { background: var(--surface-hover); }
+    .btn.primary { background: var(--brand); border-color: var(--brand); }
+    .btn.primary:hover { background: var(--brand-hover); }
+    .btn.danger { color: #fca5a5; }
+    .btn .kbd { font-family: var(--mono); font-size: 10px; opacity: .7; }
+    .btn .how { font-size: 10px; opacity: .65; }
+    .spacer { flex: 1; }
+    .linkbtn { background: none; border: 0; color: var(--muted); font-size: 12px; cursor: pointer; padding: 4px 6px; border-radius: 6px; }
+    .linkbtn:hover { color: var(--text); background: var(--surface-hover); }
+
+    .preview {
+      padding: 8px 12px 10px; font-size: 11px; color: var(--muted); border-top: 1px dashed rgba(63,63,70,.5);
+      min-height: 34px;
+    }
+    .preview b { color: var(--text); font-weight: 500; }
+    .preview .q { font-family: var(--mono); color: #d4d4d8; }
+
+    .working { display: flex; align-items: center; gap: 10px; padding: 12px; font-size: 12px; }
+    .spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid rgba(99,102,241,.3); border-top-color: var(--brand); animation: s 0.8s linear infinite; }
+    @keyframes s { to { transform: rotate(360deg); } }
+
+    .composer { margin: 12px 20px 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-input); padding: 10px 12px; font-size: 13px; color: var(--muted); min-height: 54px; }
+    .composer.focus { border-color: var(--brand); color: var(--text); }
+
+    .notes { max-width: 1100px; font-size: 12px; color: var(--muted); line-height: 1.6; }
+    .notes h2 { font-size: 12px; color: var(--text); margin: 0 0 6px; }
+    .notes ul { margin: 0; padding-left: 18px; }
+  </style>
+</head>
+<body>
+  <div class="banner">
+    <div>
+      <h1>Next Step bar</h1>
+      <p>Shown under the agent's last reply when a turn ends. The app reads the git state of the session folder and of any worktree made during the session. It does not parse the reply. Pick a state to see its buttons.</p>
+    </div>
+    <div class="toggle" id="toggle"></div>
+  </div>
+
+  <div class="shell">
+    <aside class="sessions">
+      <h3>Sessions</h3>
+      <div class="row on"><span class="dot"></span>Agent chat scroll<span class="tag" id="sideTag">Review</span></div>
+      <div class="row"><span class="dot"></span>Bundled mono fonts</div>
+      <div class="row"><span class="dot"></span>Shared project selection</div>
+    </aside>
+    <section class="session">
+      <div class="title">Agent chat scroll</div>
+      <div class="transcript">
+        <div class="msg">
+          <p class="faded">…</p>
+          <p id="msgText"></p>
+        </div>
+        <div class="next" id="bar"></div>
+      </div>
+      <div class="composer" id="composer">Message the agent…</div>
+    </section>
+  </div>
+
+  <div class="notes">
+    <h2>Design notes</h2>
+    <ul>
+      <li>The primary button is the most likely next step. <b>Return</b> runs it when the composer is empty.</li>
+      <li>"via agent" buttons send the message shown in the preview, so the agent's rules still apply: checks before a commit, conflict handling, and removing a worktree that holds a submodule.</li>
+      <li>"by app" buttons run without the agent. They have one safe outcome and no judgement, so they need no tokens.</li>
+      <li>Merge or Open PR comes first depending on the project's merge setting. This project merges to main and opens no PRs, so Open PR sits in the overflow.</li>
+      <li>Rework only focuses the composer. It is the one step that needs typing.</li>
+      <li>The sidebar tag repeats the state, so sessions waiting for review stand out without opening them.</li>
+    </ul>
+  </div>
+
+  <script>
+    const BRANCH = "fix/agent-chat-scroll";
+    const WT = ".claude/worktrees/agent-chat-scroll";
+
+    const STATES = {
+      uncommitted: {
+        label: "Uncommitted",
+        tag: "Uncommitted",
+        msg: "You can now scroll up in an agent chat while the agent is replying. <code>make check</code> and the full test suite pass. The changes are not committed.",
+        head: `<span class="pill warn">3 files changed</span><span class="mono">${BRANCH}</span> in worktree <span class="mono">${WT}</span>`,
+        actions: [
+          { label: "Commit", primary: true, how: "via agent", send: `Commit the changes in ${WT} on ${BRANCH}. Run make check first.` },
+          { label: "Review", how: "via agent", send: "Review the uncommitted changes in this worktree for correctness before we commit." },
+          { label: "Rework", rework: true },
+        ],
+        more: [{ label: "Discard changes", danger: true, how: "by app, asks first" }],
+      },
+      branch: {
+        label: "Committed, not merged",
+        tag: "Review",
+        msg: "You can now scroll up in an agent chat while the agent is replying. I have not tried it in the running app yet. <b>State:</b> Complete. Waiting for your review.",
+        head: `<span class="pill info">1 commit ahead of main</span><span class="mono">50a2b9ea</span> on <span class="mono">${BRANCH}</span> in worktree`,
+        actions: [
+          { label: "Merge to main", primary: true, how: "via agent", send: `Merge ${BRANCH} into main, run make check on main, then delete the worktree ${WT}.` },
+          { label: "Try it", how: "by app", send: `Starts the dev server from ${WT}. Your main checkout is not touched.` },
+          { label: "Review", how: "via agent", send: `Review the diff between main and ${BRANCH} for correctness.` },
+          { label: "Rework", rework: true },
+        ],
+        more: [{ label: "Open pull request", how: "by app" }, { label: "Delete branch and worktree", danger: true, how: "by app, asks first" }],
+      },
+      merged: {
+        label: "Merged, worktree left",
+        tag: "Merged",
+        msg: `Merged <code>${BRANCH}</code> into main. <code>make check</code> passed on main.`,
+        head: `<span class="pill ok">Merged into main</span>worktree <span class="mono">${WT}</span> still exists`,
+        actions: [
+          { label: "Delete worktree and archive", primary: true, how: "by app", send: `Removes ${WT} and the merged branch ${BRANCH}, then archives this chat.` },
+          { label: "Keep worktree", how: "by app", send: "Hides this bar. The worktree stays." },
+        ],
+        more: [],
+      },
+      clean: {
+        label: "Done, clean",
+        tag: "Done",
+        msg: "The worktree is deleted and main is clean.",
+        head: `<span class="pill ok">Clean</span><span class="mono">main</span> · nothing to commit`,
+        actions: [
+          { label: "Archive chat", primary: true, how: "by app" },
+          { label: "Start follow-up", how: "new session", send: "Starts a new session with this chat's follow-ups: “The task log and the dev-servers log panel have the same scroll behaviour.”" },
+        ],
+        more: [],
+      },
+    };
+
+    let current = "branch";
+
+    function renderToggle() {
+      const t = document.getElementById("toggle");
+      t.innerHTML = "";
+      for (const [key, s] of Object.entries(STATES)) {
+        const b = document.createElement("button");
+        b.textContent = s.label;
+        b.className = key === current ? "active" : "";
+        b.onclick = () => { current = key; render(); };
+        t.appendChild(b);
+      }
+    }
+
+    function render() {
+      renderToggle();
+      const s = STATES[current];
+      document.getElementById("msgText").innerHTML = s.msg;
+      document.getElementById("sideTag").textContent = s.tag;
+      const composer = document.getElementById("composer");
+      composer.className = "composer";
+      composer.textContent = "Message the agent…";
+
+      const bar = document.getElementById("bar");
+      bar.innerHTML = `
+        <div class="next-head"><span class="label">Next step</span>${s.head}<span class="src">from git</span></div>
+        <div class="next-actions" id="acts"></div>
+        <div class="preview" id="preview">Hover a button to see what it does.</div>`;
+      const acts = bar.querySelector("#acts");
+      const preview = bar.querySelector("#preview");
+
+      s.actions.forEach((a) => {
+        const b = document.createElement("button");
+        b.className = "btn" + (a.primary ? " primary" : "");
+        b.innerHTML = `${a.label}${a.how ? ` <span class="how">${a.how}</span>` : ""}${a.primary && a.how === "via agent" ? ' <span class="kbd">↵</span>' : ""}`;
+        b.onmouseenter = () => {
+          preview.innerHTML = a.rework
+            ? "<b>Rework</b> puts the cursor in the message box. Type what to change."
+            : a.send
+              ? `<b>${a.how === "via agent" ? "Sends" : "Does"}:</b> <span class="q">${a.send}</span>`
+              : `<b>${a.label}</b>`;
+        };
+        b.onclick = () => {
+          if (a.rework) {
+            composer.className = "composer focus";
+            composer.textContent = "Change: |";
+            return;
+          }
+          bar.innerHTML = `<div class="working"><span class="spin"></span>${a.how === "via agent" ? "The agent is working on: " : ""}<b>${a.label}</b><span class="spacer"></span><button class="linkbtn">Stop</button></div>`;
+        };
+        acts.appendChild(b);
+      });
+
+      const spacer = document.createElement("span");
+      spacer.className = "spacer";
+      acts.appendChild(spacer);
+      s.more.forEach((m) => {
+        const b = document.createElement("button");
+        b.className = "linkbtn";
+        b.style.color = m.danger ? "#fca5a5" : "";
+        b.textContent = m.label;
+        b.onmouseenter = () => { preview.innerHTML = `<b>${m.label}</b> · ${m.how}`; };
+        acts.appendChild(b);
+      });
+      const dismiss = document.createElement("button");
+      dismiss.className = "linkbtn";
+      dismiss.textContent = "✕";
+      dismiss.title = "Hide until the next turn";
+      dismiss.onclick = () => { bar.innerHTML = ""; };
+      acts.appendChild(dismiss);
+    }
+
+    render();
+  </script>
+</body>
+</html>
