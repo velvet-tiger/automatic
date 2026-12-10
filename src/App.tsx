@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import { applyTheme, getStoredTheme } from "./lib/theme";
+import { applyStoredFonts } from "./lib/typography";
 import { groupRenamedIn } from "./lib/groupEvents";
 import { SidebarThemeSwitcher } from "./components/SidebarThemeSwitcher";
 import { ProfileProvider } from "./contexts/ProfileContext";
@@ -285,6 +286,7 @@ function App() {
   // ── Theme Init ───────────────────────────────────────────────────────────
   useEffect(() => {
     applyTheme(getStoredTheme());
+    applyStoredFonts();
   }, []);
 
   useEffect(() => {

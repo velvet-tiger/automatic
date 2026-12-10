@@ -24,6 +24,7 @@ import SettingsCommandLine from "./settings/CommandLine";
 import SettingsWorkspace from "./settings/Workspace";
 import { ClaudeFoldersSettings } from "./settings/ClaudeFoldersSettings";
 import OpenSourceLicences from "./settings/OpenSourceLicences";
+import SettingsTypography from "./settings/Typography";
 import { RulesFolderDefaultToggle } from "../components/RulesFolderSetting";
 
 type SettingsPage = "account" | "sync" | "providers" | "agents" | "appearance" | "app" | "workspace" | "plugins" | "cli" | "support";
@@ -888,7 +889,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
             <div>
               <h2 className="text-lg font-medium mb-1 text-text-base">Appearance</h2>
               <p className="text-[13px] text-text-muted mb-6">
-                Choose a color scheme for the application interface.
+                Choose the color scheme, layout and fonts for the application interface.
               </p>
 
               {/* Follow system toggle */}
@@ -987,6 +988,8 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                   })}
                 </div>
               </div>
+
+              <SettingsTypography />
             </div>
           )}
 
