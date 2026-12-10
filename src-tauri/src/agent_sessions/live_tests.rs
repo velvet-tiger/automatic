@@ -441,6 +441,75 @@ async fn live_codex_mode_changes() {
     live.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;
 }
 
+/// Wait for the turn to end, allowing every request on the way. Codex
+/// reports a tool call before it asks to run it.
+async fn end_turn_allowing(live: &mut Live, allow_option: &str) {
+    loop {
+        let event = live
+            .until("the turn to end", |e| turn_ended(e) || matches!(e, SessionEvent::PermissionRequested { .. }))
+            .await;
+        let SessionEvent::PermissionRequested { request_id, .. } = event else {
+            return;
+        };
+        live.send(SessionCommand::RespondPermission { request_id, option_id: allow_option.into() });
+    }
+}
+
+/// Send a message while a command runs, and check it joins the turn: the
+/// reply follows it, no error shows, and every turn that starts ends.
+async fn run_steer(kind: AgentKind, instructions_file: &str, allow_option: &str, record: &str) {
+    let project = project_with(instructions_file);
+    let mut live = Live::start_with(kind, project.path(), None, PermissionMode::Ask, Some(record)).await;
+    live.send(SessionCommand::text(
+        "Run the shell command `sleep 15 && echo done` in the project folder, then reply with its output.".into(),
+    ));
+    let first = live
+        .until("the command to start", |e| {
+            matches!(e, SessionEvent::PermissionRequested { .. } | SessionEvent::ToolCall { .. })
+        })
+        .await;
+    if let SessionEvent::PermissionRequested { request_id, .. } = first {
+        live.send(SessionCommand::RespondPermission { request_id, option_id: allow_option.into() });
+    }
+    live.send(SessionCommand::text("Also end your reply with the word PINEAPPLE.".into()));
+    // Claude may take a late steer in a follow-up turn of its own.
+    let reply = |live: &Live| -> String {
+        live.transcript
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::MessageChunk { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    };
+    loop {
+        end_turn_allowing(&mut live, allow_option).await;
+        if reply(&live).contains("PINEAPPLE") {
+            break;
+        }
+    }
+    let errors: Vec<_> = live.transcript.iter().filter(|e| matches!(e, SessionEvent::Error { .. })).collect();
+    assert!(errors.is_empty(), "the steer was refused: {:?}", errors);
+    let started = live.transcript.iter().filter(|e| matches!(e, SessionEvent::TurnStarted)).count();
+    let ended = live.transcript.iter().filter(|e| turn_ended(e)).count();
+    assert_eq!(started, ended, "every turn that started ended");
+
+    live.send(SessionCommand::Stop);
+    live.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;
+}
+
+#[tokio::test]
+#[ignore = "drives the real Claude Code CLI with the user's plan"]
+async fn live_claude_steer() {
+    run_steer(AgentKind::Claude, "CLAUDE.md", "allow", "claude_steer").await;
+}
+
+#[tokio::test]
+#[ignore = "drives the real Codex CLI with the user's plan"]
+async fn live_codex_steer() {
+    run_steer(AgentKind::Codex, "AGENTS.md", "accept", "codex_steer").await;
+}
+
 fn choice(model: Option<&str>, effort: Option<&str>) -> ModelChoice {
     ModelChoice {
         model: model.map(str::to_string),

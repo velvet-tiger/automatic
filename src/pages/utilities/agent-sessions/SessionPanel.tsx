@@ -36,6 +36,7 @@ import {
   saveDetailsSidebarOpen,
   savedVerbosity,
   saveVerbosity,
+  STEERS_MID_TURN,
   type AgentId,
   type AgentSetup,
   type ModelChoice,
@@ -226,7 +227,11 @@ export default function SessionPanel({
     });
   };
 
-  const canSend = running && !view.turnActive;
+  // A skill starts new work, so it waits for the turn. A message can join
+  // the running turn when the agent takes one.
+  const canStartTurn = running && !view.turnActive;
+  const canSteer = turnRunning && STEERS_MID_TURN[agent];
+  const canSend = canStartTurn || canSteer;
   const runSkill = (skill: string) => {
     setSkillsOpen(false);
     send(skillInvocation(agent, skill, input));
@@ -371,11 +376,13 @@ export default function SessionPanel({
               onSkills={running ? () => setSkillsOpen(true) : undefined}
               onStop={turnRunning ? onCancel : undefined}
               placeholder={
-                running
-                  ? "Reply to the agent"
-                  : session.agentSessionId
-                    ? "This session has ended. Resume it to continue."
-                    : "This session has ended."
+                canSteer
+                  ? "Add to what the agent is doing"
+                  : running
+                    ? "Reply to the agent"
+                    : session.agentSessionId
+                      ? "This session has ended. Resume it to continue."
+                      : "This session has ended."
               }
               left={<FooterLabel icon={<Folder size={13} className="shrink-0" />}>{projectName}</FooterLabel>}
               right={
@@ -423,7 +430,7 @@ export default function SessionPanel({
           projectName={projectName}
           agent={agent}
           args={input}
-          canRun={canSend}
+          canRun={canStartTurn}
           blockedReason={
             running ? "Wait for the agent to finish its turn, then run a skill." : "This session has ended."
           }

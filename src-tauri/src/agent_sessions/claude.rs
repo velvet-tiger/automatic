@@ -9,7 +9,7 @@
 //!
 //! Sent to the CLI:
 //! - `{type:"control_request", request_id, request:{subtype:"initialize"}}`
-//! - `{type:"user", message:{role:"user", content:[{type:"text", text}]}}`,
+//! - `{type:"user", uuid, message:{role:"user", content:[{type:"text", text}]}}`,
 //!   followed by one `{type:"image", source:{type:"base64", media_type,
 //!   data}}` block per attached image. The text lists the path of every
 //!   attached file's copy.
@@ -66,6 +66,19 @@
 //! A `can_use_tool` request for `Read`, `Glob` or `Grep` inside the
 //! session's attachments folder is allowed without asking the user: the
 //! user chose those files. See [`ClaudeProtocol::with_attachments_dir`].
+//!
+//! Steering: a `user` message sent mid-turn joins the running turn. Every
+//! `user` message carries a `uuid`, and Claude reports its progress with
+//! `{type:"command_lifecycle", command_uuid, state}`, where `state` is
+//! `queued`, `started` or `completed`. Recorded from 2.1.332 in
+//! `fixtures/claude_steer_*.jsonl`:
+//! - Sent while Claude works, the message is `started` at the next step
+//!   inside the same turn, and one `result` ends it.
+//! - Sent while Claude writes its final reply, the turn ends with its own
+//!   `result` while the message is still `queued`. Claude then reports it
+//!   `started` and runs a follow-up turn, opened by an `init`, that ends
+//!   with a second `result`. A steer `started` with no turn open is that
+//!   follow-up turn's start.
 //!
 //! `--permission-prompts host` looks like the newer way to route prompts,
 //! but with it 2.1.332 denied the tool without asking. `--permission-prompt-
@@ -176,6 +189,27 @@ pub struct ClaudeProtocol {
     /// turn by itself to take the result, and that turn opens with an
     /// `init`. An `init` without this is not taken as a turn start.
     follow_up_due: bool,
+    /// The uuids of messages sent mid-turn that Claude has not started.
+    /// One started after its turn ended opens a turn of its own.
+    steers: HashSet<String>,
+}
+
+/// A `user` message carrying `text`, then one block per attached image.
+/// `uuid` names it in Claude's `command_lifecycle` messages.
+fn user_message(text: &str, attachments: &[Attachment], uuid: &str) -> Value {
+    let mut content = vec![json!({ "type": "text", "text": attachments::text_with_paths(text, attachments) })];
+    content.extend(attachments.iter().filter_map(|a| a.image.as_ref()).map(|image| {
+        json!({
+            "type": "image",
+            "source": { "type": "base64", "media_type": image.media_type, "data": image.data },
+        })
+    }));
+    json!({
+        "type": "user",
+        "message": { "role": "user", "content": content },
+        "parent_tool_use_id": null,
+        "uuid": uuid,
+    })
 }
 
 /// `input` with `key` set to `path`. `None` when `path` is not UTF-8,
@@ -522,34 +556,24 @@ impl AgentProtocol for ClaudeProtocol {
         if text.trim().is_empty() {
             return Err("The message is empty".into());
         }
-        // Claude would queue a message sent mid-turn, but whether it ends
-        // each queued message with its own `result` is not recorded, so
-        // the turn state could drift. One turn at a time, as for Codex.
-        if self.turn_active {
-            return Err("Wait for the current turn to finish, or stop it first".into());
-        }
         if self.unchosen_allow_all {
             return Err("Wait until Claude Code has left Allow all".into());
+        }
+        let uuid = uuid::Uuid::new_v4().to_string();
+        let message = user_message(text, attachments, &uuid);
+        // A message sent mid-turn steers it. See the module docs.
+        if self.turn_active {
+            self.steers.insert(uuid);
+            return Ok(Step::send(message));
         }
         // The user's turn opens with an `init` of its own. Clearing the
         // flag keeps a stale one from turning a later `init` into a turn
         // that never ends.
         self.follow_up_due = false;
         self.turn_active = true;
-        let mut content = vec![json!({ "type": "text", "text": attachments::text_with_paths(text, attachments) })];
-        content.extend(attachments.iter().filter_map(|a| a.image.as_ref()).map(|image| {
-            json!({
-                "type": "image",
-                "source": { "type": "base64", "media_type": image.media_type, "data": image.data },
-            })
-        }));
         Ok(Step {
             events: vec![SessionEvent::TurnStarted],
-            send: vec![json!({
-                "type": "user",
-                "message": { "role": "user", "content": content },
-                "parent_tool_use_id": null,
-            })],
+            send: vec![message],
         })
     }
 
@@ -686,6 +710,7 @@ impl AgentProtocol for ClaudeProtocol {
                 step
             }
             Some("control_response") => self.on_control_response(message).unwrap_or_default(),
+            Some("command_lifecycle") => self.steer_progress(message),
             Some("stream_event") => Step {
                 events: stream_events(message),
                 send: Vec::new(),
@@ -729,6 +754,25 @@ impl AgentProtocol for ClaudeProtocol {
 }
 
 impl ClaudeProtocol {
+    /// A `command_lifecycle` message about one of the user's messages.
+    /// A steer Claude starts after its turn ended begins a follow-up turn,
+    /// which ends with a `result` of its own. Any state past `queued`
+    /// means Claude has taken the steer.
+    fn steer_progress(&mut self, message: &Value) -> Step {
+        let (Some(uuid), Some(state)) = (str_at(message, "command_uuid"), str_at(message, "state")) else {
+            return Step::default();
+        };
+        if state == "queued" || !self.steers.remove(uuid) {
+            return Step::default();
+        }
+        if state != "started" || self.turn_active {
+            return Step::default();
+        }
+        self.follow_up_due = false;
+        self.turn_active = true;
+        Step::event(SessionEvent::TurnStarted)
+    }
+
     fn on_control_request(&mut self, message: &Value) -> Step {
         let request_id = str_at(message, "request_id").unwrap_or_default().to_string();
         let request = message.get("request").unwrap_or(&Value::Null);
@@ -1325,11 +1369,84 @@ mod tests {
         assert!(asks(&can_use(&mut ClaudeProtocol::new(), "r8", "Read", json!({ "file_path": inside }))));
     }
 
+    /// Replay a steer recording: prompt, then steer just before the line
+    /// where Claude queued the steer. The fixture names the two messages
+    /// `PROMPT_UUID` and `STEER_UUID`. Returns every event after the
+    /// prompt, and the steer's step.
+    fn replay_steer(fixture: &str) -> (ClaudeProtocol, Vec<SessionEvent>, Step) {
+        let mut protocol = ClaudeProtocol::new();
+        let prompt = protocol.prompt("first", &[]).unwrap();
+        let prompt_uuid = prompt.send[0]["uuid"].as_str().unwrap().to_string();
+        let mut steer: Option<(Step, String)> = None;
+        let mut events = Vec::new();
+        for line in fixture.lines() {
+            if line.contains("STEER_UUID") && steer.is_none() {
+                let step = protocol.prompt("second", &[]).unwrap();
+                let uuid = step.send[0]["uuid"].as_str().unwrap().to_string();
+                steer = Some((step, uuid));
+            }
+            let steer_uuid = steer.as_ref().map(|(_, uuid)| uuid.as_str()).unwrap_or("STEER_UUID");
+            let line = line.replace("PROMPT_UUID", &prompt_uuid).replace("STEER_UUID", steer_uuid);
+            let message: Value = serde_json::from_str(&line).expect("fixture line is JSON");
+            events.extend(protocol.on_message(&message).events);
+        }
+        (protocol, events, steer.expect("the fixture queues a steer").0)
+    }
+
+    fn turn_marks(events: &[SessionEvent]) -> Vec<&'static str> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::TurnStarted => Some("started"),
+                SessionEvent::TurnEnded { .. } => Some("ended"),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
-    fn a_second_prompt_mid_turn_is_refused() {
+    fn a_message_mid_turn_steers_it_without_a_new_turn() {
+        let (protocol, events, steer) = replay_steer(include_str!("fixtures/claude_steer_mid_turn.jsonl"));
+        assert!(steer.events.is_empty(), "a steer opens no turn: {:?}", steer.events);
+        assert_eq!(steer.send[0]["type"], "user");
+        assert_eq!(steer.send[0]["message"]["content"][0]["text"], "second");
+        assert_eq!(turn_marks(&events), vec!["ended"]);
+        assert!(text_of(&events).contains("PINEAPPLE"));
+        assert!(!protocol.turn_active);
+        assert!(protocol.steers.is_empty());
+    }
+
+    #[test]
+    fn a_message_during_the_final_reply_runs_as_a_follow_up_turn() {
+        let (protocol, events, _) = replay_steer(include_str!("fixtures/claude_steer_after_reply.jsonl"));
+        // The first turn ends, then Claude takes the steer in a turn of its own.
+        assert_eq!(turn_marks(&events), vec!["ended", "started", "ended"]);
+        assert!(text_of(&events).ends_with("PINEAPPLE"));
+        assert!(!protocol.turn_active);
+        assert!(protocol.steers.is_empty());
+    }
+
+    #[test]
+    fn every_message_carries_a_fresh_uuid() {
+        let mut claude = ClaudeProtocol::new();
+        let one = claude.prompt("one", &[]).unwrap().send[0]["uuid"].clone();
+        let two = claude.prompt("two", &[]).unwrap().send[0]["uuid"].clone();
+        assert!(one.is_string() && two.is_string());
+        assert_ne!(one, two);
+    }
+
+    #[test]
+    fn a_steer_claude_drops_opens_no_turn() {
         let mut claude = ClaudeProtocol::new();
         claude.prompt("one", &[]).unwrap();
-        assert!(claude.prompt("two", &[]).is_err());
+        let uuid = claude.prompt("two", &[]).unwrap().send[0]["uuid"].as_str().unwrap().to_string();
+        claude.cancel();
+        claude.on_message(&json!({ "type": "result", "subtype": "error_during_execution", "is_error": true }));
+        // A state other than `started`, such as a cancelled queued message.
+        let step = claude.on_message(&json!({ "type": "command_lifecycle", "command_uuid": uuid, "state": "completed" }));
+        assert_eq!(step, Step::default());
+        assert!(!claude.turn_active);
+        assert!(claude.steers.is_empty());
     }
 
     #[test]

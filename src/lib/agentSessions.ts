@@ -31,6 +31,12 @@ export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set([
 
 export type AgentId = "claude" | "codex";
 
+/**
+ * Whether each agent takes a message while a turn runs. The message joins
+ * the running turn. The backend refuses one the agent cannot take yet.
+ */
+export const STEERS_MID_TURN: Record<AgentId, boolean> = { claude: true, codex: true };
+
 /** Mirrors `SetupState` in `agent_sessions/setup.rs`. */
 export type SetupState = "ready" | "apiKey" | "signedOut" | "tooOld" | "notInstalled" | "unknown";
 

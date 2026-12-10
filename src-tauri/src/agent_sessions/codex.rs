@@ -15,9 +15,12 @@
 //!    instructions.
 //! 4. `thread/start` in the project folder, or `thread/resume` to continue
 //!    a saved thread. A prompt sent before the thread exists waits for it.
-//! 5. `turn/start` per prompt. `turn/interrupt` cancels. Its `input` is a
-//!    `text` item, which lists the path of every attached file's copy,
-//!    then one `{type:"localImage", path}` item per attached image.
+//! 5. `turn/start` per prompt. A message sent while a turn runs goes with
+//!    `turn/steer` and joins that turn. A steer that misses the turn starts
+//!    the next one. `turn/interrupt` cancels. The `input` of `turn/start`
+//!    and `turn/steer` is a `text` item, which lists the path of every
+//!    attached file's copy, then one `{type:"localImage", path}` item per
+//!    attached image.
 //!    Codex reads the attachments under its own sandbox without asking,
 //!    so nothing is approved for them here.
 //!
@@ -87,6 +90,19 @@ pub fn codex_args() -> Vec<String> {
     vec!["app-server".to_string()]
 }
 
+/// The `input` of a `turn/start` or `turn/steer`: a `text` item that
+/// lists every attached file's copy, then one `localImage` per image.
+fn user_input(text: &str, attachments: &[Attachment]) -> Value {
+    let mut input = vec![json!({ "type": "text", "text": attachments::text_with_paths(text, attachments) })];
+    input.extend(
+        attachments
+            .iter()
+            .filter(|a| a.image.is_some())
+            .map(|a| json!({ "type": "localImage", "path": a.path })),
+    );
+    Value::Array(input)
+}
+
 /// JSON-RPC "method not found".
 const METHOD_NOT_FOUND: i64 = -32601;
 
@@ -146,9 +162,9 @@ pub struct CodexProtocol {
     /// Agent messages that streamed deltas, so their completed text is
     /// not shown twice. Cleared at the end of each turn.
     streamed_messages: HashSet<String>,
-    /// The answer sent with the open `turn/steer`, to send as a new turn
-    /// if the turn ended first.
-    steer_text: Option<String>,
+    /// The message sent with each open `turn/steer`, by request id, to
+    /// send as a new turn if the turn ended first.
+    steers: HashMap<u64, (String, Vec<Attachment>)>,
     /// What each started command or file change will do, by item id.
     /// Approval requests name the item but may not repeat its details.
     item_actions: HashMap<String, String>,
@@ -203,7 +219,7 @@ impl CodexProtocol {
             questions: HashMap::new(),
             message_questions: HashMap::new(),
             streamed_messages: HashSet::new(),
-            steer_text: None,
+            steers: HashMap::new(),
             item_actions: HashMap::new(),
             blocked: false,
             resume_thread,
@@ -227,14 +243,7 @@ impl CodexProtocol {
     }
 
     fn turn_start(&mut self, thread_id: &str, text: &str, attachments: &[Attachment]) -> Value {
-        let mut input = vec![json!({ "type": "text", "text": attachments::text_with_paths(text, attachments) })];
-        input.extend(
-            attachments
-                .iter()
-                .filter(|a| a.image.is_some())
-                .map(|a| json!({ "type": "localImage", "path": a.path })),
-        );
-        let mut params = json!({ "threadId": thread_id, "input": input });
+        let mut params = json!({ "threadId": thread_id, "input": user_input(text, attachments) });
         let model = turn_value(&self.choice.model, &self.thread_choice.model, self.model_sent);
         if let Some(model) = model {
             params["model"] = json!(model);
@@ -253,6 +262,30 @@ impl CodexProtocol {
             self.sandbox_offered = Some(codex.sandbox_policy);
         }
         self.request(Pending::TurnStart, "turn/start", params)
+    }
+
+    /// Add a message to the running turn with `turn/steer`. Refused until
+    /// Codex has said which turn runs.
+    fn steer(&mut self, text: &str, attachments: &[Attachment]) -> Result<Value, String> {
+        let (Some(thread_id), Some(turn_id)) = (self.thread_id.clone(), self.turn_id.clone()) else {
+            return Err("Codex is still starting the turn. Send again in a moment.".into());
+        };
+        let message = self.request(
+            Pending::TurnSteer,
+            "turn/steer",
+            json!({ "threadId": thread_id, "expectedTurnId": turn_id, "input": user_input(text, attachments) }),
+        );
+        self.steers.insert(self.next_id, (text.to_string(), attachments.to_vec()));
+        Ok(message)
+    }
+
+    /// Close every question Codex asked in a message. A message the user
+    /// types answers them, or passes over them.
+    fn close_message_questions(&mut self) -> Vec<SessionEvent> {
+        self.message_questions
+            .drain()
+            .map(|(request_id, _)| SessionEvent::PermissionResolved { request_id })
+            .collect()
     }
 
     fn interrupt(&mut self) -> Option<Value> {
@@ -354,9 +387,10 @@ impl CodexProtocol {
         let Some(kind) = self.pending.remove(&id) else {
             return Step::default();
         };
+        let steer = self.steers.remove(&id);
         if let Some(error) = message.get("error") {
             let text = str_at(error, "message").unwrap_or("unknown error").to_string();
-            return self.on_error_response(kind, text);
+            return self.on_error_response(kind, text, steer);
         }
         let result = message.get("result").unwrap_or(&Value::Null);
         match kind {
@@ -418,10 +452,7 @@ impl CodexProtocol {
                 Step::default()
             }
             Pending::TurnInterrupt => Step::default(),
-            Pending::TurnSteer => {
-                self.steer_text = None;
-                Step::default()
-            }
+            Pending::TurnSteer => Step::default(),
         }
     }
 
@@ -469,16 +500,8 @@ impl CodexProtocol {
             step.events.insert(0, SessionEvent::UserPrompt { text, attachments: Vec::new() });
             return Ok(step);
         }
-        let (Some(thread_id), Some(turn_id)) = (self.thread_id.clone(), self.turn_id.clone()) else {
-            return Err("Codex is still starting the turn. Answer again in a moment.".into());
-        };
+        let steer = self.steer(&text, &[])?;
         self.message_questions.remove(request_id);
-        self.steer_text = Some(text.clone());
-        let steer = self.request(
-            Pending::TurnSteer,
-            "turn/steer",
-            json!({ "threadId": thread_id, "expectedTurnId": turn_id, "input": [{ "type": "text", "text": text }] }),
-        );
         Ok(Step {
             events: vec![
                 SessionEvent::PermissionResolved {
@@ -506,7 +529,8 @@ impl CodexProtocol {
         }]
     }
 
-    fn on_error_response(&mut self, kind: Pending, text: String) -> Step {
+    /// `steer` is the message a refused `turn/steer` carried.
+    fn on_error_response(&mut self, kind: Pending, text: String, steer: Option<(String, Vec<Attachment>)>) -> Step {
         let mut events = vec![SessionEvent::Error {
             message: format!("Codex refused {}: {}", describe(kind), text),
         }];
@@ -525,10 +549,10 @@ impl CodexProtocol {
         } else if matches!(kind, Pending::Initialize | Pending::AccountRead | Pending::ThreadStart) {
             events.extend(self.block(&text));
         } else if kind == Pending::TurnSteer {
-            // The turn usually ended between the answer and the steer.
-            // Then the answer starts the next turn instead.
-            if let (Some(answer), false) = (self.steer_text.take(), self.turn_active) {
-                if let Ok(step) = self.prompt(&answer, &[]) {
+            // The turn usually ended between the message and the steer.
+            // Then the message starts the next turn instead.
+            if let (Some((message, attachments)), false) = (steer, self.turn_active) {
+                if let Ok(step) = self.prompt(&message, &attachments) {
                     return step;
                 }
             }
@@ -770,17 +794,15 @@ impl AgentProtocol for CodexProtocol {
             return Err("This Codex session cannot take messages. Start a new one.".into());
         }
         if self.turn_active {
-            return Err("Codex is still working on the last message. Wait for it, or cancel it.".into());
+            let steer = self.steer(text, attachments)?;
+            return Ok(Step {
+                events: self.close_message_questions(),
+                send: vec![steer],
+            });
         }
         self.turn_active = true;
-        // A message the user types answers, or passes over, any question
-        // Codex asked in a message.
         let mut step = Step {
-            events: self
-                .message_questions
-                .drain()
-                .map(|(request_id, _)| SessionEvent::PermissionResolved { request_id })
-                .collect(),
+            events: self.close_message_questions(),
             send: Vec::new(),
         };
         step.events.push(SessionEvent::TurnStarted);
@@ -1558,9 +1580,10 @@ mod tests {
     }
 
     #[test]
-    fn one_turn_at_a_time() {
+    fn a_second_message_waits_until_the_turn_is_known() {
         let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
         protocol.prompt("first", &[]).unwrap();
+        // No thread yet, so no turn to steer.
         assert!(protocol.prompt("second", &[]).is_err());
         // Cancelling before the thread exists drops the queued prompt.
         assert!(matches!(
@@ -1967,6 +1990,60 @@ mod tests {
         let step = protocol.on_message(&json!({ "id": steer_id, "error": { "message": "no active turn" } }));
         assert_eq!(methods(&step.send), vec!["turn/start"]);
         assert_eq!(step.send[0]["params"]["input"][0]["text"], "Colour preference: Blue");
+    }
+
+    #[test]
+    fn a_message_mid_turn_steers_it_with_its_files() {
+        let mut protocol = mid_turn();
+        let attached = vec![Attachment {
+            name: "shot.png".into(),
+            path: PathBuf::from("/a/1-shot.png"),
+            image: Some(attachments::Image { media_type: "image/png", data: "QUJD".into() }),
+        }];
+        let step = protocol.prompt("Use this instead", &attached).unwrap();
+        assert!(step.events.is_empty(), "a steer opens no turn: {:?}", step.events);
+        assert_eq!(methods(&step.send), vec!["turn/steer"]);
+        let params = &step.send[0]["params"];
+        assert_eq!(params["threadId"], "t");
+        assert_eq!(params["expectedTurnId"], "u");
+        assert_eq!(params["input"], protocol.turn_start("t", "Use this instead", &attached)["params"]["input"]);
+        // Codex took it: the turn runs on, and nothing is kept.
+        let id = step.send[0]["id"].as_u64().unwrap();
+        assert_eq!(protocol.on_message(&json!({ "id": id, "result": { "turnId": "u" } })), Step::default());
+        assert!(protocol.steers.is_empty());
+        assert!(protocol.turn_active);
+    }
+
+    #[test]
+    fn a_message_before_the_turn_id_is_known_is_refused() {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        protocol.thread_id = Some("t".into());
+        protocol.prompt("first", &[]).unwrap();
+        assert!(protocol.prompt("second", &[]).is_err());
+        assert!(protocol.steers.is_empty());
+    }
+
+    #[test]
+    fn a_message_that_misses_the_turn_starts_the_next_with_its_files() {
+        let mut protocol = mid_turn();
+        let attached = vec![Attachment { name: "notes.txt".into(), path: PathBuf::from("/a/2-notes.txt"), image: None }];
+        let step = protocol.prompt("And this", &attached).unwrap();
+        let id = step.send[0]["id"].as_u64().unwrap();
+        protocol.on_message(&json!({ "method": "turn/completed", "params": { "turn": { "id": "u", "status": "completed" } } }));
+        let step = protocol.on_message(&json!({ "id": id, "error": { "message": "no active turn" } }));
+        assert_eq!(step.events, vec![SessionEvent::TurnStarted]);
+        assert_eq!(methods(&step.send), vec!["turn/start"]);
+        assert!(step.send[0]["params"]["input"][0]["text"].as_str().unwrap().contains("/a/2-notes.txt"));
+    }
+
+    #[test]
+    fn a_steer_refused_mid_turn_shows_the_error() {
+        let mut protocol = mid_turn();
+        let id = protocol.prompt("And this", &[]).unwrap().send[0]["id"].as_u64().unwrap();
+        let step = protocol.on_message(&json!({ "id": id, "error": { "message": "turn mismatch" } }));
+        assert!(step.send.is_empty());
+        assert!(matches!(step.events.as_slice(), [SessionEvent::Error { message }] if message.contains("turn mismatch")));
+        assert!(protocol.steers.is_empty());
     }
 
     #[test]

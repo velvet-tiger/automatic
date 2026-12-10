@@ -41,7 +41,10 @@ export default function Composer({
   canSend: boolean;
   /** Shows a spinner on the send button while a start is in progress. */
   busy?: boolean;
-  /** When set, a stop button replaces the send button, for a running turn. */
+  /**
+   * When set, a stop button shows for a running turn. The send button
+   * shows next to it only while there is a message to send.
+   */
   onStop?: () => void;
   left?: ReactNode;
   right?: ReactNode;
@@ -125,7 +128,7 @@ export default function Composer({
           placeholder={placeholder}
           className="flex-1 min-h-[24px] bg-transparent text-[14px] leading-6 text-text-base resize-none focus:outline-none placeholder:text-text-muted/70 custom-scrollbar disabled:opacity-50"
         />
-        {onStop ? (
+        {onStop && (
           <button
             onClick={onStop}
             title="Stop this turn"
@@ -134,7 +137,8 @@ export default function Composer({
           >
             <Square size={11} fill="currentColor" />
           </button>
-        ) : (
+        )}
+        {(!onStop || sendable) && (
           <button
             onClick={submit}
             disabled={!sendable}

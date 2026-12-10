@@ -815,6 +815,43 @@ describe("AgentSessions", () => {
   });
 });
 
+describe("AgentSessions steering", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    localStorage.clear();
+  });
+
+  it("sends a message into the running turn from beside Stop", async () => {
+    mockInvoke(
+      routes({
+        agent_session_list: [summary({ running: true, activity: "working", activitySince: "2026-12-07T00:00:00Z" })],
+        agent_session_transcript: [
+          { seq: 1, event: { type: "userPrompt", text: "Fix the build" } },
+          { seq: 2, event: { type: "turnStarted" } },
+        ],
+        agent_session_prompt: "sent",
+      }),
+    );
+    render(page());
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    const box = await screen.findByPlaceholderText("Add to what the agent is doing");
+    expect(screen.getByRole("button", { name: "Stop this turn" })).toBeTruthy();
+    // Send shows only once there is something to send.
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+
+    fireEvent.change(box, { target: { value: "Use the release target" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(callsTo("agent_session_prompt")).toHaveLength(1));
+    expect(callsTo("agent_session_prompt")[0][1]).toEqual({
+      sessionId: SESSION_ID,
+      text: "Use the release target",
+      attachments: [],
+    });
+    // The turn runs on.
+    expect(screen.getByRole("button", { name: "Stop this turn" })).toBeTruthy();
+  });
+});
+
 describe("AgentSessions attachments", () => {
   const trusted = { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] };
   const running = summary({ running: true, activity: "waiting", activitySince: "2026-12-07T00:00:00Z" });
