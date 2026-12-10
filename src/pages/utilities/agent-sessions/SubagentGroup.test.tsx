@@ -1,0 +1,70 @@
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import SubagentGroup from "./SubagentGroup";
+import type { SubagentEntry } from "../../../lib/agentSessions";
+
+const NOW = 1_000_000;
+
+function subagent(fields: Partial<SubagentEntry>): SubagentEntry {
+  return {
+    kind: "subagent",
+    subagentId: "a",
+    toolCallId: null,
+    title: "Province table",
+    agentType: null,
+    activity: null,
+    report: "",
+    status: "running",
+    startedAtMs: NOW - 46_000,
+    endedAtMs: null,
+    ...fields,
+  };
+}
+
+describe("SubagentGroup", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("shows how many subagents work, what each does, and for how long", () => {
+    render(
+      <SubagentGroup
+        subagents={[
+          subagent({ subagentId: "a", activity: "cat src/content/catalog.ts" }),
+          subagent({ subagentId: "b", title: "Province navigation", startedAtMs: NOW - 39_000 }),
+          subagent({ subagentId: "c", title: "Browser", status: "completed", endedAtMs: NOW - 10_000 }),
+        ]}
+      />,
+    );
+    expect(screen.getByText("3 subagents")).toBeTruthy();
+    expect(screen.getByText("2 working")).toBeTruthy();
+    expect(screen.getByText("cat src/content/catalog.ts")).toBeTruthy();
+    expect(screen.getAllByText("Running")).toHaveLength(2);
+    expect(screen.getByText("Done")).toBeTruthy();
+    expect(screen.getAllByText("46s")).toHaveLength(2); // header and first row
+    expect(screen.getByText("39s")).toBeTruthy();
+    expect(screen.getByText("36s")).toBeTruthy();
+  });
+
+  it("ticks while a subagent runs", () => {
+    render(<SubagentGroup subagents={[subagent({})]} />);
+    expect(screen.getAllByText("46s")).toHaveLength(2);
+    act(() => vi.advanceTimersByTime(2_000));
+    expect(screen.getAllByText("48s")).toHaveLength(2);
+  });
+
+  it("collapses to the header", () => {
+    render(<SubagentGroup subagents={[subagent({ status: "completed", endedAtMs: NOW })]} />);
+    expect(screen.getByText("All finished")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { expanded: true }));
+    expect(screen.queryByText("Province table")).toBeNull();
+  });
+
+  it("shows no time for a subagent whose end is not known", () => {
+    render(<SubagentGroup subagents={[subagent({ status: "stopped" })]} />);
+    expect(screen.getByText("Stopped")).toBeTruthy();
+    expect(screen.queryAllByText(/^\d+s$/)).toHaveLength(0);
+  });
+});
