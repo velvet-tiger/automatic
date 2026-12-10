@@ -4,6 +4,22 @@ All notable changes to Automatic are documented here.
 
 ## [Unreleased]
 
+## [1.50.0] - 2026-12-10
+
+### Added
+
+- A Context Rail under the session title shows the project's features, contexts, memories, notes, git state and loadout. You can attach project docs, save a selection as a memory and act on features from it.
+- Running subagents show in the transcript with their activity, status, elapsed time and final reply, for Claude and Codex.
+- A session that an app restart stopped mid-turn offers a Restart turn button. The turn never restarts by itself.
+- Fenced code blocks in sessions are syntax-highlighted.
+- Settings > Appearance has a Typography section to choose the interface and monospace fonts.
+- Christmas and Christmas Light themes, available in December. Turning one on brings ten seconds of snow.
+
+### Fixed
+
+- A session stays Working while its subagents run, instead of moving to Waiting when the main turn ends. Claude's own follow-up turn after a background task now shows as Working and can be stopped.
+- A Codex subagent's commands and replies no longer show as the main agent's, and its end no longer ends the user's turn early.
+
 ## [1.49.0] - 2026-12-10
 
 ### Added
