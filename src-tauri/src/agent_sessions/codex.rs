@@ -2101,6 +2101,49 @@ mod tests {
     }
 
     #[test]
+    fn a_subagent_left_running_after_the_turn_keeps_the_session_working() {
+        use crate::agent_sessions::activity::{Activity, SessionActivity};
+        // The fixture up to the start of the user's turn, then the shape
+        // 0.172.0 sends when the main agent ends its turn without waiting
+        // for the subagent it spawned.
+        let fixture = include_str!("fixtures/codex_subagents.jsonl");
+        let start = fixture.lines().position(|l| l.contains("\"method\":\"turn/started\"")).unwrap();
+        let main = "01a24def-6017-7c53-b4b4-17613b6ac8a9";
+        let activity_item = |method: &str, kind: &str| {
+            json!({ "method": method, "params": { "threadId": main, "turnId": "u1", "item": {
+                "type": "subAgentActivity", "id": format!("i-{}", kind), "kind": kind,
+                "agentThreadId": "child", "agentPath": "/root/sleep_then_done" } } })
+        };
+        let tail = vec![
+            activity_item("item/started", "started"),
+            json!({ "method": "thread/status/changed", "params": { "threadId": "child", "status": { "type": "active", "activeFlags": [] } } }),
+            json!({ "method": "turn/started", "params": { "threadId": "child", "turn": { "id": "c1", "status": "inProgress" } } }),
+            json!({ "method": "turn/completed", "params": { "threadId": main, "turn": { "id": "u1", "status": "completed" } } }),
+            json!({ "method": "turn/completed", "params": { "threadId": "child", "turn": { "id": "c1", "status": "completed" } } }),
+            activity_item("item/completed", "completed"),
+        ];
+        let lines: Vec<Value> = fixture.lines().take(start + 1).map(|l| serde_json::from_str(l).unwrap()).chain(tail).collect();
+
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        protocol.start();
+        let mut activity = Activity::new("t");
+        for event in protocol.prompt("go", &[]).unwrap().events {
+            activity.apply(&event, "t");
+        }
+        let mut states = Vec::new();
+        for line in &lines[..] {
+            for event in protocol.on_message(line).events {
+                activity.apply(&event, "t");
+            }
+            states.push(activity.state());
+        }
+        let main_end = start + 1 + 3;
+        assert!(!protocol.turn_active, "the main turn has ended");
+        assert_eq!(states[main_end], SessionActivity::Working, "the subagent still runs");
+        assert_eq!(states.last(), Some(&SessionActivity::Waiting));
+    }
+
+    #[test]
     fn subagents_report_their_start_activity_and_end() {
         let (_, events, _) = replay(include_str!("fixtures/codex_subagents.jsonl"), "go");
         let updates = subagent_updates(&events);

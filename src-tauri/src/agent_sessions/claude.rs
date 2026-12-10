@@ -56,6 +56,10 @@
 //!   (`tool_use_id`), and has `subagent_type` for a subagent. The
 //!   subagent's own messages carry `parent_tool_use_id` and are left out
 //!   of the transcript.
+//! - `system`/`init` again, with no turn open, after a background task
+//!   ended: Claude started a turn by itself to take the task's result. In
+//!   2.1.332 a turn's `result` arrives while its background subagents run
+//!   on, and each one that ends brings such a follow-up turn.
 //! - `rate_limit_event`: a limit changed during a turn. It names only one
 //!   window, so it is a cue to ask `get_usage` again, not a source.
 //!
@@ -168,6 +172,10 @@ pub struct ClaudeProtocol {
     /// Task ids of the subagents Claude started. Other tasks, such as
     /// background shells, send the same `task_*` messages and are left out.
     subagents: HashSet<String>,
+    /// A background task ended while no turn was running. Claude starts a
+    /// turn by itself to take the result, and that turn opens with an
+    /// `init`. An `init` without this is not taken as a turn start.
+    follow_up_due: bool,
 }
 
 /// `input` with `key` set to `path`. `None` when `path` is not UTF-8,
@@ -523,6 +531,10 @@ impl AgentProtocol for ClaudeProtocol {
         if self.unchosen_allow_all {
             return Err("Wait until Claude Code has left Allow all".into());
         }
+        // The user's turn opens with an `init` of its own. Clearing the
+        // flag keeps a stale one from turning a later `init` into a turn
+        // that never ends.
+        self.follow_up_due = false;
         self.turn_active = true;
         let mut content = vec![json!({ "type": "text", "text": attachments::text_with_paths(text, attachments) })];
         content.extend(attachments.iter().filter_map(|a| a.image.as_ref()).map(|image| {
@@ -640,6 +652,10 @@ impl AgentProtocol for ClaudeProtocol {
     fn on_message(&mut self, message: &Value) -> Step {
         match str_at(message, "type") {
             Some("system") if str_at(message, "subtype").is_some_and(|s| s.starts_with("task_")) => {
+                // Every kind of task wakes Claude when it ends, shells too.
+                if str_at(message, "subtype") == Some("task_notification") && !self.turn_active {
+                    self.follow_up_due = true;
+                }
                 self.task_event(message).map(Step::event).unwrap_or_default()
             }
             Some("system") if matches!(str_at(message, "subtype"), Some("init" | "status")) => {
@@ -650,6 +666,13 @@ impl AgentProtocol for ClaudeProtocol {
                         agent_session_id: str_at(message, "session_id").unwrap_or_default().to_string(),
                         model: str_at(message, "model").map(str::to_string),
                     });
+                } else if str_at(message, "subtype") == Some("init") && self.follow_up_due && !self.turn_active {
+                    // A turn Claude started by itself. Tracking it lets the
+                    // user stop it, and keeps a message from being sent
+                    // into it.
+                    self.follow_up_due = false;
+                    self.turn_active = true;
+                    events.push(SessionEvent::TurnStarted);
                 }
                 let mut step = Step {
                     events,
@@ -1017,6 +1040,7 @@ fn non_empty(value: &Value, key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_sessions::activity::{Activity, SessionActivity};
 
     fn replay(fixture: &str) -> (ClaudeProtocol, Vec<SessionEvent>) {
         let mut protocol = ClaudeProtocol::new();
@@ -1860,5 +1884,73 @@ mod tests {
         let updates = subagent_updates(&claude.on_message(&killed).events);
         assert_eq!(updates.len(), 1);
         assert_eq!(updates[0].5, SubagentStatus::Stopped);
+    }
+
+    /// The session's activity after each event of a recorded run.
+    fn activity_after(events: &[SessionEvent]) -> Vec<SessionActivity> {
+        let mut activity = Activity::new("t");
+        events
+            .iter()
+            .map(|event| {
+                activity.apply(event, "t");
+                activity.state()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_background_subagent_keeps_the_session_working_through_its_follow_up_turn() {
+        // Recorded from 2.1.332: the turn ends while a background subagent
+        // runs; the subagent leaves a background shell behind and ends;
+        // Claude then opens a follow-up turn by itself.
+        let mut claude = ClaudeProtocol::new();
+        let mut events = claude.prompt("Start a background agent", &[]).unwrap().events;
+        for line in include_str!("fixtures/claude_background_subagent.jsonl").lines() {
+            events.extend(claude.on_message(&serde_json::from_str(line).unwrap()).events);
+        }
+
+        let turns: Vec<&SessionEvent> = events
+            .iter()
+            .filter(|e| matches!(e, SessionEvent::TurnStarted | SessionEvent::TurnEnded { .. }))
+            .collect();
+        assert_eq!(turns.len(), 4, "the user's turn and the follow-up turn each start and end: {:?}", turns);
+        assert!(!claude.turn_active);
+
+        let states = activity_after(&events);
+        let first_end = events.iter().position(|e| matches!(e, SessionEvent::TurnEnded { .. })).unwrap();
+        let follow_up = events.iter().rposition(|e| matches!(e, SessionEvent::TurnStarted)).unwrap();
+        let subagent_end = events
+            .iter()
+            .position(|e| matches!(e, SessionEvent::SubagentUpdated { status: SubagentStatus::Completed, .. }))
+            .unwrap();
+        assert!(
+            states[first_end..subagent_end].iter().all(|s| *s == SessionActivity::Working),
+            "working while the subagent runs after its turn ended"
+        );
+        assert!(states[follow_up..states.len() - 1].iter().all(|s| *s == SessionActivity::Working));
+        assert_eq!(states.last(), Some(&SessionActivity::Waiting), "the shell it left behind does not count");
+    }
+
+    #[test]
+    fn an_init_with_no_task_ended_does_not_start_a_turn() {
+        let mut claude = ClaudeProtocol::new();
+        let init = json!({ "type": "system", "subtype": "init", "session_id": "s1", "model": "m" });
+        claude.on_message(&init);
+        assert!(claude.on_message(&init).events.is_empty());
+        assert!(!claude.turn_active);
+    }
+
+    #[test]
+    fn a_message_from_the_user_takes_the_place_of_the_follow_up_turn() {
+        let mut claude = ClaudeProtocol::new();
+        let init = json!({ "type": "system", "subtype": "init", "session_id": "s1", "model": "m" });
+        claude.on_message(&init);
+        claude.on_message(&json!({ "type": "system", "subtype": "task_notification", "task_id": "b1",
+                                   "status": "completed", "output_file": "", "summary": "done" }));
+        claude.prompt("next", &[]).unwrap();
+        claude.on_message(&init);
+        claude.on_message(&json!({ "type": "result", "subtype": "success", "is_error": false }));
+        assert!(claude.on_message(&init).events.is_empty(), "the flag went with the user's turn");
+        assert!(!claude.turn_active);
     }
 }
