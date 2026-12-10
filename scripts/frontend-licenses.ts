@@ -26,6 +26,9 @@ const ACCEPTED_LICENCES = new Set([
   "BSD-2-Clause",
   "BSD-3-Clause",
   "0BSD",
+  // SIL Open Font License, for the bundled monospace fonts in
+  // src/lib/typography.ts. It allows bundling with software of any licence.
+  "OFL-1.1",
 ]);
 
 // Code that is emitted into the bundle without being a module Rollup can see.

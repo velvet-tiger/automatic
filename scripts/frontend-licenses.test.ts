@@ -55,6 +55,7 @@ describe("packageRootFromModuleId", () => {
 describe("isAcceptedLicence", () => {
   it("accepts a single accepted licence", () => {
     expect(isAcceptedLicence("MIT")).toBe(true);
+    expect(isAcceptedLicence("OFL-1.1")).toBe(true);
   });
 
   it("accepts an OR expression when one part is accepted", () => {

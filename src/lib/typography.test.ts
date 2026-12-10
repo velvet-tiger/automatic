@@ -34,6 +34,13 @@ describe("font lists", () => {
     for (const f of MONOSPACE_FONTS) expect(f.stack).toMatch(/monospace$/);
   });
 
+  it("falls back to the bundled copy of each shipped font", () => {
+    for (const name of ["JetBrains Mono", "Fira Code", "Cascadia Code"]) {
+      const font = MONOSPACE_FONTS.find((f) => f.label === name);
+      expect(font?.stack).toContain(`"${name}", "${name} Variable",`);
+    }
+  });
+
   it("has unique ids", () => {
     for (const list of [INTERFACE_FONTS, MONOSPACE_FONTS]) {
       expect(new Set(list.map((f) => f.id)).size).toBe(list.length);

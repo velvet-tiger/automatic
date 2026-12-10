@@ -1,4 +1,10 @@
 import { useEffect, useState } from "react";
+// Open-licence (OFL-1.1) fonts that ship with the app, so these choices work
+// on machines that do not have them installed. Each file registers a
+// "<name> Variable" family. The stacks below try an installed copy first.
+import "@fontsource-variable/jetbrains-mono/wght.css";
+import "@fontsource-variable/fira-code/wght.css";
+import "@fontsource-variable/cascadia-code/wght.css";
 
 /** Which font setting: the interface font, or the font for code. */
 export type FontSlot = "interface" | "monospace";
@@ -39,9 +45,9 @@ export const MONOSPACE_FONTS: readonly FontOption[] = [
   { id: "sf-mono", label: "SF Mono", stack: `ui-monospace, "SF Mono", ${DEFAULT_MONO}` },
   { id: "menlo", label: "Menlo", stack: `Menlo, ${DEFAULT_MONO}` },
   { id: "monaco", label: "Monaco", stack: `Monaco, ${DEFAULT_MONO}` },
-  { id: "jetbrains-mono", label: "JetBrains Mono", stack: `"JetBrains Mono", ${DEFAULT_MONO}` },
-  { id: "fira-code", label: "Fira Code", stack: `"Fira Code", ${DEFAULT_MONO}` },
-  { id: "cascadia-code", label: "Cascadia Code", stack: `"Cascadia Code", ${DEFAULT_MONO}` },
+  { id: "jetbrains-mono", label: "JetBrains Mono", stack: `"JetBrains Mono", "JetBrains Mono Variable", ${DEFAULT_MONO}` },
+  { id: "fira-code", label: "Fira Code", stack: `"Fira Code", "Fira Code Variable", ${DEFAULT_MONO}` },
+  { id: "cascadia-code", label: "Cascadia Code", stack: `"Cascadia Code", "Cascadia Code Variable", ${DEFAULT_MONO}` },
   { id: "consolas", label: "Consolas", stack: `Consolas, ${DEFAULT_MONO}` },
 ];
 

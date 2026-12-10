@@ -15,6 +15,9 @@
     "test:rust": "cd src-tauri && cargo test"
   },
   "dependencies": {
+    "@fontsource-variable/cascadia-code": "^5.3.1",
+    "@fontsource-variable/fira-code": "^5.3.1",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "@tauri-apps/api": "^2.11.1",
     "@tauri-apps/plugin-dialog": "^2.7",
     "@tauri-apps/plugin-opener": "^2",
