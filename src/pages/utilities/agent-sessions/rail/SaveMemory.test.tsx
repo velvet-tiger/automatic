@@ -56,6 +56,7 @@ function renderPanel(projectDirectory: string | null, over: Partial<SessionSumma
       onSetChoice={noop}
       onSwitchAgent={noop}
       onResume={() => Promise.resolve()}
+      onRestartTurn={noop}
     />,
   );
 }
