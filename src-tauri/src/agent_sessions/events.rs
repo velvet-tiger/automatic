@@ -147,8 +147,14 @@ pub enum SessionEvent {
     },
     /// Automatic quit or crashed while the session ran, and resumed it on
     /// its next start. A turn, permission request or question that was
-    /// open then is gone.
-    ResumedAfterRestart,
+    /// open then is gone. `interrupted_turn` is true when a turn was
+    /// running: the user can restart it. Transcripts saved before the
+    /// field existed load it as false.
+    #[serde(rename_all = "camelCase")]
+    ResumedAfterRestart {
+        #[serde(default)]
+        interrupted_turn: bool,
+    },
     /// The user resumed a session that had ended. The CLI may not report
     /// its start until the first message, so this marks the new run.
     Resumed,
@@ -366,7 +372,10 @@ mod tests {
                 SessionEvent::Exited { code: Some(0), requested: true },
                 json!({ "type": "exited", "code": 0, "requested": true }),
             ),
-            (SessionEvent::ResumedAfterRestart, json!({ "type": "resumedAfterRestart" })),
+            (
+                SessionEvent::ResumedAfterRestart { interrupted_turn: true },
+                json!({ "type": "resumedAfterRestart", "interruptedTurn": true }),
+            ),
             (SessionEvent::Resumed, json!({ "type": "resumed" })),
         ];
         for (event, expected) in cases {
@@ -375,6 +384,9 @@ mod tests {
         // A prompt saved before attachments existed still loads.
         let old: SessionEvent = serde_json::from_value(json!({ "type": "userPrompt", "text": "hi" })).unwrap();
         assert_eq!(old, SessionEvent::UserPrompt { text: "hi".into(), attachments: vec![] });
+        // A restart notice saved before the interrupted turn was kept still loads.
+        let old: SessionEvent = serde_json::from_value(json!({ "type": "resumedAfterRestart" })).unwrap();
+        assert_eq!(old, SessionEvent::ResumedAfterRestart { interrupted_turn: false });
     }
 
     #[test]

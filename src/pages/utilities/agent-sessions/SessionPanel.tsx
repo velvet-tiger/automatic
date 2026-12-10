@@ -12,6 +12,7 @@ import {
   Loader2,
   PanelRight,
   Play,
+  RotateCcw,
 } from "lucide-react";
 import { MarkdownPreview } from "../../../components/MarkdownPreview";
 import {
@@ -79,6 +80,7 @@ export default function SessionPanel({
   onSetChoice,
   onSwitchAgent,
   onResume,
+  onRestartTurn,
 }: {
   session: SessionSummary;
   /** Every agent CLI and whether it can start, for the agent picker. */
@@ -103,6 +105,8 @@ export default function SessionPanel({
   onSwitchAgent: (agent: AgentId) => void;
   /** Settles once the resume has started or failed. */
   onResume: () => Promise<void>;
+  /** Ask the agent to carry on with the turn Automatic stopped when it quit. */
+  onRestartTurn: () => void;
 }) {
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
@@ -289,6 +293,19 @@ export default function SessionPanel({
         {/* ── Message box ── */}
         <div className="px-6 pb-5 pt-1 shrink-0">
           <div className="max-w-[760px] mx-auto">
+            {running && view.interruptedTurn && !view.turnActive && (
+              <div className="mb-2 flex items-center gap-3 rounded-md border border-border-strong/40 bg-bg-input px-3 py-2 text-[12px] text-text-muted">
+                <span className="flex-1">The agent's last turn stopped when Automatic restarted.</span>
+                <button
+                  type="button"
+                  onClick={onRestartTurn}
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] bg-brand hover:bg-brand-hover text-white transition-colors"
+                >
+                  <RotateCcw size={11} />
+                  Restart turn
+                </button>
+              </div>
+            )}
             {running && <UsageBars usage={view.usage} selectedModel={selectedModel} />}
             <Composer
               value={input}
