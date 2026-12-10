@@ -47,6 +47,7 @@ import {
   type TranscriptEntry,
   type Verbosity,
 } from "../../../lib/agentSessions";
+import { useSessionStartLayers } from "../../../lib/sessionDefaultsSetting";
 import ModelPicker, { useAgentModels } from "./ModelPicker";
 import { addAttachments, type ComposerAttachment } from "./attachments";
 import Composer, { DropOverlay, FooterLabel } from "./Composer";
@@ -156,6 +157,7 @@ export default function SessionPanel({
   // The last switch in this session's events, else the saved record's.
   const agent = view.agent ?? session.agent;
   const models = useAgentModels(agent);
+  const startLayers = useSessionStartLayers();
   // A switch waits for the agent: no turn, and nothing waiting on the user.
   const canSwitchAgent = running && !view.turnActive && view.permissions.length === 0 && view.questions.length === 0;
   // The current agent, and the others that can start.
@@ -171,9 +173,12 @@ export default function SessionPanel({
 
   // A new model must read the whole conversation again, so ask first.
   // An effort change keeps the model's cache. A new model starts at the
-  // effort it last used in this project.
+  // effort it last used in this project, else the new session defaults' one.
   const pickChoice = async (picked: ModelChoice) => {
-    const next = picked.model === choice.model ? picked : choiceForModel(session.project, agent, picked.model, models);
+    const next =
+      picked.model === choice.model
+        ? picked
+        : choiceForModel(session.project, agent, picked.model, models, startLayers);
     if (next.model !== choice.model && hasConversation(view) && !(await confirmContextResend("model"))) return;
     onSetChoice(next);
   };

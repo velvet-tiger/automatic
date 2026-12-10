@@ -26,11 +26,6 @@ export function useAgentModels(agent: AgentId): ModelOption[] {
     let current = true;
     listModels(agent)
       .then((list) => {
-        // A reply that is not a list would break every render that reads it.
-        if (!Array.isArray(list)) {
-          console.warn(`[agent-sessions] the ${agent} model list was not a list`, list);
-          return;
-        }
         if (current) setModels({ agent, list });
       })
       .catch((e: unknown) => {

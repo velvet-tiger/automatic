@@ -18,6 +18,7 @@ import {
   setPermissionMode,
 } from "../../lib/agentSessions";
 import type { ProjectEditorTab } from "../../lib/contextRail";
+import { useSessionStartLayers } from "../../lib/sessionDefaultsSetting";
 import { useAgentSessions } from "./agent-sessions/AgentSessionsProvider";
 import NewSession from "./agent-sessions/NewSession";
 import SessionPanel from "./agent-sessions/SessionPanel";
@@ -56,6 +57,8 @@ export default function AgentSessions({
   };
 
   const openSession = feed ? sessions.find((s) => s.id === feed.sessionId) : undefined;
+
+  const startLayers = useSessionStartLayers();
 
   return (
     <div className="flex flex-col h-full">
@@ -118,9 +121,10 @@ export default function AgentSessions({
             onSwitchAgent={(agent) =>
               act(async () => {
                 // The new agent starts on the model last chosen for it in this
-                // project, as a new chat does, with that model's own effort.
+                // project, as a new chat does, with that model's own effort,
+                // else on the new session defaults.
                 const choice = await listModels(agent)
-                  .then((models) => startingChoice(openSession.project, agent, models))
+                  .then((models) => startingChoice(openSession.project, agent, models, startLayers))
                   .catch((e: unknown) => {
                     console.warn(`[agent-sessions] could not list the ${agent} models`, e);
                     return DEFAULT_CHOICE;

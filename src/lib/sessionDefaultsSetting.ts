@@ -8,9 +8,9 @@
  * loaded yet" from the defaults themselves.
  */
 
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { parseSessionDefaults, type SessionDefaults } from "./agentSessions";
+import { parseSessionDefaults, type SessionDefaults, type StartLayer } from "./agentSessions";
 
 const FIELD = "agent_session_defaults";
 
@@ -65,6 +65,17 @@ export function useSessionDefaults(): SessionDefaults | null {
       });
   }, []);
   return useSyncExternalStore(subscribe, () => defaults, () => null);
+}
+
+/**
+ * The layers that come after a project's last pick, in priority order, for
+ * every place that picks a starting model, effort or mode. Today that is
+ * only the Settings default, once read. A project's own defaults will go
+ * first.
+ */
+export function useSessionStartLayers(): StartLayer[] {
+  const defaults = useSessionDefaults();
+  return useMemo(() => (defaults ? [defaults] : []), [defaults]);
 }
 
 /** Test hook: forget the loaded value. */

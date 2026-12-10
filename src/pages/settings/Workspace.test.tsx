@@ -40,6 +40,8 @@ describe("SettingsWorkspace", () => {
         stored = (args as { settings: Record<string, unknown> }).settings;
         return null;
       },
+      // Turning agents on shows the defaults card, which lists models.
+      agent_session_models: [],
     });
     await act(() => loadAgentSessionsEnabled());
     render(<SettingsWorkspace />);
@@ -75,7 +77,7 @@ describe("SettingsWorkspace", () => {
   });
 
   it("shows notifications as on when settings.json has no such field", async () => {
-    mockInvoke({ read_settings: { agent_sessions_enabled: true } });
+    mockInvoke({ read_settings: { agent_sessions_enabled: true }, agent_session_models: [] });
     await act(() => loadAgentSessionsEnabled());
     render(<SettingsWorkspace />);
     const box = (await screen.findByRole("checkbox", { name: /Notify me/ })) as HTMLInputElement;
@@ -90,6 +92,8 @@ describe("SettingsWorkspace", () => {
         stored = (args as { settings: Record<string, unknown> }).settings;
         return null;
       },
+      // Turning agents on shows the defaults card, which lists models.
+      agent_session_models: [],
     });
     await act(() => loadAgentSessionsEnabled());
     render(<SettingsWorkspace />);

@@ -931,6 +931,12 @@ describe("new session defaults", () => {
     expect(savedEffort("key-app", "claude", "opus")).toBeNull();
   });
 
+  it("reads a Default effort saved the old way, by a removed entry, as Default", () => {
+    saveModel("key-app", "claude", "opus");
+    localStorage.removeItem(`automatic.agentSessions.effort:${JSON.stringify(["key-app", "claude", "opus"])}`);
+    expect(startingChoice("key-app", "claude", models, [global])).toEqual({ model: "opus", effort: null });
+  });
+
   it("passes over a last pick the model list no longer offers", () => {
     saveModel("key-app", "claude", "gone");
     saveEffort("key-app", "claude", "gone", "low");
@@ -950,7 +956,7 @@ describe("new session defaults", () => {
     expect(lastPickLayer("key-app")).toEqual({});
     saveModel("key-app", "codex", null);
     saveMode("key-app", "auto");
-    expect(lastPickLayer("key-app")).toEqual({ codex: { model: null, effort: undefined }, permission_mode: "auto" });
+    expect(lastPickLayer("key-app")).toEqual({ codex: { model: null, effort: null }, permission_mode: "auto" });
   });
 
   it("parses the stored defaults, replacing anything unexpected", () => {

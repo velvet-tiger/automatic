@@ -37,9 +37,8 @@ import {
   type SessionRepositories,
   type SessionWorktree,
   type SettingTone,
-  type StartLayer,
 } from "../../../lib/agentSessions";
-import { useSessionDefaults } from "../../../lib/sessionDefaultsSetting";
+import { useSessionStartLayers } from "../../../lib/sessionDefaultsSetting";
 import ModelPicker from "./ModelPicker";
 import { addAttachments, type ComposerAttachment } from "./attachments";
 import Composer, { DropOverlay, FooterSelect } from "./Composer";
@@ -117,9 +116,8 @@ export default function NewSession({
   /** The session started. `sendError` says why its first message failed, if it did. */
   onStarted: (sessionId: string, sendError: string | null) => void;
 }) {
-  const savedDefaults = useSessionDefaults();
-  /** The layers after the project's last pick. A project's own defaults will go first. */
-  const fallbacks: StartLayer[] = savedDefaults ? [savedDefaults] : [];
+  /** The layers after the project's last pick. */
+  const fallbacks = useSessionStartLayers();
   const startDefaults = resolveStart(fallbacks);
   /** The agent picked in this chat. Null: the default. */
   const [pickedAgent, setAgent] = useState<AgentId | null>(null);
@@ -140,7 +138,6 @@ export default function NewSession({
   const [modes, setModes] = useState<Record<string, PermissionMode>>({});
   /** Where picked in this chat. Null: the default. */
   const [pickedWhere, setWhere] = useState<Where | null>(null);
-  const where: Where = pickedWhere ?? (startDefaults.worktree ? "worktree" : "project");
   // Named up front, so a chat that starts in a worktree has a branch.
   const [branch, setBranch] = useState(() => defaultWorktreeBranch());
   /** The worktree made for this chat, once made. */
@@ -179,6 +176,12 @@ export default function NewSession({
 
   // A filtered project without a folder is not in `projects`; fall back.
   const chosenProject = (projects.some((p) => p.key === project) ? project : "") || projects[0]?.key || "";
+  // A default of New worktree cannot work in a folder with no git
+  // repository, so such a project starts in its folder. A worktree the
+  // user picked here stays, with the warning that says why it cannot start.
+  const known = repositories[chosenProject];
+  const hasNoRepository = known !== undefined && !known.projectIsRepository && known.repositories.length === 0;
+  const where: Where = pickedWhere ?? (startDefaults.worktree && !hasNoRepository ? "worktree" : "project");
   // Each project keeps its own model and per-model efforts for each agent.
   const choiceKey = JSON.stringify([chosenProject, agent]);
   const choice = fitChoice(
@@ -190,6 +193,8 @@ export default function NewSession({
     const picked = next.model === choice.model ? next : choiceForModel(chosenProject, agent, next.model, agentModels, fallbacks);
     const fitted = fitChoice(picked, agentModels);
     setChoices((c) => ({ ...c, [choiceKey]: fitted }));
+    // The pick belongs to this agent, so a late default must not switch it.
+    setAgent(agent);
     saveModel(chosenProject, agent, fitted.model);
     saveEffort(chosenProject, agent, fitted.model, fitted.effort);
   };
@@ -219,6 +224,7 @@ export default function NewSession({
   const mode = modes[chosenProject] ?? savedMode(chosenProject, fallbacks);
   const pickMode = (next: PermissionMode) => {
     setModes((m) => ({ ...m, [chosenProject]: next }));
+    setAgent(agent);
     saveMode(chosenProject, next);
   };
   const setup = agents.find((a) => a.agent === agent);

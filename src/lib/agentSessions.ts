@@ -946,7 +946,9 @@ export function lastPickLayer(project: string): StartLayer {
   const layer: StartLayer = {};
   for (const agent of AGENT_IDS) {
     const model = savedModelEntry(project, agent);
-    if (model !== undefined) layer[agent] = { model, effort: savedEffortEntry(project, agent, model) };
+    // Before Default effort was stored, choosing it removed the entry. A
+    // missing effort for the last-picked model therefore means Default.
+    if (model !== undefined) layer[agent] = { model, effort: savedEffortEntry(project, agent, model) ?? null };
   }
   const mode = savedModeEntry(project);
   if (mode !== undefined) layer.permission_mode = mode;
