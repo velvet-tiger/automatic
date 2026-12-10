@@ -50,6 +50,12 @@
 //!   plus `answers`, a map from each question's text to the chosen labels
 //!   joined by ", ".
 //! - `result`: the end of a turn.
+//! - `system`/`task_started`, `task_progress`, `task_updated` and
+//!   `task_notification`: a subagent's start, its current activity, and
+//!   its end. `task_started` names the `Agent` tool call that started it
+//!   (`tool_use_id`), and has `subagent_type` for a subagent. The
+//!   subagent's own messages carry `parent_tool_use_id` and are left out
+//!   of the transcript.
 //! - `rate_limit_event`: a limit changed during a turn. It names only one
 //!   window, so it is a cue to ask `get_usage` again, not a source.
 //!
@@ -67,8 +73,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use super::events::{
-    capped_detail, check_answers, Answers, PermissionOption, Question, QuestionOption, SessionEvent, ToolStatus,
-    TurnStop,
+    capped_detail, check_answers, Answers, PermissionOption, Question, QuestionOption, SessionEvent, SubagentChange,
+    SubagentStatus, ToolStatus, TurnStop,
 };
 #[cfg(test)]
 use super::events::MAX_ACTION_CHARS;
@@ -159,6 +165,9 @@ pub struct ClaudeProtocol {
     /// This session's attachments folder. Reads inside it are allowed
     /// without asking. `None`: every request asks.
     attachments_dir: Option<PathBuf>,
+    /// Task ids of the subagents Claude started. Other tasks, such as
+    /// background shells, send the same `task_*` messages and are left out.
+    subagents: HashSet<String>,
 }
 
 /// `input` with `key` set to `path`. `None` when `path` is not UTF-8,
@@ -208,6 +217,40 @@ impl ClaudeProtocol {
             attachments_dir: Some(dir),
             ..self
         }
+    }
+
+    /// The subagent change a `system`/`task_*` message reports. `None` for
+    /// a task that is not a subagent, or a message with nothing to show.
+    fn task_event(&mut self, message: &Value) -> Option<SessionEvent> {
+        let task_id = str_at(message, "task_id")?.to_string();
+        let subtype = str_at(message, "subtype")?;
+        if subtype == "task_started" {
+            let is_subagent = message.get("subagent_type").is_some_and(Value::is_string)
+                || str_at(message, "task_type").is_some_and(|t| t.ends_with("agent"));
+            if !is_subagent {
+                return None;
+            }
+            self.subagents.insert(task_id.clone());
+        } else if !self.subagents.contains(&task_id) {
+            return None;
+        }
+        let mut event = SubagentChange::new(task_id);
+        match subtype {
+            "task_started" => {
+                event.tool_call_id = non_empty(message, "tool_use_id");
+                event.title = non_empty(message, "description");
+                event.agent_type = non_empty(message, "subagent_type");
+            }
+            // Its `description` says what the subagent does now.
+            "task_progress" => event.activity = non_empty(message, "description"),
+            "task_updated" => event.status = task_status(message.pointer("/patch/status")?.as_str()?)?,
+            "task_notification" => {
+                event.status = task_status(str_at(message, "status")?)?;
+                event.report = non_empty(message, "summary");
+            }
+            _ => return None,
+        }
+        Some(event.into_event())
     }
 
     /// The input to allow without asking, when a `tool_name` request with
@@ -596,6 +639,9 @@ impl AgentProtocol for ClaudeProtocol {
 
     fn on_message(&mut self, message: &Value) -> Step {
         match str_at(message, "type") {
+            Some("system") if str_at(message, "subtype").is_some_and(|s| s.starts_with("task_")) => {
+                self.task_event(message).map(Step::event).unwrap_or_default()
+            }
             Some("system") if matches!(str_at(message, "subtype"), Some("init" | "status")) => {
                 let mut events = Vec::new();
                 if str_at(message, "subtype") == Some("init") && !self.started {
@@ -744,6 +790,18 @@ fn stream_events(message: &Value) -> Vec<SessionEvent> {
             .map(|text| vec![SessionEvent::ThoughtChunk { text }])
             .unwrap_or_default(),
         _ => Vec::new(),
+    }
+}
+
+/// A subagent status from a `task_updated` patch or `task_notification`.
+/// `None` for a status this code does not know.
+fn task_status(status: &str) -> Option<SubagentStatus> {
+    match status {
+        "pending" | "running" => Some(SubagentStatus::Running),
+        "completed" => Some(SubagentStatus::Completed),
+        "failed" => Some(SubagentStatus::Failed),
+        "killed" | "stopped" | "cancelled" => Some(SubagentStatus::Stopped),
+        _ => None,
     }
 }
 
@@ -1718,5 +1776,89 @@ mod tests {
         let send = protocol.on_message(&json!({ "type": "result", "subtype": "success" })).send;
         assert_eq!(send.len(), 1);
         assert_eq!(send[0]["request"]["subtype"], "get_context_usage");
+    }
+
+    /// The subagent fields of every `SubagentUpdated` event, in order:
+    /// (id, tool call, title, activity, report, status).
+    type SubagentFields = (String, Option<String>, Option<String>, Option<String>, Option<String>, SubagentStatus);
+
+    fn subagent_updates(events: &[SessionEvent]) -> Vec<SubagentFields> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::SubagentUpdated { subagent_id, tool_call_id, title, activity, report, status, .. } => {
+                    Some((subagent_id.clone(), tool_call_id.clone(), title.clone(), activity.clone(), report.clone(), *status))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn subagents_report_their_start_activity_and_end() {
+        let (_, events) = replay(include_str!("fixtures/claude_subagents.jsonl"));
+        let agent_calls: Vec<&String> = events
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::ToolCall { tool_call_id, name, .. } if name == "Agent" => Some(tool_call_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(agent_calls.len(), 2);
+
+        let updates = subagent_updates(&events);
+        let started: Vec<_> = updates.iter().filter(|u| u.2.is_some()).collect();
+        assert_eq!(started.len(), 2);
+        assert_eq!(started[0].1.as_ref(), Some(agent_calls[0]), "a subagent names the Agent call that started it");
+        assert_eq!(started[0].2.as_deref(), Some("Count jsonl files"));
+        assert!(updates.iter().any(|u| u.3.as_deref() == Some("Reading /etc/hosts")));
+        for (id, ..) in &started {
+            let last = updates.iter().rev().find(|u| &u.0 == id).unwrap();
+            assert_eq!(last.5, SubagentStatus::Completed);
+            assert!(last.4.is_some(), "the final notification carries the report");
+        }
+        assert!(
+            events.iter().all(|e| match e {
+                SessionEvent::SubagentUpdated { agent_type, title, .. } =>
+                    title.is_none() || agent_type.as_deref() == Some("general-purpose"),
+                _ => true,
+            }),
+            "a start names the subagent type"
+        );
+    }
+
+    #[test]
+    fn a_subagent_s_own_tool_calls_stay_out_of_the_transcript() {
+        let (_, events) = replay(include_str!("fixtures/claude_subagents.jsonl"));
+        let names: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::ToolCall { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(names, vec!["Agent", "Agent"]);
+        assert!(matches!(events.last(), Some(SessionEvent::TurnEnded { stop: TurnStop::Completed, .. })));
+    }
+
+    #[test]
+    fn tasks_that_are_not_subagents_are_left_out() {
+        let mut claude = ClaudeProtocol::new();
+        let shell = json!({ "type": "system", "subtype": "task_started", "task_id": "b1", "tool_use_id": "t1",
+                            "description": "npm run dev", "task_type": "local_bash" });
+        assert!(claude.on_message(&shell).events.is_empty());
+        let progress = json!({ "type": "system", "subtype": "task_progress", "task_id": "b1", "description": "x" });
+        assert!(claude.on_message(&progress).events.is_empty());
+    }
+
+    #[test]
+    fn a_killed_subagent_shows_as_stopped() {
+        let mut claude = ClaudeProtocol::new();
+        claude.on_message(&json!({ "type": "system", "subtype": "task_started", "task_id": "a1", "tool_use_id": "t1",
+                                   "description": "Look around", "subagent_type": "Explore", "task_type": "local_agent" }));
+        let killed = json!({ "type": "system", "subtype": "task_updated", "task_id": "a1", "patch": { "status": "killed" } });
+        let updates = subagent_updates(&claude.on_message(&killed).events);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].5, SubagentStatus::Stopped);
     }
 }

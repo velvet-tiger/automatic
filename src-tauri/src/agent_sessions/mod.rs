@@ -49,6 +49,7 @@ pub mod notice;
 #[cfg(all(test, unix))]
 mod live_tests;
 pub mod registry;
+pub mod restart;
 pub mod session;
 pub mod setup;
 pub mod transcript;

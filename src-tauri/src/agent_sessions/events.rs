@@ -59,6 +59,31 @@ pub enum SessionEvent {
         status: ToolStatus,
         output: String,
     },
+    /// The agent started a subagent, or a subagent it started changed.
+    /// The GUI keeps one entry per `subagent_id` and shows the latest
+    /// state. A `None` field did not change.
+    #[serde(rename_all = "camelCase")]
+    SubagentUpdated {
+        /// Claude's task id, or the subagent's Codex thread id.
+        subagent_id: String,
+        /// The tool call that started the subagent. The GUI shows the
+        /// subagent in that call's place. Codex starts subagents without a
+        /// tool call of its own.
+        tool_call_id: Option<String>,
+        /// What the subagent was asked to do, in a few words.
+        title: Option<String>,
+        /// The kind of subagent, such as Claude's `general-purpose`.
+        agent_type: Option<String>,
+        /// What the subagent is doing now, such as a command it runs.
+        activity: Option<String>,
+        /// The subagent's final reply.
+        report: Option<String>,
+        status: SubagentStatus,
+        /// When this was reported, in milliseconds since the Unix epoch.
+        /// Kept in the transcript so a saved session shows how long each
+        /// subagent ran.
+        at_ms: u64,
+    },
     /// The agent needs the user's permission before it goes on.
     #[serde(rename_all = "camelCase")]
     PermissionRequested {
@@ -147,8 +172,14 @@ pub enum SessionEvent {
     },
     /// Automatic quit or crashed while the session ran, and resumed it on
     /// its next start. A turn, permission request or question that was
-    /// open then is gone.
-    ResumedAfterRestart,
+    /// open then is gone. `interrupted_turn` is true when a turn was
+    /// running: the user can restart it. Transcripts saved before the
+    /// field existed load it as false.
+    #[serde(rename_all = "camelCase")]
+    ResumedAfterRestart {
+        #[serde(default)]
+        interrupted_turn: bool,
+    },
     /// The user resumed a session that had ended. The CLI may not report
     /// its start until the first message, so this marks the new run.
     Resumed,
@@ -177,6 +208,67 @@ pub enum ToolStatus {
     Completed,
     Failed,
     Declined,
+}
+
+/// Where a subagent is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SubagentStatus {
+    Running,
+    Completed,
+    Failed,
+    /// Interrupted or stopped before it finished.
+    Stopped,
+}
+
+/// A [`SessionEvent::SubagentUpdated`] being built by a protocol. Starts
+/// as running with every other field unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentChange {
+    pub subagent_id: String,
+    pub tool_call_id: Option<String>,
+    pub title: Option<String>,
+    pub agent_type: Option<String>,
+    pub activity: Option<String>,
+    pub report: Option<String>,
+    pub status: SubagentStatus,
+}
+
+impl SubagentChange {
+    pub fn new(subagent_id: impl Into<String>) -> Self {
+        Self {
+            subagent_id: subagent_id.into(),
+            tool_call_id: None,
+            title: None,
+            agent_type: None,
+            activity: None,
+            report: None,
+            status: SubagentStatus::Running,
+        }
+    }
+
+    /// The event, stamped with the time now.
+    pub fn into_event(self) -> SessionEvent {
+        SessionEvent::SubagentUpdated {
+            subagent_id: self.subagent_id,
+            tool_call_id: self.tool_call_id,
+            title: self.title,
+            agent_type: self.agent_type,
+            activity: self.activity,
+            report: self.report,
+            status: self.status,
+            at_ms: now_ms(),
+        }
+    }
+}
+
+/// The time now, in milliseconds since the Unix epoch.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        // A clock before 1970 is broken; zero shows as "no duration".
+        .unwrap_or(0)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -366,7 +458,10 @@ mod tests {
                 SessionEvent::Exited { code: Some(0), requested: true },
                 json!({ "type": "exited", "code": 0, "requested": true }),
             ),
-            (SessionEvent::ResumedAfterRestart, json!({ "type": "resumedAfterRestart" })),
+            (
+                SessionEvent::ResumedAfterRestart { interrupted_turn: true },
+                json!({ "type": "resumedAfterRestart", "interruptedTurn": true }),
+            ),
             (SessionEvent::Resumed, json!({ "type": "resumed" })),
         ];
         for (event, expected) in cases {
@@ -375,6 +470,9 @@ mod tests {
         // A prompt saved before attachments existed still loads.
         let old: SessionEvent = serde_json::from_value(json!({ "type": "userPrompt", "text": "hi" })).unwrap();
         assert_eq!(old, SessionEvent::UserPrompt { text: "hi".into(), attachments: vec![] });
+        // A restart notice saved before the interrupted turn was kept still loads.
+        let old: SessionEvent = serde_json::from_value(json!({ "type": "resumedAfterRestart" })).unwrap();
+        assert_eq!(old, SessionEvent::ResumedAfterRestart { interrupted_turn: false });
     }
 
     #[test]

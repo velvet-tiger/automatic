@@ -60,6 +60,7 @@ function renderPanel() {
       onSetChoice={noop}
       onSwitchAgent={noop}
       onResume={() => Promise.resolve()}
+      onRestartTurn={() => undefined}
     />,
   );
 }
