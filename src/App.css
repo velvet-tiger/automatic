@@ -484,6 +484,8 @@
 
   --scrollbar-thumb: #2a5f44;
   --scrollbar-thumb-hover: #3a7556;
+
+  --snow: #ffffff;
 }
 
 [data-theme="christmas-light"] {
@@ -541,6 +543,8 @@
 
   --scrollbar-thumb: #d6d0c0;
   --scrollbar-thumb-hover: #bdb6a3;
+
+  --snow: #b8c7d9; /* Pale blue-grey: white flakes would vanish on snow white */
 }
 
 [data-theme="corporate-light"] {
@@ -1015,4 +1019,49 @@ body {
   --shiki-token-keyword: #ffa3b8;
   --shiki-token-comment: #b4c4bb;
   --shiki-token-deleted: #ff9f9a;
+}
+
+/* Snowfall when a Christmas theme is turned on (src/components/Snowfall.tsx).
+   Fall uses transform and sway uses translate, so the two animations do not
+   overwrite each other. The whole layer fades out over the last second. */
+.snowfall {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  overflow: hidden;
+  pointer-events: none;
+  animation: snowfall-fade 10s linear forwards;
+}
+
+.snowfall__flake {
+  position: absolute;
+  top: 0;
+  border-radius: 9999px;
+  background: var(--snow, #ffffff);
+  box-shadow: 0 0 4px var(--snow, #ffffff);
+  transform: translateY(-12px);
+  animation-name: snowfall-fall, snowfall-sway;
+  animation-timing-function: linear, ease-in-out;
+  animation-iteration-count: 1, infinite;
+  animation-direction: normal, alternate;
+  animation-fill-mode: both, none;
+}
+
+@keyframes snowfall-fall {
+  from { transform: translateY(-12px); }
+  to { transform: translateY(calc(100vh + 12px)); }
+}
+
+@keyframes snowfall-sway {
+  from { translate: -10px 0; }
+  to { translate: 10px 0; }
+}
+
+@keyframes snowfall-fade {
+  0%, 90% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .snowfall { display: none; }
 }
