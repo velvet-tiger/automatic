@@ -1,5 +1,12 @@
 @import "tailwindcss";
 
+/* Font stacks. Settings > Appearance overrides both on the root element
+   (src/lib/typography.ts). Keep these in step with the default entries there. */
+@theme {
+  --font-sans: Inter, Avenir, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+}
+
 @theme {
   --color-avatar-0: var(--avatar-0);
   --color-avatar-1: var(--avatar-1);
@@ -632,7 +639,7 @@
 }
 
 :root {
-  font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
+  font-family: var(--font-sans);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
