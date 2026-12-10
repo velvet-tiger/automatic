@@ -409,8 +409,10 @@ export type SessionEvent =
   /** `requested`: Automatic asked the CLI to stop. Absent in transcripts
    * saved before the field existed. */
   | { type: "exited"; code: number | null; requested?: boolean }
-  /** Automatic restarted while the session ran, and resumed it. */
-  | { type: "resumedAfterRestart" }
+  /** Automatic restarted while the session ran, and resumed it.
+   * `interruptedTurn`: a turn was running then, and can be restarted.
+   * Absent in transcripts saved before the field existed. */
+  | { type: "resumedAfterRestart"; interruptedTurn?: boolean }
   /** The user resumed the session after it had ended. */
   | { type: "resumed" };
 
@@ -1044,6 +1046,15 @@ export function sendPrompt(sessionId: string, text: string, attachments: string[
   return invoke<PromptStatus>("agent_session_prompt", { sessionId, text, attachments });
 }
 
+/**
+ * Restart the turn that Automatic stopped when it quit. The agent gets a
+ * message that quotes the user's last one and asks it to carry on. Fails
+ * when the session has no stopped turn, for example after a new message.
+ */
+export function restartTurn(sessionId: string): Promise<PromptStatus> {
+  return invoke<PromptStatus>("agent_session_restart_turn", { sessionId });
+}
+
 /** "pending": the session did not answer in time and may still take the
  * message, so it must not be sent again. */
 export type PromptStatus = "sent" | "pending";
@@ -1212,6 +1223,9 @@ export interface SessionView {
   entries: TranscriptEntry[];
   permissions: PendingPermission[];
   questions: PendingQuestion[];
+  /** Automatic quit while a turn ran, and the user has not restarted it or
+   * sent anything since. Offers to restart the turn. */
+  interruptedTurn: boolean;
 }
 
 export const EMPTY_SESSION: SessionView = {
@@ -1225,6 +1239,7 @@ export const EMPTY_SESSION: SessionView = {
   entries: [],
   permissions: [],
   questions: [],
+  interruptedTurn: false,
 };
 
 /**
@@ -1240,13 +1255,14 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
     case "userPrompt":
       return {
         ...view,
+        interruptedTurn: false,
         entries: [
           ...view.entries,
           { kind: "user", text: event.text, attachments: (event.attachments ?? []).map((a) => a.name) },
         ],
       };
     case "turnStarted":
-      return { ...view, turnActive: true };
+      return { ...view, turnActive: true, interruptedTurn: false };
     case "messageChunk":
       return { ...view, entries: appendText(view.entries, "assistant", event.text) };
     case "thoughtChunk":
@@ -1349,17 +1365,20 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       // Whatever was open when the app quit is gone. A question Codex
       // takes as the next message can still be answered. An idle session
       // resumes at every app start, so one notice stands for a run of them.
+      const interruptedTurn = event.interruptedTurn ?? false;
+      const text = interruptedTurn ? INTERRUPTED_AFTER_RESTART_TEXT : RESUMED_AFTER_RESTART_TEXT;
       const last = view.entries[view.entries.length - 1];
-      const repeated = last?.kind === "notice" && last.text === RESUMED_AFTER_RESTART_TEXT;
+      const repeated = last?.kind === "notice" && last.text === text;
       return {
         ...view,
         turnActive: false,
         exited: false,
+        interruptedTurn,
         permissions: [],
         questions: view.questions.filter((q) => q.answerAsMessage),
         entries: repeated
           ? view.entries
-          : [...view.entries, { kind: "notice", tone: "info", text: RESUMED_AFTER_RESTART_TEXT }],
+          : [...view.entries, { kind: "notice", tone: "info", text }],
       };
     }
     case "resumed":
@@ -1368,6 +1387,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       return {
         ...view,
         exited: false,
+        interruptedTurn: false,
         entries: [...view.entries, { kind: "notice", tone: "info", text: "Resumed this session." }],
       };
     case "exited":
@@ -1375,6 +1395,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         ...view,
         turnActive: false,
         exited: true,
+        interruptedTurn: false,
         usage: null,
         permissions: [],
         questions: [],
@@ -1387,6 +1408,9 @@ const ENDED_TEXT = "The session has ended.";
 
 const RESUMED_AFTER_RESTART_TEXT =
   "Automatic restarted and resumed this session. Any turn or request that was in progress was stopped.";
+
+const INTERRUPTED_AFTER_RESTART_TEXT =
+  "Automatic restarted and resumed this session. The turn that was in progress was stopped.";
 
 function appendText(entries: TranscriptEntry[], kind: "assistant" | "thought", text: string): TranscriptEntry[] {
   const last = entries[entries.length - 1];

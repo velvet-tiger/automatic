@@ -10,6 +10,7 @@ import {
   saveMode,
   saveModel,
   sendPrompt,
+  restartTurn,
   PROMPT_PENDING_NOTICE,
   setChoice,
   startingChoice,
@@ -81,6 +82,11 @@ export default function AgentSessions() {
                 return false;
               }
             }}
+            onRestartTurn={() =>
+              act(async () => {
+                if ((await restartTurn(openSession.id)) === "pending") setSessionError(PROMPT_PENDING_NOTICE);
+              })
+            }
             onCancel={() => act(() => cancelTurn(openSession.id))}
             onAnswer={(requestId, optionId) => act(() => respondPermission(openSession.id, requestId, optionId))}
             onAnswerQuestion={(requestId, answers) => act(() => answerQuestion(openSession.id, requestId, answers))}

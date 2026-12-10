@@ -225,6 +225,28 @@ describe("applyEvent", () => {
     expect(notices).toHaveLength(1);
   });
 
+  it("offers to restart a turn the restart stopped, until the user moves on", () => {
+    const stopped = replay([
+      { type: "userPrompt", text: "fix it" },
+      { type: "turnStarted" },
+      { type: "resumedAfterRestart", interruptedTurn: true },
+    ]);
+    expect(stopped.interruptedTurn).toBe(true);
+    expect(stopped.turnActive).toBe(false);
+    const notice = stopped.entries[stopped.entries.length - 1];
+    expect(notice.kind === "notice" && notice.text).toBe(
+      "Automatic restarted and resumed this session. The turn that was in progress was stopped.",
+    );
+    expect(replay([{ type: "userPrompt", text: "carry on" }], stopped).interruptedTurn).toBe(false);
+    expect(replay([{ type: "turnStarted" }], stopped).interruptedTurn).toBe(false);
+    expect(replay([{ type: "exited", code: 0 }], stopped).interruptedTurn).toBe(false);
+  });
+
+  it("does not offer a restart when no turn was running, or for an old transcript", () => {
+    expect(replay([{ type: "resumedAfterRestart", interruptedTurn: false }]).interruptedTurn).toBe(false);
+    expect(replay([{ type: "resumedAfterRestart" }]).interruptedTurn).toBe(false);
+  });
+
   it("shows the restart notice again after the conversation moved on", () => {
     const view = replay([
       { type: "resumedAfterRestart" },

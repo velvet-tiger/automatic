@@ -20,6 +20,7 @@ use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::model_list;
 use crate::agent_sessions::notice::{notice_for, Notice};
 use crate::agent_sessions::registry::{self, AttentionSink, Emit, SessionRegistry};
+use crate::agent_sessions::restart;
 use crate::agent_sessions::session::SessionCommand;
 use crate::agent_sessions::setup::{self, AgentSetup};
 use crate::agent_sessions::transcript::{Recorder, SavedEvent, SessionRecord, TranscriptStore};
@@ -377,10 +378,10 @@ pub async fn resume_live_sessions(app: AppHandle) {
     let sessions = app.state::<SessionRegistry>();
     for record in records.into_iter().filter(|r| r.live) {
         let id = record.id.clone();
+        let interrupted_turn = turn_was_open(&store, &id).await;
+        let notice = SessionEvent::ResumedAfterRestart { interrupted_turn };
         let result = match record.agent_session_id.clone() {
-            Some(resume) => {
-                launch(&app, &sessions, record.clone(), Some(resume), Some(SessionEvent::ResumedAfterRestart)).await
-            }
+            Some(resume) => launch(&app, &sessions, record.clone(), Some(resume), Some(notice)).await,
             None => Err("The session ended before the agent started, so it could not resume".into()),
         };
         if let Err(message) = result {
@@ -390,6 +391,22 @@ pub async fn resume_live_sessions(app: AppHandle) {
             if let Err(e) = saved.map_err(|e| e.to_string()).and_then(|r| r) {
                 eprintln!("[automatic] could not end agent session {}: {}", id, e);
             }
+        }
+    }
+}
+
+/// Whether session `id` was mid-turn when the app quit. A transcript that
+/// cannot be read counts as not mid-turn: the session still resumes, and
+/// only the offer to restart the turn is lost.
+async fn turn_was_open(store: &TranscriptStore, id: &str) -> bool {
+    let store = store.clone();
+    let session = id.to_string();
+    let read = tauri::async_runtime::spawn_blocking(move || store.read_events(&session)).await;
+    match read.map_err(|e| e.to_string()).and_then(|r| r) {
+        Ok(events) => restart::open_prompt(&events).is_some(),
+        Err(e) => {
+            eprintln!("[automatic] could not read agent session {} to check for an open turn: {}", id, e);
+            false
         }
     }
 }
@@ -695,8 +712,21 @@ pub async fn agent_session_prompt(
             reply: Some(reply),
         },
     };
-    if let Err(e) = sessions.send(&session_id, command) {
-        attachments::remove_copies(&attachments);
+    send_prompt(&sessions, &session_id, command, taken, &attachments).await
+}
+
+/// Send `command`, a message whose reply comes on `taken`, and wait for
+/// the session to take it. `attachments` are the message's copies, deleted
+/// when the message cannot reach the session.
+async fn send_prompt(
+    sessions: &SessionRegistry,
+    session_id: &str,
+    command: SessionCommand,
+    taken: tokio::sync::oneshot::Receiver<Result<(), String>>,
+    attachments: &[attachments::Attachment],
+) -> Result<PromptStatus, String> {
+    if let Err(e) = sessions.send(session_id, command) {
+        attachments::remove_copies(attachments);
         return Err(e);
     }
     match tokio::time::timeout(PROMPT_REPLY_WAIT, taken).await {
@@ -704,12 +734,44 @@ pub async fn agent_session_prompt(
         Ok(Ok(result)) => result.map(|()| PromptStatus::Sent),
         // The session ended without handling the message.
         Ok(Err(_)) => {
-            attachments::remove_copies(&attachments);
+            attachments::remove_copies(attachments);
             Err("The session ended before it took the message".into())
         }
         // The session may still send it, so its copies stay.
         Err(_) => Ok(PromptStatus::Pending),
     }
+}
+
+/// Restart the turn that Automatic cut off when it quit, in a session it
+/// resumed at startup. Sends the agent a message that quotes the user's
+/// last one and asks it to carry on. Fails when there is no such turn,
+/// for example because the user has sent a message since.
+#[tauri::command]
+pub async fn agent_session_restart_turn(
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+) -> Result<PromptStatus, String> {
+    if !sessions.is_running(&session_id) {
+        return Err(format!("No running session '{}'", session_id));
+    }
+    let store = TranscriptStore::default_location()?;
+    let id = session_id.clone();
+    let (text, handover) = tauri::async_runtime::spawn_blocking(move || {
+        let events = store.read_events(&id)?;
+        let text = restart::restartable_prompt(&events)
+            .map(|(text, files)| restart::restart_text(text, files))
+            .ok_or_else(|| "There is no stopped turn to restart in this session".to_string())?;
+        Ok::<_, String>((text, pending_handover(&store, &id)?))
+    })
+    .await
+    .map_err(|e| format!("could not read the session: {}", e))??;
+
+    let (reply, taken) = tokio::sync::oneshot::channel();
+    let command = match handover {
+        Some(context) => SessionCommand::PromptWithContext { text, context, attachments: Vec::new(), reply: Some(reply) },
+        None => SessionCommand::Prompt { text, attachments: Vec::new(), reply: Some(reply) },
+    };
+    send_prompt(&sessions, &session_id, command, taken, &[]).await
 }
 
 /// Check that the files at `attachments` (absolute paths) can be attached,
