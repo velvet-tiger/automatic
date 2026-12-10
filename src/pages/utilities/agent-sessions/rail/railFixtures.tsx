@@ -85,6 +85,7 @@ export function renderInRail(
       directory={DIRECTORY}
       worktree={worktree}
       turnActive={false}
+      running
       insert={spies.insert}
       attach={spies.attach}
       openProject={spies.openProject}

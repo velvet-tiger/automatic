@@ -13,6 +13,8 @@ import {
   memorySource,
   moreLabel,
   noticeSummary,
+  splitDrift,
+  afterSync,
   pickFeature,
   quoteText,
   resolveProjectDocPath,
@@ -142,6 +144,50 @@ describe("sync health", () => {
 
   it("counts only notices that need the user", () => {
     expect(attentionNotices([drift, silent])).toEqual([drift]);
+  });
+
+  it("splits drift into files a sync rewrites and files that need a choice", () => {
+    expect(
+      splitDrift({
+        drifted: true,
+        agents: [
+          {
+            agent_id: "claude",
+            agent_label: "Claude Code",
+            files: [
+              { path: ".mcp.json", reason: "modified" },
+              { path: "CLAUDE.md", reason: "modified" },
+              { path: "secret.md", reason: "unreadable" },
+            ],
+          },
+        ],
+        instruction_conflicts: [{ filename: "CLAUDE.md", agent_labels: [], disk_content: "", automatic_content: "" }],
+        custom_conflicts: [{ kind: "rule", name: "r", path: ".claude/rules/r.md", disk_content: "", automatic_content: "" }],
+      }),
+    ).toEqual({ syncable: [".mcp.json"], needsChoice: ["secret.md", "CLAUDE.md", ".claude/rules/r.md"] });
+  });
+
+  it("says what a sync left behind", () => {
+    const agents = (path: string) => [{ agent_id: "claude", agent_label: "Claude Code", files: [{ path, reason: "modified" as const }] }];
+    expect(afterSync({ report: { drifted: false, agents: [] }, error: null })).toBeNull();
+    expect(afterSync({ report: { drifted: true, agents: agents(".mcp.json") }, error: null })).toEqual({
+      tone: "warn",
+      text: "The sync did not change .mcp.json. Open the project to see why.",
+    });
+    expect(
+      afterSync({
+        report: {
+          drifted: true,
+          agents: [],
+          instruction_conflicts: [{ filename: "AGENTS.md", agent_labels: [], disk_content: "", automatic_content: "" }],
+        },
+        error: null,
+      }),
+    ).toEqual({ tone: "warn", text: "Synced. AGENTS.md still needs your choice." });
+    expect(afterSync({ report: null, error: "boom" })).toEqual({
+      tone: "error",
+      text: "Synced, but the check afterwards failed: boom",
+    });
   });
 
   it("names the drifted files", () => {

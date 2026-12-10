@@ -3,7 +3,7 @@
  * call the backend command they name. Nothing is sent to the agent.
  */
 import { invokeMock, resetInvokeMock, type InvokeArgs } from "../../../../test/tauriMock";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { clearGitActivityCache } from "../../../workspace/projects/editor/useProjectGitActivity";
@@ -37,6 +37,39 @@ describe("SyncPanel", () => {
     renderInRail(<SyncPanel />);
     fireEvent.click(await screen.findByRole("button", { name: "Sync now" }));
     await waitFor(() => expect(calls("sync_project")).toEqual([["sync_project", { name: PROJECT_KEY }]]));
+  });
+
+  it("offers Review, not Sync now, for files edited outside Automatic", async () => {
+    await mockRail({
+      check_project_drift: JSON.stringify({
+        drifted: true,
+        agents: [],
+        instruction_conflicts: [
+          { filename: "CLAUDE.md", agent_labels: ["Claude Code"], disk_content: "a", automatic_content: "b" },
+        ],
+      }),
+    });
+    const spies = renderInRail(<SyncPanel />);
+    expect(await screen.findByText("Changed outside Automatic")).toBeInTheDocument();
+    expect(screen.getByText("CLAUDE.md")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Sync now" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    expect(spies.openProject).toHaveBeenCalledWith("summary");
+  });
+
+  it("stays open and names the files a sync did not change", async () => {
+    await mockRail({
+      check_project_drift: JSON.stringify({
+        drifted: true,
+        agents: [{ agent_id: "claude", agent_label: "Claude Code", files: [{ path: ".mcp.json", reason: "modified" }] }],
+      }),
+      sync_project: "ok",
+    });
+    const onDone = vi.fn();
+    renderInRail(<SyncPanel onDone={onDone} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Sync now" }));
+    expect(await screen.findByText("The sync did not change .mcp.json. Open the project to see why.")).toBeInTheDocument();
+    expect(onDone).not.toHaveBeenCalled();
   });
 
   it("points a pending context to the project", async () => {

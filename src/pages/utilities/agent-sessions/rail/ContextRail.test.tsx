@@ -184,9 +184,14 @@ describe("ContextRail", () => {
     fireEvent.click(chip("sync")!);
     fireEvent.click(screen.getByRole("button", { name: "Sync now" }));
     expect(await screen.findByRole("status")).toHaveTextContent(
-      "Synced. The session uses it when you resume it or start a new one.",
+      "Synced. Resume the session or start a new one to use it.",
     );
-    await waitFor(() => expect(chip("sync")).toBeNull());
+    // The running session still has its old config, so the chip stays and says so.
+    await waitFor(() => expect(chip("sync")).toHaveTextContent("Restart to apply"));
+    fireEvent.click(chip("sync")!);
+    expect(screen.getByRole("dialog", { name: "Sync health" })).toHaveTextContent(
+      "This session still uses the config it started with.",
+    );
   });
 
   it("reads a pinned panel back from storage", async () => {

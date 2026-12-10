@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { AlertTriangle, BookMarked, Brain, GitBranch, NotebookPen, Settings2 } from "lucide-react";
+import { AlertTriangle, BookMarked, Brain, GitBranch, NotebookPen, RotateCw, Settings2 } from "lucide-react";
 import {
   attachedContexts,
   attentionNotices,
@@ -13,7 +13,8 @@ import { Dot } from "./ui";
 
 /**
  * The chips this session can show now, in rail order, before the user's
- * own choices. Sync health shows only when something needs the user. The
+ * own choices. Sync health shows only when something needs the user, or
+ * after a sync the running session has not picked up yet. The
  * feature chip needs the Build plugin. The dev servers chip needs the
  * plugin and at least one configured server, and stays while a read of
  * them fails, so the failure shows.
@@ -22,7 +23,7 @@ export function availableChips(rail: RailValue): RailChipId[] {
   return RAIL_CHIPS.map((c) => c.id).filter((id) => {
     switch (id) {
       case "sync":
-        return attentionNotices(rail.project.notices).length > 0;
+        return attentionNotices(rail.project.notices).length > 0 || rail.syncPending;
       case "feature":
         return rail.buildOn;
       case "servers":
@@ -39,7 +40,9 @@ export function availableChips(rail: RailValue): RailChipId[] {
 /** The chip's tone: warning and danger colour the whole chip. */
 export function chipTone(id: RailChipId, rail: RailValue): "plain" | "warn" | "bad" | "strong" {
   if (id === "sync") {
-    return attentionNotices(rail.project.notices).some((n) => n.severity === "problem") ? "bad" : "warn";
+    const items = attentionNotices(rail.project.notices);
+    if (items.length === 0) return "plain";
+    return items.some((n) => n.severity === "problem") ? "bad" : "warn";
   }
   if (id === "feature" && rail.feature) return "strong";
   if (id === "servers" && rail.servers.status !== "loading" && rail.servers.error !== null) return "bad";
@@ -55,6 +58,14 @@ export function ChipContent({ id, rail }: { id: RailChipId; rail: RailValue }) {
   switch (id) {
     case "sync": {
       const items = attentionNotices(rail.project.notices);
+      if (items.length === 0) {
+        return (
+          <>
+            <RotateCw size={12} aria-hidden="true" />
+            Restart to apply
+          </>
+        );
+      }
       const drift = items.some((n) => n.source.kind === "drift");
       return (
         <>

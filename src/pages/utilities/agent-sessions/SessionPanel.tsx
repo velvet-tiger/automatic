@@ -499,6 +499,7 @@ export default function SessionPanel({
       directory={projectDirectory}
       worktree={session.worktreeBranch ? { branch: session.worktreeBranch, folder: session.folder } : null}
       turnActive={turnRunning}
+      running={running}
       insert={insert}
       attach={attach}
       openProject={onOpenProject}

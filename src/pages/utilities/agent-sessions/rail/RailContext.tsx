@@ -62,6 +62,13 @@ export interface RailValue {
   git: ProjectGitState;
   /** Read the project, its docs, memories, features and git state again. */
   refresh: () => void;
+  /**
+   * True after a sync from the rail while the session ran. The session keeps
+   * the config it started with until it starts again.
+   */
+  syncPending: boolean;
+  /** Record a finished sync. Sets `syncPending` when the session is running. */
+  markSynced: () => void;
   /** Add text to the message box. Nothing is sent. */
   insert: (text: string) => void;
   /**
@@ -94,6 +101,8 @@ export interface RailProviderProps {
   worktree: { branch: string; folder: string } | null;
   /** The agent is working on a turn. The rail reads again when a turn ends. */
   turnActive: boolean;
+  /** The session's agent process is running. A sync applies when it starts again. */
+  running: boolean;
   insert: (text: string) => void;
   attach: (paths: string[]) => void;
   openProject: (tab?: ProjectEditorTab) => void;
@@ -161,6 +170,17 @@ export function RailProvider(props: RailProviderProps) {
     setRefreshKey((k) => k + 1);
   }, [reloadProject, reloadDocs, reloadMemories, reloadFeatures]);
 
+  const [syncPending, setSyncPending] = useState(false);
+  const runningRef = useRef(props.running);
+  useEffect(() => {
+    // A session that starts again reads the synced config.
+    if (props.running && !runningRef.current) setSyncPending(false);
+    runningRef.current = props.running;
+  }, [props.running]);
+  const markSynced = useCallback(() => {
+    if (runningRef.current) setSyncPending(true);
+  }, []);
+
   // The agent may change memories, features or files during a turn.
   const wasActive = useRef(props.turnActive);
   useEffect(() => {
@@ -211,6 +231,8 @@ export function RailProvider(props: RailProviderProps) {
           reloadServers,
           git: inWorktree ? worktreeGit : projectGit,
           refresh,
+          syncPending,
+          markSynced,
           insert: props.insert,
           attachProjectDoc,
           notify,

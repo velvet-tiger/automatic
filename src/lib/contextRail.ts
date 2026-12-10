@@ -263,7 +263,29 @@ export function driftedPaths(report: DriftReport): string[] {
   return [...new Set(paths)];
 }
 
-function listNames(names: readonly string[]): string {
+/** Drift reasons a sync cannot settle: Automatic will not read or write the file. */
+const UNSYNCABLE_REASONS: ReadonlySet<string> = new Set(["unreadable", "refused"]);
+
+/**
+ * A drift report split by what settles it. A sync rewrites `syncable`
+ * files. `needsChoice` files were edited outside Automatic, or Automatic
+ * will not touch them, so a sync leaves them as they are and the user
+ * decides in the project. A file in both lists shows only in `needsChoice`.
+ */
+export function splitDrift(report: DriftReport): { syncable: string[]; needsChoice: string[] } {
+  const needsChoice = new Set<string>();
+  const syncable = new Set<string>();
+  const files = report.agents.flatMap((agent) => agent.files);
+  if (report.gitignore) files.push(report.gitignore);
+  for (const file of files) (UNSYNCABLE_REASONS.has(file.reason) ? needsChoice : syncable).add(file.path);
+  for (const c of report.instruction_conflicts ?? []) needsChoice.add(c.filename);
+  for (const c of report.custom_conflicts ?? []) needsChoice.add(c.path);
+  for (const path of needsChoice) syncable.delete(path);
+  return { syncable: [...syncable], needsChoice: [...needsChoice] };
+}
+
+/** Up to three names joined with commas, then how many more there are. */
+export function listNames(names: readonly string[]): string {
   return names.length <= 3 ? names.join(", ") : `${names.slice(0, 3).join(", ")} and ${names.length - 3} more`;
 }
 
@@ -304,6 +326,36 @@ export function noticeSummary(notice: ProjectNotice): { title: string; detail: s
 /** The note every config change in the rail carries: a session reads its config when it starts. */
 export const CONFIG_APPLIES_NOTE =
   "This session read its config when it started. A sync applies when you resume the session or start a new one.";
+
+/** What the Sync health panel says about a sync that left something to do. */
+export interface SyncOutcome {
+  tone: "warn" | "error";
+  text: string;
+}
+
+/**
+ * What to tell the user after a sync, from the drift check that followed
+ * it, or null when the sync settled every drifted file.
+ */
+export function afterSync(check: { report: DriftReport | null; error: string | null }): SyncOutcome | null {
+  if (check.error !== null) {
+    return { tone: "error", text: `Synced, but the check afterwards failed: ${check.error}` };
+  }
+  if (!check.report?.drifted) return null;
+  const { syncable, needsChoice } = splitDrift(check.report);
+  if (syncable.length > 0) {
+    return { tone: "warn", text: `The sync did not change ${listNames(syncable)}. Open the project to see why.` };
+  }
+  if (needsChoice.length > 0) {
+    const verb = needsChoice.length === 1 ? "needs" : "need";
+    return { tone: "warn", text: `Synced. ${listNames(needsChoice)} still ${verb} your choice.` };
+  }
+  return null;
+}
+
+/** What the Sync health panel says after a sync while the session still runs on its old config. */
+export const SYNC_PENDING_NOTE =
+  "The agent files are up to date. This session still uses the config it started with. Stop and resume it, or start a new session, to use the new files.";
 
 // ── Contexts ─────────────────────────────────────────────────────────────────
 

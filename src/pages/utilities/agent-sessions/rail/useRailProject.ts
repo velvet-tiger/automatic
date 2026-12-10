@@ -29,7 +29,18 @@ export interface RailProject {
   notices: ProjectNotice[];
   /** When the last health check finished. */
   checkedAt: Date | null;
-  recheck: () => Promise<void>;
+  /**
+   * Check the project for drift and problems now. Resolves with the drift
+   * result of this check, even when a newer check has already replaced it
+   * on screen.
+   */
+  recheck: () => Promise<DriftCheck>;
+}
+
+/** One drift check: the report, or why it could not be made. */
+export interface DriftCheck {
+  report: DriftReport | null;
+  error: string | null;
 }
 
 /**
@@ -54,6 +65,9 @@ export function useRailProject(projectKey: string, enabled: boolean): RailProjec
   });
   const [checkedAt, setCheckedAt] = useState<Date | null>(null);
   const mounted = useRef(true);
+  // Checks overlap: the timer's check can still be running when a sync
+  // starts its own. Only the newest check may set what the rail shows.
+  const checkSeq = useRef(0);
 
   useEffect(() => {
     mounted.current = true;
@@ -85,15 +99,18 @@ export function useRailProject(projectKey: string, enabled: boolean): RailProjec
     }
   }, [projectKey, enabled]);
 
-  const recheck = useCallback(async () => {
+  const recheck = useCallback(async (): Promise<DriftCheck> => {
+    const seq = ++checkSeq.current;
     const [driftResult, problemsResult] = await Promise.allSettled([
       invoke<string>("check_project_drift", { name: projectKey }),
       invoke<string>("check_project_problems", { name: projectKey }),
     ]);
-    if (!mounted.current) return;
-    setDrift(parseCheck(driftResult, parseDriftReport));
+    const driftCheck = parseCheck(driftResult, parseDriftReport);
+    if (!mounted.current || seq !== checkSeq.current) return driftCheck;
+    setDrift(driftCheck);
     setProblems(parseCheck(problemsResult, parseProblemsReport));
     setCheckedAt(new Date());
+    return driftCheck;
   }, [projectKey]);
 
   useEffect(() => {
