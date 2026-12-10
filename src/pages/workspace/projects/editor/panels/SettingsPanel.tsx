@@ -235,7 +235,10 @@ export function SettingsPanel({
                 Keep a managed block in the project&apos;s{" "}
                 <code className="bg-bg-sidebar px-1 rounded text-[10px]">.gitignore</code> listing every
                 file Automatic writes (instruction files and agent config directories), so generated
-                config is not committed. Turning this off removes the block on the next sync.
+                config is not committed. For Claude Code, a block in{" "}
+                <code className="bg-bg-sidebar px-1 rounded text-[10px]">.worktreeinclude</code> copies
+                that config into the worktrees Claude creates. Turning this off removes both blocks on
+                the next sync.
               </div>
             </div>
             <SettingSwitch

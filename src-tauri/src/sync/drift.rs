@@ -1140,6 +1140,12 @@ pub fn check_project_drift(project: &Project) -> Result<DriftReport, String> {
                     .filter(|(id, _)| id == agent_id)
                     .map(|(_, entry)| entry.clone()),
             );
+            // Only Claude Code reads `.worktreeinclude`, so its drift shows
+            // under Claude Code. The block lives at the project root even in
+            // Silent mode.
+            if agent_instance.id() == "claude" {
+                files.extend(collect_worktreeinclude_drift(project, &dir));
+            }
             // One file can feed two collectors (Gemini's settings.json holds
             // both MCP servers and hooks), so a refused file is listed once.
             let mut seen: HashSet<(String, String)> = HashSet::new();
@@ -1203,6 +1209,37 @@ fn collect_gitignore_drift(project: &Project, dir: &std::path::Path) -> Option<D
     let reason = if actual.is_none() { "missing" } else { "modified" };
     Some(DriftedFile {
         path: ".gitignore".to_string(),
+        reason: reason.to_string(),
+        expected: Some(expected.unwrap_or_default()),
+        actual: Some(actual.unwrap_or_default()),
+    })
+}
+
+/// Compare the managed `.worktreeinclude` block on disk with what the next
+/// sync would leave there. The same rules as [`collect_gitignore_drift`],
+/// with `core::worktreeinclude::applies` in place of the setting.
+fn collect_worktreeinclude_drift(project: &Project, dir: &std::path::Path) -> Option<DriftedFile> {
+    use crate::core::gitignore::BlockOnDisk;
+    use crate::core::worktreeinclude::{
+        applies, project_patterns, read_managed_block, render_block, FILE_NAME,
+    };
+
+    let keeps_block = applies(project);
+    let unreadable = |why: &str| Some(unreadable_entry(FILE_NAME.to_string(), why));
+    let actual = match read_managed_block(dir) {
+        Ok(BlockOnDisk::Absent) => None,
+        Ok(BlockOnDisk::Present(block)) => Some(block),
+        Ok(BlockOnDisk::Unmanageable(reason)) if keeps_block => return unreadable(&reason),
+        Ok(BlockOnDisk::Unmanageable(_)) => return None,
+        Err(e) => return unreadable(&e),
+    };
+    let expected = keeps_block.then(|| render_block(&project_patterns(dir, project)));
+    if expected == actual {
+        return None;
+    }
+    let reason = if actual.is_none() { "missing" } else { "modified" };
+    Some(DriftedFile {
+        path: FILE_NAME.to_string(),
         reason: reason.to_string(),
         expected: Some(expected.unwrap_or_default()),
         actual: Some(actual.unwrap_or_default()),
@@ -3567,7 +3604,8 @@ mod tests {
                 Some(
                     crate::core::gitignore::render_block(&[
                         "/.automatic/".to_string(),
-                        "/.claude/settings.local.json".to_string()
+                        "/.claude/settings.local.json".to_string(),
+                        "/.worktreeinclude".to_string()
                     ])
                     .as_str()
                 )

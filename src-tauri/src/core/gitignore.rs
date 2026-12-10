@@ -18,9 +18,20 @@ use crate::core::{Project, ProjectMode};
 pub(crate) const BEGIN_MARKER: &str = "# BEGIN Automatic-managed";
 /// Last line of the managed block.
 pub(crate) const END_MARKER: &str = "# END Automatic-managed";
-/// Explanatory line written immediately after the begin marker.
-const HEADER_NOTE: &str =
-    "# Files generated and managed by Automatic. Regenerated on sync; do not edit inside this block.";
+/// A project-root file that holds one Automatic-managed block. The block
+/// markers, size cap and symlink rules are the same for every such file.
+pub(crate) struct BlockFile {
+    /// File name at the project root.
+    pub(crate) name: &'static str,
+    /// Comment line written immediately after the begin marker.
+    pub(crate) header: &'static str,
+}
+
+/// The project-root `.gitignore`.
+pub(crate) const GITIGNORE: BlockFile = BlockFile {
+    name: ".gitignore",
+    header: "# Files generated and managed by Automatic. Regenerated on sync; do not edit inside this block.",
+};
 
 /// Top-level directories written by the sync engine itself (not by any single
 /// agent).  Ignored wholesale; any agent path nested beneath one is redundant.
@@ -132,8 +143,12 @@ pub fn build_patterns(
 /// A Silent project also lists Claude Code's `.claude/settings.local.json`,
 /// the one file Automatic writes outside `.automatic/` in Silent mode. It
 /// holds the folders Claude Code may edit (`core::claude_dirs`).
+///
+/// A project that keeps a `.worktreeinclude` block also lists that file, in
+/// both modes (see `core::worktreeinclude`). A `.worktreeinclude` the team
+/// already tracks stays tracked, because git ignores only untracked files.
 pub fn project_patterns(project_dir: &Path, project: &Project) -> Vec<String> {
-    let managed_paths: Vec<ManagedPath> = project
+    let mut managed_paths: Vec<ManagedPath> = project
         .agents
         .iter()
         .filter_map(|id| crate::agent::from_id(id))
@@ -143,20 +158,35 @@ pub fn project_patterns(project_dir: &Path, project: &Project) -> Vec<String> {
             paths
         })
         .collect();
+    let keeps_worktreeinclude = super::worktreeinclude::applies(project);
+    if keeps_worktreeinclude {
+        managed_paths.push(ManagedPath {
+            path: project_dir.join(super::worktreeinclude::FILE_NAME),
+            is_dir: false,
+        });
+    }
     let silent = matches!(project.mode, ProjectMode::Silent);
     let mut patterns = build_patterns(project_dir, &managed_paths, silent);
     if silent {
         patterns.extend(super::claude_dirs::silent_gitignore_pattern(project).map(str::to_string));
+        if keeps_worktreeinclude {
+            patterns.push(format!("/{}", super::worktreeinclude::FILE_NAME));
+        }
     }
     patterns
 }
 
-/// Render the managed block (markers included) from a pattern list.
+/// Render the managed `.gitignore` block (markers included) from a pattern list.
 pub fn render_block(patterns: &[String]) -> String {
+    render_block_in(&GITIGNORE, patterns)
+}
+
+/// Render the managed block of `file` (markers included) from a pattern list.
+pub(crate) fn render_block_in(file: &BlockFile, patterns: &[String]) -> String {
     let mut out = String::new();
     out.push_str(BEGIN_MARKER);
     out.push('\n');
-    out.push_str(HEADER_NOTE);
+    out.push_str(file.header);
     out.push('\n');
     for p in patterns {
         out.push_str(p);
@@ -167,11 +197,11 @@ pub fn render_block(patterns: &[String]) -> String {
     out
 }
 
-/// Largest `.gitignore` Automatic reads.  Real files are a few kilobytes; the
+/// Largest block file Automatic reads.  Real files are a few kilobytes; the
 /// cap stops the timer-driven drift check reading a huge or endless file.
 const MAX_GITIGNORE_BYTES: u64 = 1024 * 1024;
 
-/// What `<project_dir>/.gitignore` holds, as far as the managed block goes.
+/// What a block file holds, as far as the managed block goes.
 enum Contents {
     Absent,
     /// No begin marker.  Kept as raw bytes so a file that is not UTF-8
@@ -179,19 +209,19 @@ enum Contents {
     NoBlock(Vec<u8>),
     /// UTF-8 text holding at least one begin marker.
     Block(String),
-    /// A `.gitignore` Automatic must not edit, with the reason.
+    /// A file Automatic must not edit, with the reason.
     Unmanageable(String),
 }
 
-/// Classify `<project_dir>/.gitignore`.  Read-only.
+/// Classify `<project_dir>/<file>`.  Read-only.
 ///
 /// A symlink is followed only when it resolves to a regular file inside the
 /// project, so a sync never edits a file elsewhere on disk.  Directories,
 /// FIFOs, symlinks that leave the project, files over
 /// [`MAX_GITIGNORE_BYTES`], and non-UTF-8 files that hold a block are
 /// [`Contents::Unmanageable`].  `Err` is reserved for I/O failures.
-fn inspect(project_dir: &Path) -> Result<Contents, String> {
-    let path = project_dir.join(".gitignore");
+fn inspect(file: &BlockFile, project_dir: &Path) -> Result<Contents, String> {
+    let path = project_dir.join(file.name);
     let meta = match fs::symlink_metadata(&path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Contents::Absent),
@@ -234,7 +264,7 @@ fn inspect(project_dir: &Path) -> Result<Contents, String> {
     }
 }
 
-/// Why a symlinked `.gitignore` must not be followed, or `None` when it
+/// Why a symlinked block file must not be followed, or `None` when it
 /// resolves to a regular file inside the project.
 ///
 /// Targets under `.git/` are refused too: a cloned repository could commit
@@ -325,21 +355,29 @@ fn extract_blocks(content: &str) -> Option<String> {
     Some(out)
 }
 
-/// The managed block in `<project_dir>/.gitignore`, as drift detection sees it.
+/// The managed block in a block file, as drift detection sees it.
 #[derive(Debug, PartialEq, Eq)]
 pub enum BlockOnDisk {
     /// No block: the file is absent or holds no begin marker.
     Absent,
     /// Every block found, directly comparable with [`render_block`] output.
     Present(String),
-    /// `.gitignore` exists but Automatic will not edit it.  The reason is the
+    /// The file exists but Automatic will not edit it.  The reason is the
     /// same one a sync reports.
     Unmanageable(String),
 }
 
 /// Read the managed block currently in `<project_dir>/.gitignore`.  Read-only.
 pub fn read_managed_block(project_dir: &Path) -> Result<BlockOnDisk, String> {
-    Ok(match inspect(project_dir)? {
+    read_managed_block_in(&GITIGNORE, project_dir)
+}
+
+/// Read the managed block currently in `<project_dir>/<file>`.  Read-only.
+pub(crate) fn read_managed_block_in(
+    file: &BlockFile,
+    project_dir: &Path,
+) -> Result<BlockOnDisk, String> {
+    Ok(match inspect(file, project_dir)? {
         Contents::Absent | Contents::NoBlock(_) => BlockOnDisk::Absent,
         Contents::Block(text) => {
             extract_blocks(&text).map_or(BlockOnDisk::Absent, BlockOnDisk::Present)
@@ -388,9 +426,19 @@ fn append_block(mut existing: Vec<u8>, block: &str) -> Vec<u8> {
 /// when absent.  Fails, naming the reason, when `.gitignore` is one Automatic
 /// will not edit (see [`inspect`]).  Returns the path written.
 pub fn write_managed_block(project_dir: &Path, patterns: &[String]) -> Result<PathBuf, String> {
-    let path = project_dir.join(".gitignore");
-    let block = render_block(patterns);
-    let content = match inspect(project_dir)? {
+    write_managed_block_in(&GITIGNORE, project_dir, patterns)
+}
+
+/// Write or replace the Automatic-managed block in `<project_dir>/<file>`.
+/// The same rules as [`write_managed_block`].
+pub(crate) fn write_managed_block_in(
+    file: &BlockFile,
+    project_dir: &Path,
+    patterns: &[String],
+) -> Result<PathBuf, String> {
+    let path = project_dir.join(file.name);
+    let block = render_block_in(file, patterns);
+    let content = match inspect(file, project_dir)? {
         Contents::Unmanageable(reason) => {
             return Err(format!(
                 "{reason}, so Automatic cannot keep its managed block there. Fix the file \
@@ -416,8 +464,14 @@ pub fn write_managed_block(project_dir: &Path, patterns: &[String]) -> Result<Pa
 /// absent.  When removing the block empties the file, the file is deleted so no
 /// stray empty `.gitignore` is left behind.
 pub fn remove_managed_block(project_dir: &Path) -> Result<(), String> {
-    let path = project_dir.join(".gitignore");
-    let text = match inspect(project_dir)? {
+    remove_managed_block_in(&GITIGNORE, project_dir)
+}
+
+/// Remove every Automatic-managed block from `<project_dir>/<file>`.  The
+/// same rules as [`remove_managed_block`].
+pub(crate) fn remove_managed_block_in(file: &BlockFile, project_dir: &Path) -> Result<(), String> {
+    let path = project_dir.join(file.name);
+    let text = match inspect(file, project_dir)? {
         Contents::Absent | Contents::NoBlock(_) => return Ok(()),
         // This runs on every sync of a project with the setting off.  The user
         // has not asked Automatic to manage this file, so one it will not edit

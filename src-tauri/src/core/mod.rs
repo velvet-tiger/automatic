@@ -35,6 +35,7 @@ pub(crate) mod frontmatter_scalar;
 pub mod git_activity;
 pub(crate) mod git_guard;
 pub mod gitignore;
+pub mod worktreeinclude;
 pub mod global_mcp;
 mod group_profiles;
 mod groups;

@@ -344,6 +344,7 @@ fn sync_to_directory_inner(
     }
 
     sync_gitignore_step(&dir, project)?;
+    sync_worktreeinclude_step(&dir, project)?;
     sync_writable_folders_step(project);
 
     Ok(written_files)
@@ -712,6 +713,22 @@ fn sync_gitignore_step(dir: &std::path::Path, project: &Project) -> Result<(), S
 
     let patterns = core::gitignore::project_patterns(dir, project);
     core::gitignore::write_managed_block(dir, &patterns)?;
+    Ok(())
+}
+
+/// Maintain the Automatic-managed `.worktreeinclude` block at the project
+/// root, so Claude Code copies the ignored agent config into the worktrees
+/// it creates (see `core::worktreeinclude`).
+///
+/// Kept while [`core::worktreeinclude::applies`]; removed otherwise. Like
+/// `.gitignore`, the file stays out of `written_files`: the user may keep
+/// their own lines in it.
+fn sync_worktreeinclude_step(dir: &std::path::Path, project: &Project) -> Result<(), String> {
+    if !core::worktreeinclude::applies(project) {
+        return core::worktreeinclude::remove_managed_block(dir);
+    }
+    let patterns = core::worktreeinclude::project_patterns(dir, project);
+    core::worktreeinclude::write_managed_block(dir, &patterns)?;
     Ok(())
 }
 

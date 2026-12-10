@@ -109,6 +109,18 @@ pub fn run() {
                 commands::project_sweeps::queue_owed_repair();
             });
 
+            // Sync new linked worktrees of registered projects, so a
+            // worktree made by `git worktree add` or another tool gets the
+            // agent config its parent ignores. The first poll syncs every
+            // existing worktree. See `sync::WorktreeWatch`.
+            std::thread::spawn(|| {
+                let mut watch = sync::WorktreeWatch::default();
+                loop {
+                    watch.poll();
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                }
+            });
+
             // Background library-refresh loop. Runs one check ~30s
             // after startup (grace period lets the boot-time seed
             // finish first), then every 24h. A newer signed release is

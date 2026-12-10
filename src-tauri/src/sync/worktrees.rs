@@ -404,6 +404,112 @@ pub(crate) fn sync_project_worktrees(project: &Project) {
     }
 }
 
+/// Finds linked worktrees the app has not synced yet, so a worktree made by
+/// `git worktree add` or another tool gets its parent's config without
+/// waiting for the parent's next sync. The app calls [`WorktreeWatch::poll`]
+/// every few seconds. Claude Code's own worktrees already hold a copy from
+/// `.worktreeinclude` (see `core::worktreeinclude`), and the poll then syncs
+/// them like any other.
+#[derive(Debug, Default)]
+pub struct WorktreeWatch {
+    /// Worktrees found by earlier polls that still exist.
+    seen: HashSet<PathBuf>,
+}
+
+impl WorktreeWatch {
+    /// Sync each linked worktree of a registered project that an earlier
+    /// poll did not find. The first poll syncs every worktree that exists.
+    ///
+    /// A worktree is synced once, whatever the result, so a read-only parent
+    /// or a failing sync is logged once rather than on every poll. A
+    /// worktree that is removed and created again at the same path is new.
+    pub fn poll(&mut self) {
+        let summaries = match core::get_project_summaries() {
+            Ok(summaries) => summaries,
+            Err(e) => {
+                eprintln!("[automatic] worktree watch: could not read the project registry: {e}");
+                return;
+            }
+        };
+        let mut found: Vec<(PathBuf, &ProjectSummary)> = Vec::new();
+        for summary in summaries.iter().filter(|s| !s.directory.is_empty()) {
+            let (_, worktrees) = project_worktrees(Path::new(&summary.directory));
+            found.extend(
+                worktrees
+                    .into_iter()
+                    .filter(|worktree| registered_at(worktree, &summaries).is_none())
+                    .map(|worktree| (worktree, summary)),
+            );
+        }
+        let fresh = take_unseen(&mut self.seen, found.iter().map(|(w, _)| w.clone()));
+        for (worktree, summary) in found.iter().filter(|(w, _)| fresh.contains(w)) {
+            sync_found_worktree(summary, worktree);
+        }
+    }
+}
+
+/// The paths in `current` that are not in `seen`. Afterwards `seen` holds
+/// exactly `current`, so a path that disappears is new again if it returns.
+fn take_unseen(
+    seen: &mut HashSet<PathBuf>,
+    current: impl IntoIterator<Item = PathBuf>,
+) -> HashSet<PathBuf> {
+    let current: HashSet<PathBuf> = current.into_iter().collect();
+    let fresh: HashSet<PathBuf> = current.difference(seen).cloned().collect();
+    *seen = current;
+    fresh
+}
+
+/// Sync `worktree` from the project `summary` names, holding the library
+/// write lock as a project sync does. Problems are logged.
+fn sync_found_worktree(summary: &ProjectSummary, worktree: &Path) {
+    let _writes = core::hold_library_writes();
+    let project = match core::read_project(core::checkout_ident(summary)).and_then(|raw| {
+        serde_json::from_str::<Project>(&raw)
+            .map_err(|e| format!("Invalid project data for '{}': {}", summary.name, e))
+    }) {
+        Ok(project) => project,
+        Err(e) => {
+            eprintln!(
+                "[automatic] worktree watch: {} was not synced: {}",
+                worktree.display(),
+                e
+            );
+            return;
+        }
+    };
+    if let Err(e) = core::ensure_project_writable(&project) {
+        eprintln!(
+            "[automatic] worktree watch: {} was not synced: {}",
+            worktree.display(),
+            e
+        );
+        return;
+    }
+    match sync_worktree_for(&project, worktree, git_guard::git_install()) {
+        Ok(result) => {
+            eprintln!(
+                "[automatic] worktree watch: synced {} from '{}' ({} files)",
+                worktree.display(),
+                project.name,
+                result.written.len()
+            );
+            for problem in result.problems() {
+                eprintln!(
+                    "[automatic] worktree watch: {}: {}",
+                    worktree.display(),
+                    problem
+                );
+            }
+        }
+        Err(e) => eprintln!(
+            "[automatic] worktree watch: {} was not synced: {}",
+            worktree.display(),
+            e
+        ),
+    }
+}
+
 /// The main checkouts whose `info/exclude` a worktree sync of the project at
 /// `project_dir` writes, and the worktrees it syncs, as canonical paths.
 /// For a main checkout: the folder itself and its [`linked_worktrees`]. For
@@ -459,12 +565,26 @@ pub(crate) fn linked_worktrees(project_dir: &Path) -> Vec<PathBuf> {
     };
     let mut found: Vec<PathBuf> = records
         .filter_map(Result::ok)
+        .filter(|record| record_settled(&record.path()))
         .filter_map(|record| worktree_of_record(&record.path()))
         .filter(|dir| core::is_linked_worktree(dir, Some(&common)))
         .collect();
     found.sort();
     found.dedup();
     found
+}
+
+/// `false` while `git worktree add` is still checking out the worktree of the
+/// `.git/worktrees/<name>` record `record`, so sync never writes into a
+/// half-made checkout.
+///
+/// git locks the record while it works and removes the lock when the
+/// checkout ends. The lock reason is translated, and a finished worktree can
+/// be locked on purpose (Claude Code locks the worktrees of live sessions),
+/// so the reason is not read. A record whose checkout wrote its index is
+/// finished whatever its lock says.
+fn record_settled(record: &Path) -> bool {
+    !record.join("locked").exists() || record.join("index").exists()
 }
 
 /// The worktree folder a `.git/worktrees/<name>` record names. Its `gitdir`
@@ -569,22 +689,26 @@ fn sync_worktree_for(
         ProjectMode::Normal => worktree.to_path_buf(),
     };
     let mut targets = fixed_sync_paths(&copy, worktree, &effective_dir);
-    let gitignore = worktree.join(".gitignore");
-    targets.push(gitignore.clone());
+    // Block files sync edits but does not list among its writes.
+    let unreported = [
+        worktree.join(".gitignore"),
+        worktree.join(core::worktreeinclude::FILE_NAME),
+    ];
+    targets.extend(unreported.iter().cloned());
     let pathspecs = literal_pathspecs(worktree, &targets);
     let snapshot = TrackedSnapshot::take(&git, &pathspecs)?;
     let modified_before = modified_tracked_files(&git, &pathspecs)?;
 
     let synced = sync_to_directory(&mut copy);
     // Only what sync wrote is put back, so an edit someone else makes during
-    // the sync is left alone. Sync does not list `.gitignore` among its
-    // writes. After a failed sync the written list is unknown, so every
-    // changed entry is put back.
+    // the sync is left alone. Sync does not list `.gitignore` or
+    // `.worktreeinclude` among its writes. After a failed sync the written
+    // list is unknown, so every changed entry is put back.
     let wrote: Option<Vec<PathBuf>> = synced
         .as_ref()
         .ok()
         .map(|written| written.iter().map(PathBuf::from).collect());
-    let restore = snapshot.restore(|path| may_restore(path, &gitignore, wrote.as_deref()));
+    let restore = snapshot.restore(|path| may_restore(path, &unreported, wrote.as_deref()));
     let written = match synced {
         Ok(written) => written,
         Err(e) if restore.failed.is_empty() => return Err(e),
@@ -636,10 +760,11 @@ fn sync_worktree_for(
 
 /// Whether the restore may put `path` back. Sync reports some writes as a
 /// folder (a skill), which covers every file under it. Sync does not report
-/// `.gitignore`. After a failed sync, `wrote` is `None` and everything may be
-/// put back.
-fn may_restore(path: &Path, gitignore: &Path, wrote: Option<&[PathBuf]>) -> bool {
-    path == gitignore || wrote.map_or(true, |wrote| wrote.iter().any(|w| path.starts_with(w)))
+/// the `unreported` block files. After a failed sync, `wrote` is `None` and
+/// everything may be put back.
+fn may_restore(path: &Path, unreported: &[PathBuf], wrote: Option<&[PathBuf]>) -> bool {
+    unreported.iter().any(|u| path == u)
+        || wrote.map_or(true, |wrote| wrote.iter().any(|w| path.starts_with(w)))
 }
 
 /// Write `project`'s managed ignore patterns into the `info/exclude` of the
@@ -1106,6 +1231,73 @@ mod tests {
     }
 
     #[test]
+    fn the_watch_syncs_each_worktree_once_and_finds_new_ones() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-watch");
+        let mut watch = WorktreeWatch::default();
+
+        // The first poll syncs the worktree that already exists.
+        watch.poll();
+        let mcp = f.worktree.join(".mcp.json");
+        assert!(mcp.is_file(), "the first poll did not sync the worktree");
+        assert_eq!(status(&f.worktree), "");
+
+        // A later poll leaves a synced worktree alone.
+        fs::remove_file(&mcp).expect("remove");
+        watch.poll();
+        assert!(!mcp.exists(), "a second poll synced the same worktree again");
+
+        // A worktree added after the first poll is synced by the next one.
+        git(&f.main, &["worktree", "add", "-q", "-b", "second", "../wt2"]);
+        let second = f.main.parent().unwrap().join("wt2");
+        watch.poll();
+        assert!(second.join(".mcp.json").is_file(), "the new worktree was not synced");
+        assert_eq!(read(&second.join("CLAUDE.md")), BRANCH_CLAUDE_MD);
+    }
+
+    #[test]
+    fn the_watch_skips_a_read_only_parent() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-watch-ro");
+        core::set_project_read_only("wt-watch-ro", true).expect("read-only");
+        WorktreeWatch::default().poll();
+        assert!(!f.worktree.join(".mcp.json").exists());
+    }
+
+    #[test]
+    fn take_unseen_reports_new_paths_and_forgets_removed_ones() {
+        let mut seen = HashSet::new();
+        let a = PathBuf::from("/a");
+        let b = PathBuf::from("/b");
+        assert_eq!(take_unseen(&mut seen, [a.clone()]), HashSet::from([a.clone()]));
+        assert!(take_unseen(&mut seen, [a.clone()]).is_empty());
+        assert_eq!(
+            take_unseen(&mut seen, [a.clone(), b.clone()]),
+            HashSet::from([b.clone()])
+        );
+        // `a` disappears, then comes back: it is new again.
+        assert!(take_unseen(&mut seen, [b.clone()]).is_empty());
+        assert_eq!(take_unseen(&mut seen, [a.clone(), b]), HashSet::from([a]));
+    }
+
+    #[test]
+    fn a_worktree_git_is_still_checking_out_is_not_listed() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-settling");
+        let record = f.main.join(".git").join("worktrees").join("wt");
+        assert!(record.join("index").is_file(), "git wrote no index for the worktree");
+        assert_eq!(linked_worktrees(&f.main), vec![f.worktree.clone()]);
+
+        // A lock alone (any reason) on a finished checkout does not hide it.
+        git(&f.main, &["worktree", "lock", "--reason", "claude session", "../wt"]);
+        assert_eq!(linked_worktrees(&f.main), vec![f.worktree.clone()]);
+
+        // Locked with no index is how git leaves a record mid-checkout.
+        fs::remove_file(record.join("index")).expect("remove index");
+        assert!(linked_worktrees(&f.main).is_empty());
+    }
+
+    #[test]
     fn a_worktree_gets_the_parents_config_and_keeps_its_tracked_files() {
         let _home = core::temp_test_home();
         let f = fixture("wt-config");
@@ -1353,34 +1545,69 @@ mod tests {
     }
 
     #[test]
+    fn a_tracked_worktreeinclude_keeps_the_branchs_version() {
+        let _home = core::temp_test_home();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let base = fs::canonicalize(tmp.path()).expect("canonical");
+        let main = base.join("main");
+        fs::create_dir_all(&main).expect("mkdir");
+        git(&main, &["init", "-q"]);
+        fs::write(main.join(".worktreeinclude"), ".env\n").expect("write");
+        fs::write(main.join(".gitignore"), BRANCH_GITIGNORE).expect("write");
+        git(&main, &["add", ".worktreeinclude", ".gitignore"]);
+        git(&main, &["commit", "-q", "-m", "init"]);
+        git(&main, &["worktree", "add", "-q", "-b", "feature", "../wt"]);
+        let worktree = base.join("wt");
+        let project = Project {
+            name: "wt-include".into(),
+            directory: main.to_str().unwrap().into(),
+            agents: vec!["claude".into()],
+            manage_gitignore: true,
+            ..Default::default()
+        };
+        core::save_project("wt-include", &serde_json::to_string(&project).unwrap())
+            .expect("register");
+
+        let result = sync_linked_worktree(&worktree).expect("sync worktree");
+
+        assert_eq!(read(&worktree.join(".worktreeinclude")), ".env\n");
+        assert!(
+            result.kept_tracked.contains(&".worktreeinclude".to_string()),
+            "{result:?}"
+        );
+        assert_eq!(status(&worktree), "");
+    }
+
+    #[test]
     fn a_written_folder_covers_the_tracked_files_under_it() {
         let root = Path::new("/wt");
         let gitignore = root.join(".gitignore");
+        let unreported = [gitignore.clone(), root.join(".worktreeinclude")];
         let skill = root.join(".claude/skills/foo");
         let wrote = vec![skill.clone(), root.join(".mcp.json")];
 
         assert!(may_restore(
             &skill.join("SKILL.md"),
-            &gitignore,
+            &unreported,
             Some(&wrote)
         ));
         assert!(may_restore(
             &root.join(".mcp.json"),
-            &gitignore,
+            &unreported,
             Some(&wrote)
         ));
-        assert!(may_restore(&gitignore, &gitignore, Some(&wrote)));
+        assert!(may_restore(&gitignore, &unreported, Some(&wrote)));
         assert!(!may_restore(
             &root.join("CLAUDE.md"),
-            &gitignore,
+            &unreported,
             Some(&wrote)
         ));
         assert!(!may_restore(
             &root.join(".claude/skills/foobar/SKILL.md"),
-            &gitignore,
+            &unreported,
             Some(&wrote)
         ));
-        assert!(may_restore(&root.join("CLAUDE.md"), &gitignore, None));
+        assert!(may_restore(&root.join("CLAUDE.md"), &unreported, None));
     }
 
     /// A shell script that creates `marker` and passes its input through, as
