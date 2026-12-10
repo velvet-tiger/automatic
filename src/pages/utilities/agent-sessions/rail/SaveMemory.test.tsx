@@ -133,4 +133,15 @@ describe("Worktree label", () => {
     await screen.findByRole("navigation", { name: "Project context" });
     expect(screen.getByTitle("Worktree: /work/app/.automatic/worktrees/drift")).toHaveTextContent("feature/drift");
   });
+
+  it("keeps the branch in the title when the project cannot be read", async () => {
+    await mockRail({
+      agent_session_models: [],
+      agent_session_worktree_git_activity: null,
+      read_project: () => Promise.reject("no such project"),
+    });
+    renderPanel("/work/app", worktree);
+    expect(await screen.findByText(/Could not read the project: no such project/)).toBeInTheDocument();
+    expect(await screen.findByTitle("Worktree: /work/app/.automatic/worktrees/drift")).toHaveTextContent("feature/drift");
+  });
 });

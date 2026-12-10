@@ -41,7 +41,8 @@ export default function ContextRail() {
   const overflowed = chips.slice(fit);
 
   const { setGitInRail } = rail;
-  const gitShown = shown.includes("git");
+  // With only the error row on screen, the Git chip is not shown either.
+  const gitShown = shown.includes("git") && !rail.project.projectError;
   useEffect(() => setGitInRail(gitShown), [gitShown, setGitInRail]);
   useEffect(() => () => setGitInRail(false), [setGitInRail]);
 
@@ -103,6 +104,16 @@ export default function ContextRail() {
             </button>
           ))}
         </div>
+        {rail.project.refreshError && (
+          <span
+            role="alert"
+            title={rail.project.refreshError}
+            className="shrink-0 flex items-center gap-1 text-[11px] text-danger truncate max-w-[40%]"
+          >
+            <AlertCircle size={11} aria-hidden="true" />
+            Could not refresh the project
+          </span>
+        )}
         {rail.notice && (
           <span role="status" className="shrink-0 text-[11px] text-text-muted truncate max-w-[40%]">
             {rail.notice}

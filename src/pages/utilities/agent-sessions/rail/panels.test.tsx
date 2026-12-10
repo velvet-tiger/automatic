@@ -263,6 +263,12 @@ describe("LoadoutPanel", () => {
 });
 
 describe("failed reads", () => {
+  it("says when the features cannot be read", async () => {
+    await mockRail({ list_features: () => Promise.reject("features db locked") });
+    renderInRail(<FeaturePanel />);
+    expect(await screen.findByText("Could not read the features: features db locked")).toBeInTheDocument();
+  });
+
   it("says when the notes or the memories cannot be read", async () => {
     await mockRail({
       get_project_docs: () => Promise.reject("docs.json is damaged"),

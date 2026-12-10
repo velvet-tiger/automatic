@@ -86,16 +86,24 @@ fn read_project(ident: &str) -> Result<crate::core::Project, String> {
 }
 
 /// The file the session's project lists as docs entry `doc_key`, resolved by
-/// [`resolve_project_doc`]. Reads `docs.json` again here, so the page only
-/// names the entry. Reads files; changes nothing.
-pub fn session_project_doc(record: &SessionRecord, project: &str, doc_key: &str) -> Result<PathBuf, String> {
+/// [`resolve_project_doc`], with the canonical project folder it was resolved
+/// in. The send resolves it again in that folder. Reads `docs.json` again
+/// here, so the page only names the entry. Reads files; changes nothing.
+pub fn session_project_doc(
+    record: &SessionRecord,
+    project: &str,
+    doc_key: &str,
+) -> Result<(PathBuf, PathBuf), String> {
     let ident = check_session_project(record, project)?;
     let project = read_project(&ident)?;
     let docs = crate::context::get_project_docs(&project.directory)?;
     let entry = docs
         .get(doc_key)
         .ok_or_else(|| format!("The project has no note or file named '{}'", doc_key))?;
-    resolve_project_doc(Path::new(&project.directory), &entry.path)
+    let root = fs::canonicalize(&project.directory)
+        .map_err(|e| format!("Could not read the project folder {}: {}", project.directory, e))?;
+    let path = resolve_project_doc(&root, &entry.path)?;
+    Ok((path, root))
 }
 
 /// The git state of the worktree Automatic made for this session. Refuses a

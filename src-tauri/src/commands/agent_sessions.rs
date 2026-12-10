@@ -665,6 +665,7 @@ pub async fn agent_session_prompt(
         return Err("The message is empty".into());
     }
     offered.check(&attachments)?;
+    let project_docs = offered.project_doc_roots(&attachments);
     // Checked before copying, so a stopped session leaves no copies behind.
     if !sessions.is_running(&session_id) {
         return Err(format!("No running session '{}'", session_id));
@@ -675,6 +676,8 @@ pub async fn agent_session_prompt(
     // A long transcript and the file copies are read off the main thread.
     let (handover, attachments) = tauri::async_runtime::spawn_blocking(move || {
         let handover = pending_handover(&store, &id)?;
+        // A folder on a rail file's path may have changed since the offer.
+        attachments::recheck_project_docs(&project_docs)?;
         let attachments = attachments::copy_into_session(&root, &id, &attachments)?;
         Ok::<_, String>((handover, attachments))
     })
@@ -721,7 +724,11 @@ pub async fn agent_session_check_attachments(
     attachments: Vec<String>,
 ) -> Result<(), String> {
     offered.check(&attachments)?;
-    tauri::async_runtime::spawn_blocking(move || attachments::check_sources(&attachments))
+    let project_docs = offered.project_doc_roots(&attachments);
+    tauri::async_runtime::spawn_blocking(move || {
+        attachments::recheck_project_docs(&project_docs)?;
+        attachments::check_sources(&attachments)
+    })
         .await
         .map_err(|e| format!("could not check the files: {}", e))?
 }
@@ -750,8 +757,9 @@ pub async fn agent_session_pick_files(app: AppHandle, offered: State<'_, Offered
 /// Attach a file the session's project lists in `.automatic/docs.json`.
 /// The page names the session, the project and the docs entry, never a
 /// path: the entry is read and resolved here, and only a regular file inside
-/// the project folder, reached without links, is offered. Returns the path
-/// to attach to the next message.
+/// the project folder, reached without links, is offered. The send resolves
+/// it again, in case a folder on its path changed. Returns the path to
+/// attach to the next message.
 #[tauri::command]
 pub async fn agent_session_offer_project_doc(
     offered: State<'_, OfferedFiles>,
@@ -760,13 +768,13 @@ pub async fn agent_session_offer_project_doc(
     doc_key: String,
 ) -> Result<String, String> {
     let store = TranscriptStore::default_location()?;
-    let path = tauri::async_runtime::spawn_blocking(move || {
+    let (path, project_root) = tauri::async_runtime::spawn_blocking(move || {
         let record = store.load_record(&session_id)?;
         crate::agent_sessions::rail::session_project_doc(&record, &project, &doc_key)
     })
     .await
     .map_err(|e| format!("could not attach the file: {}", e))??;
-    offered.offer([path.clone()]);
+    offered.offer_project_doc(path.clone(), project_root);
     Ok(path.to_string_lossy().into_owned())
 }
 

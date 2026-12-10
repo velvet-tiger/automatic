@@ -15,10 +15,12 @@ import { parseDriftReport, parseProblemsReport, parseProject } from "./parse";
 export const HEALTH_CHECK_MS = 60_000;
 
 export interface RailProject {
-  /** The project record, or null while it loads or after a failed load. */
+  /** The project record, or null while it loads or after a failed first load. */
   project: Project | null;
-  /** Why the project could not be read. */
+  /** Why the project could not be read, when there is no record to show. */
   projectError: string | null;
+  /** Why the last read failed while an earlier record is still shown. */
+  refreshError: string | null;
   reloadProject: () => Promise<void>;
   /** Every context in the library, for names and descriptions. */
   library: Context[];
@@ -40,6 +42,9 @@ export interface RailProject {
 export function useRailProject(projectKey: string, enabled: boolean): RailProject {
   const [project, setProject] = useState<Project | null>(null);
   const [projectError, setProjectError] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  // Whether a record is on screen, read by the catch below without re-creating reloadProject.
+  const hasProject = useRef(false);
   const [library, setLibrary] = useState<Context[]>([]);
   const [pageCounts, setPageCounts] = useState<Record<string, number>>({});
   const [drift, setDrift] = useState<{ report: DriftReport | null; error: string | null }>({ report: null, error: null });
@@ -63,10 +68,18 @@ export function useRailProject(projectKey: string, enabled: boolean): RailProjec
       const raw = await invoke<string>("read_project", { name: projectKey, includePending: true });
       const parsed = parseProject(raw);
       if (!mounted.current) return;
+      hasProject.current = true;
       setProject(parsed);
       setProjectError(null);
+      setRefreshError(null);
     } catch (e: unknown) {
       if (!mounted.current) return;
+      // A failed refresh keeps the last record, so the rail does not
+      // collapse to the error row on every popover or turn end.
+      if (hasProject.current) {
+        setRefreshError(checkErrorText(e));
+        return;
+      }
       setProject(null);
       setProjectError(checkErrorText(e));
     }
@@ -128,7 +141,7 @@ export function useRailProject(projectKey: string, enabled: boolean): RailProjec
       })
     : [];
 
-  return { project, projectError, reloadProject, library, pageCounts, notices, checkedAt, recheck };
+  return { project, projectError, refreshError, reloadProject, library, pageCounts, notices, checkedAt, recheck };
 }
 
 /** A settled check as a report, or as the reason it failed. A reply `parse` refuses is a failure. */

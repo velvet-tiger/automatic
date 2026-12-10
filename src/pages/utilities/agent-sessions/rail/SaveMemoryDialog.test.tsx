@@ -65,6 +65,20 @@ describe("SaveMemoryDialog replacing", () => {
   });
 });
 
+describe("SaveMemoryDialog without the memories", () => {
+  it("says the key is not checked, lets the user save, and can read them again", async () => {
+    await mockRail({ store_memory: "ok", get_project_memories: () => Promise.reject("store locked") });
+    renderInRail(<SaveMemoryDialog text="A learning" onClose={vi.fn()} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not read the project's memories, so the key is not checked: store locked");
+    const memoryReads = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "get_project_memories").length;
+    const before = memoryReads();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(memoryReads()).toBe(before + 1));
+    fireEvent.click(screen.getByRole("button", { name: "Save memory" }));
+    await waitFor(() => expect(invokeMock.mock.calls.some(([cmd]) => cmd === "store_memory")).toBe(true));
+  });
+});
+
 describe("selectedReplyText", () => {
   it("returns text selected inside one assistant reply only", () => {
     render(

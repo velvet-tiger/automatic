@@ -109,6 +109,39 @@ describe("ContextRail", () => {
     expect(chip("servers")).toBeNull();
   });
 
+  it("shows the Dev servers chip when a server is configured", async () => {
+    await renderRail({
+      list_dev_server_statuses: [
+        { id: "a", project: "App", name: "Vite", package_manager: "npm", script: "dev", subdirectory: "", running: true },
+      ],
+    });
+    await waitFor(() => expect(chip("servers")).toHaveTextContent("Dev servers1"));
+    expect(chip("servers")!.querySelector(".bg-success")).not.toBeNull();
+  });
+
+  it("hides the Dev servers chip when the plugin is off, even with servers", async () => {
+    await renderRail({
+      list_app_plugins: [{ id: "build", enabled: true }, { id: "dev-servers", enabled: false }],
+      list_dev_server_statuses: [
+        { id: "a", project: "App", name: "Vite", package_manager: "npm", script: "dev", subdirectory: "", running: true },
+      ],
+    });
+    expect(chip("servers")).toBeNull();
+    expect(calls("list_dev_server_statuses")).toEqual([]);
+  });
+
+  it("keeps the project on screen when a later read fails", async () => {
+    let fail = false;
+    await renderRail({
+      read_project: () => (fail ? Promise.reject("registry locked") : JSON.stringify(project())),
+    });
+    fail = true;
+    fireEvent.click(chip("memory")!);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not refresh the project");
+    expect(chip("contexts")).not.toBeNull();
+    expect(screen.queryByText(/Could not read the project/)).toBeNull();
+  });
+
   it("shows the Dev servers chip with a red dot when a server failed", async () => {
     await renderRail({
       list_dev_server_statuses: [

@@ -11,7 +11,9 @@ import { loadedValue } from "./useRailSources";
  * Save text selected in the conversation as a project memory. The key is
  * suggested from the text and both can be edited. The memory records the
  * session it came from as its source. `store_memory` replaces a memory with
- * the same key, so the dialog asks first when the key is taken.
+ * the same key, so the dialog asks first when the key is taken. When the
+ * memories cannot be read, it says so, offers to read them again, and lets
+ * the user save without that check.
  */
 export function SaveMemoryDialog({ text, onClose }: { text: string; onClose: () => void }) {
   const rail = useRail();
@@ -22,6 +24,8 @@ export function SaveMemoryDialog({ text, onClose }: { text: string; onClose: () 
   const [error, setError] = useState<string | null>(null);
   const memories = loadedValue(rail.memories);
   const existing = memories?.[key.trim()] ?? null;
+  const checking = rail.memories.status === "loading";
+  const readError = rail.memories.status === "failed" ? rail.memories.error : null;
 
   useEffect(() => {
     const closeOnEscape = (e: KeyboardEvent) => {
@@ -34,7 +38,7 @@ export function SaveMemoryDialog({ text, onClose }: { text: string; onClose: () 
   const save = async () => {
     const k = key.trim();
     const v = value.trim();
-    if (k === "" || v === "" || memories === null) return;
+    if (k === "" || v === "" || checking) return;
     setSaving(true);
     setError(null);
     try {
@@ -91,7 +95,17 @@ export function SaveMemoryDialog({ text, onClose }: { text: string; onClose: () 
             <p role="alert" className="rounded-md border border-warning/35 bg-warning/10 px-3 py-2 text-[11px] text-warning break-words">
               A memory with this key exists. Saving replaces it: {existing.value}
             </p>
-          ) : memories === null ? (
+          ) : readError !== null ? (
+            <p role="alert" className="flex items-start gap-2 rounded-md border border-warning/35 bg-warning/10 px-3 py-2 text-[11px] text-warning">
+              <span className="flex-1 break-words">
+                Could not read the project's memories, so the key is not checked: {readError}. Saving replaces a memory with
+                the same key.
+              </span>
+              <button type="button" onClick={() => void rail.reloadMemories()} className="shrink-0 underline hover:text-text-base">
+                Try again
+              </button>
+            </p>
+          ) : checking ? (
             <p className="text-[11px] text-text-muted">Reading the project's memories, to check the key is free.</p>
           ) : (
             <p className="text-[11px] text-text-muted">Agents read project memories through the Automatic MCP server.</p>
@@ -114,7 +128,7 @@ export function SaveMemoryDialog({ text, onClose }: { text: string; onClose: () 
           <button
             type="button"
             onClick={() => void save()}
-            disabled={saving || memories === null || key.trim() === "" || value.trim() === ""}
+            disabled={saving || checking || key.trim() === "" || value.trim() === ""}
             className="px-3 py-1.5 rounded-md bg-brand hover:bg-brand-hover text-[12px] text-white transition-colors disabled:opacity-40"
           >
             {saving ? "Saving" : existing ? "Replace memory" : "Save memory"}
