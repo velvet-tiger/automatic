@@ -63,8 +63,19 @@ const PROJECT_EVENTS = ["project-added", "project-updated", "project-removed"] a
  * CLIs the first time `active` is true, not at app start. It reads the
  * projects each time `active` turns true, and again when a project page
  * reports a change.
+ *
+ * `carriedProject` is a project picked in another section, such as the
+ * project open on the Projects page. While the Workspace is active, the
+ * project column selects it, which also counts as a pick here. A project
+ * the column does not list (no folder and no sessions) shows All projects.
+ * `onProjectPicked` hears every project picked here, never "All projects".
  */
-export function AgentSessionsProvider({ active, children }: { active: boolean; children: ReactNode }) {
+export function AgentSessionsProvider({ active, carriedProject = null, onProjectPicked, children }: {
+  active: boolean;
+  carriedProject?: string | null;
+  onProjectPicked?: (key: string) => void;
+  children: ReactNode;
+}) {
   const [agents, setAgents] = useState<AgentSetup[]>([]);
   const [projects, setProjects] = useState<ProjectOption[]>([]);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
@@ -72,7 +83,7 @@ export function AgentSessionsProvider({ active, children }: { active: boolean; c
   const [error, setError] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
-  const [projectFilter, setProjectFilter] = useState<string | null>(null);
+  const [projectFilter, setFilter] = useState<string | null>(null);
   // The listener reads the open session id without re-subscribing.
   const openId = useRef<string | null>(null);
 
@@ -124,6 +135,23 @@ export function AgentSessionsProvider({ active, children }: { active: boolean; c
       for (const name of PROJECT_EVENTS) window.removeEventListener(name, handler);
     };
   }, [loaded, refreshProjects]);
+
+  const setProjectFilter = useCallback(
+    (key: string | null) => {
+      setFilter(key);
+      if (key !== null) onProjectPicked?.(key);
+    },
+    [onProjectPicked],
+  );
+
+  // Take over a project picked in another section.
+  useEffect(() => {
+    if (!active || carriedProject === null) return;
+    const listed = projects.some((p) => p.key === carriedProject) || sessions.some((s) => s.project === carriedProject);
+    if (listed) setProjectFilter(carriedProject);
+    // Not listed, or not loaded yet: a later run selects it once it is.
+    else setFilter(null);
+  }, [active, carriedProject, projects, sessions, setProjectFilter]);
 
   useEffect(() => {
     let subscribed = true;

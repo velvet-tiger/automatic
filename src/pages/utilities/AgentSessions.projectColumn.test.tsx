@@ -38,7 +38,10 @@ const running = (id: string, project: string, activity: SessionSummary["activity
 
 const DEFAULT_SESSIONS = [session("s1", "key-app", "App work"), session("s2", "key-api", "Api work")];
 
-function setup(sessions: SessionSummary[] = DEFAULT_SESSIONS) {
+function setup(
+  sessions: SessionSummary[] = DEFAULT_SESSIONS,
+  carry: { carriedProject?: string | null; onProjectPicked?: (key: string) => void } = {},
+) {
   mockInvoke({
     agent_session_list_agents: [claude],
     agent_session_models: [],
@@ -47,12 +50,13 @@ function setup(sessions: SessionSummary[] = DEFAULT_SESSIONS) {
       { name: "App", local_key: "key-app", directory: "/work/app" },
       { name: "Api", local_key: "key-api", directory: "/work/api" },
       { name: "Docs", local_key: "key-docs", directory: "/work/docs" },
+      { name: "Notes", local_key: "key-notes", directory: "" },
     ],
     list_groups: ["Backend"],
     read_group: JSON.stringify({ name: "Backend", projects: ["key-api"] }),
   });
   render(
-    <AgentSessionsProvider active>
+    <AgentSessionsProvider active {...carry}>
       <nav aria-label="Projects">
         <ProjectColumn onShowSessions={() => {}} />
       </nav>
@@ -99,6 +103,32 @@ describe("Workspace project column", () => {
     fireEvent.click(projectsNav().getByRole("button", { name: /All projects/ }));
     expect(sessionsNav().getByRole("button", { name: /Api work/ })).toBeTruthy();
     expect(sessionsNav().getByRole("button", { name: /App work/ })).toBeTruthy();
+  });
+
+  it("selects a project carried over from the Projects page, and reports it as picked", async () => {
+    const picked: string[] = [];
+    setup(DEFAULT_SESSIONS, { carriedProject: "key-api", onProjectPicked: (key) => picked.push(key) });
+    await waitFor(() =>
+      expect(projectsNav().getByRole("button", { name: /^Api/ }).getAttribute("aria-pressed")).toBe("true"),
+    );
+    expect(sessionsNav().queryByRole("button", { name: /App work/ })).toBeNull();
+    expect(picked).toContain("key-api");
+  });
+
+  it("shows All projects for a carried project the column does not list", async () => {
+    const picked: string[] = [];
+    setup(DEFAULT_SESSIONS, { carriedProject: "key-notes", onProjectPicked: (key) => picked.push(key) });
+    await sessionsNav().findByRole("button", { name: /Api work/ });
+    expect(projectsNav().getByRole("button", { name: /All projects/ }).getAttribute("aria-pressed")).toBe("true");
+    expect(picked).toEqual([]);
+  });
+
+  it("reports projects picked in the column, but not All projects", async () => {
+    const picked: string[] = [];
+    setup(DEFAULT_SESSIONS, { onProjectPicked: (key) => picked.push(key) });
+    fireEvent.click(await projectsNav().findByRole("button", { name: /^Docs/ }));
+    fireEvent.click(projectsNav().getByRole("button", { name: /All projects/ }));
+    expect(picked).toEqual(["key-docs"]);
   });
 
   it("makes the selected project the new session's project", async () => {

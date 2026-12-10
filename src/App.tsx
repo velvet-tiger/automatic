@@ -64,6 +64,7 @@ import { useAgentSessionsEnabled } from "./lib/agentSessionsSetting";
 import { migrateSavedSection, migrateSavedTab, migrateSidebarStates } from "./lib/savedNavigation";
 import { clampProjectWidth, clampSidebarWidth } from "./lib/sessionColumns";
 import { useSessionColumnWidths } from "./lib/useSessionColumnWidths";
+import { projectForWorkspace, projectToReopen, type PickedProject } from "./lib/sharedProjectSelection";
 import { DEFAULT_TAB, SECTION_LABELS, knownTabs, sectionForTab, shownSections, type Section } from "./lib/sections";
 import CloudSync from "./pages/CloudSync";
 import graphLogo from "../logos/graph_5.svg";
@@ -236,6 +237,27 @@ function App() {
   // Holds the project's local_key; names are display-only.
   const [activeProjectKey, setActiveProjectKey] = useState<string | null>(null);
 
+  // ── Project shared between Projects and Workspace ──────────────────────────
+  // The last project picked in either section, and which section picked it.
+  // The other section selects it when the user switches over. Clearing a
+  // selection (the project list, or "All projects") is not shared, so the
+  // other section keeps its last project.
+  const [lastPickedProject, setLastPickedProject] = useState<PickedProject | null>(null);
+  const lastPickedProjectRef = useRef(lastPickedProject);
+  lastPickedProjectRef.current = lastPickedProject;
+  /** The project last open on the Projects page, or null for its list. Kept after the page unmounts. */
+  const projectsPageKeyRef = useRef<string | null>(null);
+
+  const handleProjectsPageProject = useCallback((key: string | null) => {
+    setActiveProjectKey(key);
+    projectsPageKeyRef.current = key;
+    if (key !== null) setLastPickedProject({ key, from: "projects" });
+  }, []);
+
+  const handleWorkspaceProjectPicked = useCallback((key: string) => {
+    setLastPickedProject({ key, from: "sessions" });
+  }, []);
+
   // ── Pending navigation state ─────────────────────────────────────────────
   /** local_key (or, for an orphan row, the name) of the project to open. */
   const [pendingProjectKey, setPendingProjectKey] = useState<string | null>(null);
@@ -360,12 +382,27 @@ function App() {
     if (activeTab === "agent-sessions") setActiveTab("projects");
   }, [agentSessionsEnabled, activeSection, activeTab]);
 
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+
+  /**
+   * The Projects page unmounts when the user leaves it. On the way back it
+   * reopens a project: the one last picked in Workspace if that is newer,
+   * otherwise its own last one. A project a caller already asked to open wins.
+   */
+  const reopenProjectOnEntry = useCallback((tabId: string) => {
+    if (tabId !== "projects" || activeTabRef.current === "projects") return;
+    const key = projectToReopen(lastPickedProjectRef.current, projectsPageKeyRef.current);
+    if (key !== null) setPendingProjectKey((pending) => pending ?? key);
+  }, []);
+
   // ── Section-aware tab setter ─────────────────────────────────────────────
   const setActiveTabWithSection = useCallback((tabId: string) => {
+    reopenProjectOnEntry(tabId);
     const section = sectionForTab(tabId);
     setActiveSection(section);
     setActiveTab(tabId);
-  }, []);
+  }, [reopenProjectOnEntry]);
 
   // ── Navigation helpers ───────────────────────────────────────────────────
   /**
@@ -463,6 +500,7 @@ function App() {
     if (activeTab === id && REFRESHABLE_TABS[id]) {
       REFRESHABLE_TABS[id]!();
     }
+    reopenProjectOnEntry(id);
     setActiveTab(id);
     trackNavigation(id);
   };
@@ -476,6 +514,7 @@ function App() {
       REFRESHABLE_TABS[tab]?.();
       return;
     }
+    reopenProjectOnEntry(tab);
     setActiveSection(section);
     setActiveTab(tab);
     trackNavigation(tab);
@@ -524,7 +563,11 @@ function App() {
     <UpdateProvider>
     <TaskLogProvider>
     <ProfileProvider>
-    <AgentSessionsProvider active={agentSessionsEnabled === true && activeSection === "sessions" && activeTab === "agent-sessions"}>
+    <AgentSessionsProvider
+      active={agentSessionsEnabled === true && activeSection === "sessions" && activeTab === "agent-sessions"}
+      carriedProject={projectForWorkspace(lastPickedProject)}
+      onProjectPicked={handleWorkspaceProjectPicked}
+    >
     <AnalyticsBootstrap />
     <Snowfall />
     <NewSessionShortcut
@@ -800,7 +843,7 @@ function App() {
                 initialCreateWithTemplate={pendingCreateWithTemplate}
                 onInitialCreateWithTemplateConsumed={() => setPendingCreateWithTemplate(null)}
                 filterGroup={activeGroupFilter}
-                onActiveProjectChange={setActiveProjectKey}
+                onActiveProjectChange={handleProjectsPageProject}
               />
             </div>
           )}
