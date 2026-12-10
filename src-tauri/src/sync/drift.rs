@@ -42,6 +42,10 @@ pub enum ProjectProblemKind {
     /// Claude Code blocks edits outside the working folder, and folders this
     /// project should be able to edit are listed nowhere it honours.
     WritableFoldersBlocked,
+    /// Junie reads every markdown file in `.agents/` and its subfolders,
+    /// except `skills/`, as a sub-agent.  The project's commands live in
+    /// `.agents/commands/`, so Junie lists each one as a sub-agent.
+    JunieCommandsAsSubagents,
 }
 
 /// A single actionable problem in a project's configuration.
@@ -113,6 +117,7 @@ pub fn check_project_problems(project: &Project) -> Result<ProjectProblemsReport
         let dir = PathBuf::from(&project.directory);
         if dir.exists() {
             problems.extend(user_scope_conflict_problem(project));
+            problems.extend(junie_commands_as_subagents_problem(project));
             if project.mode == ProjectMode::Silent {
                 problems.extend(silent_stale_root_mcp_problem(project, &dir));
             }
@@ -452,6 +457,47 @@ fn project_client_secret_notes(
             )
         })
         .collect()
+}
+
+const JUNIE_SUBAGENTS_DOCS_URL: &str = "https://junie.jetbrains.com/docs/junie-cli-subagents.html";
+
+/// Junie CLI loads every `.md` file in `<project>/.agents/` and its immediate
+/// subfolders as a sub-agent, skipping only `skills/` (VEL-479).  Sync writes
+/// the project's commands to `.agents/commands/` and an index to
+/// `.agents/commands-index.md`, so with Junie on, each command and the index
+/// show up as Junie sub-agents, and Junie may hand tasks to them.
+fn junie_commands_as_subagents_problem(project: &Project) -> Option<ProjectProblem> {
+    let junie = agent::from_id("junie")?;
+    if !project.agents.iter().any(|id| id == junie.id()) {
+        return None;
+    }
+    let mut commands: Vec<String> = project.user_commands.clone();
+    if let Some(custom) = &project.custom_commands {
+        commands.extend(custom.iter().map(|command| command.name.clone()));
+    }
+    commands.sort_by_key(|name| name.to_lowercase());
+    commands.dedup();
+    if commands.is_empty() {
+        return None;
+    }
+    let label = junie.label();
+    Some(ProjectProblem {
+        kind: ProjectProblemKind::JunieCommandsAsSubagents,
+        title: "Junie loads commands as sub-agents".to_string(),
+        description: format!(
+            "{label} reads every markdown file in `.agents/` as a sub-agent, except files in `.agents/skills/`. \
+             This project's commands are written to `.agents/commands/`, so {label} lists each command, \
+             and the commands index, as a sub-agent and may hand tasks to them."
+        ),
+        solution: vec![
+            "Remove the commands from this project if you do not need them.".to_string(),
+            format!("Or remove {label} from this project's agents."),
+            format!("Or keep both, and do not pick these entries when {label} offers sub-agents."),
+        ],
+        reference_url: Some(JUNIE_SUBAGENTS_DOCS_URL.to_string()),
+        agents: vec![label.to_string()],
+        resources: commands,
+    })
 }
 
 fn agent_sync_limits_problem(warnings: Vec<String>) -> Option<ProjectProblem> {
@@ -4154,6 +4200,79 @@ mod tests {
         assert!(report.has_problems, "expected a user-scope conflict for github");
         assert_eq!(report.problems.len(), 1);
         assert_eq!(report.problems[0].resources, vec!["github".to_string()]);
+    }
+
+    fn junie_problem(report: &ProjectProblemsReport) -> Option<&ProjectProblem> {
+        report
+            .problems
+            .iter()
+            .find(|p| p.kind == ProjectProblemKind::JunieCommandsAsSubagents)
+    }
+
+    /// VEL-479: Junie reads `.agents/commands/*.md` and
+    /// `.agents/commands-index.md` as sub-agents, so a project with Junie and
+    /// commands gets a warning that names each command.
+    #[test]
+    fn check_project_problems_warns_when_junie_and_commands_are_both_on() {
+        use crate::core::{with_test_home, CustomCommand, Project};
+
+        let home = tempdir().expect("home tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        let project = Project {
+            name: "junie".to_string(),
+            directory: project_dir.path().to_string_lossy().to_string(),
+            agents: vec!["junie".to_string()],
+            user_commands: vec!["review".to_string()],
+            custom_commands: Some(vec![CustomCommand {
+                name: "deploy".to_string(),
+                content: "---\ndescription: Deploy\n---\nDeploy it.".to_string(),
+            }]),
+            ..Default::default()
+        };
+
+        let report = with_test_home(home.path().to_path_buf(), || {
+            check_project_problems(&project).expect("problems check should succeed")
+        });
+
+        let problem = junie_problem(&report).expect("expected the Junie commands warning");
+        assert!(report.has_problems);
+        assert_eq!(problem.resources, vec!["deploy".to_string(), "review".to_string()]);
+        assert_eq!(problem.agents, vec!["Junie (Beta)".to_string()]);
+        assert!(problem.reference_url.is_some());
+    }
+
+    /// Junie without commands, or commands without Junie, is fine.
+    #[test]
+    fn check_project_problems_skips_junie_warning_without_both() {
+        use crate::core::{with_test_home, Project};
+
+        let home = tempdir().expect("home tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        let directory = project_dir.path().to_string_lossy().to_string();
+        let junie_only = Project {
+            name: "junie-only".to_string(),
+            directory: directory.clone(),
+            agents: vec!["junie".to_string()],
+            ..Default::default()
+        };
+        let commands_only = Project {
+            name: "commands-only".to_string(),
+            directory,
+            agents: vec!["claude".to_string()],
+            user_commands: vec!["review".to_string()],
+            ..Default::default()
+        };
+
+        with_test_home(home.path().to_path_buf(), || {
+            for project in [&junie_only, &commands_only] {
+                let report = check_project_problems(project).expect("problems check should succeed");
+                assert!(
+                    junie_problem(&report).is_none(),
+                    "{} should not get the Junie commands warning",
+                    project.name
+                );
+            }
+        });
     }
 
     /// A registry config the sync guard blocks is left out of the agent file,
