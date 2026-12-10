@@ -21,7 +21,8 @@
     "@tauri-apps/plugin-updater": "^2.10.0",
     "lucide-react": "^0.575.0",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "shiki": "^4.6.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.2.0",

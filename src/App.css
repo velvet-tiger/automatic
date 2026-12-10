@@ -828,3 +828,39 @@ body {
   --chart-commands: #7a7a7a;
   --chart-hooks: #8a8a8a;
 }
+
+/* Syntax colours for code blocks (src/lib/codeHighlighter.ts). Dark themes
+   use the :root set. Each colour keeps 4.5:1 or better against --bg-input. */
+:root {
+  --shiki-foreground: var(--text-base);
+  --shiki-background: transparent;
+  --shiki-token-keyword: #ff7b9c;
+  --shiki-token-constant: #79c0ff;
+  --shiki-token-string: #a5d6a7;
+  --shiki-token-string-expression: #a5d6a7;
+  --shiki-token-comment: #8b949e;
+  --shiki-token-function: #d2a8ff;
+  --shiki-token-parameter: #ffb86c;
+  --shiki-token-punctuation: var(--text-muted);
+  --shiki-token-link: #79c0ff;
+  --shiki-token-inserted: #56d364;
+  --shiki-token-deleted: #ff7b72;
+  --shiki-token-changed: #e3b341;
+}
+
+[data-theme="light"],
+[data-theme="arctic-light"],
+[data-theme="corporate-light"],
+[data-theme="accessible"] {
+  --shiki-token-keyword: #a3277d;
+  --shiki-token-constant: #0b5cad;
+  --shiki-token-string: #1f6f3a;
+  --shiki-token-string-expression: #1f6f3a;
+  --shiki-token-comment: #5f6b76;
+  --shiki-token-function: #6639ba;
+  --shiki-token-parameter: #9a4a00;
+  --shiki-token-link: #0b5cad;
+  --shiki-token-inserted: #116329;
+  --shiki-token-deleted: #b42318;
+  --shiki-token-changed: #8a5a00;
+}
