@@ -73,3 +73,28 @@ describe("downloadFileName", () => {
     expect(downloadFileName("cobol")).toBe("snippet.txt");
   });
 });
+
+describe("MarkdownPreview syntax highlighting", () => {
+  it("colours a fenced block once the highlighter loads", async () => {
+    const { container } = render(<MarkdownPreview content={'```ts\nconst a = "<b>hi</b>";\n```'} />);
+
+    await vi.waitFor(() => expect(container.querySelector("pre span[style]")).not.toBeNull());
+    const keyword = Array.from(container.querySelectorAll<HTMLSpanElement>("pre span")).find((s) => s.textContent === "const");
+    expect(keyword?.style.color).toBe("var(--shiki-token-keyword)");
+  });
+
+  it("shows HTML in code as text, never as markup", async () => {
+    const { container } = render(<MarkdownPreview content={'```html\n<b onclick="x()">hi</b>\n```'} codeBlockActions />);
+
+    await vi.waitFor(() => expect(container.querySelector("pre span[style]")).not.toBeNull());
+    expect(container.querySelector("pre b")).toBeNull();
+    expect(container.querySelector("pre")?.textContent).toBe('<b onclick="x()">hi</b>');
+  });
+
+  it("leaves an unknown language as plain text", () => {
+    const { container } = render(<MarkdownPreview content={"```cobol\nDISPLAY 'HI'.\n```"} />);
+
+    expect(container.querySelector("pre")?.textContent).toContain("DISPLAY 'HI'.");
+    expect(container.querySelector("pre span[style]")).toBeNull();
+  });
+});

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, Copy, Download } from "lucide-react";
+import { HighlightedCode } from "./HighlightedCode";
 
 // ── Shared markdown renderer ──────────────────────────────────────────────────
 // Renders a markdown string as styled React elements.
@@ -63,7 +64,7 @@ export function MarkdownPreview({
         ) : (
           <pre key={k++} className="mt-2 mb-4 bg-bg-input border border-border-strong/40 rounded-md px-4 py-3 font-mono text-[11px] text-text-base leading-relaxed overflow-x-auto whitespace-pre">
             {lang && <span className="block text-[10px] text-text-muted mb-2 uppercase tracking-wider">{lang}</span>}
-            {codeLines.join("\n")}
+            <HighlightedCode code={codeLines.join("\n")} lang={lang} />
           </pre>
         )
       );
@@ -230,7 +231,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
       </div>
       {state.kind === "error" && <p className="px-4 pt-1 text-[11px] text-danger break-words">{state.message}</p>}
       <pre className="px-4 pt-2 pb-3 font-mono text-[11px] text-text-base leading-relaxed overflow-x-auto whitespace-pre">
-        {code}
+        <HighlightedCode code={code} lang={lang} />
       </pre>
     </div>
   );
