@@ -1,9 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Snowflake } from "lucide-react";
 import { getStoredTheme, isChristmasTheme, onThemeChanged, type Theme } from "../lib/theme";
 
 /** How long the snow lasts. The last second fades out (see `.snowfall` in App.css). */
 export const SNOWFALL_DURATION_MS = 10_000;
 const FLAKE_COUNT = 60;
+const SNOWFALL_REQUESTED_EVENT = "automatic:snowfall";
+
+/** Ask the mounted `Snowfall` to start, or restart, the snow. Ignored outside the Christmas themes. */
+export function requestSnowfall(): void {
+  window.dispatchEvent(new Event(SNOWFALL_REQUESTED_EVENT));
+}
 
 interface Flake {
   left: number; // % of the window width
@@ -36,6 +43,8 @@ function prefersReducedMotion(): boolean {
  * It listens for theme changes the user makes. It does not run at startup, when
  * moving between the two Christmas themes, or when the OS asks for reduced
  * motion. Leaving the Christmas themes stops it. The overlay ignores the pointer.
+ * `requestSnowfall()` starts it on demand while a Christmas theme is active. That
+ * path ignores reduced motion, because the user asked for the snow.
  */
 export function Snowfall() {
   // 0 means no snow. Each new run gets a new number, which restarts the timer and the flakes.
@@ -55,6 +64,14 @@ export function Snowfall() {
       }),
     [],
   );
+
+  useEffect(() => {
+    const handler = () => {
+      if (isChristmasTheme(previous.current)) setRun((r) => r + 1);
+    };
+    window.addEventListener(SNOWFALL_REQUESTED_EVENT, handler);
+    return () => window.removeEventListener(SNOWFALL_REQUESTED_EVENT, handler);
+  }, []);
 
   useEffect(() => {
     if (run === 0) return;
@@ -83,5 +100,28 @@ export function Snowfall() {
         />
       ))}
     </div>
+  );
+}
+
+/**
+ * Title-bar button that makes it snow again. It renders only while a Christmas
+ * theme is active, and follows theme changes made through `setStoredTheme`.
+ */
+export function SnowButton() {
+  const [christmas, setChristmas] = useState(() => isChristmasTheme(getStoredTheme()));
+
+  useEffect(() => onThemeChanged((theme) => setChristmas(isChristmasTheme(theme))), []);
+
+  if (!christmas) return null;
+
+  return (
+    <button
+      onClick={requestSnowfall}
+      className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base transition-colors"
+      aria-label="Let it snow"
+      title="Let it snow"
+    >
+      <Snowflake size={14} />
+    </button>
   );
 }
