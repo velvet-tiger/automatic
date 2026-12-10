@@ -18,6 +18,7 @@ import {
   startingChoice,
   sendPrompt,
   PROMPT_PENDING_NOTICE,
+  resolveStart,
   settingFiles,
   settingsDefaultChoice,
   settingLabel,
@@ -36,7 +37,9 @@ import {
   type SessionRepositories,
   type SessionWorktree,
   type SettingTone,
+  type StartLayer,
 } from "../../../lib/agentSessions";
+import { useSessionDefaults } from "../../../lib/sessionDefaultsSetting";
 import ModelPicker from "./ModelPicker";
 import { addAttachments, type ComposerAttachment } from "./attachments";
 import Composer, { DropOverlay, FooterSelect } from "./Composer";
@@ -80,7 +83,10 @@ export interface ProjectOption {
  * each model keeps its own effort there. Until the agent's model list
  * arrives, and if it cannot be read, both stay on the CLI's default. The
  * permission mode starts as the last one picked in the project, or Ask.
- * Allow all is never carried over. With no model or effort chosen, the
+ * Allow all is never carried over. Where the project has no last pick, the
+ * agent, model, effort, mode and Where start from the new session defaults
+ * in Settings > Workspace. Those load after the screen opens, so a value the
+ * user already changed here is kept. With no model or effort chosen, the
  * footer names the ones the CLI will use, where its settings, its model list
  * or the last session in the project tell.
  *
@@ -111,7 +117,13 @@ export default function NewSession({
   /** The session started. `sendError` says why its first message failed, if it did. */
   onStarted: (sessionId: string, sendError: string | null) => void;
 }) {
-  const [agent, setAgent] = useState<AgentId>("claude");
+  const savedDefaults = useSessionDefaults();
+  /** The layers after the project's last pick. A project's own defaults will go first. */
+  const fallbacks: StartLayer[] = savedDefaults ? [savedDefaults] : [];
+  const startDefaults = resolveStart(fallbacks);
+  /** The agent picked in this chat. Null: the default. */
+  const [pickedAgent, setAgent] = useState<AgentId | null>(null);
+  const agent = pickedAgent ?? startDefaults.agent;
   const [project, setProject] = useState("");
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
@@ -126,8 +138,11 @@ export default function NewSession({
   const [choices, setChoices] = useState<Record<string, ModelChoice>>({});
   /** Modes picked in this chat, by project. Missing: the project's saved mode. */
   const [modes, setModes] = useState<Record<string, PermissionMode>>({});
-  const [where, setWhere] = useState<Where>("project");
-  const [branch, setBranch] = useState("");
+  /** Where picked in this chat. Null: the default. */
+  const [pickedWhere, setWhere] = useState<Where | null>(null);
+  const where: Where = pickedWhere ?? (startDefaults.worktree ? "worktree" : "project");
+  // Named up front, so a chat that starts in a worktree has a branch.
+  const [branch, setBranch] = useState(() => defaultWorktreeBranch());
   /** The worktree made for this chat, once made. */
   const [worktree, setWorktree] = useState<SessionWorktree | null>(null);
   /** What the agent's settings name for the project, by project and agent. */
@@ -166,10 +181,13 @@ export default function NewSession({
   const chosenProject = (projects.some((p) => p.key === project) ? project : "") || projects[0]?.key || "";
   // Each project keeps its own model and per-model efforts for each agent.
   const choiceKey = JSON.stringify([chosenProject, agent]);
-  const choice = fitChoice(choices[choiceKey] ?? startingChoice(chosenProject, agent, agentModels), agentModels);
+  const choice = fitChoice(
+    choices[choiceKey] ?? startingChoice(chosenProject, agent, agentModels, fallbacks),
+    agentModels,
+  );
   const choose = (next: ModelChoice) => {
     // A new model starts at the effort it last used in this project.
-    const picked = next.model === choice.model ? next : choiceForModel(chosenProject, agent, next.model, agentModels);
+    const picked = next.model === choice.model ? next : choiceForModel(chosenProject, agent, next.model, agentModels, fallbacks);
     const fitted = fitChoice(picked, agentModels);
     setChoices((c) => ({ ...c, [choiceKey]: fitted }));
     saveModel(chosenProject, agent, fitted.model);
@@ -198,7 +216,7 @@ export default function NewSession({
     choice.model,
   );
 
-  const mode = modes[chosenProject] ?? savedMode(chosenProject);
+  const mode = modes[chosenProject] ?? savedMode(chosenProject, fallbacks);
   const pickMode = (next: PermissionMode) => {
     setModes((m) => ({ ...m, [chosenProject]: next }));
     saveMode(chosenProject, next);

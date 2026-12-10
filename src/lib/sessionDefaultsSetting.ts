@@ -1,0 +1,75 @@
+/**
+ * New session defaults: what a new agent chat starts with when its project
+ * has no last pick. Set in Settings > Workspace.
+ *
+ * The value lives in settings.json as `agent_session_defaults`. A module
+ * store shares it, so a change in Settings reaches an open new-session
+ * screen at once. Until it is read it is null, so callers can tell "not
+ * loaded yet" from the defaults themselves.
+ */
+
+import { useEffect, useSyncExternalStore } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { parseSessionDefaults, type SessionDefaults } from "./agentSessions";
+
+const FIELD = "agent_session_defaults";
+
+let defaults: SessionDefaults | null = null;
+/** The running read, so several screens share one. */
+let loading: Promise<void> | null = null;
+const subscribers = new Set<() => void>();
+
+function notify(): void {
+  for (const callback of subscribers) callback();
+}
+
+function subscribe(callback: () => void): () => void {
+  subscribers.add(callback);
+  return () => subscribers.delete(callback);
+}
+
+/** Read the defaults from settings.json and tell every subscriber. Throws when the read fails. */
+export async function loadSessionDefaults(): Promise<void> {
+  const settings = await invoke<Record<string, unknown>>("read_settings");
+  defaults = parseSessionDefaults(settings[FIELD]);
+  notify();
+}
+
+/**
+ * Save `next`. Reads the current settings first, so every other setting is
+ * written back unchanged. Allow all is never saved. Throws when the save
+ * fails, and the shared value stays as it was.
+ */
+export async function saveSessionDefaults(next: SessionDefaults): Promise<void> {
+  const safe: SessionDefaults = next.permission_mode === "allowAll" ? { ...next, permission_mode: "ask" } : next;
+  const current = await invoke<Record<string, unknown>>("read_settings");
+  await invoke("write_settings", { settings: { ...current, [FIELD]: safe } });
+  defaults = safe;
+  notify();
+}
+
+/**
+ * The saved defaults, or null until they are read. The first caller starts
+ * the read. A read that fails is logged and leaves null, so new chats use
+ * the built-in fallbacks.
+ */
+export function useSessionDefaults(): SessionDefaults | null {
+  useEffect(() => {
+    if (defaults !== null || loading !== null) return;
+    loading = loadSessionDefaults()
+      .catch((e: unknown) => {
+        console.warn("[sessionDefaults] could not read the new session defaults:", e);
+      })
+      .finally(() => {
+        loading = null;
+      });
+  }, []);
+  return useSyncExternalStore(subscribe, () => defaults, () => null);
+}
+
+/** Test hook: forget the loaded value. */
+export function resetSessionDefaultsForTests(): void {
+  defaults = null;
+  loading = null;
+  notify();
+}

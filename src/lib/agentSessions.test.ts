@@ -62,6 +62,11 @@ import {
   type SessionView,
   type TranscriptEntry,
   cliDefaultChoice,
+  FALLBACK_SESSION_DEFAULTS,
+  lastPickLayer,
+  parseSessionDefaults,
+  resolveStart,
+  type SessionDefaults,
 } from "./agentSessions";
 
 function replay(events: SessionEvent[], start: SessionView = EMPTY_SESSION): SessionView {
@@ -848,5 +853,118 @@ describe("the CLI's default choice", () => {
 
   it("takes the default effort of the chosen model", () => {
     expect(cliDefaultChoice([sol, astra], none, null, "astra")).toEqual({ model: "sol", effort: "high" });
+  });
+});
+
+describe("new session defaults", () => {
+  beforeEach(() => localStorage.clear());
+
+  const opus: ModelOption = { id: "opus", label: "Opus", efforts: ["low", "high"], isDefault: false, defaultEffort: null };
+  const haiku: ModelOption = { id: "haiku", label: "Haiku", efforts: ["low", "high"], isDefault: false, defaultEffort: null };
+  const models = [opus, haiku];
+  const global: SessionDefaults = {
+    agent: "codex",
+    claude: { model: "opus", effort: "high" },
+    codex: { model: "gpt", effort: null },
+    permission_mode: "plan",
+    worktree: true,
+  };
+
+  it("falls back to the CLI's default, Ask, Claude Code and the project folder", () => {
+    expect(resolveStart([])).toEqual(FALLBACK_SESSION_DEFAULTS);
+    expect(resolveStart([{}, {}])).toEqual(FALLBACK_SESSION_DEFAULTS);
+  });
+
+  it("takes each value from the first layer that sets it", () => {
+    const resolved = resolveStart([{ permission_mode: "acceptEdits", claude: { model: "haiku" } }, global]);
+    expect(resolved.permission_mode).toBe("acceptEdits");
+    expect(resolved.agent).toBe("codex");
+    expect(resolved.worktree).toBe(true);
+    expect(resolved.claude.model).toBe("haiku");
+    expect(resolved.codex).toEqual({ model: "gpt", effort: null });
+  });
+
+  it("lets a layer between the last pick and the global default take over", () => {
+    const project = { claude: { model: "haiku", effort: "low" }, worktree: false };
+    const resolved = resolveStart([{}, project, global]);
+    expect(resolved.claude).toEqual({ model: "haiku", effort: "low" });
+    expect(resolved.worktree).toBe(false);
+    expect(resolved.agent).toBe("codex");
+  });
+
+  it("keeps an effort with its own model", () => {
+    // The last pick names Haiku with no effort: Opus's high must not carry over.
+    expect(resolveStart([{ claude: { model: "haiku" } }, global]).claude).toEqual({ model: "haiku", effort: null });
+    // The same model in a later layer gives its effort.
+    expect(resolveStart([{ claude: { model: "opus" } }, global]).claude).toEqual({ model: "opus", effort: "high" });
+    // A chosen "CLI default" model is a choice too.
+    expect(resolveStart([{ claude: { model: null } }, global]).claude).toEqual({ model: null, effort: null });
+  });
+
+  it("never starts in Allow all", () => {
+    expect(resolveStart([{ permission_mode: "allowAll" }, global]).permission_mode).toBe("plan");
+    expect(resolveStart([{ permission_mode: "allowAll" }]).permission_mode).toBe("ask");
+  });
+
+  it("starts a project with no last pick on the global default", () => {
+    expect(startingChoice("key-app", "claude", models, [global])).toEqual({ model: "opus", effort: "high" });
+    expect(savedMode("key-app", [global])).toBe("plan");
+    // Without the global layer, the old fallbacks hold.
+    expect(startingChoice("key-app", "claude", models)).toEqual({ model: null, effort: null });
+    expect(savedMode("key-app")).toBe("ask");
+  });
+
+  it("lets the project's last pick win over the global default", () => {
+    saveModel("key-app", "claude", "haiku");
+    saveEffort("key-app", "claude", "haiku", "low");
+    saveMode("key-app", "acceptEdits");
+    expect(startingChoice("key-app", "claude", models, [global])).toEqual({ model: "haiku", effort: "low" });
+    expect(savedMode("key-app", [global])).toBe("acceptEdits");
+    // Another project still starts on the global default.
+    expect(startingChoice("key-site", "claude", models, [global])).toEqual({ model: "opus", effort: "high" });
+  });
+
+  it("keeps a picked Default effort over the global default's effort", () => {
+    saveModel("key-app", "claude", "opus");
+    saveEffort("key-app", "claude", "opus", null);
+    expect(startingChoice("key-app", "claude", models, [global])).toEqual({ model: "opus", effort: null });
+    expect(savedEffort("key-app", "claude", "opus")).toBeNull();
+  });
+
+  it("passes over a last pick the model list no longer offers", () => {
+    saveModel("key-app", "claude", "gone");
+    saveEffort("key-app", "claude", "gone", "low");
+    expect(startingChoice("key-app", "claude", models, [global])).toEqual({ model: "opus", effort: "high" });
+    // Until the list loads, nothing is offered, so the chat starts on the CLI's default.
+    expect(startingChoice("key-app", "claude", [], [global])).toEqual({ model: null, effort: null });
+  });
+
+  it("gives a picked model the global default's effort when the project has none for it", () => {
+    expect(choiceForModel("key-app", "claude", "opus", models, [global])).toEqual({ model: "opus", effort: "high" });
+    expect(choiceForModel("key-app", "claude", "haiku", models, [global])).toEqual({ model: "haiku", effort: null });
+    saveEffort("key-app", "claude", "opus", "low");
+    expect(choiceForModel("key-app", "claude", "opus", models, [global])).toEqual({ model: "opus", effort: "low" });
+  });
+
+  it("reads a project's last picks as a layer, leaving agent and Where to later layers", () => {
+    expect(lastPickLayer("key-app")).toEqual({});
+    saveModel("key-app", "codex", null);
+    saveMode("key-app", "auto");
+    expect(lastPickLayer("key-app")).toEqual({ codex: { model: null, effort: undefined }, permission_mode: "auto" });
+  });
+
+  it("parses the stored defaults, replacing anything unexpected", () => {
+    expect(parseSessionDefaults(undefined)).toEqual(FALLBACK_SESSION_DEFAULTS);
+    expect(parseSessionDefaults("claude")).toEqual(FALLBACK_SESSION_DEFAULTS);
+    expect(parseSessionDefaults(global)).toEqual(global);
+    expect(
+      parseSessionDefaults({
+        agent: "gemini",
+        claude: { model: 4, effort: "" },
+        codex: null,
+        permission_mode: "allowAll",
+        worktree: "yes",
+      }),
+    ).toEqual(FALLBACK_SESSION_DEFAULTS);
   });
 });

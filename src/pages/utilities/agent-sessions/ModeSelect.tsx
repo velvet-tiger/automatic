@@ -13,18 +13,23 @@ const ALLOW_ALL_WARNING =
  * The permission mode picker for the message box footer. Auto shows in the
  * warning colour and Allow all in the danger colour. The first time Allow
  * all is picked, the user confirms it; `onChange` runs only after that.
+ * With `offerAllowAll` false, Allow all is not in the list, as for a
+ * default that every new session would start with.
  */
 export default function ModeSelect({
   value,
   onChange,
   disabled = false,
   confirmed = false,
+  offerAllowAll = true,
 }: {
   value: PermissionMode;
   onChange: (mode: PermissionMode) => void;
   disabled?: boolean;
   /** Allow all was already confirmed for this session. */
   confirmed?: boolean;
+  /** Offer Allow all. Off for defaults, which must never start with checks off. */
+  offerAllowAll?: boolean;
 }) {
   const [allowAllConfirmed, setAllowAllConfirmed] = useState(confirmed);
 
@@ -54,7 +59,10 @@ export default function ModeSelect({
       align="end"
       icon={<Shield size={13} className="shrink-0" />}
       value={value}
-      options={PERMISSION_MODES.map((m) => ({ value: m, label: modeLabel(m) }))}
+      options={PERMISSION_MODES.filter((m) => offerAllowAll || m !== "allowAll").map((m) => ({
+        value: m,
+        label: modeLabel(m),
+      }))}
       onChange={(mode) => void pick(mode)}
       disabled={disabled}
       // The mode is short and its colour carries meaning, so it never truncates.

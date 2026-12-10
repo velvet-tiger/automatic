@@ -1,6 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { GitBranch } from "lucide-react";
 import { setAgentSessionsEnabled, useAgentSessionsEnabled } from "../../lib/agentSessionsSetting";
+import { FALLBACK_SESSION_DEFAULTS, type AgentId, type SessionDefaults } from "../../lib/agentSessions";
+import { loadSessionDefaults, saveSessionDefaults, useSessionDefaults } from "../../lib/sessionDefaultsSetting";
+import { FooterSelect } from "../utilities/agent-sessions/Composer";
+import ModeSelect from "../utilities/agent-sessions/ModeSelect";
+import ModelPicker, { useAgentModels, type AgentChoice } from "../utilities/agent-sessions/ModelPicker";
 
 /** The settings.json field for session notifications. Missing means on. */
 const NOTIFICATIONS_FIELD = "session_notifications_enabled";
@@ -65,6 +71,7 @@ export default function SettingsWorkspace() {
       {error && <p className="mt-3 text-[13px] text-danger">{error}</p>}
 
       {enabled === true && <SessionNotificationsToggle />}
+      {enabled === true && <SessionDefaultsCard />}
     </div>
   );
 }
@@ -127,5 +134,127 @@ function SessionNotificationsToggle() {
       </label>
       {error && <p className="mt-3 text-[13px] text-danger">{error}</p>}
     </>
+  );
+}
+
+/** The agents a new session can start with, as the model picker lists them. */
+const SESSION_AGENTS: AgentChoice[] = [
+  { agent: "claude", label: "Claude Code" },
+  { agent: "codex", label: "Codex" },
+];
+
+/** Where a new session runs, as the new-session screen names it. */
+const WHERE_OPTIONS: { value: "project" | "worktree"; label: string }[] = [
+  { value: "project", label: "Project folder" },
+  { value: "worktree", label: "New worktree" },
+];
+
+/**
+ * What a new chat starts with when its project has no last pick: the
+ * agent, each agent's model and effort, the permission mode, and where it
+ * runs. Shown only while agents are on. Each change saves at once, with
+ * every other setting unchanged. Allow all is not offered.
+ */
+function SessionDefaultsCard() {
+  const saved = useSessionDefaults();
+  /** Changes not yet saved, shown at once. Null: show what is saved. */
+  const [draft, setDraft] = useState<SessionDefaults | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  /** Saves run one after another, so a later change never lands first. */
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  const latest = useRef(0);
+  const shown = draft ?? saved;
+  const models = useAgentModels(shown?.agent ?? FALLBACK_SESSION_DEFAULTS.agent);
+
+  // Read again each time Settings opens, so the card shows what is on disk.
+  useEffect(() => {
+    let cancelled = false;
+    loadSessionDefaults().catch((e: unknown) => {
+      if (!cancelled) setError(`Could not read the setting: ${String(e)}`);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const change = (patch: Partial<SessionDefaults>) => {
+    if (shown === null) return;
+    const next: SessionDefaults = { ...shown, ...patch };
+    const request = ++latest.current;
+    setDraft(next);
+    setError(null);
+    queue.current = queue.current.then(async () => {
+      try {
+        await saveSessionDefaults(next);
+        if (request === latest.current) setDraft(null);
+      } catch (e: unknown) {
+        setError(`Could not save the setting: ${String(e)}`);
+        if (request === latest.current) setDraft(null);
+      }
+    });
+  };
+
+  const loading = shown === null;
+  const agent: AgentId = shown?.agent ?? FALLBACK_SESSION_DEFAULTS.agent;
+
+  return (
+    <>
+      <section
+        aria-labelledby="session-defaults-heading"
+        className="mt-4 p-4 rounded-lg border border-border-strong/40 bg-bg-input"
+      >
+        <h3 id="session-defaults-heading" className="text-[13px] font-medium text-text-base">
+          New session defaults
+        </h3>
+        <p className="text-[12px] text-text-muted mt-1 leading-relaxed">
+          What a new chat starts with. Each project remembers the model and permission mode you last picked there, and
+          that wins over these defaults.
+        </p>
+
+        <div className="mt-3 divide-y divide-border-strong/40 text-[12px] text-text-muted">
+          <DefaultsRow label="Agent and model">
+            <ModelPicker
+              agents={SESSION_AGENTS}
+              agent={agent}
+              onAgentChange={(next) => change({ agent: next })}
+              models={models}
+              value={shown?.[agent] ?? FALLBACK_SESSION_DEFAULTS[agent]}
+              onChange={(choice) => change({ [agent]: choice })}
+              disabled={loading}
+            />
+          </DefaultsRow>
+          <DefaultsRow label="Permission mode">
+            <ModeSelect
+              value={shown?.permission_mode ?? FALLBACK_SESSION_DEFAULTS.permission_mode}
+              onChange={(mode) => change({ permission_mode: mode })}
+              disabled={loading}
+              offerAllowAll={false}
+            />
+          </DefaultsRow>
+          <DefaultsRow label="Where">
+            <FooterSelect
+              label="Where"
+              align="end"
+              icon={<GitBranch size={13} className="shrink-0" />}
+              value={shown?.worktree ? "worktree" : "project"}
+              options={WHERE_OPTIONS}
+              onChange={(where) => change({ worktree: where === "worktree" })}
+              disabled={loading}
+            />
+          </DefaultsRow>
+        </div>
+      </section>
+      {error && <p className="mt-3 text-[13px] text-danger">{error}</p>}
+    </>
+  );
+}
+
+/** One labelled picker in the defaults card. */
+function DefaultsRow({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-3 py-1.5">
+      <span className="text-text-base">{label}</span>
+      <div className="flex min-w-0 justify-end">{children}</div>
+    </div>
   );
 }

@@ -786,13 +786,22 @@ function effortKey(project: string, agent: AgentId, model: string | null): strin
  * default. `project` is a local_key or name.
  */
 export function savedModel(project: string, agent: AgentId): string | null {
+  return savedModelEntry(project, agent) ?? null;
+}
+
+/**
+ * The model last chosen for `agent` in `project`: null for the CLI's
+ * default, undefined when the user never chose one there.
+ */
+function savedModelEntry(project: string, agent: AgentId): string | null | undefined {
   try {
     const raw = localStorage.getItem(modelKey(project, agent));
-    return raw === null || raw === "" ? null : raw;
+    if (raw === null) return undefined;
+    return raw === "" ? null : raw;
   } catch (e: unknown) {
-    // Storage can be unavailable. The CLI's default is the safe start.
+    // Storage can be unavailable. The next layer then decides.
     console.warn("[agent-sessions] could not read the saved model", e);
-    return null;
+    return undefined;
   }
 }
 
@@ -858,23 +867,31 @@ export function cliDefaultChoice(
  * effort. A model never used there has no entry, so it starts at Default.
  */
 export function savedEffort(project: string, agent: AgentId, model: string | null): string | null {
+  return savedEffortEntry(project, agent, model) ?? null;
+}
+
+/**
+ * The effort last chosen for `model` in `project`: null for Default effort,
+ * undefined when the user never chose one for that model there.
+ */
+function savedEffortEntry(project: string, agent: AgentId, model: string | null): string | null | undefined {
   try {
-    return localStorage.getItem(effortKey(project, agent, model));
+    const raw = localStorage.getItem(effortKey(project, agent, model));
+    if (raw === null) return undefined;
+    return raw === "" ? null : raw;
   } catch (e: unknown) {
     console.warn("[agent-sessions] could not read the saved effort", e);
-    return null;
+    return undefined;
   }
 }
 
 /**
- * Remember the effort chosen for `model` in `project`. Default effort removes
- * the entry, which reads back as Default too.
+ * Remember the effort chosen for `model` in `project`. Default effort is
+ * kept as an empty entry, so it still wins over the Settings default.
  */
 export function saveEffort(project: string, agent: AgentId, model: string | null, effort: string | null): void {
   try {
-    const key = effortKey(project, agent, model);
-    if (effort === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, effort);
+    localStorage.setItem(effortKey(project, agent, model), effort ?? "");
   } catch (e: unknown) {
     console.warn("[agent-sessions] could not save the effort", e);
   }
@@ -882,48 +899,196 @@ export function saveEffort(project: string, agent: AgentId, model: string | null
 
 /**
  * The choice when `model` is picked in `project`: the effort that model last
- * used there, fitted to the models offered. Picking a model never carries
- * over the effort of the model before it.
+ * used there, else the effort a later layer in `fallbacks` gives that model,
+ * fitted to the models offered. Picking a model never carries over the
+ * effort of the model before it.
  */
 export function choiceForModel(
   project: string,
   agent: AgentId,
   model: string | null,
   models: ModelOption[],
+  fallbacks: readonly StartLayer[] = [],
 ): ModelChoice {
-  return fitChoice({ model, effort: savedEffort(project, agent, model) }, models);
+  const picked: StartLayer = { [agent]: { model, effort: savedEffortEntry(project, agent, model) } };
+  return fitChoice(resolveStart([picked, ...fallbacks])[agent], models);
 }
 
 /**
- * The model and effort a chat starts with in `project`: the model last chosen
- * there, if the list still offers it, with that model's own saved effort.
+ * The model and effort a chat starts with in `project`: the project's last
+ * pick, else the first layer in `fallbacks` that names one. A model the list
+ * does not offer is skipped, so the next layer decides. Each model keeps its
+ * own effort.
  */
-export function startingChoice(project: string, agent: AgentId, models: ModelOption[]): ModelChoice {
-  const model = fitChoice({ model: savedModel(project, agent), effort: null }, models).model;
-  return choiceForModel(project, agent, model, models);
+export function startingChoice(
+  project: string,
+  agent: AgentId,
+  models: ModelOption[],
+  fallbacks: readonly StartLayer[] = [],
+): ModelChoice {
+  const layers = [lastPickLayer(project), ...fallbacks].map((layer) => offeredOnly(layer, agent, models));
+  return fitChoice(resolveStart(layers)[agent], models);
+}
+
+/** `layer` without its choice for `agent` when it names a model the list does not offer. */
+function offeredOnly(layer: StartLayer, agent: AgentId, models: ModelOption[]): StartLayer {
+  const model = layer[agent]?.model;
+  if (typeof model !== "string" || models.some((m) => m.id === model)) return layer;
+  return { ...layer, [agent]: undefined };
+}
+
+/**
+ * The project's last picks as a layer for {@link resolveStart}: each agent's
+ * last model with that model's effort, and the last permission mode. A
+ * project keeps no agent or worktree choice, so those defer to later layers.
+ */
+export function lastPickLayer(project: string): StartLayer {
+  const layer: StartLayer = {};
+  for (const agent of AGENT_IDS) {
+    const model = savedModelEntry(project, agent);
+    if (model !== undefined) layer[agent] = { model, effort: savedEffortEntry(project, agent, model) };
+  }
+  const mode = savedModeEntry(project);
+  if (mode !== undefined) layer.permission_mode = mode;
+  return layer;
+}
+
+// ── New session defaults ─────────────────────────────────────────────────────
+
+/** The agents a session can run, in picker order. */
+export const AGENT_IDS: readonly AgentId[] = ["claude", "codex"];
+
+/**
+ * What a new chat starts with. Mirrors `SessionDefaults` in
+ * `src-tauri/src/core/settings.rs`, field names included, because it is
+ * stored in settings.json as `agent_session_defaults`. A project can later
+ * hold its own.
+ */
+export interface SessionDefaults {
+  agent: AgentId;
+  claude: ModelChoice;
+  codex: ModelChoice;
+  /** Never "allowAll": the user confirms that for each session. */
+  permission_mode: PermissionMode;
+  /** True to start in a new git worktree instead of the project folder. */
+  worktree: boolean;
+}
+
+/** What a chat starts with when no layer says otherwise. */
+export const FALLBACK_SESSION_DEFAULTS: SessionDefaults = {
+  agent: "claude",
+  claude: DEFAULT_CHOICE,
+  codex: DEFAULT_CHOICE,
+  permission_mode: DEFAULT_MODE,
+  worktree: false,
+};
+
+/**
+ * One source of what a new chat starts with, such as the project's last
+ * pick or the Settings default. A missing field, or a missing model or
+ * effort, leaves the choice to the next layer.
+ */
+export interface StartLayer {
+  agent?: AgentId;
+  claude?: Partial<ModelChoice>;
+  codex?: Partial<ModelChoice>;
+  permission_mode?: PermissionMode;
+  worktree?: boolean;
+}
+
+/**
+ * What a new chat starts with, from `layers` in priority order: for each
+ * value, the first layer that sets it wins, then the fallback. An effort
+ * belongs to a model, so a layer's effort counts only when that layer names
+ * the chosen model or names no model. Allow all is skipped, so a chat never
+ * starts with checks off. Pure: the caller reads storage and settings.
+ */
+export function resolveStart(layers: readonly StartLayer[]): SessionDefaults {
+  const first = <T>(pick: (layer: StartLayer) => T | undefined, fallback: T): T => {
+    for (const layer of layers) {
+      const value = pick(layer);
+      if (value !== undefined) return value;
+    }
+    return fallback;
+  };
+  const choice = (agent: AgentId): ModelChoice => {
+    const model = first((layer) => layer[agent]?.model, null);
+    const effort = first((layer) => {
+      const named = layer[agent];
+      if (named?.model !== undefined && named.model !== model) return undefined;
+      return named?.effort;
+    }, null);
+    return { model, effort };
+  };
+  return {
+    agent: first((layer) => layer.agent, FALLBACK_SESSION_DEFAULTS.agent),
+    claude: choice("claude"),
+    codex: choice("codex"),
+    permission_mode: first(
+      (layer) => (layer.permission_mode === "allowAll" ? undefined : layer.permission_mode),
+      FALLBACK_SESSION_DEFAULTS.permission_mode,
+    ),
+    worktree: first((layer) => layer.worktree, FALLBACK_SESSION_DEFAULTS.worktree),
+  };
+}
+
+/**
+ * Parse `agent_session_defaults` from settings.json. The backend already
+ * replaces values it does not accept, so this only guards the shape. Anything
+ * unexpected reads as the fallback for that value.
+ */
+export function parseSessionDefaults(raw: unknown): SessionDefaults {
+  const record = isRecord(raw) ? raw : {};
+  const agent = AGENT_IDS.find((a) => a === record.agent) ?? FALLBACK_SESSION_DEFAULTS.agent;
+  const mode =
+    PERMISSION_MODES.find((m) => m === record.permission_mode && m !== "allowAll") ??
+    FALLBACK_SESSION_DEFAULTS.permission_mode;
+  return {
+    agent,
+    claude: parseChoice(record.claude),
+    codex: parseChoice(record.codex),
+    permission_mode: mode,
+    worktree: record.worktree === true,
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseChoice(raw: unknown): ModelChoice {
+  if (!isRecord(raw)) return DEFAULT_CHOICE;
+  const text = (value: unknown) => (typeof value === "string" && value !== "" ? value : null);
+  return { model: text(raw.model), effort: text(raw.effort) };
 }
 
 const MODE_KEY = "automatic.agentSessions.mode";
 
 /**
  * The permission mode a new chat in `project` starts in: the last one the
- * user picked there, or Ask. `project` is a local_key or name.
+ * user picked there, else the first layer in `fallbacks` that sets one,
+ * else Ask. `project` is a local_key or name.
  *
  * Allow all is never saved, so it is never the starting mode. The user
  * confirms it for each session.
  */
-export function savedMode(project: string): PermissionMode {
+export function savedMode(project: string, fallbacks: readonly StartLayer[] = []): PermissionMode {
+  return resolveStart([lastPickLayer(project), ...fallbacks]).permission_mode;
+}
+
+/** The mode last picked in `project`, or undefined for none, an unknown one or Allow all. */
+function savedModeEntry(project: string): PermissionMode | undefined {
   try {
     const raw = localStorage.getItem(`${MODE_KEY}.${project}`);
     const known = PERMISSION_MODES.find((m) => m === raw && m !== "allowAll");
     if (raw !== null && known === undefined) {
       console.warn("[agent-sessions] ignored an unknown saved permission mode", raw);
     }
-    return known ?? DEFAULT_MODE;
+    return known;
   } catch (e: unknown) {
-    // Storage can be unavailable. Ask is the safe side.
+    // Storage can be unavailable. The next layer then decides.
     console.warn("[agent-sessions] could not read the saved permission mode", e);
-    return DEFAULT_MODE;
+    return undefined;
   }
 }
 

@@ -136,6 +136,10 @@ pub struct Settings {
     /// background. On by default.
     #[serde(default = "default_session_notifications_enabled")]
     pub session_notifications_enabled: bool,
+    /// What a new agent session starts with when its project has no last
+    /// pick. Set in Settings > Workspace.
+    #[serde(default)]
+    pub agent_session_defaults: SessionDefaults,
 }
 
 /// Where the folders Claude Code may edit for a project are saved.
@@ -164,6 +168,188 @@ pub enum AgentFolderLinks {
     Anywhere,
     /// Agents cannot link folders.
     None,
+}
+
+/// What a new agent session starts with. The project's last pick wins over
+/// these. A project can later hold its own as `Option<SessionDefaults>`.
+///
+/// Reading is lenient. A value Automatic does not accept reads as its
+/// default, with a warning, so one bad value never stops settings.json from
+/// loading. Allow all cannot be a default, because the user confirms it for
+/// each session.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq, Default)]
+pub struct SessionDefaults {
+    /// The agent a new chat starts with.
+    pub agent: SessionAgent,
+    /// The model and effort for Claude Code.
+    pub claude: SessionChoice,
+    /// The model and effort for Codex.
+    pub codex: SessionChoice,
+    /// How much the agent asks before it acts.
+    pub permission_mode: DefaultPermissionMode,
+    /// True to start in a new git worktree instead of the project folder.
+    pub worktree: bool,
+}
+
+/// The agent CLI a new session runs. Same ids as `agent_sessions::AgentKind`.
+#[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionAgent {
+    #[default]
+    Claude,
+    Codex,
+}
+
+/// The model and effort for one agent. `None` leaves the CLI's own setting.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq, Default)]
+pub struct SessionChoice {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+/// The permission modes a new session can start in. The same names as
+/// `agent_sessions::mode::PermissionMode`, without Allow all.
+#[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum DefaultPermissionMode {
+    #[default]
+    Ask,
+    AcceptEdits,
+    Auto,
+    Plan,
+}
+
+/// The longest model or effort name kept, as in `agent_sessions::choice`.
+const MAX_SESSION_NAME: usize = 100;
+
+impl<'de> Deserialize<'de> for SessionDefaults {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(SessionDefaults::from_value(&value))
+    }
+}
+
+impl SessionDefaults {
+    /// Read the defaults from JSON, replacing each value Automatic does not
+    /// accept with its default. Never fails.
+    pub fn from_value(value: &serde_json::Value) -> Self {
+        let Some(map) = value.as_object() else {
+            if !value.is_null() {
+                warn_session_default("", "is not an object");
+            }
+            return Self::default();
+        };
+        let worktree = match map.get("worktree") {
+            None | Some(serde_json::Value::Null) => false,
+            Some(serde_json::Value::Bool(on)) => *on,
+            Some(_) => {
+                warn_session_default("worktree", "is not true or false");
+                false
+            }
+        };
+        Self {
+            agent: map.get("agent").map_or_else(SessionAgent::default, SessionAgent::from_value),
+            claude: map
+                .get("claude")
+                .map_or_else(SessionChoice::default, |v| SessionChoice::from_value(v, "claude")),
+            codex: map
+                .get("codex")
+                .map_or_else(SessionChoice::default, |v| SessionChoice::from_value(v, "codex")),
+            permission_mode: map
+                .get("permission_mode")
+                .map_or_else(DefaultPermissionMode::default, DefaultPermissionMode::from_value),
+            worktree,
+        }
+    }
+}
+
+impl SessionAgent {
+    /// The agent `value` names, or Claude Code for anything else.
+    fn from_value(value: &serde_json::Value) -> Self {
+        match value.as_str() {
+            Some("claude") => Self::Claude,
+            Some("codex") => Self::Codex,
+            _ if value.is_null() => Self::default(),
+            _ => {
+                warn_session_default("agent", "is not an agent sessions can run");
+                Self::default()
+            }
+        }
+    }
+}
+
+impl SessionChoice {
+    /// The model and effort in `value`. A name that is missing, not a
+    /// string, or one a session would refuse reads as the CLI's default.
+    fn from_value(value: &serde_json::Value, agent: &str) -> Self {
+        let Some(map) = value.as_object() else {
+            if !value.is_null() {
+                warn_session_default(agent, "is not an object");
+            }
+            return Self::default();
+        };
+        Self {
+            model: session_name(map.get("model"), &format!("{}.model", agent)),
+            effort: session_name(map.get("effort"), &format!("{}.effort", agent)),
+        }
+    }
+}
+
+impl DefaultPermissionMode {
+    /// The mode `value` names. Allow all and unknown names read as Ask.
+    fn from_value(value: &serde_json::Value) -> Self {
+        match value.as_str() {
+            Some("ask") => Self::Ask,
+            Some("acceptEdits") => Self::AcceptEdits,
+            Some("auto") => Self::Auto,
+            Some("plan") => Self::Plan,
+            Some("allowAll") => {
+                warn_session_default("permission_mode", "is Allow all, which cannot be a default, so it reads as Ask");
+                Self::Ask
+            }
+            _ if value.is_null() => Self::default(),
+            _ => {
+                warn_session_default("permission_mode", "is not a known mode, so it reads as Ask");
+                Self::Ask
+            }
+        }
+    }
+}
+
+/// A model or effort name, if `value` is one a session would accept: not
+/// empty, not too long, not starting with `-`, and only letters, digits and
+/// `.`, `_`, `-`, `:`, `/`, `[`, `]`. The session start checks again.
+fn session_name(value: Option<&serde_json::Value>, field: &str) -> Option<String> {
+    let value = value?;
+    if value.is_null() {
+        return None;
+    }
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '/' | '[' | ']');
+    match value.as_str() {
+        Some(name)
+            if !name.is_empty()
+                && name.len() <= MAX_SESSION_NAME
+                && !name.starts_with('-')
+                && name.chars().all(allowed) =>
+        {
+            Some(name.to_string())
+        }
+        _ => {
+            warn_session_default(field, "is not a valid name, so the CLI's default is used");
+            None
+        }
+    }
+}
+
+/// Log a value in `agent_session_defaults` that was replaced. The value
+/// itself is left out, as in [`parse_error`].
+fn warn_session_default(field: &str, problem: &str) {
+    let path = if field.is_empty() {
+        "agent_session_defaults".to_string()
+    } else {
+        format!("agent_session_defaults.{}", field)
+    };
+    eprintln!("[automatic] settings.json: {} {}", path, problem);
 }
 
 fn default_analytics_enabled() -> bool {
@@ -198,6 +384,7 @@ impl Default for Settings {
             rules_folder_default: false,
             agent_sessions_enabled: false,
             session_notifications_enabled: true,
+            agent_session_defaults: SessionDefaults::default(),
         }
     }
 }
@@ -974,5 +1161,109 @@ mod tests {
         }
         let raw = serde_json::to_string(&Settings::default()).unwrap();
         assert!(raw.contains(r#""agent_folder_links":"inside_projects""#), "{raw}");
+    }
+
+    // ── New session defaults ──────────────────────────────────────────────────
+
+    #[test]
+    fn session_defaults_are_the_fallbacks_when_missing() {
+        let dir = tmp();
+        let raw = r#"{"sync_mode":"symlink","agent_sessions_enabled":true}"#;
+        fs::write(settings_path(dir.path()), raw).expect("write legacy");
+
+        let loaded = read_at(dir.path()).expect("read").agent_session_defaults;
+        assert_eq!(loaded, SessionDefaults::default());
+        assert_eq!(loaded.agent, SessionAgent::Claude);
+        assert_eq!(loaded.claude, SessionChoice::default());
+        assert_eq!(loaded.permission_mode, DefaultPermissionMode::Ask);
+        assert!(!loaded.worktree);
+    }
+
+    #[test]
+    fn session_defaults_round_trip() {
+        let dir = tmp();
+        let defaults = SessionDefaults {
+            agent: SessionAgent::Codex,
+            claude: SessionChoice {
+                model: Some("opus".to_string()),
+                effort: Some("xhigh".to_string()),
+            },
+            codex: SessionChoice {
+                model: Some("gpt-5.5-codex".to_string()),
+                effort: None,
+            },
+            permission_mode: DefaultPermissionMode::AcceptEdits,
+            worktree: true,
+        };
+        let settings = Settings {
+            agent_session_defaults: defaults.clone(),
+            ..Settings::default()
+        };
+        write_at(dir.path(), &settings).expect("write");
+        assert_eq!(read_at(dir.path()).expect("read").agent_session_defaults, defaults);
+
+        let raw = serde_json::to_value(&settings).expect("serialise");
+        assert_eq!(
+            raw["agent_session_defaults"],
+            serde_json::json!({
+                "agent": "codex",
+                "claude": { "model": "opus", "effort": "xhigh" },
+                "codex": { "model": "gpt-5.5-codex", "effort": null },
+                "permission_mode": "acceptEdits",
+                "worktree": true
+            })
+        );
+    }
+
+    #[test]
+    fn allow_all_reads_back_as_ask() {
+        let parsed: Settings = serde_json::from_str(
+            r#"{"sync_mode":"copy","agent_session_defaults":{"agent":"codex","permission_mode":"allowAll"}}"#,
+        )
+        .expect("parse");
+        assert_eq!(parsed.agent_session_defaults.permission_mode, DefaultPermissionMode::Ask);
+        assert_eq!(parsed.agent_session_defaults.agent, SessionAgent::Codex);
+        // What is written back cannot hold Allow all either.
+        let raw = serde_json::to_string(&parsed).expect("serialise");
+        assert!(!raw.contains("allowAll"), "{raw}");
+    }
+
+    #[test]
+    fn bad_session_defaults_do_not_stop_settings_loading() {
+        let dir = tmp();
+        let raw = r#"{
+            "sync_mode": "copy",
+            "wizard_completed": true,
+            "agent_session_defaults": {
+                "agent": "gemini",
+                "claude": { "model": "--dangerous", "effort": 7 },
+                "codex": "fast",
+                "permission_mode": "yolo",
+                "worktree": "yes",
+                "future_field": 1
+            }
+        }"#;
+        fs::write(settings_path(dir.path()), raw).expect("write");
+
+        let loaded = read_at(dir.path()).expect("one bad value must not fail the whole file");
+        assert_eq!(loaded.sync_mode, "copy");
+        assert!(loaded.wizard_completed);
+        assert_eq!(loaded.agent_session_defaults, SessionDefaults::default());
+
+        for text in [
+            r#"{"sync_mode":"copy","agent_session_defaults":null}"#,
+            r#"{"sync_mode":"copy","agent_session_defaults":"claude"}"#,
+            r#"{"sync_mode":"copy","agent_session_defaults":{"claude":{"model":"sonnet"},"worktree":null}}"#,
+        ] {
+            let parsed: Settings = serde_json::from_str(text).expect(text);
+            assert_eq!(parsed.sync_mode, "copy");
+            assert_eq!(parsed.agent_session_defaults.permission_mode, DefaultPermissionMode::Ask);
+        }
+        let partial: Settings = serde_json::from_str(
+            r#"{"sync_mode":"copy","agent_session_defaults":{"claude":{"model":"sonnet"}}}"#,
+        )
+        .expect("partial");
+        assert_eq!(partial.agent_session_defaults.claude.model.as_deref(), Some("sonnet"));
+        assert_eq!(partial.agent_session_defaults.claude.effort, None);
     }
 }
