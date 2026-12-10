@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask, message } from "@tauri-apps/plugin-dialog";
-import { THEMES, getStoredTheme, onThemeChanged, setStoredTheme, Theme } from "../lib/theme";
+import { availableThemes, getStoredTheme, onThemeChanged, setStoredTheme, Theme } from "../lib/theme";
 import {
   useProjectNavLayout,
   setProjectNavLayout,
@@ -924,7 +924,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
 
               {/* Manual theme grid — disabled when following system */}
               <div className={`grid grid-cols-2 gap-4 transition-opacity ${followSystem ? "opacity-40 pointer-events-none" : ""}`}>
-                {THEMES.filter((t) => t.id !== "system").map((theme) => {
+                {availableThemes(new Date()).map((theme) => {
                   const isActive = !followSystem && currentTheme === theme.id;
                   return (
                     <button
