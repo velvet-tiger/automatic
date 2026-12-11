@@ -51,6 +51,7 @@ Thumbs.db
 # Other AI
 /.opencode
 /.thinkrail
+/.codex
 
 # The broad "build" ignore pattern above matches plugin directories named
 # "build". Negate them so the build plugin source is tracked.
@@ -66,9 +67,9 @@ Thumbs.db
 /.claude/
 /.cursor/
 /.mcp.json
+/.worktreeinclude
 /AGENTS.md
 /CLAUDE.local.md
 /CLAUDE.md
 # END Automatic-managed
-/.codex
 /.playwright-mcp
