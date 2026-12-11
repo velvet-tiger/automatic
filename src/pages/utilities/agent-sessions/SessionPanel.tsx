@@ -263,9 +263,6 @@ export default function SessionPanel({
       case "archive":
         onArchive();
         return;
-      case "hide":
-        setNextStepHidden(true);
-        return;
     }
   };
   const runSkill = (skill: string) => {
@@ -413,9 +410,6 @@ export default function SessionPanel({
               value={input}
               onChange={setInput}
               onSubmit={() => send()}
-              onEmptySubmit={
-                nextActions?.primary.kind === "send" ? () => runNextStep(nextActions.primary) : undefined
-              }
               focusRequest={focusRequest}
               disabled={!running}
               canSend={canSend}

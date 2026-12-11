@@ -1,7 +1,8 @@
 /**
  * The Next Step bar in a session: it shows when a turn ends, its buttons
- * send their message or act in the app, Return in an empty box runs the
- * primary button, and closing it hides it.
+ * send their message or act in the app, Return in an empty box runs
+ * nothing, an untouched worktree shows as a quiet note, and closing the
+ * bar hides it.
  */
 import { invokeMock, mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -93,12 +94,25 @@ describe("Next Step bar", () => {
     expect(screen.getByLabelText("Message")).toHaveValue("half typed");
   });
 
-  it("runs the primary button on Return in an empty message box", async () => {
+  it("runs nothing on Return in an empty message box", async () => {
     const onSend = vi.fn(() => Promise.resolve(true));
     renderPanel(ended, { onSend });
     await screen.findByRole("button", { name: /Merge to main/ });
     fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter" });
-    expect(onSend).toHaveBeenCalledWith(expect.stringContaining("Merge fix/scroll into main"), []);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("shows an untouched worktree as a quiet note with a Delete link", async () => {
+    mockInvoke({ agent_session_models: [], agent_session_next_step: { ...unmerged, state: "untouched", aheadOfMain: 0 } });
+    const onSend = vi.fn(() => Promise.resolve(true));
+    renderPanel(ended, { onSend });
+    const remove = await screen.findByRole("button", { name: "Delete" });
+    expect(screen.getByText("This worktree has not changed and can be deleted at any time.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Hide until the next reply" })).not.toBeInTheDocument();
+    fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter" });
+    expect(onSend).not.toHaveBeenCalled();
+    fireEvent.click(remove);
+    expect(onSend).toHaveBeenCalledWith(expect.stringContaining("Delete the worktree /work/app/.claude/worktrees/scroll"), []);
   });
 
   it("puts the cursor in the message box for Rework", async () => {

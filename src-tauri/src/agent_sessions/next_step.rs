@@ -4,7 +4,8 @@
 //! is in. That is the worktree Automatic made for the session, else a
 //! worktree the agent made during the session, else the session folder.
 //! The state picks the bar's buttons: commit, merge, delete the worktree,
-//! or archive the chat.
+//! or archive the chat. A worktree whose branch never moved gets a quiet
+//! note instead, since the work in it has not started.
 //!
 //! Read-only. Every git call goes through [`git_guard`], because the
 //! repository can be one the user downloaded. Deciding the state is pure
@@ -44,8 +45,12 @@ pub enum NextStepState {
     Uncommitted,
     /// Committed on a branch, with commits main does not have.
     Unmerged,
-    /// On a branch in a worktree, and main already has every commit.
-    NothingToMerge,
+    /// On a branch in a worktree that had commits of its own, and main
+    /// already has every one.
+    Merged,
+    /// On a branch in a worktree that has not moved since it was made.
+    /// Read from the branch's reflog, so a branch with no reflog counts.
+    Untouched,
     /// Nothing to commit or merge.
     Clean,
     /// No bar: not a repository, no commits, a detached HEAD, or no main
@@ -96,6 +101,9 @@ pub struct Facts<'a> {
     pub main_branch: Option<&'a str>,
     pub ahead_of_main: Option<u64>,
     pub in_worktree: bool,
+    /// The branch moved after it was made: its reflog has more than the
+    /// creation entry.
+    pub branch_moved: bool,
 }
 
 /// The state for `facts`. Uncommitted files come first, so a branch with
@@ -114,7 +122,8 @@ pub fn classify(facts: &Facts) -> NextStepState {
         return NextStepState::Clean;
     }
     match facts.ahead_of_main {
-        Some(0) if facts.in_worktree => NextStepState::NothingToMerge,
+        Some(0) if facts.in_worktree && facts.branch_moved => NextStepState::Merged,
+        Some(0) if facts.in_worktree => NextStepState::Untouched,
         Some(0) => NextStepState::Clean,
         Some(_) => NextStepState::Unmerged,
         None => NextStepState::None,
@@ -194,7 +203,13 @@ fn read_next_step(folder: &Path, in_worktree: bool, project: &Project) -> Result
         (Some(main), true) => git.ahead_of(main)?,
         _ => None,
     };
-    Ok(next_step_from(folder, in_worktree, &activity, main_branch, ahead_of_main))
+    // Only a worktree with nothing to merge needs to know whether its
+    // branch ever moved, so the other states skip the extra git call.
+    let branch_moved = match (&activity.repo.branch, ahead_of_main) {
+        (Some(branch), Some(0)) if in_worktree => git.reflog_entries(branch)? > 1,
+        _ => false,
+    };
+    Ok(next_step_from(folder, in_worktree, &activity, main_branch, ahead_of_main, branch_moved))
 }
 
 /// Combine what git reported into the reply.
@@ -204,6 +219,7 @@ fn next_step_from(
     activity: &GitActivity,
     main_branch: Option<String>,
     ahead_of_main: Option<u64>,
+    branch_moved: bool,
 ) -> NextStep {
     let repo = &activity.repo;
     let state = classify(&Facts {
@@ -213,6 +229,7 @@ fn next_step_from(
         main_branch: main_branch.as_deref(),
         ahead_of_main,
         in_worktree,
+        branch_moved,
     });
     NextStep {
         state,
@@ -292,6 +309,18 @@ impl<'a> GuardedGit<'a> {
         }
         Ok(String::from_utf8_lossy(&output.stdout).trim().parse().ok())
     }
+
+    /// The entries in local branch `branch`'s reflog. A branch made by
+    /// `git worktree add -b` has one; each commit, reset or rebase adds
+    /// one. 0 when reflogs are off.
+    fn reflog_entries(&self, branch: &str) -> Result<usize, String> {
+        let reference = format!("refs/heads/{}", branch);
+        let output = self.run(&["log", "--walk-reflogs", "--format=%H", &reference, "--"], "log")?;
+        if !output.status.success() {
+            return Err(self.failure("log", &output));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).lines().filter(|l| !l.is_empty()).count())
+    }
 }
 
 #[cfg(test)]
@@ -307,6 +336,7 @@ mod tests {
             main_branch: Some("main"),
             ahead_of_main: Some(1),
             in_worktree: true,
+            branch_moved: true,
         }
     }
 
@@ -324,10 +354,18 @@ mod tests {
     }
 
     #[test]
-    fn a_branch_main_already_has_is_nothing_to_merge_only_in_a_worktree() {
-        assert_eq!(classify(&Facts { ahead_of_main: Some(0), ..facts() }), NextStepState::NothingToMerge);
+    fn a_branch_main_already_has_is_merged_only_in_a_worktree() {
+        assert_eq!(classify(&Facts { ahead_of_main: Some(0), ..facts() }), NextStepState::Merged);
         let in_folder = Facts { ahead_of_main: Some(0), in_worktree: false, ..facts() };
         assert_eq!(classify(&in_folder), NextStepState::Clean);
+    }
+
+    #[test]
+    fn a_worktree_branch_that_never_moved_is_untouched() {
+        let f = Facts { ahead_of_main: Some(0), branch_moved: false, ..facts() };
+        assert_eq!(classify(&f), NextStepState::Untouched);
+        // Outside a worktree there is nothing to delete, so it is clean.
+        assert_eq!(classify(&Facts { in_worktree: false, ..f }), NextStepState::Clean);
     }
 
     #[test]
@@ -413,8 +451,9 @@ mod tests {
         let wt = worktree(&root, "fix/scroll");
 
         let step = read_next_step(&wt, true, &p).unwrap();
-        assert_eq!(step.state, NextStepState::NothingToMerge);
+        assert_eq!(step.state, NextStepState::Untouched);
         assert_eq!(step.main_branch.as_deref(), Some("main"));
+
 
         std::fs::write(wt.join("b.txt"), "b").unwrap();
         let step = read_next_step(&wt, true, &p).unwrap();
@@ -429,8 +468,22 @@ mod tests {
 
         git(&root, &["merge", "-q", "--ff-only", "fix/scroll"]);
         let step = read_next_step(&wt, true, &p).unwrap();
-        assert_eq!(step.state, NextStepState::NothingToMerge);
+        assert_eq!(step.state, NextStepState::Merged);
         assert_eq!(read_next_step(&root, false, &p).unwrap().state, NextStepState::Clean);
+    }
+
+    #[test]
+    fn main_moving_on_leaves_a_new_worktree_untouched() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let (_tmp, root) = repo();
+        let p = project(&root);
+        let wt = worktree(&root, "fix/scroll");
+        std::fs::write(root.join("m.txt"), "m").unwrap();
+        git(&root, &["add", "m.txt"]);
+        git(&root, &["commit", "-q", "-m", "m"]);
+        assert_eq!(read_next_step(&wt, true, &p).unwrap().state, NextStepState::Untouched);
     }
 
     #[test]

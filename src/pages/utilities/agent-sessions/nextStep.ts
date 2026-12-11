@@ -5,10 +5,11 @@
  * Buttons that need judgement (commit, merge, review, deleting a worktree)
  * send a message to the agent, so the project's own rules about checks and
  * conflicts still apply. Only steps with one safe outcome run in the app.
+ * Every button is optional: none runs from the message box.
  */
 
 /** Where the session's work stands, as `agent_session_next_step` reports it. */
-export type NextStepState = "uncommitted" | "unmerged" | "nothingToMerge" | "clean" | "none";
+export type NextStepState = "uncommitted" | "unmerged" | "merged" | "untouched" | "clean" | "none";
 
 export interface NextStep {
   state: NextStepState;
@@ -32,19 +33,22 @@ export type NextStepAction =
   /** Puts the cursor in the message box. */
   | { id: string; label: string; kind: "rework" }
   /** Archives the chat. */
-  | { id: string; label: string; kind: "archive" }
-  /** Hides the bar until the next turn. */
-  | { id: string; label: string; kind: "hide" };
+  | { id: string; label: string; kind: "archive" };
 
 export interface NextStepActions {
-  primary: NextStepAction;
-  others: NextStepAction[];
+  /** The buttons, most likely first. */
+  actions: NextStepAction[];
+  /**
+   * Show one muted line with small links instead of the bar, for a state
+   * that needs nothing from the user.
+   */
+  quiet: boolean;
 }
 
 /** What the Rework button puts in the message box. */
 export const REWORK_PREFIX = "Change: ";
 
-const STATES: readonly NextStepState[] = ["uncommitted", "unmerged", "nothingToMerge", "clean", "none"];
+const STATES: readonly NextStepState[] = ["uncommitted", "unmerged", "merged", "untouched", "clean", "none"];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -104,6 +108,14 @@ function where(step: NextStep): string {
 const REWORK: NextStepAction = { id: "rework", label: "Rework", kind: "rework" };
 const ARCHIVE: NextStepAction = { id: "archive", label: "Archive chat", kind: "archive" };
 
+/** The message that asks the agent to delete `step`'s worktree. */
+function deleteWorktreeMessage(step: NextStep, branch: string, reason: string): string {
+  return (
+    `${reason} Delete the worktree ${step.folder} and the branch ${branch}. ` +
+    "First check that the worktree has no uncommitted or untracked files."
+  );
+}
+
 /**
  * The buttons for `step`, most likely first. `null` for a state that shows
  * no bar.
@@ -114,13 +126,14 @@ export function nextStepActions(step: NextStep): NextStepActions | null {
   switch (step.state) {
     case "uncommitted":
       return {
-        primary: {
-          id: "commit",
-          label: "Commit",
-          kind: "send",
-          message: `Commit the changes in ${where(step)} on ${branch}. Run the project's checks first.`,
-        },
-        others: [
+        quiet: false,
+        actions: [
+          {
+            id: "commit",
+            label: "Commit",
+            kind: "send",
+            message: `Commit the changes in ${where(step)} on ${branch}. Run the project's checks first.`,
+          },
           {
             id: "review",
             label: "Review",
@@ -132,15 +145,16 @@ export function nextStepActions(step: NextStep): NextStepActions | null {
       };
     case "unmerged":
       return {
-        primary: {
-          id: "merge",
-          label: `Merge to ${main}`,
-          kind: "send",
-          message:
-            `Merge ${branch} into ${main} and run the project's checks on ${main}.` +
-            (step.inWorktree ? ` Then delete the worktree ${step.folder} and the branch ${branch}.` : ""),
-        },
-        others: [
+        quiet: false,
+        actions: [
+          {
+            id: "merge",
+            label: `Merge to ${main}`,
+            kind: "send",
+            message:
+              `Merge ${branch} into ${main} and run the project's checks on ${main}.` +
+              (step.inWorktree ? ` Then delete the worktree ${step.folder} and the branch ${branch}.` : ""),
+          },
           {
             id: "review",
             label: "Review",
@@ -150,20 +164,33 @@ export function nextStepActions(step: NextStep): NextStepActions | null {
           REWORK,
         ],
       };
-    case "nothingToMerge":
+    case "merged":
       return {
-        primary: {
-          id: "deleteWorktree",
-          label: "Delete worktree",
-          kind: "send",
-          message:
-            `${branch} has nothing left to merge into ${main}. Delete the worktree ${step.folder} and the branch ${branch}. ` +
-            "First check that the worktree has no uncommitted or untracked files.",
-        },
-        others: [{ id: "keep", label: "Keep worktree", kind: "hide" }],
+        quiet: false,
+        actions: [
+          {
+            id: "deleteWorktree",
+            label: "Delete worktree",
+            kind: "send",
+            message: deleteWorktreeMessage(step, branch, `${branch} is merged into ${main}.`),
+          },
+          ARCHIVE,
+        ],
+      };
+    case "untouched":
+      return {
+        quiet: true,
+        actions: [
+          {
+            id: "deleteWorktree",
+            label: "Delete",
+            kind: "send",
+            message: deleteWorktreeMessage(step, branch, "The worktree has no changes."),
+          },
+        ],
       };
     case "clean":
-      return { primary: ARCHIVE, others: [] };
+      return { quiet: false, actions: [ARCHIVE] };
     case "none":
       return null;
   }
@@ -180,9 +207,11 @@ export function nextStepSummary(step: NextStep, sessionFolder: string): string {
     case "unmerged":
       parts.push(`${plural(step.aheadOfMain ?? 0, "commit")} not in ${main}`);
       break;
-    case "nothingToMerge":
-      parts.push(`Nothing left to merge into ${main}`);
+    case "merged":
+      parts.push(`Merged into ${main}`);
       break;
+    case "untouched":
+      return "This worktree has not changed and can be deleted at any time.";
     case "clean":
       parts.push("Nothing to commit");
       break;

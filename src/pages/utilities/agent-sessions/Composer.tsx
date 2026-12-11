@@ -29,7 +29,6 @@ export default function Composer({
   onAttach,
   onRemoveAttachment,
   onSkills,
-  onEmptySubmit,
   focusRequest = 0,
 }: {
   value: string;
@@ -58,8 +57,6 @@ export default function Composer({
   onRemoveAttachment?: (path: string) => void;
   /** Called when the user presses Skills. Shows the Skills button. */
   onSkills?: () => void;
-  /** Called on Enter in an empty box when `canSend`, for a default action. */
-  onEmptySubmit?: () => void;
   /** Each change focuses the box with the cursor at the end. 0 does nothing. */
   focusRequest?: number;
 }) {
@@ -76,7 +73,6 @@ export default function Composer({
 
   const submit = () => {
     if (sendable) onSubmit();
-    else if (onEmptySubmit && canSend && !busy && value.trim() === "" && attachments.length === 0) onEmptySubmit();
   };
 
   useEffect(() => {
