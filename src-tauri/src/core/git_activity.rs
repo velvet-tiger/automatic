@@ -115,6 +115,12 @@ fn parse_status(output: &[u8]) -> GitRepoState {
     state
 }
 
+/// The changed, staged, conflicted and untracked entries in
+/// `git status --porcelain=v2 -z` output.
+pub fn count_status_entries(output: &[u8]) -> usize {
+    parse_status(output).uncommitted_files
+}
+
 fn apply_branch_header(state: &mut GitRepoState, header: &str) {
     let Some((key, value)) = header.split_once(' ') else {
         return;

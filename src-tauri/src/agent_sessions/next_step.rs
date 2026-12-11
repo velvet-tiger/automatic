@@ -22,7 +22,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::agent_sessions::transcript::SessionRecord;
-use crate::core::git_activity::{read_git_activity, GitActivity};
+use crate::core::git_activity::{count_status_entries, read_git_activity, GitActivity};
 use crate::core::git_guard::{
     check_git_reads_repo_config, check_git_supports, git_command, git_install, parse_repo_config, GitInstall,
     RepoConfig, REPO_CONFIG_ARGS,
@@ -38,6 +38,9 @@ const PURPOSE: &str = "see what a session needs next";
 const MAIN_NAMES: [&str; 2] = ["main", "master"];
 /// Characters of the commit hash the bar shows.
 const SHORT_HASH: usize = 8;
+/// The start of each `git status` read. Submodules are left out, as the
+/// project Summary leaves them out.
+const STATUS_ARGS: [&str; 4] = ["status", "--porcelain=v2", "-z", "--ignore-submodules=all"];
 
 /// Where the session's work stands. Picks the bar's buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -217,6 +220,18 @@ fn removed_worktree_step(folder: &Path, branch: &str, project: &Project) -> Resu
     Ok(step)
 }
 
+/// The paths Automatic's managed `.gitignore` block ignores in `folder`,
+/// relative to it. Read from the patterns the block is written from, which
+/// are literal paths anchored at the root, so they hold no globs. The list
+/// applies whether or not the project keeps the block.
+fn agent_config_paths(folder: &Path, project: &Project) -> Vec<String> {
+    crate::core::gitignore::project_patterns(folder, project)
+        .iter()
+        .map(|pattern| pattern.trim_start_matches('/').trim_end_matches('/').to_string())
+        .filter(|path| !path.is_empty())
+        .collect()
+}
+
 /// The state of `folder`.
 fn read_next_step(folder: &Path, in_worktree: bool, project: &Project) -> Result<NextStep, String> {
     let Some(activity) = read_git_activity(folder, project)? else {
@@ -226,6 +241,7 @@ fn read_next_step(folder: &Path, in_worktree: bool, project: &Project) -> Result
         return Ok(NextStep::none(folder, in_worktree));
     };
     let git = GuardedGit::open(install, folder)?;
+    let uncommitted_files = git.uncommitted_work(&agent_config_paths(folder, project))?;
     let main_branch = git.main_branch()?;
     let ahead_of_main = match (&main_branch, activity.repo.has_commits) {
         (Some(main), true) => git.ahead_of(main)?,
@@ -237,7 +253,15 @@ fn read_next_step(folder: &Path, in_worktree: bool, project: &Project) -> Result
         (Some(branch), Some(0)) if in_worktree => git.reflog_entries(branch)? > 1,
         _ => false,
     };
-    Ok(next_step_from(folder, in_worktree, &activity, main_branch, ahead_of_main, branch_moved))
+    Ok(next_step_from(
+        folder,
+        in_worktree,
+        &activity,
+        uncommitted_files,
+        main_branch,
+        ahead_of_main,
+        branch_moved,
+    ))
 }
 
 /// Combine what git reported into the reply.
@@ -245,6 +269,7 @@ fn next_step_from(
     folder: &Path,
     in_worktree: bool,
     activity: &GitActivity,
+    uncommitted_files: usize,
     main_branch: Option<String>,
     ahead_of_main: Option<u64>,
     branch_moved: bool,
@@ -252,7 +277,7 @@ fn next_step_from(
     let repo = &activity.repo;
     let state = classify(&Facts {
         has_commits: repo.has_commits,
-        uncommitted_files: repo.uncommitted_files,
+        uncommitted_files,
         branch: repo.branch.as_deref(),
         main_branch: main_branch.as_deref(),
         ahead_of_main,
@@ -265,7 +290,7 @@ fn next_step_from(
         in_worktree,
         branch: repo.branch.clone(),
         main_branch,
-        uncommitted_files: repo.uncommitted_files,
+        uncommitted_files,
         ahead_of_main,
         head: activity.commits.first().map(|c| c.hash.chars().take(SHORT_HASH).collect()),
     }
@@ -325,6 +350,38 @@ impl<'a> GuardedGit<'a> {
             }
         }
         Ok(None)
+    }
+
+    /// The files in this folder a commit would pick up as the session's
+    /// work. Untracked files at `agent_config` paths are left out: they are
+    /// the agent config Automatic writes into every checkout, and a project
+    /// that does not ignore them always has them. Tracked changes there
+    /// still count, since a commit would include them. Untracked files are
+    /// counted one by one, so a folder holding only agent config adds
+    /// nothing.
+    fn uncommitted_work(&self, agent_config: &[String]) -> Result<usize, String> {
+        let excluded: Vec<String> = agent_config.iter().map(|p| format!(":(exclude,literal){p}")).collect();
+        let mut outside = STATUS_ARGS.to_vec();
+        outside.extend(["--untracked-files=all", "--", "."]);
+        outside.extend(excluded.iter().map(String::as_str));
+        let mut count = self.status_entries(&outside)?;
+        if agent_config.is_empty() {
+            return Ok(count);
+        }
+        let included: Vec<String> = agent_config.iter().map(|p| format!(":(literal){p}")).collect();
+        let mut tracked = STATUS_ARGS.to_vec();
+        tracked.extend(["--untracked-files=no", "--"]);
+        tracked.extend(included.iter().map(String::as_str));
+        count += self.status_entries(&tracked)?;
+        Ok(count)
+    }
+
+    fn status_entries(&self, args: &[&str]) -> Result<usize, String> {
+        let output = self.run(args, "status")?;
+        if !output.status.success() {
+            return Err(self.failure("status", &output));
+        }
+        Ok(count_status_entries(&output.stdout))
     }
 
     /// Whether the repository has local branch `name`.
@@ -503,6 +560,91 @@ mod tests {
         let step = read_next_step(&wt, true, &p).unwrap();
         assert_eq!(step.state, NextStepState::Merged);
         assert_eq!(read_next_step(&root, false, &p).unwrap().state, NextStepState::Clean);
+    }
+
+    /// A project with Claude Code, whose config the repository does not
+    /// ignore.
+    fn claude_project(dir: &Path) -> Project {
+        Project { agents: vec!["claude".into()], ..project(dir) }
+    }
+
+    /// A repository on `main` with one commit that ignores nothing, like a
+    /// project without Automatic's managed `.gitignore` block.
+    fn unignored_repo() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap().join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("a.txt"), "a").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "init"]);
+        (tmp, root)
+    }
+
+    /// A worktree beside the checkout, so its own files are all it holds.
+    fn plain_worktree(root: &Path, branch: &str) -> PathBuf {
+        let folder = root.parent().unwrap().join(branch.replace('/', "-"));
+        git(root, &["worktree", "add", "-q", "-b", branch, &folder.to_string_lossy()]);
+        std::fs::canonicalize(folder).unwrap()
+    }
+
+    fn write_agent_config(dir: &Path) {
+        std::fs::create_dir_all(dir.join(".claude/rules")).unwrap();
+        std::fs::write(dir.join(".claude/rules/style.md"), "rule").unwrap();
+        std::fs::write(dir.join(".claude/settings.json"), "{}").unwrap();
+        std::fs::write(dir.join("CLAUDE.md"), "# Agent").unwrap();
+        std::fs::write(dir.join(".mcp.json"), "{}").unwrap();
+    }
+
+    #[test]
+    fn untracked_agent_config_is_not_work_to_commit() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let (_tmp, root) = unignored_repo();
+        let p = claude_project(&root);
+        let wt = plain_worktree(&root, "fix/scroll");
+        write_agent_config(&wt);
+        let step = read_next_step(&wt, true, &p).unwrap();
+        assert_eq!((step.state, step.uncommitted_files), (NextStepState::Untouched, 0));
+
+        // Files beside the config still count, one by one, as does an agent
+        // file for an agent the project does not use.
+        std::fs::create_dir_all(wt.join("src")).unwrap();
+        std::fs::write(wt.join("src/b.txt"), "b").unwrap();
+        std::fs::write(wt.join("AGENTS.md"), "# Codex").unwrap();
+        let step = read_next_step(&wt, true, &p).unwrap();
+        assert_eq!((step.state, step.uncommitted_files), (NextStepState::Uncommitted, 2));
+    }
+
+    #[test]
+    fn a_detached_worktree_with_only_agent_config_has_no_bar() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let (_tmp, root) = unignored_repo();
+        let folder = root.parent().unwrap().join("detached");
+        git(&root, &["worktree", "add", "-q", "--detach", &folder.to_string_lossy()]);
+        let wt = std::fs::canonicalize(folder).unwrap();
+        write_agent_config(&wt);
+        let step = read_next_step(&wt, true, &claude_project(&root)).unwrap();
+        assert_eq!((step.state, step.uncommitted_files), (NextStepState::None, 0));
+    }
+
+    #[test]
+    fn a_tracked_agent_config_change_still_counts() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let (_tmp, root) = unignored_repo();
+        std::fs::write(root.join("CLAUDE.md"), "# Agent").unwrap();
+        git(&root, &["add", "CLAUDE.md"]);
+        git(&root, &["commit", "-q", "-m", "agent"]);
+        let p = claude_project(&root);
+        assert_eq!(read_next_step(&root, false, &p).unwrap().uncommitted_files, 0);
+        std::fs::write(root.join("CLAUDE.md"), "# Edited").unwrap();
+        let step = read_next_step(&root, false, &p).unwrap();
+        assert_eq!((step.state, step.uncommitted_files), (NextStepState::Uncommitted, 1));
     }
 
     #[test]
