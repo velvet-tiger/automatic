@@ -4,9 +4,39 @@ All notable changes to Automatic are documented here.
 
 ## [Unreleased]
 
+## [1.51.0] - 2026-12-12
+
 ### Added
 
+- Automatic can commit the files it changes after a sync. Turn on Commit Automatic's changes in Settings, or for one project. Your own changes stay out of the commit, and git hooks and signing are off for it.
+- New git worktrees get the project's agent config. Sync keeps a managed block in `.worktreeinclude` for Claude Code, and the app syncs each new linked worktree it finds.
+- A Next Step bar shows when a session's turn ends. It offers to commit, merge, review, delete an untouched worktree or archive, based on the session's git state.
+- A message sent while the agent works joins the running turn, in Claude Code and Codex.
+- Right-click a session to put it On hold. Held sessions have their own group in the session list.
+- Settings > Workspace sets the defaults for new sessions.
+- The All projects session list groups by status or by project, and shows each session's project as a coloured pill.
+- The session sidebar lists running subagents. Click one to open it in the transcript.
+- The project Sessions tab has a New session button.
+- Tidy with a session opens a Workspace chat that reconciles and reduces a project's memories.
+- The selected project carries over between the Projects and Workspace sections.
 - The problems check warns when a project uses Junie and has commands. Junie reads every file in `.agents/`, outside `skills/`, as a sub-agent, so it lists each command as one.
+
+### Changed
+
+- Sync health separates files a sync rewrites from files edited outside Automatic, which get Review. After a sync it checks again and names anything left.
+- Dependencies are updated, including Tauri 2.13 and React 19.3. Security updates for tauri, rusqlite, zerovec and open.
+
+### Fixed
+
+- Choosing JetBrains Mono, Fira Code or Cascadia Code as the monospace font now takes effect. Automatic bundles them.
+- Sync no longer stops replicating an instruction file when only its managed block changed.
+- Answered questions stay in the session transcript with the choice made.
+- The new-session message box keeps its unsent text and files for each project.
+- The chat no longer jumps to the bottom while you read earlier text. A Jump to latest button shows instead.
+- Session defaults apply everywhere a model is picked.
+- Subagents are timed per run and show their real reply.
+- User messages are visible in light themes.
+- The Next Step bar no longer counts untracked agent config as work to commit.
 
 ## [1.50.0] - 2026-12-10
 
