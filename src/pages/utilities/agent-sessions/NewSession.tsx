@@ -6,14 +6,17 @@ import {
   cliDefaultChoice,
   createWorktree,
   defaultWorktreeBranch,
+  EMPTY_DRAFT,
   fitChoice,
   folderTrust,
   lastDefaultModel,
   listModels,
   choiceForModel,
   saveEffort,
+  saveDraft,
   saveMode,
   saveModel,
+  savedDraft,
   savedMode,
   startingChoice,
   sendPrompt,
@@ -29,6 +32,7 @@ import {
   worktreeRepositories,
   type AgentId,
   type AgentSetup,
+  type Draft,
   type FolderTrust,
   type ModelChoice,
   type ModelOption,
@@ -40,7 +44,7 @@ import {
 } from "../../../lib/agentSessions";
 import { useSessionStartLayers } from "../../../lib/sessionDefaultsSetting";
 import ModelPicker from "./ModelPicker";
-import { addAttachments, type ComposerAttachment } from "./attachments";
+import { addAttachments, fileName, type ComposerAttachment } from "./attachments";
 import Composer, { DropOverlay, FooterSelect } from "./Composer";
 import ModeSelect from "./ModeSelect";
 import { skillInvocation } from "./skills";
@@ -98,6 +102,12 @@ export interface ProjectOption {
  * folder is not a git repository but holds some, the user picks which one
  * the worktree is made from.
  *
+ * Each project keeps its own unsent message, so leaving this screen or
+ * switching project does not lose it. Picking a project with no unsent
+ * message takes the current one along. Attached files are kept until the
+ * app quits, and a kept file that can no longer be attached is dropped
+ * when the project is shown again.
+ *
  * Skills lists the project's skills. Running one starts the session the
  * same way Send does, with the skill as the first message and the text
  * typed so far as its input.
@@ -133,8 +143,8 @@ export default function NewSession({
   const [pickedAgent, setAgent] = useState<AgentId | null>(null);
   const agent = pickedAgent ?? startDefaults.agent;
   const [project, setProject] = useState("");
-  const [text, setText] = useState("");
-  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  /** Unsent messages changed in this chat, by project. Missing: the saved one. */
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const dropZone = useRef<HTMLDivElement>(null);
   const [review, setReview] = useState<FolderTrust | null>(null);
   const [busy, setBusy] = useState(false);
@@ -172,7 +182,8 @@ export default function NewSession({
     if (draft === null) return;
     setProject(draft.project);
     setWorktree(null);
-    setText(draft.text);
+    // The text goes to the draft's project, whichever project is shown now.
+    updateDraft(draft.project, (current) => ({ ...current, text: draft.text }));
     onDraftUsed?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `draft` changes only with its id
   }, [draftId]);
@@ -197,6 +208,46 @@ export default function NewSession({
 
   // A filtered project without a folder is not in `projects`; fall back.
   const chosenProject = (projects.some((p) => p.key === project) ? project : "") || projects[0]?.key || "";
+
+  /** The unsent message of the project shown. */
+  const unsent = drafts[chosenProject] ?? savedDraft(chosenProject);
+  const text = unsent.text;
+  const attachments: ComposerAttachment[] = unsent.files.map((path) => ({ path, name: fileName(path) }));
+  const updateDraft = (key: string, change: (current: Draft) => Draft) =>
+    setDrafts((all) => ({ ...all, [key]: change(all[key] ?? savedDraft(key)) }));
+  const setText = (next: string) => updateDraft(chosenProject, (d) => ({ ...d, text: next }));
+
+  useEffect(() => {
+    for (const [key, changed] of Object.entries(drafts)) {
+      if (key !== "") saveDraft(key, changed);
+    }
+  }, [drafts]);
+
+  /** Projects whose kept files were checked since this screen opened. */
+  const checkedFiles = useRef(new Set<string>());
+  useEffect(() => {
+    if (chosenProject === "" || checkedFiles.current.has(chosenProject)) return;
+    checkedFiles.current.add(chosenProject);
+    const kept = savedDraft(chosenProject).files;
+    if (kept.length === 0) return;
+    void Promise.all(
+      kept.map((path) =>
+        checkAttachments([path]).then(
+          () => null,
+          (e: unknown) => {
+            // Moved, deleted or no longer offered. Sending would refuse it.
+            console.warn(`[agent-sessions] dropped a kept file that can no longer be attached: ${path}`, e);
+            return path;
+          },
+        ),
+      ),
+    ).then((results) => {
+      const gone = new Set(results.filter((p): p is string => p !== null));
+      if (gone.size === 0) return;
+      updateDraft(chosenProject, (d) => ({ ...d, files: d.files.filter((f) => !gone.has(f)) }));
+    });
+    // Runs once per project; updateDraft only reads state through its updater.
+  }, [chosenProject]);
   // A default of New worktree cannot work in a folder with no git
   // repository, so such a project starts in its folder. A worktree the
   // user picked here stays, with the warning that says why it cannot start.
@@ -290,6 +341,11 @@ export default function NewSession({
     if (next === "worktree" && branch === "") setBranch(defaultWorktreeBranch());
   };
   const chooseProject = (next: string) => {
+    const target = drafts[next] ?? savedDraft(next);
+    if (next !== chosenProject && isEmpty(target) && !isEmpty(unsent)) {
+      // The message was started in the wrong project, so it moves along.
+      setDrafts((all) => ({ ...all, [next]: unsent, [chosenProject]: EMPTY_DRAFT }));
+    }
     setProject(next);
     // A worktree belongs to one project.
     setWorktree(null);
@@ -334,8 +390,7 @@ export default function NewSession({
     } catch (e: unknown) {
       problems.push(`The session started, but the message was not sent: ${String(e)}`);
     }
-    setText("");
-    setAttachments([]);
+    updateDraft(chosenProject, () => EMPTY_DRAFT);
     setWorktree(null);
     onStarted(id, problems.length > 0 ? problems.join("\n") : null);
   };
@@ -382,7 +437,14 @@ export default function NewSession({
   };
 
   const locked = review !== null || busy;
-  const attach = (paths: string[]) => setAttachments((current) => addAttachments(current, paths));
+  const attach = (paths: string[]) =>
+    updateDraft(chosenProject, (d) => ({
+      ...d,
+      files: addAttachments(
+        d.files.map((path) => ({ path, name: fileName(path) })),
+        paths,
+      ).map((a) => a.path),
+    }));
   const dragOver = useFileDrop(dropZone, attach, !locked);
 
   const runSkill = (skill: string) => {
@@ -509,7 +571,9 @@ export default function NewSession({
             attachments={attachments}
             onAttach={locked ? undefined : attach}
             onRemoveAttachment={
-              locked ? undefined : (path) => setAttachments((current) => current.filter((a) => a.path !== path))
+              locked
+                ? undefined
+                : (path) => updateDraft(chosenProject, (d) => ({ ...d, files: d.files.filter((f) => f !== path) }))
             }
             onSkills={locked || chosenProject === "" ? undefined : () => setSkillsOpen(true)}
             right={
@@ -545,6 +609,11 @@ export default function NewSession({
       )}
     </div>
   );
+}
+
+/** True when `draft` has no text and no files. */
+function isEmpty(draft: Draft): boolean {
+  return draft.text === "" && draft.files.length === 0;
 }
 
 /** Why a new session cannot start now, for a Run button that is off. */

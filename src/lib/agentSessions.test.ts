@@ -47,8 +47,10 @@ import {
   choiceForModel,
   saveEffort,
   savedEffort,
+  saveDraft,
   saveMode,
   saveModel,
+  savedDraft,
   savedMode,
   savedModel,
   startingChoice,
@@ -1055,5 +1057,41 @@ describe("new session defaults", () => {
         worktree: "yes",
       }),
     ).toEqual(FALLBACK_SESSION_DEFAULTS);
+  });
+});
+
+describe("unsent messages", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("keeps each project's text and files apart", () => {
+    expect(savedDraft("key-app")).toEqual({ text: "", files: [] });
+    saveDraft("key-app", { text: "fix the build", files: ["/tmp/log.txt"] });
+    saveDraft("key-site", { text: "new page", files: [] });
+    expect(savedDraft("key-app")).toEqual({ text: "fix the build", files: ["/tmp/log.txt"] });
+    expect(savedDraft("key-site")).toEqual({ text: "new page", files: [] });
+  });
+
+  it("keeps the text for good and the files for this run of the app", () => {
+    saveDraft("key-app", { text: "fix the build", files: ["/tmp/log.txt"] });
+    expect(localStorage.getItem("automatic.agentSessions.draft.key-app")).toBe("fix the build");
+    expect(sessionStorage.getItem("automatic.agentSessions.draftFiles.key-app")).toBe('["/tmp/log.txt"]');
+    expect(localStorage.getItem("automatic.agentSessions.draftFiles.key-app")).toBeNull();
+  });
+
+  it("forgets an empty message", () => {
+    saveDraft("key-app", { text: "fix the build", files: ["/tmp/log.txt"] });
+    saveDraft("key-app", { text: "", files: [] });
+    expect(localStorage.getItem("automatic.agentSessions.draft.key-app")).toBeNull();
+    expect(sessionStorage.getItem("automatic.agentSessions.draftFiles.key-app")).toBeNull();
+  });
+
+  it("ignores saved files it cannot read", () => {
+    sessionStorage.setItem("automatic.agentSessions.draftFiles.key-app", "not json");
+    sessionStorage.setItem("automatic.agentSessions.draftFiles.key-site", '[1, "/tmp/a"]');
+    expect(savedDraft("key-app").files).toEqual([]);
+    expect(savedDraft("key-site").files).toEqual([]);
   });
 });

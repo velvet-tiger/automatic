@@ -1332,6 +1332,77 @@ export function stopConfirmingContextResend(): void {
   }
 }
 
+const DRAFT_TEXT_KEY = "automatic.agentSessions.draft";
+const DRAFT_FILES_KEY = "automatic.agentSessions.draftFiles";
+
+/** A message the user started in a new chat and has not sent. */
+export interface Draft {
+  text: string;
+  /** Absolute paths of the attached files. */
+  files: string[];
+}
+
+export const EMPTY_DRAFT: Draft = { text: "", files: [] };
+
+/**
+ * The unsent new-chat message for `project` (a local_key or name).
+ *
+ * The text is kept in localStorage, so it survives a restart. The files are
+ * kept in sessionStorage, which lasts as long as this run of the app. That
+ * matches the app's list of offered files: after a restart the app refuses
+ * a file until the user drops or picks it again, so the chips go too.
+ */
+export function savedDraft(project: string): Draft {
+  return { text: savedDraftText(project), files: savedDraftFiles(project) };
+}
+
+function savedDraftText(project: string): string {
+  try {
+    return localStorage.getItem(`${DRAFT_TEXT_KEY}.${project}`) ?? "";
+  } catch (e: unknown) {
+    // Storage can be unavailable. The chat then starts empty.
+    console.warn("[agent-sessions] could not read the unsent message", e);
+    return "";
+  }
+}
+
+function savedDraftFiles(project: string): string[] {
+  let raw: string | null;
+  try {
+    raw = sessionStorage.getItem(`${DRAFT_FILES_KEY}.${project}`);
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not read the unsent message's files", e);
+    return [];
+  }
+  if (raw === null) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.every((p): p is string => typeof p === "string")) return parsed;
+  } catch (e: unknown) {
+    if (!(e instanceof SyntaxError)) throw e;
+  }
+  console.warn("[agent-sessions] ignored unreadable saved files for an unsent message", raw);
+  return [];
+}
+
+/** Remember the unsent new-chat message for `project`. An empty one is forgotten. */
+export function saveDraft(project: string, draft: Draft): void {
+  const textKey = `${DRAFT_TEXT_KEY}.${project}`;
+  const filesKey = `${DRAFT_FILES_KEY}.${project}`;
+  try {
+    if (draft.text === "") localStorage.removeItem(textKey);
+    else localStorage.setItem(textKey, draft.text);
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not save the unsent message", e);
+  }
+  try {
+    if (draft.files.length === 0) sessionStorage.removeItem(filesKey);
+    else sessionStorage.setItem(filesKey, JSON.stringify(draft.files));
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not save the unsent message's files", e);
+  }
+}
+
 /** True once the session has a message, so a new model must read it all. */
 export function hasConversation(view: SessionView): boolean {
   return view.entries.some((e) => e.kind === "user");

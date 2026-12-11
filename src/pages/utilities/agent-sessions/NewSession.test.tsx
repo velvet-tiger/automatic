@@ -170,3 +170,100 @@ describe("NewSession draft", () => {
     expect(used).toEqual([1]);
   });
 });
+
+const PROJECTS = [
+  { key: "key-app", name: "App", directory: "/tmp/app" },
+  { key: "key-site", name: "Site", directory: "/tmp/site" },
+];
+
+function screenFor(preferredProject: string | null, onStarted: (id: string) => void = () => {}) {
+  return (
+    <NewSession
+      agents={AGENTS}
+      projects={PROJECTS}
+      preferredProject={preferredProject}
+      onRecheck={async () => {}}
+      onStarted={onStarted}
+    />
+  );
+}
+
+const messageBox = () => screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+const projectButton = () => screen.getByRole("button", { name: "Project" });
+
+describe("NewSession unsent message", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    resetSessionDefaultsForTests();
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("keeps the message after the screen closes", () => {
+    mockScreen(() => ({}));
+    const first = render(screenFor("key-app"));
+    fireEvent.change(messageBox(), { target: { value: "fix the build" } });
+    first.unmount();
+
+    render(screenFor("key-app"));
+    expect(messageBox().value).toBe("fix the build");
+  });
+
+  it("keeps a message for each project", () => {
+    mockScreen(() => ({}));
+    const view = render(screenFor("key-app"));
+    fireEvent.change(messageBox(), { target: { value: "fix the build" } });
+    view.rerender(screenFor("key-site"));
+    expect(messageBox().value).toBe("");
+    fireEvent.change(messageBox(), { target: { value: "new page" } });
+    view.rerender(screenFor("key-app"));
+    expect(messageBox().value).toBe("fix the build");
+    view.rerender(screenFor("key-site"));
+    expect(messageBox().value).toBe("new page");
+  });
+
+  it("moves the message to a picked project that has none", () => {
+    mockScreen(() => ({}));
+    render(screenFor("key-app"));
+    fireEvent.change(messageBox(), { target: { value: "fix the build" } });
+    fireEvent.click(projectButton());
+    fireEvent.click(within(screen.getByRole("listbox", { name: "Project" })).getByRole("option", { name: /Site/ }));
+    expect(messageBox().value).toBe("fix the build");
+    expect(localStorage.getItem("automatic.agentSessions.draft.key-site")).toBe("fix the build");
+    expect(localStorage.getItem("automatic.agentSessions.draft.key-app")).toBeNull();
+  });
+
+  it("keeps attached files, and drops one that can no longer be attached", async () => {
+    sessionStorage.setItem("automatic.agentSessions.draftFiles.key-app", '["/tmp/kept.txt", "/tmp/gone.txt"]');
+    mockInvoke({
+      read_settings: {},
+      agent_session_models: (args: InvokeArgs) => MODELS[(args as { agent: AgentId }).agent],
+      agent_session_check_attachments: (args: InvokeArgs) =>
+        (args as { attachments: string[] }).attachments[0] === "/tmp/gone.txt"
+          ? Promise.reject(new Error("missing"))
+          : undefined,
+    });
+    render(screenFor("key-app"));
+    expect(screen.getByRole("button", { name: "Remove kept.txt" })).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Remove gone.txt" })).toBeNull());
+    expect(screen.getByRole("button", { name: "Remove kept.txt" })).toBeTruthy();
+    expect(sessionStorage.getItem("automatic.agentSessions.draftFiles.key-app")).toBe('["/tmp/kept.txt"]');
+  });
+
+  it("forgets the message once the session starts", async () => {
+    mockInvoke({
+      read_settings: {},
+      agent_session_models: (args: InvokeArgs) => MODELS[(args as { agent: AgentId }).agent],
+      agent_session_folder_trust: { folder: "/tmp/app", trusted: true, settings: [], fingerprint: "f" },
+      agent_session_start: "session-1",
+      agent_session_prompt: "sent",
+    });
+    let started: string | null = null;
+    render(screenFor("key-app", (id) => (started = id)));
+    fireEvent.change(messageBox(), { target: { value: "fix the build" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(started).toBe("session-1"));
+    await waitFor(() => expect(localStorage.getItem("automatic.agentSessions.draft.key-app")).toBeNull());
+    expect(messageBox().value).toBe("");
+  });
+});
