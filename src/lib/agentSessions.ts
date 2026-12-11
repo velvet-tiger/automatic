@@ -1951,6 +1951,11 @@ export function groupSubagents(entries: { entry: TranscriptEntry; index: number 
   return items;
 }
 
+/** The subagents still working, in the order they started. */
+export function runningSubagents(entries: readonly TranscriptEntry[]): SubagentEntry[] {
+  return entries.filter((e): e is SubagentEntry => e.kind === "subagent" && e.status === "running");
+}
+
 const RESUMED_AFTER_RESTART_TEXT =
   "Automatic restarted and resumed this session. Any turn or request that was in progress was stopped.";
 

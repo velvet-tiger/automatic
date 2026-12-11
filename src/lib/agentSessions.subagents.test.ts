@@ -4,6 +4,7 @@ import {
   EMPTY_SESSION,
   formatElapsed,
   groupSubagents,
+  runningSubagents,
   subagentElapsedMs,
   subagentGroupElapsedMs,
   type SessionEvent,
@@ -161,6 +162,34 @@ describe("groupSubagents", () => {
       ["c"],
     ]);
     expect(items.map((i) => i.key)).toEqual([0, 1, 3, 4]);
+  });
+});
+
+describe("runningSubagents", () => {
+  it("keeps only the subagents still working, in start order", () => {
+    const sub = (id: string, status: SubagentEntry["status"]): TranscriptEntry => ({
+      kind: "subagent",
+      subagentId: id,
+      toolCallId: null,
+      title: id,
+      agentType: null,
+      activity: null,
+      report: "",
+      status,
+      startedAtMs: 0,
+      runStartedAtMs: 0,
+      finishedRunsMs: 0,
+      endedAtMs: null,
+    });
+    const entries: TranscriptEntry[] = [
+      sub("a", "running"),
+      { kind: "assistant", text: "hi" },
+      sub("b", "completed"),
+      sub("c", "failed"),
+      sub("d", "stopped"),
+      sub("e", "running"),
+    ];
+    expect(runningSubagents(entries).map((s) => s.subagentId)).toEqual(["a", "e"]);
   });
 });
 

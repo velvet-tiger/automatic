@@ -5,10 +5,16 @@
  */
 import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SessionPanel from "./SessionPanel";
 import SessionSidebar from "./SessionSidebar";
-import { EMPTY_SESSION, type SessionSummary, type SessionUsage, type SessionView } from "../../../lib/agentSessions";
+import {
+  EMPTY_SESSION,
+  type SessionSummary,
+  type SessionUsage,
+  type SessionView,
+  type SubagentEntry,
+} from "../../../lib/agentSessions";
 
 const usage: SessionUsage = {
   plan: "Max",
@@ -118,5 +124,44 @@ describe("SessionSidebar", () => {
     render(<SessionSidebar usage={usage} selectedModel={null} running={false} />);
     expect(screen.getByText("Usage shows while the session runs.")).toBeInTheDocument();
     expect(screen.queryByText("Max plan")).not.toBeInTheDocument();
+  });
+});
+
+describe("SessionSidebar subagents", () => {
+  const running: SubagentEntry = {
+    kind: "subagent",
+    subagentId: "a1",
+    toolCallId: null,
+    title: "Build plugin core",
+    agentType: "general-purpose",
+    activity: "cargo test",
+    report: "",
+    status: "running",
+    startedAtMs: Date.now() - 65_000,
+    runStartedAtMs: Date.now() - 65_000,
+    finishedRunsMs: 0,
+    endedAtMs: null,
+  };
+
+  it("lists the subagents still working, with what each does now", () => {
+    render(<SessionSidebar usage={usage} selectedModel={null} running subagents={[running]} />);
+    const section = screen.getByRole("region", { name: "Running subagents" });
+    expect(section).toHaveTextContent("1 working");
+    expect(section).toHaveTextContent("Build plugin core");
+    expect(section).toHaveTextContent("general-purpose");
+    expect(section).toHaveTextContent("cargo test");
+    expect(section).toHaveTextContent("1m 05s");
+  });
+
+  it("hides the section when no subagent works", () => {
+    render(<SessionSidebar usage={usage} selectedModel={null} running subagents={[]} />);
+    expect(screen.queryByRole("region", { name: "Running subagents" })).not.toBeInTheDocument();
+  });
+
+  it("shows a subagent in the conversation when its row is clicked", () => {
+    const onShow = vi.fn();
+    render(<SessionSidebar usage={usage} selectedModel={null} running subagents={[running]} onShowSubagent={onShow} />);
+    fireEvent.click(screen.getByRole("button", { name: /Build plugin core/ }));
+    expect(onShow).toHaveBeenCalledWith("a1");
   });
 });

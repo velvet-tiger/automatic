@@ -10,7 +10,7 @@ import {
 } from "../../../lib/agentSessions";
 
 /** The time now, updated every second while `ticking` is true. */
-function useNow(ticking: boolean): number {
+export function useNow(ticking: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!ticking) return;
@@ -28,7 +28,8 @@ const STATUS_LABEL: Record<SubagentStatus, string> = {
   stopped: "Stopped",
 };
 
-const STATUS_DOT: Record<SubagentStatus, string> = {
+/** The colour of a subagent's status dot. */
+export const STATUS_DOT: Record<SubagentStatus, string> = {
   running: "bg-brand animate-pulse",
   completed: "bg-success",
   failed: "bg-danger",
@@ -49,7 +50,11 @@ export default function SubagentGroup({ subagents }: { subagents: SubagentEntry[
   const summary = working > 0 ? `${working} working` : "All finished";
 
   return (
-    <section aria-label={count} className="rounded-xl border border-border-strong/40 bg-bg-input text-[12px]">
+    <section
+      aria-label={count}
+      data-subagent-group={subagents.map((s) => s.subagentId).join(" ")}
+      className="rounded-xl border border-border-strong/40 bg-bg-input text-[12px]"
+    >
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
@@ -92,7 +97,7 @@ function SubagentRow({ subagent, now }: { subagent: SubagentEntry; now: number }
   const elapsed = subagentElapsedMs(subagent, now);
   return (
     <li>
-      <details className="group">
+      <details className="group" data-subagent-id={subagent.subagentId}>
         <summary className="flex items-center gap-3 px-3 py-2 cursor-pointer select-none list-none hover:bg-surface-hover [&::-webkit-details-marker]:hidden">
           <span className="relative w-6 h-6 shrink-0 rounded-full border border-border-strong/40 bg-bg-base flex items-center justify-center">
             <Bot size={12} className="text-text-muted" />
@@ -129,4 +134,42 @@ function SubagentRow({ subagent, now }: { subagent: SubagentEntry; now: number }
       </details>
     </li>
   );
+}
+
+/** The row for subagent `id` inside `root`, if the transcript shows it. */
+function findSubagentRow(root: HTMLElement, id: string): HTMLDetailsElement | null {
+  for (const el of root.querySelectorAll<HTMLDetailsElement>("details[data-subagent-id]")) {
+    if (el.dataset.subagentId === id) return el;
+  }
+  return null;
+}
+
+/** Open a row and scroll it into view. */
+function openRow(row: HTMLDetailsElement): void {
+  row.open = true;
+  row.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+
+/**
+ * Scroll the transcript in `root` to subagent `id` and open its row. A
+ * collapsed group is expanded first. Returns false when the transcript does
+ * not show the subagent, for example when the verbosity setting hides it.
+ */
+export function revealSubagent(root: HTMLElement, id: string): boolean {
+  const row = findSubagentRow(root, id);
+  if (row) {
+    openRow(row);
+    return true;
+  }
+  for (const group of root.querySelectorAll<HTMLElement>("section[data-subagent-group]")) {
+    if (!(group.dataset.subagentGroup ?? "").split(" ").includes(id)) continue;
+    group.querySelector<HTMLButtonElement>("button[aria-expanded='false']")?.click();
+    // The group renders its rows on the next commit.
+    window.requestAnimationFrame(() => {
+      const shown = findSubagentRow(root, id);
+      if (shown) openRow(shown);
+    });
+    return true;
+  }
+  return false;
 }

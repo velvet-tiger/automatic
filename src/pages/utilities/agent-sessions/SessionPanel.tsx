@@ -31,6 +31,7 @@ import {
   hasConversation,
   isEntryVisible,
   providerLabel,
+  runningSubagents,
   saveLastDefaultModel,
   savedDetailsSidebarOpen,
   saveDetailsSidebarOpen,
@@ -57,7 +58,7 @@ import ModeSelect from "./ModeSelect";
 import SessionSidebar from "./SessionSidebar";
 import { skillInvocation } from "./skills";
 import SkillsModal from "./SkillsModal";
-import SubagentGroup from "./SubagentGroup";
+import SubagentGroup, { revealSubagent } from "./SubagentGroup";
 import UsageBars from "./UsageBars";
 import VerbositySelect from "./VerbositySelect";
 import { useFileDrop } from "./useFileDrop";
@@ -463,7 +464,15 @@ export default function SessionPanel({
         />
       </div>
       {sidebarOpen && (
-        <SessionSidebar usage={view.usage} selectedModel={selectedModel} running={running}>
+        <SessionSidebar
+          usage={view.usage}
+          selectedModel={selectedModel}
+          running={running}
+          subagents={runningSubagents(view.entries)}
+          onShowSubagent={(id) => {
+            if (conversationRef.current) revealSubagent(conversationRef.current, id);
+          }}
+        >
           <PinnedPanels />
         </SessionSidebar>
       )}

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
-import { Gauge } from "lucide-react";
-import type { SessionUsage } from "../../../lib/agentSessions";
+import { Bot, Gauge } from "lucide-react";
+import { formatElapsed, subagentElapsedMs, type SessionUsage, type SubagentEntry } from "../../../lib/agentSessions";
+import { STATUS_DOT, useNow } from "./SubagentGroup";
 import { appliedLimits, UsageDetails } from "./UsageBars";
 
 /**
@@ -8,17 +9,24 @@ import { appliedLimits, UsageDetails } from "./UsageBars";
  * reading that the usage popover above the message box also shows, so the
  * user can keep it in view. A limit for one model shows only while that
  * model is selected. An ended session has no usage: its numbers are out
- * of date. Panels pinned from the Context Rail follow, as `children`.
+ * of date. The subagents still working follow, while there are any, and
+ * then the panels pinned from the Context Rail, as `children`.
  */
 export default function SessionSidebar({
   usage,
   selectedModel,
   running,
+  subagents = [],
+  onShowSubagent,
   children,
 }: {
   usage: SessionUsage | null;
   selectedModel: string | null;
   running: boolean;
+  /** The subagents still working. */
+  subagents?: SubagentEntry[];
+  /** Show a subagent in the transcript. Without it the rows are not buttons. */
+  onShowSubagent?: (subagentId: string) => void;
   children?: ReactNode;
 }) {
   const limits = usage ? appliedLimits(usage, selectedModel) : [];
@@ -42,7 +50,72 @@ export default function SessionSidebar({
           </p>
         )}
       </section>
+      {subagents.length > 0 && <RunningSubagents subagents={subagents} onShow={onShowSubagent} />}
       {children}
     </aside>
+  );
+}
+
+/** The subagents still working: task, type, what each does now, and for how long. */
+function RunningSubagents({
+  subagents,
+  onShow,
+}: {
+  subagents: SubagentEntry[];
+  onShow?: (subagentId: string) => void;
+}) {
+  const now = useNow(true);
+  return (
+    <section aria-label="Running subagents" className="px-2.5 py-3 text-[12px] border-t border-border-strong/30">
+      <h2 className="flex items-center gap-1.5 px-1.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+        <Bot size={12} aria-hidden="true" />
+        Subagents
+        <span className="ml-auto font-normal normal-case tracking-normal text-[11px] text-brand">
+          {subagents.length} working
+        </span>
+      </h2>
+      <ul className="space-y-0.5">
+        {subagents.map((subagent) => {
+          const elapsed = subagentElapsedMs(subagent, now);
+          const body = (
+            <>
+              <span
+                aria-hidden
+                className={`mt-[5px] w-2 h-2 shrink-0 rounded-full ${STATUS_DOT[subagent.status]}`}
+              />
+              <span className="flex-1 min-w-0">
+                <span className="flex items-baseline gap-1.5 min-w-0">
+                  <span className="truncate font-medium text-text-base">{subagent.title}</span>
+                  {subagent.agentType && <span className="shrink-0 text-text-muted">{subagent.agentType}</span>}
+                </span>
+                {subagent.activity && (
+                  <span className="block truncate font-mono text-[11px] text-text-muted">{subagent.activity}</span>
+                )}
+              </span>
+              <span className="shrink-0 tabular-nums text-text-muted">
+                {elapsed === null ? "" : formatElapsed(elapsed)}
+              </span>
+            </>
+          );
+          const rowClass = "w-full flex items-start gap-2 px-1.5 py-1.5 rounded-md text-left";
+          return (
+            <li key={subagent.subagentId}>
+              {onShow ? (
+                <button
+                  type="button"
+                  onClick={() => onShow(subagent.subagentId)}
+                  title="Show in the conversation"
+                  className={`${rowClass} hover:bg-surface-hover`}
+                >
+                  {body}
+                </button>
+              ) : (
+                <div className={rowClass}>{body}</div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }

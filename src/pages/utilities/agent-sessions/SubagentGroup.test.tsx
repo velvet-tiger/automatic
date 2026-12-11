@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import SubagentGroup from "./SubagentGroup";
+import SubagentGroup, { revealSubagent } from "./SubagentGroup";
 import type { SubagentEntry } from "../../../lib/agentSessions";
 
 const NOW = 1_000_000;
@@ -86,5 +86,48 @@ describe("SubagentGroup", () => {
     render(<SubagentGroup subagents={[subagent({ status: "stopped" })]} />);
     expect(screen.getByText("Stopped")).toBeTruthy();
     expect(screen.queryAllByText(/^\d+s$/)).toHaveLength(0);
+  });
+});
+
+describe("revealSubagent", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("opens the subagent's row and scrolls to it", () => {
+    const { container } = render(
+      <SubagentGroup subagents={[subagent({ subagentId: "a" }), subagent({ subagentId: "b", title: "Other" })]} />,
+    );
+    expect(revealSubagent(container, "b")).toBe(true);
+    const row = container.querySelector<HTMLDetailsElement>("details[data-subagent-id='b']");
+    expect(row?.open).toBe(true);
+    expect(row?.scrollIntoView).toHaveBeenCalled();
+  });
+
+  it("expands a collapsed group first, when called from a click as the sidebar does", () => {
+    const { container } = render(
+      <>
+        <button type="button" onClick={() => revealSubagent(document.body, "a")}>
+          Show
+        </button>
+        <SubagentGroup subagents={[subagent({ subagentId: "a" })]} />
+      </>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /1 subagent/ }));
+    expect(container.querySelector("details[data-subagent-id='a']")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+    expect(container.querySelector<HTMLDetailsElement>("details[data-subagent-id='a']")?.open).toBe(true);
+  });
+
+  it("reports a subagent the transcript does not show", () => {
+    const { container } = render(<SubagentGroup subagents={[subagent({ subagentId: "a" })]} />);
+    expect(revealSubagent(container, "missing")).toBe(false);
   });
 });
