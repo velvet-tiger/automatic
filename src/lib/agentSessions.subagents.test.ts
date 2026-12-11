@@ -4,6 +4,7 @@ import {
   EMPTY_SESSION,
   formatElapsed,
   groupSubagents,
+  subagentElapsedMs,
   subagentGroupElapsedMs,
   type SessionEvent,
   type SessionView,
@@ -80,13 +81,46 @@ describe("subagents", () => {
     expect(subagents(view)[0]).toMatchObject({ status: "completed", report: "3 files", endedAtMs: 5_000 });
   });
 
-  it("take the starting call's result as the report, but not its status", () => {
+  it("ignore the starting call's result while running, and keep the status", () => {
     const view = apply(
       { type: "toolCall", toolCallId: "t1", name: "Agent", title: "x" },
       update({ toolCallId: "t1" }),
-      { type: "toolCallUpdate", toolCallId: "t1", status: "completed", output: "Launched in the background" },
+      { type: "toolCallUpdate", toolCallId: "t1", status: "completed", output: "Async agent launched successfully." },
     );
-    expect(subagents(view)[0]).toMatchObject({ report: "Launched in the background", status: "running" });
+    expect(subagents(view)[0]).toMatchObject({ report: "", status: "running" });
+  });
+
+  it("take the starting call's result as the report once stopped", () => {
+    const view = apply(
+      { type: "toolCall", toolCallId: "t1", name: "Agent", title: "x" },
+      update({ toolCallId: "t1" }),
+      update({ status: "completed", atMs: 2_000 }),
+      { type: "toolCallUpdate", toolCallId: "t1", status: "completed", output: "3 files" },
+    );
+    expect(subagents(view)[0]).toMatchObject({ report: "3 files", status: "completed" });
+  });
+
+  it("count only the time each run took when a stopped subagent resumes", () => {
+    const first = update({ title: "A", atMs: 1_000 });
+    const firstStop = update({ status: "completed", atMs: 61_000 });
+    const resumed = update({ status: "running", atMs: 601_000 });
+    const secondStop = update({ status: "completed", atMs: 611_000 });
+
+    const paused = apply(first, firstStop, resumed);
+    expect(subagentElapsedMs(subagents(paused)[0], 606_000)).toBe(65_000);
+
+    const done = apply(first, firstStop, resumed, secondStop);
+    expect(subagents(done)[0]).toMatchObject({ startedAtMs: 1_000, endedAtMs: 611_000 });
+    expect(subagentElapsedMs(subagents(done)[0], 700_000)).toBe(70_000);
+  });
+
+  it("add a repeated stop to no run's time", () => {
+    const view = apply(
+      update({ atMs: 1_000 }),
+      update({ status: "completed", atMs: 5_000 }),
+      update({ status: "completed", atMs: 9_000 }),
+    );
+    expect(subagentElapsedMs(subagents(view)[0], 20_000)).toBe(4_000);
   });
 
   it("stop when the session ends", () => {
@@ -111,6 +145,8 @@ describe("groupSubagents", () => {
     report: "",
     status: "running",
     startedAtMs: 0,
+    runStartedAtMs: 0,
+    finishedRunsMs: 0,
     endedAtMs: null,
   });
   const text: TranscriptEntry = { kind: "assistant", text: "hi" };
@@ -146,9 +182,18 @@ describe("subagent time", () => {
       report: "",
       status: "completed",
       startedAtMs: 1_000,
+      runStartedAtMs: 1_000,
+      finishedRunsMs: 3_000,
       endedAtMs: 4_000,
     };
-    const later: SubagentEntry = { ...base, subagentId: "b", startedAtMs: 2_000, endedAtMs: 9_000 };
+    const later: SubagentEntry = {
+      ...base,
+      subagentId: "b",
+      startedAtMs: 2_000,
+      runStartedAtMs: 2_000,
+      finishedRunsMs: 7_000,
+      endedAtMs: 9_000,
+    };
     expect(subagentGroupElapsedMs([base, later], 20_000)).toBe(8_000);
     expect(subagentGroupElapsedMs([base, { ...later, status: "running", endedAtMs: null }], 20_000)).toBe(19_000);
     expect(subagentGroupElapsedMs([{ ...base, status: "stopped", endedAtMs: null }], 20_000)).toBeNull();

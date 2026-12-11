@@ -1533,7 +1533,12 @@ export interface SubagentEntry {
   /** Its final reply. Empty until it has one. */
   report: string;
   status: SubagentStatus;
+  /** When it first started. */
   startedAtMs: number;
+  /** When its current run started. A resumed subagent starts a new run. */
+  runStartedAtMs: number;
+  /** Time its finished runs took. Idle time between runs is not counted. */
+  finishedRunsMs: number;
   /** Null while it runs, and when its end time is not known. */
   endedAtMs: number | null;
 }
@@ -1675,10 +1680,16 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
           if (entry.kind === "tool" && entry.toolCallId === event.toolCallId) {
             return { ...entry, status: event.status, output: event.output };
           }
-          // The call that started a subagent returns its reply. Its status
-          // comes from the subagent's own updates: a background subagent's
-          // call returns while the subagent still runs.
-          if (entry.kind === "subagent" && entry.toolCallId === event.toolCallId && event.output.trim() !== "") {
+          // The call that started a subagent returns its reply once it has
+          // stopped. A background subagent's call returns at once with a
+          // launch note while it still runs, so a running subagent keeps
+          // no report until its reply arrives.
+          if (
+            entry.kind === "subagent" &&
+            entry.status !== "running" &&
+            entry.toolCallId === event.toolCallId &&
+            event.output.trim() !== ""
+          ) {
             return { ...entry, report: event.output };
           }
           return entry;
@@ -1838,9 +1849,12 @@ function applySubagent(entries: TranscriptEntry[], event: SubagentUpdate): Trans
       title: tool?.kind === "tool" && tool.title !== "" ? tool.title : "Subagent",
       agentType: null,
       activity: null,
-      report: tool?.kind === "tool" ? tool.output : "",
+      // While it runs, the call's output is at most a launch note.
+      report: tool?.kind === "tool" && event.status !== "running" ? tool.output : "",
       status: "running",
       startedAtMs: event.atMs,
+      runStartedAtMs: event.atMs,
+      finishedRunsMs: 0,
       endedAtMs: null,
     },
     event,
@@ -1850,6 +1864,10 @@ function applySubagent(entries: TranscriptEntry[], event: SubagentUpdate): Trans
 
 function updatedSubagent(entry: SubagentEntry, event: SubagentUpdate): SubagentEntry {
   const ended = event.status !== "running";
+  // Claude reports a stopped subagent as running again when it resumes it.
+  const resumed = !ended && entry.status !== "running";
+  // The first stop closes the run. Later stops repeat it, so they add no time.
+  const closesRun = ended && entry.endedAtMs === null;
   return {
     ...entry,
     toolCallId: entry.toolCallId ?? event.toolCallId,
@@ -1858,6 +1876,10 @@ function updatedSubagent(entry: SubagentEntry, event: SubagentUpdate): SubagentE
     activity: event.activity ?? entry.activity,
     report: event.report ?? entry.report,
     status: event.status,
+    runStartedAtMs: resumed ? event.atMs : entry.runStartedAtMs,
+    finishedRunsMs: closesRun
+      ? entry.finishedRunsMs + Math.max(0, event.atMs - entry.runStartedAtMs)
+      : entry.finishedRunsMs,
     // The first end counts: a later update only repeats it.
     endedAtMs: ended ? (entry.endedAtMs ?? event.atMs) : null,
   };
@@ -1871,12 +1893,15 @@ function stopSubagents(entries: TranscriptEntry[]): TranscriptEntry[] {
 }
 
 /**
- * How long a subagent ran, or has run so far at `now`. Null when its end
- * is not known, such as a subagent stopped when its session ended.
+ * How long a subagent has worked across its runs, counting the run in
+ * progress up to `now`. Idle time between runs is not counted. Null when
+ * its end is not known, such as a subagent stopped when its session ended.
  */
 export function subagentElapsedMs(subagent: SubagentEntry, now: number): number | null {
-  if (subagent.status === "running") return Math.max(0, now - subagent.startedAtMs);
-  return subagent.endedAtMs === null ? null : Math.max(0, subagent.endedAtMs - subagent.startedAtMs);
+  if (subagent.status === "running") {
+    return subagent.finishedRunsMs + Math.max(0, now - subagent.runStartedAtMs);
+  }
+  return subagent.endedAtMs === null ? null : subagent.finishedRunsMs;
 }
 
 /**

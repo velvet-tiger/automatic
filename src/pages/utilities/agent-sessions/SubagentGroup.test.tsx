@@ -6,6 +6,7 @@ import type { SubagentEntry } from "../../../lib/agentSessions";
 const NOW = 1_000_000;
 
 function subagent(fields: Partial<SubagentEntry>): SubagentEntry {
+  const startedAtMs = fields.startedAtMs ?? NOW - 46_000;
   return {
     kind: "subagent",
     subagentId: "a",
@@ -15,7 +16,9 @@ function subagent(fields: Partial<SubagentEntry>): SubagentEntry {
     activity: null,
     report: "",
     status: "running",
-    startedAtMs: NOW - 46_000,
+    startedAtMs,
+    runStartedAtMs: startedAtMs,
+    finishedRunsMs: 0,
     endedAtMs: null,
     ...fields,
   };
@@ -34,7 +37,7 @@ describe("SubagentGroup", () => {
         subagents={[
           subagent({ subagentId: "a", activity: "cat src/content/catalog.ts" }),
           subagent({ subagentId: "b", title: "Province navigation", startedAtMs: NOW - 39_000 }),
-          subagent({ subagentId: "c", title: "Browser", status: "completed", endedAtMs: NOW - 10_000 }),
+          subagent({ subagentId: "c", title: "Browser", status: "completed", endedAtMs: NOW - 10_000, finishedRunsMs: 36_000 }),
         ]}
       />,
     );
@@ -60,6 +63,23 @@ describe("SubagentGroup", () => {
     expect(screen.getByText("All finished")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { expanded: true }));
     expect(screen.queryByText("Province table")).toBeNull();
+  });
+
+  it("shows the work a resumed subagent did, not the time since it first started", () => {
+    render(
+      <SubagentGroup
+        subagents={[
+          subagent({
+            status: "completed",
+            startedAtMs: NOW - 600_000,
+            runStartedAtMs: NOW - 600_000,
+            finishedRunsMs: 70_000,
+            endedAtMs: NOW - 100_000,
+          }),
+        ]}
+      />,
+    );
+    expect(screen.getByText("1m 10s")).toBeTruthy();
   });
 
   it("shows no time for a subagent whose end is not known", () => {

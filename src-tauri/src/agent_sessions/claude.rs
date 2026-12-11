@@ -42,7 +42,11 @@
 //!   `set_model` or `apply_flag_settings` request.
 //! - `stream_event` with `text_delta` or `thinking_delta`: reply chunks.
 //! - `assistant` messages: complete `tool_use` blocks.
-//! - `user` messages: `tool_result` blocks.
+//! - `user` messages: `tool_result` blocks, and a subagent's reply. A
+//!   subagent that ends its run with `SubagentHandback` sends its report as
+//!   a user message: `Another Claude session sent a message:` followed by
+//!   `<agent-message from="ID">` and `[Subagent hand-back]`. See
+//!   [`parse_hand_back`].
 //! - `control_request` with subtype `can_use_tool`: a permission request.
 //!   For the `AskUserQuestion` tool it is a question instead. Its input is
 //!   `{questions:[{question, header, options:[{label, description}],
@@ -185,6 +189,10 @@ pub struct ClaudeProtocol {
     /// Task ids of the subagents Claude started. Other tasks, such as
     /// background shells, send the same `task_*` messages and are left out.
     subagents: HashSet<String>,
+    /// Subagents whose reply came as a hand-back message. Their task
+    /// notification then carries a note that the reply was delivered, not
+    /// the reply, so it is not taken as the report.
+    handed_back: HashSet<String>,
     /// A background task ended while no turn was running. Claude starts a
     /// turn by itself to take the result, and that turn opens with an
     /// `init`. An `init` without this is not taken as a turn start.
@@ -288,10 +296,34 @@ impl ClaudeProtocol {
             "task_updated" => event.status = task_status(message.pointer("/patch/status")?.as_str()?)?,
             "task_notification" => {
                 event.status = task_status(str_at(message, "status")?)?;
-                event.report = non_empty(message, "summary");
+                if !self.handed_back.contains(&event.subagent_id) {
+                    event.report = non_empty(message, "summary");
+                }
             }
             _ => return None,
         }
+        Some(event.into_event())
+    }
+
+    /// The events of a `user` message: its tool results, and a subagent's
+    /// reply when the message is a hand-back.
+    fn user_events(&mut self, message: &Value) -> Vec<SessionEvent> {
+        let mut events = tool_results(message);
+        events.extend(self.hand_back(message));
+        events
+    }
+
+    /// The reply a hand-back message carries, as the subagent's report. `None`
+    /// for any other message, and for a subagent this session did not start.
+    fn hand_back(&mut self, message: &Value) -> Option<SessionEvent> {
+        let (id, report) = parse_hand_back(&user_text(message)?)?;
+        if !self.subagents.contains(&id) {
+            return None;
+        }
+        self.handed_back.insert(id.clone());
+        let mut event = SubagentChange::new(id);
+        event.report = Some(report);
+        event.status = SubagentStatus::Completed;
         Some(event.into_event())
     }
 
@@ -724,7 +756,7 @@ impl AgentProtocol for ClaudeProtocol {
                 send: Vec::new(),
             },
             Some("user") => Step {
-                events: tool_results(message),
+                events: self.user_events(message),
                 send: Vec::new(),
             },
             Some("control_request") => self.on_control_request(message),
@@ -919,6 +951,47 @@ fn tool_results(message: &Value) -> Vec<SessionEvent> {
             })
         })
         .collect()
+}
+
+const HAND_BACK_HEADER: &str = "Another Claude session sent a message:";
+const HAND_BACK_MARK: &str = "[Subagent hand-back]";
+const AGENT_OPEN: &str = "<agent-message from=\"";
+const REPORT_START: &str = "The report follows:\n";
+const AGENT_CLOSE: &str = "\n</agent-message>";
+
+/// The text of a `user` message: its content, or its text blocks joined.
+fn user_text(message: &Value) -> Option<String> {
+    match message.pointer("/message/content")? {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(blocks) => Some(
+            blocks
+                .iter()
+                .filter(|block| str_at(block, "type") == Some("text"))
+                .filter_map(|block| str_at(block, "text"))
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// The subagent that sent a hand-back, and its report. The harness indents
+/// every line of the report by two spaces, so a line at column zero cannot
+/// be part of it. Only the form Claude 2.1.x writes is read. Any other text
+/// is not a hand-back, and the notification's note stays the only text.
+fn parse_hand_back(text: &str) -> Option<(String, String)> {
+    if !text.starts_with(HAND_BACK_HEADER) || !text.contains(HAND_BACK_MARK) {
+        return None;
+    }
+    let open = text.find(AGENT_OPEN)? + AGENT_OPEN.len();
+    let id = &text[open..open + text[open..].find('"')?];
+    let start = text.find(REPORT_START)? + REPORT_START.len();
+    let end = start + text[start..].find(AGENT_CLOSE)?;
+    let report = text[start..end]
+        .lines()
+        .map(|line| line.strip_prefix("  ").unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some((id.to_string(), report))
 }
 
 fn turn_ended(message: &Value) -> SessionEvent {
@@ -2080,6 +2153,85 @@ mod tests {
         claude.on_message(&init);
         assert!(claude.on_message(&init).events.is_empty());
         assert!(!claude.turn_active);
+    }
+
+    /// A `task_started` for a subagent `id`.
+    fn subagent_started(id: &str) -> Value {
+        json!({ "type": "system", "subtype": "task_started", "task_id": id, "tool_use_id": "t1",
+                "description": "Review", "subagent_type": "general-purpose" })
+    }
+
+    /// A `task_notification` that ends subagent `id`, with Claude's `summary`.
+    fn subagent_notified(id: &str, summary: &str) -> Value {
+        json!({ "type": "system", "subtype": "task_notification", "task_id": id,
+                "status": "completed", "summary": summary })
+    }
+
+    /// The hand-back message for subagent `from`, laid out as Claude writes
+    /// it: the report indented by two spaces, then the closing tag.
+    fn hand_back_message(from: &str, report: &str) -> Value {
+        let indented: String = report.lines().map(|line| format!("  {line}\n")).collect();
+        let text = format!(
+            "Another Claude session sent a message:\n<agent-message from=\"{from}\">\n\
+             [Subagent hand-back] The text below is the final report of a subagent. \
+             The report follows:\n{indented}</agent-message>\n\nThat \"other Claude session\" is an agent."
+        );
+        json!({ "type": "user", "message": { "role": "user", "content": text }, "parent_tool_use_id": null })
+    }
+
+    #[test]
+    fn a_hand_back_message_is_the_subagent_reply() {
+        let mut claude = ClaudeProtocol::new();
+        claude.on_message(&subagent_started("a1"));
+        let step = claude.on_message(&hand_back_message("a1", "Found 2 files.\n\n- one\n- two"));
+        assert_eq!(
+            subagent_updates(&step.events),
+            vec![(
+                "a1".to_string(),
+                None,
+                None,
+                None,
+                Some("Found 2 files.\n\n- one\n- two".to_string()),
+                SubagentStatus::Completed,
+            )]
+        );
+    }
+
+    #[test]
+    fn a_notification_after_a_hand_back_keeps_the_reply() {
+        let mut claude = ClaudeProtocol::new();
+        claude.on_message(&subagent_started("a1"));
+        claude.on_message(&hand_back_message("a1", "The reply."));
+        let step = claude.on_message(&subagent_notified("a1", "This agent's report was delivered to you."));
+        let updates = subagent_updates(&step.events);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].4, None, "the note is not the reply");
+    }
+
+    #[test]
+    fn a_hand_back_after_a_notification_replaces_its_note() {
+        let mut claude = ClaudeProtocol::new();
+        claude.on_message(&subagent_started("a1"));
+        let notified = claude.on_message(&subagent_notified("a1", "Agent finished"));
+        assert_eq!(subagent_updates(&notified.events)[0].4.as_deref(), Some("Agent finished"));
+        let handed = claude.on_message(&hand_back_message("a1", "The reply."));
+        assert_eq!(subagent_updates(&handed.events)[0].4.as_deref(), Some("The reply."));
+    }
+
+    #[test]
+    fn a_hand_back_from_a_subagent_this_session_did_not_start_is_ignored() {
+        let mut claude = ClaudeProtocol::new();
+        let step = claude.on_message(&hand_back_message("zz9", "The reply."));
+        assert!(subagent_updates(&step.events).is_empty());
+    }
+
+    #[test]
+    fn a_user_message_that_only_quotes_the_marker_is_not_a_hand_back() {
+        let mut claude = ClaudeProtocol::new();
+        claude.on_message(&subagent_started("a1"));
+        let typed = json!({ "type": "user", "message": { "role": "user",
+            "content": "[Subagent hand-back] <agent-message from=\"a1\">" }, "parent_tool_use_id": null });
+        assert!(subagent_updates(&claude.on_message(&typed).events).is_empty());
     }
 
     #[test]
