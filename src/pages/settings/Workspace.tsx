@@ -4,7 +4,7 @@ import { GitBranch } from "lucide-react";
 import { setAgentSessionsEnabled, useAgentSessionsEnabled } from "../../lib/agentSessionsSetting";
 import { FALLBACK_SESSION_DEFAULTS, type AgentId, type SessionDefaults } from "../../lib/agentSessions";
 import { loadSessionDefaults, saveSessionDefaults, useSessionDefaults } from "../../lib/sessionDefaultsSetting";
-import { FooterSelect } from "../utilities/agent-sessions/Composer";
+import { FooterSelect } from "../../components/FooterSelect";
 import ModeSelect from "../utilities/agent-sessions/ModeSelect";
 import ModelPicker, { useAgentModels, type AgentChoice } from "../utilities/agent-sessions/ModelPicker";
 

@@ -14,7 +14,7 @@ import {
   type SessionSummary,
 } from "../../../lib/agentSessions";
 import { useAgentSessions } from "./AgentSessionsProvider";
-import { FooterSelect } from "./Composer";
+import { FooterSelect } from "../../../components/FooterSelect";
 import SessionContextMenu from "./SessionContextMenu";
 import SessionStatus from "./SessionStatus";
 import { NEW_SESSION_SHORTCUT_LABEL } from "./useNewSessionShortcut";

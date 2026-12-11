@@ -126,6 +126,10 @@ pub struct Settings {
     /// their own (see `Project::rules_folder`).  Off by default.
     #[serde(default)]
     pub rules_folder_default: bool,
+    /// Whether a sync commits the files it changed, for projects that do not
+    /// set their own (see `Project::local_auto_commit`). Off by default.
+    #[serde(default)]
+    pub auto_commit_default: bool,
     /// Beta: whether the Workspace section, which runs agent sessions
     /// through the user's own Claude Code or Codex CLI, is shown. Off by
     /// default; the user turns it on in Settings.
@@ -382,6 +386,7 @@ impl Default for Settings {
             writable_folders_target: WritableFoldersTarget::default(),
             writable_folders_user_consent: false,
             rules_folder_default: false,
+            auto_commit_default: false,
             agent_sessions_enabled: false,
             session_notifications_enabled: true,
             agent_session_defaults: SessionDefaults::default(),

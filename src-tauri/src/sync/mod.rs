@@ -53,6 +53,7 @@ pub use engine::{
     discover_new_agent_mcp_configs, sync_new_project_from_existing_files, sync_project,
     sync_project_without_autodetect, sync_to_directory,
 };
+pub(crate) use engine::{begin_auto_commit, sync_project_and_commit};
 pub use instruction_preview::{
     preview_instruction_files, InstructionFilePreview, InstructionPreview,
 };

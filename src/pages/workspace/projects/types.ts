@@ -153,6 +153,12 @@ export interface Project {
   /** "Not now" on the notice asking to save folders in user settings. Stored only on this machine. */
   local_writable_folders_notice_hidden?: boolean;
   /**
+   * Whether a sync commits the files it changed. `null` or absent follows
+   * `auto_commit_default` in settings. Stored only on this machine. Change it
+   * with the `set_project_auto_commit` command; saving the project keeps it.
+   */
+  local_auto_commit?: boolean | null;
+  /**
    * Computed by backend at read-time: slugs in `contexts` agents are not
    * offered here, because this checkout has not confirmed them. Never saved.
    */

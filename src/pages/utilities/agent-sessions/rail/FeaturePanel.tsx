@@ -2,7 +2,7 @@ import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { featureInstruction, FEATURE_STATES, featureStateLabel } from "../../../../lib/contextRail";
 import { checkErrorText } from "../../../workspace/projects/helpers";
-import { FooterSelect } from "../Composer";
+import { FooterSelect } from "../../../../components/FooterSelect";
 import { useRail } from "./RailContext";
 import { Act, Actions, Item, List, Muted, Note, Sub } from "./ui";
 

@@ -580,6 +580,9 @@ fn save_reconciled_project(
         core::save_project(name, &enriched_data)?;
 
         if !enriched.agents.is_empty() {
+            // Before the dropped files are deleted, so a commit after the
+            // sync counts them as Automatic's changes.
+            let auto_commit = sync::begin_auto_commit(&enriched, &[]);
             let mut written = match &existing_project {
                 Some(existing) => sync::remove_dropped_agent_files(
                     existing,
@@ -588,7 +591,8 @@ fn save_reconciled_project(
                 )?,
                 None => Vec::new(),
             };
-            written.extend(sync::sync_project_without_autodetect(&mut enriched)?);
+            let removed = written.clone();
+            written.extend(sync::sync_project_and_commit(&mut enriched, auto_commit, &removed)?);
             if !written.is_empty() {
                 let detail = format!(
                     "{} file{}",
@@ -656,6 +660,15 @@ async fn run_ai_recommendations_bg(project: &str, force: bool) -> Result<(), Str
 #[tauri::command]
 pub fn inspect_project_directory(directory: &str) -> Result<core::DirectoryStatus, String> {
     core::inspect_project_directory(directory)
+}
+
+/// Choose whether a sync of this project commits the files it changed, on
+/// this machine. `None` follows the global "Commit Automatic's changes"
+/// setting. Edits only the registry pointer, never the project folder.
+#[tauri::command]
+pub fn set_project_auto_commit(name: &str, auto_commit: Option<bool>) -> Result<(), String> {
+    let ident = core::canonical_project_ident(name)?;
+    core::set_project_auto_commit(&ident, auto_commit)
 }
 
 /// Turn read-only mode on or off for a project on this machine. Edits only
@@ -1516,6 +1529,10 @@ pub fn overwrite_custom_asset(name: &str, kind: &str, asset_name: &str) -> Resul
 
     let effective = effective_project_dir(&project)?;
     let project_dir = std::path::PathBuf::from(&project.directory);
+    // Before the overwrite, so a commit after the sync counts it as
+    // Automatic's change.
+    let auto_commit = sync::begin_auto_commit(&project, &[]);
+    let mut overwritten: Vec<String> = Vec::new();
 
     match kind {
         "skill" => {
@@ -1535,7 +1552,9 @@ pub fn overwrite_custom_asset(name: &str, kind: &str, asset_name: &str) -> Resul
                 .join(".agents")
                 .join("skills")
                 .join(asset_name);
-            sync::write_project_file(&effective, &hub_dir.join("SKILL.md"), &stored)?;
+            let path = hub_dir.join("SKILL.md");
+            sync::write_project_file(&effective, &path, &stored)?;
+            overwritten.push(path.display().to_string());
         }
         "rule" => {
             let stored = project
@@ -1560,6 +1579,7 @@ pub fn overwrite_custom_asset(name: &str, kind: &str, asset_name: &str) -> Resul
                 stored.trim_end()
             );
             sync::write_project_file(&project_dir, &path, file_content)?;
+            overwritten.push(path.display().to_string());
         }
         "agent" => {
             let custom = project.custom_agents.clone().unwrap_or_default();
@@ -1576,12 +1596,12 @@ pub fn overwrite_custom_asset(name: &str, kind: &str, asset_name: &str) -> Resul
                 let Some(agents_dir) = agent_instance.agents_dir(&effective) else {
                     continue;
                 };
-                let _ = sync::sync_custom_agents_force(
+                overwritten.extend(sync::sync_custom_agents_force(
                     &effective,
                     &agents_dir,
                     std::slice::from_ref(ca),
                     agent_instance,
-                )?;
+                )?);
             }
         }
         "command" => {
@@ -1599,19 +1619,19 @@ pub fn overwrite_custom_asset(name: &str, kind: &str, asset_name: &str) -> Resul
                 .clone();
             let hub_dir = effective.join(".agents").join("commands");
             let rendered = crate::agent::render_markdown_command(&stored);
-            sync::write_project_file(
-                &effective,
-                &hub_dir.join(format!("{}.md", asset_name)),
-                rendered,
-            )?;
+            let path = hub_dir.join(format!("{}.md", asset_name));
+            sync::write_project_file(&effective, &path, rendered)?;
+            overwritten.push(path.display().to_string());
         }
         other => return Err(format!("Unknown custom asset kind '{}'", other)),
     }
 
     // Re-sync so agent locations pick up the restored content. Disk now matches
     // stored for this asset, so the conflict filter will not skip it.
-    if !project.agents.is_empty() {
-        sync::sync_project_without_autodetect(&mut project)?;
+    if project.agents.is_empty() {
+        core::auto_commit::after_sync(&project, auto_commit, &overwritten, &[]);
+    } else {
+        sync::sync_project_and_commit(&mut project, auto_commit, &overwritten)?;
     }
 
     activity::log(
@@ -8285,6 +8305,71 @@ mod teammate_skill_registry_tests {
             let project: core::Project = serde_json::from_str(&raw).expect("parse");
             assert!(project.skill_sources.is_empty());
             assert!(project.skill_collections.is_empty());
+        });
+    }
+}
+
+#[cfg(test)]
+mod auto_commit_removal_tests {
+    use super::propagation_tests::{make_project, with_temp_home};
+    use super::*;
+
+    const PLANNER: &str = "---\nname: planner\ndescription: Plans\n---\nPlan things.\n";
+
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .args(["-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"])
+            .args(args)
+            .current_dir(dir)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .output()
+            .expect("run git");
+        assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    /// A synced project with a sub-agent, everything committed, and
+    /// committing turned on.
+    fn committed_project(name: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let (keep, dir) = make_project(name, |p| {
+            p.custom_agents = Some(vec![core::CustomAgent {
+                name: "Planner".into(),
+                content: PLANNER.into(),
+            }]);
+        });
+        sync_project(name).expect("first sync");
+        git(&dir, &["init", "-q"]);
+        git(&dir, &["config", "user.name", "Test"]);
+        git(&dir, &["config", "user.email", "test@example.com"]);
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "init"]);
+        core::set_project_auto_commit(name, Some(true)).expect("turn on");
+        (keep, dir)
+    }
+
+    /// Removing a sub-agent deletes its files before the sync. The deletion
+    /// is Automatic's change, so the commit after the sync holds it.
+    #[test]
+    fn a_removed_sub_agent_is_committed() {
+        with_temp_home(|_| {
+            let (_keep, dir) = committed_project("subagents");
+            assert!(dir.join(".claude/agents/planner.md").exists());
+
+            let mut project: core::Project =
+                serde_json::from_str(&core::read_project("subagents").expect("read")).expect("parse");
+            project.custom_agents = None;
+            let data = serde_json::to_string(&project).expect("json");
+            save_project("subagents", &data, None).expect("save");
+
+            assert!(!dir.join(".claude/agents/planner.md").exists());
+            let subject = git(&dir, &["log", "-1", "--format=%s"]);
+            assert!(subject.starts_with("chore(automatic): "), "{subject}");
+            let files = git(&dir, &["show", "--name-only", "--format=", "HEAD"]);
+            assert!(files.lines().any(|f| f == ".claude/agents/planner.md"), "{files}");
+            let status = git(&dir, &["status", "--porcelain", "--", ".claude/agents"]);
+            assert_eq!(status, "", "the deletion is committed");
         });
     }
 }

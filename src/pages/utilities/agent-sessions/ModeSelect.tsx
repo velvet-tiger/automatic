@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { Shield } from "lucide-react";
 import { modeLabel, modeToneClass, PERMISSION_MODES, type PermissionMode } from "../../../lib/agentSessions";
-import { FooterSelect } from "./Composer";
+import { FooterSelect } from "../../../components/FooterSelect";
 
 const ALLOW_ALL_WARNING =
   "Allow all lets the agent run any command and change any file without asking. " +

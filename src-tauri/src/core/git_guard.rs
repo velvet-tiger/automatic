@@ -27,7 +27,9 @@
 //! inherited `GIT_CONFIG_PARAMETERS` is removed too: git reads it after the
 //! `GIT_CONFIG_COUNT` entries, so a filter passed down that way would beat
 //! the blank. [`probe_command`] leaves out the options old git lacks, for the
-//! first call that finds the repository.
+//! first call that finds the repository. [`commit_command`] also turns off
+//! every hook and commit signing, for the one write Automatic makes:
+//! committing the files a sync changed (`core::auto_commit`).
 //!
 //! The filter override needs git 2.31 and `GIT_NO_LAZY_FETCH` needs git 2.44.
 //! Older git ignores both silently, so [`check_git_supports`] refuses a
@@ -106,6 +108,12 @@ pub(crate) struct RepoConfig {
     non_utf8_filter: bool,
     /// Set from local and worktree scope only.
     pub(crate) partial_clone: bool,
+    /// Names of config-based hooks, `hook.<name>.command` and its siblings,
+    /// from any scope. Only [`commit_command`] uses them: it turns each off.
+    hooks: Vec<String>,
+    /// True when a hook has a name that is not valid UTF-8, which cannot be
+    /// turned off on every platform.
+    non_utf8_hook: bool,
 }
 
 /// The `git config` arguments that list every setting [`parse_repo_config`]
@@ -118,7 +126,7 @@ pub(crate) const REPO_CONFIG_ARGS: [&str; 5] = [
     "--show-scope",
     "-z",
     "--get-regexp",
-    r"^(filter\..*|extensions\.partialclone|remote\..*\.promisor)$",
+    r"^(filter\..*|hook\..*|extensions\.partialclone|remote\..*\.promisor)$",
 ];
 
 // ── Parsing ───────────────────────────────────────────────────────────────────
@@ -145,6 +153,15 @@ pub(crate) fn parse_repo_config(output: &[u8]) -> RepoConfig {
                 }
                 Err(_) => config.non_utf8_filter = true,
             }
+        } else if let Some(name) = hook_name(key) {
+            match std::str::from_utf8(name) {
+                Ok(name) => {
+                    if !config.hooks.iter().any(|n| n == name) {
+                        config.hooks.push(name.to_string());
+                    }
+                }
+                Err(_) => config.non_utf8_hook = true,
+            }
         } else if repo_scope && is_partial_clone_key(key) {
             // Any such key counts, whatever its value. A bare key is a
             // boolean true to git, and guessing wrong here would let a fetch
@@ -161,6 +178,14 @@ pub(crate) fn parse_repo_config(output: &[u8]) -> RepoConfig {
 /// it to a file whose `filter` attribute is empty.
 fn filter_name(key: &[u8]) -> Option<&[u8]> {
     let rest = key.strip_prefix(b"filter.")?;
+    let dot = rest.iter().rposition(|b| *b == b'.')?;
+    Some(&rest[..dot])
+}
+
+/// The hook name in `hook.<name>.<variable>`, as [`filter_name`] reads a
+/// filter's. A two-part key such as `hook.jobs` names no hook.
+fn hook_name(key: &[u8]) -> Option<&[u8]> {
+    let rest = key.strip_prefix(b"hook.")?;
     let dot = rest.iter().rposition(|b| *b == b'.')?;
     Some(&rest[..dot])
 }
@@ -223,7 +248,17 @@ pub(crate) fn isolated_git_command(
     dir: &Path,
     config: &RepoConfig,
 ) -> Result<Command, String> {
-    let mut command = build_command(git, dir, config, 0)?;
+    isolated_with(git, dir, config, &[])
+}
+
+/// [`isolated_git_command`] with `extra` `GIT_CONFIG_*` entries.
+fn isolated_with(
+    git: &GitInstall,
+    dir: &Path,
+    config: &RepoConfig,
+    extra: &[(String, String)],
+) -> Result<Command, String> {
+    let mut command = build_command_with(git, dir, config, 0, extra)?;
     for variable in CALLER_VARIABLES {
         command.env_remove(variable);
     }
@@ -238,10 +273,94 @@ fn build_command(
     config: &RepoConfig,
     first_index: usize,
 ) -> Result<Command, String> {
-    let mut command = hardened_command(git, config, first_index)?;
+    build_command_with(git, dir, config, first_index, &[])
+}
+
+fn build_command_with(
+    git: &GitInstall,
+    dir: &Path,
+    config: &RepoConfig,
+    first_index: usize,
+    extra: &[(String, String)],
+) -> Result<Command, String> {
+    let mut command = hardened_command(git, config, first_index, extra)?;
     command.arg("--no-optional-locks").arg("-C").arg(git_dir_arg(dir));
     Ok(command)
 }
+
+/// [`isolated_git_command`] for `git add` and `git commit`, which write to
+/// the repository. On top of the read protections it turns off every hook:
+///
+/// - `core.hooksPath` points inside the git program file. A file holds no
+///   folder, so no hook can be found there on any platform. An empty value
+///   would not do: git joins the hook name to it, giving a path at the root
+///   of the drive.
+/// - Config-based hooks (`hook.<name>.command`, in recent git) ignore
+///   `core.hooksPath`. Each named one is turned off, and so is every hook
+///   event, which also covers names that are not valid config.
+/// - Commit signing, which runs `gpg.program`, and automatic maintenance,
+///   which starts another git, are off.
+///
+/// Callers also pass `--no-verify`. Check the git first with
+/// [`check_git_commits`].
+pub(crate) fn commit_command(
+    git: &GitInstall,
+    dir: &Path,
+    config: &RepoConfig,
+) -> Result<Command, String> {
+    let hooks_path = git.path.to_str().ok_or_else(|| {
+        format!(
+            "The path of git, {}, is not valid UTF-8, so its hooks cannot be turned off",
+            git.path.display()
+        )
+    })?;
+    let mut extra: Vec<(String, String)> = vec![
+        ("core.hooksPath".into(), hooks_path.to_string()),
+        ("commit.gpgSign".into(), "false".into()),
+        ("gc.auto".into(), "0".into()),
+        ("maintenance.auto".into(), "false".into()),
+    ];
+    for event in HOOK_EVENTS {
+        extra.push((format!("hook.{event}.enabled"), "false".into()));
+    }
+    for name in config.hooks.iter().filter(|name| !HOOK_EVENTS.contains(&name.as_str())) {
+        extra.push((format!("hook.{name}.enabled"), "false".into()));
+    }
+    isolated_with(git, dir, config, &extra)
+}
+
+/// Every hook event in githooks(5). [`commit_command`] turns each off, so a
+/// config-based hook cannot run whichever event a write fires.
+const HOOK_EVENTS: [&str; 28] = [
+    "applypatch-msg",
+    "pre-applypatch",
+    "post-applypatch",
+    "pre-commit",
+    "pre-merge-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-commit",
+    "pre-rebase",
+    "post-checkout",
+    "post-merge",
+    "pre-push",
+    "pre-receive",
+    "update",
+    "proc-receive",
+    "post-receive",
+    "post-update",
+    "reference-transaction",
+    "push-to-checkout",
+    "pre-auto-gc",
+    "post-rewrite",
+    "sendemail-validate",
+    "fsmonitor-watchman",
+    "p4-changelist",
+    "p4-prepare-changelist",
+    "p4-post-changelist",
+    "p4-pre-submit",
+    "post-index-change",
+];
 
 /// [`git_command`] for `git rev-parse` in `dir`, without the options old git
 /// lacks: `--no-optional-locks` needs git 2.15 and `-C` needs git 1.8.5. It
@@ -250,7 +369,7 @@ fn build_command(
 /// old git with a clear message, on any git.
 pub(crate) fn probe_command(git: &GitInstall, dir: &Path) -> Result<Command, String> {
     let inherited = inherited_config_count(std::env::var_os("GIT_CONFIG_COUNT").as_deref())?;
-    let mut command = hardened_command(git, &RepoConfig::default(), inherited)?;
+    let mut command = hardened_command(git, &RepoConfig::default(), inherited, &[])?;
     command.current_dir(git_dir_arg(dir));
     Ok(command)
 }
@@ -570,10 +689,12 @@ pub(crate) fn hide_console_window(command: &mut Command) {
 }
 
 /// The `-c` settings, environment and filter overrides every command gets.
+/// `extra` holds further `GIT_CONFIG_*` entries, set after the filters.
 fn hardened_command(
     git: &GitInstall,
     config: &RepoConfig,
     first_index: usize,
+    extra: &[(String, String)],
 ) -> Result<Command, String> {
     let mut command = Command::new(&git.path);
     hide_console_window(&mut command);
@@ -604,13 +725,14 @@ fn hardened_command(
         // read from the command line.
         .env_remove("GIT_CONFIG_PARAMETERS");
 
-    let mut overrides: Vec<(String, &str)> = Vec::new();
+    let mut overrides: Vec<(String, String)> = Vec::new();
     for name in &config.filters {
         for variable in ["clean", "smudge", "process"] {
-            overrides.push((format!("filter.{name}.{variable}"), ""));
+            overrides.push((format!("filter.{name}.{variable}"), String::new()));
         }
-        overrides.push((format!("filter.{name}.required"), "false"));
+        overrides.push((format!("filter.{name}.required"), "false".to_string()));
     }
+    overrides.extend(extra.iter().cloned());
     let count = first_index
         .checked_add(overrides.len())
         .filter(|count| *count <= MAX_CONFIG_ENTRIES)
@@ -666,6 +788,31 @@ pub(crate) fn check_git_supports(
         return Err(format!(
             "This repository is a partial clone. Reading it without fetching needs git \
              {MIN_VERSION_NO_LAZY_FETCH} or later, and git {version} is installed. Update git to {purpose}."
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse a git or repository [`commit_command`] cannot protect: git before
+/// 2.31 ignores the `GIT_CONFIG_*` entries that turn hooks off, and a hook
+/// whose name is not valid UTF-8 cannot be named in one. `purpose` ends the
+/// message's last sentence.
+pub(crate) fn check_git_commits(
+    config: &RepoConfig,
+    version: GitVersion,
+    purpose: &str,
+) -> Result<(), String> {
+    if version < MIN_VERSION_CONFIG_ENV {
+        return Err(format!(
+            "Committing without running the repository's hooks needs git \
+             {MIN_VERSION_CONFIG_ENV} or later, and git {version} is installed. Update git to \
+             {purpose}."
+        ));
+    }
+    if config.non_utf8_hook {
+        return Err(format!(
+            "A git hook has a name that is not valid UTF-8, so Automatic cannot turn it off. \
+             Rename that hook, in your git config or in this repository's, to {purpose}."
         ));
     }
     Ok(())

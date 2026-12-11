@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use crate::agent::{self, RemovalEntry, RemovalMode};
 use crate::core::Project;
 
-use super::engine::sync_project_without_autodetect;
+use super::engine::{begin_auto_commit, sync_project_and_commit};
 
 /// The project directory, when it is set and exists.
 fn project_dir(project: &Project) -> Option<PathBuf> {
@@ -55,6 +55,9 @@ pub fn remove_agent_from_project(
     mode: RemovalMode,
 ) -> Result<Vec<RemovalEntry>, String> {
     let remaining = remaining_agents(project, agent_id);
+    // Before any file is deleted, so the deletions count as Automatic's
+    // changes for a commit after the re-sync (see `core::auto_commit`).
+    let auto_commit = (mode == RemovalMode::Remove).then(|| begin_auto_commit(project, &[]));
 
     let outcome = match mode {
         RemovalMode::Keep => Ok(vec![]),
@@ -84,16 +87,36 @@ pub fn remove_agent_from_project(
         serde_json::to_string_pretty(&project).map_err(|e| format!("Serialise error: {}", e))?;
     crate::core::save_project(crate::core::project_ident(project), &project_str)?;
 
-    if mode == RemovalMode::Remove && !project.agents.is_empty() {
-        if let Err(e) = sync_project_without_autodetect(project) {
-            eprintln!(
-                "[automatic] Re-sync after removing '{}' from '{}' failed: {}",
-                agent_id, project.name, e
-            );
-        }
+    if let Some(auto_commit) = auto_commit {
+        let removed: Vec<String> = match &outcome {
+            Ok(entries) => entries.iter().map(|entry| entry.path.clone()).collect(),
+            Err(_) => Vec::new(),
+        };
+        resync_after_removal(project, agent_id, auto_commit, &removed);
     }
 
     outcome
+}
+
+/// Re-sync the agents left after removing `agent_id`, and commit the
+/// removal's changes when committing is on. With no agent left there is no
+/// sync, so only the deletions are committed.
+fn resync_after_removal(
+    project: &mut Project,
+    agent_id: &str,
+    auto_commit: crate::core::auto_commit::Before,
+    removed: &[String],
+) {
+    if project.agents.is_empty() {
+        crate::core::auto_commit::after_sync(project, auto_commit, removed, &[]);
+        return;
+    }
+    if let Err(e) = sync_project_and_commit(project, auto_commit, removed) {
+        eprintln!(
+            "[automatic] Re-sync after removing '{}' from '{}' failed: {}",
+            agent_id, project.name, e
+        );
+    }
 }
 
 /// What [`remove_agent_from_project`] would do in `mode`.  Read-only; feeds

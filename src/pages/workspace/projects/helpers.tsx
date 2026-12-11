@@ -13,6 +13,7 @@ import {
   History,
   Flag,
   Brain,
+  GitCommitHorizontal,
 } from "lucide-react";
 import type { Project, ProjectDriftState, ProjectProfile, ProjectToolEntry, ProfileLockMap } from "./types";
 import { PROFILE_RESOURCE_KINDS } from "./types";
@@ -155,6 +156,12 @@ export function activityMeta(event: string): { icon: React.ReactNode; dot: strin
     case "memory_deleted":
     case "memory_cleared":
       return { icon: <Brain size={12} className="text-text-muted" />, dot: "bg-text-muted" };
+    case "auto_committed":
+      return { icon: <GitCommitHorizontal size={12} className="text-success" />, dot: "bg-success" };
+    case "auto_commit_skipped":
+      return { icon: <GitCommitHorizontal size={12} className="text-text-muted" />, dot: "bg-text-muted" };
+    case "auto_commit_failed":
+      return { icon: <GitCommitHorizontal size={12} className="text-danger" />, dot: "bg-danger" };
     default:
       return { icon: <History size={12} className="text-text-muted" />, dot: "bg-text-muted" };
   }
