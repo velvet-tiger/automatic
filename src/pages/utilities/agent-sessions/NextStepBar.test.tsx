@@ -135,6 +135,18 @@ describe("Next Step bar", () => {
     expect(onArchive).toHaveBeenCalled();
   });
 
+  it("archives a finished session from its quiet note, never from Return", async () => {
+    mockInvoke({ agent_session_models: [], agent_session_next_step: { ...unmerged, state: "finished" } });
+    const onArchive = vi.fn();
+    renderPanel(ended, { onArchive });
+    const archive = await screen.findByRole("button", { name: "Archive" });
+    expect(screen.getByText("This session's worktree has been removed. The chat can be archived.")).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter" });
+    expect(onArchive).not.toHaveBeenCalled();
+    fireEvent.click(archive);
+    expect(onArchive).toHaveBeenCalled();
+  });
+
   it("hides when closed", async () => {
     renderPanel(ended);
     await screen.findByRole("button", { name: /Merge to main/ });

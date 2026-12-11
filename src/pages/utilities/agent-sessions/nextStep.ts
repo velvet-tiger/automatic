@@ -9,7 +9,7 @@
  */
 
 /** Where the session's work stands, as `agent_session_next_step` reports it. */
-export type NextStepState = "uncommitted" | "unmerged" | "merged" | "untouched" | "clean" | "none";
+export type NextStepState = "uncommitted" | "unmerged" | "merged" | "untouched" | "finished" | "clean" | "none";
 
 export interface NextStep {
   state: NextStepState;
@@ -48,7 +48,15 @@ export interface NextStepActions {
 /** What the Rework button puts in the message box. */
 export const REWORK_PREFIX = "Change: ";
 
-const STATES: readonly NextStepState[] = ["uncommitted", "unmerged", "merged", "untouched", "clean", "none"];
+const STATES: readonly NextStepState[] = [
+  "uncommitted",
+  "unmerged",
+  "merged",
+  "untouched",
+  "finished",
+  "clean",
+  "none",
+];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -189,6 +197,8 @@ export function nextStepActions(step: NextStep): NextStepActions | null {
           },
         ],
       };
+    case "finished":
+      return { quiet: true, actions: [{ id: "archive", label: "Archive", kind: "archive" }] };
     case "clean":
       return { quiet: false, actions: [ARCHIVE] };
     case "none":
@@ -212,6 +222,8 @@ export function nextStepSummary(step: NextStep, sessionFolder: string): string {
       break;
     case "untouched":
       return "This worktree has not changed and can be deleted at any time.";
+    case "finished":
+      return "This session's worktree has been removed. The chat can be archived.";
     case "clean":
       parts.push("Nothing to commit");
       break;

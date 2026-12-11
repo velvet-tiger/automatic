@@ -97,6 +97,15 @@ describe("nextStepActions", () => {
     expect(message(first(actions))).toContain(`Delete the worktree ${WORKTREE} and the branch fix/scroll`);
   });
 
+  it("offers to archive a finished session in a quiet note", () => {
+    const actions = nextStepActions(step({ state: "finished" }));
+    expect(actions?.quiet).toBe(true);
+    expect(actions?.actions.map((a) => [a.id, a.kind])).toEqual([["archive", "archive"]]);
+    expect(nextStepSummary(step({ state: "finished" }), SESSION)).toBe(
+      "This session's worktree has been removed. The chat can be archived.",
+    );
+  });
+
   it("offers to archive a clean session, and nothing for no state", () => {
     expect(first(nextStepActions(step({ state: "clean" })))?.kind).toBe("archive");
     expect(nextStepActions(step({ state: "none" }))).toBeNull();

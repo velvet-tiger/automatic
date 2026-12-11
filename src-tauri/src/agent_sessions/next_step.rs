@@ -5,7 +5,9 @@
 //! worktree the agent made during the session, else the session folder.
 //! The state picks the bar's buttons: commit, merge, delete the worktree,
 //! or archive the chat. A worktree whose branch never moved gets a quiet
-//! note instead, since the work in it has not started.
+//! note instead, since the work in it has not started. A session whose
+//! worktree and branch have both been removed is finished, and gets a
+//! quiet note that offers to archive the chat.
 //!
 //! Read-only. Every git call goes through [`git_guard`], because the
 //! repository can be one the user downloaded. Deciding the state is pure
@@ -51,6 +53,9 @@ pub enum NextStepState {
     /// On a branch in a worktree that has not moved since it was made.
     /// Read from the branch's reflog, so a branch with no reflog counts.
     Untouched,
+    /// The worktree Automatic made for the session, and its branch, have
+    /// both been removed. The chat can be archived.
+    Finished,
     /// Nothing to commit or merge.
     Clean,
     /// No bar: not a repository, no commits, a detached HEAD, or no main
@@ -153,7 +158,10 @@ pub fn session_next_step(record: &SessionRecord) -> Result<NextStep, String> {
     let ident = crate::core::canonical_project_ident(&record.project)?;
     let project = crate::agent_sessions::rail::read_project(&ident)?;
     let session_folder = PathBuf::from(&record.folder);
-    if record.worktree_branch.is_some() {
+    if let Some(branch) = &record.worktree_branch {
+        if !session_folder.exists() {
+            return removed_worktree_step(&session_folder, branch, &project);
+        }
         return read_next_step(&session_folder, true, &project);
     }
     match newest_new_worktree(record, &session_folder, &project)? {
@@ -187,6 +195,26 @@ fn newest_new_worktree(
         }
     }
     Ok(newest.map(|(_, path)| path))
+}
+
+/// The state of a session whose worktree `folder` is gone. Finished when
+/// `branch` is gone from the project's repository too. Otherwise no bar,
+/// since the branch may still hold work that is not merged.
+fn removed_worktree_step(folder: &Path, branch: &str, project: &Project) -> Result<NextStep, String> {
+    let mut step = NextStep::none(folder, true);
+    step.branch = Some(branch.to_string());
+    let repo = Path::new(&project.directory);
+    if !repo.is_dir() {
+        return Ok(step);
+    }
+    let Some(install) = git_install() else {
+        return Ok(step);
+    };
+    let git = GuardedGit::open(install, repo)?;
+    if !git.has_local_branch(branch)? {
+        step.state = NextStepState::Finished;
+    }
+    Ok(step)
 }
 
 /// The state of `folder`.
@@ -292,12 +320,17 @@ impl<'a> GuardedGit<'a> {
             .and_then(|name| name.strip_prefix("origin/").map(str::to_string))
             .filter(|name| !name.is_empty());
         for name in from_origin.iter().map(String::as_str).chain(MAIN_NAMES) {
-            let local = format!("refs/heads/{}", name);
-            if self.run(&["rev-parse", "--verify", "--quiet", &local], "rev-parse")?.status.success() {
+            if self.has_local_branch(name)? {
                 return Ok(Some(name.to_string()));
             }
         }
         Ok(None)
+    }
+
+    /// Whether the repository has local branch `name`.
+    fn has_local_branch(&self, name: &str) -> Result<bool, String> {
+        let local = format!("refs/heads/{}", name);
+        Ok(self.run(&["rev-parse", "--verify", "--quiet", &local], "rev-parse")?.status.success())
     }
 
     /// The commits HEAD has that local branch `main` does not.
@@ -484,6 +517,25 @@ mod tests {
         git(&root, &["add", "m.txt"]);
         git(&root, &["commit", "-q", "-m", "m"]);
         assert_eq!(read_next_step(&wt, true, &p).unwrap().state, NextStepState::Untouched);
+    }
+
+    #[test]
+    fn a_removed_worktree_is_finished_once_its_branch_is_gone() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let (_tmp, root) = repo();
+        let p = project(&root);
+        let wt = worktree(&root, "session/one");
+        git(&root, &["worktree", "remove", &wt.to_string_lossy()]);
+
+        // The branch may still hold work, so there is no bar yet.
+        let step = removed_worktree_step(&wt, "session/one", &p).unwrap();
+        assert_eq!(step.state, NextStepState::None);
+
+        git(&root, &["branch", "-d", "session/one"]);
+        let step = removed_worktree_step(&wt, "session/one", &p).unwrap();
+        assert_eq!((step.state, step.branch.as_deref()), (NextStepState::Finished, Some("session/one")));
     }
 
     #[test]
