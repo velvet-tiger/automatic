@@ -532,7 +532,7 @@ function Entry({ entry }: { entry: TranscriptEntry }) {
     case "user":
       return (
         <div className="flex flex-col items-end gap-1">
-          <div className="max-w-[80%] rounded-2xl px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap break-words bg-surface-hover text-text-base">
+          <div className="max-w-[80%] rounded-2xl px-4 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words bg-bg-input border border-border-strong text-text-base">
             {entry.text}
           </div>
           {entry.attachments.length > 0 && (
@@ -607,7 +607,7 @@ function AnswersEntry({ entry }: { entry: Extract<TranscriptEntry, { kind: "answ
       : "You answered the agent's question";
   return (
     <div className="flex justify-end">
-      <div className="max-w-[80%] rounded-2xl px-4 py-2.5 text-[13px] break-words bg-surface-hover text-text-base space-y-2">
+      <div className="max-w-[80%] rounded-2xl px-4 py-2.5 text-[13px] break-words bg-bg-input border border-border-strong text-text-base space-y-2">
         <p className="flex items-center gap-1.5 text-[12px] text-text-muted">
           <CircleHelp size={12} className="shrink-0" />
           {heading}
