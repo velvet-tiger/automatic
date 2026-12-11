@@ -189,12 +189,6 @@ export default function SessionPanel({
     onSetChoice(next);
   };
 
-  // New content shows only while the user is at the bottom, so reading
-  // earlier text is not pulled away.
-  useEffect(() => {
-    follow();
-  }, [follow, view.entries, view.permissions, view.questions, view.turnActive]);
-
   const toggleSidebar = () => {
     const next = !sidebarOpen;
     setSidebarOpen(next);
@@ -249,6 +243,13 @@ export default function SessionPanel({
   }, [turnRunning]);
   const nextStep = useNextStep(session.id, nextStepWanted);
   const nextActions = nextStep && nextStepWanted && !nextStepHidden ? nextStepActions(nextStep) : null;
+
+  // New content shows only while the user is at the bottom, so reading
+  // earlier text is not pulled away. The Next Step bar counts: its git read
+  // settles after the turn's end has scrolled, so it would land out of view.
+  useEffect(() => {
+    follow();
+  }, [follow, view.entries, view.permissions, view.questions, view.turnActive, nextStep]);
   const runNextStep = (action: NextStepAction) => {
     switch (action.kind) {
       case "send":
