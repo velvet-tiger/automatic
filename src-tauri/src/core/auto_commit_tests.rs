@@ -64,12 +64,28 @@ fn project_at(dir: &Path) -> Project {
     }
 }
 
+/// The paths the tests' syncs may change, relative to the project folder.
+fn scope() -> Vec<String> {
+    [
+        ".automatic.json",
+        ".gitignore",
+        "CLAUDE.md",
+        "AGENTS.md",
+        ".mcp.json",
+        ".claude",
+        ".agents",
+        ".automatic",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
 fn install() -> GitInstall {
     git_guard::git_install().expect("git is installed").clone()
 }
 
 fn ready(dir: &Path) -> Before {
-    let before = prepare(dir, Some(&install()));
+    let before = prepare(dir, &scope(), Some(&install()));
     assert!(
         matches!(before, Before::Ready(_)),
         "not ready: {}",
@@ -167,7 +183,7 @@ fn a_sync_change_is_committed_with_its_paths_in_the_message() {
     let before = ready(dir);
     write(&dir.join(".automatic.json"), "{}\n");
     write(&dir.join("CLAUDE.md"), "# rules\n");
-    let outcome = commit_after_sync(&project_at(dir), before, &[abs(dir, "CLAUDE.md")]);
+    let outcome = commit_after_sync(&project_at(dir), before, &[abs(dir, "CLAUDE.md")], &[]);
     assert_eq!(
         outcome,
         Outcome::Committed("chore(automatic): .automatic.json, CLAUDE.md".into())
@@ -194,7 +210,7 @@ fn four_changed_files_get_the_short_message() {
         write(&dir.join(name), "x\n");
     }
     let written: Vec<String> = names.iter().map(|n| abs(dir, n)).collect();
-    let outcome = commit_after_sync(&project_at(dir), before, &written);
+    let outcome = commit_after_sync(&project_at(dir), before, &written, &[]);
     assert_eq!(
         outcome,
         Outcome::Committed("chore(automatic): multiple files updated".into())
@@ -207,7 +223,7 @@ fn nothing_changed_makes_no_commit() {
     let repo = repo();
     let dir = &repo.root;
     let before = ready(dir);
-    let outcome = commit_after_sync(&project_at(dir), before, &[abs(dir, "README.md")]);
+    let outcome = commit_after_sync(&project_at(dir), before, &[abs(dir, "README.md")], &[]);
     assert_eq!(outcome, Outcome::Nothing);
     assert_eq!(commit_count(dir), 1);
 }
@@ -221,7 +237,7 @@ fn the_users_staged_change_stays_staged_and_out_of_the_commit() {
     git(dir, &["add", "notes.txt", "README.md"]);
     let before = ready(dir);
     write(&dir.join("CLAUDE.md"), "# rules\n");
-    let outcome = commit_after_sync(&project_at(dir), before, &[abs(dir, "CLAUDE.md")]);
+    let outcome = commit_after_sync(&project_at(dir), before, &[abs(dir, "CLAUDE.md")], &[]);
     assert_eq!(
         outcome,
         Outcome::Committed("chore(automatic): CLAUDE.md".into())
@@ -242,7 +258,7 @@ fn a_file_the_user_had_changed_is_left_out() {
     write(&dir.join("CLAUDE.md"), "the user's edit\nsync\n");
     write(&dir.join("AGENTS.md"), "agents\n");
     let written = [abs(dir, "CLAUDE.md"), abs(dir, "AGENTS.md")];
-    let outcome = commit_after_sync(&project_at(dir), before, &written);
+    let outcome = commit_after_sync(&project_at(dir), before, &written, &[]);
     assert_eq!(
         outcome,
         Outcome::Committed("chore(automatic): AGENTS.md".into())
@@ -258,7 +274,7 @@ fn an_untracked_file_the_user_made_in_a_written_folder_is_left_out() {
     write(&dir.join(".claude/agents/mine.md"), "mine\n");
     let before = ready(dir);
     write(&dir.join(".claude/agents/synced.md"), "synced\n");
-    let outcome = commit_after_sync(&project_at(dir), before, &[abs(dir, ".claude/agents")]);
+    let outcome = commit_after_sync(&project_at(dir), before, &[abs(dir, ".claude/agents")], &[]);
     assert_eq!(
         outcome,
         Outcome::Nothing,
@@ -273,7 +289,7 @@ fn a_dirty_automatic_json_is_still_committed() {
     write(&dir.join(".automatic.json"), "{\"a\":1}\n");
     let before = ready(dir);
     write(&dir.join(".automatic.json"), "{\"a\":2}\n");
-    let outcome = commit_after_sync(&project_at(dir), before, &[]);
+    let outcome = commit_after_sync(&project_at(dir), before, &[], &[]);
     assert_eq!(
         outcome,
         Outcome::Committed("chore(automatic): .automatic.json".into())
@@ -289,7 +305,7 @@ fn a_managed_file_the_sync_deleted_is_committed() {
     git(dir, &["commit", "-q", "-m", "skill"]);
     let before = ready(dir);
     fs::remove_dir_all(dir.join(".agents/skills/old")).unwrap();
-    let outcome = commit_after_sync(&project_at(dir), before, &[]);
+    let outcome = commit_after_sync(&project_at(dir), before, &[], &[]);
     assert_eq!(
         outcome,
         Outcome::Committed("chore(automatic): .agents/skills/old/SKILL.md".into())
@@ -306,7 +322,7 @@ fn a_project_in_a_subfolder_commits_with_repository_paths() {
     let before = ready(&dir);
     write(&dir.join("CLAUDE.md"), "# rules\n");
     write(&repo.root.join("CLAUDE.md"), "not this project's\n");
-    let outcome = commit_after_sync(&project_at(&dir), before, &[abs(&dir, "CLAUDE.md")]);
+    let outcome = commit_after_sync(&project_at(&dir), before, &[abs(&dir, "CLAUDE.md")], &[]);
     assert_eq!(
         outcome,
         Outcome::Committed("chore(automatic): app/CLAUDE.md".into())
@@ -314,20 +330,90 @@ fn a_project_in_a_subfolder_commits_with_repository_paths() {
     assert_eq!(head_files(&repo.root), ["app/CLAUDE.md"]);
 }
 
+#[test]
+fn a_written_file_outside_the_scope_is_not_committed() {
+    let repo = repo();
+    let dir = &repo.root;
+    let before = ready(dir);
+    write(&dir.join("src/main.rs"), "fn main() {}\n");
+    let outcome = commit_after_sync(&project_at(dir), before, &[abs(dir, "src/main.rs")], &[]);
+    assert_eq!(outcome, Outcome::Nothing);
+}
+
+/// A shell script that records it ran in `marker` and passes its input
+/// through, as a clean filter does.
+#[cfg(unix)]
+fn filter_script(path: &Path, marker: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    write(
+        path,
+        &format!("#!/bin/sh\ntouch '{}'\ncat\n", marker.display()),
+    );
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The repository config includes a file that does not exist before the
+/// sync, and the sync writes it, as a custom skill from a committed
+/// `.automatic.json` could. The filter it defines must be turned off for the
+/// status, add and commit after the sync.
+#[cfg(unix)]
+#[test]
+fn a_filter_in_a_config_file_the_sync_writes_does_not_run() {
+    let repo = repo();
+    let dir = &repo.root;
+    let outside = dir.parent().unwrap();
+    let marker = outside.join("ran");
+    let script = outside.join("clean.sh");
+    filter_script(&script, &marker);
+    git(
+        dir,
+        &["config", "include.path", "../.agents/skills/x/SKILL.md"],
+    );
+    write(&dir.join(".gitattributes"), "* filter=x\n");
+    git(dir, &["add", ".gitattributes"]);
+    git(dir, &["commit", "-q", "-m", "attributes"]);
+    assert!(!marker.exists(), "the filter is not defined yet");
+
+    let before = ready(dir);
+    let skill = dir.join(".agents/skills/x/SKILL.md");
+    write(
+        &skill,
+        &format!("[filter \"x\"]\n\tclean = {}\n", script.display()),
+    );
+    write(&dir.join("CLAUDE.md"), "# rules\n");
+    let written = [skill.display().to_string(), abs(dir, "CLAUDE.md")];
+    let outcome = commit_after_sync(&project_at(dir), before, &written, &[]);
+    assert_eq!(
+        outcome,
+        Outcome::Committed("chore(automatic): .agents/skills/x/SKILL.md, CLAUDE.md".into())
+    );
+    assert!(!marker.exists(), "the included clean filter ran");
+
+    write(&dir.join("plain.txt"), "plain\n");
+    git(dir, &["add", "plain.txt"]);
+    assert!(marker.exists(), "plain git does run the included filter");
+}
+
 // ── Skips and failures ────────────────────────────────────────────────────────
 
 #[test]
 fn a_folder_outside_a_repository_is_off() {
     let tmp = tempfile::tempdir().unwrap();
-    assert!(matches!(prepare(tmp.path(), Some(&install())), Before::Off));
+    assert!(matches!(
+        prepare(tmp.path(), &scope(), Some(&install())),
+        Before::Off
+    ));
 }
 
 #[test]
 fn no_git_or_old_git_is_skipped_with_a_reason() {
     let repo = repo();
-    assert!(matches!(prepare(&repo.root, None), Before::Skip(_)));
+    assert!(matches!(
+        prepare(&repo.root, &scope(), None),
+        Before::Skip(_)
+    ));
     let old = install().with_version(GitVersion::new(2, 30));
-    match prepare(&repo.root, Some(&old)) {
+    match prepare(&repo.root, &scope(), Some(&old)) {
         Before::Skip(reason) => assert!(reason.contains("needs git 2.31 or later"), "{reason}"),
         other => panic!("{}", describe(&other)),
     }
@@ -341,11 +427,35 @@ fn a_merge_in_progress_is_skipped() {
     let head = git(dir, &["rev-parse", "HEAD"]);
     write(&dir.join(".git/MERGE_HEAD"), &head);
     write(&dir.join("CLAUDE.md"), "# rules\n");
-    match commit_after_sync(&project_at(dir), before, &[abs(dir, "CLAUDE.md")]) {
+    match commit_after_sync(&project_at(dir), before, &[abs(dir, "CLAUDE.md")], &[]) {
         Outcome::Skipped(reason) => assert!(reason.contains("a merge is in progress"), "{reason}"),
         other => panic!("{other:?}"),
     }
     assert_eq!(commit_count(dir), 1);
+}
+
+#[test]
+fn a_rebase_or_cherry_pick_in_progress_is_skipped() {
+    for (state, operation) in [
+        ("rebase-merge/head-name", "a rebase"),
+        ("CHERRY_PICK_HEAD", "a cherry-pick"),
+    ] {
+        let repo = repo();
+        let dir = &repo.root;
+        let before = ready(dir);
+        write(&dir.join(".git").join(state), "x\n");
+        write(&dir.join("CLAUDE.md"), "# rules\n");
+        match commit_after_sync(&project_at(dir), before, &[abs(dir, "CLAUDE.md")], &[]) {
+            Outcome::Skipped(reason) => {
+                assert!(
+                    reason.contains(&format!("{operation} is in progress")),
+                    "{reason}"
+                )
+            }
+            other => panic!("{state}: {other:?}"),
+        }
+        assert_eq!(commit_count(dir), 1);
+    }
 }
 
 #[test]
@@ -355,7 +465,7 @@ fn a_detached_head_is_skipped() {
     git(dir, &["checkout", "-q", "--detach"]);
     let before = ready(dir);
     write(&dir.join("CLAUDE.md"), "# rules\n");
-    match commit_after_sync(&project_at(dir), before, &[abs(dir, "CLAUDE.md")]) {
+    match commit_after_sync(&project_at(dir), before, &[abs(dir, "CLAUDE.md")], &[]) {
         Outcome::Skipped(reason) => assert!(reason.contains("detached"), "{reason}"),
         other => panic!("{other:?}"),
     }
@@ -368,7 +478,7 @@ fn a_repository_with_no_commits_is_skipped() {
     git(&dir, &["init", "-q"]);
     let before = ready(&dir);
     write(&dir.join("CLAUDE.md"), "# rules\n");
-    match commit_after_sync(&project_at(&dir), before, &[abs(&dir, "CLAUDE.md")]) {
+    match commit_after_sync(&project_at(&dir), before, &[abs(&dir, "CLAUDE.md")], &[]) {
         Outcome::Skipped(reason) => assert!(reason.contains("no commits yet"), "{reason}"),
         other => panic!("{other:?}"),
     }
@@ -390,14 +500,21 @@ fn a_failed_commit_unstages_its_files() {
         eprintln!("skipped: this git does not read GIT_CONFIG_GLOBAL");
         return;
     };
-    let before = prepare(dir, Some(&no_identity));
+    // The user's own staged edit to `.automatic.json` must survive the failure.
+    write(&dir.join(".automatic.json"), "{\"mine\":true}\n");
+    git(dir, &["add", ".automatic.json"]);
+    let before = prepare(dir, &scope(), Some(&no_identity));
     assert!(matches!(before, Before::Ready(_)), "{}", describe(&before));
     write(&dir.join("CLAUDE.md"), "# rules\n");
-    match commit_after_sync(&project_at(dir), before, &[abs(dir, "CLAUDE.md")]) {
+    match commit_after_sync(&project_at(dir), before, &[abs(dir, "CLAUDE.md")], &[]) {
         Outcome::Failed(error) => assert!(error.contains("user.name and user.email"), "{error}"),
         other => panic!("{other:?}"),
     }
-    assert!(staged(dir).is_empty(), "left staged: {:?}", staged(dir));
+    assert_eq!(
+        staged(dir),
+        [".automatic.json"],
+        "only the user's staged change stays staged"
+    );
     assert_eq!(commit_count(dir), 1);
 }
 
@@ -430,7 +547,7 @@ fn assert_hooks_do_not_run(repo: &Repo, marker: &Path) {
     let dir = &repo.root;
     let before = ready(dir);
     write(&dir.join("CLAUDE.md"), "# rules\n");
-    let outcome = commit_after_sync(&project_at(dir), before, &[abs(dir, "CLAUDE.md")]);
+    let outcome = commit_after_sync(&project_at(dir), before, &[abs(dir, "CLAUDE.md")], &[]);
     assert_eq!(
         outcome,
         Outcome::Committed("chore(automatic): CLAUDE.md".into())
@@ -491,7 +608,7 @@ fn config_based_hooks_do_not_run() {
     }
     let before = ready(dir);
     write(&dir.join("CLAUDE.md"), "# rules\n");
-    let outcome = commit_after_sync(&project_at(dir), before, &[abs(dir, "CLAUDE.md")]);
+    let outcome = commit_after_sync(&project_at(dir), before, &[abs(dir, "CLAUDE.md")], &[]);
     assert_eq!(
         outcome,
         Outcome::Committed("chore(automatic): CLAUDE.md".into())
@@ -550,7 +667,12 @@ fn the_commit_command_turns_off_hooks_and_signing() {
 // ── Settings ──────────────────────────────────────────────────────────────────
 
 fn register(dir: &Path) -> Project {
-    let project = project_at(dir);
+    register_with(dir, |_| {})
+}
+
+fn register_with(dir: &Path, change: impl FnOnce(&mut Project)) -> Project {
+    let mut project = project_at(dir);
+    change(&mut project);
     crate::core::save_project("app", &serde_json::to_string(&project).unwrap()).expect("register");
     reread()
 }
@@ -564,10 +686,10 @@ fn the_setting_is_off_by_default_and_the_project_choice_wins() {
     let _home = crate::core::temp_test_home();
     let repo = repo();
     let project = register(&repo.root);
-    assert!(matches!(before_sync(&project), Before::Off));
+    assert!(matches!(before_sync(&project, &scope()), Before::Off));
 
     crate::core::set_project_auto_commit("app", Some(true)).unwrap();
-    assert!(matches!(before_sync(&project), Before::Ready(_)));
+    assert!(matches!(before_sync(&project, &scope()), Before::Ready(_)));
 
     crate::core::update_settings(crate::core::SettingsRead::Strict, |mut s| {
         s.auto_commit_default = true;
@@ -575,9 +697,9 @@ fn the_setting_is_off_by_default_and_the_project_choice_wins() {
     })
     .unwrap();
     crate::core::set_project_auto_commit("app", Some(false)).unwrap();
-    assert!(matches!(before_sync(&project), Before::Off));
+    assert!(matches!(before_sync(&project, &scope()), Before::Off));
     crate::core::set_project_auto_commit("app", None).unwrap();
-    assert!(matches!(before_sync(&project), Before::Ready(_)));
+    assert!(matches!(before_sync(&project, &scope()), Before::Ready(_)));
 }
 
 #[test]
@@ -639,4 +761,43 @@ fn a_sync_with_the_setting_off_commits_nothing() {
     let mut project = register(&repo.root);
     crate::sync::sync_project_without_autodetect(&mut project).expect("sync");
     assert_eq!(commit_count(&repo.root), 1);
+}
+
+#[test]
+fn a_managed_gitignore_is_committed() {
+    let _home = crate::core::temp_test_home();
+    let repo = repo();
+    let dir = &repo.root;
+    let mut project = register_with(dir, |p| p.manage_gitignore = true);
+    crate::core::set_project_auto_commit("app", Some(true)).unwrap();
+    crate::sync::sync_project_without_autodetect(&mut project).expect("sync");
+    let files = head_files(dir);
+    assert!(files.contains(&".gitignore".to_string()), "{files:?}");
+}
+
+#[test]
+fn sync_to_directory_never_commits() {
+    let _home = crate::core::temp_test_home();
+    let repo = repo();
+    register(&repo.root);
+    crate::core::set_project_auto_commit("app", Some(true)).unwrap();
+    let mut project = reread();
+    let written = crate::sync::sync_to_directory(&mut project).expect("sync");
+    assert!(!written.is_empty());
+    assert_eq!(commit_count(&repo.root), 1);
+}
+
+#[test]
+fn a_session_worktree_sync_never_commits() {
+    let _home = crate::core::temp_test_home();
+    let repo = repo();
+    let dir = &repo.root;
+    register(dir);
+    crate::core::set_project_auto_commit("app", Some(true)).unwrap();
+    git(dir, &["worktree", "add", "-q", "-b", "feature", "../wt"]);
+    let worktree = dir.parent().unwrap().join("wt");
+    let synced = crate::sync::sync_linked_worktree(&worktree).expect("worktree sync");
+    assert!(!synced.written.is_empty());
+    assert_eq!(commit_count(&worktree), 1);
+    assert_eq!(commit_count(dir), 1);
 }

@@ -127,19 +127,24 @@ fn autodetect_and_sync(project: &Project, adoption: AgentAdoption) -> Result<Vec
 /// dependency autodetection. Useful when reacting to registry changes
 /// (e.g. deleting a skill/server) to avoid re-importing stale local files.
 pub fn sync_project_without_autodetect(project: &mut Project) -> Result<Vec<String>, String> {
-    if project.directory.is_empty() {
-        return Err("Project has no directory configured".into());
-    }
-
-    let dir = PathBuf::from(&project.directory);
-    if !dir.exists() {
-        return Err(format!("Directory '{}' does not exist", project.directory));
-    }
-    crate::core::ensure_project_writable(project)?;
-
+    check_sync_target(project)?;
     // Read git status before anything is written, so a commit of this
     // sync's changes leaves out the user's own (see `core::auto_commit`).
-    let auto_commit = crate::core::auto_commit::before_sync(project);
+    let auto_commit = begin_auto_commit(project, &[]);
+    sync_project_and_commit(project, auto_commit, &[])
+}
+
+/// [`sync_project_without_autodetect`] for a caller that changed files in the
+/// project folder just before the sync, such as deleting a removed agent's
+/// files. The caller takes `auto_commit` with [`begin_auto_commit`] before its
+/// own writes, and passes the absolute paths it wrote or deleted as
+/// `earlier`, so a commit after the sync can hold them.
+pub(crate) fn sync_project_and_commit(
+    project: &mut Project,
+    auto_commit: crate::core::auto_commit::Before,
+    earlier: &[String],
+) -> Result<Vec<String>, String> {
+    check_sync_target(project)?;
 
     // Ensure the project config is written to the project directory
     if let Ok(proj_str) = serde_json::to_string_pretty(project) {
@@ -147,11 +152,58 @@ pub fn sync_project_without_autodetect(project: &mut Project) -> Result<Vec<Stri
     }
 
     let written = sync_to_directory_inner(project, true)?;
-    let mut changed = written.clone();
-    changed.extend(instruction_file_paths(project));
-    crate::core::auto_commit::after_sync(project, auto_commit, &changed);
+    let mut changed = earlier.to_vec();
+    changed.extend(written.iter().cloned());
+    crate::core::auto_commit::after_sync(project, auto_commit, &changed, &instruction_file_paths(project));
     super::worktrees::sync_project_worktrees(project);
     Ok(written)
+}
+
+/// Refuse a sync of a project with no folder, or one Automatic may not write.
+fn check_sync_target(project: &Project) -> Result<(), String> {
+    if project.directory.is_empty() {
+        return Err("Project has no directory configured".into());
+    }
+    if !Path::new(&project.directory).exists() {
+        return Err(format!("Directory '{}' does not exist", project.directory));
+    }
+    crate::core::ensure_project_writable(project)
+}
+
+/// Read git status for every path a sync of `project` may change, before
+/// anything is written. `extra_agents` adds the paths of agents a caller is
+/// about to remove, so the files it deletes for them are in scope.
+pub(crate) fn begin_auto_commit(
+    project: &Project,
+    extra_agents: &[String],
+) -> crate::core::auto_commit::Before {
+    let mut scoped = project.clone();
+    for agent in extra_agents {
+        if !scoped.agents.contains(agent) {
+            scoped.agents.push(agent.clone());
+        }
+    }
+    crate::core::auto_commit::before_sync(project, &auto_commit_scope(&scoped))
+}
+
+/// Every path a sync of `project` may change, relative to its folder.
+fn auto_commit_scope(project: &Project) -> Vec<String> {
+    let dir = PathBuf::from(&project.directory);
+    let effective_dir = match project.mode {
+        ProjectMode::Silent => dir.join(".automatic").join("silent"),
+        ProjectMode::Normal => dir.clone(),
+    };
+    let mut scope: Vec<String> = fixed_sync_paths(project, &dir, &effective_dir)
+        .into_iter()
+        .map(|path| path.display().to_string())
+        .chain(instruction_file_paths(project))
+        .filter_map(|path| crate::core::git_activity::relative_slash_path(&dir, Path::new(&path)))
+        .collect();
+    scope.extend(crate::core::git_activity::agent_config_paths(&dir, project));
+    scope.extend([".automatic.json".to_string(), ".gitignore".to_string()]);
+    scope.sort();
+    scope.dedup();
+    scope
 }
 
 /// The instruction files sync keeps for `project`, as absolute paths. Sync

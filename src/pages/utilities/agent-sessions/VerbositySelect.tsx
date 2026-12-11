@@ -1,6 +1,6 @@
 import { Eye } from "lucide-react";
 import { VERBOSITIES, verbosityLabel, type Verbosity } from "../../../lib/agentSessions";
-import { FooterSelect } from "./Composer";
+import { FooterSelect } from "../../../components/FooterSelect";
 
 /**
  * The verbosity picker for the message box footer: show every message, or

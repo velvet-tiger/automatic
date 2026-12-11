@@ -12,7 +12,7 @@ import {
   type ModelChoice,
   type ModelOption,
 } from "../../../lib/agentSessions";
-import { nextOptionIndex } from "./Composer";
+import { nextOptionIndex } from "../../../components/FooterSelect";
 import { IS_MAC } from "./useNewSessionShortcut";
 
 /**

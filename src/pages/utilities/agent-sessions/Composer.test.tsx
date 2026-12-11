@@ -6,7 +6,7 @@ import { describe, it, expect, vi } from "vitest";
 import { useState } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { FooterSelect, nextOptionIndex } from "./Composer";
+import { FooterSelect, nextOptionIndex } from "../../../components/FooterSelect";
 
 type Mode = "ask" | "auto" | "plan";
 

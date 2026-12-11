@@ -39,7 +39,8 @@ import {
 } from "../../../lib/agentSessions";
 import ModelPicker from "./ModelPicker";
 import { addAttachments, type ComposerAttachment } from "./attachments";
-import Composer, { DropOverlay, FooterSelect } from "./Composer";
+import Composer, { DropOverlay } from "./Composer";
+import { FooterSelect } from "../../../components/FooterSelect";
 import ModeSelect from "./ModeSelect";
 import { skillInvocation } from "./skills";
 import SkillsModal from "./SkillsModal";

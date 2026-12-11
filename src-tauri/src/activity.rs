@@ -80,8 +80,8 @@ pub enum ActivityEvent {
     /// Automatic committed the files a sync changed. The detail is the
     /// commit message.
     AutoCommitted,
-    /// A sync changed files but Automatic did not commit them, for a reason
-    /// the detail gives, such as a merge in progress.
+    /// A sync wrote files but Automatic did not commit them, for a reason the
+    /// detail gives, such as a merge in progress.
     AutoCommitSkipped,
     /// Committing the files a sync changed failed. The sync itself succeeded.
     AutoCommitFailed,

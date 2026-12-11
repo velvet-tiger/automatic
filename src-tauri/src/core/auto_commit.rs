@@ -6,8 +6,9 @@
 //! (`sync::sync_project_without_autodetect`).
 //!
 //! The user's own work is never committed. [`before_sync`] reads `git status`
-//! for the project folder before the sync writes anything, and a file that
-//! was already changed, staged or untracked then is left out. The exception
+//! for the paths the sync may change, before anything is written, and a file
+//! that was already changed, staged or untracked then is left out. A caller
+//! that writes or deletes files before it syncs takes this snapshot first. The exception
 //! is `.automatic.json`, which Automatic owns whole. [`after_sync`] reads the
 //! status again and commits the files the sync changed: the files it wrote,
 //! `.automatic.json`, `.gitignore`, and files it deleted under the paths it
@@ -15,7 +16,9 @@
 //! files stay staged and stay out of it.
 //!
 //! Every git call goes through [`git_guard`]. The writes use
-//! [`git_guard::commit_command`], which runs no hook and signs nothing. A
+//! [`git_guard::commit_command`], which runs no hook and signs nothing. The
+//! repository config is read again after the sync, because the sync can
+//! write a file that config includes. A
 //! commit that fails never fails the sync: it is logged to the project's
 //! activity.
 
@@ -74,12 +77,36 @@ pub(crate) enum Before {
 
 /// The repository and its state before the sync.
 pub(crate) struct Pending {
-    git: RepoGit,
+    install: GitInstall,
+    dir: PathBuf,
     /// The project folder relative to the repository root, `""` or ending
     /// in `/`.
     prefix: String,
     git_dir: PathBuf,
+    /// Literal pathspecs, relative to the project folder, for every path a
+    /// commit may hold. Both status reads cover only these.
+    scope: Vec<String>,
     dirty: Dirty,
+}
+
+/// What a commit after the sync would do, found without changing anything.
+enum Plan {
+    /// Nothing the sync changed is left to commit.
+    Nothing,
+    /// Nothing is committed, for this reason.
+    Skip(String),
+    Commit(CommitPlan),
+}
+
+/// The paths to commit and how.
+struct CommitPlan {
+    /// Runs git with the repository config read after the sync.
+    git: RepoGit,
+    paths: Vec<String>,
+    message: String,
+    /// The paths to unstage again if the commit fails: those that had no
+    /// change before the sync, so a change the user staged is kept.
+    unstage_on_failure: Vec<String>,
 }
 
 /// What [`after_sync`] did.
@@ -211,22 +238,6 @@ fn wanted_paths(project_dir: &Path, project: &Project, prefix: &str, written: &[
     }
 }
 
-/// The top-level entries of `wanted`, relative to the project folder, as
-/// pathspecs. Limits the status read after the sync to where the sync wrote.
-fn status_pathspecs(prefix: &str, wanted: &Wanted) -> Vec<String> {
-    let mut roots: Vec<String> = std::iter::once(&wanted.owned)
-        .chain(&wanted.written)
-        .chain(&wanted.managed)
-        .filter_map(|path| path.strip_prefix(prefix))
-        .filter_map(|rel| rel.split('/').next())
-        .filter(|root| !root.is_empty())
-        .map(|root| format!(":(literal){root}"))
-        .collect();
-    roots.sort();
-    roots.dedup();
-    roots
-}
-
 // ── Running git ───────────────────────────────────────────────────────────────
 
 /// The git that reads and commits in one project folder, with the
@@ -333,51 +344,84 @@ fn is_enabled(project: &Project) -> Result<bool, String> {
     Ok(super::read_settings()?.auto_commit_default)
 }
 
-/// Read what a commit after the sync of `project` needs, before the sync
-/// writes anything. Never fails the sync: a problem becomes [`Before::Skip`].
-pub(crate) fn before_sync(project: &Project) -> Before {
+/// Read what a commit after the sync of `project` needs, before anything is
+/// written. `scope` lists, relative to the project folder, every path the
+/// sync may change; nothing outside it is committed. Never fails the sync: a
+/// problem becomes [`Before::Skip`].
+pub(crate) fn before_sync(project: &Project, scope: &[String]) -> Before {
     match is_enabled(project) {
         Ok(false) => Before::Off,
-        Ok(true) => prepare(Path::new(&project.directory), git_guard::git_install()),
+        Ok(true) => prepare(
+            Path::new(&project.directory),
+            scope,
+            git_guard::git_install(),
+        ),
         Err(e) => Before::Skip(format!("Could not read the commit setting: {e}")),
     }
 }
 
 /// [`before_sync`] for the folder `dir` with the git `install`, once
 /// committing is known to be on.
-fn prepare(dir: &Path, install: Option<&GitInstall>) -> Before {
+fn prepare(dir: &Path, scope: &[String], install: Option<&GitInstall>) -> Before {
     let Some(install) = install else {
         return Before::Skip("No usable git was found.".into());
     };
     if let Err(e) = git_guard::check_git_commits(&RepoConfig::default(), install.version, PURPOSE) {
         return Before::Skip(e);
     }
-    let mut git = RepoGit {
+    let probe = RepoGit {
         install: install.clone(),
         dir: dir.to_path_buf(),
         config: RepoConfig::default(),
     };
-    let (prefix, git_dir) = match locate(&git) {
+    let (prefix, git_dir) = match locate(&probe) {
         Ok(Some(found)) => found,
         Ok(None) => return Before::Off,
         Err(e) => return Before::Skip(e),
     };
-    git.config =
-        match git_guard::read_checked_repo_config(install, dir, PURPOSE).and_then(|config| {
-            git_guard::check_git_commits(&config, install.version, PURPOSE).map(|_| config)
-        }) {
-            Ok(config) => config,
-            Err(e) => return Before::Skip(e),
-        };
-    match status(&git, &[".".to_string()], "normal") {
+    let git = match open(install, dir) {
+        Ok(git) => git,
+        Err(e) => return Before::Skip(e),
+    };
+    let scope = scope_pathspecs(scope);
+    match status(&git, &scope, "normal") {
         Ok(entries) => Before::Ready(Box::new(Pending {
-            git,
+            install: install.clone(),
+            dir: dir.to_path_buf(),
             prefix,
             git_dir,
+            scope,
             dirty: Dirty::of(entries),
         })),
         Err(e) => Before::Skip(e),
     }
+}
+
+/// `scope` as literal pathspecs, sorted, each once.
+fn scope_pathspecs(scope: &[String]) -> Vec<String> {
+    let mut specs: Vec<String> = scope
+        .iter()
+        .filter(|rel| !rel.is_empty())
+        .map(|rel| format!(":(literal){rel}"))
+        .collect();
+    specs.sort();
+    specs.dedup();
+    specs
+}
+
+/// The git for `dir`, with the repository config read now and checked.
+///
+/// Read again after the sync, not reused from before it: the sync can write
+/// a file the config includes, such as one named by `include.path` that did
+/// not exist yet, and a filter or hook defined there must be turned off too.
+fn open(install: &GitInstall, dir: &Path) -> Result<RepoGit, String> {
+    let config = git_guard::read_checked_repo_config(install, dir, PURPOSE)?;
+    git_guard::check_git_commits(&config, install.version, PURPOSE)?;
+    Ok(RepoGit {
+        install: install.clone(),
+        dir: dir.to_path_buf(),
+        config,
+    })
 }
 
 /// The project folder's prefix in its repository and the repository's git
@@ -433,6 +477,9 @@ fn status(
     pathspecs: &[String],
     untracked: &str,
 ) -> Result<Vec<StatusEntry>, String> {
+    if pathspecs.is_empty() {
+        return Ok(Vec::new());
+    }
     let untracked = format!("--untracked-files={untracked}");
     let mut args = vec![
         "status",
@@ -457,45 +504,76 @@ fn status(
 
 // ── After the sync ────────────────────────────────────────────────────────────
 
-/// Commit the files the sync of `project` changed, after a sync that wrote
-/// `written`, and log what happened. Never fails the sync.
-pub(crate) fn after_sync(project: &Project, before: Before, written: &[String]) {
-    let outcome = commit_after_sync(project, before, written);
+/// Commit the files the sync of `project` changed, and log what happened.
+/// `written` holds the files the sync, or its caller just before it, wrote
+/// or deleted. `also` holds files it may have changed without listing them,
+/// such as instruction files. All are absolute paths. Never fails the sync.
+pub(crate) fn after_sync(project: &Project, before: Before, written: &[String], also: &[String]) {
+    // A setup problem is worth reporting only when there was something to
+    // commit, or every sync of the project would log it.
+    if matches!(before, Before::Skip(_)) && written.is_empty() {
+        return;
+    }
+    let outcome = commit_after_sync(project, before, written, also);
     report(project, &outcome);
 }
 
-/// The commit step of [`after_sync`], without the logging.
-pub(crate) fn commit_after_sync(project: &Project, before: Before, written: &[String]) -> Outcome {
-    match before {
-        Before::Off => Outcome::Nothing,
-        Before::Skip(reason) => Outcome::Skipped(reason),
-        Before::Ready(pending) => commit_pending(project, &pending, written),
+/// The commit step of [`after_sync`], without the logging: plans the commit,
+/// then applies the plan.
+pub(crate) fn commit_after_sync(
+    project: &Project,
+    before: Before,
+    written: &[String],
+    also: &[String],
+) -> Outcome {
+    let pending = match before {
+        Before::Off => return Outcome::Nothing,
+        Before::Skip(reason) => return Outcome::Skipped(reason),
+        Before::Ready(pending) => pending,
+    };
+    let mut candidates = written.to_vec();
+    candidates.extend_from_slice(also);
+    match plan_commit(project, &pending, &candidates) {
+        Ok(Plan::Nothing) => Outcome::Nothing,
+        Ok(Plan::Skip(reason)) => Outcome::Skipped(reason),
+        Ok(Plan::Commit(plan)) => apply_plan(plan),
+        Err(e) => Outcome::Failed(e),
     }
 }
 
-fn commit_pending(project: &Project, pending: &Pending, written: &[String]) -> Outcome {
-    let dir = Path::new(&project.directory);
-    let wanted = wanted_paths(dir, project, &pending.prefix, written);
-    let after = match status(
-        &pending.git,
-        &status_pathspecs(&pending.prefix, &wanted),
-        "all",
-    ) {
-        Ok(after) => after,
-        Err(e) => return Outcome::Failed(e),
-    };
+/// Work out what to commit. Reads git and the repository, writes nothing.
+fn plan_commit(
+    project: &Project,
+    pending: &Pending,
+    candidates: &[String],
+) -> Result<Plan, String> {
+    let git = open(&pending.install, &pending.dir)?;
+    let wanted = wanted_paths(&pending.dir, project, &pending.prefix, candidates);
+    let after = status(&git, &pending.scope, "all")?;
     let paths = select_paths(&pending.dirty, &after, &wanted);
     if paths.is_empty() {
-        return Outcome::Nothing;
+        return Ok(Plan::Nothing);
     }
-    match blocked_reason(&pending.git, &pending.git_dir) {
-        Ok(Some(reason)) => return Outcome::Skipped(reason),
-        Ok(None) => {}
-        Err(e) => return Outcome::Failed(e),
+    if let Some(reason) = blocked_reason(&git, &pending.git_dir)? {
+        return Ok(Plan::Skip(reason));
     }
-    let message = commit_message(&paths);
-    match commit_paths(&pending.git, &paths, &message) {
-        Ok(()) => Outcome::Committed(message),
+    let unstage_on_failure = paths
+        .iter()
+        .filter(|path| !pending.dirty.contains(path))
+        .cloned()
+        .collect();
+    Ok(Plan::Commit(CommitPlan {
+        git,
+        message: commit_message(&paths),
+        paths,
+        unstage_on_failure,
+    }))
+}
+
+/// Make the commit `plan` describes.
+fn apply_plan(plan: CommitPlan) -> Outcome {
+    match commit_paths(&plan) {
+        Ok(()) => Outcome::Committed(plan.message),
         Err(e) => Outcome::Failed(e),
     }
 }
@@ -528,26 +606,39 @@ fn blocked_reason(git: &RepoGit, git_dir: &Path) -> Result<Option<String>, Strin
     Ok(None)
 }
 
-/// Stage `paths` and commit only them. The user's staged changes to other
-/// paths stay staged and stay out of the commit. When the commit fails, the
-/// paths are unstaged again, so the user's next commit does not take them.
-fn commit_paths(git: &RepoGit, paths: &[String], message: &str) -> Result<(), String> {
-    let input = pathspec_input(paths);
+/// Stage the plan's paths and commit only them. The user's staged changes to
+/// other paths stay staged and stay out of the commit. When the commit fails,
+/// the paths that were clean before the sync are unstaged again, so the
+/// user's next commit does not take them.
+fn commit_paths(plan: &CommitPlan) -> Result<(), String> {
+    let git = &plan.git;
+    let input = pathspec_input(&plan.paths);
     let from_stdin = ["--pathspec-from-file=-", "--pathspec-file-nul"];
     let mut add = vec!["add", "-A"];
     add.extend(from_stdin);
     git.write(&add, &input, "add")?;
-    let mut commit = vec!["commit", "--quiet", "--no-verify", "--only", "-m", message];
+    let mut commit = vec![
+        "commit",
+        "--quiet",
+        "--no-verify",
+        "--only",
+        "-m",
+        &plan.message,
+    ];
     commit.extend(from_stdin);
-    if let Err(e) = git.write(&commit, &input, "commit") {
-        let mut reset = vec!["reset", "--quiet"];
-        reset.extend(from_stdin);
-        if let Err(reset_error) = git.write(&reset, &input, "reset") {
-            return Err(format!("{e} The files stay staged, because {reset_error}"));
-        }
+    let Err(e) = git.write(&commit, &input, "commit") else {
+        return Ok(());
+    };
+    if plan.unstage_on_failure.is_empty() {
         return Err(e);
     }
-    Ok(())
+    let mut reset = vec!["reset", "--quiet"];
+    reset.extend(from_stdin);
+    let reset_input = pathspec_input(&plan.unstage_on_failure);
+    if let Err(reset_error) = git.write(&reset, &reset_input, "reset") {
+        return Err(format!("{e} The files stay staged, because {reset_error}"));
+    }
+    Err(e)
 }
 
 /// Log `outcome` to the project's activity and to stderr.

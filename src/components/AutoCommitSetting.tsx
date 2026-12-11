@@ -2,7 +2,7 @@
 // default lives in settings (`auto_commit_default`); a project can choose its
 // own, stored only on this machine (`local_auto_commit`).
 
-import { FooterSelect } from "../pages/utilities/agent-sessions/Composer";
+import { FooterSelect } from "./FooterSelect";
 
 interface AutoCommitDefaultToggleProps {
   enabled: boolean;
@@ -16,8 +16,8 @@ export function AutoCommitDefaultToggle({ enabled, onChange }: AutoCommitDefault
       <h3 className="text-sm font-medium mb-2 text-text-base">Commit Automatic&apos;s Changes</h3>
       <p className="text-[13px] text-text-muted mb-4 leading-relaxed">
         After a sync, commit the files Automatic changed in the project&apos;s git repository. Files you
-        changed yourself are never included, and git hooks do not run. A project can choose its own
-        setting in its Settings tab.
+        changed yourself are left out, except <code>.automatic.json</code>, which Automatic owns. Git hooks
+        do not run. A project can choose its own setting in its Settings tab.
       </p>
 
       <button
@@ -101,7 +101,9 @@ export function AutoCommitProjectSetting({
           <div className="text-[13px] font-medium text-text-base">Commit Automatic&apos;s changes</div>
           <div className="text-[11px] text-text-muted mt-0.5 leading-relaxed">
             After a sync, commit the files Automatic changed. Files you changed yourself are left out,
-            and git hooks do not run. This applies on this computer only.
+            except{" "}
+            <code className="bg-bg-sidebar px-1 rounded text-[10px]">.automatic.json</code>, which
+            Automatic owns. Git hooks do not run. This applies on this computer only.
           </div>
         </div>
         <div className="flex-shrink-0 rounded border border-border-strong/30 bg-bg-sidebar text-[12px] text-text-base">
