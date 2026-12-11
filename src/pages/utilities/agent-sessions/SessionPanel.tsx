@@ -10,8 +10,9 @@ import {
   Folder,
   GitBranch,
   Loader2,
+  PanelRight,
   Play,
-  Square,
+  RotateCcw,
 } from "lucide-react";
 import { MarkdownPreview } from "../../../components/MarkdownPreview";
 import {
@@ -25,10 +26,13 @@ import {
   canStartWith,
   choiceForModel,
   DEFAULT_MODE,
+  groupSubagents,
   hasConversation,
   isEntryVisible,
   providerLabel,
   saveLastDefaultModel,
+  savedDetailsSidebarOpen,
+  saveDetailsSidebarOpen,
   savedVerbosity,
   saveVerbosity,
   type AgentId,
@@ -42,25 +46,41 @@ import {
   type TranscriptEntry,
   type Verbosity,
 } from "../../../lib/agentSessions";
-import ChoiceSelect, { useAgentModels } from "./ChoiceSelect";
+import ModelPicker, { useAgentModels } from "./ModelPicker";
 import { addAttachments, type ComposerAttachment } from "./attachments";
-import Composer, { DropOverlay, FooterLabel, FooterSelect } from "./Composer";
+import Composer, { DropOverlay, FooterLabel } from "./Composer";
 import { confirmContextResend } from "./confirmContextResend";
 import ModeSelect from "./ModeSelect";
+import SessionSidebar from "./SessionSidebar";
+import { skillInvocation } from "./skills";
+import SkillsModal from "./SkillsModal";
+import SubagentGroup from "./SubagentGroup";
 import UsageBars from "./UsageBars";
 import VerbositySelect from "./VerbositySelect";
 import { useFileDrop } from "./useFileDrop";
+import { appendToMessage, quoteText, type ProjectEditorTab } from "../../../lib/contextRail";
+import ContextRail from "./rail/ContextRail";
+import { RailProvider, useOptionalRail } from "./rail/RailContext";
+import { PinnedPanels } from "./rail/RailPanel";
+import { SaveMemoryDialog } from "./rail/SaveMemoryDialog";
+import { ASSISTANT_REPLY_ATTR, SelectionMenu } from "./rail/SelectionMenu";
 
 /**
  * One session, laid out like Claude Code: a slim title line, the
  * conversation, open permission requests, and the message box at the
  * bottom. A session that is not running can be resumed. Files dropped on
- * a running session are attached to the next message.
+ * a running session are attached to the next message. A toggle in the
+ * title line opens a right sidebar with the session's usage. Skills in
+ * the message box runs one of the project's skills in the session. A
+ * session in a known project shows the Context Rail under its title, and
+ * text selected in a reply can be saved as a memory or quoted.
  */
 export default function SessionPanel({
   session,
   agents,
   projectName,
+  projectDirectory,
+  onOpenProject,
   view,
   loading,
   error,
@@ -71,13 +91,18 @@ export default function SessionPanel({
   onSetMode,
   onSetChoice,
   onSwitchAgent,
-  onStop,
   onResume,
+  onRestartTurn,
 }: {
   session: SessionSummary;
   /** Every agent CLI and whether it can start, for the agent picker. */
   agents: AgentSetup[];
   projectName: string;
+  /** The project's folder, or null when the session's project is not known.
+   * The Context Rail shows only for a known project. */
+  projectDirectory: string | null;
+  /** Open the session's project in the project editor, at `tab` when given. */
+  onOpenProject: (tab?: ProjectEditorTab) => void;
   view: SessionView;
   loading: boolean;
   error: string | null;
@@ -95,15 +120,19 @@ export default function SessionPanel({
   onSetChoice: (choice: ModelChoice) => void;
   /** The user picked another agent. The view changes once it has started. */
   onSwitchAgent: (agent: AgentId) => void;
-  onStop: () => void;
   /** Settles once the resume has started or failed. */
   onResume: () => Promise<void>;
+  /** Ask the agent to carry on with the turn Automatic stopped when it quit. */
+  onRestartTurn: () => void;
 }) {
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const dropZone = useRef<HTMLDivElement>(null);
   const [resuming, setResuming] = useState(false);
   const [verbosity, setVerbosity] = useState<Verbosity>(savedVerbosity);
+  const [sidebarOpen, setSidebarOpen] = useState(savedDetailsSidebarOpen);
+  const [skillsOpen, setSkillsOpen] = useState(false);
+  const [memoryText, setMemoryText] = useState<string | null>(null);
   const conversationRef = useRef<HTMLDivElement>(null);
   const running = session.running && !view.exited;
   const attach = (paths: string[]) => setAttachments((current) => addAttachments(current, paths));
@@ -129,7 +158,7 @@ export default function SessionPanel({
   // The current agent, and the others that can start.
   const agentOptions = agents
     .filter((a) => a.agent === agent || canStartWith(a))
-    .map((a) => ({ value: a.agent, label: providerLabel(a.agent) }));
+    .map((a) => ({ agent: a.agent, label: providerLabel(a.agent) }));
 
   const pickAgent = async (next: AgentId) => {
     if (next === agent) return;
@@ -154,13 +183,29 @@ export default function SessionPanel({
     el?.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, [view.entries, view.permissions, view.questions, view.turnActive]);
 
+  const toggleSidebar = () => {
+    const next = !sidebarOpen;
+    setSidebarOpen(next);
+    saveDetailsSidebarOpen(next);
+  };
+
+  const openSidebar = () => {
+    setSidebarOpen(true);
+    saveDetailsSidebarOpen(true);
+  };
+
+  /** Add text to the message box for the user to review. Nothing is sent. */
+  const insert = (text: string) => setInput((current) => appendToMessage(current, text));
+  const hasRail = projectDirectory !== null;
+
   const pickVerbosity = (next: Verbosity) => {
     setVerbosity(next);
     saveVerbosity(next);
   };
 
-  const send = () => {
-    const text = input.trim();
+  /** Send `message`, the text typed so far unless given. */
+  const send = (message: string = input) => {
+    const text = message.trim();
     if (!text) return;
     const files = attachments.map((a) => a.path);
     setInput("");
@@ -173,38 +218,28 @@ export default function SessionPanel({
     });
   };
 
+  const canSend = running && !view.turnActive;
+  const runSkill = (skill: string) => {
+    setSkillsOpen(false);
+    send(skillInvocation(agent, skill, input));
+  };
+
   const last = view.entries[view.entries.length - 1];
   // Claude Code shows that the agent is busy until its reply starts.
   const working =
     turnRunning && view.permissions.length === 0 && view.questions.length === 0 && last?.kind !== "assistant";
 
-  return (
-    <div ref={dropZone} className="relative flex-1 flex flex-col min-w-0">
-      <DropOverlay active={dragOver} />
-      {/* ── Title line ── */}
-      <div className="px-5 py-2 flex items-center gap-2 shrink-0 text-[13px]">
-        {running && <span className="text-success text-[10px]">●</span>}
-        <span className="truncate font-medium text-text-base">{session.title ?? "New session"}</span>
-        {session.worktreeBranch && (
-          <span
-            className="flex items-center gap-1 min-w-0 shrink text-[11px] text-text-muted font-mono"
-            title={`Worktree: ${session.folder}`}
-          >
-            <GitBranch size={11} className="shrink-0" />
-            <span className="truncate">{session.worktreeBranch}</span>
-          </span>
-        )}
-        <div className="ml-auto shrink-0">
-          {running ? (
-            <button
-              onClick={onStop}
-              className="flex items-center gap-1.5 px-2 py-1 rounded-md text-[12px] text-text-muted hover:bg-surface-hover hover:text-danger transition-colors"
-            >
-              <Square size={11} />
-              End session
-            </button>
-          ) : (
-            session.agentSessionId && (
+  const panel = (
+    <div className="flex-1 flex min-w-0">
+      <div ref={dropZone} className="relative flex-1 flex flex-col min-w-0">
+        <DropOverlay active={dragOver} />
+        {/* ── Title line ── */}
+        <div className="px-5 py-2 flex items-center gap-2 shrink-0 text-[13px]">
+          {running && <span className="text-success text-[10px]">●</span>}
+          <span className="truncate font-medium text-text-base">{session.title ?? "New session"}</span>
+          {session.worktreeBranch && <WorktreeLabel branch={session.worktreeBranch} folder={session.folder} />}
+          <div className="ml-auto shrink-0 flex items-center gap-1">
+            {!running && session.agentSessionId && (
               <button
                 onClick={() => {
                   setResuming(true);
@@ -216,109 +251,202 @@ export default function SessionPanel({
                 {resuming ? <Loader2 size={11} className="animate-spin" /> : <Play size={11} />}
                 Resume
               </button>
-            )
-          )}
+            )}
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              aria-pressed={sidebarOpen}
+              aria-label={sidebarOpen ? "Hide session details" : "Show session details"}
+              title={sidebarOpen ? "Hide session details" : "Show session details"}
+              className={`flex items-center justify-center w-[26px] h-[26px] rounded-md transition-colors hover:bg-surface-hover hover:text-text-base ${
+                sidebarOpen ? "text-text-base" : "text-text-muted"
+              }`}
+            >
+              <PanelRight size={14} />
+            </button>
+          </div>
         </div>
-      </div>
+        {hasRail && <ContextRail />}
 
-      {/* ── Conversation ── */}
-      {/* The app body is select-none, so the conversation opts back in. */}
-      <div ref={conversationRef} className="flex-1 overflow-y-auto custom-scrollbar select-text">
-        <div className="max-w-[760px] mx-auto px-6 py-4 space-y-4">
-          {loading && (
-            <p className="flex items-center gap-2 text-[12px] text-text-muted">
-              <Loader2 size={12} className="animate-spin" />
-              Loading the conversation
-            </p>
-          )}
-          {/* Keys stay the full-list index, so changing the verbosity keeps
-              each open or closed block with its own entry. */}
-          {view.entries.map((entry, i) => isEntryVisible(entry, verbosity) && <Entry key={i} entry={entry} />)}
-          {view.permissions.map((permission) => (
-            <PermissionCard
-              key={permission.requestId}
-              permission={permission}
-              onAnswer={(optionId) => onAnswer(permission.requestId, optionId)}
-            />
-          ))}
-          {view.questions.map((pending) => (
-            <QuestionCard
-              key={pending.requestId}
-              pending={pending}
-              onAnswer={(answers) => onAnswerQuestion(pending.requestId, answers)}
-            />
-          ))}
-          {working && (
-            <p className="flex items-center gap-2 text-[13px] text-text-muted">
-              <Loader2 size={13} className="animate-spin" />
-              Working
-            </p>
-          )}
-          {error && (
-            <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
-              <AlertCircle size={14} className="mt-0.5 shrink-0" />
-              <span className="break-words">{error}</span>
-            </div>
-          )}
+        {/* ── Conversation ── */}
+        {/* The app body is select-none, so the conversation opts back in. */}
+        <div ref={conversationRef} className="flex-1 overflow-y-auto custom-scrollbar select-text">
+          <div className="max-w-[760px] mx-auto px-6 py-4 space-y-4">
+            {loading && (
+              <p className="flex items-center gap-2 text-[12px] text-text-muted">
+                <Loader2 size={12} className="animate-spin" />
+                Loading the conversation
+              </p>
+            )}
+            {/* Keys stay the full-list index, so changing the verbosity keeps
+                each open or closed block with its own entry. Hidden entries
+                are left out before grouping, so they do not split a run of
+                subagents. */}
+            {groupSubagents(
+              view.entries
+                .map((entry, index) => ({ entry, index }))
+                .filter(({ entry }) => isEntryVisible(entry, verbosity)),
+            ).map((item) =>
+              item.kind === "subagents" ? (
+                <SubagentGroup key={item.key} subagents={item.subagents} />
+              ) : (
+                <Entry key={item.key} entry={item.entry} />
+              ),
+            )}
+            {view.permissions.map((permission) => (
+              <PermissionCard
+                key={permission.requestId}
+                permission={permission}
+                onAnswer={(optionId) => onAnswer(permission.requestId, optionId)}
+              />
+            ))}
+            {view.questions.map((pending) => (
+              <QuestionCard
+                key={pending.requestId}
+                pending={pending}
+                onAnswer={(answers) => onAnswerQuestion(pending.requestId, answers)}
+              />
+            ))}
+            {working && (
+              <p className="flex items-center gap-2 text-[13px] text-text-muted">
+                <Loader2 size={13} className="animate-spin" />
+                Working
+              </p>
+            )}
+            {error && (
+              <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
+                <AlertCircle size={14} className="mt-0.5 shrink-0" />
+                <span className="break-words">{error}</span>
+              </div>
+            )}
+          </div>
         </div>
-      </div>
 
-      {/* ── Message box ── */}
-      <div className="px-6 pb-5 pt-1 shrink-0">
-        <div className="max-w-[760px] mx-auto">
-          {running && <UsageBars usage={view.usage} selectedModel={selectedModel} />}
-          <Composer
-            value={input}
-            onChange={setInput}
-            onSubmit={send}
-            disabled={!running}
-            canSend={running && !view.turnActive}
-            attachments={attachments}
-            onAttach={running ? attach : undefined}
-            onRemoveAttachment={(path) => setAttachments((current) => current.filter((a) => a.path !== path))}
-            onStop={turnRunning ? onCancel : undefined}
-            placeholder={
-              running
-                ? "Reply to the agent"
-                : session.agentSessionId
-                  ? "This session has ended. Resume it to continue."
-                  : "This session has ended."
-            }
-            left={<FooterLabel icon={<Folder size={13} className="shrink-0" />}>{projectName}</FooterLabel>}
-            right={
-              <>
-                <VerbositySelect value={verbosity} onChange={pickVerbosity} />
-                <ModeSelect
-                  value={mode}
-                  onChange={onSetMode}
-                  disabled={!running}
-                  confirmed={session.permissionMode === "allowAll"}
-                />
-                {agentOptions.length > 1 ? (
-                  <FooterSelect
-                    label="Agent"
-                    value={agent}
-                    options={agentOptions}
-                    onChange={(next) => void pickAgent(next)}
-                    disabled={!canSwitchAgent}
+        {/* ── Message box ── */}
+        <div className="px-6 pb-5 pt-1 shrink-0">
+          <div className="max-w-[760px] mx-auto">
+            {running && view.interruptedTurn && !view.turnActive && (
+              <div className="mb-2 flex items-center gap-3 rounded-md border border-border-strong/40 bg-bg-input px-3 py-2 text-[12px] text-text-muted">
+                <span className="flex-1">The agent's last turn stopped when Automatic restarted.</span>
+                <button
+                  type="button"
+                  onClick={onRestartTurn}
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] bg-brand hover:bg-brand-hover text-white transition-colors"
+                >
+                  <RotateCcw size={11} />
+                  Restart turn
+                </button>
+              </div>
+            )}
+            {running && <UsageBars usage={view.usage} selectedModel={selectedModel} />}
+            <Composer
+              value={input}
+              onChange={setInput}
+              onSubmit={() => send()}
+              disabled={!running}
+              canSend={canSend}
+              attachments={attachments}
+              onAttach={running ? attach : undefined}
+              onRemoveAttachment={(path) => setAttachments((current) => current.filter((a) => a.path !== path))}
+              onSkills={running ? () => setSkillsOpen(true) : undefined}
+              onStop={turnRunning ? onCancel : undefined}
+              placeholder={
+                running
+                  ? "Reply to the agent"
+                  : session.agentSessionId
+                    ? "This session has ended. Resume it to continue."
+                    : "This session has ended."
+              }
+              left={<FooterLabel icon={<Folder size={13} className="shrink-0" />}>{projectName}</FooterLabel>}
+              right={
+                <>
+                  <VerbositySelect value={verbosity} onChange={pickVerbosity} />
+                  <ModeSelect
+                    value={mode}
+                    onChange={onSetMode}
+                    disabled={!running}
+                    confirmed={session.permissionMode === "allowAll"}
                   />
-                ) : (
-                  <FooterLabel>{providerLabel(agent)}</FooterLabel>
-                )}
-                <ChoiceSelect
-                  models={models}
-                  value={choice}
-                  onChange={(next) => void pickChoice(next)}
-                  disabled={!running}
-                  compact
-                  reportedModel={reportedModel}
-                />
-              </>
-            }
-          />
+                  <ModelPicker
+                    agents={agentOptions}
+                    agent={agent}
+                    onAgentChange={(next) => void pickAgent(next)}
+                    agentDisabled={!canSwitchAgent}
+                    models={models}
+                    value={choice}
+                    onChange={(next) => void pickChoice(next)}
+                    disabled={!running}
+                    compact
+                    reportedModel={reportedModel}
+                  />
+                </>
+              }
+            />
+          </div>
         </div>
+        <SelectionMenu
+          container={dropZone}
+          conversation={conversationRef}
+          onSave={hasRail ? setMemoryText : null}
+          onQuote={(text) => insert(quoteText(text))}
+        />
       </div>
+      {sidebarOpen && (
+        <SessionSidebar usage={view.usage} selectedModel={selectedModel} running={running}>
+          <PinnedPanels />
+        </SessionSidebar>
+      )}
+      {memoryText !== null && <SaveMemoryDialog text={memoryText} onClose={() => setMemoryText(null)} />}
+      {skillsOpen && (
+        <SkillsModal
+          project={session.project}
+          projectName={projectName}
+          agent={agent}
+          args={input}
+          canRun={canSend}
+          blockedReason={
+            running ? "Wait for the agent to finish its turn, then run a skill." : "This session has ended."
+          }
+          onRun={runSkill}
+          onClose={() => setSkillsOpen(false)}
+        />
+      )}
     </div>
+  );
+
+  // The provider stays mounted whether or not the project is known yet, so
+  // a late project load does not remount the session panel.
+  return (
+    <RailProvider
+      sessionId={session.id}
+      projectKey={session.project}
+      directory={projectDirectory}
+      worktree={session.worktreeBranch ? { branch: session.worktreeBranch, folder: session.folder } : null}
+      turnActive={turnRunning}
+      insert={insert}
+      attach={attach}
+      openProject={onOpenProject}
+      openSkills={() => setSkillsOpen(true)}
+      onPinned={openSidebar}
+    >
+      {panel}
+    </RailProvider>
+  );
+}
+
+/**
+ * The worktree branch in the title line. Hidden while the rail's Git chip
+ * shows it, and shown again when that chip is turned off or moved into the
+ * rail's menu.
+ */
+function WorktreeLabel({ branch, folder }: { branch: string; folder: string }) {
+  const rail = useOptionalRail();
+  if (rail?.gitInRail) return null;
+  return (
+    <span className="flex items-center gap-1 min-w-0 shrink text-[11px] text-text-muted font-mono" title={`Worktree: ${folder}`}>
+      <GitBranch size={11} className="shrink-0" />
+      <span className="truncate">{branch}</span>
+    </span>
   );
 }
 
@@ -344,11 +472,13 @@ function Entry({ entry }: { entry: TranscriptEntry }) {
       );
     case "assistant":
       return (
-        <MarkdownPreview
-          content={entry.text}
-          className="text-text-base break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
-          codeBlockActions
-        />
+        <div {...{ [ASSISTANT_REPLY_ATTR]: "" }}>
+          <MarkdownPreview
+            content={entry.text}
+            className="text-text-base break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+            codeBlockActions
+          />
+        </div>
       );
     case "thought":
       return (
@@ -375,6 +505,8 @@ function Entry({ entry }: { entry: TranscriptEntry }) {
           )}
         </details>
       );
+    case "subagent":
+      return <SubagentGroup subagents={[entry]} />;
     case "notice":
       return <p className={`text-[12px] ${entry.tone === "error" ? "text-danger" : "text-text-muted"}`}>{entry.text}</p>;
   }
@@ -464,7 +596,7 @@ function QuestionCard({
               {question.question}
             </legend>
             {question.options.length > 0 && (
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-col gap-2">
                 {question.options.map((option) => {
                   const picked = draft.chosen.includes(option.label);
                   return (
@@ -475,7 +607,7 @@ function QuestionCard({
                       aria-checked={picked}
                       title={option.description ?? undefined}
                       onClick={() => update(question.id, toggleChoice(question, draft, option.label))}
-                      className={`text-left px-3 py-1.5 rounded-md border transition-colors ${
+                      className={`w-full text-left px-3 py-1.5 rounded-md border transition-colors ${
                         picked
                           ? "border-brand bg-brand/15 text-text-base"
                           : "border-border-strong/40 text-text-base hover:bg-surface-hover"

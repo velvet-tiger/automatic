@@ -1,0 +1,121 @@
+/**
+ * The session's right sidebar: closed by default, opened and closed from
+ * the title line, remembered across sessions, and showing the same usage
+ * reading as the popover above the message box.
+ */
+import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import SessionPanel from "./SessionPanel";
+import SessionSidebar from "./SessionSidebar";
+import { EMPTY_SESSION, type SessionSummary, type SessionUsage, type SessionView } from "../../../lib/agentSessions";
+
+const usage: SessionUsage = {
+  plan: "Max",
+  limits: [
+    { label: "Weekly", percent: 13, resetsAt: null, windowMinutes: 10080, severity: "normal", model: null },
+    { label: "Weekly · Fable", percent: 40, resetsAt: null, windowMinutes: 10080, severity: "normal", model: "Fable" },
+  ],
+  context: {
+    usedTokens: 145_817,
+    maxTokens: 1_000_000,
+    autoCompactAt: 967_000,
+    parts: [{ label: "Skills", tokens: 10_000, kind: "used" }],
+  },
+};
+
+const session: SessionSummary = {
+  id: "s1",
+  agent: "claude",
+  project: "demo",
+  folder: "/tmp/demo",
+  title: "Demo",
+  agentSessionId: "cli-1",
+  startedAt: "2026-12-10T00:00:00Z",
+  updatedAt: "2026-12-10T00:00:00Z",
+  running: true,
+  activity: null,
+  activitySince: null,
+};
+
+const view: SessionView = { ...EMPTY_SESSION, usage };
+
+function renderPanel() {
+  const noop = () => {};
+  return render(
+    <SessionPanel
+      session={session}
+      agents={[]}
+      projectName="demo"
+      projectDirectory={null}
+      onOpenProject={noop}
+      view={view}
+      loading={false}
+      error={null}
+      onSend={() => Promise.resolve(true)}
+      onCancel={noop}
+      onAnswer={noop}
+      onAnswerQuestion={noop}
+      onSetMode={noop}
+      onSetChoice={noop}
+      onSwitchAgent={noop}
+      onResume={() => Promise.resolve()}
+      onRestartTurn={() => undefined}
+    />,
+  );
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  mockInvoke({ agent_session_models: [] });
+});
+
+afterEach(() => {
+  resetInvokeMock();
+  localStorage.clear();
+});
+
+describe("SessionPanel right sidebar", () => {
+  it("starts closed, opens from the toggle, and is remembered", () => {
+    const first = renderPanel();
+    expect(screen.queryByRole("complementary", { name: "Session details" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show session details" }));
+    const sidebar = screen.getByRole("complementary", { name: "Session details" });
+    expect(sidebar).toHaveTextContent("Max plan");
+    expect(sidebar).toHaveTextContent("145,817 of 1,000,000 tokens");
+    // The usage bars above the message box stay where they are.
+    expect(screen.getByRole("button", { name: "Plan limits and context use" })).toBeInTheDocument();
+
+    first.unmount();
+    renderPanel();
+    expect(screen.getByRole("complementary", { name: "Session details" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Hide session details" }));
+    expect(screen.queryByRole("complementary", { name: "Session details" })).not.toBeInTheDocument();
+    expect(localStorage.getItem("automatic.agentSessions.detailsSidebarOpen")).toBe("false");
+  });
+});
+
+describe("SessionSidebar", () => {
+  it("shows the plan, the limits for the selected model, and the context breakdown", () => {
+    render(<SessionSidebar usage={usage} selectedModel="opus" running />);
+    const sidebar = screen.getByRole("complementary", { name: "Session details" });
+    expect(sidebar).toHaveTextContent("Max plan");
+    expect(sidebar).toHaveTextContent("Weekly13% used");
+    expect(within(sidebar).queryByText(/Fable/)).not.toBeInTheDocument();
+    expect(sidebar).toHaveTextContent("Skills10K · 1.0%");
+    expect(sidebar).toHaveTextContent("Compacts automatically at 967K tokens");
+  });
+
+  it("says when the agent has not reported usage", () => {
+    render(<SessionSidebar usage={null} selectedModel={null} running />);
+    expect(screen.getByText("The agent has not reported usage yet.")).toBeInTheDocument();
+  });
+
+  it("shows no numbers for an ended session", () => {
+    render(<SessionSidebar usage={usage} selectedModel={null} running={false} />);
+    expect(screen.getByText("Usage shows while the session runs.")).toBeInTheDocument();
+    expect(screen.queryByText("Max plan")).not.toBeInTheDocument();
+  });
+});

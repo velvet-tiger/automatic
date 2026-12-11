@@ -51,6 +51,7 @@ export default function ModeSelect({
   return (
     <FooterSelect
       label="Permission mode"
+      align="end"
       icon={<Shield size={13} className="shrink-0" />}
       value={value}
       options={PERMISSION_MODES.map((m) => ({ value: m, label: modeLabel(m) }))}

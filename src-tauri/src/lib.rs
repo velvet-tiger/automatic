@@ -28,6 +28,7 @@ pub mod bootstrap;
 pub mod cli;
 pub mod context;
 pub mod core;
+pub mod doc_notes;
 pub mod languages;
 pub mod mcp;
 pub mod memory;
@@ -507,15 +508,17 @@ pub fn run() {
             agent_session_worktree_repositories,
             agent_session_trust_worktree,
             agent_session_prompt,
+            agent_session_restart_turn,
             agent_session_check_attachments,
             agent_session_pick_files,
+            agent_session_offer_project_doc,
+            agent_session_worktree_git_activity,
             agent_session_cancel,
             agent_session_respond_permission,
             agent_session_answer_question,
             agent_session_set_permission_mode,
             agent_session_set_choice,
             agent_session_switch_agent,
-            agent_session_stop,
             agent_session_resume,
             agent_session_list,
             agent_session_transcript,

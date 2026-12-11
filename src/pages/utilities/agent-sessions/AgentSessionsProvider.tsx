@@ -16,6 +16,7 @@ import {
   type SessionFeed,
   type SessionSummary,
 } from "../../../lib/agentSessions";
+import { forgetFeatureChoice } from "../../../lib/contextRail";
 import { loadProjectSummaries, projectKeyOf } from "../../../lib/projectIdentity";
 import type { ProjectOption } from "./NewSession";
 
@@ -42,6 +43,8 @@ export interface AgentSessionsState {
   /** Delete a saved session for good. Closes it when it is open. */
   removeSession: (sessionId: string) => Promise<void>;
   projectName: (key: string) => string;
+  /** The folder of the project with this key, or null when the project is not known. */
+  projectDirectory: (key: string) => string | null;
   agentLabel: (id: string) => string;
   /** The project key the session list is narrowed to, or null for all. */
   projectFilter: string | null;
@@ -93,7 +96,7 @@ export function AgentSessionsProvider({ active, children }: { active: boolean; c
   const refreshProjects = useCallback(async () => {
     try {
       const summaries = await loadProjectSummaries();
-      setProjects(summaries.filter((s) => s.directory).map((s) => ({ key: projectKeyOf(s), name: s.name })));
+      setProjects(summaries.filter((s) => s.directory).map((s) => ({ key: projectKeyOf(s), name: s.name, directory: s.directory })));
     } catch (e: unknown) {
       setError(`Could not load projects: ${String(e)}`);
     }
@@ -179,6 +182,7 @@ export function AgentSessionsProvider({ active, children }: { active: boolean; c
       setSessionError(null);
       try {
         await deleteSession(sessionId);
+        forgetFeatureChoice(sessionId);
         if (openId.current === sessionId) showNew();
       } catch (e: unknown) {
         setSessionError(`Could not delete the session: ${String(e)}`);
@@ -203,6 +207,7 @@ export function AgentSessionsProvider({ active, children }: { active: boolean; c
     setArchived,
     removeSession,
     projectName: (key) => projects.find((p) => p.key === key)?.name ?? key,
+    projectDirectory: (key) => projects.find((p) => p.key === key)?.directory ?? null,
     agentLabel: (id) => agents.find((a) => a.agent === id)?.label ?? id,
     projectFilter,
     setProjectFilter,

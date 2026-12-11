@@ -1,6 +1,25 @@
-export type Theme = "system" | "dark" | "light" | "corporate-dark" | "corporate-light" | "accessible" | "cyberpunk" | "synthwave-glow" | "coral" | "arctic-light";
+import { isTauri } from "@tauri-apps/api/core";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
-export const THEMES: { id: Theme; name: string; description: string; colors: { primary: string; surface: string } }[] = [
+export type Theme = "system" | "dark" | "light" | "corporate-dark" | "corporate-light" | "accessible" | "cyberpunk" | "synthwave-glow" | "coral" | "arctic-light" | "christmas" | "christmas-light";
+
+/**
+ * A selectable theme.
+ *
+ * `months` limits a seasonal theme to those months, counted from 0 as in
+ * `Date.getMonth()`. A theme without `months` is available all year.
+ */
+export interface ThemeDefinition {
+  id: Theme;
+  name: string;
+  description: string;
+  colors: { primary: string; surface: string };
+  months?: number[];
+}
+
+const DECEMBER = 11;
+
+export const THEMES: ThemeDefinition[] = [
   {
     id: "dark",
     name: "Dark",
@@ -54,8 +73,51 @@ export const THEMES: { id: Theme; name: string; description: string; colors: { p
     name: "Arctic Light",
     description: "Clean, crisp light mode with cool Blue and Teal highlights.",
     colors: { primary: "#0ea5e9", surface: "#ffffff" }
+  },
+  {
+    id: "christmas",
+    name: "Christmas",
+    description: "December only. Pine green with Cranberry red and Gold.",
+    colors: { primary: "#dc2626", surface: "#0f2a1d" },
+    months: [DECEMBER]
+  },
+  {
+    id: "christmas-light",
+    name: "Christmas Light",
+    description: "December only. Warm snow white with Cranberry red and Pine green.",
+    colors: { primary: "#b91c1c", surface: "#fffdf7" },
+    months: [DECEMBER]
   }
 ];
+
+/** True for the two December themes, which share the snowfall effect. */
+export function isChristmasTheme(theme: Theme): boolean {
+  return theme === "christmas" || theme === "christmas-light";
+}
+
+/** True when `theme` can be used on `date`. "system" and non-seasonal themes always can. */
+export function isThemeAvailable(theme: Theme, date: Date): boolean {
+  const months = THEMES.find((t) => t.id === theme)?.months;
+  return months === undefined || months.includes(date.getMonth());
+}
+
+/** The themes to offer on `date`. Seasonal themes are left out outside their months. */
+export function availableThemes(date: Date): ThemeDefinition[] {
+  return THEMES.filter((t) => isThemeAvailable(t.id, date));
+}
+
+/**
+ * Switch a saved seasonal theme back to "system" once its season has ended.
+ *
+ * The app calls this at startup and again while it runs, so a theme saved on
+ * 31 December does not survive into January. Returns true when it changed the
+ * saved theme.
+ */
+export function retireOutOfSeasonTheme(date: Date): boolean {
+  if (isThemeAvailable(getStoredTheme(), date)) return false;
+  setStoredTheme("system");
+  return true;
+}
 
 /**
  * Returns the resolved theme id when "system" is selected,
@@ -79,6 +141,28 @@ export function applyTheme(theme: string) {
   } else {
     document.documentElement.setAttribute("data-theme", theme);
   }
+
+  syncWindowBackground();
+}
+
+/**
+ * Paint the native window and webview with the page's background colour.
+ *
+ * During a resize the window grows before the page redraws. Whatever the
+ * native layers show fills that gap, and their default is white. Reading the
+ * computed `body` colour keeps the CSS as the single source of theme colours.
+ */
+function syncWindowBackground(): void {
+  if (!isTauri()) return;
+  const rgb = getComputedStyle(document.body).backgroundColor.match(/\d+(\.\d+)?/g);
+  if (!rgb || rgb.length < 3) {
+    console.warn("[theme] cannot parse body background colour; window background left unchanged");
+    return;
+  }
+  const [r, g, b] = rgb.slice(0, 3).map((n) => Math.round(Number(n)));
+  getCurrentWebviewWindow()
+    .setBackgroundColor([r, g, b, 255])
+    .catch((err: unknown) => console.error("[theme] failed to set window background colour:", err));
 }
 
 const THEME_STORAGE_KEY = "automatic.theme";

@@ -758,14 +758,25 @@ async fn live_codex_attachments() {
 /// A real screenshot of a few hundred KB reaches Claude whole. Such a
 /// message once ran past a fixed write limit and ended the session with a
 /// cut-off line. Set `AUTOMATIC_LIVE_IMAGE` to the path of a large PNG.
+///
+/// Claude stops reading its input until its startup is done. In an empty
+/// folder that is quick. Set `AUTOMATIC_LIVE_PROJECT` to a folder with
+/// several MCP servers, some slow or failing, to send the image into a
+/// long startup pause.
 #[tokio::test]
 #[ignore = "drives the real Claude Code CLI with the user's plan; needs AUTOMATIC_LIVE_IMAGE"]
 async fn live_claude_large_image() {
     let image = std::env::var("AUTOMATIC_LIVE_IMAGE").expect("set AUTOMATIC_LIVE_IMAGE to a large PNG");
-    let project = tempfile::tempdir().expect("temp dir");
-    std::process::Command::new("git").args(["init", "-q"]).current_dir(project.path()).status().unwrap();
+    let scratch = tempfile::tempdir().expect("temp dir");
+    let project = match std::env::var_os("AUTOMATIC_LIVE_PROJECT") {
+        Some(folder) => std::path::PathBuf::from(folder),
+        None => {
+            std::process::Command::new("git").args(["init", "-q"]).current_dir(scratch.path()).status().unwrap();
+            scratch.path().to_path_buf()
+        }
+    };
 
-    let mut live = Live::start(AgentKind::Claude, project.path()).await;
+    let mut live = Live::start(AgentKind::Claude, &project).await;
     let root = super::attachments::default_root().expect("attachments root");
     let attachments = super::attachments::copy_into_session(&root, &live.id, &[image]).expect("file copied");
     live.send(SessionCommand::Prompt {

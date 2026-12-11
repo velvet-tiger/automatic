@@ -276,8 +276,10 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
             })
         }
         // A session only records `exited` when it really ended. The app
-        // leaves it out when it quits, so the session stays live.
-        SessionEvent::Exited { .. } if record.live => Some(SessionRecord {
+        // leaves it out when it quits, so the session stays live. A CLI
+        // that ended by itself also stays live, so the next start resumes
+        // it. Only a stop Automatic asked for ends the session for good.
+        SessionEvent::Exited { requested: true, .. } if record.live => Some(SessionRecord {
             live: false,
             ..record.clone()
         }),
@@ -401,8 +403,25 @@ mod tests {
         let recorder = Recorder::new(store.clone(), live, 0);
         recorder.record(&SessionEvent::TurnStarted);
         assert!(store.load_record(ID).unwrap().live);
-        recorder.record(&SessionEvent::Exited { code: Some(0) });
+        recorder.record(&SessionEvent::Exited { code: Some(0), requested: true });
         assert!(!store.load_record(ID).unwrap().live);
+    }
+
+    #[test]
+    fn a_cli_that_ends_by_itself_stays_live_for_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let live = SessionRecord { live: true, ..record() };
+        store.save_record(&live).unwrap();
+        let recorder = Recorder::new(store.clone(), live, 0);
+        recorder.record(&SessionEvent::Exited { code: Some(0), requested: false });
+        assert!(store.load_record(ID).unwrap().live);
+    }
+
+    #[test]
+    fn an_exit_saved_before_requested_existed_loads_as_not_requested() {
+        let old: SessionEvent = serde_json::from_value(serde_json::json!({ "type": "exited", "code": 0 })).unwrap();
+        assert_eq!(old, SessionEvent::Exited { code: Some(0), requested: false });
     }
 
     #[test]

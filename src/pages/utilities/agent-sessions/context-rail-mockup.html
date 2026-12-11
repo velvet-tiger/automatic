@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Context Rail — Design Mockup</title>
+  <!--
+    Static design mockup for the Context Rail in an agent session.
+    Not loaded by the app. Open the file in a browser.
+    Chips open popovers. "Pin" moves a popover into the right sidebar.
+    Select text in the agent's reply to see "Save as memory".
+  -->
+  <style>
+    :root {
+      --brand: #6366f1;
+      --brand-hover: #5558e6;
+      --bg-base: #232328;
+      --bg-sidebar: #18181b;
+      --bg-input: #2e2e34;
+      --surface-hover: #3a3a42;
+      --border: rgba(63,63,70,.55);
+      --text: #fafafa;
+      --muted: #a1a1aa;
+      --warning: #f59e0b;
+      --success: #22c55e;
+      --danger: #ef4444;
+      --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: #0c0c0e; color: var(--text); font-family: var(--font); }
+    body { display: flex; flex-direction: column; padding: 24px; gap: 16px; }
+    button { font-family: inherit; }
+
+    .banner {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding: 12px 16px; border-radius: 10px; background: #151518; border: 1px solid #2a2a30;
+    }
+    .banner h1 { margin: 0; font-size: 14px; font-weight: 600; }
+    .banner p { margin: 4px 0 0; font-size: 12px; color: var(--muted); max-width: 820px; }
+    .toggle { display: inline-flex; padding: 3px; border-radius: 8px; background: var(--bg-input); border: 1px solid var(--border); }
+    .toggle button { border: 0; background: transparent; color: var(--muted); font-size: 12px; padding: 6px 12px; border-radius: 6px; cursor: pointer; }
+    .toggle button.active { background: var(--bg-sidebar); color: var(--text); }
+
+    /* ── App shell ── */
+    .shell {
+      flex: 1; min-height: 640px; display: grid; grid-template-columns: 220px 1fr;
+      border-radius: 12px; overflow: hidden; border: 1px solid var(--border); background: var(--bg-base);
+    }
+    .sessions { background: var(--bg-sidebar); border-right: 1px solid var(--border); padding: 12px 8px; font-size: 12px; }
+    .sessions h3 { margin: 4px 8px 8px; font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+    .sessions .row { padding: 6px 8px; border-radius: 6px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+    .sessions .row.on { background: var(--bg-input); color: var(--text); }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--success); flex-shrink: 0; }
+    .dot.idle { background: #52525b; }
+
+    .main { display: flex; min-width: 0; }
+    .session { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
+
+    .title { padding: 8px 20px; display: flex; align-items: center; gap: 8px; font-size: 13px; }
+    .title .live { color: var(--success); font-size: 10px; }
+    .title .name { font-weight: 500; }
+    .iconbtn {
+      margin-left: auto; width: 26px; height: 26px; border-radius: 6px; border: 0; background: transparent;
+      color: var(--muted); cursor: pointer; display: grid; place-items: center;
+    }
+    .iconbtn:hover, .iconbtn.on { background: var(--surface-hover); color: var(--text); }
+
+    /* ── The rail ── */
+    .rail {
+      display: flex; align-items: center; gap: 4px; padding: 4px 16px; height: 34px;
+      border-top: 1px solid rgba(63,63,70,.3); border-bottom: 1px solid rgba(63,63,70,.3);
+      background: rgba(24,24,27,.5); position: relative; overflow: hidden;
+    }
+    .chip {
+      display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: 6px;
+      border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 12px; cursor: pointer;
+      white-space: nowrap;
+    }
+    .chip:hover { background: var(--surface-hover); color: var(--text); }
+    .chip.open { background: var(--bg-input); border-color: var(--border); color: var(--text); }
+    .chip .count { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .chip .sdot { width: 6px; height: 6px; border-radius: 50%; }
+    .chip.warn { color: var(--warning); }
+    .chip.warn:hover, .chip.warn.open { color: var(--warning); }
+    .chip.bad { color: var(--danger); }
+    .chip.feature { color: var(--text); }
+    .chip .tag { font-family: var(--mono); font-size: 11px; color: var(--brand); }
+    .rail .sep { width: 1px; height: 16px; background: var(--border); margin: 0 4px; }
+    .rail .spacer { flex: 1; }
+    [hidden] { display: none !important; }
+
+    /* ── Popover ── */
+    .popover {
+      position: absolute; top: 36px; z-index: 20; width: 340px; max-height: 420px; overflow-y: auto;
+      background: var(--bg-sidebar); border: 1px solid var(--border); border-radius: 10px;
+      box-shadow: 0 12px 32px rgba(0,0,0,.45); font-size: 12px;
+    }
+    .pop-head {
+      display: flex; align-items: center; gap: 8px; padding: 10px 12px 8px;
+      font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--muted);
+    }
+    .pop-head .pin { margin-left: auto; font-size: 11px; text-transform: none; letter-spacing: 0; font-weight: 400;
+      background: transparent; border: 0; color: var(--muted); cursor: pointer; padding: 2px 6px; border-radius: 4px; }
+    .pop-head .pin:hover { background: var(--surface-hover); color: var(--text); }
+    .pop-body { padding: 0 6px 6px; }
+    .item { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 6px; }
+    .item:hover { background: var(--bg-input); }
+    .item .grow { flex: 1; min-width: 0; }
+    .item .t { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .item .s { color: var(--muted); font-size: 11px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .item .meta { color: var(--muted); font-size: 11px; flex-shrink: 0; }
+    .act {
+      flex-shrink: 0; font-size: 11px; padding: 3px 8px; border-radius: 5px; border: 1px solid var(--border);
+      background: var(--bg-input); color: var(--text); cursor: pointer;
+    }
+    .act:hover { background: var(--surface-hover); }
+    .act.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+    .act.primary:hover { background: var(--brand-hover); }
+    .note { margin: 6px 8px 4px; padding: 8px 10px; border-radius: 6px; font-size: 11px; color: var(--muted);
+      background: var(--bg-input); border: 1px solid rgba(63,63,70,.4); line-height: 1.5; }
+    .note.warn { border-color: rgba(245,158,11,.35); background: rgba(245,158,11,.08); color: #fcd34d; }
+    .pop-foot { border-top: 1px solid rgba(63,63,70,.4); padding: 8px 14px; font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; }
+    .pop-foot a { color: var(--muted); text-decoration: none; }
+    .pop-foot a:hover { color: var(--text); }
+    .search { width: calc(100% - 12px); margin: 0 6px 6px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border);
+      background: var(--bg-input); color: var(--text); font-size: 12px; outline: none; }
+    .sub { padding: 8px 8px 4px; font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+    .badge { font-size: 10px; padding: 1px 6px; border-radius: 4px; background: rgba(99,102,241,.15); color: #a5b4fc; }
+    .badge.ok { background: rgba(34,197,94,.12); color: #86efac; }
+    .badge.warn { background: rgba(245,158,11,.12); color: #fcd34d; }
+    .badge.off { background: rgba(113,113,122,.2); color: var(--muted); }
+    .log { margin: 4px 8px; padding: 8px; border-radius: 6px; background: #0f0f11; font-family: var(--mono); font-size: 10.5px;
+      color: #d4d4d8; line-height: 1.5; white-space: pre; overflow-x: auto; }
+    .log .e { color: #fca5a5; }
+    .check { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+    .check:hover { background: var(--bg-input); }
+
+    /* ── Conversation ── */
+    .conversation { flex: 1; overflow-y: auto; }
+    .conv-inner { max-width: 700px; margin: 0 auto; padding: 18px 24px; display: flex; flex-direction: column; gap: 14px; font-size: 13px; line-height: 1.6; }
+    .user-msg { align-self: flex-end; background: var(--bg-input); padding: 8px 12px; border-radius: 10px; max-width: 80%; }
+    .agent-msg { color: #e4e4e7; user-select: text; }
+    .agent-msg code { font-family: var(--mono); font-size: 12px; background: #18181b; padding: 1px 4px; border-radius: 4px; }
+    .tool { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+    .selection-menu {
+      position: absolute; z-index: 30; display: flex; gap: 2px; padding: 3px; border-radius: 8px;
+      background: var(--bg-sidebar); border: 1px solid var(--border); box-shadow: 0 8px 20px rgba(0,0,0,.4);
+    }
+    .selection-menu button { border: 0; background: transparent; color: var(--text); font-size: 12px; padding: 5px 9px; border-radius: 5px; cursor: pointer; }
+    .selection-menu button:hover { background: var(--surface-hover); }
+
+    /* ── Composer ── */
+    .composer { padding: 0 24px 16px; }
+    .composer-box { max-width: 700px; margin: 0 auto; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-input); }
+    .composer-box textarea { width: 100%; min-height: 64px; resize: none; border: 0; background: transparent; color: var(--text);
+      padding: 10px 12px; font-family: var(--font); font-size: 13px; outline: none; }
+    .composer-attach { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px; }
+    .composer-attach span { font-size: 11px; color: var(--muted); background: var(--bg-sidebar); border-radius: 5px; padding: 2px 7px; }
+    .composer-foot { display: flex; align-items: center; gap: 12px; padding: 6px 10px; font-size: 11px; color: var(--muted); border-top: 1px solid rgba(63,63,70,.35); }
+    .composer-foot .send { margin-left: auto; }
+
+    /* ── Right sidebar ── */
+    .sidebar { width: 300px; flex-shrink: 0; border-left: 1px solid var(--border); background: var(--bg-input); overflow-y: auto; font-size: 12px; }
+    .sidebar section { padding: 12px 14px; border-bottom: 1px solid rgba(63,63,70,.35); }
+    .sidebar h2 { margin: 0 0 8px; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--muted);
+      display: flex; align-items: center; gap: 6px; }
+    .sidebar h2 button { margin-left: auto; border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 11px; }
+    .bar { height: 6px; border-radius: 3px; background: #3f3f46; overflow: hidden; margin: 4px 0 10px; }
+    .bar i { display: block; height: 100%; background: var(--brand); }
+    .sidebar .pinned .pop-body { padding: 0; }
+    .sidebar .pinned .item:hover { background: var(--bg-sidebar); }
+
+    .toast { position: absolute; bottom: 110px; left: 50%; transform: translateX(-50%); z-index: 40; padding: 8px 14px; border-radius: 8px;
+      background: #18181b; border: 1px solid var(--border); font-size: 12px; box-shadow: 0 8px 20px rgba(0,0,0,.4); }
+
+    .legend { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; font-size: 12px; color: var(--muted); }
+    .legend div { background: #151518; border: 1px solid #2a2a30; border-radius: 10px; padding: 10px 14px; line-height: 1.5; }
+    .legend b { color: var(--text); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="banner">
+    <div>
+      <h1>Context Rail — design mockup</h1>
+      <p>A one-row strip under the session title that shows the project around the session. Click a chip to open it.
+        "Pin" keeps a panel in the right sidebar. Select text in the agent's reply to save it as a memory.
+        Actions write into the message box. Nothing is sent without the user.</p>
+    </div>
+    <div class="toggle" role="group" aria-label="Project state">
+      <button data-state="attention" class="active">Needs attention</button>
+      <button data-state="calm">All in order</button>
+    </div>
+  </div>
+
+  <div class="shell">
+    <aside class="sessions">
+      <h3>automatic-app</h3>
+      <div class="row on"><span class="dot"></span>Fix drift on remote MCP servers</div>
+      <div class="row"><span class="dot idle"></span>Typography settings</div>
+      <div class="row"><span class="dot idle"></span>Shiki code blocks</div>
+      <h3 style="margin-top:16px">automatic-webapp</h3>
+      <div class="row"><span class="dot idle"></span>Clerk org invites</div>
+    </aside>
+
+    <div class="main">
+      <div class="session" id="session">
+        <!-- Title line, as today -->
+        <div class="title">
+          <span class="live">●</span>
+          <span class="name">Fix drift on remote MCP servers</span>
+          <button class="iconbtn on" id="sidebarToggle" title="Show session details" aria-label="Show session details">▣</button>
+        </div>
+
+        <!-- The Context Rail -->
+        <nav class="rail" id="rail" aria-label="Project context">
+          <button class="chip warn" data-pop="sync" data-attention-only>⚠ Out of sync</button>
+          <button class="chip feature" data-pop="feature"><span class="tag">VEL-642</span> In progress</button>
+          <span class="sep"></span>
+          <button class="chip" data-pop="contexts">▤ Contexts <span class="count">3</span></button>
+          <button class="chip" data-pop="notes">✎ Notes <span class="count">4</span></button>
+          <button class="chip" data-pop="memory">◈ Memory</button>
+          <button class="chip" data-pop="servers" id="serversChip"><span class="sdot" style="background:var(--danger)"></span>Dev servers <span class="count">1/2</span></button>
+          <button class="chip" data-pop="git">⎇ feature/vel-642 <span class="count">+5</span></button>
+          <button class="chip" data-pop="loadout" data-overflow>⚙ Loadout</button>
+          <span class="spacer"></span>
+          <button class="chip" data-pop="more" title="More">⋯</button>
+        </nav>
+
+        <div class="popover" id="popover" hidden></div>
+
+        <div class="conversation">
+          <div class="conv-inner">
+            <div class="user-msg">The remote MCP servers keep showing "Out of sync" after every sync. Find out why.</div>
+            <div class="tool">▸ Read src-tauri/src/sync/drift.rs</div>
+            <div class="tool">▸ Grep discover_global_mcp_servers</div>
+            <div class="agent-msg" id="agentMsg">
+              The drift check reads <code>discover_global_mcp_servers</code>, which skips proxy stubs.
+              Managed remote servers are written as stubs, so the check never finds them and reports drift on every pass.
+              <br /><br />
+              <span id="learning">Drift must use discover_global_mcp_entry_names, not discover_global_mcp_servers, or managed remote and OAuth servers report a permanent "Out of sync".</span>
+              <br /><br />
+              I will switch the drift reader and add a test that syncs a remote server and expects no drift.
+            </div>
+          </div>
+        </div>
+
+        <div class="composer">
+          <div class="composer-box">
+            <div class="composer-attach" id="attachments"></div>
+            <textarea id="composer" placeholder="Message the agent"></textarea>
+            <div class="composer-foot">
+              <span>▢ automatic-app</span><span>Skills</span><span>Ask before edits</span><span>Opus 5.5 · high</span>
+              <button class="act primary send">Send</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <aside class="sidebar" id="sidebar">
+        <section>
+          <h2>Usage</h2>
+          <div style="display:flex;justify-content:space-between"><span>Context</span><span>41%</span></div>
+          <div class="bar"><i style="width:41%"></i></div>
+          <div style="display:flex;justify-content:space-between"><span>5-hour limit</span><span>22%</span></div>
+          <div class="bar"><i style="width:22%"></i></div>
+        </section>
+        <div id="pinned"></div>
+      </aside>
+    </div>
+  </div>
+
+  <div class="legend">
+    <div><b>Show attention, hide calm.</b> "Out of sync" and a red server dot appear only when something is wrong. Switch to "All in order" above.</div>
+    <div><b>Steer, do not auto-send.</b> "Tell the agent", "Attach log" and "Insert" fill the message box. The user reviews and sends.</div>
+    <div><b>Name the restart cost.</b> Changes to the agent's config say whether they apply now, on resume, or in the next session.</div>
+  </div>
+
+  <template id="tpl-sync">
+    <div class="pop-head">Sync health<button class="pin">Pin</button></div>
+    <div class="pop-body">
+      <div class="item"><div class="grow"><div class="t">CLAUDE.md differs from the project</div><div class="s">Edited by hand 12 minutes ago</div></div><button class="act">View diff</button></div>
+      <div class="item"><div class="grow"><div class="t">Context "Release steps" waits for approval</div><div class="s">Named in .automatic.json, not yet attached</div></div><button class="act">Review</button></div>
+      <div class="note warn">This session read its config when it started. A sync now applies when you resume the session or start a new one.</div>
+      <div style="display:flex;gap:6px;padding:6px 8px"><button class="act primary" data-action="sync">Sync now</button><button class="act">Sync and resume</button></div>
+    </div>
+    <div class="pop-foot"><span>Last checked 1 minute ago</span><a href="#">Open in project ›</a></div>
+  </template>
+
+  <template id="tpl-feature">
+    <div class="pop-head">Feature<button class="pin">Pin</button></div>
+    <div class="pop-body">
+      <div class="item"><div class="grow"><div class="t">VEL-642 Remote MCP servers show permanent drift</div><div class="s">In progress · 2 updates · started today</div></div></div>
+      <div class="note">Acceptance: syncing a remote or OAuth server leaves the project "In sync". A test covers it.</div>
+      <div style="display:flex;gap:6px;padding:6px 8px">
+        <button class="act" data-insert="Work on feature VEL-642. Read it with automatic_get_feature first.">Tell the agent</button>
+        <button class="act">Add update</button>
+        <button class="act">Mark for review</button>
+      </div>
+      <div class="sub">Other features</div>
+      <div class="item"><div class="grow"><div class="t">VEL-631 Typography settings</div><div class="s">Review</div></div><button class="act">Switch</button></div>
+      <div class="item"><div class="grow"><div class="t">VEL-655 Session worktree cleanup</div><div class="s">Planned</div></div><button class="act">Switch</button></div>
+    </div>
+    <div class="pop-foot"><span>Build plugin</span><a href="#">All features ›</a></div>
+  </template>
+
+  <template id="tpl-contexts">
+    <div class="pop-head">Contexts<button class="pin">Pin</button></div>
+    <div class="pop-body">
+      <div class="item"><div class="grow"><div class="t">Automatic</div><div class="s">12 pages · from group "Automatic"</div></div><button class="act" data-insert="Read the Automatic context before you change sync behaviour.">Tell the agent</button></div>
+      <div class="item"><div class="grow"><div class="t">Coding standards</div><div class="s">4 pages · from profile "Rust apps"</div></div><button class="act" data-insert="Follow the Coding standards context.">Tell the agent</button></div>
+      <div class="item"><div class="grow"><div class="t">Cloud sync contract</div><div class="s">7 pages · linked folder automatic-meta/…/cloud-sync</div></div><button class="act" data-insert="Read the page sync-contract.md in the Cloud sync contract context.">Tell the agent</button></div>
+      <div class="note">The agent reads contexts over the Automatic MCP server. "Tell the agent" adds a short instruction, not the page text, to keep the message small.</div>
+    </div>
+    <div class="pop-foot"><span>3 attached</span><a href="#">Open in project ›</a></div>
+  </template>
+
+  <template id="tpl-notes">
+    <div class="pop-head">Notes, links and files<button class="pin">Pin</button></div>
+    <div class="pop-body">
+      <div class="sub">Notes</div>
+      <div class="item"><div class="grow"><div class="t">Release checklist</div><div class="s">Edited 3 days ago</div></div><button class="act" data-attach="notes/release-checklist.md">Attach</button></div>
+      <div class="item"><div class="grow"><div class="t">Drift edge cases</div><div class="s">Edited today</div></div><button class="act" data-attach="notes/drift-edge-cases.md">Attach</button></div>
+      <div class="sub">Links</div>
+      <div class="item"><div class="grow"><div class="t">Linear project P-VEL-1</div><div class="s">linear.app</div></div><button class="act">Open</button></div>
+      <div class="item"><div class="grow"><div class="t">rmcp SDK docs</div><div class="s">docs.rs</div></div><button class="act">Open</button></div>
+      <div class="sub">Files</div>
+      <div class="item"><div class="grow"><div class="t">docs/2.0-plan.md</div></div><button class="act" data-attach="docs/2.0-plan.md">Attach</button></div>
+      <div style="padding:6px 8px"><button class="act">＋ New note</button></div>
+    </div>
+    <div class="pop-foot"><span>Notes open for editing in place</span><a href="#">Open in project ›</a></div>
+  </template>
+
+  <template id="tpl-memory">
+    <div class="pop-head">Memory<button class="pin">Pin</button></div>
+    <div class="pop-body">
+      <input class="search" placeholder="Search project memories" value="drift" />
+      <div class="item"><div class="grow"><div class="t">gotchas/drift-dirty-guard</div><div class="s">Foreground drift poll runs even when dirty</div></div><button class="act" data-insert="Note this memory: gotchas/drift-dirty-guard.">Insert</button></div>
+      <div class="item"><div class="grow"><div class="t">decisions/drift-safe-reads</div><div class="s">Drift reads go through sync::helpers</div></div><button class="act" data-insert="Note this memory: decisions/drift-safe-reads.">Insert</button></div>
+      <div class="note">Select text in the conversation and choose "Save as memory" to keep a learning from this session.</div>
+    </div>
+    <div class="pop-foot"><span>38 memories · Claude memory 6 files</span><a href="#">Browse all ›</a></div>
+  </template>
+
+  <template id="tpl-servers">
+    <div class="pop-head">Dev servers<button class="pin">Pin</button></div>
+    <div class="pop-body">
+      <div class="item"><span class="sdot" style="width:7px;height:7px;border-radius:50%;background:var(--success)"></span><div class="grow"><div class="t">Vite</div><div class="s">localhost:1420 · up 42 min</div></div><button class="act">Open</button><button class="act">Restart</button></div>
+      <div class="item" data-server-bad><span class="sdot" style="width:7px;height:7px;border-radius:50%;background:var(--danger)"></span><div class="grow"><div class="t">Webapp (pnpm dev)</div><div class="s">Exited with code 1 · 2 minutes ago</div></div><button class="act">Start</button></div>
+      <div class="log" data-server-bad><span class="e">Error: DATABASE_URL is not set</span>
+    at loadEnv (src/env.ts:14:11)
+    at Object.&lt;anonymous&gt; (next.config.ts:3:1)
+ ELIFECYCLE  Command failed with exit code 1.</div>
+      <div style="padding:4px 8px 6px" data-server-bad><button class="act" data-attach="webapp-dev.log (last 50 lines)">Attach last 50 log lines</button></div>
+    </div>
+    <div class="pop-foot"><span>2 configured</span><a href="#">Manage servers ›</a></div>
+  </template>
+
+  <template id="tpl-git">
+    <div class="pop-head">Git<button class="pin">Pin</button></div>
+    <div class="pop-body">
+      <div class="note">Worktree <span style="font-family:var(--mono)">.automatic/worktrees/vel-642</span> on <span style="font-family:var(--mono)">feature/vel-642</span>, 2 commits ahead of main.</div>
+      <div class="sub">Changed files</div>
+      <div class="item"><div class="grow"><div class="t" style="font-family:var(--mono);font-size:11.5px">src-tauri/src/sync/drift.rs</div></div><span class="meta">+18 −6</span></div>
+      <div class="item"><div class="grow"><div class="t" style="font-family:var(--mono);font-size:11.5px">src-tauri/src/sync/tests.rs</div></div><span class="meta">+44</span></div>
+      <div style="padding:6px 8px"><button class="act" data-insert="Review the uncommitted changes in this worktree for correctness before we commit.">Ask the agent to review these changes</button></div>
+      <div class="sub">Recent commits</div>
+      <div class="item"><div class="grow"><div class="t">Merge branch 'feature/typography-settings'</div><div class="s">Christopher · 2 hours ago</div></div></div>
+      <div class="item"><div class="grow"><div class="t">feat(agent-sessions): syntax-highlight code blocks</div><div class="s">Christopher · yesterday</div></div></div>
+    </div>
+    <div class="pop-foot"><span>Replaces the branch label in the title line</span><a href="#">Activity ›</a></div>
+  </template>
+
+  <template id="tpl-loadout">
+    <div class="pop-head">Agent loadout<button class="pin">Pin</button></div>
+    <div class="pop-body">
+      <div class="sub">MCP servers</div>
+      <div class="item"><div class="grow"><div class="t">automatic</div></div><span class="badge ok">Connected</span></div>
+      <div class="item"><div class="grow"><div class="t">linear-vt</div></div><span class="badge ok">Connected</span><button class="act">Turn off</button></div>
+      <div class="item"><div class="grow"><div class="t">playwright</div></div><span class="badge off">Off</span><button class="act">Turn on</button></div>
+      <div class="note">MCP changes apply to the next session or on resume.</div>
+      <div class="sub">Loaded</div>
+      <div class="item"><div class="grow"><div class="t">9 skills · 11 rules · 3 sub-agents · 2 hooks</div></div><button class="act">Run a skill</button></div>
+    </div>
+    <div class="pop-foot"><span>From the project and profile "Rust apps"</span><a href="#">Open in project ›</a></div>
+  </template>
+
+  <template id="tpl-more">
+    <div class="pop-head">Rail chips</div>
+    <div class="pop-body">
+      <div data-overflow-list></div>
+      <label class="check"><input type="checkbox" checked disabled /> Sync health <span class="meta" style="margin-left:auto">shows only on problems</span></label>
+      <label class="check"><input type="checkbox" data-chip="feature" checked /> Feature</label>
+      <label class="check"><input type="checkbox" data-chip="contexts" checked /> Contexts</label>
+      <label class="check"><input type="checkbox" data-chip="notes" checked /> Notes, links and files</label>
+      <label class="check"><input type="checkbox" data-chip="memory" checked /> Memory</label>
+      <label class="check"><input type="checkbox" data-chip="servers" checked /> Dev servers</label>
+      <label class="check"><input type="checkbox" data-chip="git" checked /> Git</label>
+      <label class="check"><input type="checkbox" data-chip="loadout" checked /> Agent loadout</label>
+      <label class="check"><input type="checkbox" disabled /> Related projects <span class="badge" style="margin-left:auto">Phase 3</span></label>
+      <label class="check"><input type="checkbox" disabled /> Mail inbox <span class="badge" style="margin-left:auto">Phase 3</span></label>
+    </div>
+    <div class="pop-foot"><span>Saved for every session</span></div>
+  </template>
+
+  <script>
+    const rail = document.getElementById("rail");
+    const popover = document.getElementById("popover");
+    const session = document.getElementById("session");
+    const composer = document.getElementById("composer");
+    const attachments = document.getElementById("attachments");
+    const pinned = document.getElementById("pinned");
+    const sidebar = document.getElementById("sidebar");
+    let openKey = null;
+    let calm = false;
+
+    function toast(text) {
+      const t = document.createElement("div");
+      t.className = "toast"; t.textContent = text;
+      session.appendChild(t);
+      setTimeout(() => t.remove(), 1800);
+    }
+
+    function insert(text) {
+      composer.value = composer.value ? composer.value + "\n" + text : text;
+      composer.focus();
+    }
+
+    function attach(name) {
+      const s = document.createElement("span");
+      s.textContent = "📎 " + name;
+      attachments.appendChild(s);
+      toast("Attached to the next message");
+    }
+
+    function applyCalm(root) {
+      root.querySelectorAll("[data-server-bad]").forEach((el) => { el.hidden = calm; });
+    }
+
+    function wireActions(root) {
+      root.querySelectorAll("[data-insert]").forEach((b) => b.addEventListener("click", () => { insert(b.dataset.insert); closePop(); }));
+      root.querySelectorAll("[data-attach]").forEach((b) => b.addEventListener("click", () => attach(b.dataset.attach)));
+      root.querySelectorAll("[data-action=sync]").forEach((b) => b.addEventListener("click", () => {
+        toast("Synced. Applies on resume."); closePop(); setState("calm");
+      }));
+      root.querySelectorAll("[data-chip]").forEach((c) => c.addEventListener("change", () => {
+        const chip = rail.querySelector(`[data-pop="${c.dataset.chip}"]`);
+        chip.hidden = !c.checked; delete chip.dataset.overflowed;
+        fitRail();
+      }));
+    }
+
+    function closePop() {
+      popover.hidden = true; openKey = null;
+      rail.querySelectorAll(".chip").forEach((c) => c.classList.remove("open"));
+    }
+
+    // Chips that do not fit move into the "⋯" menu, last chip first.
+    const moreChip = rail.querySelector('[data-pop="more"]');
+    function fitRail() {
+      rail.querySelectorAll("[data-overflowed]").forEach((c) => { c.hidden = false; delete c.dataset.overflowed; });
+      const chips = [...rail.querySelectorAll(".chip:not([data-pop=more])")].filter((c) => !c.hidden);
+      for (let i = chips.length - 1; i >= 0 && moreChip.offsetLeft + moreChip.offsetWidth > rail.clientWidth - 8; i--) {
+        chips[i].hidden = true; chips[i].dataset.overflowed = "1";
+      }
+      const n = rail.querySelectorAll("[data-overflowed]").length;
+      moreChip.textContent = n ? `⋯ ${n} more` : "⋯";
+    }
+    new ResizeObserver(fitRail).observe(rail);
+
+    function fillOverflow(root) {
+      const list = root.querySelector("[data-overflow-list]");
+      if (!list) return;
+      const hidden = [...rail.querySelectorAll("[data-overflowed]")];
+      if (!hidden.length) return;
+      list.innerHTML = '<div class="sub">Hidden for space</div>';
+      hidden.forEach((c) => {
+        const row = document.createElement("div");
+        row.className = "item"; row.style.cursor = "pointer";
+        row.innerHTML = `<div class="grow"><div class="t">${c.textContent.trim()}</div></div><span class="meta">Open ›</span>`;
+        row.addEventListener("click", () => { closePop(); pinPanel(c.dataset.pop); });
+        list.appendChild(row);
+      });
+      list.insertAdjacentHTML("beforeend", '<div class="sub">Show in the rail</div>');
+    }
+
+    function openPop(chip) {
+      const key = chip.dataset.pop;
+      if (openKey === key) { closePop(); return; }
+      closePop();
+      popover.innerHTML = document.getElementById("tpl-" + key).innerHTML;
+      applyCalm(popover);
+      wireActions(popover);
+      fillOverflow(popover);
+      const pin = popover.querySelector(".pin");
+      if (pin) pin.addEventListener("click", () => pinPanel(key));
+      const left = Math.min(chip.offsetLeft, rail.clientWidth - 350);
+      popover.style.left = Math.max(8, left) + "px";
+      popover.hidden = false; openKey = key;
+      chip.classList.add("open");
+    }
+
+    function pinPanel(key) {
+      if (pinned.querySelector(`[data-pinned="${key}"]`)) { closePop(); return; }
+      const section = document.createElement("section");
+      section.className = "pinned"; section.dataset.pinned = key;
+      const tpl = document.createElement("div");
+      tpl.innerHTML = document.getElementById("tpl-" + key).innerHTML;
+      const head = tpl.querySelector(".pop-head");
+      const h2 = document.createElement("h2");
+      h2.textContent = head.firstChild.textContent;
+      const unpin = document.createElement("button");
+      unpin.textContent = "Unpin";
+      unpin.addEventListener("click", () => section.remove());
+      h2.appendChild(unpin);
+      head.remove();
+      tpl.querySelector(".pop-foot")?.remove();
+      section.appendChild(h2);
+      section.appendChild(tpl);
+      applyCalm(section);
+      wireActions(section);
+      pinned.appendChild(section);
+      sidebar.hidden = false;
+      document.getElementById("sidebarToggle").classList.add("on");
+      closePop();
+    }
+
+    rail.querySelectorAll(".chip").forEach((chip) => chip.addEventListener("click", (e) => { e.stopPropagation(); openPop(chip); }));
+    popover.addEventListener("click", (e) => e.stopPropagation());
+    document.addEventListener("click", closePop);
+
+    document.getElementById("sidebarToggle").addEventListener("click", (e) => {
+      sidebar.hidden = !sidebar.hidden;
+      e.currentTarget.classList.toggle("on", !sidebar.hidden);
+    });
+
+    // Attention vs calm state.
+    function setState(state) {
+      calm = state === "calm";
+      document.querySelectorAll(".toggle button").forEach((b) => b.classList.toggle("active", b.dataset.state === state));
+      rail.querySelectorAll("[data-attention-only]").forEach((c) => { c.hidden = calm; });
+      const sc = document.getElementById("serversChip");
+      sc.innerHTML = calm
+        ? '<span class="sdot" style="background:var(--success)"></span>Dev servers <span class="count">2</span>'
+        : '<span class="sdot" style="background:var(--danger)"></span>Dev servers <span class="count">1/2</span>';
+      applyCalm(document);
+      closePop();
+      fitRail();
+    }
+    document.querySelectorAll(".toggle button").forEach((b) => b.addEventListener("click", () => setState(b.dataset.state)));
+
+    // Selection → Save as memory.
+    let menu = null;
+    document.getElementById("agentMsg").addEventListener("mouseup", () => {
+      menu?.remove(); menu = null;
+      const sel = window.getSelection();
+      const text = sel ? sel.toString().trim() : "";
+      if (!text) return;
+      const r = sel.getRangeAt(0).getBoundingClientRect();
+      const base = session.getBoundingClientRect();
+      menu = document.createElement("div");
+      menu.className = "selection-menu";
+      menu.style.left = (r.left - base.left) + "px";
+      menu.style.top = (r.top - base.top - 40) + "px";
+      const save = document.createElement("button");
+      save.textContent = "◈ Save as memory";
+      save.addEventListener("click", () => { toast("Saved as memory: gotchas/remote-mcp-drift"); menu.remove(); menu = null; });
+      const quote = document.createElement("button");
+      quote.textContent = "Quote in message";
+      quote.addEventListener("click", () => { insert("> " + text); menu.remove(); menu = null; });
+      menu.append(save, quote);
+      session.appendChild(menu);
+    });
+    document.addEventListener("mousedown", (e) => { if (menu && !menu.contains(e.target)) { menu.remove(); menu = null; } });
+  </script>
+</body>
+</html>

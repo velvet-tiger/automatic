@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask, message } from "@tauri-apps/plugin-dialog";
-import { THEMES, getStoredTheme, onThemeChanged, setStoredTheme, Theme } from "../lib/theme";
+import { availableThemes, getStoredTheme, onThemeChanged, setStoredTheme, Theme } from "../lib/theme";
 import {
   useProjectNavLayout,
   setProjectNavLayout,
@@ -24,6 +24,7 @@ import SettingsCommandLine from "./settings/CommandLine";
 import SettingsWorkspace from "./settings/Workspace";
 import { ClaudeFoldersSettings } from "./settings/ClaudeFoldersSettings";
 import OpenSourceLicences from "./settings/OpenSourceLicences";
+import SettingsTypography from "./settings/Typography";
 import { RulesFolderDefaultToggle } from "../components/RulesFolderSetting";
 
 type SettingsPage = "account" | "sync" | "providers" | "agents" | "appearance" | "app" | "workspace" | "plugins" | "cli" | "support";
@@ -888,7 +889,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
             <div>
               <h2 className="text-lg font-medium mb-1 text-text-base">Appearance</h2>
               <p className="text-[13px] text-text-muted mb-6">
-                Choose a color scheme for the application interface.
+                Choose the color scheme, layout and fonts for the application interface.
               </p>
 
               {/* Follow system toggle */}
@@ -923,7 +924,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
 
               {/* Manual theme grid — disabled when following system */}
               <div className={`grid grid-cols-2 gap-4 transition-opacity ${followSystem ? "opacity-40 pointer-events-none" : ""}`}>
-                {THEMES.filter((t) => t.id !== "system").map((theme) => {
+                {availableThemes(new Date()).map((theme) => {
                   const isActive = !followSystem && currentTheme === theme.id;
                   return (
                     <button
@@ -987,6 +988,8 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
                   })}
                 </div>
               </div>
+
+              <SettingsTypography />
             </div>
           )}
 

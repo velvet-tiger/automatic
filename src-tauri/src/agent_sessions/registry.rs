@@ -207,19 +207,9 @@ impl SessionRegistry {
             // then, so the record stays live and the transcript does not
             // say the session ended.
             let quitting = || shutting_down.load(Ordering::SeqCst);
-            if let SessionEnd::Failed(message) | SessionEnd::Stalled(message) = &end {
+            if let SessionEnd::Failed(message) = &end {
                 if !quitting() {
                     sink(&id, SessionEvent::Error { message: message.clone() });
-                }
-            }
-            // A stalled write left a cut-off line in the CLI's input, and a
-            // CLI that stopped reading may not notice its input closing.
-            // Stop it now rather than wait out the grace period. Its parse
-            // error for the cut-off line is not shown (see below).
-            let stalled = matches!(end, SessionEnd::Stalled(_));
-            if stalled {
-                if let Some(pid) = pid {
-                    launch::terminate_group(pid);
                 }
             }
             // The session has dropped the CLI's stdin, so a CLI waiting for
@@ -234,15 +224,15 @@ impl SessionRegistry {
             let _ = tokio::time::timeout(STDERR_DRAIN, stderr_task).await;
             // After a requested stop a non-zero exit is expected (Claude
             // exits 1 when its input closes mid-session), so only report
-            // the CLI's last error line when it ended by itself. After a
-            // stall the CLI was stopped on purpose and its error is noise.
-            if end != SessionEnd::Stopped && !stalled && code.is_some_and(|c| c != 0) {
+            // the CLI's last error line when it ended by itself.
+            if end != SessionEnd::Stopped && code.is_some_and(|c| c != 0) {
                 if let Some(line) = stderr_tail.lock().unwrap().back().cloned() {
                     sink(&id, SessionEvent::Error { message: line });
                 }
             }
             sessions.lock().unwrap().remove(&id);
-            sink(&id, SessionEvent::Exited { code });
+            let requested = end == SessionEnd::Stopped;
+            sink(&id, SessionEvent::Exited { code, requested });
             // Nobody may be waiting, so a send with no receiver is fine.
             let _ = ended_tx.send(true);
         });
@@ -296,13 +286,17 @@ impl SessionRegistry {
             let Some(handle) = sessions.get(session_id) else {
                 return Ok(());
             };
-            handle
-                .commands
-                .try_send(SessionCommand::Stop)
-                .map_err(|e| format!("The session could not take the command: {}", e))?;
+            match handle.commands.try_send(SessionCommand::Stop) {
+                // A closed queue means the session already stopped reading
+                // commands and is shutting down, for example after an
+                // earlier stop. It stays listed until its CLI has exited,
+                // so wait for that like any other stop.
+                Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
+                Err(e) => return Err(format!("The session could not take the command: {}", e)),
+            }
             handle.ended.clone()
         };
-        // A closed channel means the task is gone, which is also an end.
+        // A dropped `ended` sender means the task is gone, which is also an end.
         let finished = tokio::time::timeout(limit, ended.wait_for(|done| *done)).await.is_ok();
         if finished {
             Ok(())
@@ -483,14 +477,49 @@ mod tests {
         panic!("the session did not end");
     }
 
+    /// The session leaves the registry just before `Exited` goes out, so
+    /// a test of the exit waits for the event itself.
+    async fn wait_for_exit(events: &Mutex<Vec<SessionEvent>>) {
+        for _ in 0..200 {
+            if events.lock().unwrap().iter().any(|e| matches!(e, SessionEvent::Exited { .. })) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the session recorded no exit");
+    }
+
     #[tokio::test]
     async fn a_stopped_session_records_its_exit() {
         let dir = tempfile::tempdir().unwrap();
         let registry = SessionRegistry::default();
         let events = start_cat(&registry, dir.path());
         registry.send(S1, SessionCommand::Stop).unwrap();
-        wait_until_gone(&registry).await;
-        assert!(events.lock().unwrap().iter().any(|e| matches!(e, SessionEvent::Exited { .. })));
+        wait_for_exit(&events).await;
+        assert!(events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, SessionEvent::Exited { requested: true, .. })));
+    }
+
+    #[tokio::test]
+    async fn a_cli_that_ends_by_itself_records_an_exit_nobody_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = SessionRegistry::default();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&events);
+        let sink: EventSink = Arc::new(move |_: &str, event: SessionEvent| seen.lock().unwrap().push(event));
+        // `true` exits at once, as a CLI that crashed or quit would.
+        let spec = LaunchSpec { program: "/usr/bin/true".into(), ..cat_spec(dir.path()) };
+        registry.start(AgentKind::Claude, &spec, S1, sink, quiet()).unwrap();
+        wait_for_exit(&events).await;
+        let events = events.lock().unwrap();
+        assert!(
+            events.iter().any(|e| matches!(e, SessionEvent::Exited { requested: false, .. })),
+            "events: {:?}",
+            *events
+        );
     }
 
     #[tokio::test]
@@ -518,5 +547,28 @@ mod tests {
         assert!(matches!(events.lock().unwrap().last(), Some(SessionEvent::Exited { .. })));
         // Not running any more: nothing to wait for.
         registry.stop_and_wait(S1, Duration::from_secs(1)).await.unwrap();
+    }
+
+    /// A session that already took a stop no longer reads commands, but
+    /// stays listed until its CLI exits. A second stop in that gap, such as
+    /// a second Archive click, waits for the end instead of failing.
+    #[tokio::test]
+    async fn stop_and_wait_waits_for_a_session_that_is_already_stopping() {
+        let registry = SessionRegistry::default();
+        let (commands, receiver) = mpsc::channel(COMMAND_QUEUE);
+        drop(receiver);
+        let (ended_tx, ended) = watch::channel(false);
+        registry.sessions.lock().unwrap().insert(
+            S1.to_string(),
+            SessionHandle { commands, pid: None, activity: Activity::new(&now()), ended },
+        );
+        let sessions = Arc::clone(&registry.sessions);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            sessions.lock().unwrap().remove(S1);
+            let _ = ended_tx.send(true);
+        });
+        registry.stop_and_wait(S1, Duration::from_secs(5)).await.unwrap();
+        assert!(!registry.is_running(S1));
     }
 }

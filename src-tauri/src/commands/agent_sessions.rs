@@ -20,6 +20,7 @@ use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::model_list;
 use crate::agent_sessions::notice::{notice_for, Notice};
 use crate::agent_sessions::registry::{self, AttentionSink, Emit, SessionRegistry};
+use crate::agent_sessions::restart;
 use crate::agent_sessions::session::SessionCommand;
 use crate::agent_sessions::setup::{self, AgentSetup};
 use crate::agent_sessions::transcript::{Recorder, SavedEvent, SessionRecord, TranscriptStore};
@@ -377,10 +378,10 @@ pub async fn resume_live_sessions(app: AppHandle) {
     let sessions = app.state::<SessionRegistry>();
     for record in records.into_iter().filter(|r| r.live) {
         let id = record.id.clone();
+        let interrupted_turn = turn_was_open(&store, &id).await;
+        let notice = SessionEvent::ResumedAfterRestart { interrupted_turn };
         let result = match record.agent_session_id.clone() {
-            Some(resume) => {
-                launch(&app, &sessions, record.clone(), Some(resume), Some(SessionEvent::ResumedAfterRestart)).await
-            }
+            Some(resume) => launch(&app, &sessions, record.clone(), Some(resume), Some(notice)).await,
             None => Err("The session ended before the agent started, so it could not resume".into()),
         };
         if let Err(message) = result {
@@ -394,6 +395,22 @@ pub async fn resume_live_sessions(app: AppHandle) {
     }
 }
 
+/// Whether session `id` was mid-turn when the app quit. A transcript that
+/// cannot be read counts as not mid-turn: the session still resumes, and
+/// only the offer to restart the turn is lost.
+async fn turn_was_open(store: &TranscriptStore, id: &str) -> bool {
+    let store = store.clone();
+    let session = id.to_string();
+    let read = tauri::async_runtime::spawn_blocking(move || store.read_events(&session)).await;
+    match read.map_err(|e| e.to_string()).and_then(|r| r) {
+        Ok(events) => restart::open_prompt(&events).is_some(),
+        Err(e) => {
+            eprintln!("[automatic] could not read agent session {} to check for an open turn: {}", id, e);
+            false
+        }
+    }
+}
+
 /// Save why a live session could not resume, and end it, so it shows as
 /// ended and is not tried again at the next start. Blocks.
 fn end_unresumable(store: &TranscriptStore, record: SessionRecord, message: &str) -> Result<(), String> {
@@ -402,8 +419,8 @@ fn end_unresumable(store: &TranscriptStore, record: SessionRecord, message: &str
     recorder.record(&SessionEvent::Error {
         message: format!("Automatic could not resume this session after it restarted: {}", message),
     });
-    // `exited` clears the record's live flag.
-    recorder.record(&SessionEvent::Exited { code: None });
+    // A requested `exited` clears the record's live flag.
+    recorder.record(&SessionEvent::Exited { code: None, requested: true });
     Ok(())
 }
 
@@ -593,7 +610,10 @@ pub async fn agent_session_set_archived(
     let store = TranscriptStore::default_location()?;
     tauri::async_runtime::spawn_blocking(move || {
         let record = store.load_record(&session_id)?;
-        store.save_record(&SessionRecord { archived, ..record })
+        // A CLI that ended by itself leaves its record live, to resume at
+        // the next start. An archived session must not resume.
+        let live = record.live && !archived;
+        store.save_record(&SessionRecord { archived, live, ..record })
     })
     .await
     .map_err(|e| format!("could not change the session: {}", e))?
@@ -662,6 +682,7 @@ pub async fn agent_session_prompt(
         return Err("The message is empty".into());
     }
     offered.check(&attachments)?;
+    let project_docs = offered.project_doc_roots(&attachments);
     // Checked before copying, so a stopped session leaves no copies behind.
     if !sessions.is_running(&session_id) {
         return Err(format!("No running session '{}'", session_id));
@@ -672,6 +693,8 @@ pub async fn agent_session_prompt(
     // A long transcript and the file copies are read off the main thread.
     let (handover, attachments) = tauri::async_runtime::spawn_blocking(move || {
         let handover = pending_handover(&store, &id)?;
+        // A folder on a rail file's path may have changed since the offer.
+        attachments::recheck_project_docs(&project_docs)?;
         let attachments = attachments::copy_into_session(&root, &id, &attachments)?;
         Ok::<_, String>((handover, attachments))
     })
@@ -692,8 +715,21 @@ pub async fn agent_session_prompt(
             reply: Some(reply),
         },
     };
-    if let Err(e) = sessions.send(&session_id, command) {
-        attachments::remove_copies(&attachments);
+    send_prompt(&sessions, &session_id, command, taken, &attachments).await
+}
+
+/// Send `command`, a message whose reply comes on `taken`, and wait for
+/// the session to take it. `attachments` are the message's copies, deleted
+/// when the message cannot reach the session.
+async fn send_prompt(
+    sessions: &SessionRegistry,
+    session_id: &str,
+    command: SessionCommand,
+    taken: tokio::sync::oneshot::Receiver<Result<(), String>>,
+    attachments: &[attachments::Attachment],
+) -> Result<PromptStatus, String> {
+    if let Err(e) = sessions.send(session_id, command) {
+        attachments::remove_copies(attachments);
         return Err(e);
     }
     match tokio::time::timeout(PROMPT_REPLY_WAIT, taken).await {
@@ -701,12 +737,44 @@ pub async fn agent_session_prompt(
         Ok(Ok(result)) => result.map(|()| PromptStatus::Sent),
         // The session ended without handling the message.
         Ok(Err(_)) => {
-            attachments::remove_copies(&attachments);
+            attachments::remove_copies(attachments);
             Err("The session ended before it took the message".into())
         }
         // The session may still send it, so its copies stay.
         Err(_) => Ok(PromptStatus::Pending),
     }
+}
+
+/// Restart the turn that Automatic cut off when it quit, in a session it
+/// resumed at startup. Sends the agent a message that quotes the user's
+/// last one and asks it to carry on. Fails when there is no such turn,
+/// for example because the user has sent a message since.
+#[tauri::command]
+pub async fn agent_session_restart_turn(
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+) -> Result<PromptStatus, String> {
+    if !sessions.is_running(&session_id) {
+        return Err(format!("No running session '{}'", session_id));
+    }
+    let store = TranscriptStore::default_location()?;
+    let id = session_id.clone();
+    let (text, handover) = tauri::async_runtime::spawn_blocking(move || {
+        let events = store.read_events(&id)?;
+        let text = restart::restartable_prompt(&events)
+            .map(|(text, files)| restart::restart_text(text, files))
+            .ok_or_else(|| "There is no stopped turn to restart in this session".to_string())?;
+        Ok::<_, String>((text, pending_handover(&store, &id)?))
+    })
+    .await
+    .map_err(|e| format!("could not read the session: {}", e))??;
+
+    let (reply, taken) = tokio::sync::oneshot::channel();
+    let command = match handover {
+        Some(context) => SessionCommand::PromptWithContext { text, context, attachments: Vec::new(), reply: Some(reply) },
+        None => SessionCommand::Prompt { text, attachments: Vec::new(), reply: Some(reply) },
+    };
+    send_prompt(&sessions, &session_id, command, taken, &[]).await
 }
 
 /// Check that the files at `attachments` (absolute paths) can be attached,
@@ -718,7 +786,11 @@ pub async fn agent_session_check_attachments(
     attachments: Vec<String>,
 ) -> Result<(), String> {
     offered.check(&attachments)?;
-    tauri::async_runtime::spawn_blocking(move || attachments::check_sources(&attachments))
+    let project_docs = offered.project_doc_roots(&attachments);
+    tauri::async_runtime::spawn_blocking(move || {
+        attachments::recheck_project_docs(&project_docs)?;
+        attachments::check_sources(&attachments)
+    })
         .await
         .map_err(|e| format!("could not check the files: {}", e))?
 }
@@ -742,6 +814,46 @@ pub async fn agent_session_pick_files(app: AppHandle, offered: State<'_, Offered
         .collect::<Result<Vec<_>, _>>()?;
     offered.offer(paths.iter().cloned());
     Ok(paths.into_iter().map(|p| p.to_string_lossy().into_owned()).collect())
+}
+
+/// Attach a file the session's project lists in `.automatic/docs.json`.
+/// The page names the session, the project and the docs entry, never a
+/// path: the entry is read and resolved here, and only a regular file inside
+/// the project folder, reached without links, is offered. The send resolves
+/// it again, in case a folder on its path changed. Returns the path to
+/// attach to the next message.
+#[tauri::command]
+pub async fn agent_session_offer_project_doc(
+    offered: State<'_, OfferedFiles>,
+    session_id: String,
+    project: String,
+    doc_key: String,
+) -> Result<String, String> {
+    let store = TranscriptStore::default_location()?;
+    let (path, project_root) = tauri::async_runtime::spawn_blocking(move || {
+        let record = store.load_record(&session_id)?;
+        crate::agent_sessions::rail::session_project_doc(&record, &project, &doc_key)
+    })
+    .await
+    .map_err(|e| format!("could not attach the file: {}", e))??;
+    offered.offer_project_doc(path.clone(), project_root);
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// The git state of the worktree Automatic made for a session, looked up by
+/// the session's saved record. `None` when git is not installed or the
+/// folder is not a repository.
+#[tauri::command]
+pub async fn agent_session_worktree_git_activity(
+    session_id: String,
+) -> Result<Option<crate::core::git_activity::GitActivity>, String> {
+    let store = TranscriptStore::default_location()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let record = store.load_record(&session_id)?;
+        crate::agent_sessions::rail::session_worktree_git(&record)
+    })
+    .await
+    .map_err(|e| format!("could not read the worktree's git history: {}", e))?
 }
 
 #[tauri::command]
@@ -799,13 +911,6 @@ pub fn agent_session_set_choice(
     effort: Option<String>,
 ) -> Result<(), String> {
     sessions.send(&session_id, SessionCommand::SetChoice(ModelChoice { model, effort }))
-}
-
-/// End a session. Its `exited` event follows once the CLI has stopped.
-/// The transcript stays, so the session can be resumed.
-#[tauri::command]
-pub fn agent_session_stop(sessions: State<'_, SessionRegistry>, session_id: String) -> Result<(), String> {
-    sessions.send(&session_id, SessionCommand::Stop)
 }
 
 #[cfg(test)]

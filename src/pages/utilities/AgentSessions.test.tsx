@@ -5,13 +5,14 @@
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mockInvoke, resetInvokeMock, invokeMock, type InvokeArgs, type InvokeRoute } from "../../test/tauriMock";
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import AgentSessions from "./AgentSessions";
 import { AgentSessionsProvider } from "./agent-sessions/AgentSessionsProvider";
 import SessionList from "./agent-sessions/SessionList";
 import type { AgentSetup, FolderTrust, ModelOption, SavedEvent, SessionSummary } from "../../lib/agentSessions";
 import { saveEffort, saveModel } from "../../lib/agentSessions";
+import { agentInPicker, choose, chooseAgent, chooseEffort, chooseModel, openModelPicker, shownChoice, shownText } from "../../test/footerPickers";
 
 const SESSION_ID = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
 
@@ -72,7 +73,7 @@ function page(active = true) {
   return (
     <AgentSessionsProvider active={active}>
       <SessionList onShowSessions={() => {}} />
-      <AgentSessions />
+      <AgentSessions onNavigateToProject={() => {}} />
     </AgentSessionsProvider>
   );
 }
@@ -128,7 +129,7 @@ describe("AgentSessions", () => {
     );
     render(page());
 
-    await screen.findByRole("option", { name: "Claude Code" });
+    await screen.findByRole("button", { name: "Model" });
     typeAndSend("Fix the build");
     expect(await screen.findByText("Trust this folder?")).toBeTruthy();
     expect(screen.getByText("Runs without asking: Bash(*)")).toBeTruthy();
@@ -144,7 +145,7 @@ describe("AgentSessions", () => {
     // The message typed before the trust review is the session's first.
     await waitFor(() => expect(callsTo("agent_session_prompt")).toHaveLength(1));
     expect(callsTo("agent_session_prompt")[0][1]).toEqual({ sessionId: SESSION_ID, text: "Fix the build", attachments: [] });
-    expect(await screen.findByRole("button", { name: /End session/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /End session/ })).toBeNull();
   });
 
   it("starts in a new worktree, asking to trust it when its settings differ", async () => {
@@ -163,14 +164,14 @@ describe("AgentSessions", () => {
       }),
     );
     render(page());
-    await screen.findByRole("option", { name: "Claude Code" });
-    fireEvent.change(screen.getByRole("combobox", { name: "Where" }), { target: { value: "worktree" } });
+    await screen.findByRole("button", { name: "Model" });
+    await choose("Where", "New worktree");
     const branch = screen.getByRole("textbox", { name: "New branch" }) as HTMLInputElement;
     expect(branch.value).toMatch(/^session\/\d{8}-[0-9a-f]{4}$/);
     fireEvent.change(branch, { target: { value: "fix/1" } });
     await waitFor(() => expect(callsTo("agent_session_worktree_repositories")).toHaveLength(1));
     // A repository project folder needs no repository picked.
-    expect(screen.queryByRole("combobox", { name: "Repository" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Repository" })).toBeNull();
     await sendWhenReady("Fix the build");
 
     expect(await screen.findByText("Trust this folder?")).toBeTruthy();
@@ -213,12 +214,12 @@ describe("AgentSessions", () => {
       }),
     );
     render(page());
-    await screen.findByRole("option", { name: "Claude Code" });
-    fireEvent.change(screen.getByRole("combobox", { name: "Where" }), { target: { value: "worktree" } });
+    await screen.findByRole("button", { name: "Model" });
+    await choose("Where", "New worktree");
     fireEvent.change(screen.getByRole("textbox", { name: "New branch" }), { target: { value: "fix/1" } });
-    const picker = (await screen.findByRole("combobox", { name: "Repository" })) as HTMLSelectElement;
-    expect(picker.value).toBe("crm");
-    fireEvent.change(picker, { target: { value: "web" } });
+    await screen.findByRole("button", { name: "Repository" });
+    expect(shownText("Repository")).toBe("crm");
+    await choose("Repository", "web");
     await sendWhenReady("Fix the build");
 
     await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
@@ -233,8 +234,8 @@ describe("AgentSessions", () => {
   it("explains that a worktree needs a git repository when the project folder has none", async () => {
     mockInvoke(routes({ agent_session_worktree_repositories: { projectIsRepository: false, repositories: [] } }));
     render(page());
-    await screen.findByRole("option", { name: "Claude Code" });
-    fireEvent.change(screen.getByRole("combobox", { name: "Where" }), { target: { value: "worktree" } });
+    await screen.findByRole("button", { name: "Model" });
+    await choose("Where", "New worktree");
     expect(await screen.findByText(/not a git repository and has none inside it/)).toBeTruthy();
     typeAndSend("Fix the build");
     expect(callsTo("agent_session_create_worktree")).toHaveLength(0);
@@ -244,9 +245,9 @@ describe("AgentSessions", () => {
     const trusted = { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] };
     mockInvoke(routes({ agent_session_folder_trust: trusted, agent_session_start: SESSION_ID, agent_session_prompt: "sent" }));
     const { unmount } = render(page());
-    await screen.findByRole("option", { name: "Opus" });
-    fireEvent.change(screen.getByRole("combobox", { name: "Model" }), { target: { value: "opus" } });
-    fireEvent.change(screen.getByRole("combobox", { name: "Effort" }), { target: { value: "xhigh" } });
+    await screen.findByRole("button", { name: "Model" });
+    await chooseModel("Opus");
+    await chooseEffort("XHigh");
     typeAndSend("Hello");
     await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
     expect(callsTo("agent_session_start")[0][1]).toEqual({
@@ -261,41 +262,39 @@ describe("AgentSessions", () => {
 
     // A new chat starts from the last choice.
     render(page());
-    await screen.findByRole("option", { name: "Opus" });
-    expect((screen.getByRole("combobox", { name: "Model" }) as HTMLSelectElement).value).toBe("opus");
-    expect((screen.getByRole("combobox", { name: "Effort" }) as HTMLSelectElement).value).toBe("xhigh");
+    await screen.findByRole("button", { name: "Model" });
+    expect(shownChoice()).toBe("Claude Code Opus XHigh");
   });
 
   it("keeps each model's effort in the project when the model is switched", async () => {
     mockInvoke(routes({ agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] } }));
     render(page());
-    await screen.findByRole("option", { name: "Opus" });
-    fireEvent.change(screen.getByRole("combobox", { name: "Model" }), { target: { value: "opus" } });
-    fireEvent.change(screen.getByRole("combobox", { name: "Effort" }), { target: { value: "high" } });
+    await screen.findByRole("button", { name: "Model" });
+    await chooseModel("Opus");
+    await chooseEffort("High");
     // Haiku has never been used in this project, so it starts at Default effort.
-    fireEvent.change(screen.getByRole("combobox", { name: "Model" }), { target: { value: "haiku" } });
-    expect((screen.getByRole("combobox", { name: "Effort" }) as HTMLSelectElement).value).toBe("");
-    fireEvent.change(screen.getByRole("combobox", { name: "Effort" }), { target: { value: "xhigh" } });
+    await chooseModel("Haiku");
+    expect(shownChoice()).toBe("Claude Code Haiku");
+    await chooseEffort("XHigh");
     // Back to Opus: its high is still there, not Haiku's XHigh.
-    fireEvent.change(screen.getByRole("combobox", { name: "Model" }), { target: { value: "opus" } });
-    expect((screen.getByRole("combobox", { name: "Effort" }) as HTMLSelectElement).value).toBe("high");
-    fireEvent.change(screen.getByRole("combobox", { name: "Model" }), { target: { value: "haiku" } });
-    expect((screen.getByRole("combobox", { name: "Effort" }) as HTMLSelectElement).value).toBe("xhigh");
+    await chooseModel("Opus");
+    expect(shownChoice()).toBe("Claude Code Opus High");
+    await chooseModel("Haiku");
+    expect(shownChoice()).toBe("Claude Code Haiku XHigh");
   });
 
   it("offers the efforts of the chosen model, and drops one it does not accept", async () => {
     mockInvoke(routes());
     render(page());
-    await screen.findByRole("option", { name: "Codex" });
-    fireEvent.change(screen.getByRole("combobox", { name: "Agent" }), { target: { value: "codex" } });
+    await chooseAgent("Codex");
     // With no model chosen, the efforts are those of Codex's default model.
-    await screen.findByRole("option", { name: "GPT A" });
-    expect(screen.getByRole("option", { name: "Ultra" })).toBeTruthy();
-    fireEvent.change(screen.getByRole("combobox", { name: "Effort" }), { target: { value: "ultra" } });
+    await waitFor(() => expect(screen.getByRole("listbox", { name: "Effort" })).toHaveTextContent("Ultra"));
+    await chooseEffort("Ultra");
 
-    fireEvent.change(screen.getByRole("combobox", { name: "Model" }), { target: { value: "gpt-b" } });
-    expect(screen.queryByRole("option", { name: "Ultra" })).toBeNull();
-    expect((screen.getByRole("combobox", { name: "Effort" }) as HTMLSelectElement).value).toBe("");
+    await chooseModel("GPT B");
+    expect(shownChoice()).toBe("Codex GPT B");
+    await openModelPicker();
+    expect(within(screen.getByRole("listbox", { name: "Effort" })).queryByRole("option", { name: "Ultra" })).toBeNull();
   });
 
   it("starts on the defaults when the model list cannot be read", async () => {
@@ -310,7 +309,7 @@ describe("AgentSessions", () => {
       }),
     );
     render(page());
-    await screen.findByRole("option", { name: "Claude Code" });
+    await screen.findByRole("button", { name: "Model" });
     typeAndSend("Hello");
     await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
     expect(callsTo("agent_session_start")[0][1]).toEqual({
@@ -332,7 +331,7 @@ describe("AgentSessions", () => {
       }),
     );
     render(page());
-    await screen.findByRole("option", { name: "Claude Code" });
+    await screen.findByRole("button", { name: "Model" });
     typeAndSend("Hello");
     await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
     await waitFor(() => expect(callsTo("agent_session_prompt")).toHaveLength(1));
@@ -386,12 +385,12 @@ describe("AgentSessions", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
     expect(await screen.findByText("Resumed this session.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Resume/ })).toBeNull();
-    expect(screen.getByRole("button", { name: /End session/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /End session/ })).toBeNull();
     const message = screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
     expect(message.disabled).toBe(false);
   });
 
-  it("shows a compact footer: provider, short model, effort size, and verbosity behind an eye", async () => {
+  it("shows a compact footer: provider, short model, effort, and verbosity behind an eye", async () => {
     mockInvoke(
       routes({
         agent_session_list: [summary({ effort: "medium" })],
@@ -403,23 +402,15 @@ describe("AgentSessions", () => {
     );
     render(page());
     fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
-    // With both agents ready the provider is a picker, showing the short name.
-    const agentPicker = (await screen.findByRole("combobox", { name: "Agent" })) as HTMLSelectElement;
-    expect(agentPicker.value).toBe("claude");
-    expect(agentPicker.closest("label")?.firstChild?.textContent).toBe("Claude");
-    // No model chosen: the picker shows the model the CLI reported.
-    const modelPicker = screen.getByRole("combobox", { name: "Model" }) as HTMLSelectElement;
-    expect(modelPicker.closest("label")?.textContent).toBe("Opus 5.5Default (Opus 5.5)OpusHaiku");
-    const effortPicker = screen.getByRole("combobox", { name: "Effort" }) as HTMLSelectElement;
-    expect(effortPicker.value).toBe("medium");
-    expect(effortPicker.closest("label")?.firstChild?.textContent).toBe("M");
+    // No model chosen: the picker shows the provider and the model the CLI reported.
+    await screen.findByRole("button", { name: "Model" });
+    expect(shownChoice()).toBe("Claude Opus 5.5 Medium");
 
     // The verbosity picker shows only its icon; its value is in the menu alone.
-    const verbosity = screen.getByRole("combobox", { name: "Verbosity" }) as HTMLSelectElement;
-    expect(verbosity.value).toBe("all");
-    const shown = screen.queryAllByText("All messages").filter((el) => el.tagName !== "OPTION");
-    expect(shown).toHaveLength(0);
-    fireEvent.change(verbosity, { target: { value: "hideTools" } });
+    expect(screen.queryByText("All messages")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Verbosity" }));
+    expect(screen.getByRole("option", { name: "All messages" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getByRole("option", { name: "Hide tool calls" }));
     expect(localStorage.getItem("automatic.agentSessions.verbosity")).toContain("hideTools");
   });
 
@@ -456,7 +447,9 @@ describe("AgentSessions", () => {
     let summaries = [{ name: "App", local_key: "key-app", directory: "/work/app" }];
     mockInvoke(routes({ get_project_summaries: () => summaries }));
     const { rerender } = render(page());
-    await screen.findByRole("option", { name: "App" });
+    // The Project list is a menu, so open it to see its projects.
+    fireEvent.click(await screen.findByRole("button", { name: "Project" }));
+    expect(await screen.findByRole("option", { name: "App" })).toBeTruthy();
 
     // Added in the Projects page while the section is open.
     summaries = [...summaries, { name: "Site", local_key: "key-site", directory: "/work/site" }];
@@ -473,7 +466,7 @@ describe("AgentSessions", () => {
   it("starts a new line on Shift+Enter instead of sending", async () => {
     mockInvoke(routes({ agent_session_folder_trust: { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] } }));
     render(page());
-    await screen.findByRole("option", { name: "Claude Code" });
+    await screen.findByRole("button", { name: "Model" });
     const box = screen.getByRole("textbox", { name: "Message" });
     fireEvent.change(box, { target: { value: "First line" } });
     fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
@@ -487,16 +480,16 @@ describe("AgentSessions", () => {
     vi.mocked(ask).mockReset();
     vi.mocked(ask).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     render(page());
-    const picker = (await screen.findByRole("combobox", { name: "Permission mode" })) as HTMLSelectElement;
-    expect(picker.value).toBe("ask");
+    const picker = await screen.findByRole("button", { name: "Permission mode" });
+    expect(shownText("Permission mode")).toBe("Ask");
 
-    fireEvent.change(picker, { target: { value: "allowAll" } });
+    await choose("Permission mode", "Allow all");
     await waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(picker.value).toBe("ask"));
+    await waitFor(() => expect(shownText("Permission mode")).toBe("Ask"));
 
-    fireEvent.change(picker, { target: { value: "allowAll" } });
-    await waitFor(() => expect(picker.value).toBe("allowAll"));
-    expect(picker.closest("label")?.className).toContain("text-danger");
+    await choose("Permission mode", "Allow all");
+    await waitFor(() => expect(shownText("Permission mode")).toBe("Allow all"));
+    expect(picker.parentElement?.className).toContain("text-danger");
 
     typeAndSend("Hello");
     await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
@@ -518,20 +511,18 @@ describe("AgentSessions", () => {
     );
     localStorage.setItem("automatic.agentSessions.mode.key-app", "acceptEdits");
     render(page());
-    const picker = (await screen.findByRole("combobox", { name: "Permission mode" })) as HTMLSelectElement;
-    await screen.findByRole("option", { name: "Site" });
-    expect(picker.value).toBe("acceptEdits");
+    await screen.findByRole("button", { name: "Project" });
+    await waitFor(() => expect(shownText("Permission mode")).toBe("Accept edits"));
 
     // Another project has its own mode.
-    const project = screen.getByRole("combobox", { name: "Project" }) as HTMLSelectElement;
-    fireEvent.change(project, { target: { value: "key-site" } });
-    await waitFor(() => expect(picker.value).toBe("ask"));
-    fireEvent.change(picker, { target: { value: "plan" } });
-    await waitFor(() => expect(picker.value).toBe("plan"));
+    await choose("Project", "Site");
+    await waitFor(() => expect(shownText("Permission mode")).toBe("Ask"));
+    await choose("Permission mode", "Plan");
+    await waitFor(() => expect(shownText("Permission mode")).toBe("Plan"));
     expect(localStorage.getItem("automatic.agentSessions.mode.key-site")).toBe("plan");
 
-    fireEvent.change(project, { target: { value: "key-app" } });
-    await waitFor(() => expect(picker.value).toBe("acceptEdits"));
+    await choose("Project", "App");
+    await waitFor(() => expect(shownText("Permission mode")).toBe("Accept edits"));
     typeAndSend("Hello");
     await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
     expect(callsTo("agent_session_start")[0][1]).toMatchObject({ project: "key-app", permissionMode: "acceptEdits" });
@@ -554,21 +545,21 @@ describe("AgentSessions", () => {
     render(page());
     fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
     expect(await screen.findByText("Permission mode: Auto.")).toBeTruthy();
-    const picker = screen.getByRole("combobox", { name: "Permission mode" }) as HTMLSelectElement;
+    const picker = screen.getByRole("button", { name: "Permission mode" });
     // The transcript's change wins over the record's mode.
-    expect(picker.value).toBe("auto");
-    expect(picker.closest("label")?.className).toContain("text-warning");
+    expect(shownText("Permission mode")).toBe("Auto");
+    expect(picker.parentElement?.className).toContain("text-warning");
 
-    fireEvent.change(picker, { target: { value: "plan" } });
+    await choose("Permission mode", "Plan");
     await waitFor(() => expect(callsTo("agent_session_set_permission_mode")).toHaveLength(1));
     expect(callsTo("agent_session_set_permission_mode")[0][1]).toEqual({ sessionId: SESSION_ID, mode: "plan" });
     expect(ask).not.toHaveBeenCalled();
     // The next new chat in the project starts in the picked mode.
     await waitFor(() => expect(localStorage.getItem("automatic.agentSessions.mode.key-app")).toBe("plan"));
 
-    fireEvent.change(picker, { target: { value: "allowAll" } });
+    await choose("Permission mode", "Allow all");
     await waitFor(() => expect(callsTo("agent_session_set_permission_mode")).toHaveLength(2));
-    fireEvent.change(picker, { target: { value: "allowAll" } });
+    await choose("Permission mode", "Allow all");
     await waitFor(() => expect(callsTo("agent_session_set_permission_mode")).toHaveLength(3));
     expect(ask).toHaveBeenCalledTimes(1);
     // Allow all is never carried over to a new chat.
@@ -637,14 +628,10 @@ describe("AgentSessions", () => {
     render(page());
     fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
     await screen.findByText("Done, the build passes.");
-    const picker = screen.getByRole("combobox", { name: "Permission mode" }) as HTMLSelectElement;
-    expect(picker.value).toBe("plan");
-    expect(picker.disabled).toBe(true);
-    for (const [name, value] of [["Model", "haiku"], ["Effort", "high"]]) {
-      const select = screen.getByRole("combobox", { name }) as HTMLSelectElement;
-      expect(select.value).toBe(value);
-      expect(select.disabled).toBe(true);
-    }
+    expect(shownText("Permission mode")).toBe("Plan");
+    expect(screen.getByRole("button", { name: "Permission mode" })).toBeDisabled();
+    expect(shownChoice()).toBe("Claude Haiku High");
+    expect(screen.getByRole("button", { name: "Model" })).toBeDisabled();
   });
 
   it("changes a running session's model and effort", async () => {
@@ -665,16 +652,15 @@ describe("AgentSessions", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
     expect(await screen.findByText("Model: Opus. Effort: XHigh.")).toBeTruthy();
     // The transcript's change wins over the record's model.
-    const modelPicker = screen.getByRole("combobox", { name: "Model" }) as HTMLSelectElement;
-    expect(modelPicker.value).toBe("opus");
-    expect(modelPicker.disabled).toBe(false);
+    expect(shownChoice()).toBe("Claude Opus XHigh");
+    expect(screen.getByRole("button", { name: "Model" })).toBeEnabled();
 
-    fireEvent.change(modelPicker, { target: { value: "haiku" } });
+    await chooseModel("Haiku");
     await waitFor(() => expect(callsTo("agent_session_set_choice")).toHaveLength(1));
     // Haiku has no effort saved in this project, so it starts at Default.
     expect(callsTo("agent_session_set_choice")[0][1]).toEqual({ sessionId: SESSION_ID, model: "haiku", effort: null });
 
-    fireEvent.change(screen.getByRole("combobox", { name: "Effort" }), { target: { value: "" } });
+    await chooseEffort(/^Default/);
     await waitFor(() => expect(callsTo("agent_session_set_choice")).toHaveLength(2));
     expect(callsTo("agent_session_set_choice")[1][1]).toEqual({ sessionId: SESSION_ID, model: "opus", effort: null });
     // Only the model change asked: an effort change keeps the cache.
@@ -692,29 +678,29 @@ describe("AgentSessions", () => {
     );
     render(page());
     fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
-    return (await screen.findByRole("combobox", { name: "Model" })) as HTMLSelectElement;
+    await screen.findByRole("button", { name: "Model" });
   }
 
   it("asks before a model switch, and keeps the model when cancelled", async () => {
     vi.mocked(message).mockReset();
     vi.mocked(message).mockResolvedValue("Cancel");
-    const picker = await openRunning([{ seq: 1, event: { type: "userPrompt", text: "Fix the build" } }]);
+    await openRunning([{ seq: 1, event: { type: "userPrompt", text: "Fix the build" } }]);
 
-    fireEvent.change(picker, { target: { value: "haiku" } });
+    await chooseModel("Haiku");
     await waitFor(() => expect(message).toHaveBeenCalledTimes(1));
     expect(vi.mocked(message).mock.calls[0][0]).toMatch(/whole conversation/);
-    await waitFor(() => expect(picker.value).toBe("opus"));
+    await waitFor(() => expect(shownChoice()).toMatch(/^Claude Opus/));
     expect(callsTo("agent_session_set_choice")).toHaveLength(0);
   });
 
   it("stops asking after Switch, don't ask again", async () => {
     vi.mocked(message).mockReset();
     vi.mocked(message).mockResolvedValue("Switch, don't ask again");
-    const picker = await openRunning([{ seq: 1, event: { type: "userPrompt", text: "Fix the build" } }]);
+    await openRunning([{ seq: 1, event: { type: "userPrompt", text: "Fix the build" } }]);
 
-    fireEvent.change(picker, { target: { value: "haiku" } });
+    await chooseModel("Haiku");
     await waitFor(() => expect(callsTo("agent_session_set_choice")).toHaveLength(1));
-    fireEvent.change(picker, { target: { value: "" } });
+    await chooseModel(/^Default/);
     await waitFor(() => expect(callsTo("agent_session_set_choice")).toHaveLength(2));
     expect(message).toHaveBeenCalledTimes(1);
   });
@@ -731,7 +717,7 @@ describe("AgentSessions", () => {
     );
     render(page());
     fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
-    return (await screen.findByRole("combobox", { name: "Agent" })) as HTMLSelectElement;
+    await screen.findByRole("button", { name: "Model" });
   }
 
   it("switches a running session to the other agent after asking", async () => {
@@ -739,10 +725,10 @@ describe("AgentSessions", () => {
     vi.mocked(message).mockResolvedValue("Switch agent");
     saveModel("key-app", "codex", "gpt-b");
     saveEffort("key-app", "codex", "gpt-b", "medium");
-    const picker = await openForSwitch();
-    expect(picker.value).toBe("claude");
+    await openForSwitch();
+    expect(shownChoice()).toMatch(/^Claude /);
 
-    fireEvent.change(picker, { target: { value: "codex" } });
+    await chooseAgent("Codex");
     await waitFor(() => expect(callsTo("agent_session_switch_agent")).toHaveLength(1));
     expect(vi.mocked(message).mock.calls[0][1]).toMatchObject({ title: "Switch agent?" });
     // The new agent starts on the model last chosen for it in this project.
@@ -757,36 +743,36 @@ describe("AgentSessions", () => {
   it("keeps the agent when the switch is cancelled", async () => {
     vi.mocked(message).mockReset();
     vi.mocked(message).mockResolvedValue("Cancel");
-    const picker = await openForSwitch();
-    fireEvent.change(picker, { target: { value: "codex" } });
+    await openForSwitch();
+    await chooseAgent("Codex");
     await waitFor(() => expect(message).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(picker.value).toBe("claude"));
+    await waitFor(() => expect(shownChoice()).toMatch(/^Claude /));
     expect(callsTo("agent_session_switch_agent")).toHaveLength(0);
   });
 
   it("locks the agent while a turn runs", async () => {
-    const picker = await openForSwitch([
+    await openForSwitch([
       { seq: 1, event: { type: "userPrompt", text: "Fix the build" } },
       { seq: 2, event: { type: "turnStarted" } },
     ]);
-    expect(picker.disabled).toBe(true);
+    expect(await agentInPicker("Codex")).toBeDisabled();
   });
 
   it("shares one don't-ask-again between model and agent switches", async () => {
     vi.mocked(message).mockReset();
     vi.mocked(message).mockResolvedValue("Switch, don't ask again");
-    const picker = await openForSwitch();
-    fireEvent.change(screen.getByRole("combobox", { name: "Model" }), { target: { value: "haiku" } });
+    await openForSwitch();
+    await chooseModel("Haiku");
     await waitFor(() => expect(callsTo("agent_session_set_choice")).toHaveLength(1));
-    fireEvent.change(picker, { target: { value: "codex" } });
+    await chooseAgent("Codex");
     await waitFor(() => expect(callsTo("agent_session_switch_agent")).toHaveLength(1));
     expect(message).toHaveBeenCalledTimes(1);
   });
 
   it("does not ask in a session with no messages yet", async () => {
     vi.mocked(message).mockReset();
-    const picker = await openRunning([]);
-    fireEvent.change(picker, { target: { value: "haiku" } });
+    await openRunning([]);
+    await chooseModel("Haiku");
     await waitFor(() => expect(callsTo("agent_session_set_choice")).toHaveLength(1));
     expect(message).not.toHaveBeenCalled();
   });
@@ -812,7 +798,7 @@ describe("AgentSessions attachments", () => {
       }),
     );
     render(page());
-    await screen.findByRole("option", { name: "Claude Code" });
+    await screen.findByRole("button", { name: "Model" });
     fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
     expect(await screen.findByText("shot.png")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Remove notes.txt" }));
@@ -838,7 +824,7 @@ describe("AgentSessions attachments", () => {
       }),
     );
     render(page());
-    await screen.findByRole("option", { name: "Claude Code" });
+    await screen.findByRole("button", { name: "Model" });
     fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
     await screen.findByText("folder");
     typeAndSend("Look");

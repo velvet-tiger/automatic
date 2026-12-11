@@ -24,7 +24,7 @@ export type ToolbarButtonVariant = "default" | "active" | "primary";
 
 const BUTTON_VARIANTS: Record<ToolbarButtonVariant, string> = {
   default:
-    "border-border-strong/50 bg-transparent text-text-muted hover:bg-bg-input hover:text-text-base",
+    "border-border-strong/50 bg-bg-input text-text-muted hover:border-border-strong hover:text-text-base",
   active: "border-brand/40 bg-brand/15 text-brand",
   primary: "border-brand bg-brand text-white shadow-sm hover:bg-brand-hover hover:border-brand-hover",
 };

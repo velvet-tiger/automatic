@@ -2,9 +2,11 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
-import { applyTheme, getStoredTheme } from "./lib/theme";
+import { applyTheme, getStoredTheme, retireOutOfSeasonTheme } from "./lib/theme";
+import { applyStoredFonts } from "./lib/typography";
 import { groupRenamedIn } from "./lib/groupEvents";
 import { SidebarThemeSwitcher } from "./components/SidebarThemeSwitcher";
+import { Snowfall, SnowButton } from "./components/Snowfall";
 import { ProfileProvider } from "./contexts/ProfileContext";
 import { useCurrentUser } from "./contexts/ProfileContext";
 import { initAnalytics, setAnalyticsEnabled, trackNavigation } from "./lib/analytics";
@@ -284,7 +286,22 @@ function App() {
 
   // ── Theme Init ───────────────────────────────────────────────────────────
   useEffect(() => {
+    retireOutOfSeasonTheme(new Date());
     applyTheme(getStoredTheme());
+    applyStoredFonts();
+  }, []);
+
+  // A seasonal theme ends while the app may be open, so check again on focus and every hour.
+  useEffect(() => {
+    const check = () => {
+      retireOutOfSeasonTheme(new Date());
+    };
+    const timer = window.setInterval(check, 60 * 60 * 1000);
+    window.addEventListener("focus", check);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", check);
+    };
   }, []);
 
   useEffect(() => {
@@ -509,6 +526,7 @@ function App() {
     <ProfileProvider>
     <AgentSessionsProvider active={agentSessionsEnabled === true && activeSection === "sessions" && activeTab === "agent-sessions"}>
     <AnalyticsBootstrap />
+    <Snowfall />
     <NewSessionShortcut
       enabled={agentSessionsEnabled === true && activeSection === "sessions"}
       onShowSessions={() => handleTabClick("agent-sessions")}
@@ -602,6 +620,7 @@ function App() {
               Discover MCP Servers
             </button>
           )}
+          <SnowButton />
           <TaskLogToggleButton />
           {flag("cloud_sync") && (
             <button
@@ -867,7 +886,7 @@ function App() {
           )}
           {agentSessionsEnabled === true && activeTab === "agent-sessions" && (
             <div className="flex-1 h-full">
-              <AgentSessions />
+              <AgentSessions onNavigateToProject={navigateToProject} />
             </div>
           )}
           {devServersEnabled && activeTab === "dev-servers" && (

@@ -1,0 +1,161 @@
+import { useCallback, useEffect, useState } from "react";
+import { AlertCircle } from "lucide-react";
+import { moreLabel, savedHiddenChips, saveHiddenChips, toggleId, type RailChipId } from "../../../../lib/contextRail";
+import { availableChips, ChipContent, chipTone } from "./chips";
+import { MoreMenu } from "./MoreMenu";
+import { useRail } from "./RailContext";
+import { RailPopover } from "./RailPanel";
+import { useChipOverflow } from "./useChipOverflow";
+import { useDismiss } from "./useDismiss";
+
+/** Width of a popover, used to keep it inside the rail. */
+const POPOVER_WIDTH = 340;
+
+type Open = { id: RailChipId | "more"; left: number } | null;
+
+const TONE_CLASS = {
+  plain: "text-text-muted",
+  warn: "text-warning",
+  bad: "text-danger",
+  strong: "text-text-base",
+} as const;
+
+const MORE_CLASS = "flex items-center h-6 px-2 shrink-0 rounded-md text-[12px] transition-colors";
+
+/**
+ * The Context Rail: one row of chips under the session title. Each chip
+ * opens a panel anchored under it, and opening one reads the project again.
+ * Chips that do not fit move into the "more" menu, which also turns chips
+ * on and off for every session.
+ */
+export default function ContextRail() {
+  const rail = useRail();
+  const [hidden, setHidden] = useState<RailChipId[]>(savedHiddenChips);
+  const [open, setOpen] = useState<Open>(null);
+  const [fit, refs] = useChipOverflow();
+  const close = useCallback(() => setOpen(null), []);
+  useDismiss(refs.root, open !== null, close);
+
+  const chips = availableChips(rail).filter((id) => !hidden.includes(id));
+  const shown = chips.slice(0, fit);
+  const overflowed = chips.slice(fit);
+
+  const { setGitInRail } = rail;
+  // With only the error row on screen, the Git chip is not shown either.
+  const gitShown = shown.includes("git") && !rail.project.projectError;
+  useEffect(() => setGitInRail(gitShown), [gitShown, setGitInRail]);
+  useEffect(() => () => setGitInRail(false), [setGitInRail]);
+
+  const anchorLeft = (el: HTMLElement | null): number => {
+    const root = refs.root.current;
+    if (!el || !root) return 8;
+    const offset = el.getBoundingClientRect().left - root.getBoundingClientRect().left;
+    return Math.max(8, Math.min(offset, root.clientWidth - POPOVER_WIDTH - 8));
+  };
+
+  const toggleOpen = (id: RailChipId | "more", el: HTMLElement) => {
+    if (open?.id === id) {
+      setOpen(null);
+      return;
+    }
+    if (id !== "more") rail.refresh();
+    setOpen({ id, left: anchorLeft(el) });
+  };
+
+  const toggleChip = (id: RailChipId, show: boolean) => {
+    const next = toggleId(hidden, id, !show);
+    setHidden(next);
+    saveHiddenChips(next);
+  };
+
+  if (rail.project.projectError) {
+    return (
+      <div className="flex items-center gap-2 px-5 h-[34px] shrink-0 border-y border-border-strong/30 bg-bg-sidebar/50 text-[12px] text-danger">
+        <AlertCircle size={12} aria-hidden="true" />
+        <span className="truncate">Could not read the project: {rail.project.projectError}</span>
+      </div>
+    );
+  }
+
+  const chipClass = (id: RailChipId) =>
+    `flex items-center gap-1.5 h-6 px-2 shrink-0 rounded-md border text-[12px] whitespace-nowrap transition-colors ${
+      open?.id === id
+        ? "bg-bg-input border-border-strong/40 text-text-base"
+        : `border-transparent hover:bg-surface-hover hover:text-text-base ${TONE_CLASS[chipTone(id, rail)]}`
+    }`;
+
+  return (
+    <div ref={refs.root} className="relative shrink-0">
+      <nav
+        aria-label="Project context"
+        className="flex items-center gap-1 px-5 h-[34px] border-y border-border-strong/30 bg-bg-sidebar/50 overflow-hidden"
+      >
+        <div ref={refs.box} className="flex-1 min-w-0 flex items-center gap-1 overflow-hidden">
+          {shown.map((id) => (
+            <button
+              key={id}
+              type="button"
+              data-chip={id}
+              aria-expanded={open?.id === id}
+              onClick={(e) => toggleOpen(id, e.currentTarget)}
+              className={chipClass(id)}
+            >
+              <ChipContent id={id} rail={rail} />
+            </button>
+          ))}
+        </div>
+        {rail.project.refreshError && (
+          <span
+            role="alert"
+            title={rail.project.refreshError}
+            className="shrink-0 flex items-center gap-1 text-[11px] text-danger truncate max-w-[40%]"
+          >
+            <AlertCircle size={11} aria-hidden="true" />
+            Could not refresh the project
+          </span>
+        )}
+        {rail.notice && (
+          <span role="status" className="shrink-0 text-[11px] text-text-muted truncate max-w-[40%]">
+            {rail.notice}
+          </span>
+        )}
+        <button
+          type="button"
+          aria-label={overflowed.length > 0 ? `${overflowed.length} more chips` : "Rail chips"}
+          aria-expanded={open?.id === "more"}
+          onClick={(e) => toggleOpen("more", e.currentTarget)}
+          className={`${MORE_CLASS} hover:bg-surface-hover hover:text-text-base ${
+            open?.id === "more" ? "bg-bg-input text-text-base" : "text-text-muted"
+          }`}
+        >
+          {moreLabel(overflowed.length)}
+        </button>
+      </nav>
+      {/* Invisible copy of every chip and both widths of the more button, measured to decide which fit. */}
+      <div aria-hidden="true" className="absolute inset-0 overflow-hidden invisible pointer-events-none">
+        <div ref={refs.measure} className="absolute left-0 top-0 flex w-max gap-1">
+          {chips.map((id) => (
+            <span key={id} data-measure={id} className={chipClass(id)}>
+              <ChipContent id={id} rail={rail} />
+            </span>
+          ))}
+          <span data-measure-more="bare" className={MORE_CLASS}>{moreLabel(0)}</span>
+          <span data-measure-more="wide" className={MORE_CLASS}>{moreLabel(Math.max(1, chips.length))}</span>
+        </div>
+      </div>
+      {open && open.id !== "more" && <RailPopover id={open.id} left={open.left} onClose={close} />}
+      {open?.id === "more" && (
+        <MoreMenu
+          left={open.left}
+          overflowed={overflowed}
+          hidden={hidden}
+          onOpen={(id) => {
+            rail.refresh();
+            setOpen({ id, left: open.left });
+          }}
+          onToggle={toggleChip}
+        />
+      )}
+    </div>
+  );
+}

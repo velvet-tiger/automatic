@@ -18,7 +18,6 @@ import {
   startingChoice,
   sendPrompt,
   PROMPT_PENDING_NOTICE,
-  providerLabel,
   settingFiles,
   settingsDefaultChoice,
   settingLabel,
@@ -38,10 +37,12 @@ import {
   type SessionWorktree,
   type SettingTone,
 } from "../../../lib/agentSessions";
-import ChoiceSelect from "./ChoiceSelect";
+import ModelPicker from "./ModelPicker";
 import { addAttachments, type ComposerAttachment } from "./attachments";
 import Composer, { DropOverlay, FooterSelect } from "./Composer";
 import ModeSelect from "./ModeSelect";
+import { skillInvocation } from "./skills";
+import SkillsModal from "./SkillsModal";
 import { useFileDrop } from "./useFileDrop";
 
 /** Where a new session runs: the project folder, or a new git worktree of it. */
@@ -61,6 +62,8 @@ export interface ProjectOption {
   /** local_key, or the name before a key exists. */
   key: string;
   name: string;
+  /** The project's folder. Only projects with a folder are listed. */
+  directory: string;
 }
 
 /**
@@ -88,6 +91,10 @@ export interface ProjectOption {
  * trusted project folder asks for trust like a new folder. When the project
  * folder is not a git repository but holds some, the user picks which one
  * the worktree is made from.
+ *
+ * Skills lists the project's skills. Running one starts the session the
+ * same way Send does, with the skill as the first message and the text
+ * typed so far as its input.
  */
 export default function NewSession({
   agents,
@@ -131,6 +138,7 @@ export default function NewSession({
   const [repositoriesError, setRepositoriesError] = useState<Record<string, string>>({});
   /** The repository picked for a worktree, when the project folder is not one. */
   const [repository, setRepository] = useState("");
+  const [skillsOpen, setSkillsOpen] = useState(false);
 
   useEffect(() => {
     if (preferredProject !== null) setProject(preferredProject);
@@ -262,9 +270,8 @@ export default function NewSession({
     }
   };
 
-  /** Start the session, in `wt` when given, then send the message typed so far. */
-  const startAndSend = async (wt: SessionWorktree | null) => {
-    const message = text.trim();
+  /** Start the session, in `wt` when given, then send `message`. */
+  const startAndSend = async (wt: SessionWorktree | null, message: string) => {
     const files = attachments.map((a) => a.path);
     const id = await startSession(
       chosenProject,
@@ -288,7 +295,8 @@ export default function NewSession({
     onStarted(id, problems.length > 0 ? problems.join("\n") : null);
   };
 
-  const send = () =>
+  /** Send `message`, the text typed so far unless given. */
+  const send = (message: string = text.trim()) =>
     run(async () => {
       // A bad file must not start an empty session.
       if (attachments.length > 0) await checkAttachments(attachments.map((a) => a.path));
@@ -296,7 +304,7 @@ export default function NewSession({
         const wt = worktree ?? (await createWorktree(chosenProject, branch, chosenRepository));
         setWorktree(wt);
         if (wt.trust.trusted) {
-          await startAndSend(wt);
+          await startAndSend(wt, message);
         } else {
           setReview(wt.trust);
         }
@@ -304,7 +312,7 @@ export default function NewSession({
       }
       const trust = await folderTrust(chosenProject);
       if (trust.trusted) {
-        await startAndSend(null);
+        await startAndSend(null, message);
       } else {
         setReview(trust);
       }
@@ -318,7 +326,8 @@ export default function NewSession({
         await trustFolder(chosenProject, trust.fingerprint);
       }
       setReview(null);
-      await startAndSend(inWorktree ? worktree : null);
+      // The message box holds the message, a skill's included.
+      await startAndSend(inWorktree ? worktree : null, text.trim());
     });
 
   const recheck = async () => {
@@ -330,6 +339,16 @@ export default function NewSession({
   const locked = review !== null || busy;
   const attach = (paths: string[]) => setAttachments((current) => addAttachments(current, paths));
   const dragOver = useFileDrop(dropZone, attach, !locked);
+
+  const runSkill = (skill: string) => {
+    const message = skillInvocation(agent, skill, text);
+    setSkillsOpen(false);
+    // The message box shows what was sent, and keeps it if the folder must
+    // be trusted first.
+    setText(message);
+    void send(message);
+  };
+  const projectName = projects.find((p) => p.key === chosenProject)?.name ?? chosenProject;
 
   return (
     <div ref={dropZone} className="relative flex-1 flex flex-col min-w-0">
@@ -447,10 +466,14 @@ export default function NewSession({
             onRemoveAttachment={
               locked ? undefined : (path) => setAttachments((current) => current.filter((a) => a.path !== path))
             }
+            onSkills={locked || chosenProject === "" ? undefined : () => setSkillsOpen(true)}
             right={
               <>
                 <ModeSelect value={mode} onChange={pickMode} disabled={locked} />
-                <ChoiceSelect
+                <ModelPicker
+                  agents={agents.map((a) => ({ agent: a.agent, label: a.label }))}
+                  agent={agent}
+                  onAgentChange={setAgent}
                   models={agentModels}
                   value={choice}
                   onChange={choose}
@@ -458,21 +481,32 @@ export default function NewSession({
                   reportedModel={cliDefault.model}
                   defaultEffort={cliDefault.effort}
                 />
-                <FooterSelect
-                  label="Agent"
-                  value={agent}
-                  display={providerLabel(agent)}
-                  options={agents.map((a) => ({ value: a.agent, label: a.label }))}
-                  onChange={setAgent}
-                  disabled={locked}
-                />
               </>
             }
           />
         </div>
       </div>
+      {skillsOpen && (
+        <SkillsModal
+          project={chosenProject}
+          projectName={projectName}
+          agent={agent}
+          args={text}
+          canRun={canSend && !busy}
+          blockedReason={startBlockedReason(setup, inWorktree)}
+          onRun={runSkill}
+          onClose={() => setSkillsOpen(false)}
+        />
+      )}
     </div>
   );
+}
+
+/** Why a new session cannot start now, for a Run button that is off. */
+function startBlockedReason(setup: AgentSetup | undefined, inWorktree: boolean): string {
+  if (setup === undefined || !canStartWith(setup)) return "The agent cannot start. Fix its setup first.";
+  if (inWorktree) return "Name the new branch and pick a repository first.";
+  return "A session cannot start yet.";
 }
 
 /** What is wrong with the agent's CLI, and the command that fixes it. */

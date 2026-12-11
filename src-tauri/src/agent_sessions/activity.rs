@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::events::{SessionEvent, TurnStop};
+use super::events::{SessionEvent, SubagentStatus, TurnStop};
 
 /// What a running session is doing now. The session list ranks Question and
 /// NeedsApproval first, then Waiting, then Working. The declaration order does not set the rank.
@@ -18,9 +18,11 @@ pub enum SessionActivity {
     Question,
     /// The agent waits for the user to allow or deny an action.
     NeedsApproval,
-    /// The agent is working on a turn.
+    /// The agent is working on a turn, or a subagent it started is still
+    /// running after the turn ended.
     Working,
-    /// No turn is running. The agent waits for the user's next message.
+    /// No turn or subagent is running. The agent waits for the user's next
+    /// message.
     Waiting,
 }
 
@@ -60,10 +62,15 @@ pub fn attention_for(before: SessionActivity, after: SessionActivity, event: &Se
     }
 }
 
-/// The open requests and turn state of one running session.
+/// The open requests, turn state and running subagents of one running
+/// session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Activity {
     turn_active: bool,
+    /// Ids of the subagents whose latest update says they are running.
+    /// Claude and Codex let a subagent run on after the turn that started
+    /// it has ended, so the session is still at work.
+    subagents: HashSet<String>,
     approvals: HashSet<String>,
     questions: HashSet<String>,
     /// When [`Activity::state`] last changed, as RFC 3339.
@@ -75,6 +82,7 @@ impl Activity {
     pub fn new(now: &str) -> Self {
         Self {
             turn_active: false,
+            subagents: HashSet::new(),
             approvals: HashSet::new(),
             questions: HashSet::new(),
             since: now.to_string(),
@@ -87,7 +95,7 @@ impl Activity {
             SessionActivity::Question
         } else if !self.approvals.is_empty() {
             SessionActivity::NeedsApproval
-        } else if self.turn_active {
+        } else if self.turn_active || !self.subagents.is_empty() {
             SessionActivity::Working
         } else {
             SessionActivity::Waiting
@@ -105,6 +113,13 @@ impl Activity {
         let before = self.state();
         match event {
             SessionEvent::TurnStarted => self.turn_active = true,
+            SessionEvent::SubagentUpdated { subagent_id, status, .. } => {
+                if *status == SubagentStatus::Running {
+                    self.subagents.insert(subagent_id.clone());
+                } else {
+                    self.subagents.remove(subagent_id);
+                }
+            }
             SessionEvent::PermissionRequested { request_id, .. } => {
                 self.approvals.insert(request_id.clone());
             }
@@ -124,8 +139,10 @@ impl Activity {
                 self.turn_active = false;
                 self.approvals.clear();
             }
+            // The CLI's subagents end with it.
             SessionEvent::Exited { .. } => {
                 self.turn_active = false;
+                self.subagents.clear();
                 self.approvals.clear();
                 self.questions.clear();
             }
@@ -202,7 +219,7 @@ mod tests {
         activity.apply(&question("q1"), "t5");
         activity.apply(&SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None }, "t6");
         assert_eq!(activity.state(), SessionActivity::Question, "a message question outlives the turn");
-        activity.apply(&SessionEvent::Exited { code: Some(0) }, "t7");
+        activity.apply(&SessionEvent::Exited { code: Some(0), requested: true }, "t7");
         assert_eq!(activity.state(), SessionActivity::Waiting);
     }
 
@@ -251,7 +268,71 @@ mod tests {
         let mut activity = Activity::new("t0");
         assert_eq!(activity.apply(&ended(TurnStop::Completed), "t1"), None, "no turn was running");
         activity.apply(&SessionEvent::TurnStarted, "t2");
-        assert_eq!(activity.apply(&SessionEvent::Exited { code: Some(1) }, "t3"), None);
+        assert_eq!(activity.apply(&SessionEvent::Exited { code: Some(1), requested: false }, "t3"), None);
+    }
+
+    fn subagent(id: &str, status: SubagentStatus) -> SessionEvent {
+        SessionEvent::SubagentUpdated {
+            subagent_id: id.into(),
+            tool_call_id: None,
+            title: None,
+            agent_type: None,
+            activity: None,
+            report: None,
+            status,
+            at_ms: 0,
+        }
+    }
+
+    #[test]
+    fn a_subagent_that_outlives_its_turn_keeps_the_session_working() {
+        let mut activity = Activity::new("t0");
+        activity.apply(&SessionEvent::TurnStarted, "t1");
+        activity.apply(&subagent("a1", SubagentStatus::Running), "t2");
+        assert_eq!(activity.apply(&ended(TurnStop::Completed), "t3"), None, "the session is still at work");
+        assert_eq!(activity.state(), SessionActivity::Working);
+        assert_eq!(activity.since(), "t1", "the state did not change");
+
+        // Progress updates say Running again and change nothing.
+        activity.apply(&subagent("a1", SubagentStatus::Running), "t4");
+        assert_eq!(activity.since(), "t1");
+
+        assert_eq!(activity.apply(&subagent("a1", SubagentStatus::Completed), "t5"), None);
+        assert_eq!(activity.state(), SessionActivity::Waiting);
+        assert_eq!(activity.since(), "t5");
+    }
+
+    #[test]
+    fn the_session_waits_once_every_subagent_has_ended() {
+        let mut activity = Activity::new("t0");
+        activity.apply(&subagent("a1", SubagentStatus::Running), "t1");
+        activity.apply(&subagent("a2", SubagentStatus::Running), "t2");
+        activity.apply(&subagent("a1", SubagentStatus::Failed), "t3");
+        assert_eq!(activity.state(), SessionActivity::Working, "a2 still runs");
+        activity.apply(&subagent("a2", SubagentStatus::Stopped), "t4");
+        assert_eq!(activity.state(), SessionActivity::Waiting);
+    }
+
+    #[test]
+    fn a_follow_up_turn_after_a_subagent_ends_calls_for_the_user() {
+        let mut activity = Activity::new("t0");
+        activity.apply(&SessionEvent::TurnStarted, "t1");
+        activity.apply(&subagent("a1", SubagentStatus::Running), "t2");
+        activity.apply(&ended(TurnStop::Completed), "t3");
+        activity.apply(&subagent("a1", SubagentStatus::Completed), "t4");
+        activity.apply(&SessionEvent::TurnStarted, "t5");
+        assert_eq!(activity.apply(&ended(TurnStop::Completed), "t6"), Some(Attention::TurnFinished));
+    }
+
+    #[test]
+    fn requests_outrank_running_subagents_and_an_exit_clears_them() {
+        let mut activity = Activity::new("t0");
+        activity.apply(&subagent("a1", SubagentStatus::Running), "t1");
+        activity.apply(&SessionEvent::TurnStarted, "t2");
+        activity.apply(&permission("p1"), "t3");
+        assert_eq!(activity.state(), SessionActivity::NeedsApproval);
+        activity.apply(&SessionEvent::Exited { code: Some(0), requested: true }, "t4");
+        assert_eq!(activity.state(), SessionActivity::Waiting);
     }
 
     #[test]

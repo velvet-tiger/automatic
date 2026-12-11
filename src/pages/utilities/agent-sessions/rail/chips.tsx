@@ -1,0 +1,138 @@
+import type { ReactNode } from "react";
+import { AlertTriangle, BookMarked, Brain, GitBranch, NotebookPen, Settings2 } from "lucide-react";
+import {
+  attachedContexts,
+  attentionNotices,
+  featureStateLabel,
+  RAIL_CHIPS,
+  serversDot,
+  type RailChipId,
+} from "../../../../lib/contextRail";
+import type { RailValue } from "./RailContext";
+import { Dot } from "./ui";
+
+/**
+ * The chips this session can show now, in rail order, before the user's
+ * own choices. Sync health shows only when something needs the user. The
+ * feature chip needs the Build plugin. The dev servers chip needs the
+ * plugin and at least one configured server, and stays while a read of
+ * them fails, so the failure shows.
+ */
+export function availableChips(rail: RailValue): RailChipId[] {
+  return RAIL_CHIPS.map((c) => c.id).filter((id) => {
+    switch (id) {
+      case "sync":
+        return attentionNotices(rail.project.notices).length > 0;
+      case "feature":
+        return rail.buildOn;
+      case "servers":
+        return (
+          rail.serversOn &&
+          (rail.servers.status === "failed" || (rail.servers.status === "loaded" && rail.servers.value.length > 0))
+        );
+      default:
+        return true;
+    }
+  });
+}
+
+/** The chip's tone: warning and danger colour the whole chip. */
+export function chipTone(id: RailChipId, rail: RailValue): "plain" | "warn" | "bad" | "strong" {
+  if (id === "sync") {
+    return attentionNotices(rail.project.notices).some((n) => n.severity === "problem") ? "bad" : "warn";
+  }
+  if (id === "feature" && rail.feature) return "strong";
+  if (id === "servers" && rail.servers.status !== "loading" && rail.servers.error !== null) return "bad";
+  return "plain";
+}
+
+function Count({ children }: { children: ReactNode }) {
+  return <span className="text-[11px] text-text-muted tabular-nums">{children}</span>;
+}
+
+/** The inside of a chip: an icon, a short label and, where useful, a count. */
+export function ChipContent({ id, rail }: { id: RailChipId; rail: RailValue }) {
+  switch (id) {
+    case "sync": {
+      const items = attentionNotices(rail.project.notices);
+      const drift = items.some((n) => n.source.kind === "drift");
+      return (
+        <>
+          <AlertTriangle size={12} aria-hidden="true" />
+          {drift ? "Out of sync" : "Needs attention"}
+          {items.length > 1 && <Count>{items.length}</Count>}
+        </>
+      );
+    }
+    case "feature":
+      return rail.feature ? (
+        <>
+          <span className="max-w-[160px] truncate">{rail.feature.title}</span>
+          <span className="text-[11px] text-brand">{featureStateLabel(rail.feature.state)}</span>
+        </>
+      ) : (
+        <>Feature</>
+      );
+    case "contexts": {
+      const n = rail.project.project ? attachedContexts(rail.project.project).length : 0;
+      return (
+        <>
+          <BookMarked size={12} aria-hidden="true" />
+          Contexts
+          {n > 0 && <Count>{n}</Count>}
+        </>
+      );
+    }
+    case "notes": {
+      const n = rail.docs.status === "loaded" ? Object.keys(rail.docs.value).length : 0;
+      return (
+        <>
+          <NotebookPen size={12} aria-hidden="true" />
+          Notes
+          {n > 0 && <Count>{n}</Count>}
+        </>
+      );
+    }
+    case "memory": {
+      const n = rail.memories.status === "loaded" ? Object.keys(rail.memories.value).length : 0;
+      return (
+        <>
+          <Brain size={12} aria-hidden="true" />
+          Memory
+          {n > 0 && <Count>{n}</Count>}
+        </>
+      );
+    }
+    case "servers": {
+      const list = rail.servers.status === "loaded" ? rail.servers.value : [];
+      const failedRead = rail.servers.status !== "loading" && rail.servers.error !== null;
+      const dot = failedRead ? "failed" : serversDot(list);
+      const running = list.filter((s) => s.running).length;
+      return (
+        <>
+          <Dot tone={dot === "failed" ? "bad" : dot === "running" ? "good" : "idle"} />
+          Dev servers
+          {list.length > 0 && <Count>{running === list.length ? list.length : `${running}/${list.length}`}</Count>}
+        </>
+      );
+    }
+    case "git": {
+      const repo = rail.git.status === "loaded" ? rail.git.activity.repo : null;
+      const branch = repo?.branch ?? rail.worktree?.branch ?? "Git";
+      return (
+        <>
+          <GitBranch size={12} aria-hidden="true" />
+          <span className="max-w-[180px] truncate font-mono text-[11px]">{branch}</span>
+          {repo && repo.uncommitted_files > 0 && <Count>+{repo.uncommitted_files}</Count>}
+        </>
+      );
+    }
+    case "loadout":
+      return (
+        <>
+          <Settings2 size={12} aria-hidden="true" />
+          Loadout
+        </>
+      );
+  }
+}

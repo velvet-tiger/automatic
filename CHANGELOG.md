@@ -4,6 +4,50 @@ All notable changes to Automatic are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- The problems check warns when a project uses Junie and has commands. Junie reads every file in `.agents/`, outside `skills/`, as a sub-agent, so it lists each command as one.
+
+## [1.50.0] - 2026-12-10
+
+### Added
+
+- A Context Rail under the session title shows the project's features, contexts, memories, notes, git state and loadout. You can attach project docs, save a selection as a memory and act on features from it.
+- Running subagents show in the transcript with their activity, status, elapsed time and final reply, for Claude and Codex.
+- A session that an app restart stopped mid-turn offers a Restart turn button. The turn never restarts by itself.
+- Fenced code blocks in sessions are syntax-highlighted.
+- Settings > Appearance has a Typography section to choose the interface and monospace fonts.
+- Christmas and Christmas Light themes, available in December. Turning one on brings ten seconds of snow.
+
+### Fixed
+
+- A session stays Working while its subagents run, instead of moving to Waiting when the main turn ends. Claude's own follow-up turn after a background task now shows as Working and can be stopped.
+- A Codex subagent's commands and replies no longer show as the main agent's, and its end no longer ends the user's turn early.
+
+## [1.49.0] - 2026-12-10
+
+### Added
+
+- A Skills button on the session message box lists the project's skills and runs one in the session.
+- The open session has a right sidebar that shows the agent's plan and its context use.
+
+### Changed
+
+- One picker panel now sets the agent, model and effort for new chats and sessions. It has a model search and Cmd+1-9 shortcuts.
+- Session pickers use Automatic's own lists instead of native menus, with full keyboard support.
+- Question options in a session show one per line.
+- The End session button is gone. Archive and delete still end a running session first.
+- The Automatic service rule written into projects is about a fifth of its old size.
+
+### Fixed
+
+- A session no longer ends when the agent is slow to start reading its input, for example with several slow MCP servers.
+- A session whose agent CLI exited on its own resumes at the next app start. Repeated restarts show one notice in the transcript.
+- Archiving or deleting a session twice while it is stopping now waits for it instead of failing.
+- Skill names with spaces or control characters are refused before they run.
+- Resizing the window no longer flashes white in the dark theme.
+- Top bar buttons have a filled surface, so they line up with the search field and menus beside them.
+
 ## [1.48.1] - 2026-12-10
 
 ### Fixed

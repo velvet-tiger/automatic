@@ -1,7 +1,7 @@
 {
   "name": "automatic",
   "private": true,
-  "version": "1.48.1",
+  "version": "1.50.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -15,17 +15,18 @@
     "test:rust": "cd src-tauri && cargo test"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2",
+    "@tauri-apps/api": "^2.11.1",
     "@tauri-apps/plugin-dialog": "^2.7",
     "@tauri-apps/plugin-opener": "^2",
     "@tauri-apps/plugin-updater": "^2.10.0",
     "lucide-react": "^0.575.0",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "shiki": "^4.6.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.2.0",
-    "@tauri-apps/cli": "^2",
+    "@tauri-apps/cli": "^2.11.5",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.2",
     "@testing-library/user-event": "^14.6.1",

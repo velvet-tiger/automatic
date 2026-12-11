@@ -1,5 +1,12 @@
 @import "tailwindcss";
 
+/* Font stacks. Settings > Appearance overrides both on the root element
+   (src/lib/typography.ts). Keep these in step with the default entries there. */
+@theme {
+  --font-sans: Inter, Avenir, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+}
+
 @theme {
   --color-avatar-0: var(--avatar-0);
   --color-avatar-1: var(--avatar-1);
@@ -421,6 +428,125 @@
   --scrollbar-thumb-hover: #a8adb8;
 }
 
+/* Seasonal: offered in December only (see THEMES in src/lib/theme.ts). */
+[data-theme="christmas"] {
+  --icon-agent: var(--brand-hover);
+  --icon-skill: var(--success);
+  --icon-mcp: var(--warning);
+  --icon-file-template: var(--accent);
+  --icon-rule: var(--accent-hover);
+  --icon-command: var(--brand-light);
+
+  /* Avatar palette — cranberry, gold and pine */
+  --avatar-0: var(--brand);
+  --avatar-1: var(--accent);
+  --avatar-2: var(--brand-active);
+  --avatar-3: #15803d; /* holly */
+  --avatar-4: #a16207; /* dark gold */
+  --avatar-5: var(--surface-active);
+
+  --brand: #dc2626; /* Cranberry — white text 4.6:1 */
+  --brand-hover: #ef4444;
+  --brand-active: #b91c1c;
+  --brand-light: #fecaca;
+
+  --accent: #eab308; /* Gold */
+  --accent-hover: #facc15;
+  --accent-light: #fde047;
+  --accent-hover-light: #fef08a;
+
+  --bg-base: #0f2a1d; /* Pine */
+  --bg-sidebar: #0a1f15;
+  --bg-input: #1f4d36;
+  --bg-input-dark: #0f2a1d;
+
+  --surface: #173d2a;
+  --surface-hover: #1f4d36;
+  --surface-active: #2a5f44;
+
+  --border-strong: #2a5f44;
+
+  --text-base: #f8fafc; /* Snow — 14.7:1 on bg-base */
+  --text-muted: #a7c4b5; /* Frosted sage — 5.2:1 on bg-input */
+  --text-placeholder: #c8d6ce; /* 6.4:1 on bg-input */
+
+  --success: #4ade80;
+  --success-light: #86efac;
+  --success-active: #22c55e;
+  --warning: #facc15;
+  --warning-hover: #fde047;
+  --danger: #fb7185;
+  --danger-hover: #fda4af;
+
+  --health-synced: #4ade80;
+  --health-drifted: #facc15;
+  --health-checking: #2a5f44;
+
+  --scrollbar-thumb: #2a5f44;
+  --scrollbar-thumb-hover: #3a7556;
+
+  --snow: #ffffff;
+}
+
+[data-theme="christmas-light"] {
+  --icon-agent: var(--brand);
+  --icon-skill: var(--success);
+  --icon-mcp: var(--warning);
+  --icon-file-template: #15803d;
+  --icon-rule: var(--accent);
+  --icon-command: var(--brand-active);
+
+  /* Avatar palette — cranberry, pine and gold */
+  --avatar-0: var(--brand);
+  --avatar-1: #15803d; /* holly */
+  --avatar-2: var(--brand-active);
+  --avatar-3: #14532d; /* pine */
+  --avatar-4: #a16207; /* dark gold */
+  --avatar-5: #4b6358; /* sage */
+
+  --brand: #b91c1c; /* Cranberry — white text 6.5:1 */
+  --brand-hover: #dc2626;
+  --brand-active: #991b1b;
+  --brand-light: #fca5a5;
+
+  --accent: #ca8a04; /* Gold — use dark text on it */
+  --accent-hover: #eab308;
+  --accent-light: #fde047;
+  --accent-hover-light: #fef08a;
+
+  --bg-base: #fffdf7; /* Warm snow */
+  --bg-sidebar: #f3efe4;
+  --bg-input: #ffffff;
+  --bg-input-dark: #fffdf7;
+
+  --surface: #ffffff;
+  --surface-hover: #f7f3e8;
+  --surface-active: #e3eee6;
+
+  --border-strong: #d6d0c0;
+
+  --text-base: #14532d; /* Pine — 9.0:1 on bg-base */
+  --text-muted: #4b6358; /* Sage — 5.7:1 on bg-sidebar */
+  --text-placeholder: #5f7066; /* 5.1:1 on white bg-input */
+
+  --success: #15803d;
+  --success-light: #22c55e;
+  --success-active: #166534;
+  --warning: #a16207;
+  --warning-hover: #ca8a04;
+  --danger: #b91c1c;
+  --danger-hover: #dc2626;
+
+  --health-synced: #15803d;
+  --health-drifted: #ca8a04;
+  --health-checking: #e3eee6;
+
+  --scrollbar-thumb: #d6d0c0;
+  --scrollbar-thumb-hover: #bdb6a3;
+
+  --snow: #b8c7d9; /* Pale blue-grey: white flakes would vanish on snow white */
+}
+
 [data-theme="corporate-light"] {
   /* Health bar: luminance steps on a light background */
   --health-synced: #2a2a2a;   /* near-black — synced   */
@@ -616,7 +742,8 @@
 [data-theme="light"] .agent-icon,
 [data-theme="arctic-light"] .agent-icon,
 [data-theme="corporate-light"] .agent-icon,
-[data-theme="accessible"] .agent-icon {
+[data-theme="accessible"] .agent-icon,
+[data-theme="christmas-light"] .agent-icon {
   /* Light themes: force the icons to dark grey to match text-base */
   /* brightness(0) makes them black, opacity lightens them slightly to match dark slate/zinc */
   filter: brightness(0);
@@ -632,7 +759,7 @@
 }
 
 :root {
-  font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
+  font-family: var(--font-sans);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -649,7 +776,9 @@ body {
 [data-theme="light"] body,
 [data-theme="arctic-light"] body,
 [data-theme="corporate-light"] body,
-[data-theme="accessible"] body {
+[data-theme="accessible"] body,
+[data-theme="christmas"] body,
+[data-theme="christmas-light"] body {
   background-color: var(--bg-base);
   color: var(--text-base);
 }
@@ -801,6 +930,24 @@ body {
   --chart-hooks: #6250d6;
 }
 
+[data-theme="christmas"] {
+  --chart-skills: #7dd3fc;
+  --chart-rules: #4ade80;
+  --chart-mcp: #f87171;
+  --chart-agents: #facc15;
+  --chart-commands: #fda4af;
+  --chart-hooks: #e2e8f0;
+}
+
+[data-theme="christmas-light"] {
+  --chart-skills: #2a78d6;
+  --chart-rules: #15803d;
+  --chart-mcp: #b91c1c;
+  --chart-agents: #a86f00;
+  --chart-commands: #c9447a;
+  --chart-hooks: #4b6358;
+}
+
 [data-theme="synthwave-glow"] {
   --chart-skills: #7db8ff;
   --chart-rules: #4fe0ae;
@@ -827,4 +974,94 @@ body {
   --chart-agents: #6b6b6b;
   --chart-commands: #7a7a7a;
   --chart-hooks: #8a8a8a;
+}
+
+/* Syntax colours for code blocks (src/lib/codeHighlighter.ts). Dark themes
+   use the :root set. Each colour keeps 4.5:1 or better against --bg-input. */
+:root {
+  --shiki-foreground: var(--text-base);
+  --shiki-background: transparent;
+  --shiki-token-keyword: #ff7b9c;
+  --shiki-token-constant: #79c0ff;
+  --shiki-token-string: #a5d6a7;
+  --shiki-token-string-expression: #a5d6a7;
+  --shiki-token-comment: #8b949e;
+  --shiki-token-function: #d2a8ff;
+  --shiki-token-parameter: #ffb86c;
+  --shiki-token-punctuation: var(--text-muted);
+  --shiki-token-link: #79c0ff;
+  --shiki-token-inserted: #56d364;
+  --shiki-token-deleted: #ff7b72;
+  --shiki-token-changed: #e3b341;
+}
+
+[data-theme="light"],
+[data-theme="arctic-light"],
+[data-theme="corporate-light"],
+[data-theme="accessible"],
+[data-theme="christmas-light"] {
+  --shiki-token-keyword: #a3277d;
+  --shiki-token-constant: #0b5cad;
+  --shiki-token-string: #1f6f3a;
+  --shiki-token-string-expression: #1f6f3a;
+  --shiki-token-comment: #5f6b76;
+  --shiki-token-function: #6639ba;
+  --shiki-token-parameter: #9a4a00;
+  --shiki-token-link: #0b5cad;
+  --shiki-token-inserted: #116329;
+  --shiki-token-deleted: #b42318;
+  --shiki-token-changed: #8a5a00;
+}
+
+/* Christmas cards are green, so three dark syntax colours need lighter tones
+   to keep 4.5:1 against --bg-input #1f4d36. */
+[data-theme="christmas"] {
+  --shiki-token-keyword: #ffa3b8;
+  --shiki-token-comment: #b4c4bb;
+  --shiki-token-deleted: #ff9f9a;
+}
+
+/* Snowfall when a Christmas theme is turned on (src/components/Snowfall.tsx).
+   Fall uses transform and sway uses translate, so the two animations do not
+   overwrite each other. The whole layer fades out over the last second. */
+.snowfall {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  overflow: hidden;
+  pointer-events: none;
+  animation: snowfall-fade 10s linear forwards;
+}
+
+.snowfall__flake {
+  position: absolute;
+  top: 0;
+  border-radius: 9999px;
+  background: var(--snow, #ffffff);
+  box-shadow: 0 0 4px var(--snow, #ffffff);
+  transform: translateY(-12px);
+  animation-name: snowfall-fall, snowfall-sway;
+  animation-timing-function: linear, ease-in-out;
+  animation-iteration-count: 1, infinite;
+  animation-direction: normal, alternate;
+  animation-fill-mode: both, none;
+}
+
+@keyframes snowfall-fall {
+  from { transform: translateY(-12px); }
+  to { transform: translateY(calc(100vh + 12px)); }
+}
+
+@keyframes snowfall-sway {
+  from { translate: -10px 0; }
+  to { translate: 10px 0; }
+}
+
+@keyframes snowfall-fade {
+  0%, 90% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .snowfall { display: none; }
 }

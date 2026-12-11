@@ -9,6 +9,8 @@
 //! Only files the user offered can be attached: files dropped on the
 //! window or picked in the file dialog. [`OfferedFiles`] keeps those
 //! paths, so script in the page cannot attach a file the user never chose.
+//! The Context Rail can also offer a file from the project's docs, after
+//! the backend resolved it; such a file is resolved again when it is sent.
 //!
 //! Claude asks before it reads a file outside its project folder. Its
 //! protocol answers those requests by itself when the path is inside this
@@ -17,7 +19,7 @@
 //! Every function takes the root folder as a parameter, so tests run
 //! against a temporary folder.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -73,10 +75,15 @@ pub struct Attachment {
 }
 
 /// The files the user offered in this run of the app, by dropping them on
-/// the window or picking them in the file dialog. Held in Tauri state.
+/// the window or picking them in the file dialog, and the project files the
+/// Context Rail offered. Held in Tauri state.
 #[derive(Debug, Default)]
 pub struct OfferedFiles {
     paths: Mutex<HashSet<PathBuf>>,
+    /// Files the rail offered from a project's docs, each with the canonical
+    /// project folder it was resolved in. The folder can change after the
+    /// offer, so these are resolved again when the message is sent.
+    project_docs: Mutex<HashMap<PathBuf, PathBuf>>,
 }
 
 impl OfferedFiles {
@@ -85,10 +92,31 @@ impl OfferedFiles {
         self.paths.lock().unwrap().extend(paths);
     }
 
-    /// Refuses the first of `sources` the user did not offer.
+    /// Remember `path`, which the rail resolved inside `project_root`. It is
+    /// kept apart from user-offered files, so it is checked again with
+    /// [`recheck_project_docs`] before it is copied.
+    pub fn offer_project_doc(&self, path: PathBuf, project_root: PathBuf) {
+        self.project_docs.lock().unwrap().insert(path, project_root);
+    }
+
+    /// The project folder each of `sources` was offered from by the rail.
+    /// Sources the user offered themselves are left out.
+    pub fn project_doc_roots(&self, sources: &[String]) -> Vec<(String, PathBuf)> {
+        let docs = self.project_docs.lock().unwrap();
+        sources
+            .iter()
+            .filter_map(|s| docs.get(Path::new(s.as_str())).map(|root| (s.clone(), root.clone())))
+            .collect()
+    }
+
+    /// Refuses the first of `sources` the user or the rail did not offer.
     pub fn check(&self, sources: &[String]) -> Result<(), String> {
         let offered = self.paths.lock().unwrap();
-        match sources.iter().find(|s| !offered.contains(Path::new(s.as_str()))) {
+        let docs = self.project_docs.lock().unwrap();
+        match sources
+            .iter()
+            .find(|s| !offered.contains(Path::new(s.as_str())) && !docs.contains_key(Path::new(s.as_str())))
+        {
             Some(source) => Err(format!(
                 "Could not attach {}. Drop the file on the window or pick it with Attach.",
                 display_name(Path::new(source))
@@ -96,6 +124,28 @@ impl OfferedFiles {
             None => Ok(()),
         }
     }
+}
+
+/// Resolve each rail-offered file again in the project folder recorded with
+/// its offer, with the same rules as when it was offered: no link in any
+/// part of the path, and inside the canonical project folder. Refuses a file
+/// that no longer resolves to the same path, for example because a folder on
+/// its path was swapped for a link after the offer. Reads the file system.
+pub fn recheck_project_docs(docs: &[(String, PathBuf)]) -> Result<(), String> {
+    for (source, root) in docs {
+        let path = Path::new(source);
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|_| format!("Could not attach {}. It is no longer inside its project folder.", display_name(path)))?;
+        let relative = relative
+            .to_str()
+            .ok_or_else(|| format!("Could not attach {}. Its path is not valid text.", display_name(path)))?;
+        let resolved = crate::agent_sessions::rail::resolve_project_doc(root, relative)?;
+        if resolved != path {
+            return Err(format!("Could not attach {}. It changed after it was attached.", display_name(path)));
+        }
+    }
+    Ok(())
 }
 
 /// `<automatic dir>/agent-sessions/attachments`.
@@ -598,6 +648,46 @@ mod tests {
         big[0] = b'x';
         let plain = write(sources.path(), "big.dat", &big);
         assert!(copy_into_session(root.path(), SESSION, &[plain]).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_a_rail_file_whose_parent_folder_became_a_link_after_the_offer() {
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir_all(project.path().join("docs")).unwrap();
+        fs::write(project.path().join("docs/plan.md"), "plan").unwrap();
+        fs::write(outside.path().join("plan.md"), "secret").unwrap();
+        let root = fs::canonicalize(project.path()).unwrap();
+        let path = crate::agent_sessions::rail::resolve_project_doc(&root, "docs/plan.md").unwrap();
+        let source = path.to_string_lossy().into_owned();
+
+        let offered = OfferedFiles::default();
+        offered.offer_project_doc(path.clone(), root.clone());
+        offered.check(std::slice::from_ref(&source)).unwrap();
+        let docs = offered.project_doc_roots(std::slice::from_ref(&source));
+        assert_eq!(docs, vec![(source.clone(), root.clone())]);
+        recheck_project_docs(&docs).unwrap();
+
+        // The same path now leads through a link to a file outside the project.
+        fs::remove_dir_all(root.join("docs")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("docs")).unwrap();
+        let err = recheck_project_docs(&docs).unwrap_err();
+        assert!(err.contains("link"), "{}", err);
+    }
+
+    #[test]
+    fn a_rail_offer_is_not_a_user_offer() {
+        let offered = OfferedFiles::default();
+        offered.offer([PathBuf::from("/dropped/a.txt")]);
+        offered.offer_project_doc(PathBuf::from("/proj/docs/b.md"), PathBuf::from("/proj"));
+        let sources = vec!["/dropped/a.txt".to_string(), "/proj/docs/b.md".to_string()];
+        assert!(offered.check(&sources).is_ok());
+        // Only the rail's file is resolved again before sending.
+        assert_eq!(
+            offered.project_doc_roots(&sources),
+            vec![("/proj/docs/b.md".to_string(), PathBuf::from("/proj"))]
+        );
     }
 
     #[test]

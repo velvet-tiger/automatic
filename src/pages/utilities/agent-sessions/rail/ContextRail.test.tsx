@@ -1,0 +1,278 @@
+/**
+ * The Context Rail's chips: which show, the "more" menu that turns them on
+ * and off and holds the ones that do not fit, popovers, pinning, and the
+ * Sync health chip that shows only when something is wrong.
+ */
+import { invokeMock, resetInvokeMock } from "../../../../test/tauriMock";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { clearGitActivityCache } from "../../../workspace/projects/editor/useProjectGitActivity";
+import ContextRail from "./ContextRail";
+import { PinnedPanels } from "./RailPanel";
+import { mockRail, PROJECT_KEY, project, renderInRail } from "./railFixtures";
+
+/**
+ * Run `fn` with layout widths stubbed: measured chips, the bare and wide
+ * "more" button, and the row. The stubs are removed afterwards.
+ */
+async function withWidths(
+  widths: { chip: number; bare: number; wide: number; row: number },
+  fn: () => Promise<void>,
+): Promise<void> {
+  const offset = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
+  const client = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      if (this.dataset.measure) return widths.chip;
+      if (this.dataset.measureMore === "bare") return widths.bare;
+      if (this.dataset.measureMore === "wide") return widths.wide;
+      return 0;
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => widths.row });
+  try {
+    await fn();
+  } finally {
+    // Put back what the prototype had, or remove the stub so the inherited
+    // property shows through again.
+    if (offset) Object.defineProperty(HTMLElement.prototype, "offsetWidth", offset);
+    else Reflect.deleteProperty(HTMLElement.prototype, "offsetWidth");
+    if (client) Object.defineProperty(HTMLElement.prototype, "clientWidth", client);
+    else Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+  }
+}
+
+const calls = (command: string) => invokeMock.mock.calls.filter(([cmd]) => cmd === command);
+
+const chip = (id: string) => document.querySelector<HTMLButtonElement>(`nav [data-chip="${id}"]`);
+
+async function renderRail(...args: Parameters<typeof mockRail>) {
+  await mockRail(...args);
+  const spies = renderInRail(
+    <>
+      <ContextRail />
+      <PinnedPanels />
+    </>,
+  );
+  await screen.findByRole("navigation", { name: "Project context" });
+  await waitFor(() => expect(chip("loadout")).not.toBeNull());
+  return spies;
+}
+
+beforeEach(() => {
+  resetInvokeMock();
+  localStorage.clear();
+  clearGitActivityCache();
+});
+
+afterEach(() => {
+  localStorage.clear();
+});
+
+describe("ContextRail", () => {
+  it("hides Sync health while the project is in step", async () => {
+    await renderRail();
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("check_project_drift", { name: PROJECT_KEY }));
+    expect(chip("sync")).toBeNull();
+    expect(chip("contexts")).not.toBeNull();
+  });
+
+  it("shows Sync health when the files drifted", async () => {
+    await renderRail({
+      check_project_drift: JSON.stringify({
+        drifted: true,
+        agents: [{ agent_id: "claude", agent_label: "Claude Code", files: [{ path: "CLAUDE.md", reason: "modified" }] }],
+      }),
+    });
+    await waitFor(() => expect(chip("sync")).toHaveTextContent("Out of sync"));
+    fireEvent.click(chip("sync")!);
+    const panel = screen.getByRole("dialog", { name: "Sync health" });
+    expect(panel).toHaveTextContent("Agent files differ from the project");
+    expect(panel).toHaveTextContent("CLAUDE.md");
+    expect(panel).toHaveTextContent("A sync applies when you resume the session or start a new one.");
+  });
+
+  it("hides the Feature chip when the Build plugin is off", async () => {
+    await renderRail({ list_app_plugins: [{ id: "build", enabled: false }, { id: "dev-servers", enabled: true }] });
+    expect(chip("feature")).toBeNull();
+    expect(invokeMock.mock.calls.some(([cmd]) => cmd === "list_features")).toBe(false);
+  });
+
+  it("hides the Feature chip when the project does not use the Build tool", async () => {
+    await renderRail({ read_project: JSON.stringify(project({ tools: [] })) });
+    expect(chip("feature")).toBeNull();
+  });
+
+  it("shows the Dev servers chip only when servers are configured", async () => {
+    await renderRail();
+    expect(chip("servers")).toBeNull();
+  });
+
+  it("shows the Dev servers chip when a server is configured", async () => {
+    await renderRail({
+      list_dev_server_statuses: [
+        { id: "a", project: "App", name: "Vite", package_manager: "npm", script: "dev", subdirectory: "", running: true },
+      ],
+    });
+    await waitFor(() => expect(chip("servers")).toHaveTextContent("Dev servers1"));
+    expect(chip("servers")!.querySelector(".bg-success")).not.toBeNull();
+  });
+
+  it("hides the Dev servers chip when the plugin is off, even with servers", async () => {
+    await renderRail({
+      list_app_plugins: [{ id: "build", enabled: true }, { id: "dev-servers", enabled: false }],
+      list_dev_server_statuses: [
+        { id: "a", project: "App", name: "Vite", package_manager: "npm", script: "dev", subdirectory: "", running: true },
+      ],
+    });
+    expect(chip("servers")).toBeNull();
+    expect(calls("list_dev_server_statuses")).toEqual([]);
+  });
+
+  it("keeps the project on screen when a later read fails", async () => {
+    let fail = false;
+    await renderRail({
+      read_project: () => (fail ? Promise.reject("registry locked") : JSON.stringify(project())),
+    });
+    fail = true;
+    fireEvent.click(chip("memory")!);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not refresh the project");
+    expect(chip("contexts")).not.toBeNull();
+    expect(screen.queryByText(/Could not read the project/)).toBeNull();
+  });
+
+  it("shows the Dev servers chip with a red dot when a server failed", async () => {
+    await renderRail({
+      list_dev_server_statuses: [
+        { id: "a", project: "App", name: "Vite", package_manager: "npm", script: "dev", subdirectory: "", running: true },
+        { id: "b", project: "App", name: "Web", package_manager: "npm", script: "dev", subdirectory: "", running: false, exit_code: 1 },
+      ],
+    });
+    await waitFor(() => expect(chip("servers")).toHaveTextContent("Dev servers1/2"));
+    expect(chip("servers")!.querySelector(".bg-danger")).not.toBeNull();
+  });
+
+  it("keeps the Dev servers chip and shows the error when reading them fails", async () => {
+    await renderRail({ list_dev_server_statuses: () => Promise.reject("registry unreadable") });
+    await waitFor(() => expect(chip("servers")).not.toBeNull());
+    fireEvent.click(chip("servers")!);
+    expect(screen.getByRole("dialog", { name: "Dev servers" })).toHaveTextContent(
+      "Could not read the dev servers: registry unreadable",
+    );
+  });
+
+  it("counts only the contexts agents can read", async () => {
+    await renderRail({ read_project: JSON.stringify(project({ contexts: ["a", "b"], pending_contexts: ["b"] })) });
+    await waitFor(() => expect(chip("contexts")).toHaveTextContent("Contexts1"));
+  });
+
+  it("syncs from Sync health and says when the session picks it up", async () => {
+    let drifted = true;
+    await renderRail({
+      check_project_drift: () =>
+        JSON.stringify({
+          drifted,
+          agents: drifted ? [{ agent_id: "claude", agent_label: "Claude Code", files: [{ path: "CLAUDE.md", reason: "modified" }] }] : [],
+        }),
+      sync_project: () => {
+        drifted = false;
+        return "ok";
+      },
+    });
+    await waitFor(() => expect(chip("sync")).not.toBeNull());
+    fireEvent.click(chip("sync")!);
+    fireEvent.click(screen.getByRole("button", { name: "Sync now" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Synced. The session uses it when you resume it or start a new one.",
+    );
+    await waitFor(() => expect(chip("sync")).toBeNull());
+  });
+
+  it("reads a pinned panel back from storage", async () => {
+    localStorage.setItem("automatic.agentSessions.rail.pinnedPanels", JSON.stringify(["memory"]));
+    await renderRail();
+    expect(screen.getByRole("region", { name: "Memory" })).toBeInTheDocument();
+  });
+
+  it("reads the project again when a popover opens", async () => {
+    await renderRail();
+    await waitFor(() => expect(calls("get_project_memories")).toHaveLength(1));
+    fireEvent.click(chip("memory")!);
+    await waitFor(() => expect(calls("get_project_memories")).toHaveLength(2));
+  });
+
+  it("turns a chip off from the more menu and remembers it", async () => {
+    await renderRail();
+    fireEvent.click(screen.getByRole("button", { name: "Rail chips" }));
+    const menu = screen.getByRole("dialog", { name: "Rail chips" });
+    const memory = within(menu).getByRole("checkbox", { name: "Memory" });
+    expect(within(menu).getByRole("checkbox", { name: /Sync health/ })).toBeDisabled();
+
+    fireEvent.click(memory);
+    expect(chip("memory")).toBeNull();
+    expect(JSON.parse(localStorage.getItem("automatic.agentSessions.rail.hiddenChips")!)).toEqual(["memory"]);
+
+    fireEvent.click(memory);
+    expect(chip("memory")).not.toBeNull();
+  });
+
+  it("moves chips that do not fit into the more menu", async () => {
+    // Chips are 100px, the "⋯ N more" button 40px, in a 260px row:
+    // two chips fit (40 + 2 × 104 = 248).
+    await withWidths({ chip: 100, bare: 20, wide: 40, row: 260 }, async () => {
+      await mockRail({ read_project: JSON.stringify(project({ tools: [] })) });
+      renderInRail(<ContextRail />);
+      await waitFor(() => expect(screen.getByRole("button", { name: /more chips/ })).toBeInTheDocument());
+      const shown = Array.from(document.querySelectorAll("nav [data-chip]")).map((el) => el.getAttribute("data-chip"));
+      expect(shown).toEqual(["contexts", "notes"]);
+      const more = screen.getByRole("button", { name: /more chips/ });
+      expect(more).toHaveTextContent("⋯ 3 more");
+
+      fireEvent.click(more);
+      const hidden = within(screen.getByRole("list", { name: "Hidden for space" }));
+      fireEvent.click(hidden.getByRole("button", { name: "Open Agent loadout" }));
+      expect(screen.getByRole("dialog", { name: "Agent loadout" })).toBeInTheDocument();
+    });
+  });
+
+  it("shows every chip when they fit beside the bare more button", async () => {
+    // Two chips: 20 + 2 × 104 = 228 fits in 240, though 40 + 208 = 248 would not.
+    localStorage.setItem("automatic.agentSessions.rail.hiddenChips", JSON.stringify(["memory", "git", "loadout"]));
+    await withWidths({ chip: 100, bare: 20, wide: 40, row: 240 }, async () => {
+      await mockRail({ read_project: JSON.stringify(project({ tools: [] })) });
+      renderInRail(<ContextRail />);
+      await waitFor(() => expect(chip("notes")).not.toBeNull());
+      expect(chip("contexts")).not.toBeNull();
+      // The saved choice is read back: turned-off chips stay off.
+      expect(chip("memory")).toBeNull();
+      expect(screen.getByRole("button", { name: "Rail chips" })).toHaveTextContent("⋯");
+    });
+  });
+
+  it("pins a panel into the sidebar and remembers it", async () => {
+    const spies = await renderRail();
+    fireEvent.click(chip("loadout")!);
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Agent loadout" })).getByRole("button", { name: "Pin" }));
+    expect(spies.onPinned).toHaveBeenCalled();
+    expect(screen.queryByRole("dialog", { name: "Agent loadout" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Agent loadout" })).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem("automatic.agentSessions.rail.pinnedPanels")!)).toEqual(["loadout"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Unpin Agent loadout" }));
+    expect(screen.queryByRole("region", { name: "Agent loadout" })).toBeNull();
+  });
+
+  it("opens the project at the panel's tab", async () => {
+    const spies = await renderRail();
+    fireEvent.click(chip("contexts")!);
+    fireEvent.click(screen.getByRole("button", { name: "Open in project" }));
+    expect(spies.openProject).toHaveBeenCalledWith("contexts");
+  });
+
+  it("says when the project cannot be read", async () => {
+    await mockRail({ read_project: () => Promise.reject("no such project") });
+    renderInRail(<ContextRail />);
+    expect(await screen.findByText(/Could not read the project: no such project/)).toBeInTheDocument();
+  });
+});

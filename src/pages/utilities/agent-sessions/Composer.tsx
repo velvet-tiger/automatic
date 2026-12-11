@@ -1,5 +1,6 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
-import { ArrowUp, ChevronDown, FileText, Loader2, Paperclip, Square, X } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { ArrowUp, Check, ChevronDown, FileText, Loader2, Paperclip, Sparkles, Square, X } from "lucide-react";
+import { DropdownMenu } from "../../../components/DropdownMenu";
 import { pickAttachmentFiles } from "../../../lib/agentSessions";
 import type { ComposerAttachment } from "./attachments";
 
@@ -11,6 +12,7 @@ const MAX_INPUT_HEIGHT = 240;
  * send button, and a footer of pickers or labels below it. Enter sends and
  * Shift+Enter starts a new line. Attached files show as chips above the
  * text, and an Attach button opens a file picker when `onAttach` is set.
+ * A Skills button after it calls `onSkills`, when that is set.
  */
 export default function Composer({
   value,
@@ -26,6 +28,7 @@ export default function Composer({
   attachments = [],
   onAttach,
   onRemoveAttachment,
+  onSkills,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -48,6 +51,8 @@ export default function Composer({
   onAttach?: (paths: string[]) => void;
   /** Called when the user removes a chip. Shows its remove button. */
   onRemoveAttachment?: (path: string) => void;
+  /** Called when the user presses Skills. Shows the Skills button. */
+  onSkills?: () => void;
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const sendable = canSend && !busy && value.trim() !== "";
@@ -141,7 +146,7 @@ export default function Composer({
           </button>
         )}
       </div>
-      {(left || right || onAttach) && (
+      {(left || right || onAttach || onSkills) && (
         <div className="flex items-center gap-3 px-2.5 pb-2 text-[12px] text-text-muted">
           <div className="flex items-center gap-1 min-w-0">
             {onAttach && (
@@ -156,6 +161,18 @@ export default function Composer({
                 <Paperclip size={14} />
               </button>
             )}
+            {onSkills && (
+              <button
+                type="button"
+                onClick={onSkills}
+                disabled={disabled}
+                title="Run one of the project's skills"
+                className="flex items-center gap-1.5 h-7 px-1.5 shrink-0 rounded-md hover:bg-surface-hover hover:text-text-base transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Sparkles size={13} />
+                Skills
+              </button>
+            )}
             {left}
           </div>
           <div className="ml-auto flex items-center gap-1 min-w-0">{right}</div>
@@ -166,11 +183,16 @@ export default function Composer({
 }
 
 /**
- * A footer picker: an icon, the current value and a chevron. The value is
- * drawn as text, with a transparent select laid over the whole control. A
- * plain select takes the width of its longest option; this one takes the
- * width of the value it shows. `iconOnly` draws just the icon, and the
- * current value shows only in the menu.
+ * A footer picker: an icon, the current value and a chevron. Choosing the
+ * value opens an Automatic list, the same kind the other pickers use. The
+ * list opens above or below the picker and checks the current choice.
+ * `iconOnly` draws just the icon, and the current value shows only in the
+ * list. `align="end"` lines the list up with the picker's right edge, which
+ * keeps it inside the box for pickers at the right of the footer.
+ *
+ * Enter, Space or Arrow Down opens the list with the current choice focused.
+ * Arrow keys, Home and End move between choices. Enter or Space picks one.
+ * Escape closes the list and returns focus to the picker.
  */
 export function FooterSelect<T extends string>({
   label,
@@ -182,6 +204,7 @@ export function FooterSelect<T extends string>({
   iconOnly = false,
   display,
   className = "",
+  align = "start",
 }: {
   /** Accessible name, such as "Project". Also the tooltip when `iconOnly`. */
   label: string;
@@ -193,44 +216,163 @@ export function FooterSelect<T extends string>({
   /** Show only the icon. Needs `icon`. */
   iconOnly?: boolean;
   /** The text shown for the current value, when shorter than its option
-   * label. The menu still shows the option labels. */
+   * label. The list still shows the option labels. */
   display?: string;
   /** Extra classes, such as a text colour. */
   className?: string;
+  /** The edge of the picker the list lines up with. */
+  align?: "start" | "end";
 }) {
+  const [open, setOpen] = useState(false);
+  const isOpen = open && !disabled;
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const valueId = useId();
   const current = display ?? options.find((o) => o.value === value)?.label ?? value;
+
+  // A press outside must close the list even when nothing has focus. Safari
+  // does not focus a button on click, so a focus check would miss the press.
+  useEffect(() => {
+    if (!isOpen) return;
+    const closeOnOutsidePress = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", closeOnOutsidePress);
+    return () => document.removeEventListener("mousedown", closeOnOutsidePress);
+  }, [isOpen]);
+
+  // Focus the current choice when the list opens, so arrow keys work at once.
+  useEffect(() => {
+    if (!isOpen || !listRef.current) return;
+    const selected = listRef.current.querySelector<HTMLElement>('[aria-selected="true"]');
+    (selected ?? listRef.current.querySelector<HTMLElement>('[role="option"]'))?.focus();
+  }, [isOpen]);
+
+  const close = (returnFocus: boolean) => {
+    setOpen(false);
+    if (returnFocus) triggerRef.current?.focus();
+  };
+
+  const pick = (next: T) => {
+    close(true);
+    if (next !== value) onChange(next);
+  };
+
+  const onTriggerKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
+    if (!isOpen && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      setOpen(true);
+    }
+  };
+
+  const onListKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape") {
+      // Stop here, so an enclosing dialog does not also close.
+      e.preventDefault();
+      e.stopPropagation();
+      close(true);
+      return;
+    }
+    if (e.key === "Tab") {
+      close(false);
+      return;
+    }
+    const items = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[role="option"]') ?? []);
+    const next = nextOptionIndex(e.key, items.findIndex((item) => item === e.target), items.length);
+    if (next === null) return;
+    e.preventDefault();
+    items[next]?.focus();
+  };
+
   return (
-    <label
-      title={iconOnly ? label : undefined}
-      className={`relative flex items-center gap-1.5 px-1.5 py-1 rounded-md hover:bg-surface-hover hover:text-text-base focus-within:bg-surface-hover focus-within:text-text-base transition-colors min-w-0 ${className}`}
-    >
-      {icon}
-      {!iconOnly && (
-        <>
-          <span className="truncate" aria-hidden="true">
-            {current}
-          </span>
-          <ChevronDown size={12} className="shrink-0" aria-hidden="true" />
-        </>
-      )}
-      <select
+    <div ref={rootRef} className={`relative min-w-0 ${className}`}>
+      <button
+        ref={triggerRef}
+        type="button"
         aria-label={label}
-        value={value}
+        aria-haspopup="listbox"
+        aria-expanded={isOpen}
+        aria-describedby={iconOnly ? undefined : valueId}
+        title={iconOnly ? label : undefined}
         disabled={disabled}
-        onChange={(e) => {
-          const picked = options.find((o) => o.value === e.target.value);
-          if (picked) onChange(picked.value);
-        }}
-        className="absolute inset-0 w-full h-full opacity-0 appearance-none cursor-pointer disabled:cursor-default"
+        onClick={() => setOpen((v) => !v)}
+        onKeyDown={onTriggerKeyDown}
+        className={`flex max-w-full min-w-0 items-center gap-1.5 px-1.5 py-1 rounded-md cursor-pointer transition-colors hover:bg-surface-hover hover:text-text-base focus-visible:bg-surface-hover focus-visible:text-text-base disabled:cursor-default ${
+          isOpen ? "bg-surface-hover text-text-base" : ""
+        }`}
       >
-        {options.map((o) => (
-          <option key={o.value} value={o.value}>
-            {o.label}
-          </option>
-        ))}
-      </select>
-    </label>
+        {icon}
+        {!iconOnly && (
+          <>
+            <span id={valueId} className="truncate">
+              {current}
+            </span>
+            <ChevronDown
+              size={12}
+              className={`shrink-0 transition-transform ${isOpen ? "rotate-180" : ""}`}
+              aria-hidden="true"
+            />
+          </>
+        )}
+      </button>
+      {isOpen && (
+        <DropdownMenu
+          className={`absolute ${align === "end" ? "right-0" : "left-0"} z-50 min-w-44 max-w-72 max-h-72 overflow-y-auto py-1 rounded-md bg-bg-input border border-border-strong/40 shadow-lg custom-scrollbar`}
+        >
+          <div ref={listRef} role="listbox" aria-label={label} onKeyDown={onListKeyDown} className="flex flex-col">
+            {options.map((o) => {
+              const selected = o.value === value;
+              return (
+                <button
+                  key={o.value}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  tabIndex={-1}
+                  title={o.label}
+                  onClick={() => pick(o.value)}
+                  className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] transition-colors focus:outline-none ${
+                    selected
+                      ? "text-text-base bg-bg-sidebar"
+                      : "text-text-muted hover:bg-bg-sidebar hover:text-text-base focus:bg-bg-sidebar focus:text-text-base"
+                  }`}
+                >
+                  <Check
+                    size={11}
+                    className={`shrink-0 ${selected ? "opacity-100 text-brand" : "opacity-0"}`}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{o.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </DropdownMenu>
+      )}
+    </div>
   );
+}
+
+/**
+ * The index of the list choice that `key` moves focus to. `current` is the
+ * focused choice's index, or -1 when none has focus. Returns null when `key`
+ * does not move focus.
+ */
+export function nextOptionIndex(key: string, current: number, count: number): number | null {
+  if (count === 0) return null;
+  switch (key) {
+    case "ArrowDown":
+      return Math.min(current + 1, count - 1);
+    case "ArrowUp":
+      return Math.max(current - 1, 0);
+    case "Home":
+      return 0;
+    case "End":
+      return count - 1;
+    default:
+      return null;
+  }
 }
 
 /** A fixed footer value, for a session whose project and agent are set. */
