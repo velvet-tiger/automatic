@@ -216,12 +216,21 @@ fn parse_shortstat(stat: &str) -> (u64, u64) {
 // ── Agent config paths ────────────────────────────────────────────────────────
 
 /// Pathspecs for the files Automatic writes for this project, relative to
-/// the project folder.
+/// the project folder. `literal` magic stops a name from being read as a glob
+/// or as further pathspec magic.
+fn agent_config_pathspecs(project_dir: &Path, project: &Project) -> Vec<String> {
+    agent_config_paths(project_dir, project)
+        .into_iter()
+        .map(|rel| format!(":(literal){rel}"))
+        .collect()
+}
+
+/// The files and folders Automatic writes for this project, relative to the
+/// project folder with `/` separators, sorted.
 ///
 /// The same ownership the managed `.gitignore` block uses, so the two never
-/// disagree about which files are Automatic's. `literal` magic stops a name
-/// from being read as a glob or as further pathspec magic.
-fn agent_config_pathspecs(project_dir: &Path, project: &Project) -> Vec<String> {
+/// disagree about which files are Automatic's.
+pub(crate) fn agent_config_paths(project_dir: &Path, project: &Project) -> Vec<String> {
     let mut rel_paths: Vec<String> = vec![
         ".automatic.json".to_string(),
         ".automatic".to_string(),
@@ -240,13 +249,10 @@ fn agent_config_pathspecs(project_dir: &Path, project: &Project) -> Vec<String> 
     rel_paths.sort();
     rel_paths.dedup();
     rel_paths
-        .into_iter()
-        .map(|rel| format!(":(literal){rel}"))
-        .collect()
 }
 
 /// `path` relative to `root`, with `/` separators as git expects.
-fn relative_slash_path(root: &Path, path: &Path) -> Option<String> {
+pub(crate) fn relative_slash_path(root: &Path, path: &Path) -> Option<String> {
     let rel = path.strip_prefix(root).ok()?;
     let parts: Vec<&str> = rel
         .components()

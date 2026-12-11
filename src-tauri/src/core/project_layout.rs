@@ -86,6 +86,7 @@ const PROFILE_RECORD_FIELD: &str = "profile_contributions";
 const TRANSIENT_FIELDS: &[&str] = &[
     "directory_missing",
     "local_awaiting_confirmation",
+    "local_auto_commit",
     "local_confirmed_contexts",
     "local_confirmed_groups",
     "local_departed_groups",

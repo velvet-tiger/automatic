@@ -137,14 +137,36 @@ pub fn sync_project_without_autodetect(project: &mut Project) -> Result<Vec<Stri
     }
     crate::core::ensure_project_writable(project)?;
 
+    // Read git status before anything is written, so a commit of this
+    // sync's changes leaves out the user's own (see `core::auto_commit`).
+    let auto_commit = crate::core::auto_commit::before_sync(project);
+
     // Ensure the project config is written to the project directory
     if let Ok(proj_str) = serde_json::to_string_pretty(project) {
         let _ = crate::core::save_project(crate::core::project_ident(project), &proj_str);
     }
 
     let written = sync_to_directory_inner(project, true)?;
+    let mut changed = written.clone();
+    changed.extend(instruction_file_paths(project));
+    crate::core::auto_commit::after_sync(project, auto_commit, &changed);
     super::worktrees::sync_project_worktrees(project);
     Ok(written)
+}
+
+/// The instruction files sync keeps for `project`, as absolute paths. Sync
+/// can create or rewrite one without listing it in its written files, so a
+/// commit after the sync names them too.
+fn instruction_file_paths(project: &Project) -> Vec<String> {
+    let dir = PathBuf::from(&project.directory);
+    let effective_dir = match project.mode {
+        ProjectMode::Silent => dir.join(".automatic").join("silent"),
+        ProjectMode::Normal => dir,
+    };
+    instruction_targets(project)
+        .into_iter()
+        .map(|target| effective_dir.join(target.filename).display().to_string())
+        .collect()
 }
 
 /// Write a project's configuration to its directory **without** updating the

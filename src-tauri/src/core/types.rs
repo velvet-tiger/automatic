@@ -520,6 +520,13 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "is_false")]
     pub local_writable_folders_notice_hidden: bool,
 
+    /// Whether a sync of this checkout commits the files it changed. `None`
+    /// follows `Settings::auto_commit_default`. Stored only in the registry
+    /// pointer, so a repository cannot turn it on. Change it with
+    /// `set_project_auto_commit`; `save_project` keeps the stored value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_auto_commit: Option<bool>,
+
     /// Set when an agent registered this project over MCP, until the user keeps
     /// it in the app. Until then agents cannot read its contexts or project
     /// details, and it is nobody's peer, or an agent could make any folder a

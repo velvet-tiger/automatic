@@ -77,6 +77,14 @@ pub enum ActivityEvent {
     FeatureStateChanged,
     /// A feature was permanently deleted.
     FeatureDeleted,
+    /// Automatic committed the files a sync changed. The detail is the
+    /// commit message.
+    AutoCommitted,
+    /// A sync changed files but Automatic did not commit them, for a reason
+    /// the detail gives, such as a merge in progress.
+    AutoCommitSkipped,
+    /// Committing the files a sync changed failed. The sync itself succeeded.
+    AutoCommitFailed,
 }
 
 impl ActivityEvent {
@@ -98,6 +106,9 @@ impl ActivityEvent {
             Self::FeatureUpdated => "feature_updated",
             Self::FeatureStateChanged => "feature_state_changed",
             Self::FeatureDeleted => "feature_deleted",
+            Self::AutoCommitted => "auto_committed",
+            Self::AutoCommitSkipped => "auto_commit_skipped",
+            Self::AutoCommitFailed => "auto_commit_failed",
         }
     }
 }

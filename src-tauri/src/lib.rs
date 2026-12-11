@@ -332,6 +332,7 @@ pub fn run() {
             import_existing_project,
             preview_project_library_use,
             set_project_read_only,
+            set_project_auto_commit,
             delete_project_config,
             rename_project,
             delete_project,

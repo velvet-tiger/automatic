@@ -205,7 +205,12 @@ describe("mergeContexts", () => {
 describe("withCheckoutDecisions", () => {
   it("takes the decisions and keeps the held edits", () => {
     const held = { description: "unsaved", pending_profiles: ["old"], local_confirmed_groups: [] };
-    const fresh = { description: "stored", local_confirmed_groups: ["team"], local_writable_folders: ["/Users/me/docs"] };
+    const fresh = {
+      description: "stored",
+      local_confirmed_groups: ["team"],
+      local_writable_folders: ["/Users/me/docs"],
+      local_auto_commit: true,
+    };
 
     expect(withCheckoutDecisions(held, fresh)).toEqual({
       description: "unsaved",
@@ -222,6 +227,7 @@ describe("withCheckoutDecisions", () => {
       local_awaiting_confirmation: false,
       local_writable_folders: ["/Users/me/docs"],
       local_writable_folders_notice_hidden: false,
+      local_auto_commit: true,
       local_confirmed_project_servers_id: undefined,
       local_ignored_project_servers_id: undefined,
       pending_project_mcp_servers: [],

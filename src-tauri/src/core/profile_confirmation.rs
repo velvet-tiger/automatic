@@ -32,6 +32,7 @@ const IGNORED_CONTEXTS_FIELD: &str = "local_ignored_contexts";
 const AWAITING_FIELD: &str = "local_awaiting_confirmation";
 const WRITABLE_FOLDERS_FIELD: &str = "local_writable_folders";
 const WRITABLE_NOTICE_FIELD: &str = "local_writable_folders_notice_hidden";
+const AUTO_COMMIT_FIELD: &str = "local_auto_commit";
 const PROJECT_SERVERS_FIELD: &str = "local_confirmed_project_servers_id";
 const IGNORED_PROJECT_SERVERS_FIELD: &str = "local_ignored_project_servers_id";
 const MIGRATION_MARKER: &str = "profiles_confirmed_migrated";
@@ -50,6 +51,7 @@ pub(crate) struct ProfileDecisions {
     awaiting_confirmation: bool,
     writable_folders: Vec<String>,
     writable_notice_hidden: bool,
+    auto_commit: Option<bool>,
     project_servers_id: Option<String>,
     ignored_project_servers_id: Option<String>,
 }
@@ -73,6 +75,7 @@ impl ProfileDecisions {
                 .get(WRITABLE_NOTICE_FIELD)
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
+            auto_commit: pointer.get(AUTO_COMMIT_FIELD).and_then(|v| v.as_bool()),
             project_servers_id: pointer_id(pointer, PROJECT_SERVERS_FIELD),
             ignored_project_servers_id: pointer_id(pointer, IGNORED_PROJECT_SERVERS_FIELD),
         }
@@ -103,6 +106,7 @@ impl ProfileDecisions {
             awaiting_confirmation: project.local_awaiting_confirmation,
             writable_folders: project.local_writable_folders.clone(),
             writable_notice_hidden: project.local_writable_folders_notice_hidden,
+            auto_commit: project.local_auto_commit,
             project_servers_id: project.local_confirmed_project_servers_id.clone(),
             ignored_project_servers_id: project.local_ignored_project_servers_id.clone(),
         }
@@ -119,6 +123,7 @@ impl ProfileDecisions {
         project.local_awaiting_confirmation = self.awaiting_confirmation;
         project.local_writable_folders = self.writable_folders;
         project.local_writable_folders_notice_hidden = self.writable_notice_hidden;
+        project.local_auto_commit = self.auto_commit;
         project.local_confirmed_project_servers_id = self.project_servers_id;
         project.local_ignored_project_servers_id = self.ignored_project_servers_id;
     }
@@ -148,6 +153,14 @@ impl ProfileDecisions {
                 map.insert(field.into(), true.into());
             } else {
                 map.remove(field);
+            }
+        }
+        match self.auto_commit {
+            Some(on) => {
+                map.insert(AUTO_COMMIT_FIELD.into(), on.into());
+            }
+            None => {
+                map.remove(AUTO_COMMIT_FIELD);
             }
         }
         for (field, id) in [
@@ -666,6 +679,24 @@ pub(crate) fn store_project_writable_folders(ident: &str, folders: &[String]) ->
 /// hold this checkout's folders. Writes only the registry pointer.
 pub fn set_writable_folders_notice_hidden(ident: &str, hidden: bool) -> Result<(), String> {
     edit_decisions(ident, |decisions| decisions.writable_notice_hidden = hidden)
+}
+
+/// Choose whether a sync of the project with identifier `ident` commits the
+/// files it changed. `None` follows the global default. Writes only the
+/// registry pointer, so it works while the project is read-only.
+pub fn set_project_auto_commit(ident: &str, auto_commit: Option<bool>) -> Result<(), String> {
+    edit_decisions(ident, |decisions| decisions.auto_commit = auto_commit)
+}
+
+/// Whether a sync of `project` commits the files it changed, as its registry
+/// pointer stores it. The pointer is read afresh, because `project` may come
+/// from an editor that loaded it earlier. A project with no entry yet keeps
+/// its own value. `None` follows the global default.
+pub(crate) fn stored_auto_commit(project: &Project) -> Result<Option<bool>, String> {
+    match resolve_registry_entry(project_ident(project))? {
+        Some(entry) => Ok(ProfileDecisions::of_entry(&entry).auto_commit),
+        None => Ok(project.local_auto_commit),
+    }
 }
 
 /// Whether the registry entry's checkout joined `group` on this machine. An

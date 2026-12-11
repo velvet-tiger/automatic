@@ -658,6 +658,15 @@ pub fn inspect_project_directory(directory: &str) -> Result<core::DirectoryStatu
     core::inspect_project_directory(directory)
 }
 
+/// Choose whether a sync of this project commits the files it changed, on
+/// this machine. `None` follows the global "Commit Automatic's changes"
+/// setting. Edits only the registry pointer, never the project folder.
+#[tauri::command]
+pub fn set_project_auto_commit(name: &str, auto_commit: Option<bool>) -> Result<(), String> {
+    let ident = core::canonical_project_ident(name)?;
+    core::set_project_auto_commit(&ident, auto_commit)
+}
+
 /// Turn read-only mode on or off for a project on this machine. Edits only
 /// the registry pointer, never the project folder, so it works while the
 /// project is read-only.

@@ -3,6 +3,8 @@ import { mockInvoke, resetInvokeMock } from "../../../../../test/tauriMock";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { SettingsPanel } from "./SettingsPanel";
 import type { Project } from "../../types";
+import { choose, shownText } from "../../../../../test/footerPickers";
+import { invokeMock } from "../../../../../test/tauriMock";
 
 function project(overrides: Partial<Project> = {}): Project {
   return {
@@ -123,5 +125,56 @@ describe("SettingsPanel rules folder setting", () => {
     renderPanel({ project: project({ local_read_only: true }) });
     const on = (await screen.findByRole("radio", { name: "On" })) as HTMLButtonElement;
     expect(on.disabled).toBe(true);
+  });
+});
+
+describe("SettingsPanel commit setting", () => {
+  const PICKER = "Commit Automatic's changes";
+
+  beforeEach(() => {
+    resetInvokeMock();
+    mockInvoke({ read_settings: { auto_commit_default: true } });
+  });
+
+  function renderForCheckout(overrides: Partial<Project> = {}) {
+    const onCheckoutChanged = vi.fn().mockResolvedValue(undefined);
+    const props = renderPanel({ project: project(overrides), projectKey: "app-key", onCheckoutChanged });
+    return { ...props, onCheckoutChanged };
+  }
+
+  function commitSettingCalls() {
+    return invokeMock.mock.calls.filter(([cmd]) => cmd === "set_project_auto_commit");
+  }
+
+  it("follows the global setting while the project has no choice", async () => {
+    renderForCheckout();
+    await waitFor(() => expect(shownText(PICKER)).toBe("Follow global setting (On)"));
+  });
+
+  it("shows the project's own choice", () => {
+    renderForCheckout({ local_auto_commit: false });
+    expect(shownText(PICKER)).toBe("Off");
+  });
+
+  it("saves a choice through its own command, not a project save", async () => {
+    const props = renderForCheckout();
+    await choose(PICKER, "Off");
+    await waitFor(() => expect(props.onCheckoutChanged).toHaveBeenCalled());
+    expect(commitSettingCalls()).toEqual([["set_project_auto_commit", { name: "app-key", autoCommit: false }]]);
+    expect(props.setProject).not.toHaveBeenCalled();
+    expect(props.setDirty).not.toHaveBeenCalled();
+  });
+
+  it("clears the choice to follow the global setting again", async () => {
+    renderForCheckout({ local_auto_commit: true });
+    await choose(PICKER, /Follow global setting/);
+    await waitFor(() =>
+      expect(commitSettingCalls()).toEqual([["set_project_auto_commit", { name: "app-key", autoCommit: null }]]),
+    );
+  });
+
+  it("is not shown while the project is being created", () => {
+    renderPanel();
+    expect(screen.queryByRole("button", { name: PICKER })).toBeNull();
   });
 });

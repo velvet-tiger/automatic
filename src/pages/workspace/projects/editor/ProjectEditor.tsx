@@ -2454,6 +2454,7 @@ export function ProjectEditor({
         local_awaiting_confirmation: parsed.local_awaiting_confirmation === true,
         local_writable_folders: parsed.local_writable_folders || [],
         local_writable_folders_notice_hidden: parsed.local_writable_folders_notice_hidden === true,
+        local_auto_commit: typeof parsed.local_auto_commit === "boolean" ? parsed.local_auto_commit : null,
         read_only_owner: typeof parsed.read_only_owner === "string" ? parsed.read_only_owner : undefined,
         directory_missing: parsed.directory_missing === true,
       };

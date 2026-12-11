@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Copy, Layers, Lock } from "lucide-react";
+import { AutoCommitProjectSetting } from "../../../../../components/AutoCommitSetting";
 import { RulesFolderProjectSetting } from "../../../../../components/RulesFolderSetting";
 import type { Project } from "../../types";
 import { SettingSwitch } from "../SettingSwitch";
@@ -54,15 +55,23 @@ export function SettingsPanel({
   const [readOnlyBusy, setReadOnlyBusy] = useState(false);
   // The global rules folder default, so "Use default" can say what it means.
   const [rulesFolderDefault, setRulesFolderDefault] = useState<boolean | null>(null);
+  // The global commit default, so "Follow global setting" can say what it means.
+  const [autoCommitDefault, setAutoCommitDefault] = useState<boolean | null>(null);
+  const [autoCommitBusy, setAutoCommitBusy] = useState(false);
+  const [autoCommitError, setAutoCommitError] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
       try {
-        const settings = await invoke<{ rules_folder_default?: boolean } | undefined>("read_settings");
-        if (!cancelled) setRulesFolderDefault(settings?.rules_folder_default === true);
+        const settings = await invoke<
+          { rules_folder_default?: boolean; auto_commit_default?: boolean } | undefined
+        >("read_settings");
+        if (cancelled) return;
+        setRulesFolderDefault(settings?.rules_folder_default === true);
+        setAutoCommitDefault(settings?.auto_commit_default === true);
       } catch (e: unknown) {
-        // The choice still works; only the "Use default" label lacks its state.
-        console.error("Failed to read the rules folder default", e);
+        // The choices still work; only the default labels lack their state.
+        console.error("Failed to read the project setting defaults", e);
       }
     };
     void load();
@@ -70,6 +79,20 @@ export function SettingsPanel({
       cancelled = true;
     };
   }, []);
+
+  const changeAutoCommit = async (value: boolean | null) => {
+    if (!projectKey || !onCheckoutChanged) return;
+    setAutoCommitBusy(true);
+    setAutoCommitError(null);
+    try {
+      await invoke("set_project_auto_commit", { name: projectKey, autoCommit: value });
+      await onCheckoutChanged();
+    } catch (e: unknown) {
+      setAutoCommitError(`Automatic could not save this setting. ${String(e)}`);
+    } finally {
+      setAutoCommitBusy(false);
+    }
+  };
 
   const toggleReadOnly = async () => {
     setReadOnlyBusy(true);
@@ -259,6 +282,18 @@ export function SettingsPanel({
             setDirty(true);
           }}
         />
+
+        {projectKey && onCheckoutChanged && (
+          <div className="space-y-2">
+            <AutoCommitProjectSetting
+              value={project.local_auto_commit}
+              globalDefault={autoCommitDefault}
+              disabled={autoCommitBusy}
+              onChange={(value) => void changeAutoCommit(value)}
+            />
+            {autoCommitError && <p className="text-[11px] text-danger">{autoCommitError}</p>}
+          </div>
+        )}
 
         {projectKey && onCheckoutChanged && (
           <WritableFoldersCard
