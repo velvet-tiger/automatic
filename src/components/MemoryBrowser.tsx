@@ -15,6 +15,7 @@ import {
   SortDesc,
   Plus,
   Brain,
+  Sparkles,
 } from "lucide-react";
 
 // ── Types ───────────────────────────────────────────────────────────────────
@@ -261,6 +262,11 @@ interface MemoryBrowserProps {
   loading: boolean;
   onRefresh: () => Promise<void>;
   onError: (msg: string) => void;
+  /**
+   * Opens an agent session that tidies these memories. Omitted where no
+   * session can run, which hides the button.
+   */
+  onTidy?: () => void;
 }
 
 export function MemoryBrowser({
@@ -269,6 +275,7 @@ export function MemoryBrowser({
   loading,
   onRefresh,
   onError,
+  onTidy,
 }: MemoryBrowserProps) {
   // ── Local state ──────────────────────────────────────────────────────────
   const [query, setQuery] = useState("");
@@ -469,6 +476,15 @@ export function MemoryBrowser({
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
+          {onTidy && (
+            <button
+              onClick={onTidy}
+              title="Open a new agent session that merges, rewrites and removes memories. It asks before it changes anything."
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-bg-input hover:bg-bg-sidebar text-text-base rounded text-[12px] font-medium border border-border-strong/40 transition-colors"
+            >
+              <Sparkles size={12} /> Tidy with a session
+            </button>
+          )}
           <button
             onClick={() => setShowAddModal(true)}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-brand hover:bg-brand-hover text-white rounded text-[12px] font-medium transition-colors"

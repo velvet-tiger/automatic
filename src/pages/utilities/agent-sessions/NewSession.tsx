@@ -46,6 +46,7 @@ import ModeSelect from "./ModeSelect";
 import { skillInvocation } from "./skills";
 import SkillsModal from "./SkillsModal";
 import { useFileDrop } from "./useFileDrop";
+import type { SessionDraft } from "./AgentSessionsProvider";
 
 /** Where a new session runs: the project folder, or a new git worktree of it. */
 type Where = "project" | "worktree";
@@ -100,11 +101,17 @@ export interface ProjectOption {
  * Skills lists the project's skills. Running one starts the session the
  * same way Send does, with the skill as the first message and the text
  * typed so far as its input.
+ *
+ * A `draft` made elsewhere in the app, such as the Memory tab's tidy-up,
+ * picks its project and replaces the message box text. Nothing is sent
+ * until the user presses Send. `onDraftUsed` is called once it is applied.
  */
 export default function NewSession({
   agents,
   projects,
   preferredProject,
+  draft = null,
+  onDraftUsed,
   onRecheck,
   onStarted,
 }: {
@@ -112,6 +119,9 @@ export default function NewSession({
   projects: ProjectOption[];
   /** The project the session list is filtered to, or null. */
   preferredProject: string | null;
+  /** A first message written for the user, or null. */
+  draft?: SessionDraft | null;
+  onDraftUsed?: () => void;
   onRecheck: () => Promise<void>;
   /** The session started. `sendError` says why its first message failed, if it did. */
   onStarted: (sessionId: string, sendError: string | null) => void;
@@ -155,6 +165,17 @@ export default function NewSession({
   useEffect(() => {
     if (preferredProject !== null) setProject(preferredProject);
   }, [preferredProject]);
+
+  // Keyed on the draft id: a new draft applies once, even if its text repeats.
+  const draftId = draft?.id ?? null;
+  useEffect(() => {
+    if (draft === null) return;
+    setProject(draft.project);
+    setWorktree(null);
+    setText(draft.text);
+    onDraftUsed?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `draft` changes only with its id
+  }, [draftId]);
 
   useEffect(() => {
     if (models[agent] !== undefined) return;

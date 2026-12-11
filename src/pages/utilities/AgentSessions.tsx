@@ -49,6 +49,8 @@ export default function AgentSessions({
     projectName,
     projectDirectory,
     projectFilter,
+    draft,
+    clearDraft,
     setArchived,
   } = useAgentSessions();
 
@@ -150,6 +152,8 @@ export default function AgentSessions({
             agents={agents}
             projects={projects}
             preferredProject={projectFilter}
+            draft={draft}
+            onDraftUsed={clearDraft}
             onRecheck={refreshAgents}
             onStarted={(id, sendError) => {
               // Open it once the list has it, so the chat replaces this pane.

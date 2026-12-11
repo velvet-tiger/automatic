@@ -20,6 +20,17 @@ import { forgetFeatureChoice } from "../../../lib/contextRail";
 import { loadProjectSummaries, projectKeyOf } from "../../../lib/projectIdentity";
 import type { ProjectOption } from "./NewSession";
 
+/**
+ * A first message written for the user, waiting in the new-session form.
+ * `id` changes with each draft, so the same text can be drafted twice.
+ */
+export interface SessionDraft {
+  id: number;
+  /** The project key the session should run in. */
+  project: string;
+  text: string;
+}
+
 /** What the Workspace sidebar and the session pane share. */
 export interface AgentSessionsState {
   agents: AgentSetup[];
@@ -38,6 +49,15 @@ export interface AgentSessionsState {
   open: (sessionId: string) => Promise<void>;
   /** Close the open session and show the new-session form. */
   showNew: () => void;
+  /**
+   * Show the new-session form for `project`, with `text` in its message
+   * box. The user still picks the agent and presses Send.
+   */
+  startDraft: (project: string, text: string) => void;
+  /** The draft waiting for the new-session form, or null. */
+  draft: SessionDraft | null;
+  /** The form took the draft, so a later visit starts empty. */
+  clearDraft: () => void;
   /** Hide a saved session under Archived, or show it again. */
   setArchived: (sessionId: string, archived: boolean) => Promise<void>;
   /** Delete a saved session for good. Closes it when it is open. */
@@ -84,6 +104,7 @@ export function AgentSessionsProvider({ active, carriedProject = null, onProject
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [projectFilter, setFilter] = useState<string | null>(null);
+  const [draft, setDraft] = useState<SessionDraft | null>(null);
   // The listener reads the open session id without re-subscribing.
   const openId = useRef<string | null>(null);
 
@@ -192,6 +213,17 @@ export function AgentSessionsProvider({ active, carriedProject = null, onProject
     setFeed(null);
   }, []);
 
+  const startDraft = useCallback(
+    (project: string, text: string) => {
+      showNew();
+      setProjectFilter(project);
+      setDraft((prev) => ({ id: (prev?.id ?? 0) + 1, project, text }));
+    },
+    [showNew, setProjectFilter],
+  );
+
+  const clearDraft = useCallback(() => setDraft(null), []);
+
   const setArchived = useCallback(
     async (sessionId: string, archived: boolean) => {
       setSessionError(null);
@@ -232,6 +264,9 @@ export function AgentSessionsProvider({ active, carriedProject = null, onProject
     refreshSessions,
     open,
     showNew,
+    startDraft,
+    draft,
+    clearDraft,
     setArchived,
     removeSession,
     projectName: (key) => projects.find((p) => p.key === key)?.name ?? key,

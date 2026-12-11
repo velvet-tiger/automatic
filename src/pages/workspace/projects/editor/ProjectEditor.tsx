@@ -106,6 +106,7 @@ import { DocsNotesPanel } from "./panels/DocsNotesPanel";
 import { SummaryPanel } from "./panels/SummaryPanel";
 import { SessionsPanel } from "./panels/SessionsPanel";
 import { useAgentSessionsEnabled } from "../../../../lib/agentSessionsSetting";
+import { useAgentSessions } from "../../../utilities/agent-sessions/AgentSessionsProvider";
 import { useProjectActivity } from "./useProjectActivity";
 import { AgentsPanel } from "./panels/AgentsPanel";
 import { SkillsPanel } from "./panels/SkillsPanel";
@@ -624,6 +625,7 @@ export function ProjectEditor({
   const navLayout = useProjectNavLayout();
   // The Sessions tab lists Workspace agent sessions, so it follows the beta setting.
   const agentSessionsEnabled = useAgentSessionsEnabled();
+  const { startDraft } = useAgentSessions();
 
   // Tab navigation within a project
   type ProjectTab = "summary" | "sessions" | "agents" | "commands" | "hooks" | "custom_agents" | "skills" | "mcp_servers" | "groups" | "profiles" | "contexts" | "project_file" | "rules" | "docs_files" | "docs_links" | "docs_notes" | "memory" | "activity" | "recommendations" | "tools" | "settings";
@@ -4723,6 +4725,14 @@ export function ProjectEditor({
                       await loadActivity(projectKey);
                     }}
                     onError={setError}
+                    onDraftSession={
+                      agentSessionsEnabled === true && onShowAgentSessions
+                        ? (prompt) => {
+                            startDraft(selectedKey, prompt);
+                            onShowAgentSessions();
+                          }
+                        : undefined
+                    }
                   />
                 )}
 

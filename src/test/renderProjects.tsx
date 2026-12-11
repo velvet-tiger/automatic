@@ -66,9 +66,16 @@ vi.mock("../lib/analytics", () => {
 
 // Import after mocks so they take effect.
 import Projects from "../pages/workspace/Projects";
+import { AgentSessionsProvider } from "../pages/utilities/agent-sessions/AgentSessionsProvider";
 
 export type ProjectsProps = React.ComponentProps<typeof Projects>;
 
+/** The app mounts Projects inside the Workspace sessions provider. */
+function SessionsWrapper({ children }: { children: React.ReactNode }) {
+  return <AgentSessionsProvider active={false}>{children}</AgentSessionsProvider>;
+}
+
 export function renderProjects(props: ProjectsProps = {}): RenderResult {
-  return render(<Projects {...props} />);
+  // `wrapper` also applies to rerender.
+  return render(<Projects {...props} />, { wrapper: SessionsWrapper });
 }

@@ -68,4 +68,57 @@ describe("MemoryPanel", () => {
     const row = await fileRow("gotcha.md");
     await waitFor(() => expect(within(row).queryByText("Promoted")).toBeNull());
   });
+
+  describe("Tidy with a session", () => {
+    const two = {
+      "decisions/a": { value: "A", timestamp: "2026-10-20T00:00:00Z", source: null },
+      "decisions/b": { value: "B", timestamp: "2026-10-21T00:00:00Z", source: null },
+    };
+
+    function panel(props: { memories: MemoryRecord; directory?: string; onDraftSession?: (prompt: string) => void }) {
+      const project = { ...projectAt("alpha", props.directory ?? "/Users/me/code/alpha"), agents: [] };
+      return (
+        <MemoryPanel
+          projectKey="alpha"
+          project={project}
+          memories={props.memories}
+          loadingMemories={false}
+          reloadMemories={vi.fn().mockResolvedValue(undefined)}
+          onError={vi.fn()}
+          onDraftSession={props.onDraftSession}
+        />
+      );
+    }
+
+    const tidyButton = () => screen.queryByRole("button", { name: /tidy with a session/i });
+
+    it("drafts the tidy prompt for the project", async () => {
+      const user = userEvent.setup();
+      const onDraftSession = vi.fn();
+      render(panel({ memories: two, onDraftSession }));
+
+      await user.click(tidyButton()!);
+
+      expect(onDraftSession).toHaveBeenCalledTimes(1);
+      const prompt: string = onDraftSession.mock.calls[0][0];
+      expect(prompt).toContain('"alpha"');
+      expect(prompt).toContain("It has 2 memories now.");
+      expect(prompt).toContain("wait for my approval");
+    });
+
+    it("is hidden when sessions are off", () => {
+      render(panel({ memories: two }));
+      expect(tidyButton()).toBeNull();
+    });
+
+    it("is hidden with fewer than two memories", () => {
+      render(panel({ memories: { "decisions/a": two["decisions/a"] }, onDraftSession: vi.fn() }));
+      expect(tidyButton()).toBeNull();
+    });
+
+    it("is hidden when the project has no folder", () => {
+      render(panel({ memories: two, directory: "", onDraftSession: vi.fn() }));
+      expect(tidyButton()).toBeNull();
+    });
+  });
 });

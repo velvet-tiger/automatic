@@ -130,3 +130,43 @@ describe("NewSession defaults", () => {
     expect(whereButton()).toHaveTextContent("Worktree");
   });
 });
+
+describe("NewSession draft", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    resetSessionDefaultsForTests();
+    localStorage.clear();
+  });
+
+  it("puts a draft's project and text in the form without sending, and applies it once", async () => {
+    mockScreen(() => ({}));
+    const used: number[] = [];
+    const projects = [
+      { key: "key-app", name: "App", directory: "/tmp/app" },
+      { key: "key-docs", name: "Docs", directory: "/tmp/docs" },
+    ];
+    const view = (draft: { id: number; project: string; text: string } | null) => (
+      <NewSession
+        agents={AGENTS}
+        projects={projects}
+        preferredProject={null}
+        draft={draft}
+        onDraftUsed={() => used.push(draft?.id ?? 0)}
+        onRecheck={async () => {}}
+        onStarted={() => {}}
+      />
+    );
+    const { rerender } = render(view({ id: 1, project: "key-docs", text: "Tidy the memories" }));
+
+    const message = screen.getByRole("textbox", { name: "Message" });
+    await waitFor(() => expect(message).toHaveValue("Tidy the memories"));
+    expect(screen.getByRole("button", { name: "Project" })).toHaveTextContent("Docs");
+    expect(used).toEqual([1]);
+
+    // Typing after the draft is kept when the same draft is passed again.
+    fireEvent.change(message, { target: { value: "Edited" } });
+    rerender(view({ id: 1, project: "key-docs", text: "Tidy the memories" }));
+    expect(message).toHaveValue("Edited");
+    expect(used).toEqual([1]);
+  });
+});
