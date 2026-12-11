@@ -57,7 +57,7 @@ serde_json = "1"
 # `linux-native` stays so that secrets an older build left in the kernel
 # keyring can still be read.
 keyring = { version = "3.6.3", features = ["apple-native", "linux-native", "sync-secret-service", "crypto-rust", "windows-native"] }
-dirs = "6.0.0"
+dirs = "7.0.0"
 chrono = { version = "0.4", features = ["serde"] }
 # Explicit features so a change to rmcp's defaults cannot add code to the
 # build. Only the stdio server and its #[tool] macros are needed.
@@ -82,7 +82,7 @@ rand = "0.9"
 aes-gcm = "0.10"
 hex = "0.4"
 rusqlite = { version = "0.42", features = ["bundled"] }
-tiktoken-rs = "0.9"
+tiktoken-rs = "0.12"
 zip = "9"
 regex = "1"
 once_cell = "1"
