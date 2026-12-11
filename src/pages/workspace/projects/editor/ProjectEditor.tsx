@@ -4549,6 +4549,8 @@ export function ProjectEditor({
                   <SessionsPanel
                     projectKey={selectedKey}
                     projectName={project.name}
+                    hasFolder={Boolean(project.directory)}
+                    readOnly={readOnly}
                     onShowSessions={() => onShowAgentSessions?.()}
                   />
                 )}

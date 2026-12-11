@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { Plus } from "lucide-react";
 import {
   AGENT_SESSION_EVENT,
   LIST_CHANGING_EVENTS,
@@ -24,6 +25,17 @@ const AGENT_LABELS: Record<AgentId, string> = {
 };
 
 /**
+ * Why a new session cannot start in the project, or null when it can. A
+ * session runs in the project folder, so a project without one cannot take
+ * a session. A read-only project cannot take one either.
+ */
+export function newSessionBlockedReason(hasFolder: boolean, readOnly: boolean): string | null {
+  if (!hasFolder) return "This project has no folder, so a session has nowhere to run.";
+  if (readOnly) return "This project is read-only, so it cannot take a new session.";
+  return null;
+}
+
+/**
  * The sessions that ran in one project. A session names its project by
  * local_key, or by name for sessions saved before keys existed.
  */
@@ -39,6 +51,10 @@ interface SessionsPanelProps {
   /** The project's local_key. */
   projectKey: string;
   projectName: string;
+  /** Whether the project has a folder. A session runs in it. */
+  hasFolder: boolean;
+  /** Whether the project is read-only. */
+  readOnly: boolean;
   /** Shows the Workspace session pane. Called before the session opens. */
   onShowSessions: () => void;
 }
@@ -46,13 +62,14 @@ interface SessionsPanelProps {
 /**
  * The project's Sessions tab: the Workspace agent sessions that ran in this
  * project, grouped by what they need from the user. Selecting one opens it
- * in the Workspace.
+ * in the Workspace. The New session button opens the Workspace's new-session
+ * form with this project picked.
  *
  * It reads the session list itself, because the shared Workspace state only
  * loads while the Workspace is in front. Session events keep it current.
  */
-export function SessionsPanel({ projectKey, projectName, onShowSessions }: SessionsPanelProps) {
-  const { open } = useAgentSessions();
+export function SessionsPanel({ projectKey, projectName, hasFolder, readOnly, onShowSessions }: SessionsPanelProps) {
+  const { open, startDraft } = useAgentSessions();
   const [sessions, setSessions] = useState<SessionSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -91,13 +108,32 @@ export function SessionsPanel({ projectKey, projectName, onShowSessions }: Sessi
   }
 
   const mine = sessionsForProject(sessions, projectKey, projectName);
+  const blockedReason = newSessionBlockedReason(hasFolder, readOnly);
+  // An empty message leaves the project's unsent message as it is.
+  const newButton = (
+    <button
+      type="button"
+      onClick={() => {
+        startDraft(projectKey, "");
+        onShowSessions();
+      }}
+      disabled={blockedReason !== null}
+      title={blockedReason ?? undefined}
+      className="flex w-fit items-center gap-2 px-3 py-1.5 rounded-md text-[13px] font-medium text-text-base bg-bg-input border border-border-strong/40 hover:bg-bg-sidebar transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-bg-input"
+    >
+      <Plus size={14} className="shrink-0" />
+      New session
+    </button>
+  );
+
   if (mine.length === 0) {
     return (
-      <SummaryCard title="Sessions">
-        <p className="text-[13px] text-text-muted">
-          No sessions have run in this project yet. Start one from the Workspace.
-        </p>
-      </SummaryCard>
+      <div className="space-y-4">
+        {newButton}
+        <SummaryCard title="Sessions">
+          <p className="text-[13px] text-text-muted">No sessions have run in this project yet.</p>
+        </SummaryCard>
+      </div>
     );
   }
 
@@ -121,6 +157,7 @@ export function SessionsPanel({ projectKey, projectName, onShowSessions }: Sessi
 
   return (
     <div className="space-y-4">
+      {newButton}
       {SESSION_GROUPS.map(
         ({ key, title }) =>
           groups[key].length > 0 && (

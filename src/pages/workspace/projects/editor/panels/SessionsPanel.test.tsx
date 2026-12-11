@@ -4,11 +4,12 @@ import { mockInvoke, resetInvokeMock } from "../../../../../test/tauriMock";
 import type { SessionSummary } from "../../../../../lib/agentSessions";
 
 const open = vi.fn().mockResolvedValue(undefined);
+const startDraft = vi.fn();
 vi.mock("../../../../utilities/agent-sessions/AgentSessionsProvider", () => ({
-  useAgentSessions: () => ({ open }),
+  useAgentSessions: () => ({ open, startDraft }),
 }));
 
-import { SessionsPanel, sessionsForProject } from "./SessionsPanel";
+import { SessionsPanel, newSessionBlockedReason, sessionsForProject } from "./SessionsPanel";
 
 function session(overrides: Partial<SessionSummary>): SessionSummary {
   return {
@@ -35,6 +36,9 @@ const SESSIONS: SessionSummary[] = [
   session({ id: "other", title: "Other project", project: "key-b" }),
 ];
 
+/** A project with a folder and no read-only flag. */
+const PANEL = { projectKey: "key-a", projectName: "Project A", hasFolder: true, readOnly: false };
+
 describe("sessionsForProject", () => {
   it("keeps sessions saved under the project's key or its name", () => {
     const ids = sessionsForProject(SESSIONS, "key-a", "Project A").map((s) => s.id);
@@ -42,15 +46,24 @@ describe("sessionsForProject", () => {
   });
 });
 
+describe("newSessionBlockedReason", () => {
+  it("returns null when a session can start, and the reason when it cannot", () => {
+    expect(newSessionBlockedReason(true, false)).toBeNull();
+    expect(newSessionBlockedReason(false, false)).toMatch(/no folder/);
+    expect(newSessionBlockedReason(true, true)).toMatch(/read-only/);
+  });
+});
+
 describe("SessionsPanel", () => {
   beforeEach(() => {
     resetInvokeMock();
     open.mockClear();
+    startDraft.mockClear();
   });
 
   it("groups this project's sessions by what they need", async () => {
     mockInvoke({ agent_session_list: SESSIONS });
-    render(<SessionsPanel projectKey="key-a" projectName="Project A" onShowSessions={vi.fn()} />);
+    render(<SessionsPanel {...PANEL} onShowSessions={vi.fn()} />);
 
     expect(await screen.findByText("Needs you")).toBeInTheDocument();
     expect(screen.getByText("Working")).toBeInTheDocument();
@@ -67,7 +80,7 @@ describe("SessionsPanel", () => {
   it("shows the Workspace and opens the session when a row is clicked", async () => {
     mockInvoke({ agent_session_list: SESSIONS });
     const onShowSessions = vi.fn();
-    render(<SessionsPanel projectKey="key-a" projectName="Project A" onShowSessions={onShowSessions} />);
+    render(<SessionsPanel {...PANEL} onShowSessions={onShowSessions} />);
 
     fireEvent.click(await screen.findByText("Old work"));
     expect(onShowSessions).toHaveBeenCalledTimes(1);
@@ -76,15 +89,64 @@ describe("SessionsPanel", () => {
 
   it("says so when no session has run in the project", async () => {
     mockInvoke({ agent_session_list: [session({ project: "key-b" })] });
-    render(<SessionsPanel projectKey="key-a" projectName="Project A" onShowSessions={vi.fn()} />);
+    render(<SessionsPanel {...PANEL} onShowSessions={vi.fn()} />);
 
     expect(await screen.findByText(/No sessions have run in this project yet/)).toBeInTheDocument();
   });
 
   it("reports a failure to list the sessions", async () => {
     mockInvoke({ agent_session_list: () => { throw new Error("disk gone"); } });
-    render(<SessionsPanel projectKey="key-a" projectName="Project A" onShowSessions={vi.fn()} />);
+    render(<SessionsPanel {...PANEL} onShowSessions={vi.fn()} />);
 
     expect(await screen.findByText(/Could not list the sessions/)).toBeInTheDocument();
+  });
+
+  describe("New session button", () => {
+    it("shows above the sessions when the project has some", async () => {
+      mockInvoke({ agent_session_list: SESSIONS });
+      render(<SessionsPanel {...PANEL} onShowSessions={vi.fn()} />);
+
+      expect(await screen.findByRole("button", { name: "New session" })).toBeEnabled();
+      expect(screen.getByText("Old work")).toBeInTheDocument();
+    });
+
+    it("shows in the empty state", async () => {
+      mockInvoke({ agent_session_list: [] });
+      render(<SessionsPanel {...PANEL} onShowSessions={vi.fn()} />);
+
+      expect(await screen.findByRole("button", { name: "New session" })).toBeEnabled();
+    });
+
+    it("opens the new-session form for this project and shows the Workspace", async () => {
+      mockInvoke({ agent_session_list: [] });
+      const onShowSessions = vi.fn();
+      render(<SessionsPanel {...PANEL} onShowSessions={onShowSessions} />);
+
+      fireEvent.click(await screen.findByRole("button", { name: "New session" }));
+      expect(startDraft).toHaveBeenCalledWith("key-a", "");
+      expect(onShowSessions).toHaveBeenCalledTimes(1);
+    });
+
+    it("is off, with the reason, when the project has no folder", async () => {
+      mockInvoke({ agent_session_list: [] });
+      const onShowSessions = vi.fn();
+      render(<SessionsPanel {...PANEL} hasFolder={false} onShowSessions={onShowSessions} />);
+
+      const button = await screen.findByRole("button", { name: "New session" });
+      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute("title", "This project has no folder, so a session has nowhere to run.");
+      fireEvent.click(button);
+      expect(startDraft).not.toHaveBeenCalled();
+      expect(onShowSessions).not.toHaveBeenCalled();
+    });
+
+    it("is off, with the reason, when the project is read-only", async () => {
+      mockInvoke({ agent_session_list: [] });
+      render(<SessionsPanel {...PANEL} readOnly onShowSessions={vi.fn()} />);
+
+      const button = await screen.findByRole("button", { name: "New session" });
+      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute("title", "This project is read-only, so it cannot take a new session.");
+    });
   });
 });

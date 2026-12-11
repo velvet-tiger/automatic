@@ -51,7 +51,8 @@ export interface AgentSessionsState {
   showNew: () => void;
   /**
    * Show the new-session form for `project`, with `text` in its message
-   * box. The user still picks the agent and presses Send.
+   * box. The user still picks the agent and presses Send. Empty `text`
+   * picks the project and keeps the project's unsent message.
    */
   startDraft: (project: string, text: string) => void;
   /** The draft waiting for the new-session form, or null. */

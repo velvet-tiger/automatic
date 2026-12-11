@@ -169,6 +169,36 @@ describe("NewSession draft", () => {
     expect(message).toHaveValue("Edited");
     expect(used).toEqual([1]);
   });
+
+  it("an empty draft picks its project and keeps that project's unsent message", async () => {
+    mockScreen(() => ({}));
+    const projects = [
+      { key: "key-app", name: "App", directory: "/tmp/app" },
+      { key: "key-docs", name: "Docs", directory: "/tmp/docs" },
+    ];
+    const view = (draft: { id: number; project: string; text: string }) => (
+      <NewSession
+        agents={AGENTS}
+        projects={projects}
+        preferredProject={null}
+        draft={draft}
+        onDraftUsed={() => {}}
+        onRecheck={async () => {}}
+        onStarted={() => {}}
+      />
+    );
+    const { rerender } = render(view({ id: 1, project: "key-docs", text: "Tidy the memories" }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue("Tidy the memories"));
+    fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Half typed" } });
+
+    rerender(view({ id: 2, project: "key-app", text: "" }));
+    expect(screen.getByRole("button", { name: "Project" })).toHaveTextContent("App");
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue("");
+
+    rerender(view({ id: 3, project: "key-docs", text: "" }));
+    expect(screen.getByRole("button", { name: "Project" })).toHaveTextContent("Docs");
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue("Half typed");
+  });
 });
 
 const PROJECTS = [

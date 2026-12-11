@@ -183,7 +183,8 @@ export default function NewSession({
     setProject(draft.project);
     setWorktree(null);
     // The text goes to the draft's project, whichever project is shown now.
-    updateDraft(draft.project, (current) => ({ ...current, text: draft.text }));
+    // Empty text picks the project and leaves its unsent message as it is.
+    if (draft.text !== "") updateDraft(draft.project, (current) => ({ ...current, text: draft.text }));
     onDraftUsed?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `draft` changes only with its id
   }, [draftId]);
