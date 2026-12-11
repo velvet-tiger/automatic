@@ -547,6 +547,8 @@ function Entry({ entry }: { entry: TranscriptEntry }) {
           )}
         </div>
       );
+    case "answers":
+      return <AnswersEntry entry={entry} />;
     case "assistant":
       return (
         <div {...{ [ASSISTANT_REPLY_ATTR]: "" }}>
@@ -587,6 +589,51 @@ function Entry({ entry }: { entry: TranscriptEntry }) {
     case "notice":
       return <p className={`text-[12px] ${entry.tone === "error" ? "text-danger" : "text-text-muted"}`}>{entry.text}</p>;
   }
+}
+
+/**
+ * The agent's questions and the user's answers, kept in the transcript
+ * after the question card closes. Drawn on the user's side, since the
+ * answers are the user's input.
+ */
+function AnswersEntry({ entry }: { entry: Extract<TranscriptEntry, { kind: "answers" }> }) {
+  const many = entry.questions.length > 1;
+  const heading = entry.skipped
+    ? many
+      ? "You skipped the agent's questions"
+      : "You skipped the agent's question"
+    : many
+      ? "You answered the agent's questions"
+      : "You answered the agent's question";
+  return (
+    <div className="flex justify-end">
+      <div className="max-w-[80%] rounded-2xl px-4 py-2.5 text-[13px] break-words bg-surface-hover text-text-base space-y-2">
+        <p className="flex items-center gap-1.5 text-[12px] text-text-muted">
+          <CircleHelp size={12} className="shrink-0" />
+          {heading}
+        </p>
+        <dl className="space-y-1.5">
+          {entry.questions.map((question, i) => (
+            <div key={i}>
+              <dt className="text-[12px] text-text-muted whitespace-pre-wrap">
+                {question.header && <span className="mr-1.5">{question.header}:</span>}
+                {question.question}
+              </dt>
+              <dd className="whitespace-pre-wrap">
+                {entry.skipped ? (
+                  <span className="text-text-muted">Skipped</span>
+                ) : question.secret ? (
+                  <span className="text-text-muted">Hidden</span>
+                ) : (
+                  question.answers.join(", ")
+                )}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+    </div>
+  );
 }
 
 function ToolStatusIcon({ status }: { status: ToolEntryStatus }) {

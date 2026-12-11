@@ -90,8 +90,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use super::events::{
-    capped_detail, check_answers, Answers, PermissionOption, Question, QuestionOption, SessionEvent, SubagentChange,
-    SubagentStatus, ToolStatus, TurnStop,
+    capped_detail, check_answers, question_answered, Answers, PermissionOption, Question, QuestionOption, SessionEvent,
+    SubagentChange, SubagentStatus, ToolStatus, TurnStop,
 };
 #[cfg(test)]
 use super::events::MAX_ACTION_CHARS;
@@ -660,12 +660,16 @@ impl AgentProtocol for ClaudeProtocol {
             }
             None => json!({ "behavior": "deny", "message": DENY_MESSAGE }),
         };
+        let answered = question_answered(request_id, questions, answers.as_ref());
         self.pending_questions.remove(request_id);
         self.pending_permissions.remove(request_id);
         Ok(Step {
-            events: vec![SessionEvent::PermissionResolved {
-                request_id: request_id.to_string(),
-            }],
+            events: vec![
+                answered,
+                SessionEvent::PermissionResolved {
+                    request_id: request_id.to_string(),
+                },
+            ],
             send: vec![json!({
                 "type": "control_response",
                 "response": { "subtype": "success", "request_id": request_id, "response": response },
@@ -1084,6 +1088,7 @@ fn non_empty(value: &Value, key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_sessions::events::AnsweredQuestion;
     use crate::agent_sessions::activity::{Activity, SessionActivity};
 
     fn replay(fixture: &str) -> (ClaudeProtocol, Vec<SessionEvent>) {
@@ -1801,7 +1806,26 @@ mod tests {
         let step = protocol
             .answer_question("q1", Some(answers(&[("0", &["Red"]), ("1", &["Mon", "Tue"])])))
             .unwrap();
-        assert_eq!(step.events, vec![SessionEvent::PermissionResolved { request_id: "q1".into() }]);
+        let answered = |header: &str, question: &str, answers: &[&str]| AnsweredQuestion {
+            header: header.into(),
+            question: question.into(),
+            answers: answers.iter().map(|s| s.to_string()).collect(),
+            secret: false,
+        };
+        assert_eq!(
+            step.events,
+            vec![
+                SessionEvent::QuestionAnswered {
+                    request_id: "q1".into(),
+                    questions: vec![
+                        answered("Colour", "Which colour?", &["Red"]),
+                        answered("Days", "Which days?", &["Mon", "Tue"]),
+                    ],
+                    skipped: false,
+                },
+                SessionEvent::PermissionResolved { request_id: "q1".into() },
+            ]
+        );
         let mut expected_input = ask_input();
         expected_input["answers"] = json!({ "Which colour?": "Red", "Which days?": "Mon, Tue" });
         assert_eq!(
@@ -1823,6 +1847,7 @@ mod tests {
         let mut protocol = ClaudeProtocol::new();
         protocol.on_message(&ask("q1", ask_input()));
         let step = protocol.answer_question("q1", None).unwrap();
+        assert!(matches!(step.events.as_slice(), [SessionEvent::QuestionAnswered { skipped: true, .. }, _]), "{:?}", step.events);
         assert_eq!(step.send[0]["response"]["response"], json!({ "behavior": "deny", "message": DENY_MESSAGE }));
         assert!(protocol.pending_permissions.is_empty());
     }

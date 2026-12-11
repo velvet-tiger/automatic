@@ -643,6 +643,7 @@ describe("verbosity", () => {
     { kind: "assistant", text: "hello" },
     { kind: "thought", text: "hmm" },
     { kind: "notice", tone: "error", text: "The turn failed." },
+    { kind: "answers", questions: [{ header: "", question: "Go?", answers: ["Yes"], secret: false }], skipped: false },
   ];
 
   it("shows every entry at All messages", () => {
@@ -856,6 +857,23 @@ describe("questions", () => {
     expect(applyEvent(view, { type: "permissionResolved", requestId: "q1" }).questions).toEqual([]);
     view = applyEvent(view, { type: "exited", code: 0 });
     expect(view.questions).toEqual([]);
+  });
+
+  it("keeps the questions and answers in the transcript after the card closes", () => {
+    const answered = { header: "Colour", question: "Which colour?", answers: ["Red"], secret: false };
+    const view = replay([
+      { type: "messageChunk", text: "Before. " },
+      { type: "questionAsked", requestId: "q1", questions: [single], answerAsMessage: false },
+      { type: "questionAnswered", requestId: "q1", questions: [answered], skipped: false },
+      { type: "permissionResolved", requestId: "q1" },
+      { type: "messageChunk", text: "After." },
+    ]);
+    expect(view.questions).toEqual([]);
+    expect(view.entries).toEqual([
+      { kind: "assistant", text: "Before. " },
+      { kind: "answers", questions: [answered], skipped: false },
+      { kind: "assistant", text: "After." },
+    ]);
   });
 
   it("keeps one choice for a single-select question and several for multi-select", () => {

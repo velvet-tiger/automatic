@@ -114,6 +114,18 @@ pub enum SessionEvent {
         /// stays open after the turn ends.
         answer_as_message: bool,
     },
+    /// The user answered or skipped a question. Sent before the
+    /// [`SessionEvent::PermissionResolved`] that closes it, so the
+    /// transcript keeps what was asked and what the user chose after the
+    /// question card goes away. Build it with [`question_answered`].
+    #[serde(rename_all = "camelCase")]
+    QuestionAnswered {
+        request_id: String,
+        /// One per question, in the order asked.
+        questions: Vec<AnsweredQuestion>,
+        /// The user skipped the questions. Every `answers` is empty then.
+        skipped: bool,
+    },
     /// A permission request or question was answered or withdrawn.
     #[serde(rename_all = "camelCase")]
     PermissionResolved { request_id: String },
@@ -331,6 +343,47 @@ pub struct QuestionOption {
 /// labels or the typed text.
 pub type Answers = std::collections::HashMap<String, Vec<String>>;
 
+/// One question and the answer the user gave, as the transcript keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnsweredQuestion {
+    pub header: String,
+    pub question: String,
+    /// The chosen option labels or typed text, trimmed. Always empty for a
+    /// secret question, so the secret never reaches the transcript file.
+    pub answers: Vec<String>,
+    /// The answer was a secret and is not kept.
+    pub secret: bool,
+}
+
+/// The [`SessionEvent::QuestionAnswered`] for `questions`. `answers` is
+/// `None` when the user skipped them. Call it only after
+/// [`check_answers`] accepted the answers.
+pub fn question_answered(request_id: &str, questions: &[Question], answers: Option<&Answers>) -> SessionEvent {
+    let questions = questions
+        .iter()
+        .map(|question| AnsweredQuestion {
+            header: question.header.clone(),
+            question: question.question.clone(),
+            answers: match answers.and_then(|a| a.get(&question.id)) {
+                Some(given) if !question.secret => given
+                    .iter()
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect(),
+                _ => Vec::new(),
+            },
+            secret: question.secret,
+        })
+        .collect();
+    SessionEvent::QuestionAnswered {
+        request_id: request_id.to_string(),
+        questions,
+        skipped: answers.is_none(),
+    }
+}
+
 /// Check `answers` names only questions in `questions`, and that each
 /// question has an answer. Returns an error message for the user.
 pub fn check_answers(questions: &[Question], answers: &Answers) -> Result<(), String> {
@@ -427,6 +480,20 @@ mod tests {
                     "multiSelect": false, "allowOther": true, "secret": false }] }),
             ),
             (
+                SessionEvent::QuestionAnswered {
+                    request_id: "q".into(),
+                    questions: vec![AnsweredQuestion {
+                        header: "H".into(),
+                        question: "Q?".into(),
+                        answers: vec!["A".into()],
+                        secret: false,
+                    }],
+                    skipped: false,
+                },
+                json!({ "type": "questionAnswered", "requestId": "q", "skipped": false, "questions": [{
+                    "header": "H", "question": "Q?", "answers": ["A"], "secret": false }] }),
+            ),
+            (
                 SessionEvent::UsageUpdated {
                     plan: Some("Max".into()),
                     limits: Some(vec![UsageLimit {
@@ -506,5 +573,43 @@ mod tests {
         assert!(check_answers(&one_question(false), &answers(&[("0", &["A"]), ("1", &["B"])])).is_err(), "unknown id");
         assert!(check_answers(&one_question(false), &answers(&[("0", &["A", "B"])])).is_err(), "two for single");
         assert!(check_answers(&one_question(true), &answers(&[("0", &["A", "B"])])).is_ok());
+    }
+
+    #[test]
+    fn question_answered_keeps_answers_but_never_a_secret() {
+        let mut questions = one_question(true);
+        questions.push(Question {
+            id: "1".into(),
+            header: "Token".into(),
+            question: "Paste it".into(),
+            options: vec![],
+            multi_select: false,
+            allow_other: true,
+            secret: true,
+        });
+        let given: Answers = [
+            ("0".to_string(), vec![" A ".to_string(), "".to_string(), "B".to_string()]),
+            ("1".to_string(), vec!["hunter2".to_string()]),
+        ]
+        .into_iter()
+        .collect();
+        let SessionEvent::QuestionAnswered { request_id, questions: kept, skipped } =
+            question_answered("r", &questions, Some(&given))
+        else {
+            panic!("expected QuestionAnswered");
+        };
+        assert_eq!(request_id, "r");
+        assert!(!skipped);
+        assert_eq!(kept[0].question, "Which?");
+        assert_eq!(kept[0].answers, vec!["A".to_string(), "B".to_string()], "trimmed, blanks dropped");
+        assert!(kept[1].secret);
+        assert!(kept[1].answers.is_empty(), "a secret is never kept");
+        assert!(!serde_json::to_string(&kept).unwrap().contains("hunter2"));
+
+        let SessionEvent::QuestionAnswered { questions: kept, skipped, .. } = question_answered("r", &questions, None) else {
+            panic!("expected QuestionAnswered");
+        };
+        assert!(skipped);
+        assert!(kept.iter().all(|q| q.answers.is_empty()));
     }
 }

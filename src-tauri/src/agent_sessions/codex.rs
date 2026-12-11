@@ -77,8 +77,8 @@ use super::attachments::{self, Attachment};
 use super::choice::ModelChoice;
 use super::instructions;
 use super::events::{
-    capped_detail, check_answers, Answers, PermissionOption, Question, QuestionOption, SessionEvent, SubagentChange,
-    SubagentStatus, ToolStatus, TurnStop,
+    capped_detail, check_answers, question_answered, Answers, PermissionOption, Question, QuestionOption, SessionEvent,
+    SubagentChange, SubagentStatus, ToolStatus, TurnStop,
 };
 use super::mode::PermissionMode;
 use super::session::{AgentProtocol, Step};
@@ -486,11 +486,20 @@ impl CodexProtocol {
     /// skipped one just closes.
     fn answer_message_question(&mut self, request_id: &str, answers: Option<Answers>) -> Result<Step, String> {
         let questions = &self.message_questions[request_id];
+        // An answer is sent as the user's message, which the transcript
+        // shows. A skip sends nothing, so it is recorded here.
         let Some(answers) = answers else {
+            let skipped = question_answered(request_id, questions, None);
             self.message_questions.remove(request_id);
-            return Ok(Step::event(SessionEvent::PermissionResolved {
-                request_id: request_id.to_string(),
-            }));
+            return Ok(Step {
+                events: vec![
+                    skipped,
+                    SessionEvent::PermissionResolved {
+                        request_id: request_id.to_string(),
+                    },
+                ],
+                send: Vec::new(),
+            });
         };
         check_answers(questions, &answers)?;
         let text = answer_text(questions, &answers);
@@ -870,6 +879,7 @@ impl AgentProtocol for CodexProtocol {
             check_answers(&open.questions, answers)?;
         }
         let open = self.questions.remove(request_id).expect("checked above");
+        let answered = question_answered(request_id, &open.questions, answers.as_ref());
         let by_id: serde_json::Map<String, Value> = answers
             .unwrap_or_default()
             .into_iter()
@@ -879,9 +889,12 @@ impl AgentProtocol for CodexProtocol {
             })
             .collect();
         Ok(Step {
-            events: vec![SessionEvent::PermissionResolved {
-                request_id: request_id.to_string(),
-            }],
+            events: vec![
+                answered,
+                SessionEvent::PermissionResolved {
+                    request_id: request_id.to_string(),
+                },
+            ],
             send: vec![json!({ "jsonrpc": "2.0", "id": open.rpc_id, "result": { "answers": by_id } })],
         })
     }
@@ -1323,6 +1336,7 @@ fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_sessions::events::AnsweredQuestion;
     use crate::agent_sessions::usage::{ContextUsage, UsageLimit};
 
     /// Replay a recording. Starts the protocol and sends `prompt` first, as
@@ -1860,7 +1874,30 @@ mod tests {
         let step = protocol
             .answer_question("9", Some(answers(&[("colour", &["Red"]), ("token", &["abc"])])))
             .unwrap();
-        assert_eq!(step.events, vec![SessionEvent::PermissionResolved { request_id: "9".into() }]);
+        assert_eq!(
+            step.events,
+            vec![
+                SessionEvent::QuestionAnswered {
+                    request_id: "9".into(),
+                    questions: vec![
+                        AnsweredQuestion {
+                            header: "Colour".into(),
+                            question: "Which colour?".into(),
+                            answers: vec!["Red".into()],
+                            secret: false,
+                        },
+                        AnsweredQuestion {
+                            header: "Token".into(),
+                            question: "Paste the token".into(),
+                            answers: vec![],
+                            secret: true,
+                        },
+                    ],
+                    skipped: false,
+                },
+                SessionEvent::PermissionResolved { request_id: "9".into() },
+            ]
+        );
         assert_eq!(
             step.send,
             vec![json!({ "jsonrpc": "2.0", "id": 9, "result": { "answers": {
@@ -1874,6 +1911,7 @@ mod tests {
         let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
         protocol.on_message(&user_input(9));
         let step = protocol.answer_question("9", None).unwrap();
+        assert!(matches!(step.events.as_slice(), [SessionEvent::QuestionAnswered { skipped: true, .. }, _]), "{:?}", step.events);
         assert_eq!(step.send, vec![json!({ "jsonrpc": "2.0", "id": 9, "result": { "answers": {} } })]);
     }
 
@@ -2073,7 +2111,12 @@ mod tests {
         let mut protocol = mid_turn();
         protocol.on_message(&asking_message());
         let step = protocol.answer_question("call_1", None).unwrap();
-        assert_eq!(step.events, vec![SessionEvent::PermissionResolved { request_id: "call_1".into() }]);
+        let [SessionEvent::QuestionAnswered { skipped: true, .. }, SessionEvent::PermissionResolved { request_id }] =
+            step.events.as_slice()
+        else {
+            panic!("expected a recorded skip, got {:?}", step.events);
+        };
+        assert_eq!(request_id, "call_1");
         assert!(step.send.is_empty());
     }
 

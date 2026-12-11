@@ -625,6 +625,34 @@ describe("AgentSessions", () => {
     expect(callsTo("agent_session_answer_question")[1][1]).toEqual({ sessionId: SESSION_ID, requestId: "q1", answers: null });
   });
 
+  it("keeps an answered question and its answer in the transcript, secrets hidden", async () => {
+    const answered: SavedEvent[] = [
+      { seq: 1, event: { type: "userPrompt", text: "Fix the build" } },
+      {
+        seq: 2,
+        event: {
+          type: "questionAnswered",
+          requestId: "q1",
+          skipped: false,
+          questions: [
+            { header: "Target", question: "Which target?", answers: ["Release"], secret: false },
+            { header: "", question: "Paste the token", answers: [], secret: true },
+          ],
+        },
+      },
+      { seq: 3, event: { type: "permissionResolved", requestId: "q1" } },
+    ];
+    mockInvoke(routes({ agent_session_list: [summary()], agent_session_transcript: answered }));
+    render(page());
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    expect(await screen.findByText("You answered the agent's questions")).toBeTruthy();
+    expect(screen.getByText("Which target?")).toBeTruthy();
+    expect(screen.getByText("Release")).toBeTruthy();
+    expect(screen.getByText("Hidden")).toBeTruthy();
+    // No card: the question is closed.
+    expect(screen.queryByRole("button", { name: "Submit" })).toBeNull();
+  });
+
   it("locks the mode, model and effort of a session that is not running", async () => {
     mockInvoke(routes({ agent_session_list: [summary({ permissionMode: "plan", model: "haiku", effort: "high" })] }));
     render(page());

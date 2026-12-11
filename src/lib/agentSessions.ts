@@ -160,6 +160,16 @@ export interface Question {
 /** The user's answers, by question id. */
 export type Answers = Record<string, string[]>;
 
+/** One question and the user's answer. Mirrors `AnsweredQuestion` in `events.rs`. */
+export interface AnsweredQuestion {
+  header: string;
+  question: string;
+  /** Chosen labels or typed text. Always empty for a secret. */
+  answers: string[];
+  /** The answer was a secret and is not kept. */
+  secret: boolean;
+}
+
 /** How close a plan limit is to running out. */
 export type UsageSeverity = "normal" | "warning" | "danger";
 
@@ -408,6 +418,10 @@ export type SessionEvent =
       /** The answer goes back as the user's next message. It stays open after the turn ends. */
       answerAsMessage: boolean;
     }
+  /** The user answered or skipped a question. Comes before the
+   * `permissionResolved` that closes the card, and keeps the answers in
+   * the transcript. */
+  | { type: "questionAnswered"; requestId: string; questions: AnsweredQuestion[]; skipped: boolean }
   /** A permission request or question was answered or withdrawn. */
   | { type: "permissionResolved"; requestId: string }
   /** The mode changed. `nextTurn`: it applies from the next message. */
@@ -1430,6 +1444,8 @@ export type TranscriptEntry =
   | { kind: "assistant"; text: string }
   | { kind: "thought"; text: string }
   | { kind: "tool"; toolCallId: string; name: string; title: string; status: ToolEntryStatus; output: string }
+  /** The agent's questions and what the user answered. */
+  | { kind: "answers"; questions: AnsweredQuestion[]; skipped: boolean }
   | SubagentEntry
   | { kind: "notice"; tone: "info" | "error"; text: string };
 
@@ -1621,6 +1637,11 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
           ...view.questions.filter((q) => q.requestId !== event.requestId),
           { requestId: event.requestId, questions: event.questions, answerAsMessage: event.answerAsMessage },
         ],
+      };
+    case "questionAnswered":
+      return {
+        ...view,
+        entries: [...view.entries, { kind: "answers", questions: event.questions, skipped: event.skipped }],
       };
     case "permissionResolved":
       return {

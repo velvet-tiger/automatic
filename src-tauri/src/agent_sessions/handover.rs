@@ -3,12 +3,13 @@
 //! Neither CLI can load the other's history, so after a switch of agent
 //! the new one gets the earlier conversation as text ahead of the user's
 //! next message. [`handover_text`] builds it from the saved events: the
-//! user's messages, the replies, and one line for each tool call with how
-//! it ended. Thoughts, notices and usage are left out.
+//! user's messages, the replies, the user's answers to the agent's
+//! questions, and one line for each tool call with how it ended. Thoughts,
+//! notices and usage are left out.
 
 use std::collections::HashMap;
 
-use super::events::{SessionEvent, ToolStatus};
+use super::events::{AnsweredQuestion, SessionEvent, ToolStatus};
 use super::transcript::SavedEvent;
 
 /// The most characters the conversation part may take. Past it, the
@@ -25,6 +26,8 @@ enum Block {
     /// The message and the paths of the copies of its attached files.
     User(String, Vec<String>),
     Assistant(String),
+    /// The agent's questions, with the user's answers. `true`: skipped.
+    Answers(Vec<AnsweredQuestion>, bool),
     Tool { name: String, title: String, status: Option<ToolStatus> },
 }
 
@@ -57,6 +60,9 @@ fn blocks(events: &[SavedEvent]) -> Vec<Block> {
                 Some(Block::Assistant(reply)) => reply.push_str(text),
                 _ => blocks.push(Block::Assistant(text.clone())),
             },
+            SessionEvent::QuestionAnswered { questions, skipped, .. } => {
+                blocks.push(Block::Answers(questions.clone(), *skipped))
+            }
             SessionEvent::ToolCall { tool_call_id, name, title } => {
                 tools.insert(tool_call_id, blocks.len());
                 blocks.push(Block::Tool { name: name.clone(), title: title.clone(), status: None });
@@ -81,6 +87,19 @@ fn render(block: &Block) -> String {
         // read them.
         Block::User(text, files) => format!("User: {}\n[Attached files: {}]", text.trim(), files.join(", ")),
         Block::Assistant(text) => format!("Assistant: {}", text.trim()),
+        Block::Answers(questions, skipped) => {
+            let lines = questions.iter().map(|q| {
+                let answer = if *skipped {
+                    "(skipped)".to_string()
+                } else if q.secret {
+                    "(a secret, not kept)".to_string()
+                } else {
+                    q.answers.join(", ")
+                };
+                format!("Q: {}\nA: {}", q.question.trim(), answer)
+            });
+            format!("[The user answered the agent's questions]\n{}", lines.collect::<Vec<_>>().join("\n"))
+        }
         Block::Tool { name, title, status } => {
             let how = match status {
                 Some(ToolStatus::Completed) => "done",
@@ -124,6 +143,37 @@ mod tests {
             "User: Fix the build\n\nAssistant: Looking now.\n\n[Tool Bash: npm run build (failed)]\n\n\
              [Tool Edit: src/a.ts (declined by the user)]\n\nAssistant: Done."
         );
+    }
+
+    #[test]
+    fn answers_to_questions_are_handed_over() {
+        let question = |text: &str, answers: &[&str], secret: bool| AnsweredQuestion {
+            header: String::new(),
+            question: text.into(),
+            answers: answers.iter().map(|s| s.to_string()).collect(),
+            secret,
+        };
+        let events = saved(vec![
+            SessionEvent::QuestionAnswered {
+                request_id: "q1".into(),
+                questions: vec![question("Which colour?", &["Red", "Blue"], false), question("Token?", &[], true)],
+                skipped: false,
+            },
+            SessionEvent::QuestionAnswered {
+                request_id: "q2".into(),
+                questions: vec![question("Go ahead?", &[], false)],
+                skipped: true,
+            },
+        ]);
+        let text = handover_text(&events, HANDOVER_LIMIT).unwrap();
+        assert!(
+            text.contains(
+                "[The user answered the agent's questions]\nQ: Which colour?\nA: Red, Blue\nQ: Token?\nA: (a secret, not kept)"
+            ),
+            "{}",
+            text
+        );
+        assert!(text.contains("Q: Go ahead?\nA: (skipped)"), "{}", text);
     }
 
     #[test]
