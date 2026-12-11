@@ -628,6 +628,34 @@ pub async fn agent_session_set_archived(
     .map_err(|e| format!("could not change the session: {}", e))?
 }
 
+/// Put a saved session On hold, or take it off hold. Holding ends a running
+/// session first, as archiving does, so the live session cannot write its
+/// copy of the record back over the change. Taking a running session off
+/// hold is refused for the same reason. A message or a Resume also takes a
+/// session off hold, in the transcript code.
+#[tauri::command]
+pub async fn agent_session_set_on_hold(
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+    on_hold: bool,
+) -> Result<(), String> {
+    if on_hold {
+        stop_before_change(&sessions, &session_id).await?;
+    } else if sessions.is_running(&session_id) {
+        return Err("End the session before you take it off hold".into());
+    }
+    let store = TranscriptStore::default_location()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let record = store.load_record(&session_id)?;
+        // A held session must not start again at the next app start, so it
+        // is not left live.
+        let live = record.live && !on_hold;
+        store.save_record(&SessionRecord { on_hold, live, ..record })
+    })
+    .await
+    .map_err(|e| format!("could not change the session: {}", e))?
+}
+
 /// Delete a saved session: its attachment copies, its transcript and its
 /// record, in that order, so a failure leaves it listed to try again. A
 /// running session is ended first. The agent's own history for the session

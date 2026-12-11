@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { Archive, ArchiveRestore, ChevronDown, ChevronRight, Plus, Trash2 } from "lucide-react";
 import {
   groupSessions,
@@ -9,25 +9,48 @@ import {
   savedGrouping,
   SESSION_GROUPINGS,
   SESSION_GROUPS,
+  type SessionGroups,
   type SessionGrouping,
   type SessionSummary,
 } from "../../../lib/agentSessions";
 import { useAgentSessions } from "./AgentSessionsProvider";
 import { FooterSelect } from "./Composer";
+import SessionContextMenu from "./SessionContextMenu";
 import SessionStatus from "./SessionStatus";
 import { NEW_SESSION_SHORTCUT_LABEL } from "./useNewSessionShortcut";
 
 /** An action on a saved session's row. */
-type SessionAction = "archive" | "delete";
+type SessionAction = "archive" | "delete" | "hold";
 
 /** A row action waiting for the user to confirm it. */
 type PendingAction = { sessionId: string; action: SessionAction };
 
+/** The context menu, open for one session at a point on screen. */
+type OpenMenu = { sessionId: string; x: number; y: number };
+
+/** The colour of a group heading. Groups not listed here use the muted colour. */
+const HEADING_TONE: Partial<Record<keyof SessionGroups, string>> = {
+  needsYou: "text-warning",
+  onHold: "text-on-hold",
+};
+
+/** The confirm button's words for each action. */
+const CONFIRM_LABEL: Record<SessionAction, string> = {
+  archive: "Archive",
+  delete: "Delete",
+  hold: "Put on hold",
+};
+
 /**
  * The Workspace sidebar: a button to start a session, then the saved
  * sessions grouped by what they need: the ones waiting on the user first,
- * then working, waiting for a message, and ended. Selecting one opens it
+ * then working, waiting for a message, held, and ended. Selecting one opens it
  * in the main pane.
+ *
+ * Right-clicking a session, or pressing the Menu key on it, opens a menu with
+ * Put on hold or Remove from hold. Holding ends a running session first, and
+ * asks first when the session is mid-turn or waiting on the user. A held
+ * session sits in On hold until the user sends it a message or resumes it.
  *
  * Hovering a session shows Archive and Delete. Delete always asks first.
  * Archiving asks first when the session is mid-turn or waiting on the user,
@@ -47,11 +70,23 @@ export default function SessionList({ onShowSessions }: {
   /** Shows the Agent Sessions pane, for when another tab is in front. */
   onShowSessions: () => void;
 }) {
-  const { sessions, feed, open, showNew, projectName, agentLabel, projectFilter, setArchived, removeSession } =
-    useAgentSessions();
+  const {
+    sessions,
+    feed,
+    open,
+    showNew,
+    projectName,
+    agentLabel,
+    projectFilter,
+    setArchived,
+    setOnHold,
+    removeSession,
+  } = useAgentSessions();
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [archivedShown, setArchivedShown] = useState(false);
   const [grouping, setGrouping] = useState<SessionGrouping>(savedGrouping);
+  const [menu, setMenu] = useState<OpenMenu | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
   const selectedId = feed?.sessionId ?? null;
   const allProjects = projectFilter === null;
   const byProject = allProjects && grouping === "project";
@@ -68,6 +103,7 @@ export default function SessionList({ onShowSessions }: {
   const runAction = async (session: SessionSummary, action: SessionAction) => {
     setPending(null);
     if (action === "archive") await setArchived(session.id, true);
+    else if (action === "hold") await setOnHold(session.id, true);
     else await removeSession(session.id);
   };
 
@@ -78,9 +114,27 @@ export default function SessionList({ onShowSessions }: {
     else void runAction(session, action);
   };
 
+  /** Opens the context menu for a session, at a point on screen. */
+  const openMenu = (session: SessionSummary, x: number, y: number) => setMenu({ sessionId: session.id, x, y });
+
   /** A session row. `showProject` adds the project pill, for rows whose heading does not name the project. */
   const row = (session: SessionSummary, showProject: boolean) => (
-    <li key={session.id} className="group relative">
+    <li
+      key={session.id}
+      className="group relative"
+      onContextMenu={(event) => {
+        if (session.archived) return;
+        event.preventDefault();
+        openMenu(session, event.clientX, event.clientY);
+      }}
+      onKeyDown={(event) => {
+        const opensMenu = event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey);
+        if (!opensMenu || session.archived) return;
+        event.preventDefault();
+        const rect = event.currentTarget.getBoundingClientRect();
+        openMenu(session, rect.left + 12, rect.bottom);
+      }}
+    >
       <button
         onClick={() => {
           onShowSessions();
@@ -130,7 +184,7 @@ export default function SessionList({ onShowSessions }: {
             onClick={() => void runAction(session, pending.action)}
             className="px-2 py-0.5 font-medium text-white bg-danger hover:bg-danger-hover rounded transition-colors"
           >
-            {pending.action === "archive" ? "Archive" : "Delete"}
+            {CONFIRM_LABEL[pending.action]}
           </button>
           <button
             onClick={() => setPending(null)}
@@ -142,6 +196,8 @@ export default function SessionList({ onShowSessions }: {
       )}
     </li>
   );
+
+  const menuSession = menu ? sessions.find((s) => s.id === menu.sessionId) : undefined;
 
   return (
     <div className="space-y-3">
@@ -184,7 +240,7 @@ export default function SessionList({ onShowSessions }: {
                 <div key={key}>
                   <p
                     className={`px-3 mb-1 text-[10px] font-semibold uppercase tracking-wider ${
-                      key === "needsYou" ? "text-warning" : "text-text-muted"
+                      HEADING_TONE[key] ?? "text-text-muted"
                     }`}
                   >
                     {title}
@@ -210,6 +266,30 @@ export default function SessionList({ onShowSessions }: {
       )}
       {projectFilter !== null && visible.length === 0 && (
         <p className="px-3 text-[12px] text-text-muted">No sessions in this project</p>
+      )}
+      {menu && menuSession && (
+        <SessionContextMenu
+          x={menu.x}
+          y={menu.y}
+          onClose={closeMenu}
+          items={[
+            menuSession.onHold
+              ? {
+                  label: "Remove from hold",
+                  onSelect: () => {
+                    closeMenu();
+                    void setOnHold(menuSession.id, false);
+                  },
+                }
+              : {
+                  label: "Put on hold",
+                  onSelect: () => {
+                    closeMenu();
+                    requestAction(menuSession, "hold");
+                  },
+                },
+          ]}
+        />
       )}
     </div>
   );

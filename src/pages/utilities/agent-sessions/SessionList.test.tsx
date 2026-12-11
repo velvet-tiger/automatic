@@ -1,7 +1,8 @@
 /**
  * The Workspace sidebar's saved sessions: Archive and Delete on every
  * session, archived sessions in a collapsed group, and a confirmation before
- * a delete or an archive that cuts off work in progress.
+ * a delete or an archive that cuts off work in progress. A right-click menu
+ * puts a session On hold or takes it off hold.
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
@@ -221,8 +222,95 @@ describe("SessionList with All projects selected", () => {
   it("hides Group by and the pill when one project is selected", async () => {
     renderList(mixed(), {}, "key-app");
     await screen.findByText("Fix the build");
-    expect(screen.queryByRole("button", { name: "Group by" })).toBeNull();
+    // The carried project is applied in an effect, which can run after the first rows show.
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Group by" })).toBeNull());
     expect(screen.queryByText("Write notes")).toBeNull();
     expect(screen.queryByText("App")).toBeNull();
+  });
+});
+
+describe("SessionList holds", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    localStorage.clear();
+  });
+
+  /** Records each hold on the saved sessions, as the backend does. */
+  const holding: Record<string, InvokeRoute> = {
+    agent_session_set_on_hold: (args: InvokeArgs) => {
+      saved = saved.map((s) => (s.id === args?.sessionId ? { ...s, onHold: args?.onHold === true } : s));
+    },
+  };
+
+  /** Right-clicks a row, and returns its open menu. */
+  function openMenu(title: string) {
+    fireEvent.contextMenu(screen.getByText(title));
+    return screen.getByRole("menu", { name: "Session actions" });
+  }
+
+  it("puts an idle session on hold from its right-click menu, without asking", async () => {
+    renderList([session({})], holding);
+    await screen.findByText("Fix the build");
+    openMenu("Fix the build");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Put on hold" }));
+    await waitFor(() => expect(screen.getByText("On hold")).toBeTruthy());
+    expect(argsTo("agent_session_set_on_hold")).toEqual([{ sessionId: FIX, onHold: true }]);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("asks before putting a busy session on hold, and holds it only when confirmed", async () => {
+    renderList([session({ running: true, activity: "working" })], holding);
+    await screen.findByText("Fix the build");
+    openMenu("Fix the build");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Put on hold" }));
+    expect(screen.getByText("Stops the session first.")).toBeTruthy();
+    expect(argsTo("agent_session_set_on_hold")).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Put on hold" }));
+    await waitFor(() => expect(argsTo("agent_session_set_on_hold")).toEqual([{ sessionId: FIX, onHold: true }]));
+  });
+
+  it("takes a held session off hold from its menu, without asking", async () => {
+    renderList([session({ onHold: true })], holding);
+    await screen.findByText("Fix the build");
+    openMenu("Fix the build");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove from hold" }));
+    await waitFor(() => expect(screen.queryByText("On hold")).toBeNull());
+    expect(argsTo("agent_session_set_on_hold")).toEqual([{ sessionId: FIX, onHold: false }]);
+  });
+
+  it("shows the On hold group only while a session is held", async () => {
+    const { unmount } = renderList([session({})]);
+    await screen.findByText("Fix the build");
+    expect(screen.queryByText("On hold")).toBeNull();
+    unmount();
+
+    renderList([session({ onHold: true, title: "Parked" })]);
+    await screen.findByText("Parked");
+    expect(screen.getByText("On hold")).toBeTruthy();
+  });
+
+  it("shows On hold on the row when grouped by project, with no On hold heading", async () => {
+    localStorage.setItem("automatic.agentSessions.grouping", "project");
+    renderList([session({ onHold: true })]);
+    await screen.findByText("Fix the build");
+    expect(screen.queryByText("On hold")).toBeNull();
+    expect(screen.getByText(/On hold/)).toBeTruthy();
+  });
+
+  it("opens the menu from the keyboard with Shift+F10, and closes it with Escape", async () => {
+    renderList([session({})]);
+    await screen.findByText("Fix the build");
+    fireEvent.keyDown(screen.getByText("Fix the build").closest("li")!, { key: "F10", shiftKey: true });
+    expect(screen.getByRole("menu", { name: "Session actions" })).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("offers no menu on an archived session", async () => {
+    renderList([session({ archived: true })]);
+    fireEvent.click(await screen.findByRole("button", { name: "Archived (1)" }));
+    fireEvent.contextMenu(screen.getByText("Fix the build"));
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 });

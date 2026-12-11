@@ -497,6 +497,8 @@ export interface SessionSummary {
   activitySince: string | null;
   /** The user archived the session. Missing in records saved before archiving existed. */
   archived?: boolean;
+  /** The user put the session On hold. Missing in records saved before holds existed. */
+  onHold?: boolean;
 }
 
 /** What a running session is doing. Mirrors `SessionActivity` in `activity.rs`. */
@@ -510,7 +512,9 @@ export interface SessionGroups {
   working: SessionSummary[];
   /** Running and waiting for the user's next message. */
   waiting: SessionSummary[];
-  /** Not running. */
+  /** Held by the user, whether or not it is running. */
+  onHold: SessionSummary[];
+  /** Not running and not held. */
   earlier: SessionSummary[];
 }
 
@@ -525,10 +529,17 @@ export function sessionState(session: SessionSummary): SessionState | null {
   return "waiting";
 }
 
-/** Sort sessions into groups. Each group keeps the order it was given. */
+/**
+ * Sort sessions into groups. A held session goes to On hold whatever it is
+ * doing, because the user put it there. Each group keeps the order it was given.
+ */
 export function groupSessions(sessions: SessionSummary[]): SessionGroups {
-  const groups: SessionGroups = { needsYou: [], working: [], waiting: [], earlier: [] };
+  const groups: SessionGroups = { needsYou: [], working: [], waiting: [], onHold: [], earlier: [] };
   for (const session of sessions) {
+    if (session.onHold === true) {
+      groups.onHold.push(session);
+      continue;
+    }
     const state = sessionState(session);
     if (state === null) groups.earlier.push(session);
     else groups[state].push(session);
@@ -560,6 +571,7 @@ export const SESSION_GROUPS: readonly { key: keyof SessionGroups; title: string 
   { key: "needsYou", title: "Needs you" },
   { key: "waiting", title: "Waiting" },
   { key: "working", title: "Working" },
+  { key: "onHold", title: "On hold" },
   { key: "earlier", title: "Earlier" },
 ];
 
@@ -1498,6 +1510,11 @@ export function loadTranscript(sessionId: string): Promise<SavedEvent[]> {
 /** Hide a saved session under Archived, or show it again. Its transcript is kept. */
 export function setSessionArchived(sessionId: string, archived: boolean): Promise<void> {
   return invoke<void>("agent_session_set_archived", { sessionId, archived });
+}
+
+/** Put a saved session On hold, or take it off hold. Holding ends a running session first. */
+export function setSessionOnHold(sessionId: string, onHold: boolean): Promise<void> {
+  return invoke<void>("agent_session_set_on_hold", { sessionId, onHold });
 }
 
 /** Delete a saved session: its record, transcript and attachment copies. Refused while it runs. */

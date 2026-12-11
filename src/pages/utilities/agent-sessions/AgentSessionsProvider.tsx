@@ -9,6 +9,7 @@ import {
   loadTranscript,
   newFeed,
   setSessionArchived,
+  setSessionOnHold,
   withLiveEvent,
   withTranscript,
   type AgentSetup,
@@ -61,6 +62,8 @@ export interface AgentSessionsState {
   clearDraft: () => void;
   /** Hide a saved session under Archived, or show it again. */
   setArchived: (sessionId: string, archived: boolean) => Promise<void>;
+  /** Put a saved session On hold, or take it off hold. Holding ends a running session first. */
+  setOnHold: (sessionId: string, onHold: boolean) => Promise<void>;
   /** Delete a saved session for good. Closes it when it is open. */
   removeSession: (sessionId: string) => Promise<void>;
   projectName: (key: string) => string;
@@ -238,6 +241,20 @@ export function AgentSessionsProvider({ active, carriedProject = null, onProject
     [refreshSessions],
   );
 
+  const setOnHold = useCallback(
+    async (sessionId: string, onHold: boolean) => {
+      setSessionError(null);
+      try {
+        await setSessionOnHold(sessionId, onHold);
+      } catch (e: unknown) {
+        const action = onHold ? "Could not put the session on hold" : "Could not take the session off hold";
+        setSessionError(`${action}: ${String(e)}`);
+      }
+      await refreshSessions();
+    },
+    [refreshSessions],
+  );
+
   const removeSession = useCallback(
     async (sessionId: string) => {
       setSessionError(null);
@@ -269,6 +286,7 @@ export function AgentSessionsProvider({ active, carriedProject = null, onProject
     draft,
     clearDraft,
     setArchived,
+    setOnHold,
     removeSession,
     projectName: (key) => projects.find((p) => p.key === key)?.name ?? key,
     projectDirectory: (key) => projects.find((p) => p.key === key)?.directory ?? null,

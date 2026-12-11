@@ -52,6 +52,7 @@
   --color-success-active: var(--success-active);
   --color-warning: var(--warning);
   --color-warning-hover: var(--warning-hover);
+  --color-on-hold: var(--on-hold);
   --color-danger: var(--danger);
   --color-danger-hover: var(--danger-hover);
 }
@@ -128,6 +129,7 @@
   --success-light: #4ade80;
   --success-active: #16a34a;
   --warning: #f59e0b;
+  --on-hold: #38bdf8;
   --warning-hover: #fbbf24;
   --danger: #ef4444;
   --danger-hover: #f87171;
@@ -200,6 +202,7 @@
   --success-light: #d4d4d4;
   --success-active: #737373;
   --warning: #a3a3a3;
+  --on-hold: #38bdf8;
   --warning-hover: #d4d4d4;
   --danger: #737373;
   --danger-hover: #a3a3a3;
@@ -251,6 +254,7 @@
   --success-light: #6ee7b7;
   --success-active: #059669;
   --warning: #ffea00;
+  --on-hold: #ff4fd8;
   --warning-hover: #fde047;
   --danger: #ff0055;
   --danger-hover: #f43f5e;
@@ -314,6 +318,7 @@
   --success-light: #6ee7b7;
   --success-active: #10b981;
   --warning: #fcd34d;
+  --on-hold: #7dd3fc;
   --warning-hover: #fde047;
   --danger: #fb7185;
   --danger-hover: #fda4af;
@@ -367,6 +372,7 @@
   --success-light: #4ade80;
   --success-active: #16a34a;
   --warning: #eab308;
+  --on-hold: #38bdf8;
   --warning-hover: #facc15;
   --danger: #ef4444;
   --danger-hover: #f87171;
@@ -420,6 +426,7 @@
   --success-light: #34d399;
   --success-active: #059669;
   --warning: #f59e0b;
+  --on-hold: #0369a1;
   --warning-hover: #fbbf24;
   --danger: #ef4444;
   --danger-hover: #f87171;
@@ -474,6 +481,7 @@
   --success-light: #86efac;
   --success-active: #22c55e;
   --warning: #facc15;
+  --on-hold: #7dd3fc;
   --warning-hover: #fde047;
   --danger: #fb7185;
   --danger-hover: #fda4af;
@@ -533,6 +541,7 @@
   --success-light: #22c55e;
   --success-active: #166534;
   --warning: #a16207;
+  --on-hold: #0369a1;
   --warning-hover: #ca8a04;
   --danger: #b91c1c;
   --danger-hover: #dc2626;
@@ -599,6 +608,7 @@
   --success-light: #8a8a8a;
   --success-active: #3a3a3a;
   --warning: #5a5a5a;
+  --on-hold: #0369a1;
   --warning-hover: #8a8a8a;
   --danger: #3a3a3a;
   --danger-hover: #5a5a5a;
@@ -654,6 +664,7 @@
   --success-light: #dcfce7;
   --success-active: #14532d;
   --warning: #92400e;      /* Amber-800 — 7.5:1 on white */
+  --on-hold: #075985;
   --warning-hover: #78350f;
   --danger: #9f1239;       /* Rose-900 — 9.1:1 on white */
   --danger-hover: #881337;
@@ -725,6 +736,7 @@
   --success-light: #4ade80;
   --success-active: #16a34a;
   --warning: #f59e0b;
+  --on-hold: #0369a1;
   --warning-hover: #fbbf24;
   --danger: #ef4444;
   --danger-hover: #f87171;

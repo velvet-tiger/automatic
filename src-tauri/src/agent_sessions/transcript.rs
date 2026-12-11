@@ -68,6 +68,11 @@ pub struct SessionRecord {
     /// saved before archiving existed load as not archived.
     #[serde(default)]
     pub archived: bool,
+    /// The user put the session On hold. It has no turn running and sits in
+    /// its own group until the user sends it a message or resumes it.
+    /// Records saved before holds existed load as not held.
+    #[serde(default)]
+    pub on_hold: bool,
     /// The branch Automatic created a worktree on for this session, when
     /// `folder` is that worktree. `None` for a session in the project
     /// folder. The agent can switch branches later, so this is the branch
@@ -238,6 +243,7 @@ impl SessionRecord {
             live: false,
             handover_pending: false,
             archived: false,
+            on_hold: false,
             worktree_branch: None,
             worktrees_at_start: None,
         }
@@ -263,11 +269,18 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
                 ..record.clone()
             })
         }
-        // A message the agent took has carried any pending handover.
+        // A message the agent took has carried any pending handover. Sending
+        // a message is also how the user picks a held session up again.
         SessionEvent::UserPrompt { text, .. } => Some(SessionRecord {
             title: record.title.clone().or_else(|| Some(title_from(text))),
             updated_at: now.to_string(),
             handover_pending: false,
+            on_hold: false,
+            ..record.clone()
+        }),
+        // Resume is the other way the user picks a held session up.
+        SessionEvent::Resumed if record.on_hold => Some(SessionRecord {
+            on_hold: false,
             ..record.clone()
         }),
         SessionEvent::ModeChanged { mode, .. } if record.permission_mode != *mode => Some(SessionRecord {
@@ -383,6 +396,7 @@ mod tests {
             live: false,
             handover_pending: false,
             archived: false,
+            on_hold: false,
             worktree_branch: None,
             worktrees_at_start: None,
         }
@@ -523,6 +537,26 @@ mod tests {
         let mut json = serde_json::to_value(record()).unwrap();
         json.as_object_mut().unwrap().remove("archived");
         assert!(!serde_json::from_value::<SessionRecord>(json).unwrap().archived);
+    }
+
+    #[test]
+    fn a_held_record_round_trips_and_old_records_load_not_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        store.save_record(&SessionRecord { on_hold: true, ..record() }).unwrap();
+        assert!(store.load_record(ID).unwrap().on_hold);
+        let mut json = serde_json::to_value(record()).unwrap();
+        json.as_object_mut().unwrap().remove("onHold");
+        assert!(!serde_json::from_value::<SessionRecord>(json).unwrap().on_hold);
+    }
+
+    #[test]
+    fn a_message_or_a_resume_takes_a_session_off_hold_and_other_events_do_not() {
+        let held = SessionRecord { on_hold: true, ..record() };
+        let prompt = SessionEvent::UserPrompt { text: "carry on".into(), attachments: vec![] };
+        assert!(!updated_record(&held, &prompt, "t").unwrap().on_hold);
+        assert!(!updated_record(&held, &SessionEvent::Resumed, "t").unwrap().on_hold);
+        assert!(updated_record(&held, &SessionEvent::TurnStarted, "t").is_none());
     }
 
     #[test]

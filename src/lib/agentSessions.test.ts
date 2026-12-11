@@ -686,8 +686,8 @@ describe("session groups", () => {
     activitySince: running ? "2026-12-07T00:00:00Z" : null,
   });
 
-  it("shows the groups as needs you, waiting, working, then earlier", () => {
-    expect(SESSION_GROUPS.map((group) => group.key)).toEqual(["needsYou", "waiting", "working", "earlier"]);
+  it("shows the groups as needs you, waiting, working, on hold, then earlier", () => {
+    expect(SESSION_GROUPS.map((group) => group.key)).toEqual(["needsYou", "waiting", "working", "onHold", "earlier"]);
   });
 
   it("puts open questions and approvals first, then working, waiting and ended", () => {
@@ -815,6 +815,44 @@ describe("archived sessions", () => {
 
   it("treats a session saved before archiving existed as not archived", () => {
     expect(isArchivedSession(listed(false, null))).toBe(false);
+  });
+});
+
+describe("sessions on hold", () => {
+  const session = (id: string, over: Partial<SessionSummary> = {}): SessionSummary => ({
+    id,
+    agent: "claude",
+    project: "p",
+    folder: "/p",
+    title: id,
+    agentSessionId: null,
+    startedAt: "2026-12-07T00:00:00Z",
+    updatedAt: "2026-12-07T00:00:00Z",
+    running: false,
+    activity: null,
+    activitySince: null,
+    ...over,
+  });
+  const ids = (list: SessionSummary[]) => list.map((s) => s.id);
+
+  it("keeps a held session in On hold, whether or not it is running", () => {
+    const groups = groupSessions([
+      session("parked", { onHold: true }),
+      session("parked-running", {
+        onHold: true,
+        running: true,
+        activity: "waiting",
+        activitySince: "2026-12-07T00:00:00Z",
+      }),
+      session("ended"),
+    ]);
+    expect(ids(groups.onHold)).toEqual(["parked", "parked-running"]);
+    expect(ids(groups.waiting)).toEqual([]);
+    expect(ids(groups.earlier)).toEqual(["ended"]);
+  });
+
+  it("treats a session saved before holds existed as not held", () => {
+    expect(ids(groupSessions([session("old")]).earlier)).toEqual(["old"]);
   });
 });
 
