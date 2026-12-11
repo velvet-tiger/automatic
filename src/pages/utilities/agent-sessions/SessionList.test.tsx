@@ -190,7 +190,7 @@ describe("SessionList with All projects selected", () => {
 
   /** The heading texts, in order. */
   const headings = (container: HTMLElement) =>
-    Array.from(container.querySelectorAll("p.uppercase")).map((p) => p.textContent?.replace("●", ""));
+    Array.from(container.querySelectorAll("p.uppercase")).map((p) => p.textContent);
 
   it("groups by status by default, with the project as a pill on each row", async () => {
     const { container } = renderList(mixed());
@@ -208,6 +208,8 @@ describe("SessionList with All projects selected", () => {
     fireEvent.click(screen.getByRole("option", { name: "Project" }));
     await waitFor(() => expect(headings(container)).toEqual(["Docs", "App"]));
     expect(container.querySelectorAll("[data-project-pill]")).toHaveLength(0);
+    // Rows show their own state, so headings carry no second dot.
+    expect(container.querySelectorAll("p.uppercase [data-session-state]")).toHaveLength(0);
     expect(localStorage.getItem("automatic.agentSessions.grouping")).toBe("project");
 
     unmount();

@@ -14,7 +14,6 @@ import {
 } from "../../../lib/agentSessions";
 import { useAgentSessions } from "./AgentSessionsProvider";
 import { FooterSelect } from "./Composer";
-import SessionDot from "./SessionDot";
 import SessionStatus from "./SessionStatus";
 import { NEW_SESSION_SHORTCUT_LABEL } from "./useNewSessionShortcut";
 
@@ -41,6 +40,7 @@ type PendingAction = { sessionId: string; action: SessionAction };
  * With All projects selected, each row shows its project as a coloured pill,
  * and a Group by picker switches between grouping by status and by project.
  * Grouped by project, each heading names the project, so rows drop the pill.
+ * Headings carry no status dot, because each row already shows its own.
  * The choice is remembered.
  */
 export default function SessionList({ onShowSessions }: {
@@ -171,9 +171,8 @@ export default function SessionList({ onShowSessions }: {
       {byProject
         ? groupSessionsByProject(listed, projectName).map((group) => (
             <div key={group.project}>
-              <p className="flex items-center gap-1.5 px-3 mb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted">
-                {group.state !== null && <SessionDot state={group.state} />}
-                <span className="truncate">{group.name}</span>
+              <p className="px-3 mb-1 truncate text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+                {group.name}
               </p>
               <ul className="space-y-0.5">{group.sessions.map((s) => row(s, false))}</ul>
             </div>

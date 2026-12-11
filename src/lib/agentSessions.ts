@@ -606,7 +606,7 @@ export interface ProjectSessionGroup {
   project: string;
   /** The name shown in the heading. */
   name: string;
-  /** The most urgent state among the project's sessions, or null when none runs. */
+  /** The most urgent state among the project's sessions, or null when none runs. Orders the groups. */
   state: SessionState | null;
   sessions: SessionSummary[];
 }
