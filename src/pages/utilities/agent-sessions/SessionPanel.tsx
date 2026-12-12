@@ -230,8 +230,9 @@ export default function SessionPanel({
   /** Send `message`, the text typed so far unless given. */
   const send = (message: string = input) => {
     const text = message.trim();
-    if (!text) return;
     const files = attachments.map((a) => a.path);
+    // Attached files alone make a message.
+    if (!text && files.length === 0) return;
     setInput("");
     // The user wants to see the reply to what they sent.
     jumpToLatest();
@@ -612,9 +613,11 @@ function Entry({ entry }: { entry: TranscriptEntry }) {
     case "user":
       return (
         <div className="flex flex-col items-end gap-1">
-          <div className="max-w-[80%] rounded-2xl px-4 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words bg-bg-input border border-border-strong text-text-base">
-            {entry.text}
-          </div>
+          {entry.text.trim() !== "" && (
+            <div className="max-w-[80%] rounded-2xl px-4 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words bg-bg-input border border-border-strong text-text-base">
+              {entry.text}
+            </div>
+          )}
           {entry.attachments.length > 0 && (
             <ul aria-label="Attached files" className="flex flex-wrap justify-end gap-1.5 max-w-[80%]">
               {entry.attachments.map((name, i) => (

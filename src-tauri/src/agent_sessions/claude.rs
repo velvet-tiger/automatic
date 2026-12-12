@@ -253,6 +253,13 @@ impl ClaudeProtocol {
         Self::default()
     }
 
+    /// A session waiting to leave an Allow all it did not choose, so it
+    /// refuses every message.
+    #[cfg(test)]
+    pub(super) fn leaving_allow_all() -> Self {
+        Self { unchosen_allow_all: true, ..Self::default() }
+    }
+
     /// A session launched with `--permission-mode` set to `mode`.
     pub fn with_mode(mode: PermissionMode) -> Self {
         Self {
@@ -595,7 +602,8 @@ impl AgentProtocol for ClaudeProtocol {
     }
 
     fn prompt(&mut self, text: &str, attachments: &[Attachment]) -> Result<Step, String> {
-        if text.trim().is_empty() {
+        // Files alone are a message: the agent gets their paths and images.
+        if text.trim().is_empty() && attachments.is_empty() {
             return Err("The message is empty".into());
         }
         if self.unchosen_allow_all {
@@ -1460,6 +1468,21 @@ mod tests {
             step.send[0]["message"]["content"],
             json!([
                 { "type": "text", "text": "Look\n\nThe user attached these files:\n- /a/1-shot.png\n- /a/2-notes.txt" },
+                { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "QUJD" } },
+            ])
+        );
+    }
+
+    #[test]
+    fn a_prompt_of_files_alone_is_sent_and_lists_them() {
+        let mut claude = ClaudeProtocol::new();
+        let attached = [attachment("shot.png", "/a/1-shot.png", Some("image/png"))];
+        let step = claude.prompt("  ", &attached).unwrap();
+        assert_eq!(step.events, vec![SessionEvent::TurnStarted]);
+        assert_eq!(
+            step.send[0]["message"]["content"],
+            json!([
+                { "type": "text", "text": "The user attached these files:\n- /a/1-shot.png" },
                 { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "QUJD" } },
             ])
         );

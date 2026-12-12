@@ -58,9 +58,13 @@ pub fn restart_text(text: &str, attachments: &[AttachedFile]) -> String {
     }
     let mut message = format!(
         "{} Check what you had already done, then carry on from where you stopped. \
-         Do not repeat work that is already done. My last message was:\n\n{}",
-        RESTART_LEAD, text
+         Do not repeat work that is already done.",
+        RESTART_LEAD
     );
+    // A message of files alone has no text to quote.
+    if !text.trim().is_empty() {
+        message.push_str(&format!(" My last message was:\n\n{}", text));
+    }
     if !attachments.is_empty() {
         message.push_str("\n\nThe files attached to it are at these paths:");
         for file in attachments {
@@ -155,6 +159,14 @@ mod tests {
         assert!(text.starts_with(RESTART_LEAD));
         assert!(text.contains("My last message was:\n\nfix the bug"));
         assert!(text.ends_with("\n- /tmp/s/a.png"));
+    }
+
+    #[test]
+    fn the_restart_text_for_files_alone_quotes_no_message() {
+        let files = vec![AttachedFile { name: "a.png".into(), path: "/tmp/s/a.png".into() }];
+        let text = restart_text("", &files);
+        assert!(!text.contains("My last message was"));
+        assert!(text.ends_with("already done.\n\nThe files attached to it are at these paths:\n- /tmp/s/a.png"));
     }
 
     #[test]
