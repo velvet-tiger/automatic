@@ -2,11 +2,12 @@ import React, { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, Copy, Download } from "lucide-react";
 import { HighlightedCode } from "./HighlightedCode";
+import { handleExternalLinkClick, isOpenableExternalUrl } from "../lib/externalLinks";
 
 // ── Shared markdown renderer ──────────────────────────────────────────────────
 // Renders a markdown string as styled React elements.
 // Supports: fenced code blocks, h1/h2/h3, tables, unordered/ordered lists,
-// blockquotes, horizontal rules, inline code, bold, italic, and paragraphs.
+// blockquotes, horizontal rules, inline code, bold, italic, links, and paragraphs.
 
 /**
  * Render `content` as markdown.
@@ -23,10 +24,12 @@ export function MarkdownPreview({
   className?: string;
   codeBlockActions?: boolean;
 }) {
-  // Inline formatter
+  // Inline formatter. The regex takes the leftmost match, so a code span or
+  // link that starts first wins over emphasis inside it. A link that starts
+  // before an underscore keeps its address whole.
   function inlineFormat(text: string): React.ReactElement {
     const parts: (string | React.ReactElement)[] = [];
-    const regex = /(`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|_[^_]+_|\*[^*]+\*)/g;
+    const regex = /(`[^`]+`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*[^*]+\*\*|__[^_]+__|_[^_]+_|\*[^*]+\*)/g;
     let last = 0;
     let key = 0;
     let m: RegExpExecArray | null;
@@ -35,6 +38,18 @@ export function MarkdownPreview({
       const t = m[0]!;
       if (t.startsWith("`"))
         parts.push(<code key={key++} className="px-1 py-0.5 rounded bg-bg-input text-text-muted font-mono text-[11px]">{t.slice(1, -1)}</code>);
+      else if (t.startsWith("[")) {
+        // A link with a scheme Automatic does not open shows its label only.
+        const label = inlineFormat(m[2]!);
+        const url = m[3]!;
+        parts.push(
+          isOpenableExternalUrl(url) ? (
+            <a key={key++} href={url} onClick={handleExternalLinkClick(url)} className="text-brand hover:underline">{label}</a>
+          ) : (
+            <span key={key++}>{label}</span>
+          )
+        );
+      }
       else if (t.startsWith("**") || t.startsWith("__"))
         parts.push(<strong key={key++} className="font-semibold text-text-base">{t.slice(2, -2)}</strong>);
       else
