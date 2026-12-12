@@ -1,5 +1,4 @@
 import { useMemo, type ComponentProps } from "react";
-import { ChevronLeft } from "lucide-react";
 import { mostUrgentState, sessionState, sessionsForProject, type SessionSummary } from "../../../lib/agentSessions";
 import { useAgentSessionsEnabled } from "../../../lib/agentSessionsSetting";
 import type { ProjectEditorTab } from "../../../lib/contextRail";
@@ -10,7 +9,7 @@ import AreaSwitcher from "./AreaSwitcher";
 import { ProjectEditor } from "./editor/ProjectEditor";
 
 /** The editor props ProjectAreas passes through. It sets the switcher and the Sessions link itself. */
-type EditorProps = Omit<ComponentProps<typeof ProjectEditor>, "titleAccessory" | "onShowAgentSessions">;
+type EditorProps = Omit<ComponentProps<typeof ProjectEditor>, "topBarAccessory" | "onShowAgentSessions">;
 
 interface ProjectAreasProps {
   /** The open project's local_key, or null in the new project wizard, which has no areas. */
@@ -23,8 +22,6 @@ interface ProjectAreasProps {
   area: ProjectArea;
   /** Show `area` for this project. A Settings `tab` opens that editor tab. */
   onOpenArea: (area: ProjectArea, tab?: ProjectEditorTab) => void;
-  /** Back to the Workspace front page. */
-  onBack: () => void;
   /** Every saved session, for the dot on the Sessions button. Null while not read or agents are off. */
   sessions: readonly SessionSummary[] | null;
   editorProps: EditorProps;
@@ -49,7 +46,6 @@ export default function ProjectAreas({
   readOnly,
   area,
   onOpenArea,
-  onBack,
   sessions,
   editorProps,
 }: ProjectAreasProps) {
@@ -72,26 +68,15 @@ export default function ProjectAreas({
       <div className="h-full" hidden={shown !== "settings"}>
         <ProjectEditor
           {...editorProps}
-          titleAccessory={switcher}
+          topBarAccessory={switcher}
           onShowAgentSessions={agentsEnabled === true ? () => onOpenArea("sessions") : undefined}
         />
       </div>
       {shown === "sessions" && agentsEnabled === true && (
         <div className="flex h-full flex-col bg-bg-base">
-          <div className="h-11 px-4 border-b border-border-strong/40 flex items-center flex-shrink-0">
-            <button
-              type="button"
-              onClick={onBack}
-              className="flex items-center gap-1 text-text-muted hover:text-text-base transition-colors px-2 py-1 rounded hover:bg-bg-sidebar"
-              title="Back to all projects"
-            >
-              <ChevronLeft size={14} />
-              <span className="text-[12px]">Workspace</span>
-            </button>
-          </div>
+          <div className="h-11 px-4 border-b border-border-strong/40 flex items-center flex-shrink-0">{switcher}</div>
           <div className="flex flex-shrink-0 items-center gap-3 border-b border-border-strong/35 px-6 pt-4 pb-3">
             <h1 className="min-w-0 truncate text-[16px] font-semibold leading-snug text-text-base">{projectName}</h1>
-            {switcher}
           </div>
           <div className="flex-1 min-h-0">
             <AgentSessions

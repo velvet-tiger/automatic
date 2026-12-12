@@ -13,6 +13,7 @@ import { screen, waitFor, act, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { clearDriftSweepCache } from "./projects/useDriftSweep";
 import { DRIFT_SWEEP_INTERVAL_MS } from "./projects/driftSweep";
+import { SELECTED_PROJECT_STORAGE_KEY } from "../../lib/projectStorageMigration";
 
 // Minimal Project shape (only fields the overview/editor read at render time)
 function emptyProject(name: string) {
@@ -132,25 +133,26 @@ describe("Projects — characterization", () => {
         screen.getByRole("heading", { level: 1, name: "alpha" }),
       ).toBeInTheDocument();
     });
-    // The back button labelled "Workspace" is the editor chrome
-    expect(screen.getByTitle("Back to all projects")).toBeInTheDocument();
     // read_project was invoked with alpha's local_key, not its name
     const calls = invokeMock.mock.calls.map((c) => [c[0], c[1]]);
     expect(calls.some(([cmd, args]) => cmd === "read_project" && (args as any)?.name === "key-alpha")).toBe(true);
   });
 
-  it("B3: back button returns to the list", async () => {
+  it("B3: a reset (View All or the Workspace pill) returns to the list and forgets the project", async () => {
     mockInvoke(baselineRoutes({ get_project_summaries: [summary("alpha")] }));
-    renderProjects();
+    const { rerender } = renderProjects({ resetKey: 0 });
     const card = await screen.findByRole("button", { name: /alpha/i });
     await userEvent.click(card);
     await screen.findByRole("heading", { level: 1, name: "alpha" });
-    await userEvent.click(screen.getByTitle("Back to all projects"));
+    expect(screen.queryByTitle("Back to all projects")).toBeNull();
+    await waitFor(() => expect(localStorage.getItem(SELECTED_PROJECT_STORAGE_KEY)).toBe("key-alpha"));
+    rerender(<Projects resetKey={1} />);
     await waitFor(() => {
       // Editor title gone; "Add Project" button (overview-only) is back
       expect(screen.queryByRole("heading", { level: 1, name: "alpha" })).toBeNull();
       expect(screen.getByRole("button", { name: /Add Project/i })).toBeInTheDocument();
     });
+    expect(localStorage.getItem(SELECTED_PROJECT_STORAGE_KEY)).toBeNull();
   });
 
   it("B4: clicking Add Project opens the wizard at step 1", async () => {

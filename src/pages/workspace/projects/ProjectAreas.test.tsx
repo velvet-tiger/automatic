@@ -7,10 +7,10 @@ import type { SessionSummary } from "../../../lib/agentSessions";
 
 // The editor and the session pane have their own tests. Here they only show which area is in front.
 vi.mock("./editor/ProjectEditor", () => ({
-  ProjectEditor: ({ titleAccessory }: { titleAccessory?: ReactNode }) => (
+  ProjectEditor: ({ topBarAccessory }: { topBarAccessory?: ReactNode }) => (
     <div data-testid="settings-area">
       <h1>Editor</h1>
-      {titleAccessory}
+      {topBarAccessory}
     </div>
   ),
 }));
@@ -54,7 +54,6 @@ function renderAreas(over: Partial<Parameters<typeof ProjectAreas>[0]> = {}) {
       readOnly={false}
       area="settings"
       onOpenArea={onOpenArea}
-      onBack={() => {}}
       sessions={sessions}
       editorProps={{} as Parameters<typeof ProjectAreas>[0]["editorProps"]}
       {...over}

@@ -249,12 +249,16 @@ export default function Projects({
     return () => window.removeEventListener("project-updated", handler);
   }, []);
 
-  // resetKey: parent nav click while already on Projects → return to list
+  // resetKey: a click on View All or the Workspace pill while already in the
+  // section. It is the only way back to the front page, so it also forgets
+  // the last project, as the old back button did.
   useEffect(() => {
     if (resetKey === undefined || resetKey === 0) return;
     setSelectedKey(null);
     setIsCreating(false);
     setCreateFromTemplates(null);
+    setCreateInGroup(null);
+    localStorage.removeItem(LAST_PROJECT_KEY);
   }, [resetKey]);
 
   // initialProject: open this project's editor directly. Callers pass a
@@ -342,13 +346,6 @@ export default function Projects({
     return problem;
   };
 
-  const handleBackToOverview = () => {
-    setSelectedKey(null);
-    setIsCreating(false);
-    setCreateFromTemplates(null);
-    setCreateInGroup(null);
-    localStorage.removeItem(LAST_PROJECT_KEY);
-  };
 
   // ── Agent sessions on the overview cards ────────────────────────────────
   const agentSessionsEnabled = useAgentSessionsEnabled();
@@ -438,7 +435,6 @@ export default function Projects({
     reloadProjects: loadProjects,
     setProjectDetailsMap,
     setDriftByProject,
-    onBack: handleBackToOverview,
     initialProject: selectedKey ? projectDetailsMap.get(selectedKey) ?? null : null,
     initialProjectTab,
     onInitialProjectTabConsumed,
@@ -470,7 +466,6 @@ export default function Projects({
       onOpenArea={(area, tab) => {
         if (openKey !== null) onOpenProjectArea?.(openKey, area, tab);
       }}
-      onBack={handleBackToOverview}
       sessions={agentSessionsEnabled === true ? sessions : null}
       editorProps={editorProps}
     />

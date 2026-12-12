@@ -145,7 +145,6 @@ import {
   AlertCircle,
   ArrowRight,
   RotateCcw,
-  ChevronLeft,
   Copy,
   Lock,
 } from "lucide-react";
@@ -207,7 +206,6 @@ interface ProjectEditorProps {
   /** Keyed by local_key. */
   setProjectDetailsMap: React.Dispatch<React.SetStateAction<Map<string, Project>>>;
   setDriftByProject: React.Dispatch<React.SetStateAction<Record<string, ProjectDriftState>>>;
-  onBack: () => void;
   /**
    * Cached project from the router's overview map, used as the initial value
    * so the editor chrome (title, tabs) renders immediately while SEAM 1's
@@ -233,8 +231,8 @@ interface ProjectEditorProps {
   onNavigateToContexts?: () => void;
   /** Switches this project to its Sessions area, for the Memory tab's "Tidy with a session". Unset while agents are off. */
   onShowAgentSessions?: () => void;
-  /** Shown beside the project title, such as the Settings | Sessions switcher. */
-  titleAccessory?: ReactNode;
+  /** Shown at the left of the top bar, such as the Settings | Sessions switcher. */
+  topBarAccessory?: ReactNode;
 }
 
 export function ProjectEditor({
@@ -245,7 +243,6 @@ export function ProjectEditor({
   reloadProjects,
   setProjectDetailsMap,
   setDriftByProject,
-  onBack,
   initialProject = null,
   initialProjectTab = null,
   onInitialProjectTabConsumed,
@@ -262,7 +259,7 @@ export function ProjectEditor({
   onNavigateToRule,
   onNavigateToContexts,
   onShowAgentSessions,
-  titleAccessory,
+  topBarAccessory,
 }: ProjectEditorProps) {
   const { userId } = useCurrentUser();
   const { log, update } = useTaskLog();
@@ -3453,11 +3450,6 @@ export function ProjectEditor({
     }
   };
 
-  // Deselect: ask the router to go back to the overview.
-  const handleBackToOverview = () => {
-    onBack();
-  };
-
   return (
     <>
     <div className="h-full w-full bg-bg-base overflow-hidden">
@@ -3474,17 +3466,10 @@ export function ProjectEditor({
 
         {project ? (
           <div className="flex-1 flex flex-col h-full">
-            {/* ── Top action bar: back + buttons ─────────────────── */}
+            {/* ── Top action bar: area switcher + buttons ────────── */}
             <div className="h-11 px-4 border-b border-border-strong/40 flex justify-between items-center flex-shrink-0">
-              {/* Back to overview */}
-              <button
-                onClick={handleBackToOverview}
-                className="flex items-center gap-1 text-text-muted hover:text-text-base transition-colors px-2 py-1 rounded hover:bg-bg-sidebar"
-                title="Back to all projects"
-              >
-                <ChevronLeft size={14} />
-                <span className="text-[12px]">Workspace</span>
-              </button>
+              {/* Empty while there is no switcher, which keeps the buttons on the right. */}
+              <div className="flex items-center">{topBarAccessory}</div>
 
               <div className="flex items-center gap-2">
                 {syncStatus && syncStatus !== "syncing" && (
@@ -3715,7 +3700,6 @@ export function ProjectEditor({
                           <span className="font-normal text-text-muted"> · {headerHint}</span>
                         )}
                       </h1>
-                      {titleAccessory}
                     </div>
                   )}
                   {/* Directory path — click to change */}
