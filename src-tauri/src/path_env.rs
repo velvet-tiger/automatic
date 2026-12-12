@@ -61,9 +61,11 @@ use std::sync::Mutex;
 #[cfg(unix)]
 use std::time::Duration;
 
-/// Limit for the probe at launch, which blocks app startup.
+/// Limit for the probe at launch, which blocks app startup. A healthy shell
+/// answers well inside it, so it only costs time when the shell hangs. Three
+/// seconds was too short for an ordinary zsh profile on a busy restart.
 #[cfg(unix)]
-const STARTUP_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+const STARTUP_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Limit for a re-probe. Callers are already off the UI thread, and waiting
 /// longer here beats reporting an installed binary as missing.
