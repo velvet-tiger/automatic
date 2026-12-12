@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   AGENT_SESSION_EVENT,
   LIST_CHANGING_EVENTS,
+  SESSIONS_CHANGED_EVENT,
   listSessions,
   type SessionEventPayload,
   type SessionSummary,
@@ -48,6 +49,23 @@ export function useSessionList(enabled: boolean): SessionListState {
         else fn();
       })
       .catch((e: unknown) => setError(`Could not listen for session events: ${String(e)}`));
+    return () => {
+      subscribed = false;
+      unlisten?.();
+    };
+  }, [enabled, refresh]);
+
+  // A change the backend made without a session event, such as an archive.
+  useEffect(() => {
+    if (!enabled) return;
+    let subscribed = true;
+    let unlisten: UnlistenFn | null = null;
+    listen(SESSIONS_CHANGED_EVENT, () => void refresh())
+      .then((fn) => {
+        if (subscribed) unlisten = fn;
+        else fn();
+      })
+      .catch((e: unknown) => setError(`Could not listen for session changes: ${String(e)}`));
     return () => {
       subscribed = false;
       unlisten?.();

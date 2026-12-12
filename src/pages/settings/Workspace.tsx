@@ -10,6 +10,8 @@ import ModelPicker, { useAgentModels, type AgentChoice } from "../utilities/agen
 
 /** The settings.json field for session notifications. Missing means on. */
 const NOTIFICATIONS_FIELD = "session_notifications_enabled";
+/** The settings.json field that archives a session once its worktree and branch are gone. Missing means off. */
+const ARCHIVE_FINISHED_FIELD = "agent_sessions_auto_archive_complete";
 
 /** What macOS lets Automatic show, as `agent_session_notification_permission` reports it. */
 type NotificationPermission = "not_asked" | "allowed" | "denied" | "unavailable";
@@ -74,6 +76,7 @@ export default function SettingsWorkspace() {
       {error && <p className="mt-3 text-[13px] text-danger">{error}</p>}
 
       {enabled === true && <SessionNotificationsToggle />}
+      {enabled === true && <ArchiveFinishedToggle />}
       {enabled === true && <SessionDefaultsCard />}
     </div>
   );
@@ -81,22 +84,58 @@ export default function SettingsWorkspace() {
 
 /**
  * The switch for system notifications when a session finishes a turn or
- * waits for the user. Shown only while agents are on. Reads the setting
- * when it mounts, and saves it with every other setting unchanged.
+ * waits for the user. Shown only while agents are on.
  */
 function SessionNotificationsToggle() {
+  return (
+    <>
+      <SettingToggle
+        field={NOTIFICATIONS_FIELD}
+        defaultOn
+        title="Notify me when a session needs me"
+        description="Shows a system notification when an agent finishes, asks a question or needs your approval, while Automatic is in the background. The first one may ask you to allow notifications from Automatic."
+      />
+      <NotificationPermissionNotice />
+    </>
+  );
+}
+
+/**
+ * The switch that archives a session once its worktree and branch have both
+ * been removed. Shown only while agents are on.
+ */
+function ArchiveFinishedToggle() {
+  return (
+    <SettingToggle
+      field={ARCHIVE_FINISHED_FIELD}
+      defaultOn={false}
+      title="Archive finished sessions"
+      description="When a session's worktree and branch have both been removed, move the session to Archived."
+    />
+  );
+}
+
+/**
+ * A switch for one true or false field in settings.json. Reads the field when
+ * it mounts, and saves it with every other setting unchanged. A missing field
+ * counts as `defaultOn`.
+ */
+function SettingToggle({ field, defaultOn, title, description }: {
+  field: string;
+  defaultOn: boolean;
+  title: string;
+  description: string;
+}) {
   const [on, setOn] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [permission, setPermission] = useState<NotificationPermission | null>(null);
-  const [permissionError, setPermissionError] = useState<string | null>(null);
-  const [openError, setOpenError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     invoke<Record<string, unknown>>("read_settings")
       .then((settings) => {
-        if (!cancelled) setOn(settings[NOTIFICATIONS_FIELD] !== false);
+        const saved = settings[field];
+        if (!cancelled) setOn(typeof saved === "boolean" ? saved : defaultOn);
       })
       .catch((e: unknown) => {
         if (!cancelled) setError(`Could not read the setting: ${String(e)}`);
@@ -104,7 +143,51 @@ function SessionNotificationsToggle() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [field, defaultOn]);
+
+  const toggle = async (value: boolean) => {
+    setError(null);
+    setSaving(true);
+    try {
+      const current = await invoke<Record<string, unknown>>("read_settings");
+      await invoke("write_settings", { settings: { ...current, [field]: value } });
+      setOn(value);
+    } catch (e: unknown) {
+      setError(`Could not save the setting: ${String(e)}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <>
+      <label className="mt-4 flex items-start gap-3 p-4 rounded-lg border border-border-strong/40 bg-bg-input cursor-pointer">
+        <input
+          type="checkbox"
+          checked={on === true}
+          disabled={saving || on === null}
+          onChange={(e) => void toggle(e.target.checked)}
+          className="mt-0.5 h-4 w-4 accent-brand cursor-pointer disabled:cursor-not-allowed"
+        />
+        <span className="flex-1 min-w-0">
+          <span className="text-[13px] font-medium text-text-base">{title}</span>
+          <span className="block text-[12px] text-text-muted mt-1 leading-relaxed">{description}</span>
+        </span>
+      </label>
+      {error && <p className="mt-3 text-[13px] text-danger">{error}</p>}
+    </>
+  );
+}
+
+/**
+ * A warning, under the notifications switch, when macOS blocks notifications
+ * from Automatic, with a button that opens the Notification settings pane.
+ * Checks again when the window regains focus.
+ */
+function NotificationPermissionNotice() {
+  const [permission, setPermission] = useState<NotificationPermission | null>(null);
+  const [permissionError, setPermissionError] = useState<string | null>(null);
+  const [openError, setOpenError] = useState<string | null>(null);
 
   // Reads macOS's answer now, and again when the window regains focus, since
   // the user may have allowed Automatic in System Settings meanwhile.
@@ -139,38 +222,8 @@ function SessionNotificationsToggle() {
     }
   };
 
-  const toggle = async (value: boolean) => {
-    setError(null);
-    setSaving(true);
-    try {
-      const current = await invoke<Record<string, unknown>>("read_settings");
-      await invoke("write_settings", { settings: { ...current, [NOTIFICATIONS_FIELD]: value } });
-      setOn(value);
-    } catch (e: unknown) {
-      setError(`Could not save the setting: ${String(e)}`);
-    } finally {
-      setSaving(false);
-    }
-  };
-
   return (
     <>
-      <label className="mt-4 flex items-start gap-3 p-4 rounded-lg border border-border-strong/40 bg-bg-input cursor-pointer">
-        <input
-          type="checkbox"
-          checked={on === true}
-          disabled={saving || on === null}
-          onChange={(e) => void toggle(e.target.checked)}
-          className="mt-0.5 h-4 w-4 accent-brand cursor-pointer disabled:cursor-not-allowed"
-        />
-        <span className="flex-1 min-w-0">
-          <span className="text-[13px] font-medium text-text-base">Notify me when a session needs me</span>
-          <span className="block text-[12px] text-text-muted mt-1 leading-relaxed">
-            Shows a system notification when an agent finishes, asks a question or needs your approval, while Automatic
-            is in the background. The first one may ask you to allow notifications from Automatic.
-          </span>
-        </span>
-      </label>
       {permission === "denied" && (
         <div
           role="alert"
@@ -189,7 +242,6 @@ function SessionNotificationsToggle() {
           </button>
         </div>
       )}
-      {error && <p className="mt-3 text-[13px] text-danger">{error}</p>}
       {permissionError && <p className="mt-3 text-[13px] text-danger">{permissionError}</p>}
       {openError && <p className="mt-3 text-[13px] text-danger">{openError}</p>}
     </>

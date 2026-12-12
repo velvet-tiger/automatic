@@ -4,6 +4,7 @@ import {
   groupSessions,
   groupSessionsByProject,
   isArchivedSession,
+  isCompleteSession,
   projectPillClass,
   saveGrouping,
   savedGrouping,
@@ -40,6 +41,7 @@ const HEADING_TONE: Record<keyof SessionGroups, string> = {
   waiting: "text-success",
   working: "text-brand",
   onHold: "text-on-hold",
+  complete: "text-text-muted",
   earlier: "text-text-muted",
 };
 
@@ -53,14 +55,17 @@ const CONFIRM_LABEL: Record<SessionAction, string> = {
 /**
  * The session list in a project's Sessions area: a button to start a session, then the saved
  * sessions grouped by what they need: the ones waiting on the user first,
- * then working, waiting for a message, held, and ended. Selecting one opens it
+ * then working, waiting for a message, held, complete, and the rest. Selecting one opens it
  * in the main pane.
  *
  * Right-clicking a session, or pressing the Menu key on it, opens a menu with
- * Rename, and Put on hold or Remove from hold. Rename turns the title into a
- * text box and never stops the session. Holding ends a running session first, and
- * asks first when the session is mid-turn or waiting on the user. A held
- * session sits in On hold until the user sends it a message or resumes it.
+ * Rename, Mark complete or Mark not complete, and Put on hold or Remove from
+ * hold. Rename turns the title into a text box and never stops the session.
+ * Holding ends a running session first, and asks first when the session is
+ * mid-turn or waiting on the user. A held session sits in On hold until the
+ * user sends it a message or resumes it. A session is complete when its work
+ * was merged or finished, unless the user marked it otherwise. A complete
+ * session that is not running or held sits in Complete.
  *
  * Hovering a session shows Archive and Delete. Delete always asks first.
  * Archiving asks first when the session is mid-turn or waiting on the user,
@@ -90,6 +95,7 @@ export default function SessionList() {
     scopeFilter,
     setArchived,
     setOnHold,
+    setComplete,
     rename,
     removeSession,
   } = useAgentSessions();
@@ -304,6 +310,21 @@ export default function SessionList() {
                 setRenaming(menuSession.id);
               },
             },
+            isCompleteSession(menuSession)
+              ? {
+                  label: "Mark not complete",
+                  onSelect: () => {
+                    closeMenu();
+                    void setComplete(menuSession.id, false);
+                  },
+                }
+              : {
+                  label: "Mark complete",
+                  onSelect: () => {
+                    closeMenu();
+                    void setComplete(menuSession.id, true);
+                  },
+                },
             menuSession.onHold
               ? {
                   label: "Remove from hold",

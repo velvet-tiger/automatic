@@ -542,6 +542,8 @@ pub fn run() {
             agent_session_list,
             agent_session_transcript,
             agent_session_set_archived,
+            agent_session_set_complete,
+            agent_session_sweep_complete,
             agent_session_set_on_hold,
             agent_session_rename,
             agent_session_delete,

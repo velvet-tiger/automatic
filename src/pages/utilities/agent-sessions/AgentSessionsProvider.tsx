@@ -10,8 +10,11 @@ import {
   newFeed,
   setSessionArchived,
   renameSession,
+  setSessionComplete,
   setSessionOnHold,
+  SESSIONS_CHANGED_EVENT,
   sessionsForProjects,
+  sweepCompleteSessions,
   withLiveEvent,
   withTranscript,
   type AgentSetup,
@@ -66,6 +69,8 @@ export interface AgentSessionsState {
   setArchived: (sessionId: string, archived: boolean) => Promise<void>;
   /** Put a saved session On hold, or take it off hold. Holding ends a running session first. */
   setOnHold: (sessionId: string, onHold: boolean) => Promise<void>;
+  /** Mark a saved session complete (true) or not complete (false), or clear the mark (null). */
+  setComplete: (sessionId: string, complete: boolean | null) => Promise<void>;
   /** Give a saved session a name. A running session keeps running. */
   rename: (sessionId: string, title: string) => Promise<void>;
   /** Delete a saved session for good. Closes it when it is open. */
@@ -153,12 +158,41 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     }
   }, []);
 
+  // A session whose worktree and branch are gone is checked once, when the
+  // list first loads. The list is read at once, and again after the check.
+  const sweepSessions = useCallback(async () => {
+    try {
+      await sweepCompleteSessions();
+    } catch (e: unknown) {
+      console.warn("[agentSessions] could not check finished sessions:", e);
+    }
+    await refreshSessions();
+  }, [refreshSessions]);
+
   useEffect(() => {
     if (!active || loaded) return;
     setLoaded(true);
     void refreshAgents();
     void refreshSessions();
-  }, [active, loaded, refreshAgents, refreshSessions]);
+    void sweepSessions();
+  }, [active, loaded, refreshAgents, refreshSessions, sweepSessions]);
+
+  // The backend changed the list without a session event, such as an
+  // archive a check made. Read it again.
+  useEffect(() => {
+    let subscribed = true;
+    let unlisten: UnlistenFn | null = null;
+    listen(SESSIONS_CHANGED_EVENT, () => void refreshSessions())
+      .then((fn) => {
+        if (subscribed) unlisten = fn;
+        else fn();
+      })
+      .catch((e: unknown) => setError(`Could not listen for session changes: ${String(e)}`));
+    return () => {
+      subscribed = false;
+      unlisten?.();
+    };
+  }, [refreshSessions]);
 
   // Projects are read on every visit, not once: an agent can register one
   // through the MCP server, which sends no window event.
@@ -281,6 +315,19 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     [refreshSessions],
   );
 
+  const setComplete = useCallback(
+    async (sessionId: string, complete: boolean | null) => {
+      setSessionError(null);
+      try {
+        await setSessionComplete(sessionId, complete);
+      } catch (e: unknown) {
+        setSessionError(`Could not change whether the session is complete: ${String(e)}`);
+      }
+      await refreshSessions();
+    },
+    [refreshSessions],
+  );
+
   const rename = useCallback(
     async (sessionId: string, title: string) => {
       setSessionError(null);
@@ -326,6 +373,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     clearDraft,
     setArchived,
     setOnHold,
+    setComplete,
     rename,
     removeSession,
     projectName: (key) => projects.find((p) => p.key === key)?.name ?? key,

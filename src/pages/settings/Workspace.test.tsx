@@ -162,6 +162,34 @@ describe("SettingsWorkspace", () => {
     expect(screen.getByText(/Could not open System Settings/)).toBeTruthy();
   });
 
+  it("turns on archiving of finished sessions, off until the user does, and keeps every other setting", async () => {
+    let stored: Record<string, unknown> = { sync_mode: "copy", agent_sessions_enabled: true };
+    mockInvoke({
+      read_settings: () => stored,
+      write_settings: (args: InvokeArgs) => {
+        stored = (args as { settings: Record<string, unknown> }).settings;
+        return null;
+      },
+      agent_session_models: [],
+      agent_session_notification_permission: "allowed",
+    });
+    await act(() => loadAgentSessionsEnabled());
+    render(<SettingsWorkspace />);
+
+    const box = (await screen.findByRole("checkbox", { name: /Archive finished sessions/ })) as HTMLInputElement;
+    await waitFor(() => expect(box.disabled).toBe(false));
+    expect(box.checked).toBe(false);
+    expect(screen.getByText(/worktree and branch have both been removed/)).toBeTruthy();
+    fireEvent.click(box);
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    expect(stored).toEqual({
+      sync_mode: "copy",
+      agent_sessions_enabled: true,
+      agent_sessions_auto_archive_complete: true,
+    });
+    await waitFor(() => expect(box.checked).toBe(true));
+  });
+
   it("stays off until the setting is read", () => {
     render(<SettingsWorkspace />);
     expect((screen.getByRole("checkbox") as HTMLInputElement).disabled).toBe(true);

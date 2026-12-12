@@ -20,10 +20,17 @@ use serde::{Deserialize, Serialize};
 use super::choice::ModelChoice;
 use super::events::SessionEvent;
 use super::mode::PermissionMode;
+use super::next_step::NextStepState;
 use super::AgentKind;
 
 /// The longest title kept from a session's first message, in characters.
 const TITLE_CHARS: usize = 80;
+
+/// Serialises the changes made to saved records from outside a running
+/// session, so two changes at once cannot overwrite each other. One lock
+/// for every record: each change is short, and running sessions do not
+/// take it.
+static RECORD_CHANGES: Mutex<()> = Mutex::new(());
 
 /// What the session list shows and what resume needs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +97,15 @@ pub struct SessionRecord {
     /// commits.
     #[serde(default)]
     pub head_at_start: Option<String>,
+    /// The work state the last Next Step check found. `None` until a check
+    /// has run, and in records saved before the field existed.
+    #[serde(default)]
+    pub work_state: Option<NextStepState>,
+    /// The user's pick: `Some(true)` complete, `Some(false)` not complete.
+    /// `None` follows the work state. Records saved before it existed load
+    /// as `None`.
+    #[serde(default)]
+    pub complete_override: Option<bool>,
 }
 
 /// One saved event.
@@ -145,6 +161,27 @@ impl TranscriptStore {
         let path = self.file(id, "json")?;
         let text = fs::read_to_string(&path).map_err(|e| format!("Could not read the session {}: {}", id, e))?;
         serde_json::from_str(&text).map_err(|e| format!("The session record {} is damaged: {}", id, e))
+    }
+
+    /// Change a saved record: load it, apply `change`, and save the result
+    /// when `change` returns one. The load and the save happen under a lock,
+    /// so two changes to one record cannot overwrite each other. `change`
+    /// must not call back into the store. Returns the record as saved, or
+    /// `None` when `change` left it alone.
+    pub fn update_record(
+        &self,
+        id: &str,
+        change: impl FnOnce(SessionRecord) -> Option<SessionRecord>,
+    ) -> Result<Option<SessionRecord>, String> {
+        let _guard = RECORD_CHANGES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let record = self.load_record(id)?;
+        match change(record) {
+            Some(next) => {
+                self.save_record(&next)?;
+                Ok(Some(next))
+            }
+            None => Ok(None),
+        }
     }
 
     /// Every saved session, most recently used first. A damaged record is
@@ -285,7 +322,17 @@ impl SessionRecord {
             worktree_branch: None,
             worktrees_at_start: None,
             head_at_start: None,
+            work_state: None,
+            complete_override: None,
         }
+    }
+
+    /// Whether the session counts as complete. The user's pick wins when
+    /// there is one. Otherwise a session is complete when its work is merged
+    /// or finished.
+    pub fn is_complete(&self) -> bool {
+        self.complete_override
+            .unwrap_or(matches!(self.work_state, Some(NextStepState::Merged | NextStepState::Finished)))
     }
 
     ///The model and effort to start the CLI with.
@@ -324,6 +371,14 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
         }),
         SessionEvent::Renamed { title } if record.title.as_deref() != Some(title) => Some(SessionRecord {
             title: Some(title.clone()),
+            ..record.clone()
+        }),
+        SessionEvent::WorkStateChanged { state } if record.work_state != Some(*state) => Some(SessionRecord {
+            work_state: Some(*state),
+            ..record.clone()
+        }),
+        SessionEvent::CompleteMarked { complete } if record.complete_override != *complete => Some(SessionRecord {
+            complete_override: *complete,
             ..record.clone()
         }),
         SessionEvent::ModeChanged { mode, .. } if record.permission_mode != *mode => Some(SessionRecord {
@@ -460,6 +515,8 @@ mod tests {
             worktree_branch: None,
             worktrees_at_start: None,
             head_at_start: None,
+            work_state: None,
+            complete_override: None,
         }
     }
 
@@ -598,6 +655,100 @@ mod tests {
         let mut json = serde_json::to_value(record()).unwrap();
         json.as_object_mut().unwrap().remove("archived");
         assert!(!serde_json::from_value::<SessionRecord>(json).unwrap().archived);
+    }
+
+    #[test]
+    fn a_work_state_change_is_saved_and_an_unchanged_one_is_not() {
+        let state = SessionEvent::WorkStateChanged { state: NextStepState::Finished };
+        let after = updated_record(&record(), &state, "now").unwrap();
+        assert_eq!(after.work_state, Some(NextStepState::Finished));
+        assert_eq!(after.updated_at, record().updated_at, "a check is not a use of the session");
+        assert_eq!(updated_record(&after, &state, "now"), None);
+    }
+
+    #[test]
+    fn a_complete_mark_is_saved_and_an_unchanged_one_is_not() {
+        let mark = SessionEvent::CompleteMarked { complete: Some(false) };
+        let after = updated_record(&record(), &mark, "now").unwrap();
+        assert_eq!(after.complete_override, Some(false));
+        assert_eq!(updated_record(&after, &mark, "now"), None);
+        let cleared = updated_record(&after, &SessionEvent::CompleteMarked { complete: None }, "now").unwrap();
+        assert_eq!(cleared.complete_override, None);
+    }
+
+    #[test]
+    fn the_override_decides_completeness_and_otherwise_the_work_state_does() {
+        let with = |work_state: Option<NextStepState>, complete_override: Option<bool>| SessionRecord {
+            work_state,
+            complete_override,
+            ..record()
+        };
+        for state in [NextStepState::Merged, NextStepState::Finished] {
+            assert!(with(Some(state), None).is_complete(), "{:?} is complete", state);
+            assert!(!with(Some(state), Some(false)).is_complete(), "{:?} marked not complete", state);
+            assert!(with(Some(state), Some(true)).is_complete());
+        }
+        for state in [
+            NextStepState::Uncommitted,
+            NextStepState::Unmerged,
+            NextStepState::Untouched,
+            NextStepState::Clean,
+            NextStepState::None,
+        ] {
+            assert!(!with(Some(state), None).is_complete(), "{:?} is not complete", state);
+            assert!(with(Some(state), Some(true)).is_complete(), "{:?} marked complete", state);
+        }
+        assert!(!with(None, None).is_complete());
+        assert!(with(None, Some(true)).is_complete());
+    }
+
+    #[test]
+    fn records_saved_before_completion_existed_load_without_it() {
+        let finished = SessionRecord { work_state: Some(NextStepState::Finished), ..record() };
+        let mut json = serde_json::to_value(finished).unwrap();
+        let object = json.as_object_mut().unwrap();
+        object.remove("workState");
+        object.remove("completeOverride");
+        let loaded: SessionRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(loaded.work_state, None);
+        assert_eq!(loaded.complete_override, None);
+        assert!(!loaded.is_complete());
+    }
+
+    #[test]
+    fn a_change_to_a_record_is_saved_only_when_the_change_returns_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        store.save_record(&record()).unwrap();
+        assert_eq!(store.update_record(ID, |_| None).unwrap(), None);
+        assert_eq!(store.load_record(ID).unwrap(), record());
+        let saved = store.update_record(ID, |r| Some(SessionRecord { title: Some("Mine".into()), ..r })).unwrap();
+        assert_eq!(saved.unwrap().title.as_deref(), Some("Mine"));
+        assert_eq!(store.load_record(ID).unwrap().title.as_deref(), Some("Mine"));
+    }
+
+    #[test]
+    fn two_changes_to_one_record_both_survive_when_the_first_is_slow() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        store.save_record(&record()).unwrap();
+        let slow = store.clone();
+        let first = std::thread::spawn(move || {
+            slow.update_record(ID, |r| {
+                // Hold the record while the other change tries to load it.
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                Some(SessionRecord { complete_override: Some(true), ..r })
+            })
+            .unwrap();
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        store
+            .update_record(ID, |r| Some(SessionRecord { title: Some("Mine".into()), ..r }))
+            .unwrap();
+        first.join().unwrap();
+        let saved = store.load_record(ID).unwrap();
+        assert_eq!(saved.complete_override, Some(true), "the first change was lost");
+        assert_eq!(saved.title.as_deref(), Some("Mine"), "the second change was lost");
     }
 
     #[test]
