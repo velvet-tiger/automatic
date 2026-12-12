@@ -667,13 +667,29 @@ impl TrustStore {
         Ok(true)
     }
 
-    /// The trust of a worktree that holds someone else's pull request.
-    /// Unlike [`Self::trust_matching_worktree`], it never inherits the
-    /// parent's trust: the pull request author chose every file in it, and
-    /// instruction files or scripts can steer an agent even when the agent
-    /// settings match. Only a folder the user trusted by path is trusted.
+    /// The trust of a pull request worktree that was just created: always
+    /// untrusted, so the user reviews it before a session starts.
+    ///
+    /// It never inherits the parent's trust: the pull request author chose
+    /// every file in it, and instruction files or scripts can steer an agent
+    /// even when the agent settings match. An entry already kept for this
+    /// path is removed too. Trust is keyed by path, and a review worktree
+    /// made again at the same path may hold new commits from the author.
+    /// The user's accept then trusts it with [`Self::trust`].
     pub fn pull_request_worktree_trust(&self, worktree: &Path) -> Result<FolderTrust, String> {
-        self.folder_trust(worktree)
+        let folder = canonical(worktree)?;
+        let current = self.load()?;
+        if current.contains(&folder) {
+            let mut next = current.clone();
+            next.folders.remove(&folder.to_string_lossy().into_owned());
+            self.save(&next)?;
+        }
+        Ok(FolderTrust {
+            trusted: false,
+            settings: scan_repo_settings(&folder),
+            fingerprint: settings_fingerprint(&folder),
+            folder: folder.to_string_lossy().into_owned(),
+        })
     }
 
     pub fn is_trusted(&self, folder: &Path) -> Result<bool, String> {
@@ -875,10 +891,23 @@ mod tests {
         let trust = store.pull_request_worktree_trust(worktree.path()).unwrap();
         assert!(!trust.trusted, "a pull request worktree inherited its parent's trust");
         assert!(!store.is_trusted(worktree.path()).unwrap());
+        assert!(store.is_trusted(parent.path()).unwrap(), "the parent's trust was touched");
 
-        // Trusting it by path, after the user's review, sticks.
+        // The user's accept trusts it through the usual call.
         store.trust(worktree.path(), &trust.fingerprint).unwrap();
-        assert!(store.pull_request_worktree_trust(worktree.path()).unwrap().trusted);
+        assert!(store.is_trusted(worktree.path()).unwrap());
+    }
+
+    #[test]
+    fn a_pull_request_worktree_made_again_at_a_trusted_path_is_untrusted() {
+        let (store, _data, _parent, worktree) = trusted_parent();
+        store.trust(worktree.path(), &settings_fingerprint(worktree.path())).unwrap();
+        assert!(store.is_trusted(worktree.path()).unwrap());
+
+        let trust = store.pull_request_worktree_trust(worktree.path()).unwrap();
+        assert!(!trust.trusted);
+        assert!(!store.is_trusted(worktree.path()).unwrap(), "the old entry was kept");
+        assert!(!store.load().unwrap().contains(&fs::canonicalize(worktree.path()).unwrap()));
     }
 
     fn trusted_parent() -> (TrustStore, tempfile::TempDir, tempfile::TempDir, tempfile::TempDir) {
