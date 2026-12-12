@@ -26,6 +26,11 @@ const WORKER_MODES = PERMISSION_MODES.filter((m) => m !== "allowAll").map((m) =>
 
 const PRESETS: { value: OrchestratorPreset; label: string; blurb: string }[] = [
   { value: "triage", label: "Triage", blurb: "Answers routine questions from sessions and sends the rest to you." },
+  {
+    value: "dispatcher",
+    label: "Dispatcher",
+    blurb: "Reads ready tasks from your task manager through its MCP servers and starts a session for each.",
+  },
   { value: "custom", label: "Custom", blurb: "Your own instructions. Every session event wakes it." },
 ];
 
@@ -61,6 +66,7 @@ export default function NewOrchestrator({
   const [agent, setAgent] = useState<AgentId>(initial?.agent ?? "claude");
   const [choice, setChoice] = useState<ModelChoice>({ model: initial?.model ?? null, effort: initial?.effort ?? null });
   const [mcpServers, setMcpServers] = useState<string[]>(initial?.mcpServers ?? []);
+  const [scheduleMinutes, setScheduleMinutes] = useState<number | null>(initial?.scheduleMinutes ?? null);
   const [libraryServers, setLibraryServers] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -104,6 +110,8 @@ export default function NewOrchestrator({
 
   async function choosePreset(next: OrchestratorPreset) {
     setPreset(next);
+    // A dispatcher checks the task manager on a schedule.
+    if (initial === null) setScheduleMinutes(next === "dispatcher" ? 30 : null);
     try {
       const defaults = await presetDefaults(next);
       setPlaybook(defaults.playbook);
@@ -130,6 +138,7 @@ export default function NewOrchestrator({
       effort: choice.effort,
       policy,
       mcpServers,
+      scheduleMinutes,
     };
     setSaving(true);
     setError(null);
@@ -295,6 +304,28 @@ export default function NewOrchestrator({
             </div>
           </Field>
         )}
+
+        <Field label="Schedule">
+          <div className="flex items-center gap-2 text-[13px] text-text-base">
+            <Toggle
+              label="Wake on a schedule, every"
+              checked={scheduleMinutes !== null}
+              onChange={(on) => setScheduleMinutes(on ? 30 : null)}
+            />
+            <input
+              type="number"
+              aria-label="Minutes between wakes"
+              min={1}
+              max={1440}
+              value={scheduleMinutes ?? 30}
+              disabled={scheduleMinutes === null}
+              onChange={(e) => setScheduleMinutes(Math.max(1, Math.min(1440, Number.parseInt(e.target.value, 10) || 1)))}
+              className="w-16 px-2 py-1 rounded-md bg-bg-input border border-border-strong/40 text-text-base disabled:opacity-50"
+            />
+            <span className="text-text-muted">minutes</span>
+          </div>
+          <p className="mt-1 text-[12px] text-text-muted">After the computer sleeps, the missed wakes come as one.</p>
+        </Field>
 
         <McpSelector
           label="MCP servers for its runs"

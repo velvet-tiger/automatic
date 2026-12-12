@@ -263,10 +263,11 @@ impl Toolbox {
         let _held = self.start_lock.lock().await;
         let workers = self.control.workers()?;
         if let Some(reference) = &external_ref {
-            if let Some(existing) = workers
-                .iter()
-                .find(|w| w.running && scope.holds(&w.project) && w.external_ref.as_ref() == Some(reference))
-            {
+            // Live: running, or held by the user or a pause. Either way the
+            // work is not lost, so it is not started again.
+            if let Some(existing) = workers.iter().find(|w| {
+                (w.running || w.on_hold) && !w.archived && scope.holds(&w.project) && w.external_ref.as_ref() == Some(reference)
+            }) {
                 self.decide(&orchestrator.id, "orch_start_session", Some(&existing.id), &params.reason, "returned the running worker", |_| {})?;
                 return Ok(json!({ "sessionId": existing.id, "existing": true }).to_string());
             }
@@ -634,10 +635,7 @@ pub fn recent_blocks(events: &[SessionEvent], limit: usize) -> Vec<String> {
                 format!("Answer: {}", questions.iter().map(|q| q.answers.join(", ")).collect::<Vec<_>>().join(" / "))
             }),
             SessionEvent::PermissionRequested { title, .. } => Some(format!("Approval needed: {}", clip(title, 200))),
-            SessionEvent::OrchestratorActed { orchestrator, action, .. } => Some(match action {
-                OrchestratorAction::Sent => format!("(Sent by {})", orchestrator),
-                OrchestratorAction::Answered => format!("(Answered by {})", orchestrator),
-            }),
+            SessionEvent::OrchestratorActed { orchestrator, action, .. } => Some(format!("({} by {})", action.label(), orchestrator)),
             SessionEvent::TurnEnded { stop, message } => Some(format!(
                 "Turn ended: {:?}{}",
                 stop,
@@ -1057,6 +1055,7 @@ pub(crate) mod tests {
             effort: None,
             policy: Policy::for_preset(preset, crate::agent_sessions::mode::PermissionMode::Ask),
             mcp_servers: Vec::new(),
+            schedule_minutes: None,
         };
         records.save(&Orchestrator::create(ORCH, draft, "2026-12-12T00:00:00Z").unwrap()).unwrap();
         let control = Arc::new(control);
@@ -1117,6 +1116,24 @@ pub(crate) mod tests {
         assert_eq!(ledger.work[0].external_ref.as_deref(), Some("VEL-1"));
         assert_eq!(ledger.decisions.len(), 2);
         assert_eq!(f.control.started.lock().unwrap()[0].orchestrator_name, "Triage");
+    }
+
+    #[tokio::test]
+    async fn two_rotations_with_one_external_ref_start_one_worker() {
+        let f = fixture(Preset::Dispatcher);
+        f.toolbox.start_session(&f.grant, start_params(Some("VEL-7"))).await.unwrap();
+        // A later run, with its own token, sees the same work.
+        let second_run = Grant { orchestrator_id: ORCH.into(), run_id: "run-2".into() };
+        let again = f.toolbox.start_session(&second_run, start_params(Some("VEL-7"))).await.unwrap();
+        assert!(again.contains("\"existing\":true"), "{}", again);
+        // Held by a pause, it still counts as live in a third run.
+        f.control.workers.lock().unwrap()[0].running = false;
+        f.control.workers.lock().unwrap()[0].on_hold = true;
+        let third_run = Grant { orchestrator_id: ORCH.into(), run_id: "run-3".into() };
+        let held = f.toolbox.start_session(&third_run, start_params(Some("VEL-7"))).await.unwrap();
+        assert!(held.contains("\"existing\":true"), "{}", held);
+        assert_eq!(f.control.started.lock().unwrap().len(), 1);
+        assert_eq!(f.ledgers.read(ORCH).unwrap().work.len(), 1);
     }
 
     #[tokio::test]

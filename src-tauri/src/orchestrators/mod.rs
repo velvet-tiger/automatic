@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
 use crate::agent_sessions::choice::ModelChoice;
-use crate::agent_sessions::events::SessionEvent;
+use crate::agent_sessions::events::{OrchestratorAction, SessionEvent};
 use crate::agent_sessions::extra_mcp::{self, ExtraServer, SecretHeader};
 use crate::agent_sessions::launch::{self, LaunchSpec};
 use crate::agent_sessions::mode::PermissionMode;
@@ -176,6 +176,8 @@ pub struct SessionOrigin {
     pub project: String,
     /// The orchestrator whose run this is, for a run.
     pub run_of: Option<String>,
+    /// The orchestrator that started this worker, if one did.
+    pub started_by: Option<String>,
 }
 
 /// The orchestrator service in the app. Held in app state from the start;
@@ -224,6 +226,7 @@ impl Hub {
             endpoint.url(),
             RouterConfig::default(),
             Arc::clone(&on_change),
+            Arc::new(chrono::Utc::now),
         );
         tokio::spawn(router.run(receiver));
         let running = Arc::new(Running { records, ledgers, control, endpoint, inputs, on_change });
@@ -269,6 +272,7 @@ impl Hub {
             None => runs::worker_signal(event).map(|signal| Input::Worker {
                 session_id: origin.session_id.clone(),
                 project: origin.project.clone(),
+                started_by: origin.started_by.clone(),
                 signal,
                 at: chrono::Utc::now().to_rfc3339(),
             }),
@@ -290,6 +294,8 @@ pub async fn pause(running: &Running, id: &str) -> Result<Orchestrator, String> 
     let mut held = Vec::new();
     let workers = running.control.workers()?;
     for worker in workers.into_iter().filter(|w| w.running && w.orchestrator_id.as_deref() == Some(id)) {
+        // Recorded first: once held, the session has no live transcript.
+        running.control.notice(&worker.id, acted(&orchestrator.name, OrchestratorAction::Held));
         match running.control.hold_worker(worker.id.clone()).await {
             Ok(()) => held.push(worker.id),
             Err(e) => eprintln!("[automatic] could not hold worker {} while pausing: {}", worker.id, e),
@@ -316,15 +322,22 @@ pub async fn resume(running: &Running, id: &str) -> Result<Orchestrator, String>
     let held = running.ledgers.read(id)?.held_by_pause;
     let mut kept = Vec::new();
     for session in held {
-        if let Err(e) = running.control.release_worker(session.clone()).await {
-            eprintln!("[automatic] could not release worker {} while resuming: {}", session, e);
-            kept.push(session);
+        match running.control.release_worker(session.clone()).await {
+            Ok(()) => running.control.notice(&session, acted(&orchestrator.name, OrchestratorAction::Resumed)),
+            Err(e) => {
+                eprintln!("[automatic] could not release worker {} while resuming: {}", session, e);
+                kept.push(session);
+            }
         }
     }
     let outcome = if kept.is_empty() { "resumed".to_string() } else { format!("resumed; {} worker(s) could not be released", kept.len()) };
     running.log(id, "resume", "The user resumed the orchestrator", &outcome, |l| l.held_by_pause = kept)?;
     running.changed(id);
     Ok(orchestrator)
+}
+
+fn acted(name: &str, action: OrchestratorAction) -> SessionEvent {
+    SessionEvent::OrchestratorActed { orchestrator: name.to_string(), action, request_id: None }
 }
 
 /// Pass the user's message to orchestrator `id`. It wakes the orchestrator
@@ -352,4 +365,43 @@ pub fn delete(running: &Running, id: &str) -> Result<(), String> {
     running.records.delete(id)?;
     running.changed(id);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::orchestrators::record::Preset;
+    use crate::orchestrators::tools::tests::{fixture_with, my_worker, FakeControl, ORCH};
+
+    #[tokio::test]
+    async fn pause_ends_the_run_and_holds_its_workers_and_resume_reverses_it() {
+        let control = FakeControl::with_projects(&["p"]);
+        control.workers.lock().unwrap().push(my_worker("mine", "p"));
+        control.workers.lock().unwrap().push(tools::tests::worker("users", "p"));
+        let f = fixture_with(control, Preset::Dispatcher);
+        let endpoint = Endpoint::start(Arc::new(f.toolbox), Arc::new(Grants::default())).await.unwrap();
+        let (inputs, mut heard) = mpsc::unbounded_channel();
+        let running = Running {
+            records: f.records.clone(),
+            ledgers: f.ledgers.clone(),
+            control: f.control.clone(),
+            endpoint,
+            inputs,
+            on_change: Arc::new(|_: &str| {}),
+        };
+
+        assert!(pause(&running, ORCH).await.unwrap().paused);
+        assert!(matches!(heard.try_recv(), Ok(Input::Stop { orchestrator_id }) if orchestrator_id == ORCH));
+        assert_eq!(*f.control.held.lock().unwrap(), vec!["mine".to_string()], "the user's session is left alone");
+        assert_eq!(f.ledgers.read(ORCH).unwrap().held_by_pause, vec!["mine".to_string()]);
+        assert!(send_user_message(&running, ORCH, "hi").unwrap_err().contains("Resume"));
+        let held_notice = f.control.notices.lock().unwrap()[0].clone();
+        assert!(matches!(held_notice.1, SessionEvent::OrchestratorActed { action: OrchestratorAction::Held, .. }));
+
+        assert!(!resume(&running, ORCH).await.unwrap().paused);
+        assert_eq!(*f.control.released.lock().unwrap(), vec!["mine".to_string()]);
+        assert!(f.ledgers.read(ORCH).unwrap().held_by_pause.is_empty());
+        let resumed = f.control.notices.lock().unwrap().last().cloned().unwrap();
+        assert!(matches!(resumed.1, SessionEvent::OrchestratorActed { action: OrchestratorAction::Resumed, .. }));
+    }
 }

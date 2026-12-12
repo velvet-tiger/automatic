@@ -15,7 +15,7 @@ export const ORCHESTRATOR_CHANGED_EVENT = "orchestrator-changed";
 export type OrchestratorScope = { kind: "project"; key: string } | { kind: "group"; name: string };
 
 /** The playbook an orchestrator started from. */
-export type OrchestratorPreset = "triage" | "custom";
+export type OrchestratorPreset = "triage" | "dispatcher" | "custom";
 
 export interface OrchestratorPolicy {
   limits: { maxLiveWorkers: number; maxStartsPerHour: number };
@@ -42,6 +42,8 @@ export interface OrchestratorDraft {
   policy: OrchestratorPolicy;
   /** Library MCP servers each run gets, such as a task manager's. */
   mcpServers: string[];
+  /** Wake every this many minutes, or null for no schedule. */
+  scheduleMinutes: number | null;
 }
 
 /** A saved orchestrator. */

@@ -468,7 +468,10 @@ export type SessionEvent =
   | { type: "worktreeRestored"; branch: string; branchRecreated: boolean; warnings: string[] }
   /** An orchestrator sent the message that follows, or answered a question.
    * `orchestrator` is its name then. */
-  | { type: "orchestratorActed"; orchestrator: string; action: "sent" | "answered"; requestId?: string };
+  | { type: "orchestratorActed"; orchestrator: string; action: OrchestratorAction; requestId?: string };
+
+/** What an orchestrator did in a session. */
+export type OrchestratorAction = "sent" | "answered" | "held" | "resumed";
 
 export interface SessionEventPayload {
   sessionId: string;
@@ -2145,10 +2148,16 @@ export function compactNotice(
  * the worktree now holds, then one line per setup step that did not work.
  */
 /** The notice for something an orchestrator did in a session. */
-export function orchestratorNotice(orchestrator: string, action: "sent" | "answered"): TranscriptEntry {
-  const text = action === "sent" ? `Sent by ${orchestrator}` : `Answered by ${orchestrator}`;
-  return { kind: "notice", tone: "info", text };
+export function orchestratorNotice(orchestrator: string, action: OrchestratorAction): TranscriptEntry {
+  return { kind: "notice", tone: "info", text: `${ORCHESTRATOR_ACTION_LABEL[action]} by ${orchestrator}` };
 }
+
+const ORCHESTRATOR_ACTION_LABEL: Record<OrchestratorAction, string> = {
+  sent: "Sent",
+  answered: "Answered",
+  held: "Held",
+  resumed: "Resumed",
+};
 
 export function worktreeRestoredNotices(branch: string, branchRecreated: boolean, warnings: string[]): TranscriptEntry[] {
   const text = branchRecreated

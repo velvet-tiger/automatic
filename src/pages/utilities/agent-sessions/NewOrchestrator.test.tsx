@@ -103,6 +103,21 @@ describe("NewOrchestrator", () => {
     });
   });
 
+  it("starts a Dispatcher on a 30 minute schedule the user can change", async () => {
+    renderForm();
+    await screen.findByLabelText("Playbook instructions");
+    expect((screen.getByLabelText("Wake on a schedule, every") as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(screen.getByRole("radio", { name: "Dispatcher" }));
+    await waitFor(() => expect((screen.getByLabelText("Minutes between wakes") as HTMLInputElement).value).toBe("30"));
+    fireEvent.change(screen.getByLabelText("Minutes between wakes"), { target: { value: "15" } });
+    fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Dispatcher" } });
+    fireEvent.click(screen.getByRole("button", { name: "Project" }));
+    fireEvent.click(await screen.findByRole("option", { name: "App" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create orchestrator" }));
+    await waitFor(() => expect(draftSent()).toBeTruthy());
+    expect(draftSent()).toMatchObject({ preset: "dispatcher", scheduleMinutes: 15 });
+  });
+
   it("loads the Custom playbook and its rules, and works in a group", async () => {
     renderForm();
     await screen.findByLabelText("Playbook instructions");

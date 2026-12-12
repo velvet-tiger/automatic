@@ -628,6 +628,7 @@ fn observed_sink(app: AppHandle, record: &SessionRecord, sink: registry::EventSi
         session_id: record.id.clone(),
         project: record.project.clone(),
         run_of: record.orchestrator_run.clone(),
+        started_by: record.orchestrator_id.clone(),
     };
     Arc::new(move |session_id: &str, event: SessionEvent| {
         app.state::<Hub>().observe(&origin, &event);

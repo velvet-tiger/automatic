@@ -21,7 +21,7 @@ use crate::agent_sessions::transcript::{SessionRecord, TranscriptStore};
 use crate::agent_sessions::trust::TrustStore;
 use crate::orchestrators::control::{Pending, RunStart, ScopeProject, SessionControl, WorkerInfo, WorkerStart};
 use crate::orchestrators::ledger::Ledger;
-use crate::orchestrators::record::{Orchestrator, OrchestratorDraft, Policy, Preset, Scope, CUSTOM_PLAYBOOK, TRIAGE_PLAYBOOK};
+use crate::orchestrators::record::{Orchestrator, OrchestratorDraft, Policy, Preset, Scope, CUSTOM_PLAYBOOK, DISPATCHER_PLAYBOOK, TRIAGE_PLAYBOOK};
 use crate::orchestrators::{self, ChangeSink, Hub, Running};
 
 use super::agent_sessions::{self as sessions_cmd, PromptStatus, SessionSummary};
@@ -454,6 +454,7 @@ pub fn orchestrator_preset(preset: Preset) -> Result<PresetDefaults, String> {
         playbook: match preset {
             Preset::Triage => TRIAGE_PLAYBOOK,
             Preset::Custom => CUSTOM_PLAYBOOK,
+            Preset::Dispatcher => DISPATCHER_PLAYBOOK,
         },
         policy: Policy::for_preset(preset, worker_mode(saved)),
     })

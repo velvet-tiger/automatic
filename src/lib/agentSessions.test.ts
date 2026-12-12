@@ -250,10 +250,14 @@ describe("applyEvent", () => {
     const view = replay([
       { type: "orchestratorActed", orchestrator: "Question helper", action: "answered", requestId: "r1" },
       { type: "orchestratorActed", orchestrator: "Question helper", action: "sent" },
+      { type: "orchestratorActed", orchestrator: "Question helper", action: "held" },
+      { type: "orchestratorActed", orchestrator: "Question helper", action: "resumed" },
     ]);
     expect(view.entries.map((e) => (e.kind === "notice" ? e.text : e.kind))).toEqual([
       "Answered by Question helper",
       "Sent by Question helper",
+      "Held by Question helper",
+      "Resumed by Question helper",
     ]);
   });
 

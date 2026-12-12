@@ -111,6 +111,9 @@ pub struct Cursors {
     /// Events delivered to runs, ever.
     #[serde(default)]
     pub events_handled: u64,
+    /// RFC 3339: when the schedule last woke the orchestrator.
+    #[serde(default)]
+    pub last_schedule_at: Option<String>,
 }
 
 /// A fact the model chose to keep.

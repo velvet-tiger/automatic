@@ -23,6 +23,7 @@ use super::control::{RunAccess, RunStart, ScopeProject, SessionControl};
 use super::endpoint::{Grant, Grants};
 use super::ledger::{Decision, LedgerStore, Stage};
 use super::record::{Orchestrator, OrchestratorStore, Preset};
+use super::tools::Clock;
 use super::untrusted::{fence, WORKER_DATA_RULE};
 
 /// How the router batches and rotates. [`RouterConfig::default`] has the
@@ -72,14 +73,37 @@ pub enum EventKind {
     TurnEnded,
     Ended,
     UserMessage,
+    /// The orchestrator's schedule came round.
+    Schedule,
 }
 
 /// Whether events of `kind` wake an orchestrator started from `preset`.
-/// Triage cares about questions only; every preset hears the user.
-pub fn wakes(preset: Preset, kind: EventKind) -> bool {
+/// `own` is true when the event comes from a worker the orchestrator
+/// started. Every preset hears the user and its own schedule. Triage cares
+/// about questions anywhere. A Dispatcher hears only its own workers.
+pub fn wakes(preset: Preset, kind: EventKind, own: bool) -> bool {
+    if matches!(kind, EventKind::UserMessage | EventKind::Schedule) {
+        return true;
+    }
     match preset {
-        Preset::Triage => matches!(kind, EventKind::Question | EventKind::UserMessage),
+        Preset::Triage => kind == EventKind::Question,
         Preset::Custom => true,
+        Preset::Dispatcher => own && matches!(kind, EventKind::Question | EventKind::TurnEnded | EventKind::Ended),
+    }
+}
+
+/// Whether a schedule of `minutes` is due at `now`, given when it last
+/// fired. A schedule that never fired is due. However long the gap, such
+/// as after the Mac slept, it is due once.
+pub fn schedule_due(
+    minutes: Option<u32>,
+    last: Option<chrono::DateTime<chrono::Utc>>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    match (minutes, last) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(m), Some(last)) => now - last >= chrono::Duration::minutes(i64::from(m)),
     }
 }
 
@@ -277,8 +301,9 @@ pub fn events_message(events: &[OrchEvent]) -> String {
 #[derive(Debug, Clone)]
 pub enum Input {
     /// Something happened in a worker. `project` is the record's project
-    /// identifier, a key or a name.
-    Worker { session_id: String, project: String, signal: WorkerSignal, at: String },
+    /// identifier, a key or a name. `started_by` is the orchestrator that
+    /// started the worker, if one did.
+    Worker { session_id: String, project: String, started_by: Option<String>, signal: WorkerSignal, at: String },
     /// Something happened in a run.
     Run { run_id: String, signal: RunSignal },
     /// The user wrote to an orchestrator. Wakes it at once.
@@ -304,6 +329,9 @@ pub struct Router {
     config: RouterConfig,
     states: HashMap<String, OrchState>,
     on_change: Arc<dyn Fn(&str) + Send + Sync>,
+    /// Wall-clock time, for schedules: unlike [`Instant`], it moves on while
+    /// the Mac sleeps.
+    clock: Clock,
 }
 
 impl Router {
@@ -315,8 +343,9 @@ impl Router {
         url: String,
         config: RouterConfig,
         on_change: Arc<dyn Fn(&str) + Send + Sync>,
+        clock: Clock,
     ) -> Self {
-        Self { control, records, ledgers, grants, url, config, states: HashMap::new(), on_change }
+        Self { control, records, ledgers, grants, url, config, states: HashMap::new(), on_change, clock }
     }
 
     /// Take inputs and tick until every sender is gone.
@@ -342,7 +371,9 @@ impl Router {
     /// Apply one input heard at `now`.
     pub fn take(&mut self, input: Input, now: Instant) {
         match input {
-            Input::Worker { session_id, project, signal, at } => self.take_worker(&session_id, &project, signal, &at, now),
+            Input::Worker { session_id, project, started_by, signal, at } => {
+                self.take_worker(&session_id, &project, started_by.as_deref(), signal, &at, now)
+            }
             Input::Run { run_id, signal } => self.take_run(&run_id, signal, now),
             Input::User { orchestrator_id, text, at } => {
                 // Typed by the user in Automatic, so it is not worker data.
@@ -353,7 +384,7 @@ impl Router {
         }
     }
 
-    fn take_worker(&mut self, session_id: &str, project: &str, signal: WorkerSignal, at: &str, now: Instant) {
+    fn take_worker(&mut self, session_id: &str, project: &str, started_by: Option<&str>, signal: WorkerSignal, at: &str, now: Instant) {
         let orchestrators = match self.records.list() {
             Ok(list) => list,
             Err(e) => return eprintln!("[automatic] could not read the orchestrators: {}", e),
@@ -397,7 +428,8 @@ impl Router {
                 ),
                 WorkerSignal::Ended => (EventKind::Ended, format!("session {} in {} ended", session_id, scope_project.name)),
             };
-            if orchestrator.paused || !wakes(orchestrator.preset, kind) {
+            let own = started_by == Some(orchestrator.id.as_str());
+            if orchestrator.paused || !wakes(orchestrator.preset, kind, own) {
                 continue;
             }
             let event = OrchEvent { at: at.to_string(), kind, text };
@@ -485,6 +517,7 @@ impl Router {
                 continue;
             }
             self.rotate(&orchestrator.id, now);
+            self.check_schedule(&orchestrator, now);
             let Some(state) = self.states.get(&orchestrator.id) else { continue };
             let retry_waiting = state.retry_at.is_some_and(|at| now < at);
             match wake(false, state.batch.due(now, self.config.window), state.run.as_ref(), retry_waiting) {
@@ -493,6 +526,32 @@ impl Router {
                 Wake::SendTo(run_id) => self.send_to_run(&orchestrator.id, run_id, now).await,
             }
         }
+    }
+
+    /// Add one schedule event when the schedule is due, and move the
+    /// ledger's schedule cursor to now.
+    fn check_schedule(&mut self, orchestrator: &Orchestrator, now: Instant) {
+        if orchestrator.schedule_minutes.is_none() {
+            return;
+        }
+        let wall = (self.clock)();
+        let last = match self.ledgers.read(&orchestrator.id) {
+            Ok(ledger) => ledger.cursors.last_schedule_at.as_deref().and_then(super::ledger::parse_time),
+            Err(e) => return eprintln!("[automatic] could not read the ledger of orchestrator {}: {}", orchestrator.id, e),
+        };
+        if !schedule_due(orchestrator.schedule_minutes, last, wall) {
+            return;
+        }
+        let at = wall.to_rfc3339();
+        if let Err(e) = self.ledgers.update(&orchestrator.id, |l| {
+            l.cursors.last_schedule_at = Some(at.clone());
+            Ok(())
+        }) {
+            // Without the cursor the schedule would fire on every tick.
+            return eprintln!("[automatic] could not update the schedule of orchestrator {}: {}", orchestrator.id, e);
+        }
+        let event = OrchEvent { at, kind: EventKind::Schedule, text: "The schedule came round.".into() };
+        self.states.entry(orchestrator.id.clone()).or_default().batch.push(event, now, true);
     }
 
     fn rotate(&mut self, id: &str, now: Instant) {
@@ -665,10 +724,13 @@ mod tests {
 
     #[test]
     fn triage_wakes_for_questions_and_the_user_only() {
-        assert!(wakes(Preset::Triage, EventKind::Question));
-        assert!(wakes(Preset::Triage, EventKind::UserMessage));
-        assert!(!wakes(Preset::Triage, EventKind::TurnEnded));
-        assert!(wakes(Preset::Custom, EventKind::TurnEnded));
+        assert!(wakes(Preset::Triage, EventKind::Question, false));
+        assert!(wakes(Preset::Triage, EventKind::UserMessage, false));
+        assert!(!wakes(Preset::Triage, EventKind::TurnEnded, true));
+        assert!(wakes(Preset::Custom, EventKind::TurnEnded, false));
+        assert!(wakes(Preset::Dispatcher, EventKind::TurnEnded, true));
+        assert!(!wakes(Preset::Dispatcher, EventKind::TurnEnded, false), "a dispatcher ignores the user's sessions");
+        assert!(wakes(Preset::Dispatcher, EventKind::Schedule, false));
     }
 
     fn router(f: &Fixture) -> (Router, Arc<Grants>) {
@@ -681,6 +743,7 @@ mod tests {
             "http://127.0.0.1:4100/mcp".into(),
             RouterConfig::default(),
             Arc::new(|_: &str| {}),
+            Arc::new(|| chrono::DateTime::parse_from_rfc3339("2026-12-12T12:00:00Z").unwrap().with_timezone(&chrono::Utc)),
         );
         (router, grants)
     }
@@ -689,6 +752,7 @@ mod tests {
         Input::Worker {
             session_id: "w1".into(),
             project: "p".into(),
+            started_by: None,
             signal: worker_signal(&SessionEvent::QuestionAsked {
                 request_id: request.into(),
                 questions: vec![Question {
@@ -756,6 +820,78 @@ mod tests {
         assert_eq!(f.ledgers.read(ORCH).unwrap().cursors.events_handled, 3);
     }
 
+    #[test]
+    fn a_schedule_is_due_once_however_long_the_gap() {
+        let t = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
+        assert!(!schedule_due(None, None, t("2026-12-12T12:00:00Z")));
+        assert!(schedule_due(Some(30), None, t("2026-12-12T12:00:00Z")), "a new schedule fires");
+        assert!(!schedule_due(Some(30), Some(t("2026-12-12T12:00:00Z")), t("2026-12-12T12:29:00Z")));
+        assert!(schedule_due(Some(30), Some(t("2026-12-12T12:00:00Z")), t("2026-12-12T12:30:00Z")));
+    }
+
+    #[tokio::test]
+    async fn a_wake_after_sleep_brings_one_schedule_event_not_one_per_interval() {
+        let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+        let mut o = f.records.load(ORCH).unwrap();
+        o.schedule_minutes = Some(30);
+        f.records.save(&o).unwrap();
+        let wall = Arc::new(std::sync::Mutex::new(
+            chrono::DateTime::parse_from_rfc3339("2026-12-12T12:00:00Z").unwrap().with_timezone(&chrono::Utc),
+        ));
+        let read = Arc::clone(&wall);
+        let mut router = Router::new(
+            f.control.clone(),
+            f.records.clone(),
+            f.ledgers.clone(),
+            Arc::new(Grants::default()),
+            "http://127.0.0.1:4100/mcp".into(),
+            RouterConfig::default(),
+            Arc::new(|_: &str| {}),
+            Arc::new(move || *read.lock().unwrap()),
+        );
+        let t0 = Instant::now();
+        router.tick(t0).await;
+        let first = f.control.runs.lock().unwrap()[0].clone();
+        assert_eq!(first.first_message.matches("The schedule came round.").count(), 1);
+        router.take(Input::Run { run_id: first.run_id.clone(), signal: RunSignal::TurnEnded }, t0);
+
+        // Ten minutes on, nothing is due.
+        *wall.lock().unwrap() += chrono::Duration::minutes(10);
+        router.tick(t0 + Duration::from_secs(2)).await;
+        assert!(f.control.run_messages.lock().unwrap().is_empty());
+
+        // Five hours of sleep: one event, not ten.
+        *wall.lock().unwrap() += chrono::Duration::hours(5);
+        router.tick(t0 + Duration::from_secs(4)).await;
+        let sent = f.control.run_messages.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].1.matches("The schedule came round.").count(), 1);
+        assert_eq!(
+            f.ledgers.read(ORCH).unwrap().cursors.last_schedule_at.as_deref(),
+            Some("2026-12-12T17:10:00+00:00")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dispatcher_wakes_for_its_own_workers_only() {
+        let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+        let (mut router, _) = router(&f);
+        let t0 = Instant::now();
+        let ended = |started_by: Option<&str>| Input::Worker {
+            session_id: "w".into(),
+            project: "p".into(),
+            started_by: started_by.map(str::to_string),
+            signal: WorkerSignal::Ended,
+            at: "t".into(),
+        };
+        router.take(ended(None), t0);
+        router.tick(t0 + Duration::from_secs(31)).await;
+        assert!(f.control.runs.lock().unwrap().is_empty());
+        router.take(ended(Some(ORCH)), t0 + Duration::from_secs(40));
+        router.tick(t0 + Duration::from_secs(71)).await;
+        assert_eq!(f.control.runs.lock().unwrap().len(), 1);
+    }
+
     #[tokio::test]
     async fn a_hostile_question_stays_inside_its_fence() {
         let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Triage);
@@ -766,6 +902,7 @@ mod tests {
             Input::Worker {
                 session_id: "w1".into(),
                 project: "p".into(),
+                started_by: None,
                 signal: WorkerSignal::QuestionAsked { request_id: "r1".into(), summary: hostile.into() },
                 at: "t".into(),
             },
@@ -784,9 +921,9 @@ mod tests {
         let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Triage);
         let (mut router, _) = router(&f);
         let t0 = Instant::now();
-        router.take(Input::Worker { session_id: "w".into(), project: "elsewhere".into(), signal: WorkerSignal::Ended, at: "t".into() }, t0);
+        router.take(Input::Worker { session_id: "w".into(), project: "elsewhere".into(), started_by: None, signal: WorkerSignal::Ended, at: "t".into() }, t0);
         router.take(
-            Input::Worker { session_id: "w".into(), project: "p".into(), signal: WorkerSignal::TurnEnded { stop: TurnStop::Completed }, at: "t".into() },
+            Input::Worker { session_id: "w".into(), project: "p".into(), started_by: None, signal: WorkerSignal::TurnEnded { stop: TurnStop::Completed }, at: "t".into() },
             t0,
         );
         router.tick(t0 + Duration::from_secs(60)).await;
@@ -835,7 +972,7 @@ mod tests {
             })
             .unwrap();
         let (mut router, _) = router(&f);
-        router.take(Input::Worker { session_id: "w1".into(), project: "p".into(), signal: WorkerSignal::Ended, at: "t2".into() }, Instant::now());
+        router.take(Input::Worker { session_id: "w1".into(), project: "p".into(), started_by: None, signal: WorkerSignal::Ended, at: "t2".into() }, Instant::now());
         assert_eq!(f.ledgers.read(ORCH).unwrap().work[0].stage, Stage::Ended);
     }
 

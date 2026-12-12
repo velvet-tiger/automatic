@@ -53,6 +53,7 @@ const orchestrator = (over: Partial<OrchestratorSummary>): OrchestratorSummary =
   needsYou: 1,
   approvals: [],
   mcpServers: [],
+  scheduleMinutes: null,
   run: null,
   ...over,
 });

@@ -26,6 +26,7 @@ const base = {
   needsYou: 0,
   approvals: [],
   mcpServers: [],
+  scheduleMinutes: null,
   run: null,
 } satisfies OrchestratorSummary;
 

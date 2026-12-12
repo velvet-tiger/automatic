@@ -242,6 +242,22 @@ pub enum OrchestratorAction {
     Sent,
     /// It answered a question.
     Answered,
+    /// Its pause put the session on hold.
+    Held,
+    /// Its resume took the session off hold and resumed it.
+    Resumed,
+}
+
+impl OrchestratorAction {
+    /// The past-tense verb, as in "Held by <name>".
+    pub fn label(self) -> &'static str {
+        match self {
+            OrchestratorAction::Sent => "Sent",
+            OrchestratorAction::Answered => "Answered",
+            OrchestratorAction::Held => "Held",
+            OrchestratorAction::Resumed => "Resumed",
+        }
+    }
 }
 
 /// The most a permission card carries of one action. Far more than any

@@ -15,6 +15,10 @@ use crate::agent_sessions::AgentKind;
 
 /// The longest orchestrator name, in characters.
 const NAME_CHARS: usize = 80;
+/// The shortest and longest schedule, in minutes: a minute at most often,
+/// and at least once a day.
+const MIN_SCHEDULE: u32 = 1;
+const MAX_SCHEDULE: u32 = 1440;
 /// The longest playbook, in characters. A playbook is sent with every new
 /// run, so a runaway one would fill the model's context.
 const PLAYBOOK_CHARS: usize = 20_000;
@@ -38,6 +42,9 @@ pub enum Preset {
     Triage,
     /// The user's own playbook. Every event wakes it.
     Custom,
+    /// Pulls tasks through the task manager's MCP servers, writes a brief
+    /// for each and starts a worker. Its schedule and its own workers wake it.
+    Dispatcher,
 }
 
 /// Caps on how much an orchestrator may start.
@@ -94,10 +101,10 @@ pub struct Policy {
 impl Policy {
     /// The policy a new orchestrator gets from `preset`, with its workers
     /// starting in `worker_mode`. Triage answers questions, in the user's
-    /// sessions too, and does nothing else. Custom starts and messages its
-    /// own workers and leaves the user's sessions alone.
+    /// sessions too, and does nothing else. The other presets start and
+    /// message their own workers and leave the user's sessions alone.
     pub fn for_preset(preset: Preset, worker_mode: PermissionMode) -> Self {
-        let custom = preset == Preset::Custom;
+        let custom = preset != Preset::Triage;
         Self {
             limits: Limits { max_live_workers: 4, max_starts_per_hour: 6 },
             start_session: StartPolicy { allow: custom, projects: Vec::new() },
@@ -134,6 +141,23 @@ call orch_escalate with a short summary. Do not guess.\n\
 \n\
 Keep facts you will need later with orch_note. Give every action a short reason.";
 
+/// The playbook text a Dispatcher orchestrator starts with.
+pub const DISPATCHER_PLAYBOOK: &str = "\
+You are a dispatcher. You turn tasks from the team's task manager into worker sessions.\n\
+\n\
+Each time you wake:\n\
+1. Read the ledger with orch_ledger. It lists the work you already started, by external_ref.\n\
+2. Read the tasks that are ready to start through the task manager's MCP tools (for example, \
+issues in a Todo state assigned to this team). Use only the task manager's own tools for this.\n\
+3. For each ready task that has no worker yet, write a complete brief: the goal, the relevant files or \
+links, what done means, and how to check it. Start a worker with orch_start_session, passing the task's \
+id as external_ref so it is never started twice.\n\
+4. When a worker finishes, read it with orch_read_session. Update the task in the task manager if your \
+instructions say so.\n\
+5. If a task is unclear, or a limit stops you, call orch_escalate. Do not guess.\n\
+\n\
+Keep what you learn about the task manager with orch_note. Give every action a short reason.";
+
 /// The playbook text a Custom orchestrator starts with, for the user to edit.
 pub const CUSTOM_PLAYBOOK: &str = "\
 Describe what this orchestrator is for and how it should decide.\n\
@@ -160,6 +184,10 @@ pub struct Orchestrator {
     /// Library MCP servers each run gets, by name, such as a task manager's.
     #[serde(default)]
     pub mcp_servers: Vec<String>,
+    /// Wake every this many minutes, if set. After a sleep the missed wakes
+    /// come as one, not one per interval.
+    #[serde(default)]
+    pub schedule_minutes: Option<u32>,
     /// Pause stops the live run, starts no new one and holds the workers
     /// this orchestrator started.
     #[serde(default)]
@@ -184,6 +212,8 @@ pub struct OrchestratorDraft {
     pub policy: Policy,
     #[serde(default)]
     pub mcp_servers: Vec<String>,
+    #[serde(default)]
+    pub schedule_minutes: Option<u32>,
 }
 
 impl Orchestrator {
@@ -200,6 +230,7 @@ impl Orchestrator {
             effort: None,
             policy: draft.policy.clone(),
             mcp_servers: Vec::new(),
+            schedule_minutes: None,
             paused: false,
             created_at: now.to_string(),
         };
@@ -216,8 +247,14 @@ impl Orchestrator {
         choice.check(draft.agent)?;
         draft.policy.check()?;
         let mcp_servers = checked_server_names(draft.mcp_servers.clone())?;
+        if let Some(minutes) = draft.schedule_minutes {
+            if !(MIN_SCHEDULE..=MAX_SCHEDULE).contains(&minutes) {
+                return Err(format!("A schedule must be every {} to {} minutes", MIN_SCHEDULE, MAX_SCHEDULE));
+            }
+        }
         Ok(Self {
             mcp_servers,
+            schedule_minutes: draft.schedule_minutes,
             name,
             playbook,
             scope: draft.scope,
@@ -393,6 +430,7 @@ mod tests {
             effort: None,
             policy: Policy::for_preset(Preset::Triage, PermissionMode::Ask),
             mcp_servers: vec!["linear".into(), "linear".into()],
+            schedule_minutes: None,
         }
     }
 
@@ -420,6 +458,10 @@ mod tests {
         let allow_all = Policy::for_preset(Preset::Custom, PermissionMode::AllowAll);
         let err = Orchestrator::create(ID, OrchestratorDraft { policy: allow_all, ..draft() }, "t0").unwrap_err();
         assert!(err.contains("Allow all"), "{}", err);
+        for minutes in [0, 1441] {
+            assert!(Orchestrator::create(ID, OrchestratorDraft { schedule_minutes: Some(minutes), ..draft() }, "t0").is_err());
+        }
+        assert!(Orchestrator::create(ID, OrchestratorDraft { schedule_minutes: Some(30), ..draft() }, "t0").is_ok());
         for bad in ["bad name", "automatic_orchestrator", "a.b"] {
             let servers = OrchestratorDraft { mcp_servers: vec![bad.into()], ..draft() };
             assert!(Orchestrator::create(ID, servers, "t0").is_err(), "{}", bad);
