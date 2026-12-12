@@ -26,6 +26,7 @@ use crate::agent_sessions::setup::{self, AgentSetup};
 use crate::agent_sessions::transcript::{self, Recorder, SavedEvent, SessionRecord, TranscriptStore};
 use crate::agent_sessions::trust::{FolderTrust, TrustStore};
 use crate::agent_sessions::AgentKind;
+use crate::desktop_notifications;
 use crate::sync::{CreatedWorktree, SessionRepositories};
 
 const SESSION_EVENT: &str = "agent-session-event";
@@ -565,7 +566,8 @@ fn notify_attention(app: &AppHandle, session_id: &str, attention: Attention) -> 
     if !crate::core::read_settings()?.session_notifications_enabled {
         return Ok(());
     }
-    if main_window_focused(app)? {
+    // The user is already in Automatic. macOS would not show the alert anyway.
+    if main_window_focused(app)? || desktop_notifications::app_is_active() {
         return Ok(());
     }
     let record = TranscriptStore::default_location()?.load_record(session_id)?;
@@ -575,13 +577,27 @@ fn notify_attention(app: &AppHandle, session_id: &str, attention: Attention) -> 
         &project_label(&record),
         record.worktree_branch.as_deref(),
     );
-    use tauri_plugin_notification::NotificationExt;
-    app.notification()
-        .builder()
-        .title(title)
-        .body(body)
-        .show()
-        .map_err(|e| format!("the system refused the notification: {}", e))
+    // Each alert gets its own id, so a new one does not replace an earlier one still on screen.
+    let alert_id = format!("{}-{}", session_id, uuid::Uuid::new_v4());
+    desktop_notifications::post(app, &alert_id, &title, &body)
+}
+
+/// Whether macOS lets Automatic show session alerts. Settings reads it to
+/// explain a block. Runs off the async runtime, because it waits on macOS.
+#[tauri::command]
+pub async fn agent_session_notification_permission() -> Result<desktop_notifications::Permission, String> {
+    tauri::async_runtime::spawn_blocking(desktop_notifications::permission)
+        .await
+        .map_err(|e| format!("could not read the notification permission: {}", e))?
+}
+
+/// The System Settings pane for notifications, where the user allows Automatic.
+const NOTIFICATION_SETTINGS_URL: &str = "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
+
+/// Opens System Settings at the notifications pane.
+#[tauri::command]
+pub fn agent_session_open_notification_settings() -> Result<(), String> {
+    open::that(NOTIFICATION_SETTINGS_URL).map_err(|e| format!("could not open System Settings: {}", e))
 }
 
 /// Whether the main window has focus. A missing window counts as not

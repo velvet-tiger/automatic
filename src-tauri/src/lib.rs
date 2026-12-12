@@ -28,6 +28,7 @@ pub mod bootstrap;
 pub mod cli;
 pub mod context;
 pub mod core;
+pub mod desktop_notifications;
 pub mod doc_notes;
 pub mod languages;
 pub mod mcp;
@@ -542,6 +543,8 @@ pub fn run() {
             agent_session_set_on_hold,
             agent_session_rename,
             agent_session_delete,
+            agent_session_notification_permission,
+            agent_session_open_notification_settings,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
