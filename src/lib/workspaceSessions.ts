@@ -51,6 +51,21 @@ export function stripSessions(sessions: readonly SessionSummary[]): SessionSumma
 }
 
 /**
+ * The local_key for a session's project. Sessions saved before keys existed
+ * name their project; a name maps to the key of the one project with that
+ * name. A project that matches nothing, or a name two projects share, is
+ * returned as it is.
+ *
+ * @param project the session's `project` field: a key or a name
+ * @param projects the known projects, by key and name
+ */
+export function sessionProjectKey(project: string, projects: readonly { key: string; name: string }[]): string {
+  if (projects.some((p) => p.key === project)) return project;
+  const named = projects.filter((p) => p.name.toLowerCase() === project.toLowerCase());
+  return named.length === 1 ? named[0]!.key : project;
+}
+
+/**
  * Why a new session cannot start in the project, or null when it can. A
  * session runs in the project folder, so a project without one cannot take
  * a session. A read-only project cannot take one either.

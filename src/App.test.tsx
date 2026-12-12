@@ -195,6 +195,20 @@ describe("App Workspace navigation", () => {
     expect(provider.active).toBe(false);
   });
 
+  it("shows a loading state for a saved All sessions tab until the setting loads, without moving", async () => {
+    localStorage.setItem("automatic.activeTab", "all-sessions");
+    mockInvoke({
+      read_settings: { agent_sessions_enabled: true, wizard_completed: true },
+      agent_session_list: [],
+    });
+    render(<App />);
+    expect(screen.getByText("Loading sessions…")).toBeInTheDocument();
+    expect(localStorage.getItem("automatic.activeTab")).toBe("all-sessions");
+    await act(() => loadAgentSessionsEnabled());
+    expect(await screen.findByTestId("all-sessions")).toBeInTheDocument();
+    expect(screen.queryByText("Loading sessions…")).toBeNull();
+  });
+
   it("leaves a saved All sessions tab for the front page when agents are off", async () => {
     localStorage.setItem("automatic.activeTab", "all-sessions");
     await mountApp(false);

@@ -72,6 +72,8 @@ export interface ProjectOption {
   name: string;
   /** The project's folder. Only projects with a folder are listed. */
   directory: string;
+  /** This machine treats the project as read-only, so it cannot take a new session. */
+  readOnly: boolean;
 }
 
 /**

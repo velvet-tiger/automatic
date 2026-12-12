@@ -127,11 +127,16 @@ export function AgentSessionsProvider({ active, project = null, children }: {
     }
   }, []);
 
-  // Only projects with a folder can host a session.
+  // Only projects with a folder can host a session. Read-only ones stay
+  // listed, so their sessions keep their names, and are marked.
   const refreshProjects = useCallback(async () => {
     try {
       const summaries = await loadProjectSummaries();
-      setProjects(summaries.filter((s) => s.directory).map((s) => ({ key: projectKeyOf(s), name: s.name, directory: s.directory })));
+      setProjects(
+        summaries
+          .filter((s) => s.directory)
+          .map((s) => ({ key: projectKeyOf(s), name: s.name, directory: s.directory, readOnly: s.read_only === true })),
+      );
     } catch (e: unknown) {
       setError(`Could not load projects: ${String(e)}`);
     }

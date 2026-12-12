@@ -105,6 +105,22 @@ describe("AgentSessions", () => {
     resetSessionDefaultsForTests();
   });
 
+  it("leaves read-only projects out of the All sessions form, as a project's own area refuses them", async () => {
+    mockInvoke(
+      routes({
+        get_project_summaries: [
+          { name: "Archive", local_key: "key-archive", directory: "/work/archive", read_only: true },
+          { name: "App", local_key: "key-app", directory: "/work/app" },
+        ],
+      }),
+    );
+    render(page());
+    const picker = await screen.findByRole("button", { name: "Project" });
+    await waitFor(() => expect(picker).toHaveTextContent("App"));
+    fireEvent.click(picker);
+    expect(screen.queryByText("Archive")).toBeNull();
+  });
+
   it("asks to trust a folder, listing its own settings, before the first session", async () => {
     const untrusted: FolderTrust = {
       folder: "/work/app",

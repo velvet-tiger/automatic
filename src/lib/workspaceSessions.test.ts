@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SessionSummary } from "./agentSessions";
 import type { ProjectSummary } from "../pages/workspace/projects/types";
-import { newSessionBlockedReason, sessionStatesByProject, stripSessions } from "./workspaceSessions";
+import { newSessionBlockedReason, sessionProjectKey, sessionStatesByProject, stripSessions } from "./workspaceSessions";
 
 const summary = (id: string, over: Partial<SessionSummary> = {}): SessionSummary => ({
   id,
@@ -67,6 +67,24 @@ describe("stripSessions", () => {
       summary("question", { running: true, activity: "question" }),
     ]);
     expect(list.map((s) => s.id)).toEqual(["approval", "question", "working", "waiting"]);
+  });
+});
+
+describe("sessionProjectKey", () => {
+  const PROJECTS = [
+    { key: "key-a", name: "alpha" },
+    { key: "key-b", name: "beta" },
+    { key: "key-b2", name: "beta" },
+  ];
+
+  it("keeps a key and maps a unique name to its key", () => {
+    expect(sessionProjectKey("key-a", PROJECTS)).toBe("key-a");
+    expect(sessionProjectKey("Alpha", PROJECTS)).toBe("key-a");
+  });
+
+  it("returns a shared or unknown name as it is", () => {
+    expect(sessionProjectKey("beta", PROJECTS)).toBe("beta");
+    expect(sessionProjectKey("gone", PROJECTS)).toBe("gone");
   });
 });
 

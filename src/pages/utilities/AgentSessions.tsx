@@ -74,7 +74,11 @@ export default function AgentSessions({
   };
 
   const openSession = feed ? sessions.find((s) => s.id === feed.sessionId) : undefined;
-  const formProjects = projectFilter === null ? projects : projects.filter((p) => p.key === projectFilter);
+  // The same rule as a project's Sessions area (newSessionBlockedReason): the
+  // provider lists only projects with a folder, and read-only ones are left
+  // out of All sessions' form. A project's own area shows the reason instead.
+  const formProjects =
+    projectFilter === null ? projects.filter((p) => !p.readOnly) : projects.filter((p) => p.key === projectFilter);
 
   const startLayers = useSessionStartLayers();
 

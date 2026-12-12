@@ -956,6 +956,9 @@ function App() {
               <AiPlayground />
             </div>
           )}
+          {activeTab === ALL_SESSIONS_TAB && agentSessionsEnabled === null && (
+            <div className="flex-1 h-full flex items-center justify-center text-[13px] text-text-muted">Loading sessions…</div>
+          )}
           {allSessionsShown && (
             <div className="flex-1 h-full">
               <AllSessions
