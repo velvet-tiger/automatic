@@ -497,10 +497,7 @@ export default function SessionPanel({
       </div>
       {sidebarOpen && (
         <SessionSidebar
-          usage={view.usage}
-          selectedModel={selectedModel}
-          running={running}
-          onCompact={canStartTurn ? onCompact : undefined}
+          usage={{ usage: view.usage, selectedModel, running, onCompact: canStartTurn ? onCompact : undefined }}
           subagents={subagentsRunning}
           onShowSubagent={(id) => {
             if (conversationRef.current) revealSubagent(conversationRef.current, id);
@@ -537,6 +534,9 @@ export default function SessionPanel({
       worktree={session.worktreeBranch ? { branch: session.worktreeBranch, folder: session.folder } : null}
       turnActive={turnRunning}
       running={running}
+      usage={view.usage}
+      selectedModel={selectedModel}
+      compact={canStartTurn ? onCompact : undefined}
       insert={insert}
       attach={attach}
       openProject={onOpenProject}

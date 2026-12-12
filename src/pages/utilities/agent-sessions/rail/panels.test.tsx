@@ -15,6 +15,7 @@ import { MemoryPanel } from "./MemoryPanel";
 import { NotesPanel } from "./NotesPanel";
 import { ServersPanel } from "./ServersPanel";
 import { SyncPanel } from "./SyncPanel";
+import { UsagePanel } from "./UsagePanel";
 import { mockRail, PROJECT_KEY, project, renderInRail, SESSION_ID } from "./railFixtures";
 
 const calls = (command: string) => invokeMock.mock.calls.filter(([cmd]) => cmd === command);
@@ -321,5 +322,61 @@ describe("failed reads", () => {
     await mockRail({ get_project_docs: JSON.stringify({ bad: { summary: "no path" } }) });
     renderInRail(<NotesPanel />);
     expect(await screen.findByText(/Could not read the notes: The docs entry 'bad' has no path./)).toBeInTheDocument();
+  });
+});
+
+describe("UsagePanel", () => {
+  const usage = {
+    plan: "Max",
+    limits: [
+      { label: "Weekly", percent: 13, resetsAt: null, windowMinutes: 10080, severity: "normal" as const, model: null },
+      { label: "Weekly · Fable", percent: 40, resetsAt: null, windowMinutes: 10080, severity: "normal" as const, model: "Fable" },
+    ],
+    context: {
+      usedTokens: 145_817,
+      maxTokens: 1_000_000,
+      autoCompactAt: 967_000,
+      parts: [{ label: "Skills", tokens: 10_000, kind: "used" as const }],
+    },
+  };
+
+  it("shows the plan, the limits for the selected model, and the context breakdown", async () => {
+    await mockRail();
+    renderInRail(<UsagePanel />, null, { usage, selectedModel: "opus" });
+    expect(await screen.findByText("Max plan")).toBeInTheDocument();
+    const body = screen.getByText("Max plan").parentElement!;
+    expect(body).toHaveTextContent("Weekly13% used");
+    expect(within(body).queryByText(/Fable/)).not.toBeInTheDocument();
+    expect(body).toHaveTextContent("Skills10K · 1.0%");
+    expect(body).toHaveTextContent("Compacts automatically at 967K tokens");
+  });
+
+  it("says when the agent has not reported usage", async () => {
+    await mockRail();
+    renderInRail(<UsagePanel />);
+    expect(await screen.findByText("The agent has not reported usage yet.")).toBeInTheDocument();
+  });
+
+  it("shows no numbers and no Compact now for an ended session", async () => {
+    await mockRail();
+    renderInRail(<UsagePanel />, null, { usage, running: false });
+    expect(await screen.findByText("Usage shows while the session runs.")).toBeInTheDocument();
+    expect(screen.queryByText("Max plan")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Compact now" })).toBeNull();
+  });
+
+  it("compacts and closes when the session can take it", async () => {
+    await mockRail();
+    const onDone = vi.fn();
+    const spies = renderInRail(<UsagePanel onDone={onDone} />, null, { usage });
+    fireEvent.click(await screen.findByRole("button", { name: "Compact now" }));
+    expect(spies.compact).toHaveBeenCalledOnce();
+    expect(onDone).toHaveBeenCalledOnce();
+  });
+
+  it("disables Compact now while it cannot compact, as during a turn", async () => {
+    await mockRail();
+    renderInRail(<UsagePanel />, null, { usage, canCompact: false });
+    expect(await screen.findByRole("button", { name: "Compact now" })).toBeDisabled();
   });
 });
