@@ -6,7 +6,8 @@ import { AgentIcon } from "../../../../components/AgentIcon";
 import {
   AlertCircle, ChevronDown, FolderOpen, FolderSearch, Layers, LayoutGrid, MessagesSquare, Plus, RefreshCw, Search, Settings, Table2,
 } from "lucide-react";
-import type { SessionCounts, SessionState } from "../../../../lib/agentSessions";
+import { mostUrgentState, type SessionCounts, type SessionState } from "../../../../lib/agentSessions";
+import AreaSwitcher from "../AreaSwitcher";
 import SessionDot from "../../../utilities/agent-sessions/SessionDot";
 import { isCheckFailed, isDrifted, isInSync, relativeTime } from "../helpers";
 import type { Project, ProjectDriftState, ProjectSummary } from "../types";
@@ -72,6 +73,20 @@ interface ProjectsOverviewProps {
   onShowSessions?: (projectKey: string) => void;
   /** Shown above the projects, such as the sessions that need the user. */
   sessionsStrip?: ReactNode;
+  /**
+   * Opens the Sessions view of this page's scope: every project, the
+   * group, or Other Projects. When set (agents are on), a Sessions |
+   * Settings switcher replaces the Group Settings button.
+   */
+  onShowScopeSessions?: () => void;
+}
+
+/** The most urgent running state in `counts`, or null when nothing runs. */
+function countsState(counts: SessionCounts): SessionState | null {
+  if (counts.needsYou > 0) return "needsYou";
+  if (counts.waiting > 0) return "waiting";
+  if (counts.working > 0) return "working";
+  return null;
 }
 
 /** Read-only on this machine, on its own or through a read-only parent folder. */
@@ -444,7 +459,7 @@ function GroupSectionHeader({
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-export function ProjectsOverview({ projects, summaries, projectsLoading, projectDetails, driftByProject, onSelect, onCreate, onFindProjects, onSyncAll, syncAllStatus, onRefreshChecks, checksRunning = false, lastCheckedAt = null, filterGroup = null, onOpenGroupSettings, sessionCounts, onShowSessions, sessionsStrip }: ProjectsOverviewProps) {
+export function ProjectsOverview({ projects, summaries, projectsLoading, projectDetails, driftByProject, onSelect, onCreate, onFindProjects, onSyncAll, syncAllStatus, onRefreshChecks, checksRunning = false, lastCheckedAt = null, filterGroup = null, onOpenGroupSettings, sessionCounts, onShowSessions, sessionsStrip, onShowScopeSessions }: ProjectsOverviewProps) {
   const nameByKey = new Map(summaries.map((s) => [projectKeyOf(s), s.name] as const));
   const displayName = (key: string): string => nameByKey.get(key) ?? key;
   const labels = useMemo(() => projectLabels(summaries), [summaries]);
@@ -749,19 +764,42 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
     </div>
   );
 
+  // The Sessions | Settings switcher. Settings is this page for every
+  // project and Other Projects. A group's Settings is its own page, so on a
+  // group's overview neither button is pressed.
+  const realGroup = filterGroup && filterGroup !== "__ungrouped__" ? filterGroup : null;
+  const scopeState = onShowScopeSessions
+    ? mostUrgentState(baseProjects.map((key) => {
+      const counts = sessionCounts?.get(key);
+      return counts ? countsState(counts) : null;
+    }))
+    : null;
+  const scopeSwitcher = onShowScopeSessions ? (
+    <AreaSwitcher
+      label={realGroup ? "Group area" : "Workspace area"}
+      area={realGroup ? null : "settings"}
+      sessionState={scopeState}
+      onChange={(next) => {
+        if (next === "sessions") onShowScopeSessions();
+        else if (realGroup) onOpenGroupSettings?.(realGroup);
+      }}
+    />
+  ) : null;
+
   return (
     <div className="flex-1 h-full overflow-y-auto custom-scrollbar bg-bg-base">
       {/* Top bar */}
       <div className="px-6 py-3 border-b border-border-strong/40 flex items-center justify-between bg-bg-base/50 flex-shrink-0">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-3">
+          {scopeSwitcher}
           <span className="truncate text-[13px] font-semibold text-text-muted tracking-wide uppercase">
             {filterGroup === "__ungrouped__" ? "Other Projects" : filterGroup ? filterGroup : "Workspace"}
           </span>
           {/* "__ungrouped__" is the Other Projects view, not a group, so it has no settings. */}
-          {onOpenGroupSettings && filterGroup && filterGroup !== "__ungrouped__" && (
+          {!scopeSwitcher && onOpenGroupSettings && realGroup && (
             <button
-              onClick={() => onOpenGroupSettings(filterGroup)}
-              title={`Open the settings for ${filterGroup}`}
+              onClick={() => onOpenGroupSettings(realGroup)}
+              title={`Open the settings for ${realGroup}`}
               className={toolbarButton()}
             >
               <Settings size={TOOLBAR_ICON_SIZE} /> Group Settings

@@ -18,6 +18,7 @@ import { ProjectNameLabel } from "./ProjectNameLabel";
 import { useProjectGroups } from "../lib/useProjectGroups";
 import { mostUrgentState, SESSION_GROUPS, type SessionState, type SessionSummary } from "../lib/agentSessions";
 import { sessionStatesByProject } from "../lib/workspaceSessions";
+import { ALL_SESSIONS_TAB } from "../lib/sections";
 import SessionDot from "../pages/utilities/agent-sessions/SessionDot";
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -107,6 +108,16 @@ function StateMark({ state }: { state: SessionState | null }) {
 export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToProject, activeGroupFilter, onFilterByGroup, activeProjectKey, sessions = null }: WorkspaceSidebarProps) {
   // ── Project + group data ─────────────────────────────────────────────────
   const { summaries, projects, groups, reload: loadData } = useProjectGroups();
+
+  // View All, a group and Other Projects are scopes. Each has a front page
+  // and a Sessions view (All sessions). Picking a scope in the Sessions view
+  // keeps the Sessions view, as picking a project in a Sessions area does.
+  const sessionsViewShown = activeTab === ALL_SESSIONS_TAB;
+  const scopePageShown = (activeTab === "projects" && !activeProjectKey) || sessionsViewShown;
+  const openScope = (scope: string | null) => {
+    onFilterByGroup(scope);
+    onTabClick(sessionsViewShown ? ALL_SESSIONS_TAB : "projects");
+  };
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => {
     try {
       const saved = localStorage.getItem("automatic.collapsedGroups");
@@ -400,18 +411,15 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
             id="projects"
             icon={LayoutGrid}
             label="View All"
-            isActive={activeTab === "projects" && activeGroupFilter === null && !activeProjectKey}
-            onClick={() => {
-              onFilterByGroup(null);
-              onTabClick("projects");
-            }}
+            isActive={scopePageShown && activeGroupFilter === null}
+            onClick={() => openScope(null)}
           />
         </div>
 
         {/* Projects section header with create group button */}
         <div className="mb-1.5 flex items-center justify-between">
           <button
-            onClick={() => { onFilterByGroup(null); onTabClick("projects"); }}
+            onClick={() => openScope(null)}
             className="flex items-center gap-1 px-3 py-1 transition-colors hover:text-text-base"
           >
             <span className="text-[11px] font-semibold tracking-wider text-text-muted/50 hover:text-text-muted/80">
@@ -449,7 +457,7 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
         <div className="mb-1 space-y-0.5">
           {groups.map((group) => {
             const isCollapsed = collapsedGroups.has(group.name);
-            const isActiveFilter = activeGroupFilter === group.name && activeTab === "projects" && !activeProjectKey;
+            const isActiveFilter = scopePageShown && activeGroupFilter === group.name;
             const Chevron = isCollapsed ? ChevronRight : ChevronDown;
             const visibleProjects = group.projects
               .filter((p) => projects.includes(p))
@@ -459,8 +467,7 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
                 <button
                   onClick={() => {
                     toggleGroupCollapse(group.name);
-                    onFilterByGroup(group.name);
-                    onTabClick("projects");
+                    openScope(group.name);
                   }}
                   className={`flex w-full items-center gap-2 rounded-md py-1.5 pl-3 pr-3 text-[13px] font-medium transition-colors ${
                     isActiveFilter
@@ -498,12 +505,9 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
         {ungroupedProjects.length > 0 && (
           <div className="mb-1 space-y-0.5" data-sidebar-group={UNGROUPED_DROP_TARGET}>
             <button
-              onClick={() => {
-                onFilterByGroup("__ungrouped__");
-                onTabClick("projects");
-              }}
+              onClick={() => openScope("__ungrouped__")}
               className={`flex w-full items-center gap-2 rounded-md py-1.5 pl-3 pr-3 text-[13px] font-medium transition-colors ${
-                activeGroupFilter === "__ungrouped__" && activeTab === "projects" && !activeProjectKey
+                scopePageShown && activeGroupFilter === "__ungrouped__"
                   ? "bg-bg-sidebar text-text-base"
                   : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
               }`}

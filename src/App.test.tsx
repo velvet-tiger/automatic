@@ -39,9 +39,9 @@ vi.mock("./components/WorkspaceSidebar", () => ({
   },
 }));
 vi.mock("./pages/workspace/AllSessions", () => ({
-  default: ({ onBack }: { onBack: () => void }) => (
+  default: ({ onOpenScopeSettings }: { onOpenScopeSettings: () => void }) => (
     <div data-testid="all-sessions">
-      <button onClick={onBack}>back from all sessions</button>
+      <button onClick={onOpenScopeSettings}>back from all sessions</button>
     </div>
   ),
 }));

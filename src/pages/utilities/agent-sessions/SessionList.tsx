@@ -8,6 +8,7 @@ import {
   saveGrouping,
   savedGrouping,
   sessionsForProject,
+  sessionsForProjects,
   SESSION_GROUPINGS,
   SESSION_GROUPS,
   type SessionGroups,
@@ -69,7 +70,8 @@ const CONFIRM_LABEL: Record<SessionAction, string> = {
  * archived session shows Delete only, until it ends.
  * When a project is open (the provider's `projectFilter`), only its sessions show.
  *
- * In the All sessions view (a null `projectFilter`), each row shows its project as a coloured pill,
+ * In the All sessions view (a null `projectFilter`), `scopeFilter` limits the list to some
+ * projects, such as a group's members. Each row shows its project as a coloured pill,
  * and a Group by picker switches between grouping by status and by project.
  * Grouped by project, each heading names the project, so rows drop the pill.
  * Headings carry no status dot, because each row already shows its own.
@@ -85,6 +87,7 @@ export default function SessionList() {
     projectName,
     agentLabel,
     projectFilter,
+    scopeFilter,
     setArchived,
     setOnHold,
     rename,
@@ -101,7 +104,12 @@ export default function SessionList() {
   const allProjects = projectFilter === null;
   const byProject = allProjects && grouping === "project";
   // A session saved before keys existed names its project, so it is matched by name too.
-  const visible = projectFilter === null ? sessions : sessionsForProject(sessions, projectFilter, projectName(projectFilter));
+  const visible =
+    projectFilter !== null
+      ? sessionsForProject(sessions, projectFilter, projectName(projectFilter))
+      : scopeFilter !== null
+        ? sessionsForProjects(sessions, scopeFilter, projectName)
+        : sessions;
   const listed = visible.filter((s) => !isArchivedSession(s));
   const archived = visible.filter(isArchivedSession);
   const groups = groupSessions(listed);

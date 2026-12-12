@@ -573,6 +573,22 @@ export function sessionsForProject(
   return sessions.filter((s) => s.project === projectKey || s.project === projectName);
 }
 
+/**
+ * The sessions of any project in `projectKeys`, such as a group's members.
+ * A session saved under a project name (before keys existed) matches that
+ * project's name, as in `sessionsForProject`.
+ *
+ * @param projectName the name of the project with a key, or the key when unknown
+ */
+export function sessionsForProjects(
+  sessions: readonly SessionSummary[],
+  projectKeys: ReadonlySet<string>,
+  projectName: (key: string) => string,
+): SessionSummary[] {
+  const names = new Set([...projectKeys].map(projectName));
+  return sessions.filter((s) => projectKeys.has(s.project) || names.has(s.project));
+}
+
 /** How many of a project's sessions are in each running state, and in all. */
 export interface SessionCounts {
   needsYou: number;

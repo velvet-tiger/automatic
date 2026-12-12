@@ -64,6 +64,7 @@ import { clampProjectWidth } from "./lib/sessionColumns";
 import { useSessionColumnWidths } from "./lib/useSessionColumnWidths";
 import { ALL_SESSIONS_TAB, DEFAULT_TAB, SECTION_LABELS, SECTIONS, knownTabs, sectionForTab, type Section } from "./lib/sections";
 import AllSessions from "./pages/workspace/AllSessions";
+import { UNGROUPED_SCOPE, useScopeProjectKeys } from "./lib/sessionScope";
 import { shownArea, type ProjectArea } from "./lib/projectAreas";
 import { useProjectArea } from "./lib/useProjectArea";
 import type { ProjectEditorTab } from "./lib/contextRail";
@@ -248,6 +249,9 @@ function App() {
     return () => window.removeEventListener("groups-updated", handler);
   }, []);
 
+  /** The projects whose sessions All sessions shows: the group filter's, or null for every project. */
+  const sessionScopeKeys = useScopeProjectKeys(allSessionsShown ? activeGroupFilter : null);
+
   /** The project last open on the Projects page, or null for its list. Kept after the page unmounts. */
   const projectsPageKeyRef = useRef<string | null>(null);
 
@@ -426,12 +430,21 @@ function App() {
   };
 
   /**
-   * Back from All sessions to the Workspace front page. The project page
-   * mounts on its list: no project is reopened.
+   * From All sessions to the Workspace front page (its Settings). The
+   * project page mounts on its list: no project is reopened.
    */
   const leaveAllSessions = () => {
     projectsPageKeyRef.current = null;
     setActiveTab("projects");
+  };
+
+  /**
+   * All sessions for every project, from the front page strip. The strip
+   * lists every project's sessions, so its view drops the group filter.
+   */
+  const showEverySession = () => {
+    setActiveGroupFilter(null);
+    setActiveTabWithSection(ALL_SESSIONS_TAB);
   };
 
   /** A project picked in the tree. In a Sessions area the next project opens on Sessions too. */
@@ -598,7 +611,11 @@ function App() {
     <UpdateProvider>
     <TaskLogProvider>
     <ProfileProvider>
-    <AgentSessionsProvider active={sessionsColumnShown} project={allSessionsShown ? null : activeProjectKey}>
+    <AgentSessionsProvider
+      active={sessionsColumnShown}
+      project={allSessionsShown ? null : activeProjectKey}
+      scope={sessionScopeKeys}
+    >
     <AnalyticsBootstrap />
     <Snowfall />
     <NewSessionShortcut enabled={sessionsColumnShown} />
@@ -843,7 +860,8 @@ function App() {
                 onNavigateToContexts={() => setActiveTabWithSection("contexts")}
                 projectArea={projectArea}
                 onOpenProjectArea={openProjectArea}
-                onShowAllSessions={() => setActiveTabWithSection(ALL_SESSIONS_TAB)}
+                onShowAllSessions={showEverySession}
+                onShowScopeSessions={() => setActiveTabWithSection(ALL_SESSIONS_TAB)}
                 sessions={agentSessionsEnabled === true ? sessionList : null}
                 initialCreateWithTemplate={pendingCreateWithTemplate}
                 onInitialCreateWithTemplateConsumed={() => setPendingCreateWithTemplate(null)}
@@ -938,7 +956,12 @@ function App() {
           {allSessionsShown && (
             <div className="flex-1 h-full">
               <AllSessions
-                onBack={leaveAllSessions}
+                scope={activeGroupFilter}
+                onOpenScopeSettings={() =>
+                  activeGroupFilter !== null && activeGroupFilter !== UNGROUPED_SCOPE
+                    ? navigateToGroup(activeGroupFilter)
+                    : leaveAllSessions()
+                }
                 onOpenSettings={(projectKey, tab) => openProjectArea(projectKey, "settings", tab)}
               />
             </div>

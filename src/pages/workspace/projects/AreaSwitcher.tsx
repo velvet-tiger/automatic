@@ -8,21 +8,25 @@ const AREAS: readonly { area: ProjectArea; label: string }[] = [
 ];
 
 /**
- * The Sessions | Settings switcher at the left of an open project's top bar.
- * `sessionState` is the most urgent state of the project's running
- * sessions. It shows as a dot on Sessions, with its name for screen
- * readers. Null shows no dot.
+ * The Sessions | Settings switcher at the left of the Workspace top bar: an
+ * open project's, and the All and group pages'. `sessionState` is the most
+ * urgent state of the running sessions in view. It shows as a dot on
+ * Sessions, with its name for screen readers. Null shows no dot.
+ * `area` is the pressed button, or null for none (a group's overview,
+ * whose Settings is a separate page). `label` names the group of buttons
+ * for screen readers.
  */
-export default function AreaSwitcher({ area, onChange, sessionState }: {
-  area: ProjectArea;
+export default function AreaSwitcher({ area, onChange, sessionState, label = "Project area" }: {
+  area: ProjectArea | null;
   onChange: (area: ProjectArea) => void;
   sessionState: SessionState | null;
+  label?: string;
 }) {
   const stateTitle = sessionState === null ? null : SESSION_GROUPS.find((g) => g.key === sessionState)?.title ?? sessionState;
   return (
     <div
       role="group"
-      aria-label="Project area"
+      aria-label={label}
       className="flex h-7 flex-shrink-0 items-stretch rounded-md border border-border-strong/50 bg-bg-input p-0.5"
     >
       {AREAS.map(({ area: id, label }) => {

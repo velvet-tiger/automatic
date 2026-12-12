@@ -11,6 +11,7 @@ import {
   setSessionArchived,
   renameSession,
   setSessionOnHold,
+  sessionsForProjects,
   withLiveEvent,
   withTranscript,
   type AgentSetup,
@@ -75,6 +76,11 @@ export interface AgentSessionsState {
   agentLabel: (id: string) => string;
   /** The key of the project whose sessions show, or null for every project. */
   projectFilter: string | null;
+  /**
+   * With no `projectFilter`: the keys of the projects whose sessions show,
+   * such as a group's members, or null for every project.
+   */
+  scopeFilter: ReadonlySet<string> | null;
 }
 
 const AgentSessionsContext = createContext<AgentSessionsState | null>(null);
@@ -94,10 +100,15 @@ const PROJECT_EVENTS = ["project-added", "project-updated", "project-removed"] a
  * none. The session list shows only its sessions. When it changes to
  * another project, an open session of a different project closes and the
  * new-session form shows instead.
+ *
+ * `scope` limits the All sessions view to some projects (a group's
+ * members), or is null for every project. Unused while `project` is set.
+ * When it changes, an open session of a project outside it closes.
  */
-export function AgentSessionsProvider({ active, project = null, children }: {
+export function AgentSessionsProvider({ active, project = null, scope = null, children }: {
   active: boolean;
   project?: string | null;
+  scope?: ReadonlySet<string> | null;
   children: ReactNode;
 }) {
   const [agents, setAgents] = useState<AgentSetup[]>([]);
@@ -220,6 +231,19 @@ export function AgentSessionsProvider({ active, project = null, children }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project]);
 
+  // The scope changed: a session of a project outside it does not stay
+  // open. An empty scope is skipped, because it is also how a scope reads
+  // while its projects load.
+  useEffect(() => {
+    if (project !== null || scope === null || scope.size === 0 || openId.current === null) return;
+    const openSession = sessions.find((s) => s.id === openId.current);
+    if (!openSession) return;
+    const nameOf = (key: string) => projects.find((p) => p.key === key)?.name ?? key;
+    if (sessionsForProjects([openSession], scope, nameOf).length === 0) showNew();
+    // Runs on a scope change only; the lists are read as they are then.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scope]);
+
   const startDraft = useCallback(
     (draftProject: string, text: string) => {
       showNew();
@@ -308,6 +332,7 @@ export function AgentSessionsProvider({ active, project = null, children }: {
     projectDirectory: (key) => projects.find((p) => p.key === key)?.directory ?? null,
     agentLabel: (id) => agents.find((a) => a.agent === id)?.label ?? id,
     projectFilter: project,
+    scopeFilter: project === null ? scope : null,
   };
 
   return <AgentSessionsContext.Provider value={value}>{children}</AgentSessionsContext.Provider>;

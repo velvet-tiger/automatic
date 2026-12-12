@@ -35,7 +35,8 @@ import SessionPanel from "./agent-sessions/SessionPanel";
  *
  * When the provider shows one project (`projectFilter`), the form starts
  * sessions in that project only. In the All sessions view (a null
- * `projectFilter`) it offers every project with a folder.
+ * `projectFilter`) it offers every project with a folder, or only those
+ * in `scopeFilter` when the view shows a group.
  * `newSessionBlocked` says why the project cannot take a new session; the
  * reason then shows in place of the form. `onOpenSettings` opens the open
  * session's project in its Settings area, at a tab when given, from the
@@ -62,6 +63,7 @@ export default function AgentSessions({
     projectName,
     projectDirectory,
     projectFilter,
+    scopeFilter,
     draft,
     clearDraft,
     setArchived,
@@ -77,8 +79,11 @@ export default function AgentSessions({
   // The same rule as a project's Sessions area (newSessionBlockedReason): the
   // provider lists only projects with a folder, and read-only ones are left
   // out of All sessions' form. A project's own area shows the reason instead.
+  // A scoped All sessions view (a group) offers only the scope's projects.
   const formProjects =
-    projectFilter === null ? projects.filter((p) => !p.readOnly) : projects.filter((p) => p.key === projectFilter);
+    projectFilter === null
+      ? projects.filter((p) => !p.readOnly && (scopeFilter === null || scopeFilter.has(p.key)))
+      : projects.filter((p) => p.key === projectFilter);
 
   const startLayers = useSessionStartLayers();
 

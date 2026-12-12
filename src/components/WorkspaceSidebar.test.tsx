@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { mockInvoke, resetInvokeMock } from "../test/tauriMock";
 import type { SessionSummary } from "../lib/agentSessions";
+import { ALL_SESSIONS_TAB } from "../lib/sections";
 import WorkspaceSidebar from "./WorkspaceSidebar";
 
 const running = (id: string, project: string, activity: SessionSummary["activity"]): SessionSummary => ({
@@ -80,5 +81,53 @@ describe("WorkspaceSidebar session dots", () => {
     renderSidebar(null);
     await screen.findByText("app");
     expect(document.querySelector("[data-session-state]")).toBeNull();
+  });
+});
+
+describe("WorkspaceSidebar scopes in the Sessions view", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    localStorage.clear();
+    mockInvoke({
+      get_project_summaries: [{ name: "app", local_key: "key-app", id: "id-app", directory: "/app" }],
+      list_groups: ["Core"],
+      read_group: JSON.stringify({ name: "Core", projects: ["key-app"] }),
+    });
+  });
+
+  function renderOn(activeTab: string, activeGroupFilter: string | null) {
+    const onTabClick = vi.fn();
+    const onFilterByGroup = vi.fn();
+    render(
+      <WorkspaceSidebar
+        activeTab={activeTab}
+        onTabClick={onTabClick}
+        onNavigateToProject={() => {}}
+        activeGroupFilter={activeGroupFilter}
+        onFilterByGroup={onFilterByGroup}
+        activeProjectKey={null}
+        sessions={[]}
+      />,
+    );
+    return { onTabClick, onFilterByGroup };
+  }
+
+  it("keeps the Sessions view when another scope is picked there", async () => {
+    const { onTabClick, onFilterByGroup } = renderOn(ALL_SESSIONS_TAB, null);
+    fireEvent.click(await screen.findByText("Core"));
+    expect(onFilterByGroup).toHaveBeenLastCalledWith("Core");
+    expect(onTabClick).toHaveBeenLastCalledWith(ALL_SESSIONS_TAB);
+  });
+
+  it("opens a scope's front page from the front page", async () => {
+    const { onTabClick } = renderOn("projects", null);
+    fireEvent.click(await screen.findByText("Core"));
+    expect(onTabClick).toHaveBeenLastCalledWith("projects");
+  });
+
+  it("highlights the scope the Sessions view shows", async () => {
+    renderOn(ALL_SESSIONS_TAB, "Core");
+    const core = (await screen.findByText("Core")).closest("button")!;
+    expect(core.className).toContain("bg-bg-sidebar text-text-base");
   });
 });

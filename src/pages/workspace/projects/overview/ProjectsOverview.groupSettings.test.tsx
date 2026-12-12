@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mockInvoke, resetInvokeMock } from "../../../../test/tauriMock";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, within } from "@testing-library/react";
 import { ProjectsOverview } from "./ProjectsOverview";
 
 // VEL-507: a group selected in the Workspace links to that group's settings.
@@ -44,5 +44,65 @@ describe("ProjectsOverview group settings link", () => {
   it("shows no link on the Other Projects view", () => {
     renderOverview("__ungrouped__");
     expect(screen.queryByRole("button", { name: /group settings/i })).toBeNull();
+  });
+});
+
+describe("ProjectsOverview Sessions | Settings switcher", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    mockInvoke({
+      list_groups: ["Velvet Tiger"],
+      read_group: JSON.stringify({ name: "Velvet Tiger", projects: [] }),
+    });
+  });
+
+  function renderWithSwitcher(filterGroup: string | null) {
+    const onOpenGroupSettings = vi.fn();
+    const onShowScopeSessions = vi.fn();
+    render(
+      <ProjectsOverview
+        projects={[]}
+        summaries={[]}
+        projectsLoading={false}
+        projectDetails={new Map()}
+        driftByProject={{}}
+        onSelect={() => {}}
+        onCreate={() => {}}
+        filterGroup={filterGroup}
+        onOpenGroupSettings={onOpenGroupSettings}
+        onShowScopeSessions={onShowScopeSessions}
+      />,
+    );
+    return { onOpenGroupSettings, onShowScopeSessions };
+  }
+
+  it("shows Settings pressed on the Workspace page, and Sessions opens the sessions", () => {
+    const { onShowScopeSessions } = renderWithSwitcher(null);
+    const switcher = screen.getByRole("group", { name: "Workspace area" });
+    expect(within(switcher).getByRole("button", { name: "Settings" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(within(switcher).getByRole("button", { name: "Sessions" }));
+    expect(onShowScopeSessions).toHaveBeenCalled();
+  });
+
+  it("opens a group's settings page from Settings, in place of the Group Settings button", () => {
+    const { onOpenGroupSettings } = renderWithSwitcher("Velvet Tiger");
+    expect(screen.queryByRole("button", { name: /group settings/i })).toBeNull();
+    const switcher = screen.getByRole("group", { name: "Group area" });
+    const settings = within(switcher).getByRole("button", { name: "Settings" });
+    expect(settings).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(settings);
+    expect(onOpenGroupSettings).toHaveBeenCalledWith("Velvet Tiger");
+  });
+
+  it("treats Other Projects like the Workspace page", () => {
+    const { onOpenGroupSettings } = renderWithSwitcher("__ungrouped__");
+    const switcher = screen.getByRole("group", { name: "Workspace area" });
+    fireEvent.click(within(switcher).getByRole("button", { name: "Settings" }));
+    expect(onOpenGroupSettings).not.toHaveBeenCalled();
+  });
+
+  it("shows no switcher with agents off", () => {
+    renderOverview(null);
+    expect(screen.queryByRole("group", { name: "Workspace area" })).toBeNull();
   });
 });

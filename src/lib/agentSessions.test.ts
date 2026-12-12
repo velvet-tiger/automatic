@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  sessionsForProjects,
   answerableOptions,
   confirmsContextResend,
   hasConversation,
@@ -1156,6 +1157,34 @@ describe("unsent messages", () => {
     sessionStorage.setItem("automatic.agentSessions.draftFiles.key-site", '[1, "/tmp/a"]');
     expect(savedDraft("key-app").files).toEqual([]);
     expect(savedDraft("key-site").files).toEqual([]);
+  });
+});
+
+describe("sessionsForProjects", () => {
+  const session = (id: string, project: string): SessionSummary => ({
+    id,
+    agent: "claude",
+    project,
+    folder: "/p",
+    title: id,
+    agentSessionId: null,
+    startedAt: "2026-12-07T00:00:00Z",
+    updatedAt: "2026-12-07T00:00:00Z",
+    running: false,
+    activity: null,
+    activitySince: null,
+  });
+  const names: Record<string, string> = { "key-a": "Alpha", "key-b": "Beta" };
+  const projectName = (key: string) => names[key] ?? key;
+
+  it("keeps the sessions of the given projects, by key or by the name a legacy session saved", () => {
+    const sessions = [session("1", "key-a"), session("2", "Alpha"), session("3", "key-b"), session("4", "Gone")];
+    const ids = sessionsForProjects(sessions, new Set(["key-a"]), projectName).map((s) => s.id);
+    expect(ids).toEqual(["1", "2"]);
+  });
+
+  it("keeps nothing for no projects", () => {
+    expect(sessionsForProjects([session("1", "key-a")], new Set(), projectName)).toEqual([]);
   });
 });
 

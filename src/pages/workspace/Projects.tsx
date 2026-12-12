@@ -54,8 +54,10 @@ interface ProjectsProps {
    * unset, nothing about sessions shows.
    */
   onOpenProjectArea?: (projectKey: string, area: ProjectArea, tab?: ProjectEditorTab) => void;
-  /** Opens the All sessions view, from the front page strip. */
+  /** Opens the All sessions view of every project, from the front page strip. */
   onShowAllSessions?: () => void;
+  /** Opens the Sessions view of the page's scope (`filterGroup`), from the switcher. */
+  onShowScopeSessions?: () => void;
   /** Every saved agent session, read once by the app. Null while not read or while agents are off. */
   sessions?: readonly SessionSummary[] | null;
   /** When set, opens the new project wizard at step 3 with this template pre-selected. */
@@ -109,6 +111,7 @@ export default function Projects({
   projectArea = DEFAULT_PROJECT_AREA,
   onOpenProjectArea,
   onShowAllSessions,
+  onShowScopeSessions,
   sessions = null,
   initialCreateWithTemplate = null,
   onInitialCreateWithTemplateConsumed,
@@ -406,6 +409,7 @@ export default function Projects({
           onOpenGroupSettings={onNavigateToGroup}
           sessionCounts={sessionCounts}
           onShowSessions={cardSessions ? handleShowSessions : undefined}
+          onShowScopeSessions={cardSessions ? onShowScopeSessions : undefined}
           sessionsStrip={
             cardSessions && sessions && onShowAllSessions ? (
               <SessionsStrip
