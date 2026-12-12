@@ -272,7 +272,7 @@ pub async fn agent_session_start(
     );
     record.worktree_branch = worktree_branch;
     record.worktrees_at_start = worktrees_at_start;
-    launch(&app, &sessions, record, None, None).await?;
+    launch(&app, &sessions, record, None, Vec::new()).await?;
     Ok(id)
 }
 
@@ -291,7 +291,47 @@ pub async fn agent_session_resume(
         .agent_session_id
         .clone()
         .ok_or("This session ended before the agent started, so there is nothing to resume")?;
-    launch(&app, &sessions, record, Some(resume), Some(SessionEvent::Resumed)).await
+    let mut notices = vec![SessionEvent::Resumed];
+    notices.extend(restore_removed_worktree(&record).await?);
+    launch(&app, &sessions, record, Some(resume), notices).await
+}
+
+/// Make `record`'s worktree again if Automatic made it for the session and
+/// it has since been removed, so the session can resume where it ran.
+/// Returns the event that tells the user, or `None` when nothing was
+/// missing. Re-trusts the new worktree when it adds no settings to the
+/// trusted project folder, as for a newly made worktree.
+async fn restore_removed_worktree(record: &SessionRecord) -> Result<Option<SessionEvent>, String> {
+    let Some(branch) = record.worktree_branch.clone() else {
+        return Ok(None);
+    };
+    let folder = PathBuf::from(&record.folder);
+    if path_taken(&folder) {
+        return Ok(None);
+    }
+    let project = record.project.clone();
+    let project_dir = project_folder(&project)?;
+    let trust = TrustStore::default_location()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let raw = crate::core::read_project(&project)?;
+        let parsed: crate::core::Project =
+            serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", project, e))?;
+        let restored = crate::sync::restore_session_worktree(&parsed, &folder, &branch)
+            .map_err(|e| format!("Could not make this session's removed worktree again: {}", e))?;
+        trust.trust_matching_worktree(&project_dir, &folder)?;
+        Ok(Some(SessionEvent::WorktreeRestored {
+            branch,
+            branch_recreated: restored.branch_recreated,
+            warnings: restored.warnings,
+        }))
+    })
+    .await
+    .map_err(|e| format!("could not restore the worktree: {}", e))?
+}
+
+/// Whether anything, even a broken link, is at `path`.
+fn path_taken(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
 }
 
 /// How long a switch waits for the old agent to stop.
@@ -339,7 +379,7 @@ pub async fn agent_session_switch_agent(
 
     sessions.stop_and_wait(&session_id, SWITCH_STOP_LIMIT).await?;
     let changed = SessionEvent::AgentChanged { agent: kind, model: choice.model, effort: choice.effort };
-    launch(&app, &sessions, record, None, Some(changed)).await
+    launch(&app, &sessions, record, None, vec![changed]).await
 }
 
 /// `old` moved to `kind`: a new CLI session, the new choice, and the
@@ -390,7 +430,13 @@ pub async fn resume_live_sessions(app: AppHandle) {
         let interrupted_turn = turn_was_open(&store, &id).await;
         let notice = SessionEvent::ResumedAfterRestart { interrupted_turn };
         let result = match record.agent_session_id.clone() {
-            Some(resume) => launch(&app, &sessions, record.clone(), Some(resume), Some(notice)).await,
+            // Resume makes a removed worktree again. At startup it is left
+            // alone, since it was most likely removed on purpose.
+            Some(_) if record.worktree_branch.is_some() && !path_taken(Path::new(&record.folder)) => Err(format!(
+                "its worktree {} was removed. Resume the session to make the worktree again",
+                record.folder
+            )),
+            Some(resume) => launch(&app, &sessions, record.clone(), Some(resume), vec![notice]).await,
             None => Err("The session ended before the agent started, so it could not resume".into()),
         };
         if let Err(message) = result {
@@ -441,7 +487,7 @@ async fn launch(
     sessions: &SessionRegistry,
     record: SessionRecord,
     resume: Option<String>,
-    notice: Option<SessionEvent>,
+    notices: Vec<SessionEvent>,
 ) -> Result<(), String> {
     let record = SessionRecord { live: true, ..record };
     if sessions.is_running(&record.id) {
@@ -489,7 +535,7 @@ async fn launch(
         }
         return Err(e);
     }
-    if let Some(notice) = notice {
+    for notice in notices {
         sink(&id, notice);
     }
     Ok(())

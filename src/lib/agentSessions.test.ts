@@ -223,6 +223,28 @@ describe("applyEvent", () => {
     });
   });
 
+  it("says when a removed worktree was made again, and how", () => {
+    const kept = replay([
+      { type: "exited", code: 0 },
+      { type: "resumed" },
+      { type: "worktreeRestored", branch: "session/x", branchRecreated: false, warnings: [] },
+    ]);
+    expect(kept.exited).toBe(false);
+    expect(kept.entries[kept.entries.length - 1]).toMatchObject({
+      kind: "notice",
+      tone: "info",
+      text: "Made the removed worktree again on branch session/x.",
+    });
+
+    const remade = replay([
+      { type: "worktreeRestored", branch: "session/x", branchRecreated: true, warnings: ["config not copied"] },
+    ]);
+    expect(remade.entries.map((e) => (e.kind === "notice" ? [e.tone, e.text] : e.kind))).toEqual([
+      ["info", "Made the removed worktree again. Branch session/x was gone too, so it starts again from the main checkout's HEAD."],
+      ["error", "config not copied"],
+    ]);
+  });
+
   it("clears the ended state when the app resumes a session after a restart", () => {
     const view = replay([{ type: "exited", code: 0 }, { type: "resumedAfterRestart" }]);
     expect(view.exited).toBe(false);

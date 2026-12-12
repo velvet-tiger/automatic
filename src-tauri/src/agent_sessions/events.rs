@@ -208,6 +208,18 @@ pub enum SessionEvent {
     /// The user resumed a session that had ended. The CLI may not report
     /// its start until the first message, so this marks the new run.
     Resumed,
+    /// The session's worktree had been removed, and Automatic made it again
+    /// at the same path so the session could resume. `branch_recreated`:
+    /// the branch was gone too, so it was made again from the main
+    /// checkout's `HEAD`, and the work on the old branch is not in the
+    /// worktree. `warnings` are setup steps that did not work.
+    #[serde(rename_all = "camelCase")]
+    WorktreeRestored {
+        branch: String,
+        branch_recreated: bool,
+        #[serde(default)]
+        warnings: Vec<String>,
+    },
 }
 
 /// The most a permission card carries of one action. Far more than any
@@ -557,6 +569,15 @@ mod tests {
                 json!({ "type": "resumedAfterRestart", "interruptedTurn": true }),
             ),
             (SessionEvent::Resumed, json!({ "type": "resumed" })),
+            (
+                SessionEvent::WorktreeRestored {
+                    branch: "session/x".into(),
+                    branch_recreated: true,
+                    warnings: vec!["w".into()],
+                },
+                json!({ "type": "worktreeRestored", "branch": "session/x",
+                        "branchRecreated": true, "warnings": ["w"] }),
+            ),
         ];
         for (event, expected) in cases {
             assert_eq!(serde_json::to_value(&event).unwrap(), expected);

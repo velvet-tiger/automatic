@@ -202,25 +202,173 @@ pub fn create_session_worktree(
     }
 
     let mut warnings = Vec::new();
-    // Before the worktree exists, so the main checkout never shows it. A
-    // worktree of a nested repository is outside that repository's folder.
-    if main == root {
-        if let Some(common) = core::git_common_dir(&main) {
-            if let Err(e) = add_exclude_line(&common, SESSION_WORKTREE_EXCLUDE) {
-                warnings.push(format!(
-                    "git may list the worktree as an untracked folder in the main checkout: {}",
-                    e
-                ));
-            }
+    hide_session_worktrees(&root, &main, &mut warnings);
+    run_worktree_add(&git, &main, &folder, &["-b", &branch], "HEAD")?;
+    let folder = finish_session_worktree(project, &folder, &mut warnings)?;
+    Ok(CreatedWorktree {
+        folder: folder.to_string_lossy().into_owned(),
+        branch,
+        warnings,
+    })
+}
+
+/// How [`restore_session_worktree`] brought a session worktree back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoredWorktree {
+    /// The branch was gone too, so it was made again from the main
+    /// checkout's `HEAD`. False: the worktree has the branch as it was.
+    pub branch_recreated: bool,
+    /// Steps after `git worktree add` that did not work. The worktree is
+    /// usable, but the user should know.
+    pub warnings: Vec<String>,
+}
+
+/// Make the session worktree `folder` again, after it was removed, so the
+/// session that ran in it can resume. `folder` must be the path
+/// [`create_session_worktree`] gave for `branch`: the agent CLI finds its
+/// saved conversation by folder, so the worktree must come back where it
+/// was. The worktree checks out `branch` when it still exists, or else a
+/// new `branch` from the main checkout's `HEAD`. Then the project's agent
+/// config is copied in.
+///
+/// Runs `git worktree prune` first, since git still lists a worktree whose
+/// folder was deleted by hand, and refuses to check its branch out again.
+///
+/// Refused for a read-only project, a folder that is not that path, a
+/// folder that exists, and a branch checked out in another worktree.
+pub fn restore_session_worktree(
+    project: &Project,
+    folder: &Path,
+    branch: &str,
+) -> Result<RestoredWorktree, String> {
+    core::ensure_project_writable(project)?;
+    let root = fs::canonicalize(&project.directory)
+        .map_err(|e| format!("Cannot resolve the project folder {}: {}", project.directory, e))?;
+    let repository = session_worktree_repository(&root, folder)?;
+    let (main, worktrees_dir) = session_repository(&root, repository.as_deref())?;
+    let git = WorktreeGit::open(&main, git_guard::git_install())?;
+    let branch = checked_branch_name(&git, branch)?;
+    if folder != worktrees_dir.join(worktree_folder_name(&branch)?) {
+        return Err(format!(
+            "{} is not the session worktree of branch {}",
+            folder.display(),
+            branch
+        ));
+    }
+    if let Some(reason) = project_write_refusal(&root, folder) {
+        return Err(format!("Cannot restore the worktree: {}", reason));
+    }
+    if fs::symlink_metadata(folder).is_ok() {
+        return Err(format!(
+            "{} already exists, so there is no worktree to restore",
+            folder.display()
+        ));
+    }
+
+    let mut warnings = Vec::new();
+    hide_session_worktrees(&root, &main, &mut warnings);
+    let prune = git
+        .command()?
+        .args(["worktree", "prune"])
+        .output()
+        .map_err(|e| format!("Cannot run git in {}: {}", main.display(), e))?;
+    if !prune.status.success() {
+        return Err(format!(
+            "git could not clear the removed worktree: {}",
+            String::from_utf8_lossy(&prune.stderr).trim()
+        ));
+    }
+    let branch_recreated = !has_local_branch(&git, &branch)?;
+    if branch_recreated {
+        run_worktree_add(&git, &main, folder, &["-b", &branch], "HEAD")?;
+    } else {
+        run_worktree_add(&git, &main, folder, &[], &branch)?;
+    }
+    finish_session_worktree(project, folder, &mut warnings)?;
+    Ok(RestoredWorktree {
+        branch_recreated,
+        warnings,
+    })
+}
+
+/// The repository a session worktree path belongs to: `None` for
+/// `<root>/.automatic/worktrees/<name>`, the repository's folder name for
+/// `<root>/.automatic/worktrees/<repository>/<name>`. Any other path is
+/// refused.
+fn session_worktree_repository(root: &Path, folder: &Path) -> Result<Option<String>, String> {
+    let refused = || format!("{} is not a session worktree of this project", folder.display());
+    let below = folder
+        .strip_prefix(root.join(core::SESSION_WORKTREE_DIR))
+        .map_err(|_| refused())?;
+    let parts: Vec<&str> = below
+        .components()
+        .map(|c| match c {
+            std::path::Component::Normal(name) => name.to_str().ok_or_else(refused),
+            _ => Err(refused()),
+        })
+        .collect::<Result<_, _>>()?;
+    match parts.as_slice() {
+        [_] => Ok(None),
+        [repository, _] => Ok(Some((*repository).to_string())),
+        _ => Err(refused()),
+    }
+}
+
+/// Whether the repository has a local branch named `branch`.
+fn has_local_branch(git: &WorktreeGit, branch: &str) -> Result<bool, String> {
+    let output = git
+        .command()?
+        .args(["rev-parse", "--verify", "--quiet"])
+        .arg(format!("refs/heads/{}", branch))
+        .output()
+        .map_err(|e| format!("Cannot run git: {}", e))?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(format!(
+            "git could not check for the branch {}: {}",
+            branch,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+/// Add the exclude line that hides session worktrees from the main checkout
+/// `main`, when it is the project folder `root`. Run before the worktree
+/// exists, so the main checkout never shows it. A worktree of a nested
+/// repository is outside that repository's folder and needs no line.
+fn hide_session_worktrees(root: &Path, main: &Path, warnings: &mut Vec<String>) {
+    if main != root {
+        return;
+    }
+    if let Some(common) = core::git_common_dir(main) {
+        if let Err(e) = add_exclude_line(&common, SESSION_WORKTREE_EXCLUDE) {
+            warnings.push(format!(
+                "git may list the worktree as an untracked folder in the main checkout: {}",
+                e
+            ));
         }
     }
+}
+
+/// Run `git worktree add <flags> -- <folder> <commit>` in `main`, after
+/// making the folder's parent.
+fn run_worktree_add(
+    git: &WorktreeGit,
+    main: &Path,
+    folder: &Path,
+    flags: &[&str],
+    commit: &str,
+) -> Result<(), String> {
     let parent = folder.parent().expect("the worktree folder has a parent");
     fs::create_dir_all(parent).map_err(|e| format!("Cannot create {}: {}", parent.display(), e))?;
     let output = git
         .command()?
-        .args(["worktree", "add", "-b", &branch, "--"])
-        .arg(&folder)
-        .arg("HEAD")
+        .args(["worktree", "add"])
+        .args(flags)
+        .arg("--")
+        .arg(folder)
+        .arg(commit)
         .output()
         .map_err(|e| format!("Cannot run git in {}: {}", main.display(), e))?;
     if !output.status.success() {
@@ -229,17 +377,26 @@ pub fn create_session_worktree(
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    let folder = fs::canonicalize(&folder)
+    Ok(())
+}
+
+/// Copy `project`'s agent config into the new worktree `folder`, and
+/// return its canonical path. A sync that fails only adds to `warnings`.
+fn finish_session_worktree(
+    project: &Project,
+    folder: &Path,
+    warnings: &mut Vec<String>,
+) -> Result<PathBuf, String> {
+    let folder = fs::canonicalize(folder)
         .map_err(|e| format!("Cannot resolve the new worktree {}: {}", folder.display(), e))?;
     match sync_worktree_for(project, &folder, git_guard::git_install()) {
         Ok(result) => warnings.extend(result.problems()),
-        Err(e) => warnings.push(format!("The project's agent config was not copied into the worktree: {}", e)),
+        Err(e) => warnings.push(format!(
+            "The project's agent config was not copied into the worktree: {}",
+            e
+        )),
     }
-    Ok(CreatedWorktree {
-        folder: folder.to_string_lossy().into_owned(),
-        branch,
-        warnings,
-    })
+    Ok(folder)
 }
 
 /// The main checkout a session worktree of the project folder `root`
@@ -2275,6 +2432,135 @@ mod tests {
         let project = load_project("wt-session-named");
         let err = create_session_worktree(&project, Some("main"), "session/x").unwrap_err();
         assert!(err.contains("is a git repository"), "{err}");
+    }
+
+    /// Remove a session worktree's folder the way a user or cleanup would,
+    /// leaving git's record of it behind.
+    fn remove_folder(folder: &Path) {
+        fs::remove_dir_all(folder).expect("remove the worktree folder");
+    }
+
+    fn branch_head(dir: &Path, rev: &str) -> String {
+        let output = Command::new("git")
+            .args(["rev-parse", rev])
+            .current_dir(dir)
+            .output()
+            .expect("run git");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn a_removed_session_worktree_comes_back_on_its_branch() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-restore");
+        let project = load_project("wt-restore");
+        let created = create_session_worktree(&project, None, "session/fix-1").expect("create");
+        let folder = PathBuf::from(&created.folder);
+        fs::write(folder.join("work.txt"), "work\n").unwrap();
+        git(&folder, &["add", "work.txt"]);
+        git(&folder, &["commit", "-q", "-m", "work"]);
+        let head = branch_head(&f.main, "session/fix-1");
+        remove_folder(&folder);
+
+        let restored =
+            restore_session_worktree(&project, &folder, "session/fix-1").expect("restore");
+
+        assert!(!restored.branch_recreated);
+        assert!(restored.warnings.is_empty(), "{:?}", restored.warnings);
+        assert_eq!(read(&folder.join("work.txt")), "work\n");
+        assert_eq!(branch_head(&folder, "HEAD"), head);
+        assert!(folder.join(".mcp.json").is_file(), "the config was not copied");
+        assert!(
+            !status(&f.main).contains(".automatic/worktrees"),
+            "the main checkout lists the worktree: {}",
+            status(&f.main)
+        );
+    }
+
+    #[test]
+    fn a_removed_session_worktree_whose_branch_is_gone_starts_again_from_head() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-restore-gone");
+        let project = load_project("wt-restore-gone");
+        let created = create_session_worktree(&project, None, "session/fix-1").expect("create");
+        let folder = PathBuf::from(&created.folder);
+        git(&f.main, &["worktree", "remove", "--force", folder.to_str().unwrap()]);
+        git(&f.main, &["branch", "-D", "session/fix-1"]);
+
+        let restored =
+            restore_session_worktree(&project, &folder, "session/fix-1").expect("restore");
+
+        assert!(restored.branch_recreated);
+        assert_eq!(
+            branch_head(&f.main, "session/fix-1"),
+            branch_head(&f.main, "HEAD")
+        );
+        assert_eq!(main_checkout_of(&folder).unwrap(), f.main);
+    }
+
+    #[test]
+    fn a_nested_repository_session_worktree_comes_back_in_its_repository() {
+        let _home = core::temp_test_home();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = folder_of_repositories(&tmp, "wt-restore-suite");
+        let project = load_project("wt-restore-suite");
+        let created =
+            create_session_worktree(&project, Some("crm"), "session/fix-1").expect("create");
+        let folder = PathBuf::from(&created.folder);
+        remove_folder(&folder);
+
+        let restored =
+            restore_session_worktree(&project, &folder, "session/fix-1").expect("restore");
+
+        assert!(!restored.branch_recreated);
+        assert_eq!(main_checkout_of(&folder).unwrap(), root.join("crm"));
+    }
+
+    #[test]
+    fn only_a_missing_session_worktree_at_its_own_path_is_restored() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-restore-refused");
+        let project = load_project("wt-restore-refused");
+        let created = create_session_worktree(&project, None, "session/fix-1").expect("create");
+        let folder = PathBuf::from(&created.folder);
+
+        // The folder is still there.
+        let err = restore_session_worktree(&project, &folder, "session/fix-1").unwrap_err();
+        assert!(err.contains("already exists"), "{err}");
+
+        remove_folder(&folder);
+        let base = f.main.join(".automatic/worktrees");
+        for bad in [
+            f.main.join("elsewhere"),
+            base.join("session-fix-1/inner/deeper"),
+            base.join("../worktrees/session-fix-1"),
+            base.join("other-name"),
+        ] {
+            let err = restore_session_worktree(&project, &bad, "session/fix-1").unwrap_err();
+            assert!(err.contains("is not"), "{}: {err}", bad.display());
+            assert!(!bad.exists(), "{} was made", bad.display());
+        }
+
+        // The branch is checked out in another worktree now.
+        git(&f.main, &["worktree", "prune"]);
+        git(&f.worktree, &["checkout", "-q", "session/fix-1"]);
+        let err = restore_session_worktree(&project, &folder, "session/fix-1").unwrap_err();
+        assert!(err.contains("git could not create the worktree"), "{err}");
+    }
+
+    #[test]
+    fn a_read_only_project_gets_no_restored_worktree() {
+        let _home = core::temp_test_home();
+        let _f = fixture("wt-restore-ro");
+        let project = load_project("wt-restore-ro");
+        let created = create_session_worktree(&project, None, "session/x").expect("create");
+        let folder = PathBuf::from(&created.folder);
+        remove_folder(&folder);
+        core::set_project_read_only("wt-restore-ro", true).expect("read-only");
+        let project = load_project("wt-restore-ro");
+
+        assert!(restore_session_worktree(&project, &folder, "session/x").is_err());
+        assert!(!folder.exists());
     }
 
     #[test]

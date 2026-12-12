@@ -461,7 +461,11 @@ export type SessionEvent =
    * Absent in transcripts saved before the field existed. */
   | { type: "resumedAfterRestart"; interruptedTurn?: boolean }
   /** The user resumed the session after it had ended. */
-  | { type: "resumed" };
+  | { type: "resumed" }
+  /** The session's removed worktree was made again so it could resume.
+   * `branchRecreated`: the branch was gone too, so it starts again from
+   * the main checkout's HEAD. `warnings`: setup steps that did not work. */
+  | { type: "worktreeRestored"; branch: string; branchRecreated: boolean; warnings: string[] };
 
 export interface SessionEventPayload {
   sessionId: string;
@@ -1912,6 +1916,8 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         interruptedTurn: false,
         entries: [...view.entries, { kind: "notice", tone: "info", text: "Resumed this session." }],
       };
+    case "worktreeRestored":
+      return { ...view, entries: [...view.entries, ...worktreeRestoredNotices(event.branch, event.branchRecreated, event.warnings)] };
     case "exited":
       return {
         ...view,
@@ -2107,6 +2113,20 @@ export function compactNotice(
       ? ` from ${formatTokens(tokensBefore)} to ${formatTokens(tokensAfter)} tokens`
       : "";
   return { kind: "notice", tone: "info", text: `${what}${sizes}.` };
+}
+
+/**
+ * The transcript lines for a removed worktree made again on resume: what
+ * the worktree now holds, then one line per setup step that did not work.
+ */
+export function worktreeRestoredNotices(branch: string, branchRecreated: boolean, warnings: string[]): TranscriptEntry[] {
+  const text = branchRecreated
+    ? `Made the removed worktree again. Branch ${branch} was gone too, so it starts again from the main checkout's HEAD.`
+    : `Made the removed worktree again on branch ${branch}.`;
+  return [
+    { kind: "notice", tone: "info", text },
+    ...warnings.map((warning): TranscriptEntry => ({ kind: "notice", tone: "error", text: warning })),
+  ];
 }
 
 function turnEndNotice(stop: "cancelled" | "failed", message: string | null): TranscriptEntry {
