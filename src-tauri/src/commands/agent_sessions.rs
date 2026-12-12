@@ -139,6 +139,38 @@ pub async fn agent_session_create_worktree(
     .map_err(|e| format!("could not create the worktree: {}", e))?
 }
 
+/// Create a worktree holding pull request `number` of `owner/repo` at the
+/// head commit `head_oid` the user saw, for an agent to review. It is made
+/// from `project`'s folder, or from `repository` inside it, on the branch
+/// `review/pr-<number>`. Trust works as for `agent_session_create_worktree`.
+#[tauri::command]
+pub async fn agent_session_create_review_worktree(
+    project: String,
+    repository: Option<String>,
+    owner: String,
+    repo: String,
+    number: u64,
+    head_oid: String,
+) -> Result<SessionWorktree, String> {
+    let slug = crate::core::github::RepoSlug::new(&owner, &repo)?;
+    let folder = project_folder(&project)?;
+    let trust = TrustStore::default_location()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let raw = crate::core::read_project(&project)?;
+        let parsed: crate::core::Project =
+            serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", project, e))?;
+        let auth_header = crate::core::github::fetch_auth_header()?;
+        let pull = crate::sync::PullRequestCheckout { repo: &slug, number, head_oid: &head_oid };
+        let created = crate::sync::create_review_worktree(&parsed, repository.as_deref(), pull, &auth_header)?;
+        let worktree = PathBuf::from(&created.folder);
+        trust.trust_matching_worktree(&folder, &worktree)?;
+        let trust = trust.folder_trust(&worktree)?;
+        Ok(SessionWorktree { created, trust })
+    })
+    .await
+    .map_err(|e| format!("could not create the review worktree: {}", e))?
+}
+
 /// Trust a worktree of `project`'s folder for agent sessions on this
 /// machine. `fingerprint` is the one `agent_session_create_worktree`
 /// returned.
