@@ -21,6 +21,20 @@ describe("nextFollowing", () => {
     expect(nextFollowing(true, 600, at(400))).toBe(false);
   });
 
+  it("stops following on an upward scroll inside the threshold", () => {
+    // The first small step of a trackpad scroll up from the bottom.
+    expect(nextFollowing(true, 600, at(597))).toBe(false);
+  });
+
+  it("keeps following when shrinking content clamps the view to the bottom", () => {
+    // The conversation shrank from 1000 to 900 px; the browser moved scrollTop to 500.
+    expect(nextFollowing(true, 600, { scrollTop: 500, scrollHeight: 900, clientHeight: 400 })).toBe(true);
+  });
+
+  it("follows again on a downward scroll into the threshold", () => {
+    expect(nextFollowing(false, 500, at(600 - FOLLOW_THRESHOLD))).toBe(true);
+  });
+
   it("keeps following while a smooth scroll moves down", () => {
     // New content grew the conversation; the scroll toward it is part way.
     expect(nextFollowing(true, 300, at(450))).toBe(true);
