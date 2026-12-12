@@ -289,9 +289,47 @@ pub fn save_instruction_snapshot(
     }
     let root = PathBuf::from(directory);
     let path = root.join(SNAPSHOT_DIR).join(filename);
+    if let Some(legacy) = legacy_clinerules_snapshot_path(&root, filename) {
+        // The old single-file snapshot sits where the new snapshot's parent
+        // folder must go, so it has to go first.  Its content is stale: this
+        // write replaces it.  The last part is a plain file, but a committed
+        // `.automatic` link could still place it outside the project.
+        if let Some(reason) = crate::sync::project_write_refusal(&root, &legacy) {
+            return Err(format!(
+                "Refusing to remove legacy Cline snapshot: {reason}"
+            ));
+        }
+        fs::remove_file(&legacy).map_err(|e| {
+            format!(
+                "Failed to remove legacy Cline snapshot '{}': {}",
+                legacy.display(),
+                e
+            )
+        })?;
+    }
     // Creates nested parents such as `.junie/` for `.junie/AGENTS.md`, and
     // refuses a committed `.automatic` link out of the project.
     crate::sync::write_project_file(&root, &path, user_content)
+}
+
+/// The snapshot Automatic kept for Cline's old single `.clinerules` file,
+/// when it is still present for a `.clinerules/...` instruction file.  The
+/// instruction file migration (see [`legacy_clinerules_file_path`]) moved the
+/// file but left this snapshot behind, and it blocks the new snapshot path.
+/// Checked without following links, so only a plain file inside the
+/// snapshot folder is ever reported for removal.
+fn legacy_clinerules_snapshot_path(
+    project_dir: &std::path::Path,
+    filename: &str,
+) -> Option<PathBuf> {
+    if !filename.starts_with(".clinerules/") {
+        return None;
+    }
+    let legacy = project_dir.join(SNAPSHOT_DIR).join(".clinerules");
+    fs::symlink_metadata(&legacy)
+        .ok()
+        .filter(|meta| meta.file_type().is_file())
+        .map(|_| legacy)
 }
 
 /// Where the snapshot for `filename` lives inside `project_dir`.  Agent
@@ -307,6 +345,11 @@ pub fn read_instruction_snapshot(directory: &str, filename: &str) -> Option<Stri
         return None;
     }
     let root = PathBuf::from(directory);
+    if legacy_clinerules_snapshot_path(&root, filename).is_some() {
+        // A snapshot of the old Cline layout is no baseline for the new file.
+        // The next sync replaces it, so this is not worth a log line.
+        return None;
+    }
     let path = root.join(SNAPSHOT_DIR).join(filename);
     // Contained: drift diffs this and "overwrite" writes it into the
     // instruction file, so a committed link out of the project must not be
@@ -788,6 +831,76 @@ mod tests {
         let round_trip =
             read_instruction_snapshot(dir_str, "AGENTS.md").expect("read snapshot back");
         assert_eq!(round_trip, "hello");
+    }
+
+    // Cline moved from a single `.clinerules` file to `.clinerules/automatic.md`.
+    // A snapshot left from the old layout is a file where the new snapshot's
+    // folder must go, which made every drift poll log "Not a directory".
+
+    #[test]
+    fn read_instruction_snapshot_ignores_legacy_clinerules_snapshot() {
+        let dir = tmp();
+        let dir_str = dir.path().to_str().unwrap();
+        let snapshots = dir.path().join(".automatic/snapshots");
+        fs::create_dir_all(&snapshots).unwrap();
+        fs::write(snapshots.join(".clinerules"), "old").unwrap();
+
+        assert!(read_instruction_snapshot(dir_str, ".clinerules/automatic.md").is_none());
+        assert!(
+            snapshots.join(".clinerules").is_file(),
+            "a read must not remove files"
+        );
+    }
+
+    #[test]
+    fn save_instruction_snapshot_replaces_legacy_clinerules_snapshot() {
+        let dir = tmp();
+        let dir_str = dir.path().to_str().unwrap();
+        let snapshots = dir.path().join(".automatic/snapshots");
+        fs::create_dir_all(&snapshots).unwrap();
+        fs::write(snapshots.join(".clinerules"), "old").unwrap();
+
+        save_instruction_snapshot(dir_str, ".clinerules/automatic.md", "new")
+            .expect("save snapshot");
+
+        assert!(snapshots.join(".clinerules").is_dir());
+        assert_eq!(
+            read_instruction_snapshot(dir_str, ".clinerules/automatic.md").as_deref(),
+            Some("new")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_instruction_snapshot_leaves_a_linked_legacy_clinerules_snapshot() {
+        let dir = tmp();
+        let dir_str = dir.path().to_str().unwrap();
+        let snapshots = dir.path().join(".automatic/snapshots");
+        fs::create_dir_all(&snapshots).unwrap();
+        let target = dir.path().join("keep.md");
+        fs::write(&target, "keep").unwrap();
+        std::os::unix::fs::symlink(&target, snapshots.join(".clinerules")).unwrap();
+
+        assert!(save_instruction_snapshot(dir_str, ".clinerules/automatic.md", "new").is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_instruction_snapshot_keeps_a_legacy_snapshot_behind_a_linked_automatic_dir() {
+        let dir = tmp();
+        let dir_str = dir.path().to_str().unwrap();
+        let outside = tmp();
+        let outside_snapshots = outside.path().join("snapshots");
+        fs::create_dir_all(&outside_snapshots).unwrap();
+        fs::write(outside_snapshots.join(".clinerules"), "keep").unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join(".automatic")).unwrap();
+
+        assert!(save_instruction_snapshot(dir_str, ".clinerules/automatic.md", "new").is_err());
+        assert_eq!(
+            fs::read_to_string(outside_snapshots.join(".clinerules")).unwrap(),
+            "keep"
+        );
     }
 
     #[test]
