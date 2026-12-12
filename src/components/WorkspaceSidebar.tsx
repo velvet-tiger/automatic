@@ -49,6 +49,11 @@ interface WorkspaceSidebarProps {
    * running session. Null or unset (agents off, or not read yet) shows no dots.
    */
   sessions?: readonly SessionSummary[] | null;
+  /**
+   * The open project shows its Sessions area. Picking a scope then opens
+   * the scope's Sessions view, as picking it from All sessions does.
+   */
+  projectSessionsShown?: boolean;
 }
 
 /** Label for the key that adds a dragged project to a group without moving it. */
@@ -105,18 +110,20 @@ function StateMark({ state }: { state: SessionState | null }) {
  * urgent state as a dot, and a collapsed group shows its projects' most
  * urgent state.
  */
-export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToProject, activeGroupFilter, onFilterByGroup, activeProjectKey, sessions = null }: WorkspaceSidebarProps) {
+export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToProject, activeGroupFilter, onFilterByGroup, activeProjectKey, sessions = null, projectSessionsShown = false }: WorkspaceSidebarProps) {
   // ── Project + group data ─────────────────────────────────────────────────
   const { summaries, projects, groups, reload: loadData } = useProjectGroups();
 
   // View All, a group and Other Projects are scopes. Each has a front page
-  // and a Sessions view (All sessions). Picking a scope in the Sessions view
-  // keeps the Sessions view, as picking a project in a Sessions area does.
+  // and a Sessions view (All sessions). Picking a scope from a Sessions view
+  // or a project's Sessions area opens the scope's Sessions view, as picking
+  // a project in a Sessions area keeps Sessions. From anywhere else it opens
+  // the front page, which is the scope's Settings.
   const sessionsViewShown = activeTab === ALL_SESSIONS_TAB;
   const scopePageShown = (activeTab === "projects" && !activeProjectKey) || sessionsViewShown;
   const openScope = (scope: string | null) => {
     onFilterByGroup(scope);
-    onTabClick(sessionsViewShown ? ALL_SESSIONS_TAB : "projects");
+    onTabClick(sessionsViewShown || projectSessionsShown ? ALL_SESSIONS_TAB : "projects");
   };
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => {
     try {
