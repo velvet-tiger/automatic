@@ -50,7 +50,9 @@ describe("AllSessions", () => {
     render(<AllSessions scope={null} onOpenScopeSettings={onOpenScopeSettings} onOpenSettings={() => {}} />);
     const switcher = screen.getByRole("group", { name: "Workspace area" });
     expect(within(switcher).getByRole("button", { name: "Sessions" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("heading", { name: "All sessions" })).toBeInTheDocument();
+    const heading = screen.getByRole("heading", { name: "All sessions" });
+    expect(heading).toBeInTheDocument();
+    expect(heading).toHaveClass("sr-only");
     fireEvent.click(within(switcher).getByRole("button", { name: "Settings" }));
     expect(onOpenScopeSettings).toHaveBeenCalled();
   });

@@ -69,9 +69,8 @@ export default function ProjectAreas({
   const sessionsArea =
     shown === "sessions" && agentsEnabled === true ? (
       <SessionListLayout>
-        <div className="flex flex-shrink-0 items-center gap-3 border-b border-border-strong/35 px-6 pt-4 pb-3">
-          <h1 className="min-w-0 truncate text-[16px] font-semibold leading-snug text-text-base">{projectName}</h1>
-        </div>
+        {/* Screen readers only. The page shows no title row. */}
+        <h1 className="sr-only">{projectName}</h1>
         <div className="flex-1 min-h-0">
           <AgentSessions
             onOpenSettings={(_projectKey, tab) => onOpenArea("settings", tab)}
