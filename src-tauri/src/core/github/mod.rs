@@ -58,8 +58,12 @@ where
 }
 
 /// Where the token comes from and who it signs in as. A token GitHub
-/// rejects is reported in `problem`, not as an error.
-pub async fn status() -> Result<GitHubStatus, String> {
+/// rejects is reported in `problem`, not as an error. `recheck` asks the
+/// GitHub CLI again when it had no token, after the user signed in to it.
+pub async fn status(recheck: bool) -> Result<GitHubStatus, String> {
+    if recheck {
+        blocking(token::recheck_missing_gh).await?;
+    }
     let credential = blocking(token::current).await??;
     let gh_installed = blocking(token::gh_installed).await?;
     let Some(credential) = credential else {
@@ -101,7 +105,7 @@ pub async fn save_token(raw: String) -> Result<GitHubStatus, String> {
 /// Remove the saved personal access token.
 pub async fn clear_token() -> Result<GitHubStatus, String> {
     blocking(token::clear).await??;
-    status().await
+    status(false).await
 }
 
 /// Every open pull request involving the signed-in user, tagged with the

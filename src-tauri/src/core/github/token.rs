@@ -106,6 +106,14 @@ impl TokenCache {
         !matches!(self.gh, Some(GhRead::NotInstalled) | None)
     }
 
+    /// Ask `gh` again on the next call, when the last read found no token.
+    /// For the user's "Check again" after signing in to the CLI.
+    pub(crate) fn recheck_missing_gh(&mut self) {
+        if !matches!(self.gh, Some(GhRead::Token(_))) {
+            self.gh = None;
+        }
+    }
+
     /// Forget the saved token, so the next call reads the store again.
     pub(crate) fn forget_saved(&mut self) {
         self.saved = None;
@@ -135,6 +143,11 @@ pub(crate) fn current() -> Result<Option<Credential>, String> {
 /// A fresh CLI token after GitHub rejected `rejected`, or `None`. Blocks.
 pub(crate) fn after_rejection(rejected: &Credential) -> Option<Credential> {
     cache().after_rejection(rejected, read_gh_token)
+}
+
+/// Ask `gh` again on the next [`current`], if it gave no token before.
+pub(crate) fn recheck_missing_gh() {
+    cache().recheck_missing_gh();
 }
 
 /// Whether the GitHub CLI was found. Call after [`current`].
@@ -321,6 +334,17 @@ mod tests {
         assert_eq!(saved.token, "ghp_new");
         cache.remember_saved(None);
         assert!(cache.current(|| panic!("gh was asked twice"), || panic!("read")).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_recheck_asks_gh_again_only_when_it_had_no_token() {
+        let mut cache = TokenCache::default();
+        assert!(cache.current(|| GhRead::NoToken, || Ok(None)).unwrap().is_none());
+        cache.recheck_missing_gh();
+        let now = cache.current(|| token("gho_new"), || panic!("the store was read twice")).unwrap().unwrap();
+        assert_eq!(now.token, "gho_new");
+        cache.recheck_missing_gh();
+        assert!(cache.current(|| panic!("gh was asked again"), || panic!("read")).unwrap().is_some());
     }
 
     #[test]

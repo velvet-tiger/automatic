@@ -6,10 +6,11 @@ use crate::core::github::{
     self, GitHubStatus, Inbox, MergeMethod, MergeOutcome, PullDetail, PullFiles, ReviewEvent,
 };
 
-/// Where the GitHub token comes from, and who it signs in as.
+/// Where the GitHub token comes from, and who it signs in as. `recheck`
+/// asks the GitHub CLI again when it had no token.
 #[tauri::command]
-pub async fn github_status() -> Result<GitHubStatus, String> {
-    github::status().await
+pub async fn github_status(recheck: bool) -> Result<GitHubStatus, String> {
+    github::status(recheck).await
 }
 
 /// Check a personal access token with GitHub and save it.
