@@ -4,8 +4,10 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AgentIcon } from "../../../../components/AgentIcon";
 import {
-  AlertCircle, ChevronDown, FolderOpen, FolderSearch, Layers, LayoutGrid, Plus, RefreshCw, Search, Settings, Table2,
+  AlertCircle, ChevronDown, FolderOpen, FolderSearch, Layers, LayoutGrid, MessagesSquare, Plus, RefreshCw, Search, Settings, Table2,
 } from "lucide-react";
+import type { SessionCounts, SessionState } from "../../../../lib/agentSessions";
+import SessionDot from "../../../utilities/agent-sessions/SessionDot";
 import { isCheckFailed, isDrifted, isInSync, relativeTime } from "../helpers";
 import type { Project, ProjectDriftState, ProjectSummary } from "../types";
 import {
@@ -58,6 +60,16 @@ interface ProjectsOverviewProps {
   filterGroup?: string | null;
   /** Opens a project group's settings page. Shown as a button when a group is selected (VEL-507). */
   onOpenGroupSettings?: (groupName: string) => void;
+  /**
+   * Agent session counts, keyed by local_key. A project with no entry has
+   * no sessions. Only read when `onShowSessions` is set.
+   */
+  sessionCounts?: ReadonlyMap<string, SessionCounts>;
+  /**
+   * Shows the Workspace session list for a project. When unset (agents are
+   * off), cards show nothing about sessions.
+   */
+  onShowSessions?: (projectKey: string) => void;
 }
 
 /** Read-only on this machine, on its own or through a read-only parent folder. */
@@ -97,6 +109,53 @@ function ProjectStatusBadge({
   return <span className="text-[11px] text-text-muted/30">Checking…</span>;
 }
 
+/** The running states a card counts, most urgent first, with their words. */
+const CARD_SESSION_STATES: readonly { state: SessionState; label: string }[] = [
+  { state: "needsYou", label: "needs you" },
+  { state: "working", label: "working" },
+  { state: "waiting", label: "waiting" },
+];
+
+/**
+ * A card's session line: a dot and count for each running state with
+ * sessions in it, then a button that opens the project's session list.
+ */
+function ProjectSessionsRow({
+  counts,
+  projectName,
+  onShow,
+}: {
+  counts: SessionCounts;
+  projectName: string;
+  onShow: () => void;
+}) {
+  const shown = CARD_SESSION_STATES.filter(({ state }) => counts[state] > 0);
+  return (
+    <div className="flex w-full items-center justify-between gap-2 pl-11 pr-3 pb-2.5 -mt-1">
+      <div className="min-w-0 truncate text-[11px] text-text-muted" data-testid="project-session-status">
+        {shown.length === 0
+          ? <span className="text-text-muted/45">No sessions running</span>
+          : shown.map(({ state, label }, i) => (
+              <span key={state} className={state === "needsYou" ? "font-medium text-warning" : undefined}>
+                {i > 0 && <span className="text-text-muted/45"> · </span>}
+                <SessionDot state={state} /> {counts[state]} {label}
+              </span>
+            ))}
+      </div>
+      <button
+        type="button"
+        onClick={onShow}
+        aria-label={`Show sessions for ${projectName}`}
+        title="Show this project's sessions in the Workspace"
+        className="flex flex-shrink-0 items-center gap-1 rounded-md border border-border-strong/40 px-1.5 py-0.5 text-[11px] text-text-muted transition-colors hover:bg-bg-sidebar hover:text-text-base"
+      >
+        <MessagesSquare size={12} className="flex-shrink-0" />
+        Sessions
+      </button>
+    </div>
+  );
+}
+
 /** Group members from `read_group`: local_keys, or stored values no project has. */
 function groupMembers(group: { projects?: unknown }): string[] {
   return Array.isArray(group.projects)
@@ -110,6 +169,8 @@ function ProjectCard({
   project,
   drift,
   onSelect,
+  sessionCounts,
+  onShowSessions,
 }: {
   projectKey: string;
   /** Name, plus a folder hint where another project has the same name. */
@@ -117,6 +178,10 @@ function ProjectCard({
   project: Project | undefined;
   drift: ProjectDriftState | undefined;
   onSelect: (projectKey: string) => void;
+  /** Undefined when the project has no sessions. */
+  sessionCounts: SessionCounts | undefined;
+  /** Unset when agents are off. */
+  onShowSessions: ((projectKey: string) => void) | undefined;
 }) {
   const isMissingDir = project?.directory_missing === true;
   const isConfigured = !!(project?.directory && (project?.agents?.length ?? 0) > 0);
@@ -144,65 +209,79 @@ function ProjectCard({
   ];
   if (dateLabel) metricParts.push(dateLabel);
 
+  const showSessions = onShowSessions !== undefined && sessionCounts !== undefined && sessionCounts.total > 0;
+
+  // The card is a box holding two buttons, because the Sessions button
+  // cannot sit inside the button that opens the project.
   return (
-    <button
-      onClick={() => onSelect(projectKey)}
-      className="group w-full text-left bg-bg-input border border-border-strong/35 hover:border-border-strong/60 rounded-lg px-3 py-2.5 flex flex-col gap-1 transition-colors hover:bg-surface-hover"
-    >
-      {/*
-        Buttons shrink-wrap flex children unless the row is explicitly full-width.
-        Use justify-between + w-full so agents pin to the right edge.
-      */}
-      <div className="flex w-full items-start justify-between gap-2.5">
-        <div className="flex min-w-0 items-start gap-2.5">
-          <div className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md border border-border-strong/40 text-text-muted/70">
-            {isMissingDir ? (
-              <AlertCircle size={13} className="flex-shrink-0 text-danger" />
-            ) : (
-              <FolderOpen size={13} className="flex-shrink-0" />
-            )}
-          </div>
-          <div className="min-w-0">
-            <ProjectNameLabel
-              label={label}
-              className="block text-[13px] font-medium text-text-base leading-snug truncate"
-            />
-            {isConfigured ? (
-              <ProjectStatusBadge
-                drift={drift}
-                missingDir={isMissingDir}
-                readOnly={isReadOnlyHere(project)}
+    <div className="group w-full bg-bg-input border border-border-strong/35 hover:border-border-strong/60 rounded-lg flex flex-col transition-colors hover:bg-surface-hover">
+      <button
+        type="button"
+        onClick={() => onSelect(projectKey)}
+        className="w-full text-left rounded-lg px-3 py-2.5 flex flex-col gap-1"
+      >
+        {/*
+          Buttons shrink-wrap flex children unless the row is explicitly full-width.
+          Use justify-between + w-full so agents pin to the right edge.
+        */}
+        <div className="flex w-full items-start justify-between gap-2.5">
+          <div className="flex min-w-0 items-start gap-2.5">
+            <div className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md border border-border-strong/40 text-text-muted/70">
+              {isMissingDir ? (
+                <AlertCircle size={13} className="flex-shrink-0 text-danger" />
+              ) : (
+                <FolderOpen size={13} className="flex-shrink-0" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <ProjectNameLabel
+                label={label}
+                className="block text-[13px] font-medium text-text-base leading-snug truncate"
               />
-            ) : (
-              <div className="text-[11px] text-warning/80">No agents configured</div>
-            )}
+              {isConfigured ? (
+                <ProjectStatusBadge
+                  drift={drift}
+                  missingDir={isMissingDir}
+                  readOnly={isReadOnlyHere(project)}
+                />
+              ) : (
+                <div className="text-[11px] text-warning/80">No agents configured</div>
+              )}
+            </div>
           </div>
+          {(project?.agents?.length ?? 0) > 0 && (
+            <div className="flex flex-shrink-0 items-center gap-1.5 pt-0.5">
+              {(project?.agents ?? []).map((agentId) => (
+                <AgentIcon key={agentId} agentId={agentId} size={14} />
+              ))}
+            </div>
+          )}
         </div>
-        {(project?.agents?.length ?? 0) > 0 && (
-          <div className="flex flex-shrink-0 items-center gap-1.5 pt-0.5">
-            {(project?.agents ?? []).map((agentId) => (
-              <AgentIcon key={agentId} agentId={agentId} size={14} />
-            ))}
+
+        {isMissingDir && (
+          <div className="pl-8 text-[11px] text-danger/80">Folder not found — relink required</div>
+        )}
+
+        {checkError && (
+          <div className="pl-8 text-[11px] text-danger/80 leading-snug line-clamp-2 break-words" title={checkError}>
+            Could not check for changes: {checkError}
           </div>
         )}
-      </div>
 
-      {isMissingDir && (
-        <div className="pl-8 text-[11px] text-danger/80">Folder not found — relink required</div>
-      )}
-
-      {checkError && (
-        <div className="pl-8 text-[11px] text-danger/80 leading-snug line-clamp-2 break-words" title={checkError}>
-          Could not check for changes: {checkError}
+        <div className="pl-8 grid grid-rows-[0fr] group-hover:grid-rows-[1fr] group-has-[:focus-visible]:grid-rows-[1fr] transition-[grid-template-rows] duration-200 ease-out">
+          <div className="overflow-hidden text-[11px] text-text-muted/40">
+            {metricParts.join(" · ")}
+          </div>
         </div>
+      </button>
+      {showSessions && (
+        <ProjectSessionsRow
+          counts={sessionCounts}
+          projectName={projectLabelText(label)}
+          onShow={() => onShowSessions(projectKey)}
+        />
       )}
-
-      <div className="pl-8 grid grid-rows-[0fr] group-hover:grid-rows-[1fr] group-focus-visible:grid-rows-[1fr] transition-[grid-template-rows] duration-200 ease-out">
-        <div className="overflow-hidden text-[11px] text-text-muted/40">
-          {metricParts.join(" · ")}
-        </div>
-      </div>
-    </button>
+    </div>
   );
 }
 
@@ -363,7 +442,7 @@ function GroupSectionHeader({
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-export function ProjectsOverview({ projects, summaries, projectsLoading, projectDetails, driftByProject, onSelect, onCreate, onFindProjects, onSyncAll, syncAllStatus, onRefreshChecks, checksRunning = false, lastCheckedAt = null, filterGroup = null, onOpenGroupSettings }: ProjectsOverviewProps) {
+export function ProjectsOverview({ projects, summaries, projectsLoading, projectDetails, driftByProject, onSelect, onCreate, onFindProjects, onSyncAll, syncAllStatus, onRefreshChecks, checksRunning = false, lastCheckedAt = null, filterGroup = null, onOpenGroupSettings, sessionCounts, onShowSessions }: ProjectsOverviewProps) {
   const nameByKey = new Map(summaries.map((s) => [projectKeyOf(s), s.name] as const));
   const displayName = (key: string): string => nameByKey.get(key) ?? key;
   const labels = useMemo(() => projectLabels(summaries), [summaries]);
@@ -567,6 +646,8 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
           project={projectDetails.get(key)}
           drift={driftByProject[key]}
           onSelect={onSelect}
+          sessionCounts={sessionCounts?.get(key)}
+          onShowSessions={onShowSessions}
         />
       ))}
     </div>

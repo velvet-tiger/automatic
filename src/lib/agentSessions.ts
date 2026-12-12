@@ -547,6 +547,41 @@ export function groupSessions(sessions: SessionSummary[]): SessionGroups {
   return groups;
 }
 
+/**
+ * The sessions that ran in one project. A session names its project by
+ * local_key, or by name for sessions saved before keys existed.
+ */
+export function sessionsForProject(
+  sessions: readonly SessionSummary[],
+  projectKey: string,
+  projectName: string,
+): SessionSummary[] {
+  return sessions.filter((s) => s.project === projectKey || s.project === projectName);
+}
+
+/** How many of a project's sessions are in each running state, and in all. */
+export interface SessionCounts {
+  needsYou: number;
+  working: number;
+  waiting: number;
+  /** Every session, running or not, held or archived. */
+  total: number;
+}
+
+/**
+ * Count `sessions` by running state. A held session is left out of the
+ * state counts, because the user set it aside. It still counts in `total`.
+ */
+export function countSessions(sessions: readonly SessionSummary[]): SessionCounts {
+  const counts: SessionCounts = { needsYou: 0, working: 0, waiting: 0, total: sessions.length };
+  for (const session of sessions) {
+    if (session.onHold === true) continue;
+    const state = sessionState(session);
+    if (state !== null) counts[state] += 1;
+  }
+  return counts;
+}
+
 /** The running states, most urgent first. */
 const URGENCY_ORDER: readonly SessionState[] = ["needsYou", "waiting", "working"];
 

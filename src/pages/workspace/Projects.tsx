@@ -20,6 +20,10 @@ import { ProjectDiscoveryDialog } from "../../components/ProjectDiscoveryDialog"
 import { announceAddedProjects, type AddedProject } from "../../components/ProjectDiscovery";
 import { loadProjectSummaries, projectKeyOf, resolveProjectKey } from "../../lib/projectIdentity";
 import { PROJECT_ORDER_STORAGE_KEY, SELECTED_PROJECT_STORAGE_KEY } from "../../lib/projectStorageMigration";
+import { countSessions, sessionsForProject, type SessionCounts } from "../../lib/agentSessions";
+import { useAgentSessionsEnabled } from "../../lib/agentSessionsSetting";
+import { useAgentSessions } from "../utilities/agent-sessions/AgentSessionsProvider";
+import { useSessionList } from "../utilities/agent-sessions/useSessionList";
 
 interface ProjectsProps {
   /** Increment to navigate back to the projects list (deselects any open project). */
@@ -330,8 +334,32 @@ export default function Projects({
     localStorage.removeItem(LAST_PROJECT_KEY);
   };
 
+  // ── Agent sessions on the overview cards ────────────────────────────────
+  const agentSessionsEnabled = useAgentSessionsEnabled();
+  const { setProjectFilter } = useAgentSessions();
+  const showingOverview = !selectedKey && !isCreating;
+  const cardSessions = agentSessionsEnabled === true && onShowAgentSessions !== undefined;
+  // Read only while the overview shows: the editor's Sessions tab reads its own.
+  const { sessions } = useSessionList(cardSessions && showingOverview);
+  const sessionCounts = useMemo(() => {
+    const counts = new Map<string, SessionCounts>();
+    if (!sessions) return counts;
+    for (const summary of summaries) {
+      const key = projectKeyOf(summary);
+      const mine = sessionsForProject(sessions, key, summary.name);
+      if (mine.length > 0) counts.set(key, countSessions(mine));
+    }
+    return counts;
+  }, [sessions, summaries]);
+
+  // Narrow the Workspace list to the project, then show it.
+  const handleShowSessions = (key: string) => {
+    setProjectFilter(key);
+    onShowAgentSessions?.();
+  };
+
   // ── Render ───────────────────────────────────────────────────────────────
-  if (!selectedKey && !isCreating) {
+  if (showingOverview) {
     return (
       <div className="h-full w-full bg-bg-base overflow-hidden">
         <ProjectsOverview
@@ -355,6 +383,8 @@ export default function Projects({
           lastCheckedAt={lastDriftSweepAt}
           filterGroup={filterGroup}
           onOpenGroupSettings={onNavigateToGroup}
+          sessionCounts={sessionCounts}
+          onShowSessions={cardSessions ? handleShowSessions : undefined}
         />
         <ProjectDiscoveryDialog
           isOpen={showDiscovery}

@@ -6,6 +6,7 @@ import {
   stopConfirmingContextResend,
   applyEvent,
   attentionLabel,
+  countSessions,
   draftAnswers,
   groupSessions,
   groupSessionsByProject,
@@ -1131,5 +1132,49 @@ describe("unsent messages", () => {
     sessionStorage.setItem("automatic.agentSessions.draftFiles.key-site", '[1, "/tmp/a"]');
     expect(savedDraft("key-app").files).toEqual([]);
     expect(savedDraft("key-site").files).toEqual([]);
+  });
+});
+
+describe("countSessions", () => {
+  const session = (id: string, over: Partial<SessionSummary> = {}): SessionSummary => ({
+    id,
+    agent: "claude",
+    project: "p",
+    folder: "/p",
+    title: id,
+    agentSessionId: null,
+    startedAt: "2026-12-07T00:00:00Z",
+    updatedAt: "2026-12-07T00:00:00Z",
+    running: false,
+    activity: null,
+    activitySince: null,
+    ...over,
+  });
+  const live = (id: string, activity: SessionSummary["activity"], over: Partial<SessionSummary> = {}) =>
+    session(id, { running: true, activity, activitySince: "2026-12-07T00:00:00Z", ...over });
+
+  it("counts running sessions by state and every session in the total", () => {
+    expect(
+      countSessions([
+        live("ask", "question"),
+        live("approve", "needsApproval"),
+        live("busy", "working"),
+        live("idle", "waiting"),
+        session("ended"),
+      ]),
+    ).toEqual({ needsYou: 2, working: 1, waiting: 1, total: 5 });
+  });
+
+  it("leaves held sessions out of the state counts but keeps them in the total", () => {
+    expect(countSessions([live("parked", "question", { onHold: true })])).toEqual({
+      needsYou: 0,
+      working: 0,
+      waiting: 0,
+      total: 1,
+    });
+  });
+
+  it("counts nothing for no sessions", () => {
+    expect(countSessions([])).toEqual({ needsYou: 0, working: 0, waiting: 0, total: 0 });
   });
 });
