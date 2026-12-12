@@ -112,6 +112,8 @@ export interface PullDetail {
   labels: Label[];
   viewerCanUpdate: boolean;
   viewerDidAuthor: boolean;
+  /** Write access or more, so GitHub lets the viewer merge. */
+  viewerCanMerge: boolean;
   mergeMethods: MergeMethod[];
   projects: ProjectTag[];
 }

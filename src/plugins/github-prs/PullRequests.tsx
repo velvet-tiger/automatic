@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Circle, FolderGit2, GitPullRequest, Loader2, RefreshCw, XCircle } from "lucide-react";
 import { FooterSelect } from "../../components/FooterSelect";
 import { useAgentSessionsEnabled } from "../../lib/agentSessionsSetting";
@@ -44,15 +44,23 @@ export default function PullRequests({ onOpenSession }: { onOpenSession: (projec
 
   const signedIn = status !== null && status.login !== null;
 
+  /** The id of the newest refresh. Only its result is shown. */
+  const latestRefresh = useRef(0);
+  /** When the last refresh started, in ms. */
+  const lastRefreshAt = useRef(0);
+
   const refresh = useCallback(async () => {
+    const id = ++latestRefresh.current;
+    lastRefreshAt.current = Date.now();
     setLoading(true);
     setError(null);
     try {
-      setInbox(await loadInbox());
+      const next = await loadInbox();
+      if (id === latestRefresh.current) setInbox(next);
     } catch (e: unknown) {
-      setError(String(e));
+      if (id === latestRefresh.current) setError(String(e));
     } finally {
-      setLoading(false);
+      if (id === latestRefresh.current) setLoading(false);
     }
   }, []);
 
@@ -69,14 +77,22 @@ export default function PullRequests({ onOpenSession }: { onOpenSession: (projec
     void readStatus();
   }, [readStatus]);
 
-  // Refresh on open, then every five minutes while the page is visible.
+  // Refresh on open, then every five minutes while the page is visible,
+  // and on return to the window when the last refresh is that old.
   useEffect(() => {
     if (!signedIn) return;
     void refresh();
     const timer = setInterval(() => {
       if (document.visibilityState === "visible") void refresh();
     }, REFRESH_MS);
-    return () => clearInterval(timer);
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && Date.now() - lastRefreshAt.current >= REFRESH_MS) void refresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [signedIn, refresh]);
 
   const shown = useMemo(() => (inbox ? filterPulls(inbox.pulls, filter) : []), [inbox, filter]);
@@ -192,6 +208,7 @@ export default function PullRequests({ onOpenSession }: { onOpenSession: (projec
 
       {selected ? (
         <PullDetailPane
+          key={`${selected.repo}#${selected.number}`}
           repo={selected.repo}
           number={selected.number}
           agentsEnabled={agentsEnabled}

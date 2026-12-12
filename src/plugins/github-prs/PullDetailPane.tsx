@@ -70,6 +70,10 @@ const primary =
  * GitHub and Review with agent. `agentsEnabled` shows Review with agent,
  * for a repository that belongs to a project. `onChanged` runs after a
  * review or merge, so the list refreshes.
+ *
+ * Mount one per pull request (key it by `repo#number`), so a review, merge
+ * or agent run still going when the user picks another pull request can
+ * never report on, or act for, the new one.
  */
 export default function PullDetailPane({
   repo,
@@ -109,14 +113,6 @@ export default function PullDetailPane({
       current = false;
     };
   }, [repo, number, reloadKey]);
-
-  useEffect(() => {
-    setTab("overview");
-    setNotice(null);
-    agent.clearMessages();
-    // Only a new pull request resets the pane.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [repo, number]);
 
   const afterChange = (message: string) => {
     setNotice(message);
@@ -176,7 +172,7 @@ export default function PullDetailPane({
           <TrustReview
             trust={agent.review}
             busy={agent.busy}
-            onTrust={() => void agent.trustAndStart(detail)}
+            onTrust={() => void agent.trustAndStart()}
             onCancel={agent.cancelTrust}
           />
         )}
@@ -209,8 +205,12 @@ export default function PullDetailPane({
                 }
               />
             )}
-            {open && detail.viewerCanUpdate && detail.mergeMethods.length > 0 && (
-              <MergeSection detail={detail} onMerged={(message) => afterChange(message)} />
+            {open && detail.viewerCanMerge && detail.mergeMethods.length > 0 && (
+              <MergeSection
+                detail={detail}
+                onMerged={(message) => afterChange(message)}
+                onStale={() => setReloadKey((k) => k + 1)}
+              />
             )}
           </>
         ) : (
@@ -372,7 +372,19 @@ function ReviewForm({ detail, onSubmitted }: { detail: PullDetail; onSubmitted: 
   );
 }
 
-function MergeSection({ detail, onMerged }: { detail: PullDetail; onMerged: (message: string) => void }) {
+/** GitHub's refusal when the head moved since the pull request was opened. */
+const CHANGED_SINCE_OPENED = "changed after you opened it";
+
+function MergeSection({
+  detail,
+  onMerged,
+  onStale,
+}: {
+  detail: PullDetail;
+  onMerged: (message: string) => void;
+  /** The pull request moved on: reload it, so a merge uses the new head. */
+  onStale: () => void;
+}) {
   const [method, setMethod] = useState<MergeMethod>(detail.mergeMethods[0]!);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -387,7 +399,11 @@ function MergeSection({ detail, onMerged }: { detail: PullDetail; onMerged: (mes
       if (outcome.merged) onMerged("Merged.");
       else setError(outcome.message || "GitHub did not merge the pull request.");
     } catch (e: unknown) {
-      setError(String(e));
+      // Confirming again would only repeat the same refusal.
+      setConfirming(false);
+      const message = String(e);
+      setError(message);
+      if (message.includes(CHANGED_SINCE_OPENED)) onStale();
     } finally {
       setBusy(false);
     }
@@ -484,14 +500,24 @@ function FilesView({ files, error }: { files: PullFiles | null; error: string | 
         </p>
       )}
       {files.files.map((file) => (
-        <FileDiff key={file.filename} file={file} />
+        <FileDiff key={file.filename} file={file} fileCount={files.files.length} />
       ))}
     </div>
   );
 }
 
-function FileDiff({ file }: { file: PullFile }) {
-  const [open, setOpen] = useState(true);
+/** Diffs larger than this start collapsed, so a big pull request opens quickly. */
+const OPEN_PATCH_LIMIT = 20_000;
+/** Past this many files, every diff starts collapsed. */
+const OPEN_FILE_LIMIT = 30;
+
+/** Whether a file's diff starts open. Pure, for tests. */
+export function startsOpen(file: PullFile, fileCount: number): boolean {
+  return fileCount <= OPEN_FILE_LIMIT && (file.patch?.length ?? 0) <= OPEN_PATCH_LIMIT;
+}
+
+function FileDiff({ file, fileCount }: { file: PullFile; fileCount: number }) {
+  const [open, setOpen] = useState(() => startsOpen(file, fileCount));
   return (
     <div className={panel}>
       <button
