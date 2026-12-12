@@ -20,7 +20,12 @@ import {
   type SessionSummary,
 } from "../../../lib/agentSessions";
 import { forgetFeatureChoice } from "../../../lib/contextRail";
-import { listOrchestrators, ORCHESTRATOR_CHANGED_EVENT, type OrchestratorSummary } from "../../../lib/orchestrators";
+import {
+  listOrchestrators,
+  setFocusedSession,
+  ORCHESTRATOR_CHANGED_EVENT,
+  type OrchestratorSummary,
+} from "../../../lib/orchestrators";
 import { loadProjectSummaries, projectKeyOf } from "../../../lib/projectIdentity";
 import type { ProjectOption } from "./NewSession";
 
@@ -87,8 +92,10 @@ export interface AgentSessionsState {
   refreshOrchestrators: () => Promise<void>;
   /** The open orchestrator's id, or null. While one is open, `feed` is its live run's. */
   orchestratorId: string | null;
-  /** Open an orchestrator's view. */
-  openOrchestrator: (id: string) => void;
+  /** Open an orchestrator's view, with the waiting item `itemKey` picked out when given. */
+  openOrchestrator: (id: string, itemKey?: string) => void;
+  /** The waiting item the open orchestrator's view picks out, or null. */
+  orchestratorItem: string | null;
   /** True while the form for a new orchestrator shows. */
   creatingOrchestrator: boolean;
   /** Show the form for a new orchestrator. */
@@ -136,6 +143,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
   const [orchestrators, setOrchestrators] = useState<OrchestratorSummary[]>([]);
   const [orchestratorId, setOrchestratorId] = useState<string | null>(null);
   const [creatingOrchestrator, setCreatingOrchestrator] = useState(false);
+  const [orchestratorItem, setOrchestratorItem] = useState<string | null>(null);
   // The listener reads the open session id without re-subscribing.
   const openId = useRef<string | null>(null);
 
@@ -272,8 +280,9 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     setCreatingOrchestrator(false);
   }, []);
 
-  const openOrchestrator = useCallback((id: string) => {
+  const openOrchestrator = useCallback((id: string, itemKey?: string) => {
     setOrchestratorId(id);
+    setOrchestratorItem(itemKey ?? null);
     setCreatingOrchestrator(false);
     setSessionError(null);
   }, []);
@@ -285,6 +294,26 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     setCreatingOrchestrator(true);
     setSessionError(null);
   }, []);
+
+  // Tell the backend which session the user is in while the window has
+  // focus, so an orchestrator leaves that session to the user.
+  const viewedSessionId = feed?.sessionId ?? null;
+  useEffect(() => {
+    if (!active) return;
+    const report = () => {
+      setFocusedSession(document.hasFocus() ? viewedSessionId : null).catch((e: unknown) =>
+        console.warn("[orchestrators] could not report the open session", e),
+      );
+    };
+    report();
+    window.addEventListener("focus", report);
+    window.addEventListener("blur", report);
+    return () => {
+      window.removeEventListener("focus", report);
+      window.removeEventListener("blur", report);
+      setFocusedSession(null).catch((e: unknown) => console.warn("[orchestrators] could not clear the open session", e));
+    };
+  }, [active, viewedSessionId]);
 
   // An open orchestrator shows its live run's conversation. When a run
   // starts or ends, the feed follows. A deleted orchestrator closes.
@@ -427,6 +456,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     refreshOrchestrators,
     orchestratorId,
     openOrchestrator,
+    orchestratorItem,
     creatingOrchestrator,
     showNewOrchestrator,
     orchestratorName: (id) => orchestrators.find((o) => o.id === id)?.name ?? null,

@@ -39,6 +39,7 @@ pub mod defaults;
 pub mod claude;
 pub mod codex;
 pub mod events;
+pub mod extra_mcp;
 pub mod handover;
 pub mod instructions;
 pub mod jsonl;

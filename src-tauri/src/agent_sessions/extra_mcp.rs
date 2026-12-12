@@ -1,0 +1,388 @@
+//! MCP servers added to one launch, outside any config file.
+//!
+//! Orchestrator runs get the orchestrator tools and the library MCP servers
+//! their orchestrator lists. Nothing is written to disk: the servers go on
+//! the command line, and every value that may be a secret (an `env` value,
+//! a header) goes in the CLI's environment and is named on the command line
+//! by its variable only.
+//!
+//! - Claude Code: one `--mcp-config` JSON. Claude expands `${VAR}` in
+//!   headers and `env` (checked with 2.1.332). Secrets get generated names,
+//!   `AUTOMATIC_MCP_<n>`.
+//! - Codex: `-c mcp_servers.<name>.*` overrides (checked with 0.172.0). A
+//!   bearer header uses `bearer_token_env_var`, other headers
+//!   `env_http_headers`. A stdio server's `env` uses `env_vars`, which
+//!   forwards variables by their own names, so those keep their names.
+//!
+//! [`render`] is pure.
+
+use serde_json::{json, Map, Value};
+
+use super::AgentKind;
+
+/// One header whose value is kept out of argv.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretHeader {
+    pub name: String,
+    /// Text before the secret, such as `Bearer `. Empty for none.
+    pub prefix: String,
+    pub value: String,
+}
+
+impl std::fmt::Debug for SecretHeader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretHeader").field("name", &self.name).field("value", &"<redacted>").finish()
+    }
+}
+
+/// One server to add.
+#[derive(Clone, PartialEq, Eq)]
+pub enum ExtraServer {
+    /// A remote server. `sse` is the older transport.
+    Http {
+        name: String,
+        url: String,
+        sse: bool,
+        headers: Vec<SecretHeader>,
+        /// Its tools run without asking. Only for Automatic's own local
+        /// endpoint, so it must be on 127.0.0.1.
+        auto_approve: bool,
+    },
+    /// A local command. An `env` value of `None` inherits the variable.
+    Stdio { name: String, command: String, args: Vec<String>, env: Vec<(String, Option<String>)> },
+}
+
+impl std::fmt::Debug for ExtraServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ExtraServer::Http { name, url, .. } => write!(f, "Http({}, {})", name, url),
+            ExtraServer::Stdio { name, command, .. } => write!(f, "Stdio({}, {})", name, command),
+        }
+    }
+}
+
+impl ExtraServer {
+    fn name(&self) -> &str {
+        match self {
+            ExtraServer::Http { name, .. } | ExtraServer::Stdio { name, .. } => name,
+        }
+    }
+}
+
+/// What a launch adds: arguments, and variables for the CLI's environment.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Rendered {
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+fn plain_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn env_key(key: &str) -> bool {
+    !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !key.starts_with(|c: char| c.is_ascii_digit())
+}
+
+fn toml_string(value: &str) -> String {
+    toml::Value::String(value.to_string()).to_string()
+}
+
+fn toml_strings(values: &[String]) -> String {
+    toml::Value::Array(values.iter().cloned().map(toml::Value::String).collect()).to_string()
+}
+
+/// The arguments and environment that add `servers` to a `kind` launch.
+/// `removed_env` are variables the launch strips; a Codex server may not
+/// ask for one of them by name. Refuses a name, header or variable that is
+/// not plain, two servers with one name, an auto-approved server off
+/// 127.0.0.1, an SSE server for Codex, and two Codex servers that need one
+/// variable with different values.
+pub fn render(kind: AgentKind, servers: &[ExtraServer], removed_env: &[&str]) -> Result<Rendered, String> {
+    let mut seen: Vec<&str> = Vec::new();
+    for server in servers {
+        if !plain_name(server.name()) {
+            return Err(format!("'{}' cannot be an MCP server name here", server.name()));
+        }
+        if seen.contains(&server.name()) {
+            return Err(format!("The MCP server '{}' is listed twice", server.name()));
+        }
+        seen.push(server.name());
+        if let ExtraServer::Http { url, auto_approve: true, .. } = server {
+            if !url.starts_with("http://127.0.0.1:") {
+                return Err(format!("'{}' is not a local MCP endpoint", url));
+            }
+        }
+    }
+    if servers.is_empty() {
+        return Ok(Rendered::default());
+    }
+    match kind {
+        AgentKind::Claude => Ok(render_claude(servers)),
+        AgentKind::Codex => render_codex(servers, removed_env),
+    }
+}
+
+fn render_claude(servers: &[ExtraServer]) -> Rendered {
+    let mut env = Vec::new();
+    let mut secret = |value: &str| {
+        let var = format!("AUTOMATIC_MCP_{}", env.len());
+        env.push((var.clone(), value.to_string()));
+        format!("${{{}}}", var)
+    };
+    let mut config = Map::new();
+    let mut approved = Vec::new();
+    for server in servers {
+        let entry = match server {
+            ExtraServer::Http { name, url, sse, headers, auto_approve } => {
+                let headers: Map<String, Value> =
+                    headers.iter().map(|h| (h.name.clone(), json!(format!("{}{}", h.prefix, secret(&h.value))))).collect();
+                if *auto_approve {
+                    approved.push(format!("mcp__{}", name));
+                }
+                json!({ "type": if *sse { "sse" } else { "http" }, "url": url, "headers": headers })
+            }
+            ExtraServer::Stdio { command, args, env: vars, .. } => {
+                let vars: Map<String, Value> = vars
+                    .iter()
+                    .map(|(key, value)| {
+                        let reference = match value {
+                            Some(v) => secret(v),
+                            None => format!("${{{}}}", key),
+                        };
+                        (key.clone(), json!(reference))
+                    })
+                    .collect();
+                json!({ "type": "stdio", "command": command, "args": args, "env": vars })
+            }
+        };
+        config.insert(server.name().to_string(), entry);
+    }
+    let mut args = vec!["--mcp-config".to_string(), json!({ "mcpServers": config }).to_string()];
+    if !approved.is_empty() {
+        // A server-wide rule: every tool of the server runs without asking.
+        args.push("--allowedTools".into());
+        args.push(approved.join(","));
+    }
+    Rendered { args, env }
+}
+
+fn render_codex(servers: &[ExtraServer], removed_env: &[&str]) -> Result<Rendered, String> {
+    let mut rendered = Rendered::default();
+    let mut generated = 0;
+    let set = |args: &mut Vec<String>, key: String, value: String| {
+        args.push("-c".into());
+        args.push(format!("{}={}", key, value));
+    };
+    for server in servers {
+        let base = format!("mcp_servers.{}", server.name());
+        match server {
+            ExtraServer::Http { url, sse, headers, auto_approve, name } => {
+                if *sse {
+                    return Err(format!("Codex cannot use the SSE MCP server '{}'", name));
+                }
+                set(&mut rendered.args, format!("{}.url", base), toml_string(url));
+                for header in headers {
+                    if !plain_name(&header.name) {
+                        return Err(format!("'{}' is not a header name Codex can take", header.name));
+                    }
+                    let var = format!("AUTOMATIC_MCP_{}", generated);
+                    generated += 1;
+                    if header.name.eq_ignore_ascii_case("authorization") && header.prefix == "Bearer " {
+                        set(&mut rendered.args, format!("{}.bearer_token_env_var", base), toml_string(&var));
+                    } else if header.prefix.is_empty() {
+                        set(&mut rendered.args, format!("{}.env_http_headers.{}", base, header.name), toml_string(&var));
+                    } else {
+                        return Err(format!("Codex cannot send the header '{}' of '{}'", header.name, name));
+                    }
+                    rendered.env.push((var, header.value.clone()));
+                }
+                if *auto_approve {
+                    set(&mut rendered.args, format!("{}.default_tools_approval_mode", base), toml_string("approve"));
+                }
+            }
+            ExtraServer::Stdio { command, args, env, name } => {
+                set(&mut rendered.args, format!("{}.command", base), toml_string(command));
+                set(&mut rendered.args, format!("{}.args", base), toml_strings(args));
+                let mut names = Vec::new();
+                for (key, value) in env {
+                    if !env_key(key) || removed_env.contains(&key.as_str()) {
+                        return Err(format!("Codex runs cannot pass '{}' to the MCP server '{}'", key, name));
+                    }
+                    if let Some(value) = value {
+                        match rendered.env.iter().find(|(k, _)| k == key) {
+                            Some((_, existing)) if existing != value => {
+                                return Err(format!(
+                                    "Two MCP servers need '{}' with different values, which Codex cannot do",
+                                    key
+                                ))
+                            }
+                            Some(_) => {}
+                            None => rendered.env.push((key.clone(), value.clone())),
+                        }
+                    }
+                    names.push(key.clone());
+                }
+                set(&mut rendered.args, format!("{}.env_vars", base), toml_strings(&names));
+            }
+        }
+    }
+    Ok(rendered)
+}
+
+/// A library server's config, as sync would write it, as an [`ExtraServer`].
+/// `config` has had internal fields stripped and OAuth servers replaced by
+/// `mcp-proxy` stubs, so it holds no token. Refuses a shape no CLI here
+/// can take.
+pub fn from_library_config(name: &str, config: &Value) -> Result<ExtraServer, String> {
+    let strings = |v: Option<&Value>| -> Vec<String> {
+        v.and_then(Value::as_array).map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default()
+    };
+    if let Some(command) = config.get("command").and_then(Value::as_str) {
+        let env = config
+            .get("env")
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .map(|(k, v)| {
+                        // An empty value is Automatic's "inherit" marker.
+                        let value = v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
+                        (k.clone(), value)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        return Ok(ExtraServer::Stdio { name: name.into(), command: command.into(), args: strings(config.get("args")), env });
+    }
+    if let Some(url) = config.get("url").and_then(Value::as_str) {
+        let headers = config
+            .get("headers")
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| v.as_str().map(|v| SecretHeader { name: k.clone(), prefix: String::new(), value: v.to_string() }))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let sse = config.get("type").and_then(Value::as_str) == Some("sse");
+        return Ok(ExtraServer::Http { name: name.into(), url: url.into(), sse, headers, auto_approve: false });
+    }
+    Err(format!("The MCP server '{}' has neither a command nor a URL", name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tools() -> ExtraServer {
+        ExtraServer::Http {
+            name: "automatic_orchestrator".into(),
+            url: "http://127.0.0.1:4100/mcp".into(),
+            sse: false,
+            headers: vec![SecretHeader { name: "Authorization".into(), prefix: "Bearer ".into(), value: "secret-token".into() }],
+            auto_approve: true,
+        }
+    }
+
+    fn linear() -> ExtraServer {
+        ExtraServer::Stdio {
+            name: "linear".into(),
+            command: "npx".into(),
+            args: vec!["-y".into(), "linear-mcp".into()],
+            env: vec![("LINEAR_API_KEY".into(), Some("lin-secret".into())), ("HOME".into(), None)],
+        }
+    }
+
+    fn remote() -> ExtraServer {
+        ExtraServer::Http {
+            name: "docs".into(),
+            url: "https://docs.example.com/mcp".into(),
+            sse: false,
+            headers: vec![SecretHeader { name: "X-Api-Key".into(), prefix: String::new(), value: "docs-secret".into() }],
+            auto_approve: false,
+        }
+    }
+
+    fn no_secret_in_args(r: &Rendered) {
+        let joined = r.args.join(" ");
+        for secret in ["secret-token", "lin-secret", "docs-secret"] {
+            assert!(!joined.contains(secret), "{} is in argv: {}", secret, joined);
+        }
+    }
+
+    #[test]
+    fn claude_names_every_secret_by_a_variable() {
+        let r = render(AgentKind::Claude, &[tools(), linear(), remote()], &[]).unwrap();
+        no_secret_in_args(&r);
+        let config: Value = serde_json::from_str(&r.args[1]).unwrap();
+        let servers = &config["mcpServers"];
+        assert_eq!(servers["automatic_orchestrator"]["headers"]["Authorization"], "Bearer ${AUTOMATIC_MCP_0}");
+        assert_eq!(servers["linear"]["env"]["LINEAR_API_KEY"], "${AUTOMATIC_MCP_1}");
+        assert_eq!(servers["linear"]["env"]["HOME"], "${HOME}", "an inherited variable is passed through");
+        assert_eq!(servers["docs"]["headers"]["X-Api-Key"], "${AUTOMATIC_MCP_2}");
+        assert_eq!(r.args[2..], ["--allowedTools".to_string(), "mcp__automatic_orchestrator".to_string()]);
+        assert_eq!(
+            r.env,
+            vec![
+                ("AUTOMATIC_MCP_0".to_string(), "secret-token".to_string()),
+                ("AUTOMATIC_MCP_1".into(), "lin-secret".into()),
+                ("AUTOMATIC_MCP_2".into(), "docs-secret".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn codex_gets_overrides_and_variable_names_only() {
+        let r = render(AgentKind::Codex, &[tools(), linear(), remote()], &[]).unwrap();
+        no_secret_in_args(&r);
+        let settings: Vec<&String> = r.args.iter().skip(1).step_by(2).collect();
+        assert!(r.args.iter().step_by(2).all(|a| a == "-c"));
+        assert_eq!(
+            settings,
+            [
+                "mcp_servers.automatic_orchestrator.url=\"http://127.0.0.1:4100/mcp\"",
+                "mcp_servers.automatic_orchestrator.bearer_token_env_var=\"AUTOMATIC_MCP_0\"",
+                "mcp_servers.automatic_orchestrator.default_tools_approval_mode=\"approve\"",
+                "mcp_servers.linear.command=\"npx\"",
+                "mcp_servers.linear.args=[\"-y\", \"linear-mcp\"]",
+                "mcp_servers.linear.env_vars=[\"LINEAR_API_KEY\", \"HOME\"]",
+                "mcp_servers.docs.url=\"https://docs.example.com/mcp\"",
+                "mcp_servers.docs.env_http_headers.X-Api-Key=\"AUTOMATIC_MCP_1\"",
+            ]
+        );
+        assert!(r.env.contains(&("LINEAR_API_KEY".to_string(), "lin-secret".to_string())));
+    }
+
+    #[test]
+    fn unsafe_shapes_are_refused() {
+        let off_box = ExtraServer::Http {
+            name: "t".into(),
+            url: "http://example.com/mcp".into(),
+            sse: false,
+            headers: vec![],
+            auto_approve: true,
+        };
+        assert!(render(AgentKind::Claude, &[off_box], &[]).is_err(), "only local servers skip approval");
+        assert!(render(AgentKind::Claude, &[linear(), linear()], &[]).is_err());
+        let api_key = ExtraServer::Stdio { name: "x".into(), command: "c".into(), args: vec![], env: vec![("OPENAI_API_KEY".into(), Some("k".into()))] };
+        assert!(render(AgentKind::Codex, std::slice::from_ref(&api_key), &["OPENAI_API_KEY"]).is_err(), "Codex would bill the API");
+        assert!(render(AgentKind::Claude, &[api_key], &["OPENAI_API_KEY"]).is_ok(), "Claude renames it");
+        let clash = ExtraServer::Stdio { name: "y".into(), command: "c".into(), args: vec![], env: vec![("LINEAR_API_KEY".into(), Some("other".into()))] };
+        assert!(render(AgentKind::Codex, &[linear(), clash], &[]).is_err());
+        let sse = ExtraServer::Http { name: "s".into(), url: "https://e/sse".into(), sse: true, headers: vec![], auto_approve: false };
+        assert!(render(AgentKind::Codex, &[sse], &[]).is_err());
+        assert_eq!(render(AgentKind::Codex, &[], &[]).unwrap(), Rendered::default());
+    }
+
+    #[test]
+    fn library_configs_become_servers() {
+        let stdio = from_library_config("linear", &json!({ "command": "npx", "args": ["-y"], "env": { "K": "v", "I": "" } })).unwrap();
+        assert_eq!(
+            stdio,
+            ExtraServer::Stdio { name: "linear".into(), command: "npx".into(), args: vec!["-y".into()], env: vec![("I".into(), None), ("K".into(), Some("v".into()))] }
+        );
+        let http = from_library_config("d", &json!({ "type": "sse", "url": "https://e", "headers": { "X": "y" } })).unwrap();
+        assert!(matches!(http, ExtraServer::Http { sse: true, ref headers, .. } if headers.len() == 1));
+        assert!(from_library_config("z", &json!({})).is_err());
+    }
+}

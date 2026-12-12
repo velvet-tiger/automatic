@@ -537,18 +537,19 @@ pub(crate) async fn launch(
 }
 
 /// Start an orchestrator run: a session in the orchestrator's own folder
-/// with the orchestrator tools on `access`. `record.orchestrator_run` must
-/// be set.
+/// with the orchestrator tools on `access` and the library MCP servers
+/// `mcp_servers`. `record.orchestrator_run` must be set.
 pub(crate) async fn launch_run(
     app: &AppHandle,
     sessions: &SessionRegistry,
     record: SessionRecord,
     access: RunAccess,
+    mcp_servers: Vec<String>,
 ) -> Result<(), String> {
     if record.orchestrator_run.is_none() {
         return Err("Only an orchestrator run gets the orchestrator tools".into());
     }
-    launch_with(app, sessions, record, None, Vec::new(), Some(access)).await
+    launch_with(app, sessions, record, None, Vec::new(), Some((access, mcp_servers))).await
 }
 
 /// [`launch`], with the orchestrator tools when `access` is given.
@@ -558,7 +559,7 @@ async fn launch_with(
     record: SessionRecord,
     resume: Option<String>,
     notices: Vec<SessionEvent>,
-    access: Option<RunAccess>,
+    run: Option<(RunAccess, Vec<String>)>,
 ) -> Result<(), String> {
     let record = SessionRecord { live: true, ..record };
     if sessions.is_running(&record.id) {
@@ -573,8 +574,10 @@ async fn launch_with(
     let saved = record.clone();
     let saved_store = store.clone();
     let (spec, recorder) = tauri::async_runtime::spawn_blocking(move || {
-        let spec = match &access {
-            Some(access) => crate::orchestrators::run_launch_spec(kind, Path::new(&record.folder), &record.choice(), access)?,
+        let spec = match &run {
+            Some((access, servers)) => {
+                crate::orchestrators::run_launch_spec(kind, Path::new(&record.folder), &record.choice(), access, servers)?
+            }
             None => registry::prepare_launch(kind, Path::new(&record.folder), &trust, resume.as_deref(), &record.choice(), record.permission_mode)?,
         };
         let last_seq = store.last_seq(&record.id)?;
@@ -677,7 +680,7 @@ fn notify_attention(app: &AppHandle, session_id: &str, attention: Attention) -> 
 
 /// Whether the main window has focus. A missing window counts as not
 /// focused, so a notification still reaches the user.
-fn main_window_focused(app: &AppHandle) -> Result<bool, String> {
+pub(crate) fn main_window_focused(app: &AppHandle) -> Result<bool, String> {
     match app.get_webview_window("main") {
         Some(window) => window
             .is_focused()

@@ -560,6 +560,8 @@ pub fn run() {
             orchestrator_send_message,
             orchestrator_ledger,
             orchestrator_dismiss,
+            orchestrator_scope_mcp_servers,
+            orchestrator_set_focused_session,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

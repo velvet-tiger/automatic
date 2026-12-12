@@ -1,10 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { AlertCircle, FolderOpen, Users, Workflow } from "lucide-react";
 import { FooterSelect } from "../../../components/FooterSelect";
-import type { AgentId, ModelChoice } from "../../../lib/agentSessions";
+import { modeLabel, PERMISSION_MODES, type AgentId, type ModelChoice, type PermissionMode } from "../../../lib/agentSessions";
+import { McpSelector } from "../../../components/McpSelector";
 import {
   createOrchestrator,
   listGroupNames,
+  listLibraryMcpServers,
+  scopeMcpServers,
   presetDefaults,
   updateOrchestrator,
   ORCHESTRATOR_NAME_MAX,
@@ -17,6 +20,9 @@ import { useAgentSessions } from "./AgentSessionsProvider";
 import ModelPicker, { useAgentModels } from "./ModelPicker";
 
 type ScopeKind = "project" | "group";
+
+/** The modes an orchestrator's sessions may start in. Allow all is never offered. */
+const WORKER_MODES = PERMISSION_MODES.filter((m) => m !== "allowAll").map((m) => ({ value: m, label: modeLabel(m) }));
 
 const PRESETS: { value: OrchestratorPreset; label: string; blurb: string }[] = [
   { value: "triage", label: "Triage", blurb: "Answers routine questions from sessions and sends the rest to you." },
@@ -54,6 +60,8 @@ export default function NewOrchestrator({
   const [policy, setPolicy] = useState<OrchestratorPolicy | null>(initial?.policy ?? null);
   const [agent, setAgent] = useState<AgentId>(initial?.agent ?? "claude");
   const [choice, setChoice] = useState<ModelChoice>({ model: initial?.model ?? null, effort: initial?.effort ?? null });
+  const [mcpServers, setMcpServers] = useState<string[]>(initial?.mcpServers ?? []);
+  const [libraryServers, setLibraryServers] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const models = useAgentModels(agent);
@@ -62,7 +70,30 @@ export default function NewOrchestrator({
     listGroupNames()
       .then(setGroups)
       .catch((e: unknown) => setError(`Could not list the groups: ${String(e)}`));
+    listLibraryMcpServers()
+      .then(setLibraryServers)
+      .catch((e: unknown) => setError(`Could not list the MCP servers: ${String(e)}`));
   }, []);
+
+  // A new orchestrator starts with its scope's MCP servers: the project's
+  // selected ones, or none for a group. Editing keeps the saved list.
+  const scopeKey = scopeKind === "project" ? `p:${project}` : `g:${group}`;
+  useEffect(() => {
+    if (initial !== null) return;
+    const scope = scopeKind === "project" ? { kind: "project" as const, key: project } : { kind: "group" as const, name: group };
+    if ((scope.kind === "project" ? project : group) === "") return;
+    let current = true;
+    scopeMcpServers(scope)
+      .then((servers) => {
+        if (current) setMcpServers(servers);
+      })
+      .catch((e: unknown) => setError(`Could not read the project's MCP servers: ${String(e)}`));
+    return () => {
+      current = false;
+    };
+    // The scope key covers the kind, project and group.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeKey]);
 
   // A new orchestrator starts from the Triage playbook.
   useEffect(() => {
@@ -98,6 +129,7 @@ export default function NewOrchestrator({
       model: choice.model,
       effort: choice.effort,
       policy,
+      mcpServers,
     };
     setSaving(true);
     setError(null);
@@ -223,10 +255,31 @@ export default function NewOrchestrator({
                 onChange={(allow) => setPolicy({ ...policy, answerQuestion: { allow } })}
               />
               <Toggle
+                label="Answer questions in sessions you started yourself"
+                checked={policy.actOnUserSessions.allow}
+                onChange={(allow) => setPolicy({ ...policy, actOnUserSessions: { allow } })}
+              />
+              <Toggle
                 label="Start new sessions"
                 checked={policy.startSession.allow}
                 onChange={(allow) => setPolicy({ ...policy, startSession: { ...policy.startSession, allow } })}
               />
+              <Toggle
+                label="Send messages to the sessions it started"
+                checked={policy.sendMessage.allow}
+                onChange={(allow) => setPolicy({ ...policy, sendMessage: { allow } })}
+              />
+              <div className="flex items-center gap-2 text-[12px] text-text-muted">
+                <span>Sessions it starts use</span>
+                <div className="rounded-md border border-border-strong/40 bg-bg-input text-text-base">
+                  <FooterSelect
+                    label="Permission mode for its sessions"
+                    value={policy.workerPermissionMode}
+                    options={WORKER_MODES}
+                    onChange={(mode: PermissionMode) => setPolicy({ ...policy, workerPermissionMode: mode })}
+                  />
+                </div>
+              </div>
               <div className="flex flex-wrap gap-4 pt-1 text-[12px] text-text-muted">
                 <NumberField
                   label="Sessions running at once, at most"
@@ -242,6 +295,16 @@ export default function NewOrchestrator({
             </div>
           </Field>
         )}
+
+        <McpSelector
+          label="MCP servers for its runs"
+          emptyMessage="No MCP servers. Add one, such as your task manager, for the orchestrator to use."
+          servers={mcpServers}
+          availableServers={libraryServers}
+          onAdd={(server) => setMcpServers((list) => (list.includes(server) ? list : [...list, server]))}
+          onRemove={(index) => setMcpServers((list) => list.filter((_, i) => i !== index))}
+          showRemoveButtonAlways
+        />
 
         {error && (
           <div role="alert" className="flex items-start gap-2 text-[12px] text-danger">

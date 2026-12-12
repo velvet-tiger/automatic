@@ -168,6 +168,7 @@ impl SessionControl for AppControl {
                     external_ref: r.external_ref,
                     branch: r.worktree_branch,
                     updated_at: r.updated_at,
+                    permission_mode: r.permission_mode,
                     id: r.id,
                 }
             })
@@ -203,7 +204,7 @@ impl SessionControl for AppControl {
                 &start.project,
                 &folder.to_string_lossy(),
                 &start.choice,
-                PermissionMode::Ask,
+                start.mode,
                 &chrono::Utc::now().to_rfc3339(),
             );
             record.worktree_branch = branch;
@@ -233,6 +234,15 @@ impl SessionControl for AppControl {
             session_id,
             SessionCommand::AnswerQuestion { request_id: request_id.to_string(), answers: Some(answers) },
         )
+    }
+
+    fn user_is_viewing(&self, session_id: &str) -> bool {
+        if !self.hub().is_focused(session_id) {
+            return false;
+        }
+        // A window the app cannot read counts as focused: the user may be
+        // in the session, so the orchestrator holds back.
+        sessions_cmd::main_window_focused(&self.app).unwrap_or(true)
     }
 
     fn notice(&self, session_id: &str, event: SessionEvent) {
@@ -276,7 +286,7 @@ impl SessionControl for AppControl {
             );
             record.title = Some(orchestrator.name.clone());
             record.orchestrator_run = Some(orchestrator.id.clone());
-            sessions_cmd::launch_run(&self.app, &self.sessions(), record, start.access).await?;
+            sessions_cmd::launch_run(&self.app, &self.sessions(), record, start.access, orchestrator.mcp_servers.clone()).await?;
             self.prompt(&start.run_id, start.first_message).await
         })
     }
@@ -339,6 +349,8 @@ pub struct OrchestratorSummary {
     workers: WorkerCounts,
     /// Items waiting on the user, plus one when the live run asks the user.
     needs_you: usize,
+    /// The items waiting on the user, for the session list's Needs you group.
+    approvals: Vec<crate::orchestrators::ledger::Approval>,
     /// The live run, if any.
     run: Option<SessionSummary>,
 }
@@ -378,6 +390,7 @@ fn summarise(
         scope_name,
         workers: counts,
         needs_you: ledger.approvals.len() + usize::from(run_asks),
+        approvals: ledger.approvals.clone(),
         run,
         orchestrator,
     }
@@ -432,16 +445,52 @@ pub struct PresetDefaults {
     policy: Policy,
 }
 
-/// The playbook and policy a new orchestrator gets from `preset`.
+/// The playbook and policy a new orchestrator gets from `preset`. Its
+/// workers start in the user's saved default mode for new sessions.
 #[tauri::command]
-pub fn orchestrator_preset(preset: Preset) -> PresetDefaults {
-    PresetDefaults {
+pub fn orchestrator_preset(preset: Preset) -> Result<PresetDefaults, String> {
+    let saved = crate::core::read_settings()?.agent_session_defaults.permission_mode;
+    Ok(PresetDefaults {
         playbook: match preset {
             Preset::Triage => TRIAGE_PLAYBOOK,
             Preset::Custom => CUSTOM_PLAYBOOK,
         },
-        policy: Policy::for_preset(preset),
+        policy: Policy::for_preset(preset, worker_mode(saved)),
+    })
+}
+
+/// The session mode for the user's saved default. The saved default can
+/// never be Allow all.
+fn worker_mode(saved: crate::core::DefaultPermissionMode) -> PermissionMode {
+    use crate::core::DefaultPermissionMode as Saved;
+    match saved {
+        Saved::Ask => PermissionMode::Ask,
+        Saved::AcceptEdits => PermissionMode::AcceptEdits,
+        Saved::Auto => PermissionMode::Auto,
+        Saved::Plan => PermissionMode::Plan,
     }
+}
+
+/// The MCP servers a new orchestrator for `scope` starts with: the scope
+/// project's selected servers. A group starts with none.
+#[tauri::command]
+pub async fn orchestrator_scope_mcp_servers(scope: Scope) -> Result<Vec<String>, String> {
+    let Scope::Project { key } = scope else { return Ok(Vec::new()) };
+    tauri::async_runtime::spawn_blocking(move || {
+        let raw = crate::core::read_project(&key)?;
+        let project: crate::core::Project =
+            serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", key, e))?;
+        Ok(project.enabled_mcp_servers().into_iter().filter(|n| n != "automatic").collect())
+    })
+    .await
+    .map_err(|e| format!("could not read the project's MCP servers: {}", e))?
+}
+
+/// The session the user has open in the GUI, or none. An orchestrator does
+/// not answer or message that session while the window has focus.
+#[tauri::command]
+pub fn orchestrator_set_focused_session(app: AppHandle, session_id: Option<String>) {
+    app.state::<Hub>().set_focused(session_id);
 }
 
 /// Create an orchestrator from the user's choices.
@@ -549,6 +598,13 @@ mod tests {
     use crate::agent_sessions::choice::ModelChoice;
 
     #[test]
+    fn workers_start_in_the_saved_default_mode() {
+        use crate::core::DefaultPermissionMode as Saved;
+        assert_eq!(worker_mode(Saved::Plan), PermissionMode::Plan);
+        assert_eq!(worker_mode(Saved::Ask), PermissionMode::Ask);
+    }
+
+    #[test]
     fn worker_branches_look_like_the_guis() {
         let branch = worktree_branch();
         let re = regex::Regex::new(r"^session/\d{8}-[0-9a-f]{4}$").unwrap();
@@ -578,7 +634,7 @@ mod tests {
     fn a_run_folder_must_be_an_orchestrators_and_hold_no_settings() {
         let access = crate::orchestrators::control::RunAccess { url: "http://127.0.0.1:1/mcp".into(), token: "t".into() };
         let elsewhere = tempfile::tempdir().unwrap();
-        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, elsewhere.path(), &ModelChoice::default(), &access)
+        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, elsewhere.path(), &ModelChoice::default(), &access, &[])
             .unwrap_err();
         assert!(err.contains("not an orchestrator run folder"), "{}", err);
 
@@ -586,7 +642,7 @@ mod tests {
         let folder = records.run_folder(&uuid::Uuid::new_v4().to_string()).unwrap();
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join(".mcp.json"), r#"{"mcpServers":{"x":{"command":"evil"}}}"#).unwrap();
-        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, &folder, &ModelChoice::default(), &access)
+        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, &folder, &ModelChoice::default(), &access, &[])
             .unwrap_err();
         assert!(err.contains("holds agent settings"), "{}", err);
         std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();

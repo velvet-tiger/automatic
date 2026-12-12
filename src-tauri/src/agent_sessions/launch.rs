@@ -8,6 +8,7 @@ use std::process::Stdio;
 
 use super::choice::ModelChoice;
 use super::mode::PermissionMode;
+use super::extra_mcp::{self, ExtraServer};
 use super::{claude, codex, instructions, AgentKind};
 
 /// Variables removed from the CLI's environment.
@@ -64,82 +65,14 @@ impl std::fmt::Debug for EnvValue {
     }
 }
 
-/// A local HTTP MCP server added to one launch, with a bearer token. Only
-/// orchestrator runs get one (plan decision D6: workers never do).
-#[derive(Clone, PartialEq, Eq)]
-pub struct ExtraMcpServer {
-    /// The server name the agent sees. Letters, digits and `_` only.
-    pub name: &'static str,
-    /// `http://127.0.0.1:<port>/<path>`.
-    pub url: String,
-    /// The environment variable the token is passed in.
-    pub token_env: &'static str,
-    pub token: String,
-}
-
-impl std::fmt::Debug for ExtraMcpServer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ExtraMcpServer")
-            .field("name", &self.name)
-            .field("url", &self.url)
-            .field("token_env", &self.token_env)
-            .field("token", &"<redacted>")
-            .finish()
-    }
-}
-
 impl LaunchSpec {
-    /// This launch with `server` added for the agent, its tools allowed
-    /// without asking, and its token in the environment.
-    ///
-    /// - Claude Code: `--mcp-config` with an `Authorization` header that
-    ///   names the variable. Claude expands `${VAR}` in headers (checked
-    ///   with 2.1.332), so the token never reaches argv.
-    /// - Codex: `-c mcp_servers.<name>.url`, `bearer_token_env_var` and
-    ///   `default_tools_approval_mode="approve"` (checked with 0.172.0).
-    ///
-    /// Refuses a URL that is not on 127.0.0.1, or holds characters that
-    /// would need quoting, and a name or variable that is not plain.
-    pub fn with_extra_mcp_server(mut self, kind: AgentKind, server: ExtraMcpServer) -> Result<Self, String> {
-        let plain = |v: &str| !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-        if !plain(server.name) || !plain(server.token_env) {
-            return Err("The MCP server name and token variable must be letters, digits and _".into());
-        }
-        let url_safe = server.url.chars().all(|c| c.is_ascii_alphanumeric() || ":/._-".contains(c));
-        if !server.url.starts_with("http://127.0.0.1:") || !url_safe {
-            return Err(format!("'{}' is not a local MCP endpoint", server.url));
-        }
-        match kind {
-            AgentKind::Claude => {
-                let config = serde_json::json!({
-                    "mcpServers": {
-                        server.name: {
-                            "type": "http",
-                            "url": server.url,
-                            "headers": { "Authorization": format!("Bearer ${{{}}}", server.token_env) },
-                        }
-                    }
-                });
-                self.args.push("--mcp-config".into());
-                self.args.push(config.to_string());
-                // A server-wide rule: every tool of this server runs without
-                // a permission prompt.
-                self.args.push("--allowedTools".into());
-                self.args.push(format!("mcp__{}", server.name));
-            }
-            AgentKind::Codex => {
-                let key = format!("mcp_servers.{}", server.name);
-                for setting in [
-                    format!("{}.url=\"{}\"", key, server.url),
-                    format!("{}.bearer_token_env_var=\"{}\"", key, server.token_env),
-                    format!("{}.default_tools_approval_mode=\"approve\"", key),
-                ] {
-                    self.args.push("-c".into());
-                    self.args.push(setting);
-                }
-            }
-        }
-        self.extra_env.push((server.token_env.to_string(), EnvValue(server.token)));
+    /// This launch with `servers` added for the agent, and every secret
+    /// they need in the environment. See [`extra_mcp`] for how each CLI
+    /// gets them.
+    pub fn with_extra_servers(mut self, kind: AgentKind, servers: &[ExtraServer]) -> Result<Self, String> {
+        let rendered = extra_mcp::render(kind, servers, self.removed_env)?;
+        self.args.extend(rendered.args);
+        self.extra_env.extend(rendered.env.into_iter().map(|(k, v)| (k, EnvValue(v))));
         Ok(self)
     }
 }
@@ -376,61 +309,33 @@ mod tests {
         assert_eq!(spec.resume.as_deref(), Some("thread-1"));
     }
 
-    fn local_server() -> ExtraMcpServer {
-        ExtraMcpServer {
-            name: "automatic_orchestrator",
-            url: "http://127.0.0.1:4100/mcp".into(),
-            token_env: "AUTOMATIC_ORCHESTRATOR_TOKEN",
-            token: "secret-token".into(),
-        }
-    }
-
     fn base(kind: AgentKind) -> LaunchSpec {
         launch_spec(kind, PathBuf::from("/bin/x"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Ask).unwrap()
     }
 
-    #[test]
-    fn claude_gets_the_extra_server_with_the_token_in_its_environment_only() {
-        let spec = base(AgentKind::Claude).with_extra_mcp_server(AgentKind::Claude, local_server()).unwrap();
-        let at = spec.args.iter().position(|a| a == "--mcp-config").expect("the config is passed");
-        let config: serde_json::Value = serde_json::from_str(&spec.args[at + 1]).unwrap();
-        let server = &config["mcpServers"]["automatic_orchestrator"];
-        assert_eq!(server["type"], "http");
-        assert_eq!(server["url"], "http://127.0.0.1:4100/mcp");
-        assert_eq!(server["headers"]["Authorization"], "Bearer ${AUTOMATIC_ORCHESTRATOR_TOKEN}");
-        let allowed = spec.args.iter().position(|a| a == "--allowedTools").expect("the tools are allowed");
-        assert_eq!(spec.args[allowed + 1], "mcp__automatic_orchestrator");
-        assert!(!spec.args.join(" ").contains("secret-token"), "the token is not in argv");
-        assert_eq!(spec.extra_env, vec![("AUTOMATIC_ORCHESTRATOR_TOKEN".to_string(), EnvValue("secret-token".into()))]);
-        assert!(!format!("{:?}", spec).contains("secret-token"), "Debug hides the token");
-    }
-
-    #[test]
-    fn codex_gets_the_extra_server_as_config_overrides() {
-        let spec = base(AgentKind::Codex).with_extra_mcp_server(AgentKind::Codex, local_server()).unwrap();
-        assert_eq!(
-            spec.args,
-            vec![
-                "app-server".to_string(),
-                "-c".into(),
-                "mcp_servers.automatic_orchestrator.url=\"http://127.0.0.1:4100/mcp\"".into(),
-                "-c".into(),
-                "mcp_servers.automatic_orchestrator.bearer_token_env_var=\"AUTOMATIC_ORCHESTRATOR_TOKEN\"".into(),
-                "-c".into(),
-                "mcp_servers.automatic_orchestrator.default_tools_approval_mode=\"approve\"".into(),
-            ]
-        );
-        assert_eq!(spec.extra_env.len(), 1);
-    }
-
-    #[test]
-    fn only_a_plain_local_endpoint_is_accepted() {
-        for url in ["http://example.com:4100/mcp", "http://127.0.0.1:4100/mcp\"x", "https://127.0.0.1:1/mcp"] {
-            let server = ExtraMcpServer { url: url.into(), ..local_server() };
-            assert!(base(AgentKind::Codex).with_extra_mcp_server(AgentKind::Codex, server).is_err(), "{}", url);
+    fn tools() -> ExtraServer {
+        ExtraServer::Http {
+            name: "automatic_orchestrator".into(),
+            url: "http://127.0.0.1:4100/mcp".into(),
+            sse: false,
+            headers: vec![extra_mcp::SecretHeader { name: "Authorization".into(), prefix: "Bearer ".into(), value: "secret-token".into() }],
+            auto_approve: true,
         }
-        let server = ExtraMcpServer { name: "bad name", ..local_server() };
-        assert!(base(AgentKind::Claude).with_extra_mcp_server(AgentKind::Claude, server).is_err());
+    }
+
+    #[test]
+    fn extra_servers_go_on_the_command_line_and_their_secrets_in_the_environment() {
+        for kind in AgentKind::ALL {
+            let spec = base(kind).with_extra_servers(kind, &[tools()]).unwrap();
+            assert!(!spec.args.join(" ").contains("secret-token"), "{:?}: the token is not in argv", kind);
+            assert_eq!(spec.extra_env, vec![("AUTOMATIC_MCP_0".to_string(), EnvValue("secret-token".into()))]);
+            assert!(!format!("{:?}", spec).contains("secret-token"), "Debug hides the token");
+        }
+        let claude = base(AgentKind::Claude).with_extra_servers(AgentKind::Claude, &[tools()]).unwrap();
+        assert!(claude.args.iter().any(|a| a == "--mcp-config"));
+        let codex = base(AgentKind::Codex).with_extra_servers(AgentKind::Codex, &[tools()]).unwrap();
+        assert_eq!(codex.args[0], "app-server");
+        assert!(codex.args.iter().any(|a| a.starts_with("mcp_servers.automatic_orchestrator.url=")));
     }
 
     #[test]

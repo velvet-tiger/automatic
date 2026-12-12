@@ -20,6 +20,7 @@ pub use drift::{
     ProjectProblemsReport, WritableFoldersTargetNotice,
 };
 pub use helpers::{CustomAssetConflict, CustomAssetKind, McpConfigSyncNotes, McpServerNote};
+pub(crate) use helpers::{build_global_selected_servers, load_mcp_server_configs};
 // Contained project reads and writes, shared with the agent writers and the
 // core instruction and rule writers.
 pub(crate) use helpers::{

@@ -6,7 +6,7 @@
  * automatic-meta/general/plans/orchestrators/plan.md.
  */
 import { invoke } from "@tauri-apps/api/core";
-import type { AgentId, SessionSummary } from "./agentSessions";
+import type { AgentId, PermissionMode, SessionSummary } from "./agentSessions";
 
 /** The window event sent when an orchestrator's state changes. Its payload is the orchestrator id. */
 export const ORCHESTRATOR_CHANGED_EVENT = "orchestrator-changed";
@@ -20,7 +20,14 @@ export type OrchestratorPreset = "triage" | "custom";
 export interface OrchestratorPolicy {
   limits: { maxLiveWorkers: number; maxStartsPerHour: number };
   startSession: { allow: boolean; projects: string[] };
+  /** Answer questions: in its own sessions, and with `actOnUserSessions` in the user's. */
   answerQuestion: { allow: boolean };
+  /** Send messages to the sessions it started. */
+  sendMessage: { allow: boolean };
+  /** Answer the open question of sessions it did not start. Nothing else. */
+  actOnUserSessions: { allow: boolean };
+  /** The mode its sessions start in. Never "allowAll". */
+  workerPermissionMode: PermissionMode;
 }
 
 /** What the user chooses when creating or editing an orchestrator. */
@@ -33,6 +40,8 @@ export interface OrchestratorDraft {
   model: string | null;
   effort: string | null;
   policy: OrchestratorPolicy;
+  /** Library MCP servers each run gets, such as a task manager's. */
+  mcpServers: string[];
 }
 
 /** A saved orchestrator. */
@@ -51,6 +60,8 @@ export interface OrchestratorSummary extends Orchestrator {
   workers: { working: number; waiting: number; question: number; held: number };
   /** Items waiting on the user, plus one when the live run asks the user. */
   needsYou: number;
+  /** The items waiting on the user. */
+  approvals: Approval[];
   /** The live run, if any. */
   run: SessionSummary | null;
 }
@@ -176,4 +187,36 @@ export const ORCHESTRATOR_NAME_MAX = 80;
 /** The names of the user's project groups, for the scope picker. */
 export async function listGroupNames(): Promise<string[]> {
   return (await invoke<string[] | undefined>("list_groups")) ?? [];
+}
+
+/** The MCP servers a new orchestrator for `scope` starts with. */
+export async function scopeMcpServers(scope: OrchestratorScope): Promise<string[]> {
+  return (await invoke<string[] | undefined>("orchestrator_scope_mcp_servers", { scope })) ?? [];
+}
+
+/** The library's MCP server names, for the picker. */
+export async function listLibraryMcpServers(): Promise<string[]> {
+  return (await invoke<string[] | undefined>("list_mcp_server_configs")) ?? [];
+}
+
+/**
+ * Tell the backend which session the user has open in a focused window, or
+ * none. An orchestrator does not answer or message that session.
+ */
+export function setFocusedSession(sessionId: string | null): Promise<void> {
+  return invoke<void>("orchestrator_set_focused_session", { sessionId });
+}
+
+/** One item waiting on the user, from an orchestrator, for the Needs you group. */
+export interface OrchestratorNeed {
+  orchestratorId: string;
+  orchestratorName: string;
+  approval: Approval;
+}
+
+/** The waiting items of `list`, for the session list's Needs you group. Paused orchestrators are left out. */
+export function orchestratorNeeds(list: OrchestratorSummary[]): OrchestratorNeed[] {
+  return list
+    .filter((o) => !o.paused)
+    .flatMap((o) => (o.approvals ?? []).map((approval) => ({ orchestratorId: o.id, orchestratorName: o.name, approval })));
 }

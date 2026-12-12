@@ -3,9 +3,9 @@
  * badge for what needs the user, a "via" tag on the sessions they started,
  * and only those in scope when a project is open.
  */
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
+import { invokeMock, mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import { AgentSessionsProvider, useAgentSessions } from "./AgentSessionsProvider";
 import SessionList from "./SessionList";
 import type { AgentSetup, SessionSummary } from "../../../lib/agentSessions";
@@ -41,6 +41,9 @@ const orchestrator = (over: Partial<OrchestratorSummary>): OrchestratorSummary =
     limits: { maxLiveWorkers: 4, maxStartsPerHour: 6 },
     startSession: { allow: false, projects: [] },
     answerQuestion: { allow: true },
+    sendMessage: { allow: false },
+    actOnUserSessions: { allow: true },
+    workerPermissionMode: "ask",
   },
   paused: false,
   createdAt: "2026-12-12T00:00:00Z",
@@ -48,14 +51,17 @@ const orchestrator = (over: Partial<OrchestratorSummary>): OrchestratorSummary =
   scopeName: "App",
   workers: { working: 3, waiting: 0, question: 0, held: 0 },
   needsYou: 1,
+  approvals: [],
+  mcpServers: [],
   run: null,
   ...over,
 });
 
 /** Shows which pane the provider would show, so a test can see a click land. */
 function Pane() {
-  const { creatingOrchestrator, orchestratorId } = useAgentSessions();
-  return <p data-testid="pane">{creatingOrchestrator ? "new" : (orchestratorId ?? "none")}</p>;
+  const { creatingOrchestrator, orchestratorId, orchestratorItem } = useAgentSessions();
+  const shown = creatingOrchestrator ? "new" : (orchestratorId ?? "none");
+  return <p data-testid="pane">{orchestratorItem ? `${shown}/${orchestratorItem}` : shown}</p>;
 }
 
 function renderList(list: OrchestratorSummary[], project: string | null = null) {
@@ -117,6 +123,29 @@ describe("OrchestratorList", () => {
     );
     expect(await screen.findByText("Docs helper")).toBeTruthy();
     expect(screen.queryByText("Question helper")).toBeNull();
+  });
+
+  it("puts what an orchestrator waits on in the Needs you group, and opens it there", async () => {
+    const approval = { key: "deploy", summary: "A deploy needs you", detail: null, sessionId: null, since: "t", updatedAt: "t" };
+    const { container } = renderList([orchestrator({ approvals: [approval] })]);
+    const item = await screen.findByText("A deploy needs you");
+    const group = item.closest("div")?.parentElement?.closest("div");
+    expect(group?.querySelector("p")?.textContent).toBe("Needs you");
+    expect(container.querySelectorAll("[data-orchestrator-need]")).toHaveLength(1);
+    fireEvent.click(item);
+    expect(screen.getByTestId("pane").textContent).toBe("orch-1/deploy");
+  });
+
+  it("tells the backend which session is open while the window has focus", async () => {
+    renderList([orchestrator({})]);
+    fireEvent.click(await screen.findByText("Fix the build"));
+    const calls = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "orchestrator_set_focused_session").map(([, a]) => a);
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    fireEvent.focus(window);
+    await waitFor(() => expect(calls()).toContainEqual({ sessionId: worker.id }));
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    fireEvent.blur(window);
+    await waitFor(() => expect(calls()[calls().length - 1]).toEqual({ sessionId: null }));
   });
 
   it("invites the user to make one when there are none", async () => {

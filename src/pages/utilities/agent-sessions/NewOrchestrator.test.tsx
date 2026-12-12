@@ -12,10 +12,13 @@ import type { OrchestratorPreset } from "../../../lib/orchestrators";
 
 const ready: AgentSetup = { agent: "claude", label: "Claude Code", state: "ready", version: "1.0.0", message: null, fix: null };
 
-const policy = (allowStart: boolean) => ({
+const policy = (custom: boolean) => ({
   limits: { maxLiveWorkers: 4, maxStartsPerHour: 6 },
-  startSession: { allow: allowStart, projects: [] },
+  startSession: { allow: custom, projects: [] },
   answerQuestion: { allow: true },
+  sendMessage: { allow: custom },
+  actOnUserSessions: { allow: !custom },
+  workerPermissionMode: "acceptEdits",
 });
 
 function renderForm() {
@@ -25,6 +28,9 @@ function renderForm() {
     agent_session_models: [],
     get_project_summaries: [{ name: "App", local_key: "key-app", directory: "/work/app" }],
     list_groups: ["Team"],
+    list_mcp_server_configs: ["linear", "github"],
+    orchestrator_scope_mcp_servers: (args: InvokeArgs) =>
+      (args?.scope as { kind: string }).kind === "project" ? ["github"] : [],
     orchestrator_preset: (args: InvokeArgs) =>
       (args?.preset as OrchestratorPreset) === "triage"
         ? { playbook: "You are a triage orchestrator.", policy: policy(false) }
@@ -69,6 +75,31 @@ describe("NewOrchestrator", () => {
       playbook: "Answer only database questions.",
       agent: "claude",
       policy: policy(false),
+      // The project's own MCP servers are the default.
+      mcpServers: ["github"],
+    });
+  });
+
+  it("offers every worker mode but Allow all, and sends the rules the user set", async () => {
+    renderForm();
+    await screen.findByLabelText("Playbook instructions");
+    await waitFor(() => expect((screen.getByLabelText("Answer questions in sessions you started yourself") as HTMLInputElement).checked).toBe(true));
+    expect((screen.getByLabelText("Send messages to the sessions it started") as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Permission mode for its sessions" }));
+    const modes = (await screen.findAllByRole("option")).map((o) => o.textContent);
+    expect(modes).not.toContain("Allow all");
+    expect(modes).toContain("Plan");
+    fireEvent.click(screen.getByRole("option", { name: "Plan" }));
+    fireEvent.click(screen.getByLabelText("Send messages to the sessions it started"));
+    fireEvent.click(screen.getByLabelText("Answer questions in sessions you started yourself"));
+
+    fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Helper" } });
+    fireEvent.click(screen.getByRole("button", { name: "Project" }));
+    fireEvent.click(await screen.findByRole("option", { name: "App" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create orchestrator" }));
+    await waitFor(() => expect(draftSent()).toBeTruthy());
+    expect(draftSent()).toMatchObject({
+      policy: { sendMessage: { allow: true }, actOnUserSessions: { allow: false }, workerPermissionMode: "plan" },
     });
   });
 

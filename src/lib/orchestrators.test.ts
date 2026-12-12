@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { orchestratorSummaryLine, orchestratorsForView, type OrchestratorSummary } from "./orchestrators";
+import { orchestratorNeeds, orchestratorSummaryLine, orchestratorsForView, type OrchestratorSummary } from "./orchestrators";
 
 const base = {
   id: "o",
@@ -14,6 +14,9 @@ const base = {
     limits: { maxLiveWorkers: 4, maxStartsPerHour: 6 },
     startSession: { allow: false, projects: [] },
     answerQuestion: { allow: true },
+    sendMessage: { allow: false },
+    actOnUserSessions: { allow: true },
+    workerPermissionMode: "ask",
   },
   paused: false,
   createdAt: "t",
@@ -21,6 +24,8 @@ const base = {
   scopeName: "A",
   workers: { working: 0, waiting: 0, question: 0, held: 0 },
   needsYou: 0,
+  approvals: [],
+  mcpServers: [],
   run: null,
 } satisfies OrchestratorSummary;
 
@@ -47,5 +52,16 @@ describe("orchestratorsForView", () => {
     expect(orchestratorsForView(list, "b", null).map((o) => o.id)).toEqual(["g"]);
     expect(orchestratorsForView(list, null, new Set(["c"])).map((o) => o.id)).toEqual(["c"]);
     expect(orchestratorsForView(list, null, null)).toHaveLength(3);
+  });
+});
+
+describe("orchestratorNeeds", () => {
+  it("lists each waiting item with its orchestrator, leaving paused ones out", () => {
+    const approval = { key: "k", summary: "A deploy needs you", detail: null, sessionId: null, since: "t", updatedAt: "t" };
+    const needs = orchestratorNeeds([
+      { ...base, approvals: [approval] },
+      { ...base, id: "p", paused: true, approvals: [approval] },
+    ]);
+    expect(needs).toEqual([{ orchestratorId: "o", orchestratorName: "Helper", approval }]);
   });
 });

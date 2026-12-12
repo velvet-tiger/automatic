@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::agent_sessions::choice::ModelChoice;
+use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::AgentKind;
 
 /// The longest orchestrator name, in characters.
@@ -60,10 +61,11 @@ pub struct StartPolicy {
     pub projects: Vec<String>,
 }
 
-/// Whether the orchestrator may answer worker questions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// One rule that allows or refuses a kind of action. A rule missing from a
+/// saved record refuses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AnswerPolicy {
+pub struct Rule {
     pub allow: bool,
 }
 
@@ -74,25 +76,47 @@ pub struct AnswerPolicy {
 pub struct Policy {
     pub limits: Limits,
     pub start_session: StartPolicy,
-    pub answer_question: AnswerPolicy,
+    /// Answer questions, in its own workers and, with
+    /// `act_on_user_sessions`, in the user's sessions.
+    pub answer_question: Rule,
+    /// Send messages to the workers it started.
+    #[serde(default)]
+    pub send_message: Rule,
+    /// Act on sessions it did not start. Even then it may only answer
+    /// their open question; it never messages or holds them.
+    #[serde(default)]
+    pub act_on_user_sessions: Rule,
+    /// The permission mode its workers start in. Never Allow all.
+    #[serde(default)]
+    pub worker_permission_mode: PermissionMode,
 }
 
 impl Policy {
-    /// The policy a new orchestrator gets from `preset`. Triage answers
-    /// questions only. Custom starts with every action allowed.
-    pub fn for_preset(preset: Preset) -> Self {
+    /// The policy a new orchestrator gets from `preset`, with its workers
+    /// starting in `worker_mode`. Triage answers questions, in the user's
+    /// sessions too, and does nothing else. Custom starts and messages its
+    /// own workers and leaves the user's sessions alone.
+    pub fn for_preset(preset: Preset, worker_mode: PermissionMode) -> Self {
+        let custom = preset == Preset::Custom;
         Self {
             limits: Limits { max_live_workers: 4, max_starts_per_hour: 6 },
-            start_session: StartPolicy { allow: preset == Preset::Custom, projects: Vec::new() },
-            answer_question: AnswerPolicy { allow: true },
+            start_session: StartPolicy { allow: custom, projects: Vec::new() },
+            answer_question: Rule { allow: true },
+            send_message: Rule { allow: custom },
+            act_on_user_sessions: Rule { allow: !custom },
+            worker_permission_mode: worker_mode,
         }
     }
 
-    /// Refuse a limit of zero: it would make every start fail and look like
-    /// a broken orchestrator.
+    /// Refuse a limit of zero, which would make every start fail and look
+    /// like a broken orchestrator, and Allow all for workers, which would
+    /// let an orchestrator act with no approvals at all.
     pub fn check(&self) -> Result<(), String> {
         if self.limits.max_live_workers == 0 || self.limits.max_starts_per_hour == 0 {
             return Err("Each limit must be at least 1".into());
+        }
+        if self.worker_permission_mode == PermissionMode::AllowAll {
+            return Err("Sessions an orchestrator starts cannot use Allow all".into());
         }
         Ok(())
     }
@@ -133,6 +157,9 @@ pub struct Orchestrator {
     #[serde(default)]
     pub effort: Option<String>,
     pub policy: Policy,
+    /// Library MCP servers each run gets, by name, such as a task manager's.
+    #[serde(default)]
+    pub mcp_servers: Vec<String>,
     /// Pause stops the live run, starts no new one and holds the workers
     /// this orchestrator started.
     #[serde(default)]
@@ -155,6 +182,8 @@ pub struct OrchestratorDraft {
     #[serde(default)]
     pub effort: Option<String>,
     pub policy: Policy,
+    #[serde(default)]
+    pub mcp_servers: Vec<String>,
 }
 
 impl Orchestrator {
@@ -170,6 +199,7 @@ impl Orchestrator {
             model: None,
             effort: None,
             policy: draft.policy.clone(),
+            mcp_servers: Vec::new(),
             paused: false,
             created_at: now.to_string(),
         };
@@ -185,7 +215,9 @@ impl Orchestrator {
         let choice = ModelChoice { model: draft.model.clone(), effort: draft.effort.clone() };
         choice.check(draft.agent)?;
         draft.policy.check()?;
+        let mcp_servers = checked_server_names(draft.mcp_servers.clone())?;
         Ok(Self {
+            mcp_servers,
             name,
             playbook,
             scope: draft.scope,
@@ -217,6 +249,21 @@ pub fn checked_name(raw: &str) -> Result<String, String> {
         return Err(format!("An orchestrator name can be at most {} characters", NAME_CHARS));
     }
     Ok(name.to_string())
+}
+
+/// MCP server names, without repeats, each one a plain library name.
+fn checked_server_names(names: Vec<String>) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in names {
+        let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        if !plain || name == super::TOOLS_SERVER {
+            return Err(format!("'{}' cannot be an orchestrator's MCP server", name));
+        }
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    Ok(out)
 }
 
 fn checked_playbook(raw: &str) -> Result<String, String> {
@@ -344,7 +391,8 @@ mod tests {
             agent: AgentKind::Claude,
             model: Some("opus".into()),
             effort: None,
-            policy: Policy::for_preset(Preset::Triage),
+            policy: Policy::for_preset(Preset::Triage, PermissionMode::Ask),
+            mcp_servers: vec!["linear".into(), "linear".into()],
         }
     }
 
@@ -355,6 +403,9 @@ mod tests {
         assert!(!o.paused);
         assert!(!o.policy.start_session.allow, "Triage starts no workers by default");
         assert!(o.policy.answer_question.allow);
+        assert!(!o.policy.send_message.allow, "Triage sends no messages");
+        assert!(o.policy.act_on_user_sessions.allow, "Triage answers the user's sessions");
+        assert_eq!(o.mcp_servers, vec!["linear".to_string()]);
     }
 
     #[test]
@@ -363,9 +414,16 @@ mod tests {
         assert!(Orchestrator::create(ID, bad_name, "t0").is_err());
         let bad_model = OrchestratorDraft { model: Some("--dangerously-skip-permissions".into()), ..draft() };
         assert!(Orchestrator::create(ID, bad_model, "t0").is_err());
-        let mut policy = Policy::for_preset(Preset::Custom);
+        let mut policy = Policy::for_preset(Preset::Custom, PermissionMode::Ask);
         policy.limits.max_live_workers = 0;
         assert!(Orchestrator::create(ID, OrchestratorDraft { policy, ..draft() }, "t0").is_err());
+        let allow_all = Policy::for_preset(Preset::Custom, PermissionMode::AllowAll);
+        let err = Orchestrator::create(ID, OrchestratorDraft { policy: allow_all, ..draft() }, "t0").unwrap_err();
+        assert!(err.contains("Allow all"), "{}", err);
+        for bad in ["bad name", "automatic_orchestrator", "a.b"] {
+            let servers = OrchestratorDraft { mcp_servers: vec![bad.into()], ..draft() };
+            assert!(Orchestrator::create(ID, servers, "t0").is_err(), "{}", bad);
+        }
         let no_scope = OrchestratorDraft { scope: Scope::Group { name: "".into() }, ..draft() };
         assert!(Orchestrator::create(ID, no_scope, "t0").is_err());
     }
@@ -398,6 +456,17 @@ mod tests {
     fn ids_cannot_name_a_folder_outside_the_store() {
         let store = OrchestratorStore::at(PathBuf::from("/tmp/x"));
         assert!(store.folder("../../etc").is_err());
+    }
+
+    #[test]
+    fn a_record_saved_before_the_newer_rules_loads_refusing_them() {
+        let json = r#"{"id":"x","name":"n","scope":{"kind":"project","key":"p"},"playbook":"p","preset":"custom",
+            "agent":"claude","policy":{"limits":{"maxLiveWorkers":1,"maxStartsPerHour":1},
+            "startSession":{"allow":true},"answerQuestion":{"allow":true}},"createdAt":"t"}"#;
+        let o: Orchestrator = serde_json::from_str(json).unwrap();
+        assert!(!o.policy.send_message.allow && !o.policy.act_on_user_sessions.allow);
+        assert_eq!(o.policy.worker_permission_mode, PermissionMode::Ask);
+        assert!(o.mcp_servers.is_empty());
     }
 
     #[test]

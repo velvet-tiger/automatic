@@ -13,6 +13,7 @@ use serde::Serialize;
 use crate::agent_sessions::activity::SessionActivity;
 use crate::agent_sessions::choice::ModelChoice;
 use crate::agent_sessions::events::{Answers, SessionEvent};
+use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::AgentKind;
 
 use super::record::{Orchestrator, Scope};
@@ -51,6 +52,8 @@ pub struct WorkerInfo {
     pub branch: Option<String>,
     /// RFC 3339.
     pub updated_at: String,
+    /// The permission mode it runs in now.
+    pub permission_mode: PermissionMode,
 }
 
 /// A worker an orchestrator asked for.
@@ -62,6 +65,8 @@ pub struct WorkerStart {
     pub prompt: String,
     pub agent: AgentKind,
     pub choice: ModelChoice,
+    /// The permission mode it starts in, from the policy. Never Allow all.
+    pub mode: PermissionMode,
     /// Start in a new worktree of the project instead of its folder.
     pub worktree: bool,
     pub orchestrator_id: String,
@@ -115,6 +120,9 @@ pub trait SessionControl: Send + Sync {
     fn send(&self, session_id: String, text: String) -> Pending<'_, ()>;
     /// Answer an open question in a running worker.
     fn answer(&self, session_id: &str, request_id: &str, answers: Answers) -> Result<(), String>;
+    /// Whether the user has `session_id` open in a focused window now. An
+    /// orchestrator does not answer or message a session the user is in.
+    fn user_is_viewing(&self, session_id: &str) -> bool;
     /// Record `event` in a running worker's transcript, for provenance.
     fn notice(&self, session_id: &str, event: SessionEvent);
     /// End a worker if it runs and put it on hold.

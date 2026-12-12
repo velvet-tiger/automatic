@@ -2,6 +2,8 @@
 //! decides what it is allowed to do. Each check is pure and returns the rule
 //! that refused, so the tool can say which rule it was and log it.
 
+use crate::agent_sessions::mode::PermissionMode;
+
 use super::record::Policy;
 
 /// Why a policy refused an action.
@@ -36,6 +38,15 @@ pub struct StartLoad {
     pub starts_last_hour: usize,
 }
 
+/// The session an acting tool would act on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Target {
+    /// This orchestrator started the session.
+    pub started_by_me: bool,
+    /// The session's permission mode now.
+    pub mode: PermissionMode,
+}
+
 /// Whether the orchestrator may start a worker in `project` (a key already
 /// checked to be in its scope), given its current `load`.
 pub fn check_start(policy: &Policy, project: &str, load: StartLoad) -> Result<(), Refusal> {
@@ -64,12 +75,57 @@ pub fn check_start(policy: &Policy, project: &str, load: StartLoad) -> Result<()
     Ok(())
 }
 
-/// Whether the orchestrator may answer worker questions.
-pub fn check_answer(policy: &Policy) -> Result<(), Refusal> {
+/// A session whose agent acts with no approvals is never acted on: an
+/// orchestrator's message or answer would run unchecked there.
+fn check_target_mode(target: Target) -> Result<(), Refusal> {
+    if target.mode == PermissionMode::AllowAll {
+        return Err(Refusal::new(
+            "session.permission_mode",
+            "That session runs in Allow all, so an orchestrator may not act on it.",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether the orchestrator may answer a question in `target`.
+pub fn check_answer(policy: &Policy, target: Target) -> Result<(), Refusal> {
     if !policy.answer_question.allow {
         return Err(Refusal::new("answer_question.allow", "This orchestrator may not answer questions."));
     }
-    Ok(())
+    if !target.started_by_me && !policy.act_on_user_sessions.allow {
+        return Err(Refusal::new(
+            "act_on_user_sessions.allow",
+            "This orchestrator may act only on sessions it started.",
+        ));
+    }
+    check_target_mode(target)
+}
+
+/// Whether the orchestrator may send a message to `target`. Messages go
+/// only to sessions it started, whatever `act_on_user_sessions` says.
+pub fn check_send(policy: &Policy, target: Target) -> Result<(), Refusal> {
+    if !policy.send_message.allow {
+        return Err(Refusal::new("send_message.allow", "This orchestrator may not send messages."));
+    }
+    if !target.started_by_me {
+        return Err(Refusal::new(
+            "act_on_user_sessions",
+            "An orchestrator may send messages only to sessions it started.",
+        ));
+    }
+    check_target_mode(target)
+}
+
+/// Whether the orchestrator may change `target`'s state (hold, resume,
+/// archive, merge). Only its own workers, never the user's sessions.
+pub fn check_control(target: Target) -> Result<(), Refusal> {
+    if !target.started_by_me {
+        return Err(Refusal::new(
+            "act_on_user_sessions",
+            "An orchestrator may change only sessions it started.",
+        ));
+    }
+    check_target_mode(target)
 }
 
 #[cfg(test)]
@@ -78,17 +134,51 @@ mod tests {
     use crate::orchestrators::record::Preset;
 
     const IDLE: StartLoad = StartLoad { live_workers: 0, starts_last_hour: 0 };
+    const MINE: Target = Target { started_by_me: true, mode: PermissionMode::Ask };
+    const USERS: Target = Target { started_by_me: false, mode: PermissionMode::Ask };
+
+    fn preset(p: Preset) -> Policy {
+        Policy::for_preset(p, PermissionMode::Ask)
+    }
 
     #[test]
-    fn triage_may_answer_but_not_start() {
-        let policy = Policy::for_preset(Preset::Triage);
-        assert!(check_answer(&policy).is_ok());
+    fn triage_may_answer_anywhere_but_not_start_or_send() {
+        let policy = preset(Preset::Triage);
+        assert!(check_answer(&policy, MINE).is_ok());
+        assert!(check_answer(&policy, USERS).is_ok());
         assert_eq!(check_start(&policy, "p", IDLE).unwrap_err().rule, "start_session.allow");
+        assert_eq!(check_send(&policy, MINE).unwrap_err().rule, "send_message.allow");
+    }
+
+    #[test]
+    fn without_user_sessions_only_its_own_workers_are_reached() {
+        let policy = preset(Preset::Custom);
+        assert!(check_send(&policy, MINE).is_ok());
+        assert_eq!(check_answer(&policy, USERS).unwrap_err().rule, "act_on_user_sessions.allow");
+        assert!(check_answer(&policy, MINE).is_ok());
+    }
+
+    #[test]
+    fn user_sessions_never_get_messages_or_state_changes() {
+        let mut policy = preset(Preset::Custom);
+        policy.act_on_user_sessions.allow = true;
+        assert_eq!(check_send(&policy, USERS).unwrap_err().rule, "act_on_user_sessions");
+        assert_eq!(check_control(USERS).unwrap_err().rule, "act_on_user_sessions");
+        assert!(check_control(MINE).is_ok());
+    }
+
+    #[test]
+    fn sessions_in_allow_all_are_never_acted_on() {
+        let policy = preset(Preset::Custom);
+        let bypass = Target { started_by_me: true, mode: PermissionMode::AllowAll };
+        for refusal in [check_send(&policy, bypass), check_answer(&policy, bypass), check_control(bypass)] {
+            assert_eq!(refusal.unwrap_err().rule, "session.permission_mode");
+        }
     }
 
     #[test]
     fn starts_are_limited_by_project_and_load() {
-        let mut policy = Policy::for_preset(Preset::Custom);
+        let mut policy = preset(Preset::Custom);
         assert!(check_start(&policy, "p", IDLE).is_ok());
         policy.start_session.projects = vec!["q".into()];
         assert_eq!(check_start(&policy, "p", IDLE).unwrap_err().rule, "start_session.projects");
@@ -104,8 +194,8 @@ mod tests {
 
     #[test]
     fn answers_can_be_turned_off() {
-        let mut policy = Policy::for_preset(Preset::Triage);
+        let mut policy = preset(Preset::Triage);
         policy.answer_question.allow = false;
-        assert_eq!(check_answer(&policy).unwrap_err().rule, "answer_question.allow");
+        assert_eq!(check_answer(&policy, MINE).unwrap_err().rule, "answer_question.allow");
     }
 }

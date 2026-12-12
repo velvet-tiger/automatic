@@ -61,7 +61,7 @@ export default function OrchestratorView({
   /** The chat pane for the live run, or null while its feed loads. */
   runPanel: (run: SessionSummary) => ReactNode;
 }) {
-  const { orchestrators, refreshOrchestrators, showNew, projectName, open } = useAgentSessions();
+  const { orchestrators, refreshOrchestrators, showNew, projectName, open, orchestratorItem } = useAgentSessions();
   const orchestrator = orchestrators.find((o) => o.id === id) ?? null;
   const [ledger, setLedger] = useState<Ledger | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -189,6 +189,7 @@ export default function OrchestratorView({
         </div>
         <LedgerPanel
           ledger={ledger}
+          highlight={orchestratorItem}
           projectName={projectName}
           onOpenSession={(sessionId) => void open(sessionId)}
           onDismiss={(key) => act(() => dismissApproval(id, key))}
@@ -275,11 +276,14 @@ function IdleRun({ paused, onSend }: { paused: boolean; onSend: (text: string) =
 /** The ledger beside the chat: needs you, work, notes and recent decisions. */
 export function LedgerPanel({
   ledger,
+  highlight = null,
   projectName,
   onOpenSession,
   onDismiss,
 }: {
   ledger: Ledger | null;
+  /** The key of the waiting item to pick out, such as one opened from the session list. */
+  highlight?: string | null;
   projectName: (key: string) => string;
   onOpenSession: (sessionId: string) => void;
   onDismiss: (key: string) => void;
@@ -297,7 +301,14 @@ export function LedgerPanel({
           <Empty>Nothing waits on you.</Empty>
         ) : (
           ledger?.approvals.map((a) => (
-            <li key={a.key} className="flex items-start gap-1.5">
+            <li
+              key={a.key}
+              data-highlighted={a.key === highlight ? "true" : undefined}
+              ref={(el) => {
+                if (el && a.key === highlight) el.scrollIntoView?.({ block: "nearest" });
+              }}
+              className={`flex items-start gap-1.5 rounded ${a.key === highlight ? "ring-1 ring-warning/60 bg-warning/10 -mx-1 px-1" : ""}`}
+            >
               <span className="flex-1 min-w-0">
                 <span className="block text-text-base">{a.summary}</span>
                 {a.detail && <span className="block text-text-muted">{a.detail}</span>}

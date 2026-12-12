@@ -21,6 +21,7 @@ pub mod policy;
 pub mod record;
 pub mod runs;
 pub mod tools;
+pub mod untrusted;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -30,7 +31,8 @@ use tokio::sync::mpsc;
 
 use crate::agent_sessions::choice::ModelChoice;
 use crate::agent_sessions::events::SessionEvent;
-use crate::agent_sessions::launch::{self, ExtraMcpServer, LaunchSpec};
+use crate::agent_sessions::extra_mcp::{self, ExtraServer, SecretHeader};
+use crate::agent_sessions::launch::{self, LaunchSpec};
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::registry::EventSink;
 use crate::agent_sessions::AgentKind;
@@ -44,8 +46,6 @@ use tools::Toolbox;
 
 /// The MCP server name runs see the orchestrator tools under.
 pub const TOOLS_SERVER: &str = "automatic_orchestrator";
-/// The environment variable a run's token is passed in.
-pub const TOKEN_ENV: &str = "AUTOMATIC_ORCHESTRATOR_TOKEN";
 
 /// The launch for a run in `folder`, with the orchestrator tools on
 /// `access`. Blocks.
@@ -56,11 +56,17 @@ pub const TOKEN_ENV: &str = "AUTOMATIC_ORCHESTRATOR_TOKEN";
 /// must be an orchestrator run folder Automatic made, and hold no agent
 /// settings of any kind. The run asks before any tool other than the
 /// orchestrator tools.
+///
+/// The run also gets the library MCP servers named in `mcp_servers`, as a
+/// project sync would write them (OAuth servers become `mcp-proxy` stubs),
+/// with every secret in the run's environment, never on its command line
+/// and never in a file.
 pub fn run_launch_spec(
     kind: AgentKind,
     folder: &Path,
     choice: &ModelChoice,
     access: &control::RunAccess,
+    mcp_servers: &[String],
 ) -> Result<LaunchSpec, String> {
     let root = OrchestratorStore::default_location()?;
     let id = folder
@@ -79,9 +85,41 @@ pub fn run_launch_spec(
             folder.display()
         ));
     }
+    let mut servers = vec![tools_server(access)];
+    servers.extend(library_servers(mcp_servers)?);
     let program = crate::agent_sessions::setup::ready_program(kind)?;
-    let server = ExtraMcpServer { name: TOOLS_SERVER, url: access.url.clone(), token_env: TOKEN_ENV, token: access.token.clone() };
-    launch::launch_spec(kind, program, folder, None, choice, PermissionMode::Ask)?.with_extra_mcp_server(kind, server)
+    launch::launch_spec(kind, program, folder, None, choice, PermissionMode::Ask)?.with_extra_servers(kind, &servers)
+}
+
+/// The orchestrator tools on `access`, allowed without asking.
+fn tools_server(access: &control::RunAccess) -> ExtraServer {
+    ExtraServer::Http {
+        name: TOOLS_SERVER.into(),
+        url: access.url.clone(),
+        sse: false,
+        headers: vec![SecretHeader { name: "Authorization".into(), prefix: "Bearer ".into(), value: access.token.clone() }],
+        auto_approve: true,
+    }
+}
+
+/// The library servers `names`, as sync builds them. Refuses a name that
+/// is not in the library, or that sync would leave out (blocked, or kept
+/// for one project), so a run never starts without a server it was given.
+fn library_servers(names: &[String]) -> Result<Vec<ExtraServer>, String> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let configs = crate::sync::load_mcp_server_configs(names)?;
+    let built = crate::sync::build_global_selected_servers(names, &configs)?;
+    names
+        .iter()
+        .map(|name| {
+            let config = built.get(name).ok_or_else(|| {
+                format!("The MCP server '{}' is not in the library, or cannot be used outside its project", name)
+            })?;
+            extra_mcp::from_library_config(name, config)
+        })
+        .collect()
 }
 
 /// Hears that an orchestrator's state changed, by orchestrator id, so the
@@ -149,6 +187,8 @@ pub struct Hub {
     /// Each live session's event sink, so an orchestrator can record a
     /// provenance notice in a worker's transcript.
     sinks: Mutex<HashMap<String, EventSink>>,
+    /// The session the user has open, as the GUI last reported it.
+    focused: Mutex<Option<String>>,
 }
 
 impl Hub {
@@ -189,6 +229,16 @@ impl Hub {
         let running = Arc::new(Running { records, ledgers, control, endpoint, inputs, on_change });
         *self.running.lock().unwrap() = Some(Arc::clone(&running));
         Ok(running)
+    }
+
+    /// Remember the session the user has open, or none.
+    pub fn set_focused(&self, session_id: Option<String>) {
+        *self.focused.lock().unwrap() = session_id;
+    }
+
+    /// Whether the GUI last reported `session_id` as the open session.
+    pub fn is_focused(&self, session_id: &str) -> bool {
+        self.focused.lock().unwrap().as_deref() == Some(session_id)
     }
 
     /// Keep `sink` for session `id` while it runs.
