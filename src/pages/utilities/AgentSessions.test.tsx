@@ -963,6 +963,64 @@ describe("AgentSessions attachments", () => {
     expect(callsTo("agent_session_prompt")[1][1]).toEqual({ sessionId: SESSION_ID, text: "Look", attachments: ["/Users/me/big.png"] });
   });
 
+  it("compacts the conversation on /compact instead of sending it", async () => {
+    mockInvoke(
+      routes({
+        agent_session_list: [running],
+        agent_session_transcript: [],
+        agent_session_compact: "sent",
+        agent_session_prompt: "sent",
+      }),
+    );
+    render(page());
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    await screen.findByRole("textbox", { name: "Message" });
+
+    typeAndSend(" /compact ");
+    await waitFor(() => expect(callsTo("agent_session_compact")).toHaveLength(1));
+    expect(callsTo("agent_session_compact")[0][1]).toEqual({ sessionId: SESSION_ID });
+    expect(callsTo("agent_session_prompt")).toHaveLength(0);
+
+    // Claude Code takes instructions after the command, so it is sent.
+    typeAndSend("/compact keep the test plan");
+    await waitFor(() => expect(callsTo("agent_session_prompt")).toHaveLength(1));
+    expect(callsTo("agent_session_compact")).toHaveLength(1);
+  });
+
+  it("keeps /compact with instructions out of a Codex session", async () => {
+    mockInvoke(
+      routes({
+        agent_session_list: [{ ...running, agent: "codex" }],
+        agent_session_transcript: [],
+        agent_session_prompt: "sent",
+      }),
+    );
+    render(page());
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    await screen.findByRole("textbox", { name: "Message" });
+
+    typeAndSend("/compact keep the test plan");
+    expect(await screen.findByText(/Codex cannot take instructions for a compaction/)).toBeTruthy();
+    expect(callsTo("agent_session_prompt")).toHaveLength(0);
+    const box = screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+    await waitFor(() => expect(box.value).toBe("/compact keep the test plan"));
+  });
+
+  it("compacts from the sidebar's Compact now button", async () => {
+    localStorage.setItem("automatic.agentSessions.detailsSidebarOpen", "true");
+    mockInvoke(
+      routes({
+        agent_session_list: [running],
+        agent_session_transcript: [],
+        agent_session_compact: "sent",
+      }),
+    );
+    render(page());
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Compact now" }));
+    await waitFor(() => expect(callsTo("agent_session_compact")).toHaveLength(1));
+  });
+
   it("lists attached file names under the message", async () => {
     mockInvoke(
       routes({

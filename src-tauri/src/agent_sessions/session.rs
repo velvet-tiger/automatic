@@ -60,6 +60,10 @@ pub trait AgentProtocol: Send {
     /// with [`SessionEvent::ChoiceChanged`] once it takes effect. Refuses a
     /// value [`ModelChoice::check`] would refuse.
     fn set_choice(&mut self, choice: ModelChoice) -> Result<Step, String>;
+    /// The user asked to compact the conversation. Refused while a turn
+    /// runs. The protocol reports the result with
+    /// [`SessionEvent::Compacted`].
+    fn compact(&mut self) -> Result<Step, String>;
     /// The CLI sent a message.
     fn on_message(&mut self, message: &Value) -> Step;
     /// Why the session must end now, if it must. Checked after every step,
@@ -95,6 +99,9 @@ pub enum SessionCommand {
     },
     SetMode(PermissionMode),
     SetChoice(ModelChoice),
+    /// Compact the conversation. With `reply` set, the result goes back on
+    /// it, as for [`SessionCommand::Prompt`].
+    Compact { reply: Option<PromptReply> },
     /// Close the CLI's input and end the session loop.
     Stop,
 }
@@ -135,18 +142,39 @@ fn finish_prompt(
         }
         Err(message) => {
             attachments::remove_copies(attachments);
-            match reply {
-                Some(reply) => match reply.send(Err(message)) {
-                    Ok(()) => Ok(Step::default()),
-                    // The caller stopped waiting and told the user the
-                    // message may still arrive, so show the refusal in the
-                    // session instead.
-                    Err(Err(message)) => Ok(Step::event(SessionEvent::Error { message })),
-                    Err(Ok(())) => Ok(Step::default()),
-                },
-                None => Err(message),
-            }
+            refuse(message, reply)
         }
+    }
+}
+
+/// Finish a compaction the protocol took or refused, as [`finish_prompt`]
+/// does for a message. Nothing is added to the transcript: the protocol
+/// reports the compaction itself.
+fn finish_compact(result: Result<Step, String>, reply: Option<PromptReply>) -> Result<Step, String> {
+    match result {
+        Ok(step) => {
+            if let Some(reply) = reply {
+                // The caller may have stopped waiting; the request is sent anyway.
+                let _ = reply.send(Ok(()));
+            }
+            Ok(step)
+        }
+        Err(message) => refuse(message, reply),
+    }
+}
+
+/// Send a refusal to `reply` when there is one, else return it as an
+/// error, which becomes an error event.
+fn refuse(message: String, reply: Option<PromptReply>) -> Result<Step, String> {
+    match reply {
+        Some(reply) => match reply.send(Err(message)) {
+            Ok(()) => Ok(Step::default()),
+            // The caller stopped waiting and told the user the request may
+            // still go through, so show the refusal in the session instead.
+            Err(Err(message)) => Ok(Step::event(SessionEvent::Error { message })),
+            Err(Ok(())) => Ok(Step::default()),
+        },
+        None => Err(message),
     }
 }
 
@@ -254,6 +282,7 @@ where
                     }
                     Some(SessionCommand::SetMode(mode)) => Ok(protocol.set_mode(mode)),
                     Some(SessionCommand::SetChoice(choice)) => protocol.set_choice(choice),
+                    Some(SessionCommand::Compact { reply }) => finish_compact(protocol.compact(), reply),
                     Some(SessionCommand::Stop) | None => return SessionEnd::Stopped,
                 };
                 let step = step.unwrap_or_else(|message| Step::event(SessionEvent::Error { message }));
@@ -715,5 +744,21 @@ mod tests {
         assert!(matches!(&end, SessionEnd::Failed(reason) if reason.contains("Allow all")), "{:?}", end);
         drop(end);
         cli.await.unwrap();
+    }
+
+    #[test]
+    fn a_taken_compaction_answers_the_caller_and_adds_no_message() {
+        let (reply, mut answer) = oneshot::channel();
+        let step = finish_compact(Ok(Step::event(SessionEvent::TurnStarted)), Some(reply)).unwrap();
+        assert_eq!(step.events, vec![SessionEvent::TurnStarted]);
+        assert_eq!(answer.try_recv().unwrap(), Ok(()));
+    }
+
+    #[test]
+    fn a_refused_compaction_goes_to_the_caller() {
+        let (reply, mut answer) = oneshot::channel();
+        let step = finish_compact(Err("Busy".into()), Some(reply)).unwrap();
+        assert!(step.events.is_empty());
+        assert_eq!(answer.try_recv().unwrap(), Err("Busy".to_string()));
     }
 }

@@ -94,8 +94,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use super::events::{
-    capped_detail, check_answers, question_answered, Answers, PermissionOption, Question, QuestionOption, SessionEvent,
-    SubagentChange, SubagentStatus, ToolStatus, TurnStop,
+    capped_detail, check_answers, question_answered, Answers, CompactTrigger, PermissionOption, Question, QuestionOption,
+    SessionEvent, SubagentChange, SubagentStatus, ToolStatus, TurnStop,
 };
 #[cfg(test)]
 use super::events::MAX_ACTION_CHARS;
@@ -137,6 +137,11 @@ const DENY: &str = "deny";
 /// Sent to Claude on deny, and recognised in the tool result that follows so
 /// the GUI can show "declined" rather than "failed".
 const DENY_MESSAGE: &str = "User declined tool execution.";
+/// The message that makes Claude Code compact the conversation.
+const COMPACT_COMMAND: &str = "/compact";
+/// The model name Claude Code gives a reply it wrote itself, such as the
+/// error of a command. Such a reply is never streamed.
+const SYNTHETIC_MODEL: &str = "<synthetic>";
 /// The tool Claude uses to ask the user questions.
 const ASK_TOOL: &str = "AskUserQuestion";
 
@@ -200,6 +205,8 @@ pub struct ClaudeProtocol {
     /// The uuids of messages sent mid-turn that Claude has not started.
     /// One started after its turn ended opens a turn of its own.
     steers: HashSet<String>,
+    /// The user asked for a compaction and its turn has not ended.
+    compacting: bool,
 }
 
 /// A `user` message carrying `text`, then one block per attached image.
@@ -603,6 +610,8 @@ impl AgentProtocol for ClaudeProtocol {
         // that never ends.
         self.follow_up_due = false;
         self.turn_active = true;
+        // `/compact` with instructions for the summary comes as a message.
+        self.compacting = is_compact_command(text);
         Ok(Step {
             events: vec![SessionEvent::TurnStarted],
             send: vec![message],
@@ -645,6 +654,25 @@ impl AgentProtocol for ClaudeProtocol {
         }
         self.requested_choice = choice;
         Ok(Step { events: Vec::new(), send })
+    }
+
+    fn compact(&mut self) -> Result<Step, String> {
+        if self.turn_active {
+            return Err("Wait until the turn ends to compact the conversation".into());
+        }
+        if self.unchosen_allow_all {
+            return Err("Wait until Claude Code has left Allow all".into());
+        }
+        // Claude Code runs its own `/compact` command when a message is
+        // exactly that. It reports the result as a `compact_boundary`.
+        let uuid = uuid::Uuid::new_v4().to_string();
+        self.follow_up_due = false;
+        self.turn_active = true;
+        self.compacting = true;
+        Ok(Step {
+            events: vec![SessionEvent::TurnStarted],
+            send: vec![user_message(COMPACT_COMMAND, &[], &uuid)],
+        })
     }
 
     fn take_fatal(&mut self) -> Option<String> {
@@ -751,6 +779,16 @@ impl AgentProtocol for ClaudeProtocol {
                 events: stream_events(message),
                 send: Vec::new(),
             },
+            Some("system") if str_at(message, "subtype") == Some("compact_boundary") => {
+                Step::event(compacted(message))
+            }
+            Some("assistant") if self.compacting && message.pointer("/message/model").and_then(Value::as_str) == Some(SYNTHETIC_MODEL) => {
+                // A compaction that failed, such as one with nothing to
+                // compact, says why in a reply of its own.
+                let text = assistant_text(message);
+                let message = if text.is_empty() { "Claude Code could not compact the conversation".into() } else { text };
+                Step::event(SessionEvent::Error { message })
+            }
             Some("assistant") => Step {
                 events: tool_calls(message),
                 send: Vec::new(),
@@ -771,6 +809,7 @@ impl AgentProtocol for ClaudeProtocol {
             },
             Some("result") => {
                 self.turn_active = false;
+                self.compacting = false;
                 let mut events = self.resolve_all_permissions();
                 events.push(turn_ended(message));
                 Step {
@@ -992,6 +1031,40 @@ fn parse_hand_back(text: &str) -> Option<(String, String)> {
         .collect::<Vec<_>>()
         .join("\n");
     Some((id.to_string(), report))
+}
+
+/// Whether `text` runs Claude Code's `/compact`, with or without
+/// instructions after it.
+fn is_compact_command(text: &str) -> bool {
+    text.trim_start()
+        .strip_prefix(COMPACT_COMMAND)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+}
+
+/// The [`SessionEvent::Compacted`] a `compact_boundary` message reports.
+/// Claude sends one for the user's `/compact` and for its own.
+fn compacted(message: &Value) -> SessionEvent {
+    let metadata = message.get("compact_metadata").unwrap_or(&Value::Null);
+    let trigger = match str_at(metadata, "trigger") {
+        Some("auto") => CompactTrigger::Auto,
+        _ => CompactTrigger::Manual,
+    };
+    SessionEvent::Compacted {
+        trigger,
+        tokens_before: metadata.get("pre_tokens").and_then(Value::as_u64),
+        tokens_after: metadata.get("post_tokens").and_then(Value::as_u64),
+    }
+}
+
+/// The text blocks of an `assistant` message, joined.
+fn assistant_text(message: &Value) -> String {
+    content_blocks(message)
+        .filter(|block| str_at(block, "type") == Some("text"))
+        .filter_map(|block| str_at(block, "text"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
 }
 
 fn turn_ended(message: &Value) -> SessionEvent {
@@ -2246,5 +2319,61 @@ mod tests {
         claude.on_message(&json!({ "type": "result", "subtype": "success", "is_error": false }));
         assert!(claude.on_message(&init).events.is_empty(), "the flag went with the user's turn");
         assert!(!claude.turn_active);
+    }
+
+    #[test]
+    fn compact_sends_the_command_and_reports_the_boundary() {
+        let mut claude = ClaudeProtocol::new();
+        let step = claude.compact().unwrap();
+        assert_eq!(step.events, vec![SessionEvent::TurnStarted]);
+        assert_eq!(step.send[0]["message"]["content"][0]["text"], "/compact");
+        // Recorded from Claude Code 2.1.332, ids removed.
+        let boundary = claude.on_message(&json!({ "type": "system", "subtype": "compact_boundary",
+            "compact_metadata": { "trigger": "manual", "pre_tokens": 19691, "post_tokens": 6267 } }));
+        assert_eq!(boundary.events, vec![SessionEvent::Compacted {
+            trigger: CompactTrigger::Manual, tokens_before: Some(19691), tokens_after: Some(6267) }]);
+        // The summary Claude keeps is not shown.
+        let summary = claude.on_message(&json!({ "type": "user", "message": { "role": "user",
+            "content": "This session is being continued from a previous conversation." } }));
+        assert_eq!(summary.events, Vec::new());
+        let ended = claude.on_message(&json!({ "type": "result", "subtype": "success", "is_error": false }));
+        assert!(matches!(ended.events.last(), Some(SessionEvent::TurnEnded { stop: TurnStop::Completed, .. })));
+        assert!(!claude.compacting);
+    }
+
+    #[test]
+    fn an_automatic_compaction_is_reported_too() {
+        let mut claude = ClaudeProtocol::new();
+        let step = claude.on_message(&json!({ "type": "system", "subtype": "compact_boundary",
+            "compact_metadata": { "trigger": "auto", "pre_tokens": 900000 } }));
+        assert_eq!(step.events, vec![SessionEvent::Compacted {
+            trigger: CompactTrigger::Auto, tokens_before: Some(900000), tokens_after: None }]);
+    }
+
+    #[test]
+    fn a_failed_compaction_shows_claudes_reason() {
+        let mut claude = ClaudeProtocol::new();
+        claude.compact().unwrap();
+        let step = claude.on_message(&json!({ "type": "assistant", "message": { "model": "<synthetic>",
+            "content": [{ "type": "text", "text": "Error: No messages to compact" }] } }));
+        assert_eq!(step.events, vec![SessionEvent::Error { message: "Error: No messages to compact".into() }]);
+    }
+
+    #[test]
+    fn compact_is_refused_mid_turn() {
+        let mut claude = ClaudeProtocol::new();
+        claude.prompt("go", &[]).unwrap();
+        assert!(claude.compact().unwrap_err().contains("turn ends"));
+    }
+
+    #[test]
+    fn compact_with_instructions_counts_as_a_compaction() {
+        assert!(is_compact_command("/compact keep the plan"));
+        assert!(is_compact_command(" /compact"));
+        assert!(!is_compact_command("/compacted"));
+        assert!(!is_compact_command("please /compact"));
+        let mut claude = ClaudeProtocol::new();
+        claude.prompt("/compact keep the plan", &[]).unwrap();
+        assert!(claude.compacting);
     }
 }

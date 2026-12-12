@@ -909,6 +909,21 @@ pub async fn agent_session_next_step(
     .map_err(|e| format!("could not read the session's git state: {}", e))?
 }
 
+/// Compact the conversation of a running session: the agent replaces the
+/// messages so far with a summary. Refused while a turn runs. The result
+/// shows in the session as a `compacted` event, or an error.
+#[tauri::command]
+pub async fn agent_session_compact(sessions: State<'_, SessionRegistry>, session_id: String) -> Result<PromptStatus, String> {
+    let (reply, taken) = tokio::sync::oneshot::channel();
+    sessions.send(&session_id, SessionCommand::Compact { reply: Some(reply) })?;
+    match tokio::time::timeout(PROMPT_REPLY_WAIT, taken).await {
+        Ok(Ok(result)) => result.map(|()| PromptStatus::Sent),
+        Ok(Err(_)) => Err("The session ended before it could compact".into()),
+        // The session may still take it.
+        Err(_) => Ok(PromptStatus::Pending),
+    }
+}
+
 #[tauri::command]
 pub fn agent_session_cancel(sessions: State<'_, SessionRegistry>, session_id: String) -> Result<(), String> {
     sessions.send(&session_id, SessionCommand::Cancel)

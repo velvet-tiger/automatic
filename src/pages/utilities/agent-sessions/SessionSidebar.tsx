@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Bot, Gauge } from "lucide-react";
+import { Bot, FoldVertical, Gauge } from "lucide-react";
 import { formatElapsed, subagentElapsedMs, type SessionUsage, type SubagentEntry } from "../../../lib/agentSessions";
 import { STATUS_DOT, useNow } from "./SubagentGroup";
 import { appliedLimits, UsageDetails } from "./UsageBars";
@@ -9,13 +9,15 @@ import { appliedLimits, UsageDetails } from "./UsageBars";
  * reading that the usage popover above the message box also shows, so the
  * user can keep it in view. A limit for one model shows only while that
  * model is selected. An ended session has no usage: its numbers are out
- * of date. The subagents still working follow, while there are any, and
+ * of date. While the session runs, a button compacts the conversation. It
+ * is disabled while a turn runs. The subagents still working follow, while there are any, and
  * then the panels pinned from the Context Rail, as `children`.
  */
 export default function SessionSidebar({
   usage,
   selectedModel,
   running,
+  onCompact,
   subagents = [],
   onShowSubagent,
   children,
@@ -23,6 +25,9 @@ export default function SessionSidebar({
   usage: SessionUsage | null;
   selectedModel: string | null;
   running: boolean;
+  /** Compact the conversation. Absent while it cannot be compacted, such
+   * as during a turn: the button is then disabled. */
+  onCompact?: () => void;
   /** The subagents still working. */
   subagents?: SubagentEntry[];
   /** Show a subagent in the transcript. Without it the rows are not buttons. */
@@ -48,6 +53,22 @@ export default function SessionSidebar({
           <p className="text-text-muted">
             {running ? "The agent has not reported usage yet." : "Usage shows while the session runs."}
           </p>
+        )}
+        {running && (
+          <button
+            type="button"
+            onClick={onCompact}
+            disabled={!onCompact}
+            title={
+              onCompact
+                ? "Replace the conversation so far with a summary, to free context"
+                : "You can compact once the current turn ends"
+            }
+            className="mt-3 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-border-strong/40 text-[12px] text-text-base hover:bg-surface-hover disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+          >
+            <FoldVertical size={12} aria-hidden="true" />
+            Compact now
+          </button>
         )}
       </section>
       {subagents.length > 0 && <RunningSubagents subagents={subagents} onShow={onShowSubagent} />}

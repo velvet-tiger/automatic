@@ -94,6 +94,9 @@ export type ToolStatus = "completed" | "failed" | "declined";
 export type SubagentStatus = "running" | "completed" | "failed" | "stopped";
 export type TurnStop = "completed" | "cancelled" | "failed";
 
+/** Who started a compaction: the user, or the agent on its own. */
+export type CompactTrigger = "manual" | "auto";
+
 /**
  * How much the agent asks before it acts. Mirrors `PermissionMode` in
  * `agent_sessions/mode.rs`, which maps each mode onto the CLI's own setting.
@@ -440,6 +443,10 @@ export type SessionEvent =
       limits: UsageLimit[] | null;
       context: ContextUsage | null;
     }
+  /** The agent replaced the conversation so far with a summary. The token
+   * counts are the context size before and after, when the agent reports
+   * them. `trigger`: the user asked, or the agent did it on its own. */
+  | { type: "compacted"; trigger: CompactTrigger; tokensBefore: number | null; tokensAfter: number | null }
   | { type: "turnEnded"; stop: TurnStop; message: string | null }
   | { type: "authRequired"; hint: string }
   | { type: "error"; message: string }
@@ -1466,6 +1473,35 @@ export function sendPrompt(sessionId: string, text: string, attachments: string[
 }
 
 /**
+ * Compact the session's conversation: the agent replaces the messages so
+ * far with a summary, which frees context. Refused while a turn runs.
+ */
+export function compactSession(sessionId: string): Promise<PromptStatus> {
+  return invoke<PromptStatus>("agent_session_compact", { sessionId });
+}
+
+/** The message that compacts the conversation instead of reaching the agent. */
+export const COMPACT_COMMAND = "/compact";
+
+/**
+ * Whether `text`, with no files attached, asks to compact the conversation.
+ * Only the bare command counts: text after it is a message for the agent.
+ */
+export function isCompactCommand(text: string, attachmentCount: number): boolean {
+  return attachmentCount === 0 && text.trim() === COMPACT_COMMAND;
+}
+
+/**
+ * Why `text` cannot go to `agent`, when it is `/compact` with instructions
+ * after it. Claude Code takes them as what to keep in its summary. Codex
+ * has no such option and would read the text as a prompt.
+ */
+export function compactInstructionsRefusal(agent: AgentId, text: string): string | null {
+  if (agent !== "codex" || !text.trim().startsWith(`${COMPACT_COMMAND} `)) return null;
+  return "Codex cannot take instructions for a compaction. Send /compact on its own.";
+}
+
+/**
  * Restart the turn that Automatic stopped when it quit. The agent gets a
  * message that quotes the user's last one and asks it to carry on. Fails
  * when the session has no stopped turn, for example after a new message.
@@ -1821,6 +1857,8 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         },
       };
     }
+    case "compacted":
+      return { ...view, entries: [...view.entries, compactNotice(event.trigger, event.tokensBefore, event.tokensAfter)] };
     case "turnEnded":
       return {
         ...view,
@@ -2038,6 +2076,23 @@ function choiceNotice(before: ModelChoice | null, after: ModelChoice, nextTurn: 
   }
   if (nextTurn) parts.push("It applies from your next message.");
   return { kind: "notice", tone: "info", text: parts.join(" ") };
+}
+
+/**
+ * The transcript line for a compaction: who started it, and the context
+ * size before and after when the agent reported both.
+ */
+export function compactNotice(
+  trigger: CompactTrigger,
+  tokensBefore: number | null,
+  tokensAfter: number | null,
+): TranscriptEntry {
+  const what = trigger === "auto" ? "The agent compacted the conversation" : "Compacted the conversation";
+  const sizes =
+    tokensBefore !== null && tokensAfter !== null
+      ? ` from ${formatTokens(tokensBefore)} to ${formatTokens(tokensAfter)} tokens`
+      : "";
+  return { kind: "notice", tone: "info", text: `${what}${sizes}.` };
 }
 
 function turnEndNotice(stop: "cancelled" | "failed", message: string | null): TranscriptEntry {

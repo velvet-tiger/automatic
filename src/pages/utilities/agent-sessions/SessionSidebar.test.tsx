@@ -60,6 +60,7 @@ function renderPanel() {
       error={null}
       onSend={() => Promise.resolve(true)}
       onCancel={noop}
+      onCompact={noop}
       onAnswer={noop}
       onAnswerQuestion={noop}
       onSetMode={noop}
@@ -124,6 +125,25 @@ describe("SessionSidebar", () => {
     render(<SessionSidebar usage={usage} selectedModel={null} running={false} />);
     expect(screen.getByText("Usage shows while the session runs.")).toBeInTheDocument();
     expect(screen.queryByText("Max plan")).not.toBeInTheDocument();
+  });
+});
+
+describe("SessionSidebar Compact now", () => {
+  it("compacts when the session can take it", () => {
+    const onCompact = vi.fn();
+    render(<SessionSidebar usage={usage} selectedModel={null} running onCompact={onCompact} />);
+    fireEvent.click(screen.getByRole("button", { name: "Compact now" }));
+    expect(onCompact).toHaveBeenCalledOnce();
+  });
+
+  it("is disabled without a handler, as during a turn", () => {
+    render(<SessionSidebar usage={usage} selectedModel={null} running />);
+    expect(screen.getByRole("button", { name: "Compact now" })).toBeDisabled();
+  });
+
+  it("is hidden for an ended session", () => {
+    render(<SessionSidebar usage={usage} selectedModel={null} running={false} onCompact={() => {}} />);
+    expect(screen.queryByRole("button", { name: "Compact now" })).not.toBeInTheDocument();
   });
 });
 

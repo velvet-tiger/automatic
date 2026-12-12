@@ -77,8 +77,8 @@ use super::attachments::{self, Attachment};
 use super::choice::ModelChoice;
 use super::instructions;
 use super::events::{
-    capped_detail, check_answers, question_answered, Answers, PermissionOption, Question, QuestionOption, SessionEvent,
-    SubagentChange, SubagentStatus, ToolStatus, TurnStop,
+    capped_detail, check_answers, question_answered, Answers, CompactTrigger, PermissionOption, Question, QuestionOption,
+    SessionEvent, SubagentChange, SubagentStatus, ToolStatus, TurnStop,
 };
 use super::mode::PermissionMode;
 use super::session::{AgentProtocol, Step};
@@ -114,6 +114,7 @@ enum Pending {
     TurnStart,
     TurnInterrupt,
     TurnSteer,
+    Compact,
 }
 
 /// An approval Codex is waiting on.
@@ -199,6 +200,9 @@ pub struct CodexProtocol {
     /// The latest rate limit snapshot for each limit id. Sorted, so the
     /// limits keep their order between updates.
     rate_limits: BTreeMap<String, Value>,
+    /// The user asked for a compaction and its turn has not ended. A
+    /// compaction without it is one Codex started by itself.
+    compact_requested: bool,
 }
 
 impl CodexProtocol {
@@ -233,6 +237,7 @@ impl CodexProtocol {
             rate_limits_request: None,
             config_request: None,
             rate_limits: BTreeMap::new(),
+            compact_requested: false,
         }
     }
 
@@ -453,6 +458,9 @@ impl CodexProtocol {
             }
             Pending::TurnInterrupt => Step::default(),
             Pending::TurnSteer => Step::default(),
+            // The compaction runs as a turn of its own. `turn/started`
+            // gives its id, so Cancel works as for any turn.
+            Pending::Compact => Step::default(),
         }
     }
 
@@ -543,7 +551,14 @@ impl CodexProtocol {
         let mut events = vec![SessionEvent::Error {
             message: format!("Codex refused {}: {}", describe(kind), text),
         }];
-        if kind == Pending::TurnStart {
+        if kind == Pending::Compact {
+            self.turn_active = false;
+            self.compact_requested = false;
+            events.push(SessionEvent::TurnEnded {
+                stop: TurnStop::Failed,
+                message: Some(text),
+            });
+        } else if kind == Pending::TurnStart {
             self.turn_active = false;
             // The refused turn's sandbox change did not take.
             self.sandbox_offered = None;
@@ -693,6 +708,14 @@ impl CodexProtocol {
                 if let Some(turn_id) = params.pointer("/turn/id").and_then(Value::as_str) {
                     self.turn_id = Some(turn_id.to_string());
                 }
+                // A compaction's turn id comes only from here, so a cancel
+                // pressed before it is sent now.
+                if self.interrupt_when_known && self.turn_id.is_some() {
+                    self.interrupt_when_known = false;
+                    if let Some(message) = self.interrupt() {
+                        return Step::send(message);
+                    }
+                }
                 Step::default()
             }
             "item/agentMessage/delta" => {
@@ -728,6 +751,14 @@ impl CodexProtocol {
                         send: Vec::new(),
                     };
                 }
+                if str_at(item, "type") == Some("contextCompaction") {
+                    let trigger = if self.compact_requested { CompactTrigger::Manual } else { CompactTrigger::Auto };
+                    return Step::event(SessionEvent::Compacted {
+                        trigger,
+                        tokens_before: None,
+                        tokens_after: None,
+                    });
+                }
                 tool_update(item).map(Step::event).unwrap_or_default()
             }
             "serverRequest/resolved" => {
@@ -742,6 +773,7 @@ impl CodexProtocol {
             }
             "turn/completed" => {
                 self.turn_active = false;
+                self.compact_requested = false;
                 self.turn_id = None;
                 self.interrupt_when_known = false;
                 self.item_actions.clear();
@@ -915,6 +947,25 @@ impl AgentProtocol for CodexProtocol {
 
     /// Codex reads the model and effort when a turn starts, so the change
     /// is kept for the next `turn/start` and reported at once.
+    fn compact(&mut self) -> Result<Step, String> {
+        if self.blocked {
+            return Err("This Codex session cannot take messages. Start a new one.".into());
+        }
+        if self.turn_active {
+            return Err("Wait until the turn ends to compact the conversation".into());
+        }
+        let Some(thread_id) = self.thread_id.clone() else {
+            return Err("Wait until Codex has started".into());
+        };
+        self.turn_active = true;
+        self.compact_requested = true;
+        // An open question stays open: compacting does not answer it.
+        Ok(Step {
+            events: vec![SessionEvent::TurnStarted],
+            send: vec![self.request(Pending::Compact, "thread/compact/start", json!({ "threadId": thread_id }))],
+        })
+    }
+
     fn set_choice(&mut self, choice: ModelChoice) -> Result<Step, String> {
         choice.check(AgentKind::Codex)?;
         if choice == self.choice {
@@ -963,6 +1014,7 @@ fn describe(kind: Pending) -> &'static str {
         Pending::TurnStart => "the message",
         Pending::TurnInterrupt => "to cancel",
         Pending::TurnSteer => "your answer",
+        Pending::Compact => "to compact the conversation",
     }
 }
 
@@ -2314,5 +2366,66 @@ mod tests {
         let step = protocol.on_message(&json!({ "method": "serverRequest/resolved",
             "params": { "threadId": "child", "requestId": 40 } }));
         assert_eq!(step.events, vec![SessionEvent::PermissionResolved { request_id: "40".into() }]);
+    }
+
+    #[test]
+    fn compact_runs_as_a_turn_and_reports_the_compaction() {
+        let (mut protocol, _) = ready(PermissionMode::Ask, None);
+        let step = protocol.compact().unwrap();
+        assert_eq!(step.events, vec![SessionEvent::TurnStarted]);
+        assert_eq!(methods(&step.send), vec!["thread/compact/start"]);
+        assert_eq!(step.send[0]["params"], json!({ "threadId": "t" }));
+        let id = step.send[0]["id"].as_u64().unwrap();
+        // Recorded from Codex CLI 0.172.0.
+        assert_eq!(protocol.on_message(&json!({ "id": id, "result": {} })), Step::default());
+        protocol.on_message(&json!({ "method": "turn/started", "params": { "threadId": "t", "turn": { "id": "c1" } } }));
+        assert_eq!(protocol.turn_id.as_deref(), Some("c1"));
+        let done = protocol.on_message(&json!({ "method": "item/completed", "params": {
+            "threadId": "t", "turnId": "c1", "item": { "type": "contextCompaction", "id": "i1" } } }));
+        assert_eq!(done.events, vec![SessionEvent::Compacted {
+            trigger: CompactTrigger::Manual, tokens_before: None, tokens_after: None }]);
+        let ended = protocol.on_message(&json!({ "method": "turn/completed", "params": {
+            "threadId": "t", "turn": { "id": "c1", "status": "completed" } } }));
+        assert!(matches!(ended.events.last(), Some(SessionEvent::TurnEnded { stop: TurnStop::Completed, .. })));
+        assert!(!protocol.turn_active);
+    }
+
+    #[test]
+    fn a_compaction_codex_starts_by_itself_is_automatic() {
+        let (mut protocol, _) = ready(PermissionMode::Ask, None);
+        protocol.prompt("go", &[]).unwrap();
+        let step = protocol.on_message(&json!({ "method": "item/completed", "params": {
+            "threadId": "t", "item": { "type": "contextCompaction", "id": "i1" } } }));
+        assert!(matches!(step.events.as_slice(), [SessionEvent::Compacted { trigger: CompactTrigger::Auto, .. }]));
+    }
+
+    #[test]
+    fn compact_is_refused_mid_turn_and_before_the_thread() {
+        let mut fresh = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        assert!(fresh.compact().is_err());
+        let (mut protocol, _) = ready(PermissionMode::Ask, None);
+        protocol.prompt("go", &[]).unwrap();
+        assert!(protocol.compact().unwrap_err().contains("turn ends"));
+    }
+
+    #[test]
+    fn a_refused_compaction_ends_its_turn() {
+        let (mut protocol, _) = ready(PermissionMode::Ask, None);
+        let id = protocol.compact().unwrap().send[0]["id"].as_u64().unwrap();
+        let step = protocol.on_message(&json!({ "id": id, "error": { "message": "nope" } }));
+        assert!(matches!(step.events.last(), Some(SessionEvent::TurnEnded { stop: TurnStop::Failed, .. })));
+        assert!(!protocol.turn_active);
+        assert!(protocol.compact().is_ok());
+    }
+
+    #[test]
+    fn a_cancel_before_the_compaction_turn_is_known_interrupts_once_it_starts() {
+        let (mut protocol, _) = ready(PermissionMode::Ask, None);
+        let id = protocol.compact().unwrap().send[0]["id"].as_u64().unwrap();
+        assert_eq!(protocol.cancel(), Step::default());
+        protocol.on_message(&json!({ "id": id, "result": {} }));
+        let step = protocol.on_message(&json!({ "method": "turn/started", "params": { "threadId": "t", "turn": { "id": "c1" } } }));
+        assert_eq!(methods(&step.send), vec!["turn/interrupt"]);
+        assert_eq!(step.send[0]["params"], json!({ "threadId": "t", "turnId": "c1" }));
     }
 }

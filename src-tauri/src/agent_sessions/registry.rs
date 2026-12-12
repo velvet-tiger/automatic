@@ -353,6 +353,9 @@ impl AgentProtocol for Box<dyn AgentProtocol> {
     fn set_choice(&mut self, choice: ModelChoice) -> Result<super::session::Step, String> {
         (**self).set_choice(choice)
     }
+    fn compact(&mut self) -> Result<super::session::Step, String> {
+        (**self).compact()
+    }
     fn on_message(&mut self, message: &serde_json::Value) -> super::session::Step {
         (**self).on_message(message)
     }

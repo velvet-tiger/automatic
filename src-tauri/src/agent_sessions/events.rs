@@ -165,6 +165,15 @@ pub enum SessionEvent {
         limits: Option<Vec<UsageLimit>>,
         context: Option<ContextUsage>,
     },
+    /// The agent compacted the conversation: it replaced the messages so
+    /// far with a summary. The token counts are the context size before
+    /// and after, when the agent reports them. Codex does not.
+    #[serde(rename_all = "camelCase")]
+    Compacted {
+        trigger: CompactTrigger,
+        tokens_before: Option<u64>,
+        tokens_after: Option<u64>,
+    },
     /// The turn is over.
     #[serde(rename_all = "camelCase")]
     TurnEnded { stop: TurnStop, message: Option<String> },
@@ -281,6 +290,16 @@ fn now_ms() -> u64 {
         .map(|d| d.as_millis() as u64)
         // A clock before 1970 is broken; zero shows as "no duration".
         .unwrap_or(0)
+}
+
+/// Who started a compaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CompactTrigger {
+    /// The user asked for it.
+    Manual,
+    /// The agent compacted on its own, because the context was nearly full.
+    Auto,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
