@@ -164,7 +164,7 @@ pub(crate) fn get_project_summaries_in(
 ) -> Result<Vec<ProjectSummary>, String> {
     // `scan_registry_in` sorts by name, then path.
     let entries = scan_registry_in(projects_dir)?;
-    let mut summaries: Vec<ProjectSummary> = entries.iter().map(project_summary).collect();
+    let mut summaries = cached_project_summaries(projects_dir, &entries);
     // A project inside a read-only project's folder is read-only too.
     let owners: Vec<std::path::PathBuf> = summaries
         .iter()
@@ -354,8 +354,13 @@ fn resolve_project(name: &str) -> Result<ResolvedProject, String> {
     project.local_key = resolved.local_key;
     project.local_read_only = local_read_only;
     profile_decisions.apply_to(&mut project);
-    project.pending_profiles = pending_profile_names(&project);
-    project.pending_contexts = pending_context_slugs(&project);
+    // Both lists read the joined groups, so they share one read.
+    let joined = LazyJoinedGroups::new(&project);
+    let pending_profiles = pending_profile_names(&project, &joined);
+    let pending_contexts = pending_context_slugs(&project, &joined);
+    drop(joined);
+    project.pending_profiles = pending_profiles;
+    project.pending_contexts = pending_contexts;
     // A folder inside a read-only project is read-only too. A failed check
     // is logged and left to the writers, which re-check strictly.
     project.read_only_owner = if local_read_only {

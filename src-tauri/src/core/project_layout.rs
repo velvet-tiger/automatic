@@ -143,6 +143,13 @@ fn config_paths(directory: &str) -> [PathBuf; 2] {
     ]
 }
 
+/// Every file [`read_project_files`] may read: both config locations, then
+/// the state file. Callers that cache what those files say stamp these.
+pub(crate) fn summary_source_paths(directory: &str) -> [PathBuf; 3] {
+    let [normal, silent] = config_paths(directory);
+    [normal, silent, project_state_path(directory)]
+}
+
 /// The config file on disk, checking the normal location before the silent one.
 fn existing_config_path(directory: &str) -> Option<PathBuf> {
     config_paths(directory).into_iter().find(|p| p.is_file())

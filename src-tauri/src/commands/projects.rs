@@ -15,14 +15,16 @@ pub fn get_projects() -> Result<Vec<String>, String> {
 }
 
 /// Every registered project as `{local_key, id, name, directory}`, sorted by
-/// name. Reads only, without the enrichment `read_project` does.
-#[tauri::command]
+/// name. Reads only, without the enrichment `read_project` does. Runs off
+/// the UI thread, like the other project reads below: list pages call these
+/// once per project.
+#[tauri::command(async)]
 pub fn get_project_summaries() -> Result<Vec<core::ProjectSummary>, String> {
     core::get_project_summaries()
 }
 
 /// Read a project by identifier: its `local_key` or its name.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_project(name: &str, include_pending: Option<bool>) -> Result<String, String> {
     // Finding pending project MCP servers reads every library server file, so
     // only the project editor asks for them; list pages read every project.
@@ -1122,7 +1124,7 @@ pub fn remove_agent_from_project(name: &str, agent_id: &str, mode: &str) -> Resu
 /// Check whether the on-disk agent configs have drifted from what Automatic would
 /// generate.  Returns a JSON-serialised [`sync::DriftReport`] describing which
 /// agents and files are out of sync.  This is a read-only operation.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn check_project_drift(name: &str) -> Result<String, String> {
     let name = &crate::core::canonical_project_ident(name)?;
     let raw = core::read_project(name)?;
@@ -1138,7 +1140,7 @@ pub fn check_project_drift(name: &str) -> Result<String, String> {
 /// `.mcp.json` and the Claude Code user-scoped config (`~/.claude.json`).
 /// Returns a JSON-serialised [`sync::ProjectProblemsReport`].
 /// This is a read-only operation.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn check_project_problems(name: &str) -> Result<String, String> {
     let name = &crate::core::canonical_project_ident(name)?;
     let raw = core::read_project(name)?;

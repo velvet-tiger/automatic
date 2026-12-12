@@ -638,7 +638,12 @@ pub(crate) fn profile_recorded_contexts(project: &Project) -> Vec<String> {
 /// A name that is pending (see `core::profile_confirmation`) or whose file
 /// cannot be read is left out, so it grants nothing.
 pub(crate) fn applied_profiles(project: &Project) -> Vec<ProjectProfile> {
-    let unconfirmed = unconfirmed_profiles(project);
+    applied_profiles_in(project, &LazyJoinedGroups::new(project))
+}
+
+/// [`applied_profiles`] with the joined groups read through `joined`.
+pub(crate) fn applied_profiles_in(project: &Project, joined: &LazyJoinedGroups) -> Vec<ProjectProfile> {
+    let unconfirmed = unconfirmed_profiles_in(project, joined);
     project
         .profiles
         .iter()

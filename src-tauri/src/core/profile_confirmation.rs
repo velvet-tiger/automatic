@@ -272,6 +272,28 @@ pub(crate) fn joined_groups(project: &Project) -> Result<Vec<ProjectGroup>, Stri
     Ok(groups)
 }
 
+/// [`joined_groups`] for one project, read at most once and only when first
+/// asked for. One read of a project derives several pending lists from it,
+/// and each group lookup reads the whole project registry.
+pub(crate) struct LazyJoinedGroups<'a> {
+    project: &'a Project,
+    groups: std::cell::OnceCell<Result<Vec<ProjectGroup>, String>>,
+}
+
+impl<'a> LazyJoinedGroups<'a> {
+    pub(crate) fn new(project: &'a Project) -> Self {
+        Self {
+            project,
+            groups: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// The joined groups, or why a group file could not be read.
+    pub(crate) fn get(&self) -> &Result<Vec<ProjectGroup>, String> {
+        self.groups.get_or_init(|| joined_groups(self.project))
+    }
+}
+
 /// True when `a` and `b` name the same profile file on a case-insensitive filesystem.
 pub(crate) fn same_profile(a: &str, b: &str) -> bool {
     fold_name(a) == fold_name(b)
@@ -299,6 +321,11 @@ pub(crate) fn is_confirmed(confirmed: &[String], name: &str) -> bool {
 /// Names in `project.profiles` that this checkout has not confirmed and that
 /// no group it joined provides.
 pub(crate) fn unconfirmed_profiles(project: &Project) -> Vec<String> {
+    unconfirmed_profiles_in(project, &LazyJoinedGroups::new(project))
+}
+
+/// [`unconfirmed_profiles`] with the joined groups read through `joined`.
+pub(crate) fn unconfirmed_profiles_in(project: &Project, joined: &LazyJoinedGroups) -> Vec<String> {
     let mut names: Vec<String> = project
         .profiles
         .iter()
@@ -311,7 +338,7 @@ pub(crate) fn unconfirmed_profiles(project: &Project) -> Vec<String> {
     // With a group file unreadable, every name stays pending. The stored group
     // records cannot vouch for one: a repository can forge them, and pending
     // only holds a name back, it releases nothing.
-    if let Ok(groups) = joined_groups(project) {
+    if let Ok(groups) = joined.get() {
         names.retain(|name| !groups.iter().any(|group| group.profiles.contains(name)));
     }
     names
@@ -332,8 +359,11 @@ pub fn profile_is_unconfirmed(project: &Project, name: &str) -> bool {
 
 /// Unconfirmed names this machine has a profile for. A name with no profile
 /// is left out: it is reported as missing, and there is nothing to attach.
-pub(crate) fn pending_profile_names(project: &Project) -> Vec<String> {
-    unconfirmed_profiles(project)
+///
+/// `joined` reads the project's joined groups, so a caller deriving several
+/// lists reads them once.
+pub(crate) fn pending_profile_names(project: &Project, joined: &LazyJoinedGroups) -> Vec<String> {
+    unconfirmed_profiles_in(project, joined)
         .into_iter()
         .filter(|name| read_project_profile_parsed(name).is_ok())
         .collect()
@@ -343,7 +373,10 @@ pub(crate) fn pending_profile_names(project: &Project) -> Vec<String> {
 /// no group it joined or profile it applies lists. Like [`unconfirmed_profiles`], this
 /// reads the groups leniently, for a notice. What agents are offered comes
 /// from `project_context_entries`, which fails closed.
-pub(crate) fn pending_context_slugs(project: &Project) -> Vec<String> {
+///
+/// `joined` reads the project's joined groups, so a caller deriving several
+/// lists reads them once.
+pub(crate) fn pending_context_slugs(project: &Project, joined: &LazyJoinedGroups) -> Vec<String> {
     let mut slugs: Vec<String> = project
         .contexts
         .iter()
@@ -354,9 +387,9 @@ pub(crate) fn pending_context_slugs(project: &Project) -> Vec<String> {
         return slugs;
     }
     // Unknown groups grant nothing, so the slugs stay pending.
-    let groups = joined_groups(project).unwrap_or_default();
+    let groups: &[ProjectGroup] = joined.get().as_deref().unwrap_or_default();
     slugs.retain(|slug| !groups.iter().any(|group| group.contexts.contains(slug)));
-    let profiles = applied_profiles(project);
+    let profiles = applied_profiles_in(project, joined);
     slugs.retain(|slug| !profiles.iter().any(|profile| profile.contexts.contains(slug)));
     slugs.retain(|slug| read_context(slug).is_ok());
     slugs
@@ -1349,7 +1382,7 @@ mod tests {
             let report = reconcile_project_profiles(&mut project);
             assert_eq!(report.missing_profiles, vec!["ghost"]);
             assert!(report.pending_profiles.is_empty());
-            assert!(pending_profile_names(&project).is_empty());
+            assert!(pending_profile_names(&project, &LazyJoinedGroups::new(&project)).is_empty());
         });
     }
 
