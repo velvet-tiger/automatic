@@ -5,6 +5,7 @@
 import type { ReactNode } from "react";
 import { vi, type Mock } from "vitest";
 import type { ProjectEditorTab } from "../../../../lib/contextRail";
+import type { SessionUsage } from "../../../../lib/agentSessions";
 import { render } from "@testing-library/react";
 import { mockInvoke, type InvokeRoute } from "../../../../test/tauriMock";
 import { refreshPlugins } from "../../../../plugins/usePlugin";
@@ -64,12 +65,23 @@ export interface RailSpies {
   openProject: Mock<(tab?: ProjectEditorTab) => void>;
   openSkills: Mock<() => void>;
   onPinned: Mock<() => void>;
+  compact: Mock<() => void>;
+}
+
+/** The session state the Usage panel reads. Defaults to a running session with no reading yet. */
+export interface RailSession {
+  running?: boolean;
+  usage?: SessionUsage | null;
+  selectedModel?: string | null;
+  /** False leaves compacting unavailable, as during a turn. */
+  canCompact?: boolean;
 }
 
 /** Render `children` inside a rail for the test project. */
 export function renderInRail(
   children: ReactNode,
   worktree: { branch: string; folder: string } | null = null,
+  session: RailSession = {},
 ): RailSpies {
   const spies: RailSpies = {
     insert: vi.fn<(text: string) => void>(),
@@ -77,6 +89,7 @@ export function renderInRail(
     openProject: vi.fn<(tab?: ProjectEditorTab) => void>(),
     openSkills: vi.fn<() => void>(),
     onPinned: vi.fn<() => void>(),
+    compact: vi.fn<() => void>(),
   };
   render(
     <RailProvider
@@ -85,7 +98,10 @@ export function renderInRail(
       directory={DIRECTORY}
       worktree={worktree}
       turnActive={false}
-      running
+      running={session.running ?? true}
+      usage={session.usage ?? null}
+      selectedModel={session.selectedModel ?? null}
+      compact={session.canCompact === false ? undefined : spies.compact}
       insert={spies.insert}
       attach={spies.attach}
       openProject={spies.openProject}

@@ -7,6 +7,7 @@ import { invokeMock, resetInvokeMock } from "../../../../test/tauriMock";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { clearGitActivityCache } from "../../../workspace/projects/editor/useProjectGitActivity";
+import type { SessionUsage } from "../../../../lib/agentSessions";
 import ContextRail from "./ContextRail";
 import { PinnedPanels } from "./RailPanel";
 import { mockRail, PROJECT_KEY, project, renderInRail } from "./railFixtures";
@@ -42,6 +43,12 @@ async function withWidths(
     else Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
   }
 }
+
+const USAGE: SessionUsage = {
+  plan: "Max",
+  limits: [{ label: "Weekly", percent: 13, resetsAt: null, windowMinutes: 10080, severity: "normal", model: null }],
+  context: { usedTokens: 145_817, maxTokens: 1_000_000, autoCompactAt: 967_000, parts: [] },
+};
 
 const calls = (command: string) => invokeMock.mock.calls.filter(([cmd]) => cmd === command);
 
@@ -225,6 +232,7 @@ describe("ContextRail", () => {
   it("moves chips that do not fit into the more menu", async () => {
     // Chips are 100px, the "⋯ N more" button 40px, in a 260px row:
     // two chips fit (40 + 2 × 104 = 248).
+    localStorage.setItem("automatic.agentSessions.rail.hiddenChips", JSON.stringify(["usage"]));
     await withWidths({ chip: 100, bare: 20, wide: 40, row: 260 }, async () => {
       await mockRail({ read_project: JSON.stringify(project({ tools: [] })) });
       renderInRail(<ContextRail />);
@@ -243,7 +251,7 @@ describe("ContextRail", () => {
 
   it("shows every chip when they fit beside the bare more button", async () => {
     // Two chips: 20 + 2 × 104 = 228 fits in 240, though 40 + 208 = 248 would not.
-    localStorage.setItem("automatic.agentSessions.rail.hiddenChips", JSON.stringify(["memory", "git", "loadout"]));
+    localStorage.setItem("automatic.agentSessions.rail.hiddenChips", JSON.stringify(["usage", "memory", "git", "loadout"]));
     await withWidths({ chip: 100, bare: 20, wide: 40, row: 240 }, async () => {
       await mockRail({ read_project: JSON.stringify(project({ tools: [] })) });
       renderInRail(<ContextRail />);
@@ -266,6 +274,55 @@ describe("ContextRail", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Unpin Agent loadout" }));
     expect(screen.queryByRole("region", { name: "Agent loadout" })).toBeNull();
+  });
+
+  it("shows how full the context is on the Usage chip", async () => {
+    await mockRail();
+    renderInRail(<ContextRail />, null, { usage: USAGE });
+    await waitFor(() => expect(chip("usage")).toHaveTextContent("Usage15%"));
+  });
+
+  it("colours the Usage chip when the context is nearly full", async () => {
+    await mockRail();
+    const full = { ...USAGE, context: { ...USAGE.context!, usedTokens: 950_000 } };
+    renderInRail(<ContextRail />, null, { usage: full });
+    await waitFor(() => expect(chip("usage")).toHaveClass("text-danger"));
+  });
+
+  it("shows no percent on the Usage chip once the session ends", async () => {
+    await mockRail();
+    renderInRail(<ContextRail />, null, { usage: USAGE, running: false });
+    await waitFor(() => expect(chip("usage")).toHaveTextContent(/^Usage$/));
+  });
+
+  it("compacts from the Usage popover and closes it", async () => {
+    await mockRail();
+    const spies = renderInRail(<ContextRail />, null, { usage: USAGE });
+    await waitFor(() => expect(chip("usage")).not.toBeNull());
+    fireEvent.click(chip("usage")!);
+    const panel = screen.getByRole("dialog", { name: "Usage" });
+    expect(panel).toHaveTextContent("Max plan");
+    expect(panel).toHaveTextContent("145,817 of 1,000,000 tokens");
+    fireEvent.click(within(panel).getByRole("button", { name: "Compact now" }));
+    expect(spies.compact).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("dialog", { name: "Usage" })).toBeNull();
+  });
+
+  it("pins Usage into the sidebar", async () => {
+    await mockRail();
+    renderInRail(
+      <>
+        <ContextRail />
+        <PinnedPanels />
+      </>,
+      null,
+      { usage: USAGE },
+    );
+    await waitFor(() => expect(chip("usage")).not.toBeNull());
+    fireEvent.click(chip("usage")!);
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Usage" })).getByRole("button", { name: "Pin" }));
+    expect(screen.getByRole("region", { name: "Usage" })).toHaveTextContent("Max plan");
+    expect(JSON.parse(localStorage.getItem("automatic.agentSessions.rail.pinnedPanels")!)).toEqual(["usage"]);
   });
 
   it("opens the project at the panel's tab", async () => {
