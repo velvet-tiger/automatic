@@ -667,6 +667,15 @@ impl TrustStore {
         Ok(true)
     }
 
+    /// The trust of a worktree that holds someone else's pull request.
+    /// Unlike [`Self::trust_matching_worktree`], it never inherits the
+    /// parent's trust: the pull request author chose every file in it, and
+    /// instruction files or scripts can steer an agent even when the agent
+    /// settings match. Only a folder the user trusted by path is trusted.
+    pub fn pull_request_worktree_trust(&self, worktree: &Path) -> Result<FolderTrust, String> {
+        self.folder_trust(worktree)
+    }
+
     pub fn is_trusted(&self, folder: &Path) -> Result<bool, String> {
         Ok(self.load()?.contains(&canonical(folder)?))
     }
@@ -856,6 +865,22 @@ mod tests {
     }
 
     /// A trusted parent and an empty worktree, both canonical.
+    #[test]
+    fn a_pull_request_worktree_is_untrusted_even_with_the_parents_settings() {
+        let (store, _data, parent, worktree) = trusted_parent();
+        for dir in [parent.path(), worktree.path()] {
+            write(dir, ".claude/settings.json", r#"{"permissions":{"allow":["Bash(ls)"]}}"#);
+        }
+        store.trust(parent.path(), &settings_fingerprint(parent.path())).unwrap();
+        let trust = store.pull_request_worktree_trust(worktree.path()).unwrap();
+        assert!(!trust.trusted, "a pull request worktree inherited its parent's trust");
+        assert!(!store.is_trusted(worktree.path()).unwrap());
+
+        // Trusting it by path, after the user's review, sticks.
+        store.trust(worktree.path(), &trust.fingerprint).unwrap();
+        assert!(store.pull_request_worktree_trust(worktree.path()).unwrap().trusted);
+    }
+
     fn trusted_parent() -> (TrustStore, tempfile::TempDir, tempfile::TempDir, tempfile::TempDir) {
         let data = tempfile::tempdir().unwrap();
         let store = TrustStore::at(data.path().join("trusted-folders.json"));

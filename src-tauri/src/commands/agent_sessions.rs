@@ -142,7 +142,9 @@ pub async fn agent_session_create_worktree(
 /// Create a worktree holding pull request `number` of `owner/repo` at the
 /// head commit `head_oid` the user saw, for an agent to review. It is made
 /// from `project`'s folder, or from `repository` inside it, on the branch
-/// `review/pr-<number>`. Trust works as for `agent_session_create_worktree`.
+/// `review/pr-<number>`. Unlike `agent_session_create_worktree`, the
+/// worktree never inherits the project folder's trust, so the user always
+/// reviews it before a session starts.
 #[tauri::command]
 pub async fn agent_session_create_review_worktree(
     project: String,
@@ -153,7 +155,6 @@ pub async fn agent_session_create_review_worktree(
     head_oid: String,
 ) -> Result<SessionWorktree, String> {
     let slug = crate::core::github::RepoSlug::new(&owner, &repo)?;
-    let folder = project_folder(&project)?;
     let trust = TrustStore::default_location()?;
     tauri::async_runtime::spawn_blocking(move || {
         let raw = crate::core::read_project(&project)?;
@@ -162,9 +163,9 @@ pub async fn agent_session_create_review_worktree(
         let auth_header = crate::core::github::fetch_auth_header()?;
         let pull = crate::sync::PullRequestCheckout { repo: &slug, number, head_oid: &head_oid };
         let created = crate::sync::create_review_worktree(&parsed, repository.as_deref(), pull, &auth_header)?;
-        let worktree = PathBuf::from(&created.folder);
-        trust.trust_matching_worktree(&folder, &worktree)?;
-        let trust = trust.folder_trust(&worktree)?;
+        // Never trusted from the project folder: the pull request's files
+        // come from its author, so the user always reviews this folder.
+        let trust = trust.pull_request_worktree_trust(Path::new(&created.folder))?;
         Ok(SessionWorktree { created, trust })
     })
     .await
