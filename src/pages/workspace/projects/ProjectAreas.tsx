@@ -37,8 +37,10 @@ interface ProjectAreasProps {
  * renders here too, Settings only, so the editor keeps its state once the
  * new project saves.
  *
- * The editor stays mounted while Sessions shows, so unsaved edits and the
- * open editor tab are kept.
+ * Sessions shows inside the editor, under its top bar, so the project's
+ * actions (sync, rebuild, open in, remove) show in both areas. The editor
+ * body stays mounted while Sessions shows, so unsaved edits and the open
+ * editor tab are kept.
  */
 export default function ProjectAreas({
   projectKey,
@@ -64,33 +66,29 @@ export default function ProjectAreas({
   const switcher =
     agentsEnabled === true ? <AreaSwitcher area={shown} onChange={(next) => onOpenArea(next)} sessionState={state} /> : null;
 
+  const sessionsArea =
+    shown === "sessions" && agentsEnabled === true ? (
+      <SessionListLayout>
+        <div className="flex flex-shrink-0 items-center gap-3 border-b border-border-strong/35 px-6 pt-4 pb-3">
+          <h1 className="min-w-0 truncate text-[16px] font-semibold leading-snug text-text-base">{projectName}</h1>
+        </div>
+        <div className="flex-1 min-h-0">
+          <AgentSessions
+            onOpenSettings={(_projectKey, tab) => onOpenArea("settings", tab)}
+            newSessionBlocked={newSessionBlockedReason(hasFolder, readOnly)}
+          />
+        </div>
+      </SessionListLayout>
+    ) : undefined;
+
   return (
     <div className="h-full w-full">
-      <div className="h-full" hidden={shown !== "settings"}>
-        <ProjectEditor
-          {...editorProps}
-          topBarAccessory={switcher}
-          onShowAgentSessions={agentsEnabled === true ? () => onOpenArea("sessions") : undefined}
-        />
-      </div>
-      {shown === "sessions" && agentsEnabled === true && (
-        <div className="flex h-full flex-col bg-bg-base">
-          <div className="h-11 px-4 border-b border-border-strong/40 flex items-center flex-shrink-0">{switcher}</div>
-          <div className="flex-1 min-h-0">
-            <SessionListLayout>
-              <div className="flex flex-shrink-0 items-center gap-3 border-b border-border-strong/35 px-6 pt-4 pb-3">
-                <h1 className="min-w-0 truncate text-[16px] font-semibold leading-snug text-text-base">{projectName}</h1>
-              </div>
-              <div className="flex-1 min-h-0">
-                <AgentSessions
-                  onOpenSettings={(_projectKey, tab) => onOpenArea("settings", tab)}
-                  newSessionBlocked={newSessionBlockedReason(hasFolder, readOnly)}
-                />
-              </div>
-            </SessionListLayout>
-          </div>
-        </div>
-      )}
+      <ProjectEditor
+        {...editorProps}
+        topBarAccessory={switcher}
+        areaContent={sessionsArea}
+        onShowAgentSessions={agentsEnabled === true ? () => onOpenArea("sessions") : undefined}
+      />
     </div>
   );
 }
