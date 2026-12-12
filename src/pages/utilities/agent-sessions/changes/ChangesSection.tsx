@@ -216,7 +216,7 @@ function FileDiffView({ sessionId, file }: { sessionId: string; file: ChangedFil
     <div
       role="region"
       aria-label={`Diff of ${path}`}
-      className="my-1 max-h-[420px] overflow-auto custom-scrollbar rounded-md border border-border-strong/40 bg-bg-base font-mono text-[11px] leading-[16px] select-text"
+      className="my-1 max-h-[60vh] overflow-auto custom-scrollbar rounded-md border border-border-strong/40 bg-bg-base font-mono text-[11px] leading-[16px] select-text"
     >
       <table className="min-w-full border-collapse">
         <tbody>

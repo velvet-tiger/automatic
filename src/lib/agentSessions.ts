@@ -1384,6 +1384,58 @@ export function saveDetailsSidebarOpen(open: boolean): void {
   }
 }
 
+const DETAILS_SIDEBAR_WIDTH_KEY = "automatic.agentSessions.detailsSidebarWidth";
+
+/** Width of the session's right sidebar, in px, before the user resizes it. */
+export const DETAILS_SIDEBAR_DEFAULT_WIDTH = 300;
+/** Narrowest the session's right sidebar may get, in px. */
+export const DETAILS_SIDEBAR_MIN = 260;
+/** Widest the session's right sidebar may get, in px, wide enough to read a diff. */
+export const DETAILS_SIDEBAR_MAX = 1100;
+/** Narrowest the conversation may get beside the sidebar, in px. */
+export const SESSION_CONVERSATION_MIN = 420;
+
+/**
+ * The nearest sidebar width the layout allows. It stops at
+ * DETAILS_SIDEBAR_MAX and leaves the conversation SESSION_CONVERSATION_MIN
+ * of `available`.
+ *
+ * @param width proposed width in px
+ * @param available the width the conversation and sidebar share, in px. Pass Infinity to ignore it.
+ * @returns the allowed width in px
+ */
+export function clampDetailsSidebarWidth(width: number, available: number): number {
+  const max = Math.max(DETAILS_SIDEBAR_MIN, Math.min(DETAILS_SIDEBAR_MAX, available - SESSION_CONVERSATION_MIN));
+  return Math.min(Math.max(width, DETAILS_SIDEBAR_MIN), max);
+}
+
+/** The saved sidebar width, clamped to the limits. The default when none is saved or it is unreadable. */
+export function savedDetailsSidebarWidth(): number {
+  try {
+    const raw = localStorage.getItem(DETAILS_SIDEBAR_WIDTH_KEY);
+    if (raw === null) return DETAILS_SIDEBAR_DEFAULT_WIDTH;
+    const width = Number(raw);
+    if (!Number.isFinite(width)) {
+      console.warn("[agent-sessions] ignored an unreadable saved sidebar width", raw);
+      return DETAILS_SIDEBAR_DEFAULT_WIDTH;
+    }
+    return clampDetailsSidebarWidth(width, Infinity);
+  } catch (e: unknown) {
+    // Storage can be unavailable. The default width loses nothing.
+    console.warn("[agent-sessions] could not read the saved sidebar width", e);
+    return DETAILS_SIDEBAR_DEFAULT_WIDTH;
+  }
+}
+
+/** Remember the session's right sidebar width, for every session. */
+export function saveDetailsSidebarWidth(width: number): void {
+  try {
+    localStorage.setItem(DETAILS_SIDEBAR_WIDTH_KEY, String(Math.round(width)));
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not save the sidebar width", e);
+  }
+}
+
 const CONTEXT_RESEND_CONFIRM_KEY ="automatic.agentSessions.contextResendConfirmOff";
 
 /**

@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  clampDetailsSidebarWidth,
+  DETAILS_SIDEBAR_DEFAULT_WIDTH,
+  DETAILS_SIDEBAR_MAX,
+  DETAILS_SIDEBAR_MIN,
+  saveDetailsSidebarWidth,
+  savedDetailsSidebarWidth,
+  SESSION_CONVERSATION_MIN,
   sessionsForProjects,
   answerableOptions,
   confirmsContextResend,
@@ -1253,5 +1260,27 @@ describe("compaction", () => {
     expect(compactInstructionsRefusal("codex", "/compact keep the plan")).toMatch(/Codex cannot/);
     expect(compactInstructionsRefusal("codex", "/compact")).toBeNull();
     expect(compactInstructionsRefusal("claude", "/compact keep the plan")).toBeNull();
+  });
+});
+
+describe("details sidebar width", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("clamps to its limits and leaves the conversation its minimum", () => {
+    expect(clampDetailsSidebarWidth(100, Infinity)).toBe(DETAILS_SIDEBAR_MIN);
+    expect(clampDetailsSidebarWidth(5000, Infinity)).toBe(DETAILS_SIDEBAR_MAX);
+    expect(clampDetailsSidebarWidth(900, 1000)).toBe(1000 - SESSION_CONVERSATION_MIN);
+    // A row too narrow for both still gives the sidebar its minimum.
+    expect(clampDetailsSidebarWidth(500, 500)).toBe(DETAILS_SIDEBAR_MIN);
+  });
+
+  it("saves and reads the width, falling back on the default", () => {
+    expect(savedDetailsSidebarWidth()).toBe(DETAILS_SIDEBAR_DEFAULT_WIDTH);
+    saveDetailsSidebarWidth(640.4);
+    expect(savedDetailsSidebarWidth()).toBe(640);
+    localStorage.setItem("automatic.agentSessions.detailsSidebarWidth", "wide");
+    expect(savedDetailsSidebarWidth()).toBe(DETAILS_SIDEBAR_DEFAULT_WIDTH);
+    localStorage.setItem("automatic.agentSessions.detailsSidebarWidth", "99999");
+    expect(savedDetailsSidebarWidth()).toBe(DETAILS_SIDEBAR_MAX);
   });
 });

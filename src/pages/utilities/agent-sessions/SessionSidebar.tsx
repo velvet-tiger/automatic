@@ -1,6 +1,13 @@
 import type { ReactNode } from "react";
 import { Bot, FoldVertical, Gauge } from "lucide-react";
-import { formatElapsed, subagentElapsedMs, type SessionUsage, type SubagentEntry } from "../../../lib/agentSessions";
+import {
+  DETAILS_SIDEBAR_DEFAULT_WIDTH,
+  formatElapsed,
+  SESSION_CONVERSATION_MIN,
+  subagentElapsedMs,
+  type SessionUsage,
+  type SubagentEntry,
+} from "../../../lib/agentSessions";
 import { STATUS_DOT, useNow } from "./SubagentGroup";
 import { appliedLimits, UsageDetails } from "./UsageBars";
 
@@ -20,6 +27,7 @@ export default function SessionSidebar({
   onCompact,
   subagents = [],
   onShowSubagent,
+  width = DETAILS_SIDEBAR_DEFAULT_WIDTH,
   children,
 }: {
   usage: SessionUsage | null;
@@ -32,6 +40,8 @@ export default function SessionSidebar({
   subagents?: SubagentEntry[];
   /** Show a subagent in the transcript. Without it the rows are not buttons. */
   onShowSubagent?: (subagentId: string) => void;
+  /** Width in px. The user sets it with the divider on the sidebar's left edge. */
+  width?: number;
   children?: ReactNode;
 }) {
   const limits = usage ? appliedLimits(usage, selectedModel) : [];
@@ -40,7 +50,10 @@ export default function SessionSidebar({
   return (
     <aside
       aria-label="Session details"
-      className="w-[300px] shrink-0 border-l border-border-strong/40 bg-bg-input overflow-y-auto custom-scrollbar"
+      // The cap keeps the conversation readable when the window narrows
+      // after the sidebar was widened.
+      style={{ width, maxWidth: `calc(100% - ${SESSION_CONVERSATION_MIN}px)` }}
+      className="shrink-0 border-l border-border-strong/40 bg-bg-input overflow-y-auto custom-scrollbar"
     >
       <section className="px-4 py-3 text-[12px]">
         <h2 className="flex items-center gap-1.5 mb-2 text-[10px] font-semibold uppercase tracking-wider text-text-muted">
