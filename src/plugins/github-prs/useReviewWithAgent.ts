@@ -1,0 +1,120 @@
+import { useState } from "react";
+import {
+  canStartWith,
+  lastPickLayer,
+  listAgents,
+  listModels,
+  PROMPT_PENDING_NOTICE,
+  resolveStart,
+  savedMode,
+  sendPrompt,
+  startingChoice,
+  startSession,
+  trustWorktree,
+  type FolderTrust,
+  type ModelOption,
+  type SessionWorktree,
+} from "../../lib/agentSessions";
+import { useSessionStartLayers } from "../../lib/sessionDefaultsSetting";
+import { useAgentSessions } from "../../pages/utilities/agent-sessions/AgentSessionsProvider";
+import { reviewPrompt } from "./logic";
+import { createReviewWorktree, type ProjectTag, type PullDetail } from "./types";
+
+/**
+ * "Review with agent": make a worktree at the pull request's head, ask for
+ * trust when its settings need it, start a session there with the new
+ * session defaults, send the review prompt, and open the session.
+ *
+ * The worktree is kept when a later step fails, so trying again reuses it.
+ */
+export function useReviewWithAgent(onOpenSession: (projectKey: string) => void) {
+  const layers = useSessionStartLayers();
+  const { open, refreshSessions } = useAgentSessions();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  /** The trust the user must review before the session starts. */
+  const [review, setReview] = useState<FolderTrust | null>(null);
+  /** The worktree made for the pull request shown, by `repo#number@oid`. */
+  const [made, setMade] = useState<{ id: string; tag: ProjectTag; worktree: SessionWorktree } | null>(null);
+
+  const idOf = (pull: PullDetail) => `${pull.repo}#${pull.number}@${pull.headRefOid}`;
+
+  const startIn = async (pull: PullDetail, tag: ProjectTag, worktree: SessionWorktree) => {
+    const agent = resolveStart([lastPickLayer(tag.key), ...layers]).agent;
+    const setup = (await listAgents()).find((a) => a.agent === agent);
+    if (!setup || !canStartWith(setup)) {
+      throw new Error(setup?.message ?? `The ${agent} CLI is not ready. Check Agent Sessions for the fix.`);
+    }
+    const models: ModelOption[] = await listModels(agent).catch((e: unknown) => {
+      console.warn(`[github-prs] could not list the ${agent} models`, e);
+      return [];
+    });
+    const choice = startingChoice(tag.key, agent, models, layers);
+    const mode = savedMode(tag.key, layers);
+    const id = await startSession(tag.key, agent, choice, mode, { folder: worktree.folder, branch: worktree.branch });
+    const problems: string[] = [];
+    if (worktree.warnings.length > 0) problems.push(`The worktree was created, but: ${worktree.warnings.join(" ")}`);
+    try {
+      if ((await sendPrompt(id, reviewPrompt(pull), [])) === "pending") problems.push(PROMPT_PENDING_NOTICE);
+    } catch (e: unknown) {
+      problems.push(`The session started, but the review request was not sent: ${String(e)}`);
+    }
+    setNotice(problems.length > 0 ? problems.join("\n") : null);
+    setMade(null);
+    await refreshSessions();
+    await open(id);
+    onOpenSession(tag.key);
+  };
+
+  const run = async (action: () => Promise<void>) => {
+    setError(null);
+    setBusy(true);
+    try {
+      await action();
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** Start the review of `pull` in `tag`'s project. */
+  const reviewWithAgent = (pull: PullDetail, tag: ProjectTag) =>
+    run(async () => {
+      const id = idOf(pull);
+      const worktree =
+        made && made.id === id && made.tag.key === tag.key
+          ? made.worktree
+          : await createReviewWorktree(tag, pull.repo, pull.number, pull.headRefOid);
+      setMade({ id, tag, worktree });
+      if (worktree.trust.trusted) {
+        await startIn(pull, tag, worktree);
+      } else {
+        setReview(worktree.trust);
+      }
+    });
+
+  /** The user trusted the worktree: start the review. */
+  const trustAndStart = (pull: PullDetail) =>
+    run(async () => {
+      if (!made || !review) return;
+      await trustWorktree(made.tag.key, made.worktree.folder, review.fingerprint);
+      setReview(null);
+      await startIn(pull, made.tag, made.worktree);
+    });
+
+  return {
+    busy,
+    error,
+    notice,
+    review,
+    reviewWithAgent,
+    trustAndStart,
+    cancelTrust: () => setReview(null),
+    clearMessages: () => {
+      setError(null);
+      setNotice(null);
+    },
+  };
+}

@@ -1,0 +1,395 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { AlertCircle, CheckCircle2, Circle, FolderGit2, GitPullRequest, Loader2, RefreshCw, XCircle } from "lucide-react";
+import { FooterSelect } from "../../components/FooterSelect";
+import { useAgentSessionsEnabled } from "../../lib/agentSessionsSetting";
+import { ALL_PROJECTS, filterPulls, REASONS, shortAge, toggleReason, type InboxFilter } from "./logic";
+import PullDetailPane from "./PullDetailPane";
+import {
+  clearToken,
+  getStatus,
+  loadInbox,
+  saveToken,
+  type ChecksState,
+  type GitHubStatus,
+  type Inbox,
+  type PullSummary,
+  type ReviewDecision,
+} from "./types";
+
+/** How often the inbox refreshes while the page is shown. */
+const REFRESH_MS = 5 * 60 * 1000;
+
+const DECISION_LABEL: Record<ReviewDecision, string | null> = {
+  APPROVED: "Approved",
+  CHANGES_REQUESTED: "Changes requested",
+  REVIEW_REQUIRED: "Review required",
+  UNKNOWN: null,
+};
+
+/**
+ * The Pull Requests page: every open github.com pull request that involves
+ * the signed-in user, on the left, and the chosen one's detail on the
+ * right. `onOpenSession` shows a project's Sessions area, after "Review
+ * with agent" opened the new session.
+ */
+export default function PullRequests({ onOpenSession }: { onOpenSession: (projectKey: string) => void }) {
+  const [status, setStatus] = useState<GitHubStatus | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [inbox, setInbox] = useState<Inbox | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [filter, setFilter] = useState<InboxFilter>({ reasons: [], project: ALL_PROJECTS });
+  const [selected, setSelected] = useState<{ repo: string; number: number } | null>(null);
+  const agentsEnabled = useAgentSessionsEnabled() === true;
+
+  const signedIn = status !== null && status.login !== null;
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      setInbox(await loadInbox());
+    } catch (e: unknown) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const readStatus = useCallback(async () => {
+    try {
+      setStatusError(null);
+      setStatus(await getStatus());
+    } catch (e: unknown) {
+      setStatusError(String(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    void readStatus();
+  }, [readStatus]);
+
+  // Refresh on open, then every five minutes while the page is visible.
+  useEffect(() => {
+    if (!signedIn) return;
+    void refresh();
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void refresh();
+    }, REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [signedIn, refresh]);
+
+  const shown = useMemo(() => (inbox ? filterPulls(inbox.pulls, filter) : []), [inbox, filter]);
+
+  const projectOptions = useMemo(
+    () => [
+      { value: ALL_PROJECTS, label: "All projects" },
+      ...(inbox?.projects ?? [])
+        .filter((p, i, all) => all.findIndex((q) => q.key === p.key) === i)
+        .map((p) => ({ value: p.key, label: p.name })),
+    ],
+    [inbox],
+  );
+
+  if (status === null) {
+    return (
+      <div className="flex-1 h-full flex items-center justify-center text-[12px] text-text-muted bg-bg-base">
+        {statusError ? (
+          <span className="text-danger">{statusError}</span>
+        ) : (
+          <>
+            <Loader2 size={14} className="animate-spin mr-2" />
+            Checking your GitHub sign-in…
+          </>
+        )}
+      </div>
+    );
+  }
+
+  if (!signedIn) {
+    return <SignIn status={status} onChanged={setStatus} onRecheck={() => getStatus(true)} />;
+  }
+
+  return (
+    <div className="flex-1 h-full flex min-h-0 bg-bg-base">
+      <div className="w-[380px] shrink-0 flex flex-col border-r border-border-strong/40 min-h-0">
+        <div className="px-4 pt-4 pb-3 space-y-3 border-b border-border-strong/40">
+          <div className="flex items-center gap-2">
+            <GitPullRequest size={15} className="text-text-muted" />
+            <h1 className="text-[14px] font-semibold text-text-base flex-1">Pull Requests</h1>
+            <button
+              onClick={() => void refresh()}
+              disabled={loading}
+              aria-label="Refresh"
+              title="Refresh"
+              className="w-[26px] h-[26px] flex items-center justify-center rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base"
+            >
+              <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
+            </button>
+          </div>
+          <Account status={status} onChanged={setStatus} />
+          <div className="flex flex-wrap gap-1.5">
+            {REASONS.map((r) => {
+              const on = filter.reasons.includes(r.value);
+              return (
+                <button
+                  key={r.value}
+                  aria-pressed={on}
+                  onClick={() => setFilter((f) => ({ ...f, reasons: toggleReason(f.reasons, r.value) }))}
+                  className={`px-2 py-0.5 rounded-full text-[11px] border ${
+                    on
+                      ? "bg-brand/15 border-brand/40 text-text-base"
+                      : "border-border-strong/40 text-text-muted hover:text-text-base"
+                  }`}
+                >
+                  {r.label}
+                </button>
+              );
+            })}
+          </div>
+          <FooterSelect
+            label="Project"
+            icon={<FolderGit2 size={12} />}
+            value={filter.project}
+            options={projectOptions}
+            onChange={(project) => setFilter((f) => ({ ...f, project }))}
+            className="text-[12px] text-text-muted"
+          />
+        </div>
+
+        {error && (
+          <div className="flex items-start gap-2 px-4 py-2 text-[12px] text-danger border-b border-border-strong/40">
+            <AlertCircle size={13} className="mt-0.5 shrink-0" />
+            <span className="break-words">{error}</span>
+          </div>
+        )}
+        {inbox?.truncated && (
+          <p className="px-4 py-2 text-[11px] text-text-muted border-b border-border-strong/40">
+            Only the most recent pull requests are shown.
+          </p>
+        )}
+
+        <ul className="flex-1 overflow-y-auto custom-scrollbar">
+          {inbox === null && loading && (
+            <li className="flex items-center justify-center py-10 text-[12px] text-text-muted">
+              <Loader2 size={14} className="animate-spin mr-2" />
+              Loading pull requests…
+            </li>
+          )}
+          {inbox !== null && shown.length === 0 && (
+            <li className="py-10 text-center text-[12px] text-text-muted">No pull requests match.</li>
+          )}
+          {shown.map((pull) => (
+            <PullRow
+              key={`${pull.repo}#${pull.number}`}
+              pull={pull}
+              active={selected?.repo === pull.repo && selected.number === pull.number}
+              onSelect={() => setSelected({ repo: pull.repo, number: pull.number })}
+            />
+          ))}
+        </ul>
+      </div>
+
+      {selected ? (
+        <PullDetailPane
+          repo={selected.repo}
+          number={selected.number}
+          agentsEnabled={agentsEnabled}
+          onChanged={() => void refresh()}
+          onOpenSession={onOpenSession}
+        />
+      ) : (
+        <div className="flex-1 flex items-center justify-center text-[12px] text-text-muted">
+          Choose a pull request to see it here.
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ChecksIcon({ state }: { state: ChecksState | null }) {
+  if (state === "SUCCESS") return <CheckCircle2 size={12} className="text-success" aria-label="Checks passed" />;
+  if (state === "FAILURE" || state === "ERROR") return <XCircle size={12} className="text-danger" aria-label="Checks failed" />;
+  if (state === "PENDING" || state === "EXPECTED") return <Circle size={12} className="text-warning" aria-label="Checks running" />;
+  return null;
+}
+
+function PullRow({ pull, active, onSelect }: { pull: PullSummary; active: boolean; onSelect: () => void }) {
+  const decision = pull.reviewDecision ? DECISION_LABEL[pull.reviewDecision] : null;
+  return (
+    <li>
+      <button
+        onClick={onSelect}
+        className={`w-full text-left px-4 py-2.5 border-b border-border-strong/40 space-y-1 ${
+          active ? "bg-bg-sidebar" : "hover:bg-bg-sidebar/60"
+        }`}
+      >
+        <div className="flex items-center gap-1.5 text-[11px] text-text-muted">
+          <span className="truncate">
+            {pull.repo} #{pull.number}
+          </span>
+          <ChecksIcon state={pull.checks} />
+          <span className="ml-auto shrink-0">{shortAge(pull.updatedAt)}</span>
+        </div>
+        <div className="flex items-start gap-2">
+          {pull.author?.avatarUrl && (
+            <img src={pull.author.avatarUrl} alt={pull.author.login} className="w-4 h-4 rounded-full mt-0.5 shrink-0" />
+          )}
+          <span className="text-[12.5px] text-text-base leading-snug">{pull.title}</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+          {pull.isDraft && <span className="px-1.5 rounded bg-bg-input text-text-muted">Draft</span>}
+          {decision && <span className="px-1.5 rounded bg-bg-input text-text-muted">{decision}</span>}
+          {pull.projects.map((p) => (
+            <span key={`${p.key}/${p.repository ?? ""}`} className="px-1.5 rounded bg-brand/10 text-text-base">
+              {p.name}
+            </span>
+          ))}
+        </div>
+      </button>
+    </li>
+  );
+}
+
+const SOURCE_LABEL = { gh: "GitHub CLI", token: "saved token", none: "" } as const;
+
+function Account({ status, onChanged }: { status: GitHubStatus; onChanged: (s: GitHubStatus) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const disconnect = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      onChanged(await clearToken());
+    } catch (e: unknown) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="text-[11px] text-text-muted">
+      Signed in as <span className="text-text-base">{status.login}</span> through the {SOURCE_LABEL[status.source]}.
+      {status.source === "token" && (
+        <button onClick={() => void disconnect()} disabled={busy} className="ml-2 text-brand hover:underline">
+          Disconnect
+        </button>
+      )}
+      {error && <p className="text-danger">{error}</p>}
+    </div>
+  );
+}
+
+function SignIn({
+  status,
+  onChanged,
+  onRecheck,
+}: {
+  status: GitHubStatus;
+  onChanged: (s: GitHubStatus) => void;
+  onRecheck: () => Promise<GitHubStatus>;
+}) {
+  const [token, setToken] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const recheck = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      onChanged(await onRecheck());
+    } catch (e: unknown) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await saveToken(token);
+      setToken("");
+      onChanged(next);
+    } catch (e: unknown) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex-1 h-full overflow-y-auto custom-scrollbar p-8 bg-bg-base">
+      <div className="max-w-xl mx-auto space-y-5">
+        <div className="flex items-start gap-4">
+          <div className="p-3 rounded-xl bg-brand/10 border border-brand/20 shrink-0">
+            <GitPullRequest size={20} className="text-brand" />
+          </div>
+          <div>
+            <h1 className="text-2xl font-semibold text-text-base mb-2">Pull Requests</h1>
+            <p className="text-text-muted text-[13px] leading-relaxed">
+              Connect to GitHub to see the open pull requests that involve you.
+            </p>
+          </div>
+        </div>
+
+        {status.problem && (
+          <div className="flex items-start gap-2 text-[12px] text-danger">
+            <AlertCircle size={13} className="mt-0.5 shrink-0" />
+            <span>{status.problem}</span>
+          </div>
+        )}
+
+        <div className="bg-bg-input border border-border-strong/40 rounded-lg p-4 space-y-2">
+          <p className="text-[13px] text-text-base font-medium">Use the GitHub CLI</p>
+          <p className="text-[12px] text-text-muted">
+            {status.ghInstalled
+              ? "Sign in to the GitHub CLI in a terminal, then choose Check again."
+              : "Install the GitHub CLI and sign in from a terminal, then choose Check again."}
+          </p>
+          <div className="flex items-center gap-2">
+            <code className="inline-block text-[12px] px-3 py-1.5 rounded-md bg-bg-base border border-border-strong/40 text-text-base font-mono">
+              gh auth login
+            </code>
+            <button
+              onClick={() => void recheck()}
+              disabled={busy}
+              className="px-3 py-1.5 rounded-md text-[12px] border border-border-strong/40 text-text-base hover:bg-surface-hover disabled:opacity-40"
+            >
+              Check again
+            </button>
+          </div>
+        </div>
+
+        <div className="bg-bg-input border border-border-strong/40 rounded-lg p-4 space-y-2">
+          <p className="text-[13px] text-text-base font-medium">Or use a personal access token</p>
+          <p className="text-[12px] text-text-muted">
+            The token needs read access to pull requests. To review and merge, it also needs write access. Automatic
+            keeps it in your system keychain.
+          </p>
+          <div className="flex gap-2">
+            <input
+              type="password"
+              aria-label="Personal access token"
+              autoComplete="off"
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              placeholder="github_pat_…"
+              className="flex-1 rounded-md bg-bg-base border border-border-strong/40 px-3 py-1.5 text-[12px] text-text-base focus:outline-none"
+            />
+            <button
+              onClick={() => void save()}
+              disabled={busy || token.trim() === ""}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] bg-brand hover:bg-brand-hover text-white disabled:opacity-40"
+            >
+              {busy && <Loader2 size={12} className="animate-spin" />}
+              Save
+            </button>
+          </div>
+          {error && <p className="text-[12px] text-danger">{error}</p>}
+        </div>
+      </div>
+    </div>
+  );
+}

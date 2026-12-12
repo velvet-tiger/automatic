@@ -55,8 +55,9 @@ import ColumnResizeHandle from "./components/ColumnResizeHandle";
 import Featured from "./pages/community/Featured";
 import DevServersOverview from "./plugins/dev-servers/DevServersOverview";
 import MaildevOverview from "./plugins/maildev/MaildevOverview";
+import PullRequests from "./plugins/github-prs/PullRequests";
 import { usePlugin } from "./plugins/usePlugin";
-import { ClipboardList, Code, Server, ServerCog, LayoutTemplate, Bot, Layers, BookMarked, Library as LibraryIcon, Store, Settings as SettingsIcon, ScrollText, Sparkles, PackageOpen, Puzzle, Lightbulb, List, Wrench, MessagesSquare, Terminal, Webhook, PanelLeft, Star, RefreshCw, Hash, FlaskConical, Mail } from "lucide-react";
+import { ClipboardList, Code, Server, ServerCog, LayoutTemplate, Bot, Layers, BookMarked, Library as LibraryIcon, Store, Settings as SettingsIcon, ScrollText, Sparkles, PackageOpen, Puzzle, Lightbulb, List, Wrench, MessagesSquare, Terminal, Webhook, PanelLeft, Star, RefreshCw, Hash, FlaskConical, Mail, GitPullRequest } from "lucide-react";
 import { flag } from "./lib/flags";
 import { useAgentSessionsEnabled } from "./lib/agentSessionsSetting";
 import { migrateSavedSection, migrateSavedTab, migrateSidebarStates } from "./lib/savedNavigation";
@@ -144,6 +145,7 @@ function App() {
   // null until settings.json is read.
   const agentSessionsEnabled = useAgentSessionsEnabled();
   const maildevEnabled = usePlugin("maildev");
+  const githubPrsEnabled = usePlugin("github_prs");
 
   // ── Active tab + section state ───────────────────────────────────────────
   const [activeTab, setActiveTab] = useState(() => {
@@ -813,6 +815,9 @@ function App() {
               {maildevEnabled && (
                 <NavItem id="maildev" icon={Mail} label="Maildev" />
               )}
+              {githubPrsEnabled && (
+                <NavItem id="github-prs" icon={GitPullRequest} label="Pull Requests" />
+              )}
             </ul>
           )}
 
@@ -974,6 +979,11 @@ function App() {
           {maildevEnabled && activeTab === "maildev" && (
             <div className="flex-1 h-full">
               <MaildevOverview />
+            </div>
+          )}
+          {githubPrsEnabled && activeTab === "github-prs" && (
+            <div className="flex-1 h-full flex">
+              <PullRequests onOpenSession={(projectKey) => openProjectArea(projectKey, "sessions")} />
             </div>
           )}
           {activeTab === "skills" && (

@@ -20,7 +20,7 @@ export const SECTION_TABS: Record<Section, string[]> = {
   projects: ["projects", "project-groups", ALL_SESSIONS_TAB],
   library: ["library-home", "templates", "profiles", "contexts", "instructions", "rules", "subagents", "commands", "hooks", "skills", "mcp", "providers", "tools"],
   discover: ["discover-home", "community-featured", "discover-collections", "discover-templates", "skill-store", "discover-mcp"],
-  tools: ["tools-home", "library-generator", "token-estimator", "ai-playground", "recommendations", "mcp-setup", "dev-servers", "maildev"],
+  tools: ["tools-home", "library-generator", "token-estimator", "ai-playground", "recommendations", "mcp-setup", "dev-servers", "maildev", "github-prs"],
 };
 
 export const DEFAULT_TAB: Record<Section, string> = {

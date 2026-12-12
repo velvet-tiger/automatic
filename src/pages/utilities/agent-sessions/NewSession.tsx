@@ -676,7 +676,7 @@ const TONE_CLASS: Record<SettingTone, string> = {
 };
 
 /** Ask the user to trust a folder, listing what its own settings do. */
-function TrustReview({
+export function TrustReview({
   trust,
   busy,
   onTrust,
