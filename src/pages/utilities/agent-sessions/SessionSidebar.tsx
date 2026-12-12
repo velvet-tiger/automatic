@@ -1,6 +1,13 @@
 import type { ReactNode } from "react";
 import { Bot, Gauge } from "lucide-react";
-import { formatElapsed, subagentElapsedMs, type SessionUsage, type SubagentEntry } from "../../../lib/agentSessions";
+import {
+  DETAILS_SIDEBAR_DEFAULT_WIDTH,
+  formatElapsed,
+  SESSION_CONVERSATION_MIN,
+  subagentElapsedMs,
+  type SessionUsage,
+  type SubagentEntry,
+} from "../../../lib/agentSessions";
 import { useOptionalRail } from "./rail/RailContext";
 import { UsageBody } from "./rail/UsagePanel";
 import { STATUS_DOT, useNow } from "./SubagentGroup";
@@ -16,6 +23,7 @@ export default function SessionSidebar({
   usage,
   subagents = [],
   onShowSubagent,
+  width = DETAILS_SIDEBAR_DEFAULT_WIDTH,
   children,
 }: {
   /** The session's usage, shown here only when the rail cannot show it. */
@@ -30,6 +38,8 @@ export default function SessionSidebar({
   subagents?: SubagentEntry[];
   /** Show a subagent in the transcript. Without it the rows are not buttons. */
   onShowSubagent?: (subagentId: string) => void;
+  /** Width in px. The user sets it with the divider on the sidebar's left edge. */
+  width?: number;
   children?: ReactNode;
 }) {
   const rail = useOptionalRail();
@@ -37,7 +47,10 @@ export default function SessionSidebar({
   return (
     <aside
       aria-label="Session details"
-      className="w-[300px] shrink-0 border-l border-border-strong/40 bg-bg-input overflow-y-auto custom-scrollbar [&>section:first-child]:border-t-0"
+      // The cap keeps the conversation readable when the window narrows
+      // after the sidebar was widened.
+      style={{ width, maxWidth: `calc(100% - ${SESSION_CONVERSATION_MIN}px)` }}
+      className="shrink-0 border-l border-border-strong/40 bg-bg-input overflow-y-auto custom-scrollbar [&>section:first-child]:border-t-0"
     >
       {!railShowsUsage && (
         <section aria-label="Usage" className="px-2.5 py-3 text-[12px] border-t border-border-strong/30">

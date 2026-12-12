@@ -34,6 +34,14 @@ export function GitPanel({ onDone }: { onDone?: () => void }) {
           <Actions>
             <Act
               onClick={() => {
+                rail.showChanges();
+                onDone?.();
+              }}
+            >
+              Show what changed
+            </Act>
+            <Act
+              onClick={() => {
                 rail.insert(reviewChangesInstruction(worktree !== null));
                 onDone?.();
               }}

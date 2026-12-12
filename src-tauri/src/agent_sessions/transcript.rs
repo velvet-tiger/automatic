@@ -84,6 +84,12 @@ pub struct SessionRecord {
     /// saved before the snapshot existed, and those never guess.
     #[serde(default)]
     pub worktrees_at_start: Option<Vec<String>>,
+    /// The commit HEAD pointed at in the session folder when the session
+    /// started, so the Changes view can show what changed since. `None` in
+    /// records saved before it existed, and in a repository with no
+    /// commits.
+    #[serde(default)]
+    pub head_at_start: Option<String>,
 }
 
 /// One saved event.
@@ -246,6 +252,7 @@ impl SessionRecord {
             on_hold: false,
             worktree_branch: None,
             worktrees_at_start: None,
+            head_at_start: None,
         }
     }
 
@@ -420,6 +427,7 @@ mod tests {
             on_hold: false,
             worktree_branch: None,
             worktrees_at_start: None,
+            head_at_start: None,
         }
     }
 

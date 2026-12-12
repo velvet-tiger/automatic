@@ -26,6 +26,9 @@
 //!   Step bar.
 //! - [`rail`] serves the Context Rail: project docs to attach, and the git
 //!   state of a session's worktree.
+//! - [`changes`] lists the files a session changed and their diffs, for
+//!   the Changes view. It and [`next_step`] read git through
+//!   [`guarded_git`].
 //! - [`trust`] keeps the folders the user trusts. A session starts only in
 //!   a trusted folder, because the CLIs apply a folder's own settings.
 //!
@@ -38,7 +41,9 @@ pub mod choice;
 pub mod defaults;
 pub mod claude;
 pub mod codex;
+pub mod changes;
 pub mod events;
+pub(crate) mod guarded_git;
 pub mod handover;
 pub mod instructions;
 pub mod jsonl;

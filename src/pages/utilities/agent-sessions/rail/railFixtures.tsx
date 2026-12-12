@@ -66,6 +66,7 @@ export interface RailSpies {
   openSkills: Mock<() => void>;
   onPinned: Mock<() => void>;
   compact: Mock<() => void>;
+  onShowChanges: Mock<() => void>;
 }
 
 /** The session state the Usage panel reads. Defaults to a running session with no reading yet. */
@@ -90,6 +91,7 @@ export function renderInRail(
     openSkills: vi.fn<() => void>(),
     onPinned: vi.fn<() => void>(),
     compact: vi.fn<() => void>(),
+    onShowChanges: vi.fn<() => void>(),
   };
   render(
     <RailProvider
@@ -107,6 +109,7 @@ export function renderInRail(
       openProject={spies.openProject}
       openSkills={spies.openSkills}
       onPinned={spies.onPinned}
+      onShowChanges={spies.onShowChanges}
     >
       {children}
     </RailProvider>,

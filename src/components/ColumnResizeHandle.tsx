@@ -4,8 +4,14 @@ import { KEYBOARD_STEP } from "../lib/sessionColumns";
 interface ColumnResizeHandleProps {
   /** Accessible name, such as "Resize the project column". */
   label: string;
-  /** The width this divider sets, in px. Moving the divider right makes it wider. */
+  /** The width this divider sets, in px. */
   width: number;
+  /**
+   * Which way the column grows. "right" (the default) is for a divider on a
+   * column's right edge: moving it right makes the column wider. "left" is
+   * for a divider on the left edge of a column docked on the right.
+   */
+  grows?: "right" | "left";
   /** Returns the nearest width the layout allows for a proposed one. */
   clamp: (width: number) => number;
   /** Receives each new width during a drag, and each key press. */
@@ -24,8 +30,9 @@ interface DragStart {
  * and press the left or right arrow key. It takes no layout space, so the
  * columns on either side keep their own edges.
  */
-export default function ColumnResizeHandle({ label, width, clamp, onChange, onDragChange }: ColumnResizeHandleProps) {
+export default function ColumnResizeHandle({ label, width, grows = "right", clamp, onChange, onDragChange }: ColumnResizeHandleProps) {
   const drag = useRef<DragStart | null>(null);
+  const direction = grows === "right" ? 1 : -1;
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -39,7 +46,7 @@ export default function ColumnResizeHandle({ label, width, clamp, onChange, onDr
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const start = drag.current;
     if (!start) return;
-    onChange(clamp(start.width + event.clientX - start.pointerX));
+    onChange(clamp(start.width + direction * (event.clientX - start.pointerX)));
   };
 
   const endDrag = (event: PointerEvent<HTMLDivElement>) => {
@@ -55,7 +62,7 @@ export default function ColumnResizeHandle({ label, width, clamp, onChange, onDr
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
-    const step = event.key === "ArrowRight" ? KEYBOARD_STEP : -KEYBOARD_STEP;
+    const step = (event.key === "ArrowRight" ? KEYBOARD_STEP : -KEYBOARD_STEP) * direction;
     onChange(clamp(width + step));
   };
 

@@ -34,6 +34,9 @@ import {
   runningSubagents,
   saveLastDefaultModel,
   savedDetailsSidebarOpen,
+  savedDetailsSidebarWidth,
+  saveDetailsSidebarWidth,
+  clampDetailsSidebarWidth,
   saveDetailsSidebarOpen,
   savedVerbosity,
   saveVerbosity,
@@ -66,6 +69,8 @@ import { useFollowLatest } from "./useFollowLatest";
 import NextStepBar, { useNextStep } from "./NextStepBar";
 import { nextStepActions, REWORK_PREFIX, type NextStepAction } from "./nextStep";
 import { appendToMessage, quoteText, type ProjectEditorTab } from "../../../lib/contextRail";
+import ChangesSection from "./changes/ChangesSection";
+import ColumnResizeHandle from "../../../components/ColumnResizeHandle";
 import ContextRail from "./rail/ContextRail";
 import { RailProvider, useOptionalRail } from "./rail/RailContext";
 import { PinnedPanels } from "./rail/RailPanel";
@@ -149,6 +154,10 @@ export default function SessionPanel({
   const [renaming, setRenaming] = useState(false);
   const [verbosity, setVerbosity] = useState<Verbosity>(savedVerbosity);
   const [sidebarOpen, setSidebarOpen] = useState(savedDetailsSidebarOpen);
+  const [sidebarWidth, setSidebarWidth] = useState(savedDetailsSidebarWidth);
+  // The row the conversation and sidebar share, measured to clamp the sidebar.
+  const layoutRef = useRef<HTMLDivElement>(null);
+  const resizing = useRef(false);
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [memoryText, setMemoryText] = useState<string | null>(null);
   const conversationRef = useRef<HTMLDivElement>(null);
@@ -294,7 +303,7 @@ export default function SessionPanel({
     turnRunning && view.permissions.length === 0 && view.questions.length === 0 && last?.kind !== "assistant";
 
   const panel = (
-    <div className="flex-1 flex min-w-0">
+    <div ref={layoutRef} className="flex-1 flex min-w-0">
       <div ref={dropZone} className="relative flex-1 flex flex-col min-w-0">
         <DropOverlay active={dragOver} />
         {/* ── Title line ── */}
@@ -495,13 +504,32 @@ export default function SessionPanel({
         />
       </div>
       {sidebarOpen && (
+        <ColumnResizeHandle
+          label="Resize the session details"
+          width={sidebarWidth}
+          grows="left"
+          clamp={(width) => clampDetailsSidebarWidth(width, layoutRef.current?.clientWidth ?? Infinity)}
+          onChange={(width) => {
+            setSidebarWidth(width);
+            // A drag saves once, when it ends. A key press saves at once.
+            if (!resizing.current) saveDetailsSidebarWidth(width);
+          }}
+          onDragChange={(dragging) => {
+            resizing.current = dragging;
+            if (!dragging) saveDetailsSidebarWidth(sidebarWidth);
+          }}
+        />
+      )}
+      {sidebarOpen && (
         <SessionSidebar
+          width={sidebarWidth}
           usage={{ usage: view.usage, selectedModel, running, onCompact: canStartTurn ? onCompact : undefined }}
           subagents={subagentsRunning}
           onShowSubagent={(id) => {
             if (conversationRef.current) revealSubagent(conversationRef.current, id);
           }}
         >
+          <ChangesSection sessionId={session.id} turnActive={turnRunning} />
           <PinnedPanels />
         </SessionSidebar>
       )}
@@ -541,6 +569,7 @@ export default function SessionPanel({
       openProject={onOpenProject}
       openSkills={() => setSkillsOpen(true)}
       onPinned={openSidebar}
+      onShowChanges={openSidebar}
     >
       {panel}
     </RailProvider>
