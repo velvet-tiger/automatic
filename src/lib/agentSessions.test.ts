@@ -5,6 +5,8 @@ import {
   hasConversation,
   stopConfirmingContextResend,
   applyEvent,
+  compactInstructionsRefusal,
+  isCompactCommand,
   attentionLabel,
   draftAnswers,
   groupSessions,
@@ -1131,5 +1133,29 @@ describe("unsent messages", () => {
     sessionStorage.setItem("automatic.agentSessions.draftFiles.key-site", '[1, "/tmp/a"]');
     expect(savedDraft("key-app").files).toEqual([]);
     expect(savedDraft("key-site").files).toEqual([]);
+  });
+});
+
+describe("compaction", () => {
+  it("adds a notice with the sizes when the agent reports both", () => {
+    const manual = applyEvent(EMPTY_SESSION, { type: "compacted", trigger: "manual", tokensBefore: 19_691, tokensAfter: 6_267 });
+    expect(manual.entries).toEqual([
+      { kind: "notice", tone: "info", text: "Compacted the conversation from 19.7K to 6.3K tokens." },
+    ]);
+    const auto = applyEvent(EMPTY_SESSION, { type: "compacted", trigger: "auto", tokensBefore: null, tokensAfter: null });
+    expect(auto.entries).toEqual([{ kind: "notice", tone: "info", text: "The agent compacted the conversation." }]);
+  });
+
+  it("takes only the bare command with no files as a compaction", () => {
+    expect(isCompactCommand(" /compact\n", 0)).toBe(true);
+    expect(isCompactCommand("/compact", 1)).toBe(false);
+    expect(isCompactCommand("/compact keep the plan", 0)).toBe(false);
+    expect(isCompactCommand("/compacted", 0)).toBe(false);
+  });
+
+  it("refuses compaction instructions for Codex only", () => {
+    expect(compactInstructionsRefusal("codex", "/compact keep the plan")).toMatch(/Codex cannot/);
+    expect(compactInstructionsRefusal("codex", "/compact")).toBeNull();
+    expect(compactInstructionsRefusal("claude", "/compact keep the plan")).toBeNull();
   });
 });

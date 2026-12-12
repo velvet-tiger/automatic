@@ -57,6 +57,7 @@ function renderPanel(view: SessionView, handlers: { onSend?: (text: string, file
       error={null}
       onSend={handlers.onSend ?? (() => Promise.resolve(true))}
       onCancel={noop}
+      onCompact={noop}
       onAnswer={noop}
       onAnswerQuestion={noop}
       onSetMode={noop}

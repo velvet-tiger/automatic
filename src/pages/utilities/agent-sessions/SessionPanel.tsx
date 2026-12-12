@@ -93,6 +93,7 @@ export default function SessionPanel({
   error,
   onSend,
   onCancel,
+  onCompact,
   onAnswer,
   onAnswerQuestion,
   onSetMode,
@@ -118,6 +119,8 @@ export default function SessionPanel({
    * Resolves true once it is sent, false when it failed. */
   onSend: (text: string, attachments: string[]) => Promise<boolean>;
   onCancel: () => void;
+  /** Compact the conversation, from the sidebar's Usage section. */
+  onCompact: () => void;
   onAnswer: (requestId: string, optionId: string) => void;
   /** The user answered a question. `answers` null: they skipped it. */
   onAnswerQuestion: (requestId: string, answers: Answers | null) => void;
@@ -468,6 +471,7 @@ export default function SessionPanel({
           usage={view.usage}
           selectedModel={selectedModel}
           running={running}
+          onCompact={canStartTurn ? onCompact : undefined}
           subagents={runningSubagents(view.entries)}
           onShowSubagent={(id) => {
             if (conversationRef.current) revealSubagent(conversationRef.current, id);

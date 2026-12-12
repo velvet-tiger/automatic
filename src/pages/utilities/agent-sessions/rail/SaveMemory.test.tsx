@@ -50,6 +50,7 @@ function renderPanel(projectDirectory: string | null, over: Partial<SessionSumma
       error={null}
       onSend={() => Promise.resolve(true)}
       onCancel={noop}
+      onCompact={noop}
       onAnswer={noop}
       onAnswerQuestion={noop}
       onSetMode={noop}

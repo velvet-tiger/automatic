@@ -1,6 +1,9 @@
 import { AlertCircle } from "lucide-react";
 import {
   cancelTurn,
+  compactInstructionsRefusal,
+  compactSession,
+  isCompactCommand,
   respondPermission,
   answerQuestion,
   resumeSession,
@@ -85,7 +88,18 @@ export default function AgentSessions({
             error={sessionError}
             onSend={async (text, attachments) => {
               setSessionError(null);
+              const refusal = compactInstructionsRefusal(feed.view.agent ?? openSession.agent, text);
+              if (refusal !== null) {
+                setSessionError(refusal);
+                return false;
+              }
               try {
+                // `/compact` compacts the conversation, whichever agent
+                // runs. It is not sent as a message.
+                if (isCompactCommand(text, attachments.length)) {
+                  if ((await compactSession(openSession.id)) === "pending") setSessionError(PROMPT_PENDING_NOTICE);
+                  return true;
+                }
                 // A pending message may still arrive, so it is not offered
                 // for sending again.
                 if ((await sendPrompt(openSession.id, text, attachments)) === "pending") {
@@ -104,6 +118,11 @@ export default function AgentSessions({
             }
             onArchive={() => void setArchived(openSession.id, true)}
             onCancel={() => act(() => cancelTurn(openSession.id))}
+            onCompact={() =>
+              act(async () => {
+                if ((await compactSession(openSession.id)) === "pending") setSessionError(PROMPT_PENDING_NOTICE);
+              })
+            }
             onAnswer={(requestId, optionId) => act(() => respondPermission(openSession.id, requestId, optionId))}
             onAnswerQuestion={(requestId, answers) => act(() => answerQuestion(openSession.id, requestId, answers))}
             onSetMode={(mode) =>
