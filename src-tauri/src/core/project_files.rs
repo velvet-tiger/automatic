@@ -292,7 +292,13 @@ pub fn save_instruction_snapshot(
     if let Some(legacy) = legacy_clinerules_snapshot_path(&root, filename) {
         // The old single-file snapshot sits where the new snapshot's parent
         // folder must go, so it has to go first.  Its content is stale: this
-        // write replaces it.
+        // write replaces it.  The last part is a plain file, but a committed
+        // `.automatic` link could still place it outside the project.
+        if let Some(reason) = crate::sync::project_write_refusal(&root, &legacy) {
+            return Err(format!(
+                "Refusing to remove legacy Cline snapshot: {reason}"
+            ));
+        }
         fs::remove_file(&legacy).map_err(|e| {
             format!(
                 "Failed to remove legacy Cline snapshot '{}': {}",
@@ -877,6 +883,24 @@ mod tests {
 
         assert!(save_instruction_snapshot(dir_str, ".clinerules/automatic.md", "new").is_err());
         assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_instruction_snapshot_keeps_a_legacy_snapshot_behind_a_linked_automatic_dir() {
+        let dir = tmp();
+        let dir_str = dir.path().to_str().unwrap();
+        let outside = tmp();
+        let outside_snapshots = outside.path().join("snapshots");
+        fs::create_dir_all(&outside_snapshots).unwrap();
+        fs::write(outside_snapshots.join(".clinerules"), "keep").unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join(".automatic")).unwrap();
+
+        assert!(save_instruction_snapshot(dir_str, ".clinerules/automatic.md", "new").is_err());
+        assert_eq!(
+            fs::read_to_string(outside_snapshots.join(".clinerules")).unwrap(),
+            "keep"
+        );
     }
 
     #[test]
