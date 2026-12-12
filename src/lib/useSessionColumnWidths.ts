@@ -1,7 +1,7 @@
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { DEFAULT_SESSION_COLUMN_WIDTHS, parseSessionColumnWidths, type SessionColumnWidths } from "./sessionColumns";
 
-/** Where the Workspace sessions column widths are kept between launches. */
+/** Where the Sessions area column widths are kept between launches. */
 export const SESSION_COLUMNS_STORAGE_KEY = "automatic.sessionColumns";
 
 function loadWidths(): SessionColumnWidths {

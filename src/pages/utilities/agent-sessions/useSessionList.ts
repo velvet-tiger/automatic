@@ -18,8 +18,8 @@ export interface SessionListState {
 /**
  * Read the saved agent sessions and keep them current from session events.
  *
- * Pages outside the Workspace use this, because the shared Workspace state
- * only loads while the Workspace is in front. When `enabled` is false it
+ * Views outside a Sessions area use this, because the shared session state
+ * only loads while a Sessions area is in front. When `enabled` is false it
  * reads nothing and listens for nothing.
  */
 export function useSessionList(enabled: boolean): SessionListState {

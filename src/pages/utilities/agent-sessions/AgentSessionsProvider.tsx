@@ -33,7 +33,7 @@ export interface SessionDraft {
   text: string;
 }
 
-/** What the Workspace sidebar and the session pane share. */
+/** What the session list and the session pane of a project's Sessions area share. */
 export interface AgentSessionsState {
   agents: AgentSetup[];
   projects: ProjectOption[];
@@ -73,9 +73,8 @@ export interface AgentSessionsState {
   /** The folder of the project with this key, or null when the project is not known. */
   projectDirectory: (key: string) => string | null;
   agentLabel: (id: string) => string;
-  /** The project key the session list is narrowed to, or null for all. */
+  /** The key of the project whose sessions show, or null for every project. */
   projectFilter: string | null;
-  setProjectFilter: (key: string | null) => void;
 }
 
 const AgentSessionsContext = createContext<AgentSessionsState | null>(null);
@@ -84,23 +83,21 @@ const AgentSessionsContext = createContext<AgentSessionsState | null>(null);
 const PROJECT_EVENTS = ["project-added", "project-updated", "project-removed"] as const;
 
 /**
- * Holds the agent sessions state for the Workspace section, so the sidebar
- * list and the session pane stay in step. It stays mounted while the user
- * is in other sections, so the open session is kept. It reads the agent
- * CLIs the first time `active` is true, not at app start. It reads the
- * projects each time `active` turns true, and again when a project page
- * reports a change.
+ * Holds the agent sessions state for a project's Sessions area, so the
+ * sidebar session list and the session pane stay in step. It stays mounted
+ * while the user is elsewhere, so sessions keep running and the open
+ * session is kept. It reads the agent CLIs the first time `active` is true
+ * (a Sessions area shows), not at app start. It reads the projects each
+ * time `active` turns true, and again when a project page reports a change.
  *
- * `carriedProject` is a project picked in another section, such as the
- * project open on the Projects page. While the Workspace is active, the
- * project column selects it, which also counts as a pick here. A project
- * the column does not list (no folder and no sessions) shows All projects.
- * `onProjectPicked` hears every project picked here, never "All projects".
+ * `project` is the key of the project open in the Workspace, or null for
+ * none. The session list shows only its sessions. When it changes to
+ * another project, an open session of a different project closes and the
+ * new-session form shows instead.
  */
-export function AgentSessionsProvider({ active, carriedProject = null, onProjectPicked, children }: {
+export function AgentSessionsProvider({ active, project = null, children }: {
   active: boolean;
-  carriedProject?: string | null;
-  onProjectPicked?: (key: string) => void;
+  project?: string | null;
   children: ReactNode;
 }) {
   const [agents, setAgents] = useState<AgentSetup[]>([]);
@@ -110,7 +107,6 @@ export function AgentSessionsProvider({ active, carriedProject = null, onProject
   const [error, setError] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
-  const [projectFilter, setFilter] = useState<string | null>(null);
   const [draft, setDraft] = useState<SessionDraft | null>(null);
   // The listener reads the open session id without re-subscribing.
   const openId = useRef<string | null>(null);
@@ -164,23 +160,6 @@ export function AgentSessionsProvider({ active, carriedProject = null, onProject
     };
   }, [loaded, refreshProjects]);
 
-  const setProjectFilter = useCallback(
-    (key: string | null) => {
-      setFilter(key);
-      if (key !== null) onProjectPicked?.(key);
-    },
-    [onProjectPicked],
-  );
-
-  // Take over a project picked in another section.
-  useEffect(() => {
-    if (!active || carriedProject === null) return;
-    const listed = projects.some((p) => p.key === carriedProject) || sessions.some((s) => s.project === carriedProject);
-    if (listed) setProjectFilter(carriedProject);
-    // Not listed, or not loaded yet: a later run selects it once it is.
-    else setFilter(null);
-  }, [active, carriedProject, projects, sessions, setProjectFilter]);
-
   useEffect(() => {
     let subscribed = true;
     let unlisten: UnlistenFn | null = null;
@@ -220,13 +199,28 @@ export function AgentSessionsProvider({ active, carriedProject = null, onProject
     setFeed(null);
   }, []);
 
+  // Another project opened: a session of a different project does not stay
+  // open under it. A session not in the list yet (a list still loading, or
+  // one opened together with its project) stays open.
+  const shownProject = useRef(project);
+  useEffect(() => {
+    const previous = shownProject.current;
+    shownProject.current = project;
+    if (project === null || project === previous || openId.current === null) return;
+    const openSession = sessions.find((s) => s.id === openId.current);
+    if (!openSession) return;
+    const projectName = projects.find((p) => p.key === project)?.name;
+    if (openSession.project !== project && openSession.project !== projectName) showNew();
+    // Runs on a project change only; the lists are read as they are then.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project]);
+
   const startDraft = useCallback(
-    (project: string, text: string) => {
+    (draftProject: string, text: string) => {
       showNew();
-      setProjectFilter(project);
-      setDraft((prev) => ({ id: (prev?.id ?? 0) + 1, project, text }));
+      setDraft((prev) => ({ id: (prev?.id ?? 0) + 1, project: draftProject, text }));
     },
-    [showNew, setProjectFilter],
+    [showNew],
   );
 
   const clearDraft = useCallback(() => setDraft(null), []);
@@ -308,8 +302,7 @@ export function AgentSessionsProvider({ active, carriedProject = null, onProject
     projectName: (key) => projects.find((p) => p.key === key)?.name ?? key,
     projectDirectory: (key) => projects.find((p) => p.key === key)?.directory ?? null,
     agentLabel: (id) => agents.find((a) => a.agent === id)?.label ?? id,
-    projectFilter,
-    setProjectFilter,
+    projectFilter: project,
   };
 
   return <AgentSessionsContext.Provider value={value}>{children}</AgentSessionsContext.Provider>;

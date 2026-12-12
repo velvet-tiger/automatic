@@ -16,6 +16,9 @@ import {
 } from "../lib/projectIdentity";
 import { ProjectNameLabel } from "./ProjectNameLabel";
 import { useProjectGroups } from "../lib/useProjectGroups";
+import { mostUrgentState, SESSION_GROUPS, type SessionState, type SessionSummary } from "../lib/agentSessions";
+import { sessionStatesByProject } from "../lib/workspaceSessions";
+import SessionDot from "../pages/utilities/agent-sessions/SessionDot";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -40,6 +43,11 @@ interface WorkspaceSidebarProps {
   onFilterByGroup: (groupName: string | null) => void;
   /** local_key of the project currently open in the editor, if any. */
   activeProjectKey: string | null;
+  /**
+   * Every saved agent session, for a state dot on each project with a
+   * running session. Null or unset (agents off, or not read yet) shows no dots.
+   */
+  sessions?: readonly SessionSummary[] | null;
 }
 
 /** Label for the key that adds a dragged project to a group without moving it. */
@@ -69,9 +77,34 @@ function NavItem({ id, icon: Icon, label, isActive, onClick }: {
   );
 }
 
+/**
+ * A state dot, with the state's name for screen readers. Nothing when no
+ * session runs. The wrapper is `relative` so the absolutely positioned
+ * `sr-only` label stays inside the scrolling list instead of overflowing
+ * the app root.
+ */
+function StateMark({ state }: { state: SessionState | null }) {
+  if (state === null) return null;
+  const title = SESSION_GROUPS.find((group) => group.key === state)?.title ?? state;
+  return (
+    <span className="relative shrink-0 text-[10px] leading-none">
+      <SessionDot state={state} />
+      <span className="sr-only">{title}</span>
+    </span>
+  );
+}
+
 // ── WorkspaceSidebar ─────────────────────────────────────────────────────────
 
-export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToProject, activeGroupFilter, onFilterByGroup, activeProjectKey }: WorkspaceSidebarProps) {
+/**
+ * The Workspace project tree: View All, the groups and their projects, then
+ * the ungrouped ones, and Groups at the bottom. Selecting a project opens
+ * it. Projects can be dragged between groups and removed from Automatic.
+ * With `sessions` set, each project with a running session shows the most
+ * urgent state as a dot, and a collapsed group shows its projects' most
+ * urgent state.
+ */
+export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToProject, activeGroupFilter, onFilterByGroup, activeProjectKey, sessions = null }: WorkspaceSidebarProps) {
   // ── Project + group data ─────────────────────────────────────────────────
   const { summaries, projects, groups, reload: loadData } = useProjectGroups();
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => {
@@ -128,6 +161,13 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
   /** Name plus a folder hint where names repeat. */
   const labels = useMemo(() => projectLabels(summaries), [summaries]);
   const labelForKey = (key: string) => projectLabelFor(labels, key, nameForKey(key));
+  /** The most urgent running state of each project's sessions. */
+  const sessionStates = useMemo(
+    () => (sessions === null ? new Map<string, SessionState>() : sessionStatesByProject(sessions, summaries)),
+    [sessions, summaries],
+  );
+  /** The most urgent state among the projects in `keys`. */
+  const groupState = (keys: readonly string[]) => mostUrgentState(keys.map((key) => sessionStates.get(key) ?? null));
 
   // ── Derived data ─────────────────────────────────────────────────────────
   const groupedProjectNames = new Set(groups.flatMap((g) => g.projects));
@@ -309,7 +349,7 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
       <div key={projectKey} className="group/project relative">
         <button
           onClick={() => onNavigateToProject(projectKey)}
-          className={`w-full truncate rounded-md py-1.5 pl-[34px] pr-9 text-left text-[13px] font-normal transition-colors hover:bg-bg-sidebar hover:text-text-base ${
+          className={`flex w-full items-center gap-2 rounded-md py-1.5 pl-[34px] pr-9 text-left text-[13px] font-normal transition-colors hover:bg-bg-sidebar hover:text-text-base ${
             isActive ? "bg-bg-sidebar text-text-base" : "text-text-muted"
           }`}
           onPointerDown={(e) => {
@@ -319,21 +359,24 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
             window.addEventListener("pointerup", cancel, { once: true });
           }}
         >
-          <ProjectNameLabel label={label} />
-          {readOnly && (
-            <Lock
-              size={10}
-              className="ml-1.5 inline -mt-0.5 text-text-muted/60"
-              aria-label="Read only"
-            />
-          )}
-          {held && (
-            <ShieldAlert
-              size={10}
-              className="ml-1.5 inline -mt-0.5 text-warning"
-              aria-label="An agent added this project. Open it to keep or remove it."
-            />
-          )}
+          <span className="min-w-0 flex-1 truncate">
+            <ProjectNameLabel label={label} />
+            {readOnly && (
+              <Lock
+                size={10}
+                className="ml-1.5 inline -mt-0.5 text-text-muted/60"
+                aria-label="Read only"
+              />
+            )}
+            {held && (
+              <ShieldAlert
+                size={10}
+                className="ml-1.5 inline -mt-0.5 text-warning"
+                aria-label="An agent added this project. Open it to keep or remove it."
+              />
+            )}
+          </span>
+          <StateMark state={sessionStates.get(projectKey) ?? null} />
         </button>
         <button
           type="button"
@@ -430,6 +473,8 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
                     className={`shrink-0 ${isActiveFilter ? "text-text-base" : "text-text-muted/60"}`}
                   />
                   <span className="min-w-0 flex-1 truncate text-left">{group.name}</span>
+                  {/* An open group's projects show their own dots. */}
+                  {isCollapsed && <StateMark state={groupState(visibleProjects)} />}
                   <span className="shrink-0 text-[11px] tabular-nums text-text-muted/40">
                     {visibleProjects.length}
                   </span>

@@ -28,15 +28,23 @@ import SessionPanel from "./agent-sessions/SessionPanel";
 
 /**
  * Agent sessions: chat with the user's own Claude Code or Codex CLI in a
- * project's folder. The session list sits in the Workspace sidebar; this
- * pane shows the open session, or the form to start one. Sessions keep
- * running when the user leaves the section. `onNavigateToProject` opens a
- * project's editor, at a tab when given, from the session's Context Rail.
+ * project's folder. This is the pane of a project's Sessions area: the
+ * session list sits in the sidebar, and this pane shows the open session,
+ * or the form to start one. Sessions keep running when the user leaves the
+ * area.
+ *
+ * When the provider shows one project (`projectFilter`), the form starts
+ * sessions in that project only. `newSessionBlocked` says why that project
+ * cannot take a new session; the reason then shows in place of the form.
+ * `onOpenSettings` opens the project's Settings area, at a tab when given,
+ * from the session's Context Rail.
  */
 export default function AgentSessions({
-  onNavigateToProject,
+  onOpenSettings,
+  newSessionBlocked = null,
 }: {
-  onNavigateToProject: (projectKey: string, tab?: ProjectEditorTab) => void;
+  onOpenSettings: (tab?: ProjectEditorTab) => void;
+  newSessionBlocked?: string | null;
 }) {
   const {
     agents,
@@ -64,6 +72,7 @@ export default function AgentSessions({
   };
 
   const openSession = feed ? sessions.find((s) => s.id === feed.sessionId) : undefined;
+  const formProjects = projectFilter === null ? projects : projects.filter((p) => p.key === projectFilter);
 
   const startLayers = useSessionStartLayers();
 
@@ -83,7 +92,7 @@ export default function AgentSessions({
             agents={agents}
             projectName={projectName(openSession.project)}
             projectDirectory={projectDirectory(openSession.project)}
-            onOpenProject={(tab) => onNavigateToProject(openSession.project, tab)}
+            onOpenProject={onOpenSettings}
             view={feed.view}
             loading={!feed.loaded}
             error={sessionError}
@@ -168,10 +177,14 @@ export default function AgentSessions({
               }
             }}
           />
+        ) : newSessionBlocked !== null ? (
+          <div className="flex-1 flex items-center justify-center p-8">
+            <p className="max-w-sm text-center text-[13px] text-text-muted">{newSessionBlocked}</p>
+          </div>
         ) : (
           <NewSession
             agents={agents}
-            projects={projects}
+            projects={formProjects}
             preferredProject={projectFilter}
             draft={draft}
             onDraftUsed={clearDraft}

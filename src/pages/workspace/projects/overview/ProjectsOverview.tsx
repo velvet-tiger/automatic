@@ -1,6 +1,6 @@
 // Extracted verbatim from Projects.tsx (behavior-preserving refactor).
 
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AgentIcon } from "../../../../components/AgentIcon";
 import {
@@ -66,10 +66,12 @@ interface ProjectsOverviewProps {
    */
   sessionCounts?: ReadonlyMap<string, SessionCounts>;
   /**
-   * Shows the Workspace session list for a project. When unset (agents are
-   * off), cards show nothing about sessions.
+   * Opens a project's Sessions area. When unset (agents are off), cards
+   * show nothing about sessions.
    */
   onShowSessions?: (projectKey: string) => void;
+  /** Shown above the projects, such as the sessions that need the user. */
+  sessionsStrip?: ReactNode;
 }
 
 /** Read-only on this machine, on its own or through a read-only parent folder. */
@@ -146,7 +148,7 @@ function ProjectSessionsRow({
         type="button"
         onClick={onShow}
         aria-label={`Show sessions for ${projectName}`}
-        title="Show this project's sessions in the Workspace"
+        title="Open this project's sessions"
         className="flex flex-shrink-0 items-center gap-1 rounded-md border border-border-strong/40 px-1.5 py-0.5 text-[11px] text-text-muted transition-colors hover:bg-bg-sidebar hover:text-text-base"
       >
         <MessagesSquare size={12} className="flex-shrink-0" />
@@ -442,7 +444,7 @@ function GroupSectionHeader({
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-export function ProjectsOverview({ projects, summaries, projectsLoading, projectDetails, driftByProject, onSelect, onCreate, onFindProjects, onSyncAll, syncAllStatus, onRefreshChecks, checksRunning = false, lastCheckedAt = null, filterGroup = null, onOpenGroupSettings, sessionCounts, onShowSessions }: ProjectsOverviewProps) {
+export function ProjectsOverview({ projects, summaries, projectsLoading, projectDetails, driftByProject, onSelect, onCreate, onFindProjects, onSyncAll, syncAllStatus, onRefreshChecks, checksRunning = false, lastCheckedAt = null, filterGroup = null, onOpenGroupSettings, sessionCounts, onShowSessions, sessionsStrip }: ProjectsOverviewProps) {
   const nameByKey = new Map(summaries.map((s) => [projectKeyOf(s), s.name] as const));
   const displayName = (key: string): string => nameByKey.get(key) ?? key;
   const labels = useMemo(() => projectLabels(summaries), [summaries]);
@@ -753,7 +755,7 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
       <div className="px-6 py-3 border-b border-border-strong/40 flex items-center justify-between bg-bg-base/50 flex-shrink-0">
         <div className="flex min-w-0 items-center gap-2">
           <span className="truncate text-[13px] font-semibold text-text-muted tracking-wide uppercase">
-            {filterGroup === "__ungrouped__" ? "Other Projects" : filterGroup ? filterGroup : "Projects"}
+            {filterGroup === "__ungrouped__" ? "Other Projects" : filterGroup ? filterGroup : "Workspace"}
           </span>
           {/* "__ungrouped__" is the Other Projects view, not a group, so it has no settings. */}
           {onOpenGroupSettings && filterGroup && filterGroup !== "__ungrouped__" && (
@@ -859,6 +861,7 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
       )}
 
       <div className="p-6 space-y-5">
+        {sessionsStrip}
         {/* Empty state */}
         {!projectsLoading && baseProjects.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-24 text-center">

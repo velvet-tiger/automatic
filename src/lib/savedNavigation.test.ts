@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { FALLBACK_SECTION, FALLBACK_TAB, migrateSavedSection, migrateSavedTab, migrateSidebarStates } from "./savedNavigation";
 
 const KNOWN_TABS = new Set(["projects", "skills", "skill-store", "settings", "sync"]);
-const SECTIONS = ["projects", "sessions", "library", "discover", "tools"] as const;
+const SECTIONS = ["projects", "library", "discover", "tools"] as const;
 
 describe("migrateSavedTab", () => {
   it("keeps a tab the app still renders", () => {
@@ -12,6 +12,10 @@ describe("migrateSavedTab", () => {
 
   it("sends the removed Getting Started tab to Projects", () => {
     expect(migrateSavedTab("getting-started", KNOWN_TABS)).toBe("projects");
+  });
+
+  it("sends the removed Agent Sessions tab to Projects", () => {
+    expect(migrateSavedTab("agent-sessions", KNOWN_TABS)).toBe("projects");
   });
 
   it("sends older removed tabs to their replacements", () => {
@@ -38,9 +42,12 @@ describe("migrateSavedSection", () => {
     expect(migrateSavedSection("start", SECTIONS)).toBe("projects");
   });
 
-  it("sends the old Workspace section, now called Projects, to Projects", () => {
+  it("sends the old projects id to Projects", () => {
     expect(migrateSavedSection("workspace", SECTIONS)).toBe("projects");
-    expect(migrateSavedSection("sessions", SECTIONS)).toBe("sessions");
+  });
+
+  it("sends the removed agent sessions section to Projects, now labelled Workspace", () => {
+    expect(migrateSavedSection("sessions", SECTIONS)).toBe("projects");
   });
 
   it("sends the old Marketplace and Community sections to Discover", () => {
@@ -65,6 +72,14 @@ describe("migrateSidebarStates", () => {
       projects: true,
       library: false,
     });
+  });
+
+  it("moves the old sessions sidebar state to Projects", () => {
+    expect(migrateSidebarStates({ sessions: true, library: false }, SECTIONS)).toEqual({ projects: true, library: false });
+  });
+
+  it("keeps the first renamed value when two old ids map to Projects", () => {
+    expect(migrateSidebarStates({ workspace: false, sessions: true }, SECTIONS)).toEqual({ projects: false });
   });
 
   it("prefers a value already saved under the new id", () => {

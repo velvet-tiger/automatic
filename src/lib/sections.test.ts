@@ -1,27 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { knownTabs, SECTION_LABELS, sectionForTab, shownSections } from "./sections";
+import { knownTabs, SECTION_LABELS, SECTIONS, sectionForTab } from "./sections";
 
 describe("sections", () => {
-  it("shows Workspace second, and only when agents are enabled", () => {
-    expect(shownSections(true).map((s) => SECTION_LABELS[s])).toEqual([
-      "Projects",
-      "Workspace",
-      "Library",
-      "Discover",
-      "Tools",
-    ]);
-    expect(shownSections(false).map((s) => SECTION_LABELS[s])).toEqual(["Projects", "Library", "Discover", "Tools"]);
+  it("labels the projects section Workspace and has no separate sessions section", () => {
+    expect(SECTIONS.map((s) => SECTION_LABELS[s])).toEqual(["Workspace", "Library", "Discover", "Tools"]);
   });
 
-  it("keeps Agent Sessions out of the known tabs when Workspace is hidden", () => {
-    expect(knownTabs(shownSections(true)).has("agent-sessions")).toBe(true);
-    expect(knownTabs(shownSections(false)).has("agent-sessions")).toBe(false);
-    expect(knownTabs(shownSections(false)).has("settings")).toBe(true);
+  it("no longer knows the Agent Sessions tab", () => {
+    expect(knownTabs(SECTIONS).has("agent-sessions")).toBe(false);
+    expect(knownTabs(SECTIONS).has("projects")).toBe(true);
+    expect(knownTabs(SECTIONS).has("settings")).toBe(true);
   });
 
-  it("puts Agent Sessions in Workspace, not Tools", () => {
-    expect(sectionForTab("agent-sessions")).toBe("sessions");
+  it("puts project tabs, and unknown tabs, in Workspace", () => {
     expect(sectionForTab("project-groups")).toBe("projects");
     expect(sectionForTab("unknown-tab")).toBe("projects");
+    expect(sectionForTab("skills")).toBe("library");
   });
 });

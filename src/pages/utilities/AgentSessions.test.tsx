@@ -1,5 +1,5 @@
 /**
- * The Workspace section's agent sessions: the trust review before a
+ * A project's Sessions area: the trust review before a
  * folder's first session, the setup notice, opening a saved session from
  * the sidebar and resuming it.
  */
@@ -69,12 +69,12 @@ function routes(over: Record<string, InvokeRoute> = {}): Record<string, InvokeRo
   };
 }
 
-/** The Workspace sidebar list and the session pane, as App renders them. */
+/** The Sessions area's sidebar list and session pane, as App renders them. */
 function page(active = true) {
   return (
     <AgentSessionsProvider active={active}>
       <SessionList onShowSessions={() => {}} />
-      <AgentSessions onNavigateToProject={() => {}} />
+      <AgentSessions onOpenSettings={() => {}} />
     </AgentSessionsProvider>
   );
 }
@@ -432,7 +432,7 @@ describe("AgentSessions", () => {
     await waitFor(() => expect((screen.getByRole("button", { name: /Resume/ }) as HTMLButtonElement).disabled).toBe(false));
   });
 
-  it("checks the agent CLIs only once the Workspace section opens", async () => {
+  it("checks the agent CLIs only once a Sessions area opens", async () => {
     mockInvoke(routes());
     const { rerender } = render(page(false));
     await new Promise((resolve) => setTimeout(resolve, 0));

@@ -1,5 +1,5 @@
 /**
- * Widths of the two dividers in the Workspace sessions view. The project
+ * Widths of the two dividers in a project's Sessions area. The project
  * column and the session list sit inside one sidebar, and the chat pane sits
  * to its right. Each divider moves its edge and the column on the other side
  * takes the difference.

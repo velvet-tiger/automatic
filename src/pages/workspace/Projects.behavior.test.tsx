@@ -132,7 +132,7 @@ describe("Projects — characterization", () => {
         screen.getByRole("heading", { level: 1, name: "alpha" }),
       ).toBeInTheDocument();
     });
-    // The back button labelled "Projects" is the editor chrome
+    // The back button labelled "Workspace" is the editor chrome
     expect(screen.getByTitle("Back to all projects")).toBeInTheDocument();
     // read_project was invoked with alpha's local_key, not its name
     const calls = invokeMock.mock.calls.map((c) => [c[0], c[1]]);

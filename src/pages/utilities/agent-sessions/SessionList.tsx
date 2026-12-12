@@ -49,7 +49,7 @@ const CONFIRM_LABEL: Record<SessionAction, string> = {
 };
 
 /**
- * The Workspace sidebar: a button to start a session, then the saved
+ * The session list in a project's Sessions area: a button to start a session, then the saved
  * sessions grouped by what they need: the ones waiting on the user first,
  * then working, waiting for a message, held, and ended. Selecting one opens it
  * in the main pane.
@@ -66,9 +66,9 @@ const CONFIRM_LABEL: Record<SessionAction, string> = {
  * session ends it first. Archived sessions leave the groups and sit in a
  * collapsed group at the bottom, where Unarchive and Delete show. A running
  * archived session shows Delete only, until it ends.
- * When a project is selected in the project column, only its sessions show.
+ * When a project is open (the provider's `projectFilter`), only its sessions show.
  *
- * With All projects selected, each row shows its project as a coloured pill,
+ * With no project (a null `projectFilter`), each row shows its project as a coloured pill,
  * and a Group by picker switches between grouping by status and by project.
  * Grouped by project, each heading names the project, so rows drop the pill.
  * Headings carry no status dot, because each row already shows its own.

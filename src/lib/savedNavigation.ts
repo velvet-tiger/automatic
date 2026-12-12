@@ -21,6 +21,8 @@ const RENAMED_TABS: ReadonlyMap<string, string> = new Map([
   // The Start section and its Getting Started page were removed.
   ["getting-started", FALLBACK_TAB],
   ["support", "settings"],
+  // Agent sessions moved into each project's Sessions area in Workspace.
+  ["agent-sessions", FALLBACK_TAB],
 ]);
 
 /** Removed sections and the section that replaced each one. */
@@ -28,9 +30,11 @@ const RENAMED_SECTIONS: ReadonlyMap<string, string> = new Map([
   ["marketplace", "discover"],
   ["community", "discover"],
   ["start", FALLBACK_SECTION],
-  // The projects section was called Workspace; that name now belongs to
-  // the agent sessions section, whose id is "sessions".
+  // The projects section was saved as "workspace" in older builds.
   ["workspace", "projects"],
+  // The agent sessions section merged into the projects section, which is
+  // now labelled Workspace.
+  ["sessions", "projects"],
 ]);
 
 /**
@@ -77,7 +81,9 @@ export function migrateSidebarStates<S extends string>(
     if (typeof collapsed !== "boolean") continue;
     const migrated = RENAMED_SECTIONS.get(id) ?? id;
     const section = knownSections.find((s) => s === migrated);
-    if (section && (id === migrated || !(section in saved))) result[section] = collapsed;
+    if (!section) continue;
+    // A value saved under the current id wins. Among renamed ids, the first one seen wins.
+    if (id === migrated || (!(section in saved) && !(section in result))) result[section] = collapsed;
   }
   return result;
 }

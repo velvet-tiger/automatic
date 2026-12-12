@@ -1,6 +1,7 @@
 /**
- * Projects page — thin router between the project list (overview) and
- * the per-project editor.
+ * Projects page — thin router between the Workspace front page (the
+ * project overview) and an open project, which shows its Settings area
+ * (the editor) or its Sessions area (see `./projects/ProjectAreas`).
  *
  * Phase 2D split (docs/projects-phase2-refactor.md): list + selection state
  * + cross-project effects live here; everything else lives in
@@ -11,16 +12,19 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ProjectsOverview } from "./projects/overview/ProjectsOverview";
-import { ProjectEditor } from "./projects/editor/ProjectEditor";
+import ProjectAreas from "./projects/ProjectAreas";
+import SessionsStrip from "./projects/overview/SessionsStrip";
 import type { Project, ProjectTemplate, ProjectSummary } from "./projects/types";
 import { driftChecked, isDrifted } from "./projects/helpers";
 import { useDriftSweep } from "./projects/useDriftSweep";
 import { trackProjectCreated, trackProjectSynced } from "../../lib/analytics";
 import { ProjectDiscoveryDialog } from "../../components/ProjectDiscoveryDialog";
 import { announceAddedProjects, type AddedProject } from "../../components/ProjectDiscovery";
-import { loadProjectSummaries, projectKeyOf, resolveProjectKey } from "../../lib/projectIdentity";
+import { loadProjectSummaries, projectKeyOf, projectNameForKey, resolveProjectKey } from "../../lib/projectIdentity";
 import { PROJECT_ORDER_STORAGE_KEY, SELECTED_PROJECT_STORAGE_KEY } from "../../lib/projectStorageMigration";
-import { countSessions, sessionsForProject, type SessionCounts } from "../../lib/agentSessions";
+import { countSessions, sessionsForProject, type SessionCounts, type SessionSummary } from "../../lib/agentSessions";
+import type { ProjectEditorTab } from "../../lib/contextRail";
+import { DEFAULT_PROJECT_AREA, type ProjectArea } from "../../lib/projectAreas";
 import { useAgentSessionsEnabled } from "../../lib/agentSessionsSetting";
 import { useAgentSessions } from "../utilities/agent-sessions/AgentSessionsProvider";
 import { useSessionList } from "../utilities/agent-sessions/useSessionList";
@@ -43,8 +47,14 @@ interface ProjectsProps {
   onNavigateToCommand?: (commandId: string) => void;
   onNavigateToRule?: (ruleId: string) => void;
   onNavigateToContexts?: () => void;
-  /** Shows the Workspace session pane, for opening a session from a project's Sessions tab. */
-  onShowAgentSessions?: () => void;
+  /** The area the open project shows. Settings when unset. */
+  projectArea?: ProjectArea;
+  /**
+   * Opens a project on an area, at an editor tab for Settings when given.
+   * Session links (cards, the front page strip, the switcher) need it; when
+   * unset, nothing about sessions shows.
+   */
+  onOpenProjectArea?: (projectKey: string, area: ProjectArea, tab?: ProjectEditorTab) => void;
   /** When set, opens the new project wizard at step 3 with this template pre-selected. */
   initialCreateWithTemplate?: string | null;
   onInitialCreateWithTemplateConsumed?: () => void;
@@ -93,7 +103,8 @@ export default function Projects({
   onNavigateToCommand,
   onNavigateToRule,
   onNavigateToContexts,
-  onShowAgentSessions,
+  projectArea = DEFAULT_PROJECT_AREA,
+  onOpenProjectArea,
   initialCreateWithTemplate = null,
   onInitialCreateWithTemplateConsumed,
   filterGroup = null,
@@ -336,10 +347,10 @@ export default function Projects({
 
   // ── Agent sessions on the overview cards ────────────────────────────────
   const agentSessionsEnabled = useAgentSessionsEnabled();
-  const { setProjectFilter } = useAgentSessions();
+  const { open: openSession } = useAgentSessions();
   const showingOverview = !selectedKey && !isCreating;
-  const cardSessions = agentSessionsEnabled === true && onShowAgentSessions !== undefined;
-  // Read only while the overview shows: the editor's Sessions tab reads its own.
+  const cardSessions = agentSessionsEnabled === true && onOpenProjectArea !== undefined;
+  // Read only while the overview shows: an open project reads its own.
   const { sessions } = useSessionList(cardSessions && showingOverview);
   const sessionCounts = useMemo(() => {
     const counts = new Map<string, SessionCounts>();
@@ -352,10 +363,21 @@ export default function Projects({
     return counts;
   }, [sessions, summaries]);
 
-  // Narrow the Workspace list to the project, then show it.
-  const handleShowSessions = (key: string) => {
-    setProjectFilter(key);
-    onShowAgentSessions?.();
+  const handleShowSessions = (key: string) => onOpenProjectArea?.(key, "sessions");
+
+  // A session saved under a project name (before keys existed) opens that project too.
+  const handleOpenStripSession = (session: SessionSummary) => {
+    const key = resolveProjectKey(summaries, session.project);
+    if (key === null) {
+      console.warn(`[workspace] no project matches the session's project "${session.project}"`);
+      return;
+    }
+    void openSession(session.id);
+    onOpenProjectArea?.(key, "sessions");
+  };
+  const stripProjectName = (project: string) => {
+    const key = resolveProjectKey(summaries, project);
+    return (key !== null ? projectNameForKey(summaries, key) : null) ?? project;
   };
 
   // ── Render ───────────────────────────────────────────────────────────────
@@ -385,6 +407,11 @@ export default function Projects({
           onOpenGroupSettings={onNavigateToGroup}
           sessionCounts={sessionCounts}
           onShowSessions={cardSessions ? handleShowSessions : undefined}
+          sessionsStrip={
+            cardSessions && sessions ? (
+              <SessionsStrip sessions={sessions} projectName={stripProjectName} onOpen={handleOpenStripSession} />
+            ) : null
+          }
         />
         <ProjectDiscoveryDialog
           isOpen={showDiscovery}
@@ -396,32 +423,48 @@ export default function Projects({
     );
   }
 
+  const editorProps = {
+    selectedKey,
+    setSelectedKey,
+    isCreating,
+    setIsCreating,
+    reloadProjects: loadProjects,
+    setProjectDetailsMap,
+    setDriftByProject,
+    onBack: handleBackToOverview,
+    initialProject: selectedKey ? projectDetailsMap.get(selectedKey) ?? null : null,
+    initialProjectTab,
+    onInitialProjectTabConsumed,
+    createFromTemplates,
+    onCreateFromTemplatesConsumed: () => setCreateFromTemplates(null),
+    createInGroup,
+    onNavigateToSkill,
+    onNavigateToMcpServer,
+    onNavigateToSkillStore,
+    onNavigateToSkillStoreWithResult,
+    onNavigateToDiscoverMcp,
+    onNavigateToGroup,
+    onNavigateToCommand,
+    onNavigateToRule,
+    onNavigateToContexts,
+  };
+
+  // The new project wizard (no key yet) has no areas. It renders through
+  // ProjectAreas too, so the editor is not remounted once the project saves.
+  const openKey = isCreating ? null : selectedKey;
+  const openSummary = openKey === null ? undefined : summaries.find((s) => projectKeyOf(s) === openKey);
   return (
-    <ProjectEditor
-      selectedKey={selectedKey}
-      setSelectedKey={setSelectedKey}
-      isCreating={isCreating}
-      setIsCreating={setIsCreating}
-      reloadProjects={loadProjects}
-      setProjectDetailsMap={setProjectDetailsMap}
-      setDriftByProject={setDriftByProject}
+    <ProjectAreas
+      projectKey={openKey}
+      projectName={(openKey !== null ? projectDetailsMap.get(openKey)?.name : undefined) ?? openSummary?.name ?? openKey ?? ""}
+      hasFolder={Boolean(openSummary?.directory)}
+      readOnly={openSummary?.read_only === true}
+      area={projectArea}
+      onOpenArea={(area, tab) => {
+        if (openKey !== null) onOpenProjectArea?.(openKey, area, tab);
+      }}
       onBack={handleBackToOverview}
-      initialProject={selectedKey ? projectDetailsMap.get(selectedKey) ?? null : null}
-      initialProjectTab={initialProjectTab}
-      onInitialProjectTabConsumed={onInitialProjectTabConsumed}
-      createFromTemplates={createFromTemplates}
-      onCreateFromTemplatesConsumed={() => setCreateFromTemplates(null)}
-      createInGroup={createInGroup}
-      onNavigateToSkill={onNavigateToSkill}
-      onNavigateToMcpServer={onNavigateToMcpServer}
-      onNavigateToSkillStore={onNavigateToSkillStore}
-      onNavigateToSkillStoreWithResult={onNavigateToSkillStoreWithResult}
-      onNavigateToDiscoverMcp={onNavigateToDiscoverMcp}
-      onNavigateToGroup={onNavigateToGroup}
-      onNavigateToCommand={onNavigateToCommand}
-      onNavigateToRule={onNavigateToRule}
-      onNavigateToContexts={onNavigateToContexts}
-      onShowAgentSessions={onShowAgentSessions}
+      editorProps={editorProps}
     />
   );
 }

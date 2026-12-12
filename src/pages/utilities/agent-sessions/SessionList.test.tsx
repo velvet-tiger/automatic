@@ -1,5 +1,5 @@
 /**
- * The Workspace sidebar's saved sessions: Archive and Delete on every
+ * The Sessions area's saved sessions: Archive and Delete on every
  * session, archived sessions in a collapsed group, and a confirmation before
  * a delete or an archive that cuts off work in progress. A right-click menu
  * puts a session On hold or takes it off hold.
@@ -42,8 +42,8 @@ const session = (over: Partial<SessionSummary>): SessionSummary => ({
 /** The sessions the mocked backend holds. Archive and delete change them. */
 let saved: SessionSummary[] = [];
 
-/** Render the sidebar with `list` saved. `over` replaces canned responses. `carried` selects a project. */
-function renderList(list: SessionSummary[], over: Record<string, InvokeRoute> = {}, carried: string | null = null) {
+/** Render the sidebar with `list` saved. `over` replaces canned responses. `project` is the open project. */
+function renderList(list: SessionSummary[], over: Record<string, InvokeRoute> = {}, project: string | null = null) {
   saved = list;
   mockInvoke({
     agent_session_list_agents: [ready],
@@ -61,7 +61,7 @@ function renderList(list: SessionSummary[], over: Record<string, InvokeRoute> = 
     ...over,
   });
   return render(
-    <AgentSessionsProvider active carriedProject={carried}>
+    <AgentSessionsProvider active project={project}>
       <SessionList onShowSessions={() => {}} />
     </AgentSessionsProvider>,
   );
@@ -227,7 +227,6 @@ describe("SessionList with All projects selected", () => {
   it("hides Group by and the pill when one project is selected", async () => {
     renderList(mixed(), {}, "key-app");
     await screen.findByText("Fix the build");
-    // The carried project is applied in an effect, which can run after the first rows show.
     await waitFor(() => expect(screen.queryByRole("button", { name: "Group by" })).toBeNull());
     expect(screen.queryByText("Write notes")).toBeNull();
     expect(screen.queryByText("App")).toBeNull();
