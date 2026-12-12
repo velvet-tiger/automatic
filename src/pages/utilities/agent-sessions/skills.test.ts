@@ -2,8 +2,17 @@
  * The Skills list in a session: which skills a project has, and the
  * message that runs one with each agent.
  */
-import { describe, it, expect } from "vitest";
-import { parseProjectSkillFields, sessionSkillList, skillInvocation } from "./skills";
+import { describe, it, expect, beforeEach } from "vitest";
+import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
+import {
+  librarySkillList,
+  librarySkillMessage,
+  parseProjectSkillFields,
+  parseSkillRunBrief,
+  sessionSkillList,
+  skillInvocation,
+  skillMessage,
+} from "./skills";
 
 describe("skillInvocation", () => {
   it("runs a skill with a slash for Claude and a dollar mention for Codex", () => {
@@ -71,5 +80,85 @@ describe("sessionSkillList", () => {
       { name: "mine", description: "From the library" },
     ]);
     expect(list).toEqual([{ name: "mine", description: "From the project" }]);
+  });
+});
+
+describe("librarySkillList", () => {
+  it("lists library skills the project lacks, sorted by name", () => {
+    const list = librarySkillList([{ name: "have", description: null }], [
+      { name: "zed", description: "Z" },
+      { name: "have", description: "In the project" },
+      { name: "Alpha", description: null },
+      { name: "bad name", description: null },
+    ]);
+    expect(list).toEqual([
+      { name: "Alpha", description: null },
+      { name: "zed", description: "Z" },
+    ]);
+  });
+});
+
+describe("parseSkillRunBrief", () => {
+  it("reads the reply and its scan result", () => {
+    expect(parseSkillRunBrief({ name: "a", content: "x", dir: "/lib/a", blocked_reason: null })).toEqual({
+      name: "a",
+      content: "x",
+      dir: "/lib/a",
+      blockedReason: null,
+    });
+    expect(parseSkillRunBrief({ name: "a", content: "x", dir: "/d", blocked_reason: "no" }).blockedReason).toBe("no");
+  });
+
+  it("refuses a reply of another shape", () => {
+    expect(() => parseSkillRunBrief(null)).toThrow("not an object");
+    expect(() => parseSkillRunBrief({ name: "a", content: "x" })).toThrow("no name, text or folder");
+    expect(() => parseSkillRunBrief({ name: "a", content: "x", dir: "/d", blocked_reason: 1 })).toThrow("not text");
+  });
+});
+
+describe("librarySkillMessage", () => {
+  const brief = {
+    name: "debugging",
+    content: "---\nname: debugging\ndescription: Find bugs\n---\n\n# Steps\nRead scripts/check.sh\n",
+    dir: "/home/u/.automatic/library/skills/debugging",
+    blockedReason: null,
+  };
+
+  it("sends the skill text without frontmatter, with its folder and the input", () => {
+    const message = librarySkillMessage(brief, "  the login test fails \n");
+    expect(message).toContain('Run the "debugging" skill from the Automatic library.');
+    expect(message).toContain("The skill's folder is /home/u/.automatic/library/skills/debugging.");
+    expect(message).toContain("Input: the login test fails");
+    expect(message).toContain('<skill name="debugging">\n# Steps\nRead scripts/check.sh\n</skill>');
+    expect(message).not.toContain("description: Find bugs");
+  });
+
+  it("says when no input was given", () => {
+    expect(librarySkillMessage(brief, " ")).toContain("No input was given.");
+  });
+});
+
+describe("skillMessage", () => {
+  beforeEach(() => resetInvokeMock());
+
+  it("runs a project skill by name", async () => {
+    await expect(skillMessage("codex", { name: "git-commit", scope: "project" }, "x")).resolves.toBe("$git-commit x");
+  });
+
+  it("reads a library skill and sends its text", async () => {
+    mockInvoke({
+      get_skill_run_brief: { name: "lib", content: "Do it.", dir: "/lib/lib", blocked_reason: null },
+    });
+    const message = await skillMessage("claude", { name: "lib", scope: "library" }, "");
+    expect(message).toContain('<skill name="lib">\nDo it.\n</skill>');
+  });
+
+  it("refuses a library skill the security scan blocks", async () => {
+    mockInvoke({
+      get_skill_run_brief: { name: "bad", content: "x", dir: "/lib/bad", blocked_reason: "Blocked unsafe skill 'bad'" },
+    });
+    await expect(skillMessage("claude", { name: "bad", scope: "library" }, "")).rejects.toThrow(
+      "Blocked unsafe skill 'bad'",
+    );
   });
 });

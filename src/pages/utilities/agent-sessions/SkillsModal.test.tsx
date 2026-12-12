@@ -4,7 +4,7 @@
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import Composer from "./Composer";
 import SkillsModal from "./SkillsModal";
 
@@ -27,17 +27,19 @@ function renderModal(props: Partial<Parameters<typeof SkillsModal>[0]> = {}) {
   return { onRun, onClose };
 }
 
+const PROJECT_ROUTES = {
+  read_project: JSON.stringify({ name: "Demo", skills: ["git-commit", "release-prep"] }),
+  get_skills: [
+    { name: "git-commit", description: "Write a commit" },
+    { name: "release-prep", description: "Prepare a release" },
+    { name: "unrelated", description: "Not in the project" },
+  ],
+};
+
 describe("SkillsModal", () => {
   beforeEach(() => {
     resetInvokeMock();
-    mockInvoke({
-      read_project: JSON.stringify({ name: "Demo", skills: ["git-commit", "release-prep"] }),
-      get_skills: [
-        { name: "git-commit", description: "Write a commit" },
-        { name: "release-prep", description: "Prepare a release" },
-        { name: "unrelated", description: "Not in the project" },
-      ],
-    });
+    mockInvoke(PROJECT_ROUTES);
   });
 
   it("lists only the project's skills and runs the one picked", async () => {
@@ -47,7 +49,64 @@ describe("SkillsModal", () => {
     expect(screen.queryByText("unrelated")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Run release-prep" }));
-    expect(onRun).toHaveBeenCalledWith("release-prep");
+    expect(onRun).toHaveBeenCalledWith("/release-prep");
+  });
+
+  it("lists the library skills the project lacks on the Library tab, and runs one by its text", async () => {
+    mockInvoke({
+      ...PROJECT_ROUTES,
+      get_skill_run_brief: { name: "unrelated", content: "Do the thing.", dir: "/lib/unrelated", blocked_reason: null },
+    });
+    const { onRun } = renderModal({ args: "now" });
+    await screen.findByText("git-commit");
+    fireEvent.click(screen.getByRole("tab", { name: /Library Skills/ }));
+
+    expect(screen.getByText("unrelated")).toBeInTheDocument();
+    expect(screen.queryByText("git-commit")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Run unrelated" }));
+    await waitFor(() => expect(onRun).toHaveBeenCalledTimes(1));
+    const message = onRun.mock.calls[0]![0] as string;
+    expect(message).toContain("Input: now");
+    expect(message).toContain('<skill name="unrelated">\nDo the thing.\n</skill>');
+  });
+
+  it("searches only the open tab", async () => {
+    renderModal();
+    await screen.findByText("git-commit");
+    fireEvent.change(screen.getByLabelText("Search skills"), { target: { value: "unrelated" } });
+    expect(screen.getByText("No skills match your search.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: /Library Skills/ }));
+    expect(screen.getByText("unrelated")).toBeInTheDocument();
+  });
+
+  it("sends nothing when the list closes while a library skill is read", async () => {
+    let finish: (value: unknown) => void = () => {};
+    mockInvoke({
+      ...PROJECT_ROUTES,
+      get_skill_run_brief: () => new Promise((resolve) => (finish = resolve)),
+    });
+    const { onRun } = renderModal();
+    await screen.findByText("git-commit");
+    fireEvent.click(screen.getByRole("tab", { name: /Library Skills/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Run unrelated" }));
+    cleanup();
+    finish({ name: "unrelated", content: "x", dir: "/d", blocked_reason: null });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onRun).not.toHaveBeenCalled();
+  });
+
+  it("shows why a blocked library skill was not sent", async () => {
+    mockInvoke({
+      ...PROJECT_ROUTES,
+      get_skill_run_brief: { name: "unrelated", content: "x", dir: "/d", blocked_reason: "Blocked unsafe skill 'unrelated'" },
+    });
+    const { onRun } = renderModal();
+    await screen.findByText("git-commit");
+    fireEvent.click(screen.getByRole("tab", { name: /Library Skills/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Run unrelated" }));
+    expect(await screen.findByText(/Blocked unsafe skill 'unrelated'/)).toBeInTheDocument();
+    expect(onRun).not.toHaveBeenCalled();
   });
 
   it("filters by name or description", async () => {

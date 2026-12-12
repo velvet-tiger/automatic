@@ -594,6 +594,57 @@ pub fn get_skill_scan_state(name: &str) -> Result<Option<AssetSecurityScanRecord
     Ok(read_skill_scan_registry()?.get(name).cloned())
 }
 
+/// What an agent session needs to run a skill the project does not have,
+/// by sending the skill's text in a message.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SkillRunBrief {
+    pub name: String,
+    /// The skill's entrypoint file, as written on disk.
+    pub content: String,
+    /// Absolute path of the skill's folder. The skill's own files (scripts,
+    /// references) are named relative to it, and the agent needs the full
+    /// path to reach them from the project folder.
+    pub dir: String,
+    /// Set when the security scan blocks the skill. A blocked skill must
+    /// not be sent to an agent, as project sync would not write it either.
+    pub blocked_reason: Option<String>,
+}
+
+/// Read `name` from the skill sources for running in an agent session.
+/// The skill counts as blocked when its stored scan record says so, or
+/// when a fresh scan of its current text does. The fresh scan covers
+/// skills in external folders that were never scanned on save. Errors
+/// when the name is invalid or no source has the skill.
+pub fn skill_run_brief(name: &str) -> Result<SkillRunBrief, String> {
+    let path = get_skill_path(name)?.ok_or_else(|| format!("Skill '{name}' was not found."))?;
+    let content = fs::read_to_string(&path)
+        .map_err(|e| format!("Could not read skill '{name}' at {}: {e}", path.display()))?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| format!("Skill '{name}' has no folder: {}", path.display()))?
+        .to_string_lossy()
+        .into_owned();
+
+    let label = format!("skill '{name}'");
+    let scan = scan_text_asset_report(AssetKind::Skill, &content);
+    let blocked_reason = if scan.blocked() {
+        Some(scan.to_display_message(&label))
+    } else if get_skill_scan_state(name)?.is_some_and(|record| record.blocked) {
+        Some(format!(
+            "The security scan blocked {label}. Open it in Skills to see the findings."
+        ))
+    } else {
+        None
+    };
+
+    Ok(SkillRunBrief {
+        name: name.to_string(),
+        content,
+        dir,
+        blocked_reason,
+    })
+}
+
 /// Save a skill to Automatic's managed library. The library is a private
 /// store at `~/.automatic/library/skills/`; per-project sync copies skills
 /// out of here on demand.
@@ -1714,6 +1765,74 @@ mod tests {
 
             assert!(!library.join("everywhere").exists());
             assert!(!agents_dir.join("everywhere").exists());
+        });
+    }
+
+    // ── skill_run_brief ───────────────────────────────────────────────────────
+
+    #[test]
+    fn run_brief_returns_raw_text_and_absolute_folder() {
+        with_temp_home(|_| {
+            let library = get_library_skills_dir().expect("library dir");
+            make_skill(&library, "brief", "---\nname: brief\n---\n# Steps\n");
+            fs::create_dir_all(library.join("brief/scripts")).expect("scripts dir");
+            fs::write(library.join("brief/scripts/run.sh"), "echo hi\n").expect("script");
+
+            let brief = skill_run_brief("brief").expect("brief");
+
+            // Raw text: the companion list that read_skill appends is left out,
+            // since the folder path is what the agent needs.
+            assert_eq!(brief.content, "---\nname: brief\n---\n# Steps\n");
+            assert_eq!(PathBuf::from(&brief.dir), library.join("brief"));
+            assert!(PathBuf::from(&brief.dir).is_absolute());
+            assert_eq!(brief.blocked_reason, None);
+        });
+    }
+
+    #[test]
+    fn run_brief_errors_for_missing_and_invalid_names() {
+        with_temp_home(|_| {
+            assert!(skill_run_brief("nope").unwrap_err().contains("not found"));
+            assert!(skill_run_brief("../escape").is_err());
+        });
+    }
+
+    #[test]
+    fn run_brief_blocks_unsafe_text() {
+        with_temp_home(|_| {
+            let agents_dir = get_agents_skills_dir().expect("agents dir");
+            make_skill(
+                &agents_dir,
+                "unsafe",
+                "Example: rm -rf / would be catastrophic and must never be used.",
+            );
+
+            let reason = skill_run_brief("unsafe")
+                .expect("brief")
+                .blocked_reason
+                .expect("blocked");
+            assert!(reason.contains("skill 'unsafe'"), "{reason}");
+        });
+    }
+
+    #[test]
+    fn run_brief_honours_a_blocked_scan_record() {
+        with_temp_home(|_| {
+            let library = get_library_skills_dir().expect("library dir");
+            make_skill(&library, "flagged", "# Safe text\n");
+            let record = AssetSecurityScanRecord {
+                scanned_at: "2026-12-13T00:00:00Z".into(),
+                blocked: true,
+                findings: Vec::new(),
+                checks: Vec::new(),
+            };
+            record_skill_scan_state("flagged", &record).expect("record scan");
+
+            let reason = skill_run_brief("flagged")
+                .expect("brief")
+                .blocked_reason
+                .expect("blocked");
+            assert!(reason.contains("blocked"), "{reason}");
         });
     }
 

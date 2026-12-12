@@ -22,6 +22,13 @@ pub fn read_skill(name: &str) -> Result<String, String> {
     core::read_skill(name)
 }
 
+/// The text, folder and scan verdict of a skill, for an agent session to
+/// run it without the skill being synced into the project.
+#[tauri::command]
+pub fn get_skill_run_brief(name: &str) -> Result<core::SkillRunBrief, String> {
+    core::skill_run_brief(name)
+}
+
 #[tauri::command]
 pub fn get_skill_scan_state(name: &str) -> Result<Option<core::AssetSecurityScanRecord>, String> {
     core::get_skill_scan_state(name)
