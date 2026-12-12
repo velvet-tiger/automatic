@@ -8,6 +8,7 @@
  * automatic-meta/general/plans/harness/exploration.md.
  */
 import { invoke } from "@tauri-apps/api/core";
+import type { NextStepState } from "../pages/utilities/agent-sessions/nextStep";
 
 // ── Backend shapes ───────────────────────────────────────────────────────────
 
@@ -22,6 +23,9 @@ export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set([
   "resumedAfterRestart",
   "resumed",
   "renamed",
+  // The list groups by the work state and the complete mark, so a change to either moves a session.
+  "workStateChanged",
+  "completeMarked",
   // These change what a running session is doing, which the list groups by.
   "turnStarted",
   "turnEnded",
@@ -441,6 +445,11 @@ export type SessionEvent =
   | { type: "agentChanged"; agent: AgentId; model: string | null; effort: string | null }
   /** The user renamed the session. The list shows the new title. */
   | { type: "renamed"; title: string }
+  /** The git work state the Next Step check found. Not shown in the chat. */
+  | { type: "workStateChanged"; state: NextStepState }
+  /** The user marked the session complete or not, or cleared the mark.
+   * Null follows the detected state again. Not shown in the chat. */
+  | { type: "completeMarked"; complete: boolean | null }
   /** The number of open background tasks that are not subagents changed. */
   | { type: "backgroundTasksChanged"; count: number }
   /** Plan limits or context use. A null field did not change. */
@@ -520,6 +529,10 @@ export interface SessionSummary {
   archived?: boolean;
   /** The user put the session On hold. Missing in records saved before holds existed. */
   onHold?: boolean;
+  /** The git work state the last Next Step check found. Null or missing until a check has run. */
+  workState?: NextStepState | null;
+  /** The user's complete mark: true, or false for not complete. Null or missing follows the work state. */
+  completeOverride?: boolean | null;
 }
 
 /** What a running session is doing. Mirrors `SessionActivity` in `activity.rs`. */
@@ -535,7 +548,9 @@ export interface SessionGroups {
   waiting: SessionSummary[];
   /** Held by the user, whether or not it is running. */
   onHold: SessionSummary[];
-  /** Not running and not held. */
+  /** Not running, not held, and complete. */
+  complete: SessionSummary[];
+  /** Not running, not held and not complete. */
   earlier: SessionSummary[];
 }
 
@@ -551,19 +566,32 @@ export function sessionState(session: SessionSummary): SessionState | null {
 }
 
 /**
+ * Whether a session counts as complete: the user's mark when there is one,
+ * else a detected work state of merged or finished. Mirrors
+ * `SessionRecord::is_complete` in the backend.
+ */
+export function isCompleteSession(session: SessionSummary): boolean {
+  if (typeof session.completeOverride === "boolean") return session.completeOverride;
+  return session.workState === "merged" || session.workState === "finished";
+}
+
+/**
  * Sort sessions into groups. A held session goes to On hold whatever it is
- * doing, because the user put it there. Each group keeps the order it was given.
+ * doing, because the user put it there. A session that is not running and
+ * is complete goes to Complete, and the rest that are not running go to
+ * Earlier. Each group keeps the order it was given.
  */
 export function groupSessions(sessions: SessionSummary[]): SessionGroups {
-  const groups: SessionGroups = { needsYou: [], working: [], waiting: [], onHold: [], earlier: [] };
+  const groups: SessionGroups = { needsYou: [], working: [], waiting: [], onHold: [], complete: [], earlier: [] };
   for (const session of sessions) {
     if (session.onHold === true) {
       groups.onHold.push(session);
       continue;
     }
     const state = sessionState(session);
-    if (state === null) groups.earlier.push(session);
-    else groups[state].push(session);
+    if (state !== null) groups[state].push(session);
+    else if (isCompleteSession(session)) groups.complete.push(session);
+    else groups.earlier.push(session);
   }
   return groups;
 }
@@ -644,6 +672,7 @@ export const SESSION_GROUPS: readonly { key: keyof SessionGroups; title: string 
   { key: "waiting", title: "Waiting" },
   { key: "working", title: "Working" },
   { key: "onHold", title: "On hold" },
+  { key: "complete", title: "Complete" },
   { key: "earlier", title: "Earlier" },
 ];
 
@@ -1691,6 +1720,22 @@ export function renameSession(sessionId: string, title: string): Promise<void> {
   return invoke<void>("agent_session_rename", { sessionId, title });
 }
 
+/**
+ * Mark a saved session complete (true) or not complete (false), or clear the
+ * mark (null) so it follows its detected state again.
+ */
+export function setSessionComplete(sessionId: string, complete: boolean | null): Promise<void> {
+  return invoke<void>("agent_session_set_complete", { sessionId, complete });
+}
+
+/**
+ * Check the saved sessions whose worktree and branch may be gone, and record
+ * what their git state now says. Read the list again after it resolves.
+ */
+export function sweepCompleteSessions(): Promise<void> {
+  return invoke<void>("agent_session_sweep_complete");
+}
+
 /** Delete a saved session: its record, transcript and attachment copies. Refused while it runs. */
 export function deleteSession(sessionId: string): Promise<void> {
   return invoke<void>("agent_session_delete", { sessionId });
@@ -1951,8 +1996,10 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
     }
     case "renamed":
     case "backgroundTasksChanged":
-      // The title and the background tasks live in the session list, not
-      // in the conversation.
+    case "workStateChanged":
+    case "completeMarked":
+      // The title, the background tasks, the work state and the complete
+      // mark live in the session list, not in the conversation.
       return view;
     case "usageUpdated": {
       const before = view.usage ?? { plan: null, limits: [], context: null };

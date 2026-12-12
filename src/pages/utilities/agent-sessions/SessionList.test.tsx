@@ -291,6 +291,42 @@ describe("SessionList holds", () => {
     expect(argsTo("agent_session_set_on_hold")).toEqual([{ sessionId: FIX, onHold: false }]);
   });
 
+  /** Records each complete mark on the saved sessions, as the backend does. */
+  const completing: Record<string, InvokeRoute> = {
+    agent_session_set_complete: (args: InvokeArgs) => {
+      saved = saved.map((s) =>
+        s.id === args?.sessionId ? { ...s, completeOverride: args?.complete as boolean | null } : s,
+      );
+    },
+  };
+
+  it("offers Mark not complete on a finished session, and the list moves it to Earlier", async () => {
+    renderList([session({ workState: "finished" })], completing);
+    await screen.findByText("Complete");
+    openMenu("Fix the build");
+    expect(screen.queryByRole("menuitem", { name: "Mark complete" })).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Mark not complete" }));
+    await waitFor(() => expect(screen.queryByText("Complete")).toBeNull());
+    expect(screen.getByText("Earlier")).toBeTruthy();
+    expect(argsTo("agent_session_set_complete")).toEqual([{ sessionId: FIX, complete: false }]);
+  });
+
+  it("offers Mark complete on an open session, and the list moves it to Complete", async () => {
+    renderList([session({ workState: "unmerged" })], completing);
+    await screen.findByText("Fix the build");
+    openMenu("Fix the build");
+    expect(screen.queryByRole("menuitem", { name: "Mark not complete" })).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Mark complete" }));
+    await waitFor(() => expect(screen.getByText("Complete")).toBeTruthy());
+    expect(argsTo("agent_session_set_complete")).toEqual([{ sessionId: FIX, complete: true }]);
+  });
+
+  it("checks finished sessions once when the list first loads", async () => {
+    renderList([session({ worktreeBranch: "session/fix" })]);
+    await screen.findByText("Fix the build");
+    await waitFor(() => expect(argsTo("agent_session_sweep_complete")).toHaveLength(1));
+  });
+
   /** Records each rename on the saved sessions, as the backend does. */
   const renaming: Record<string, InvokeRoute> = {
     agent_session_rename: (args: InvokeArgs) => {

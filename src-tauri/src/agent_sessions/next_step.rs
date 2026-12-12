@@ -17,7 +17,7 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::agent_sessions::guarded_git::GuardedGit;
 use crate::agent_sessions::transcript::SessionRecord;
@@ -30,8 +30,9 @@ const PURPOSE: &str = "see what a session needs next";
 /// Characters of the commit hash the bar shows.
 const SHORT_HASH: usize = 8;
 
-/// Where the session's work stands. Picks the bar's buttons.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// Where the session's work stands. Picks the bar's buttons. The last one
+/// found is stored on the session record, so the session list can group by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NextStepState {
     /// Files changed and not committed.
@@ -124,6 +125,31 @@ pub fn classify(facts: &Facts) -> NextStepState {
         Some(_) => NextStepState::Unmerged,
         None => NextStepState::None,
     }
+}
+
+/// The saved sessions the sweep checks: a session made in a worktree, not
+/// archived or complete, not running, and whose folder is gone. Pure, so the
+/// selection is tested without git. `is_running` and `folder_exists` answer
+/// for the session list and the disk.
+pub fn sweep_candidates(
+    records: &[SessionRecord],
+    is_running: impl Fn(&str) -> bool,
+    folder_exists: impl Fn(&str) -> bool,
+) -> Vec<&SessionRecord> {
+    records
+        .iter()
+        .filter(|record| record.worktree_branch.is_some())
+        .filter(|record| !record.archived && !record.is_complete())
+        .filter(|record| !is_running(&record.id) && !folder_exists(&record.folder))
+        .collect()
+}
+
+/// Whether a session with `state` should be archived now. Only a session
+/// whose state is `Finished` is archived, and only when the user has the
+/// setting on and has not marked the session not complete. Callers check
+/// that the state is newly detected and that the session is not archived.
+pub fn auto_archive_due(state: NextStepState, complete_override: Option<bool>, setting_on: bool) -> bool {
+    setting_on && state == NextStepState::Finished && complete_override != Some(false)
 }
 
 /// The worktrees in `now` that were not in `at_start`. Both hold canonical
@@ -341,6 +367,51 @@ mod tests {
         assert_eq!(classify(&Facts { branch: None, ..facts() }), NextStepState::None);
         assert_eq!(classify(&Facts { main_branch: None, ..facts() }), NextStepState::None);
         assert_eq!(classify(&Facts { ahead_of_main: None, ..facts() }), NextStepState::None);
+    }
+
+    #[test]
+    fn only_a_finished_session_is_archived_and_only_with_the_setting_on() {
+        assert!(auto_archive_due(NextStepState::Finished, None, true));
+        assert!(auto_archive_due(NextStepState::Finished, Some(true), true));
+        assert!(!auto_archive_due(NextStepState::Merged, None, true));
+        assert!(!auto_archive_due(NextStepState::Unmerged, None, true));
+        assert!(!auto_archive_due(NextStepState::Finished, None, false));
+    }
+
+    #[test]
+    fn a_session_marked_not_complete_is_not_archived() {
+        assert!(!auto_archive_due(NextStepState::Finished, Some(false), true));
+    }
+
+    #[test]
+    fn sweep_takes_only_unarchived_incomplete_worktree_sessions_with_a_missing_folder() {
+        let worktree = |id: &str| SessionRecord {
+            id: id.into(),
+            worktree_branch: Some("session/x".into()),
+            folder: format!("/gone/{}", id),
+            ..record(Path::new("/gone"), None)
+        };
+        let records = vec![
+            worktree("a"),
+            SessionRecord { archived: true, ..worktree("archived") },
+            SessionRecord { work_state: Some(NextStepState::Merged), ..worktree("merged") },
+            SessionRecord {
+                complete_override: Some(false),
+                work_state: Some(NextStepState::Finished),
+                ..worktree("reopened")
+            },
+            SessionRecord { complete_override: Some(true), ..worktree("marked") },
+            SessionRecord { worktree_branch: None, ..worktree("project-folder") },
+            worktree("running"),
+            SessionRecord { folder: "/still/here".into(), ..worktree("present") },
+        ];
+        let is_running = |id: &str| id == "running";
+        let folder_exists = |folder: &str| folder == "/still/here";
+        let picked: Vec<&str> = sweep_candidates(&records, is_running, folder_exists)
+            .iter()
+            .map(|record| record.id.as_str())
+            .collect();
+        assert_eq!(picked, vec!["a", "reopened"]);
     }
 
     #[test]

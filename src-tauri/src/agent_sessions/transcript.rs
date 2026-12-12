@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use super::choice::ModelChoice;
 use super::events::SessionEvent;
 use super::mode::PermissionMode;
+use super::next_step::NextStepState;
 use super::AgentKind;
 
 /// The longest title kept from a session's first message, in characters.
@@ -90,6 +91,15 @@ pub struct SessionRecord {
     /// commits.
     #[serde(default)]
     pub head_at_start: Option<String>,
+    /// The work state the last Next Step check found. `None` until a check
+    /// has run, and in records saved before the field existed.
+    #[serde(default)]
+    pub work_state: Option<NextStepState>,
+    /// The user's pick: `Some(true)` complete, `Some(false)` not complete.
+    /// `None` follows the work state. Records saved before it existed load
+    /// as `None`.
+    #[serde(default)]
+    pub complete_override: Option<bool>,
 }
 
 /// One saved event.
@@ -285,7 +295,17 @@ impl SessionRecord {
             worktree_branch: None,
             worktrees_at_start: None,
             head_at_start: None,
+            work_state: None,
+            complete_override: None,
         }
+    }
+
+    /// Whether the session counts as complete. The user's pick wins when
+    /// there is one. Otherwise a session is complete when its work is merged
+    /// or finished.
+    pub fn is_complete(&self) -> bool {
+        self.complete_override
+            .unwrap_or(matches!(self.work_state, Some(NextStepState::Merged | NextStepState::Finished)))
     }
 
     ///The model and effort to start the CLI with.
@@ -324,6 +344,14 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
         }),
         SessionEvent::Renamed { title } if record.title.as_deref() != Some(title) => Some(SessionRecord {
             title: Some(title.clone()),
+            ..record.clone()
+        }),
+        SessionEvent::WorkStateChanged { state } if record.work_state != Some(*state) => Some(SessionRecord {
+            work_state: Some(*state),
+            ..record.clone()
+        }),
+        SessionEvent::CompleteMarked { complete } if record.complete_override != *complete => Some(SessionRecord {
+            complete_override: *complete,
             ..record.clone()
         }),
         SessionEvent::ModeChanged { mode, .. } if record.permission_mode != *mode => Some(SessionRecord {
@@ -460,6 +488,8 @@ mod tests {
             worktree_branch: None,
             worktrees_at_start: None,
             head_at_start: None,
+            work_state: None,
+            complete_override: None,
         }
     }
 
@@ -598,6 +628,64 @@ mod tests {
         let mut json = serde_json::to_value(record()).unwrap();
         json.as_object_mut().unwrap().remove("archived");
         assert!(!serde_json::from_value::<SessionRecord>(json).unwrap().archived);
+    }
+
+    #[test]
+    fn a_work_state_change_is_saved_and_an_unchanged_one_is_not() {
+        let state = SessionEvent::WorkStateChanged { state: NextStepState::Finished };
+        let after = updated_record(&record(), &state, "now").unwrap();
+        assert_eq!(after.work_state, Some(NextStepState::Finished));
+        assert_eq!(after.updated_at, record().updated_at, "a check is not a use of the session");
+        assert_eq!(updated_record(&after, &state, "now"), None);
+    }
+
+    #[test]
+    fn a_complete_mark_is_saved_and_an_unchanged_one_is_not() {
+        let mark = SessionEvent::CompleteMarked { complete: Some(false) };
+        let after = updated_record(&record(), &mark, "now").unwrap();
+        assert_eq!(after.complete_override, Some(false));
+        assert_eq!(updated_record(&after, &mark, "now"), None);
+        let cleared = updated_record(&after, &SessionEvent::CompleteMarked { complete: None }, "now").unwrap();
+        assert_eq!(cleared.complete_override, None);
+    }
+
+    #[test]
+    fn the_override_decides_completeness_and_otherwise_the_work_state_does() {
+        let with = |work_state: Option<NextStepState>, complete_override: Option<bool>| SessionRecord {
+            work_state,
+            complete_override,
+            ..record()
+        };
+        for state in [NextStepState::Merged, NextStepState::Finished] {
+            assert!(with(Some(state), None).is_complete(), "{:?} is complete", state);
+            assert!(!with(Some(state), Some(false)).is_complete(), "{:?} marked not complete", state);
+            assert!(with(Some(state), Some(true)).is_complete());
+        }
+        for state in [
+            NextStepState::Uncommitted,
+            NextStepState::Unmerged,
+            NextStepState::Untouched,
+            NextStepState::Clean,
+            NextStepState::None,
+        ] {
+            assert!(!with(Some(state), None).is_complete(), "{:?} is not complete", state);
+            assert!(with(Some(state), Some(true)).is_complete(), "{:?} marked complete", state);
+        }
+        assert!(!with(None, None).is_complete());
+        assert!(with(None, Some(true)).is_complete());
+    }
+
+    #[test]
+    fn records_saved_before_completion_existed_load_without_it() {
+        let finished = SessionRecord { work_state: Some(NextStepState::Finished), ..record() };
+        let mut json = serde_json::to_value(finished).unwrap();
+        let object = json.as_object_mut().unwrap();
+        object.remove("workState");
+        object.remove("completeOverride");
+        let loaded: SessionRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(loaded.work_state, None);
+        assert_eq!(loaded.complete_override, None);
+        assert!(!loaded.is_complete());
     }
 
     #[test]
