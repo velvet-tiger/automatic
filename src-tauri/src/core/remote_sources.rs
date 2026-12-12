@@ -3788,7 +3788,7 @@ fn refuse_symlink(path: &Path, what: &str, name: &str) -> Result<(), String> {
 /// Walk a skill directory and run the asset security scanner on every
 /// scannable text file. Rejects symlinks outright. Returns the first
 /// blocking finding as an `Err`.
-fn scan_skill_tree(root: &Path, skill_name: &str) -> Result<(), String> {
+pub(crate) fn scan_skill_tree(root: &Path, skill_name: &str) -> Result<(), String> {
     fn walk(root: &Path, dir: &Path, skill_name: &str) -> Result<(), String> {
         for entry in fs::read_dir(dir)
             .map_err(|e| format!("Failed to read skill directory {}: {}", dir.display(), e))?

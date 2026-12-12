@@ -57,7 +57,6 @@ import Composer, { DropOverlay, FooterLabel } from "./Composer";
 import { confirmContextResend } from "./confirmContextResend";
 import ModeSelect from "./ModeSelect";
 import SessionSidebar from "./SessionSidebar";
-import { skillInvocation } from "./skills";
 import SkillsModal from "./SkillsModal";
 import SubagentGroup, { revealSubagent } from "./SubagentGroup";
 import UsageBars from "./UsageBars";
@@ -284,9 +283,9 @@ export default function SessionPanel({
         return;
     }
   };
-  const runSkill = (skill: string) => {
+  const runSkill = (message: string) => {
     setSkillsOpen(false);
-    send(skillInvocation(agent, skill, input));
+    send(message);
   };
 
   const last = view.entries[view.entries.length - 1];

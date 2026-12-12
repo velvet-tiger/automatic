@@ -48,7 +48,6 @@ import { addAttachments, fileName, type ComposerAttachment } from "./attachments
 import Composer, { DropOverlay } from "./Composer";
 import { FooterSelect } from "../../../components/FooterSelect";
 import ModeSelect from "./ModeSelect";
-import { skillInvocation } from "./skills";
 import SkillsModal from "./SkillsModal";
 import { useFileDrop } from "./useFileDrop";
 import type { SessionDraft } from "./AgentSessionsProvider";
@@ -451,8 +450,7 @@ export default function NewSession({
     }));
   const dragOver = useFileDrop(dropZone, attach, !locked);
 
-  const runSkill = (skill: string) => {
-    const message = skillInvocation(agent, skill, text);
+  const runSkill = (message: string) => {
     setSkillsOpen(false);
     // The message box shows what was sent, and keeps it if the folder must
     // be trusted first.

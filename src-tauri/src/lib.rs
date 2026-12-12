@@ -227,6 +227,7 @@ pub fn run() {
             list_skill_directories,
             read_skill,
             get_skill_scan_state,
+            get_skill_run_brief,
             save_skill,
             delete_skill,
             sync_skill,

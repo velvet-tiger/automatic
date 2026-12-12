@@ -93,17 +93,96 @@ export function sessionSkillList(project: ProjectSkillFields, library: LibrarySk
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
 }
 
+/** Which tab of the Skills list a skill is in. */
+export type SkillScope = "project" | "library";
+
+/** The two lists the Skills list shows. */
+export interface SessionSkillLists {
+  /** Skills synced into the project. The agent runs these by name. */
+  project: SessionSkill[];
+  /** Skills Automatic knows that the project does not have. */
+  library: SessionSkill[];
+}
+
 /**
- * Load the skills of `project`, a project's local key or name. Rejects
- * when the project or the skill library cannot be read.
+ * The library skills `project` does not have, sorted by name. Names
+ * `isRunnableSkillName` refuses are left out, as on the project tab.
  */
-export async function loadSessionSkills(project: string): Promise<SessionSkill[]> {
-  const [raw, library] = await Promise.all([
+export function librarySkillList(project: SessionSkill[], library: LibrarySkill[]): SessionSkill[] {
+  const inProject = new Set(project.map((s) => s.name));
+  return library
+    .filter((s) => !inProject.has(s.name) && isRunnableSkillName(s.name))
+    .map((s) => ({ name: s.name, description: s.description }))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+}
+
+/**
+ * Load the skills of `project`, a project's local key or name, and the
+ * library skills it lacks. Rejects when the project or the skill library
+ * cannot be read.
+ */
+export async function loadSessionSkills(project: string): Promise<SessionSkillLists> {
+  const [raw, entries] = await Promise.all([
     invoke<string>("read_project", { name: project }),
     invoke<{ name: string; description?: string | null }[]>("get_skills"),
   ]);
-  return sessionSkillList(
-    parseProjectSkillFields(raw),
-    library.map((s) => ({ name: s.name, description: s.description ?? null })),
-  );
+  const library = entries.map((s) => ({ name: s.name, description: s.description ?? null }));
+  const projectList = sessionSkillList(parseProjectSkillFields(raw), library);
+  return { project: projectList, library: librarySkillList(projectList, library) };
+}
+
+/** A library skill's text and folder, from `get_skill_run_brief`. */
+export interface SkillRunBrief {
+  name: string;
+  content: string;
+  /** Absolute path of the skill's folder. */
+  dir: string;
+  /** Set when the security scan blocks the skill. */
+  blockedReason: string | null;
+}
+
+/** Read `get_skill_run_brief`'s reply. Throws on a reply of another shape. */
+export function parseSkillRunBrief(value: unknown): SkillRunBrief {
+  if (typeof value !== "object" || value === null) throw new Error("The skill reply is not an object.");
+  const { name, content, dir, blocked_reason } = value as Record<string, unknown>;
+  if (typeof name !== "string" || typeof content !== "string" || typeof dir !== "string") {
+    throw new Error("The skill reply has no name, text or folder.");
+  }
+  if (blocked_reason !== null && blocked_reason !== undefined && typeof blocked_reason !== "string") {
+    throw new Error("The skill reply has a scan result that is not text.");
+  }
+  return { name, content, dir, blockedReason: blocked_reason ?? null };
+}
+
+/**
+ * The message that runs a library skill the project does not have. The
+ * skill's text goes in the message, without its frontmatter. The folder
+ * path lets the agent reach files the skill names by relative path.
+ * `args` is the text the user typed, sent as the skill's input.
+ */
+export function librarySkillMessage(brief: SkillRunBrief, args: string): string {
+  const body = parseFrontmatter(brief.content).body.trim();
+  const input = args.trim();
+  return [
+    `Run the "${brief.name}" skill from the Automatic library. It is not installed in this project, so its instructions are below.`,
+    `The skill's folder is ${brief.dir}. Files the skill names by a relative path are in that folder.`,
+    input === "" ? "No input was given." : `Input: ${input}`,
+    `<skill name="${brief.name}">\n${body}\n</skill>`,
+  ].join("\n\n");
+}
+
+/**
+ * The message that runs `skill` from the Skills list. A project skill
+ * runs by name. A library skill is read from disk and sent as text.
+ * Rejects when the skill cannot be read, or the security scan blocks it.
+ */
+export async function skillMessage(
+  agent: AgentId,
+  skill: { name: string; scope: SkillScope },
+  args: string,
+): Promise<string> {
+  if (skill.scope === "project") return skillInvocation(agent, skill.name, args);
+  const brief = parseSkillRunBrief(await invoke<unknown>("get_skill_run_brief", { name: skill.name }));
+  if (brief.blockedReason !== null) throw new Error(brief.blockedReason);
+  return librarySkillMessage(brief, args);
 }
