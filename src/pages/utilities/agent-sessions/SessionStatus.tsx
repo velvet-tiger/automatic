@@ -6,8 +6,9 @@ import SessionDot from "./SessionDot";
  * what it needs from the user, then `children` (the agent and project),
  * then how long ago it last changed.
  *
- * - On hold: an On hold dot and the words "On hold". The user set this, so
- *   it replaces what the session is doing.
+ * - On hold: an On hold dot. The user set this, so it replaces what the
+ *   session is doing. The group heading already says On hold, so the words
+ *   are for screen readers only, which cannot see the dot.
  * - Needs you: an amber dot and "Question" or "Approval needed".
  * - Working: a pulsing blue dot.
  * - Waiting: a green dot and when the last turn ended.
@@ -29,7 +30,7 @@ export default function SessionStatus({ session, children }: { session: SessionS
           <SessionDot state={state} />
         </span>
       )}
-      {held && <span className="font-medium text-on-hold">On hold · </span>}
+      {held && <span className="sr-only">On hold: </span>}
       {attention && <span className="font-medium text-warning">{attention} · </span>}
       {children}
       {when && ` · ${when}`}

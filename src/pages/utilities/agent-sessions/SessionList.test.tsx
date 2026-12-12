@@ -197,6 +197,11 @@ describe("SessionList with All projects selected", () => {
     const { container } = renderList(mixed());
     await screen.findByText("Write notes");
     expect(headings(container)).toEqual(["Needs you", "Working", "Earlier"]);
+    // Each status heading takes the colour of its rows' dot.
+    const tones = Array.from(container.querySelectorAll("p.uppercase")).map(
+      (p) => p.className.match(/text-(warning|brand|text-muted)\b/)?.[0],
+    );
+    expect(tones).toEqual(["text-warning", "text-brand", "text-text-muted"]);
     await waitFor(() => expect(container.querySelectorAll("[data-project-pill]")).toHaveLength(3));
     expect(screen.getAllByText("App")).toHaveLength(2);
     expect(screen.getByText("Docs").className).toMatch(/bg-chart-/);
@@ -290,12 +295,23 @@ describe("SessionList holds", () => {
     expect(screen.getByText("On hold")).toBeTruthy();
   });
 
-  it("shows On hold on the row when grouped by project, with no On hold heading", async () => {
+  it("colours the On hold heading and keeps the row free of visible On hold text", async () => {
+    const { container } = renderList([session({ onHold: true })]);
+    await screen.findByText("Fix the build");
+    expect(screen.getByText("On hold").className).toContain("text-on-hold");
+    // The row says On hold only to screen readers, beside the hidden dot.
+    const rowLabel = screen.getByText("On hold:");
+    expect(rowLabel.className).toContain("sr-only");
+    expect(container.querySelector('[data-session-state="onHold"]')).toBeTruthy();
+  });
+
+  it("marks a held row for screen readers when grouped by project, with no On hold heading", async () => {
     localStorage.setItem("automatic.agentSessions.grouping", "project");
-    renderList([session({ onHold: true })]);
+    const { container } = renderList([session({ onHold: true })]);
     await screen.findByText("Fix the build");
     expect(screen.queryByText("On hold")).toBeNull();
-    expect(screen.getByText(/On hold/)).toBeTruthy();
+    expect(screen.getByText("On hold:").className).toContain("sr-only");
+    expect(container.querySelector('[data-session-state="onHold"]')).toBeTruthy();
   });
 
   it("opens the menu from the keyboard with Shift+F10, and closes it with Escape", async () => {

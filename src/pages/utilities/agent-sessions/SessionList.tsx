@@ -28,10 +28,16 @@ type PendingAction = { sessionId: string; action: SessionAction };
 /** The context menu, open for one session at a point on screen. */
 type OpenMenu = { sessionId: string; x: number; y: number };
 
-/** The colour of a group heading. Groups not listed here use the muted colour. */
-const HEADING_TONE: Partial<Record<keyof SessionGroups, string>> = {
+/**
+ * The colour of each status heading. It matches the dot on the group's rows
+ * (see SessionDot). Earlier has no dot, so its heading stays muted.
+ */
+const HEADING_TONE: Record<keyof SessionGroups, string> = {
   needsYou: "text-warning",
+  waiting: "text-success",
+  working: "text-brand",
   onHold: "text-on-hold",
+  earlier: "text-text-muted",
 };
 
 /** The confirm button's words for each action. */
@@ -64,6 +70,7 @@ const CONFIRM_LABEL: Record<SessionAction, string> = {
  * and a Group by picker switches between grouping by status and by project.
  * Grouped by project, each heading names the project, so rows drop the pill.
  * Headings carry no status dot, because each row already shows its own.
+ * Grouped by status, each heading takes the colour of its rows' dot.
  * The choice is remembered.
  */
 export default function SessionList({ onShowSessions }: {
@@ -239,9 +246,7 @@ export default function SessionList({ onShowSessions }: {
               members.length > 0 && (
                 <div key={key}>
                   <p
-                    className={`px-3 mb-1 text-[10px] font-semibold uppercase tracking-wider ${
-                      HEADING_TONE[key] ?? "text-text-muted"
-                    }`}
+                    className={`px-3 mb-1 text-[10px] font-semibold uppercase tracking-wider ${HEADING_TONE[key]}`}
                   >
                     {title}
                   </p>
