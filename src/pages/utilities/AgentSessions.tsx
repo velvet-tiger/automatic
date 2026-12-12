@@ -29,7 +29,7 @@ import SessionPanel from "./agent-sessions/SessionPanel";
 /**
  * Agent sessions: chat with the user's own Claude Code or Codex CLI in a
  * project's folder. This is the pane of a project's Sessions area: the
- * session list sits in the sidebar, and this pane shows the open session,
+ * session list sits to its left, and this pane shows the open session,
  * or the form to start one. Sessions keep running when the user leaves the
  * area.
  *

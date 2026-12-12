@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../../lib/agentSessionsSetting";
+import { resetSessionColumnWidthsForTests } from "../../../lib/useSessionColumnWidths";
 import type { SessionSummary } from "../../../lib/agentSessions";
 
 // The editor and the session pane have their own tests. Here they only show which area is in front.
@@ -14,6 +15,7 @@ vi.mock("./editor/ProjectEditor", () => ({
     </div>
   ),
 }));
+vi.mock("../../utilities/agent-sessions/SessionList", () => ({ default: () => <div data-testid="session-list" /> }));
 vi.mock("../../utilities/AgentSessions", () => ({
   default: ({ newSessionBlocked }: { newSessionBlocked: string | null }) => (
     <div data-testid="sessions-pane">{newSessionBlocked}</div>
@@ -65,6 +67,7 @@ function renderAreas(over: Partial<Parameters<typeof ProjectAreas>[0]> = {}) {
 describe("ProjectAreas", () => {
   beforeEach(() => {
     resetInvokeMock();
+    resetSessionColumnWidthsForTests();
     resetAgentSessionsEnabledForTests();
     sessions = [];
   });
@@ -87,6 +90,11 @@ describe("ProjectAreas", () => {
     expect(screen.getByRole("heading", { level: 1, name: "alpha" })).toBeInTheDocument();
     expect(screen.getByTestId("settings-area")).not.toBeVisible();
     const switcher = screen.getAllByRole("group", { name: "Project area" }).find((g) => g.closest("[data-testid]") === null)!;
+    // The session list sits under the switcher's bar, so the bar spans it.
+    const list = screen.getByTestId("session-list-column");
+    expect(within(list).getByTestId("session-list")).toBeInTheDocument();
+    expect(switcher.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(list.contains(switcher)).toBe(false);
     expect(within(switcher).getByRole("button", { name: "Sessions" })).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(within(switcher).getByRole("button", { name: "Settings" }));
     expect(onOpenArea).toHaveBeenCalledWith("settings");

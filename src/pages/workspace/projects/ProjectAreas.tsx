@@ -5,6 +5,7 @@ import type { ProjectEditorTab } from "../../../lib/contextRail";
 import { shownArea, type ProjectArea } from "../../../lib/projectAreas";
 import { newSessionBlockedReason } from "../../../lib/workspaceSessions";
 import AgentSessions from "../../utilities/AgentSessions";
+import SessionListLayout from "../../utilities/agent-sessions/SessionListLayout";
 import AreaSwitcher from "./AreaSwitcher";
 import { ProjectEditor } from "./editor/ProjectEditor";
 
@@ -75,14 +76,18 @@ export default function ProjectAreas({
       {shown === "sessions" && agentsEnabled === true && (
         <div className="flex h-full flex-col bg-bg-base">
           <div className="h-11 px-4 border-b border-border-strong/40 flex items-center flex-shrink-0">{switcher}</div>
-          <div className="flex flex-shrink-0 items-center gap-3 border-b border-border-strong/35 px-6 pt-4 pb-3">
-            <h1 className="min-w-0 truncate text-[16px] font-semibold leading-snug text-text-base">{projectName}</h1>
-          </div>
           <div className="flex-1 min-h-0">
-            <AgentSessions
-              onOpenSettings={(_projectKey, tab) => onOpenArea("settings", tab)}
-              newSessionBlocked={newSessionBlockedReason(hasFolder, readOnly)}
-            />
+            <SessionListLayout>
+              <div className="flex flex-shrink-0 items-center gap-3 border-b border-border-strong/35 px-6 pt-4 pb-3">
+                <h1 className="min-w-0 truncate text-[16px] font-semibold leading-snug text-text-base">{projectName}</h1>
+              </div>
+              <div className="flex-1 min-h-0">
+                <AgentSessions
+                  onOpenSettings={(_projectKey, tab) => onOpenArea("settings", tab)}
+                  newSessionBlocked={newSessionBlockedReason(hasFolder, readOnly)}
+                />
+              </div>
+            </SessionListLayout>
           </div>
         </div>
       )}

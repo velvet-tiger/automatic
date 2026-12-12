@@ -10,6 +10,7 @@ vi.mock("../utilities/agent-sessions/AgentSessionsProvider", () => ({
     ],
   }),
 }));
+vi.mock("../utilities/agent-sessions/SessionList", () => ({ default: () => <div data-testid="session-list" /> }));
 // The pane's Context Rail asks for a session's project as the session names it.
 vi.mock("../utilities/AgentSessions", () => ({
   default: ({ onOpenSettings }: { onOpenSettings: (project: string, tab?: ProjectEditorTab) => void }) => (

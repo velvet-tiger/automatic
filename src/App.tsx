@@ -32,7 +32,6 @@ import McpSetup from "./pages/tools/McpSetup";
 import TokenEstimator from "./pages/utilities/TokenEstimator";
 import AiPlayground from "./pages/utilities/AiPlayground";
 import { AgentSessionsProvider } from "./pages/utilities/agent-sessions/AgentSessionsProvider";
-import SessionList from "./pages/utilities/agent-sessions/SessionList";
 import { useAgentSessions } from "./pages/utilities/agent-sessions/AgentSessionsProvider";
 import { useNewSessionShortcut } from "./pages/utilities/agent-sessions/useNewSessionShortcut";
 import { useSessionList } from "./pages/utilities/agent-sessions/useSessionList";
@@ -61,7 +60,7 @@ import { ClipboardList, Code, Server, ServerCog, LayoutTemplate, Bot, Layers, Bo
 import { flag } from "./lib/flags";
 import { useAgentSessionsEnabled } from "./lib/agentSessionsSetting";
 import { migrateSavedSection, migrateSavedTab, migrateSidebarStates } from "./lib/savedNavigation";
-import { clampProjectWidth, clampSidebarWidth } from "./lib/sessionColumns";
+import { clampProjectWidth } from "./lib/sessionColumns";
 import { useSessionColumnWidths } from "./lib/useSessionColumnWidths";
 import { ALL_SESSIONS_TAB, DEFAULT_TAB, SECTION_LABELS, SECTIONS, knownTabs, sectionForTab, type Section } from "./lib/sections";
 import AllSessions from "./pages/workspace/AllSessions";
@@ -209,7 +208,7 @@ function App() {
     shownArea(projectArea, agentSessionsEnabled) === "sessions";
   /** The All sessions view (every project's sessions) is in front. */
   const allSessionsShown = agentSessionsEnabled === true && activeTab === ALL_SESSIONS_TAB;
-  /** In a Sessions area or All sessions, the sidebar holds two columns: projects, then sessions. */
+  /** A Sessions area or All sessions is in front: the session list shows, under the top bar. */
   const sessionsColumnShown = sessionsAreaShown || allSessionsShown;
   /**
    * Every saved session, read once here: the project tree's dots, the front
@@ -217,10 +216,11 @@ function App() {
    */
   const { sessions: sessionList } = useSessionList(agentSessionsEnabled === true);
   const sidebarHidden = sidebarCollapsed || activeTab === "settings" || activeTab === "sync";
-  /** The two Workspace dividers, and whether a drag is in progress. */
+  /** The project tree width (the Workspace sidebar), and whether its divider is being dragged. */
   const [columnWidths, setColumnWidths] = useSessionColumnWidths();
   const [columnDragging, setColumnDragging] = useState(false);
-  const sessionsSidebarShown = sessionsColumnShown && !sidebarHidden;
+  /** The Workspace sidebar is the project tree, the same resizable width in every area. */
+  const treeSidebarShown = activeSection === "projects" && !sidebarHidden;
 
   const setSidebarCollapsed = useCallback((valueOrFn: boolean | ((prev: boolean) => boolean)) => {
     setSidebarBySection((prev) => {
@@ -579,8 +579,7 @@ function App() {
     />
   );
 
-  // Theme switcher and app version. A Sessions area has two columns in the
-  // sidebar, so it renders this under the project column instead of the whole sidebar.
+  // Theme switcher and app version, at the foot of the sidebar.
   const sidebarFooter = (
     <>
       <SidebarThemeSwitcher />
@@ -727,41 +726,18 @@ function App() {
       <div className="flex flex-1 min-h-0 overflow-hidden">
       {/* ── Sidebar ─────────────────────────────────────────────────────── */}
       <aside
-        className={`flex-shrink-0 bg-bg-input border-r border-border-strong/40 flex flex-col overflow-hidden ${columnDragging ? "" : "transition-all duration-200"} ${sidebarHidden ? "w-0 border-r-0" : sessionsColumnShown ? "" : "w-[270px]"}`}
-        style={sessionsSidebarShown ? { width: columnWidths.sidebar } : undefined}
+        className={`flex-shrink-0 bg-bg-input border-r border-border-strong/40 flex flex-col overflow-hidden ${columnDragging ? "" : "transition-all duration-200"} ${sidebarHidden ? "w-0 border-r-0" : treeSidebarShown ? "" : "w-[270px]"}`}
+        style={treeSidebarShown ? { width: columnWidths.projects } : undefined}
       >
 
         {/* Section-specific navigation */}
         <nav className={`flex-1 min-h-0 flex flex-col ${activeSection === "projects" ? "" : "overflow-y-auto py-3 px-3 custom-scrollbar"}`}>
 
-          {/* ── Workspace sidebar: the project tree, then (in a Sessions area
-                or All sessions) the session list. The tree keeps one place in
+          {/* ── Workspace sidebar: the project tree. It keeps one place in
                 the tree of elements, so switching areas does not remount it. ── */}
           {activeSection === "projects" && (
-            <div className="flex flex-1 min-h-0">
-              <div
-                className={`flex flex-col min-h-0 ${sessionsColumnShown ? "shrink-0 border-r border-border-strong/40" : "flex-1 min-w-0"}`}
-                style={sessionsColumnShown ? { width: columnWidths.projects } : undefined}
-              >
-                <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar py-3 px-3">
-                  {projectTree}
-                </div>
-                {sessionsColumnShown && sidebarFooter}
-              </div>
-              {sessionsColumnShown && (
-                <>
-                  <ColumnResizeHandle
-                    label="Resize the project column"
-                    width={columnWidths.projects}
-                    clamp={(width) => clampProjectWidth(width, columnWidths.sidebar)}
-                    onChange={(projects) => setColumnWidths((prev) => ({ ...prev, projects }))}
-                    onDragChange={setColumnDragging}
-                  />
-                  <div className="flex-1 min-w-0 overflow-y-auto custom-scrollbar py-3 px-3">
-                    <SessionList />
-                  </div>
-                </>
-              )}
+            <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar py-3 px-3">
+              {projectTree}
             </div>
           )}
 
@@ -825,15 +801,15 @@ function App() {
 
         </nav>
 
-        {!sessionsColumnShown && sidebarFooter}
+        {sidebarFooter}
       </aside>
 
-      {sessionsSidebarShown && (
+      {treeSidebarShown && (
         <ColumnResizeHandle
-          label="Resize the sessions sidebar"
-          width={columnWidths.sidebar}
-          clamp={(width) => clampSidebarWidth(width, columnWidths.projects, window.innerWidth)}
-          onChange={(sidebar) => setColumnWidths((prev) => ({ ...prev, sidebar }))}
+          label="Resize the project tree"
+          width={columnWidths.projects}
+          clamp={clampProjectWidth}
+          onChange={(projects) => setColumnWidths((prev) => ({ ...prev, projects }))}
           onDragChange={setColumnDragging}
         />
       )}

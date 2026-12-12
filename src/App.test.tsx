@@ -1,5 +1,5 @@
 /**
- * App-level Workspace navigation: the open project's area, the two-column
+ * App-level Workspace navigation: the open project's area, the project tree
  * sidebar and the session provider wiring. The pages themselves are stubs
  * that report what App passes them.
  */
@@ -8,6 +8,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { useEffect, useState, type ReactNode } from "react";
 import { mockInvoke, resetInvokeMock } from "./test/tauriMock";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "./lib/agentSessionsSetting";
+import { resetSessionColumnWidthsForTests } from "./lib/useSessionColumnWidths";
 import { LAST_AREAS_STORAGE_KEY } from "./lib/projectAreas";
 import type { ProjectArea } from "./lib/projectAreas";
 
@@ -37,7 +38,6 @@ vi.mock("./components/WorkspaceSidebar", () => ({
     );
   },
 }));
-vi.mock("./pages/utilities/agent-sessions/SessionList", () => ({ default: () => <div data-testid="session-list" /> }));
 vi.mock("./pages/workspace/AllSessions", () => ({
   default: ({ onBack }: { onBack: () => void }) => (
     <div data-testid="all-sessions">
@@ -123,27 +123,33 @@ describe("App Workspace navigation", () => {
     resetInvokeMock();
     resetAgentSessionsEnabledForTests();
     localStorage.clear();
+    resetSessionColumnWidthsForTests();
     tree.mounts = 0;
     provider.active = false;
     provider.project = null;
   });
 
-  it("shows the session column and activates sessions only in a Sessions area, without remounting the tree", async () => {
+  it("keeps the project tree one width in every area, activates sessions only in a Sessions area, and never remounts the tree", async () => {
+    localStorage.setItem("automatic.sessionColumns", JSON.stringify({ projects: 260, sessions: 300 }));
     await mountApp(true);
+    const treeWidth = () => screen.getByRole("separator", { name: "Resize the project tree" }).getAttribute("aria-valuenow");
+    expect(treeWidth()).toBe("260");
     await openFromTree("key-a");
     expect(projects()).toHaveAttribute("data-area", "settings");
-    expect(screen.queryByTestId("session-list")).toBeNull();
+    expect(treeWidth()).toBe("260");
     expect(provider.active).toBe(false);
 
     fireEvent.click(screen.getByRole("button", { name: "to sessions" }));
     expect(projects()).toHaveAttribute("data-area", "sessions");
-    expect(screen.getByTestId("session-list")).toBeInTheDocument();
+    expect(treeWidth()).toBe("260");
     expect(provider).toEqual({ active: true, project: "key-a" });
 
     fireEvent.click(screen.getByRole("button", { name: "to settings" }));
+    expect(provider.active).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "to sessions" }));
     fireEvent.click(screen.getByRole("button", { name: "to front page" }));
-    await waitFor(() => expect(screen.queryByTestId("session-list")).toBeNull());
+    await waitFor(() => expect(provider.active).toBe(false));
+    expect(treeWidth()).toBe("260");
     expect(tree.mounts).toBe(1);
   });
 
@@ -185,13 +191,11 @@ describe("App Workspace navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "to front page" }));
     fireEvent.click(screen.getByRole("button", { name: "show all" }));
     expect(await screen.findByTestId("all-sessions")).toBeInTheDocument();
-    expect(screen.getByTestId("session-list")).toBeInTheDocument();
     expect(provider).toEqual({ active: true, project: null });
 
     fireEvent.click(screen.getByRole("button", { name: "back from all sessions" }));
     await screen.findByTestId("projects");
     expect(projects()).toHaveAttribute("data-key", "");
-    expect(screen.queryByTestId("session-list")).toBeNull();
     expect(provider.active).toBe(false);
   });
 
