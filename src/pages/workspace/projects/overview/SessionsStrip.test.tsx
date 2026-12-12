@@ -33,10 +33,11 @@ describe("SessionsStrip", () => {
         ]}
         projectName={projectName}
         onOpen={() => {}}
+        onShowAll={() => {}}
       />,
     );
     const strip = screen.getByRole("region", { name: "Sessions that need you or are running" });
-    const rows = within(strip).getAllByRole("button");
+    const rows = within(strip).getAllByRole("button").filter((b) => !b.textContent?.startsWith("Show all"));
     expect(rows).toHaveLength(2);
     expect(rows[0]).toHaveTextContent("Asks · Question");
     expect(rows[0]).toHaveTextContent("beta");
@@ -51,15 +52,35 @@ describe("SessionsStrip", () => {
   it("opens the session a row names", () => {
     const onOpen = vi.fn();
     const asks = summary("Asks", { running: true, activity: "needsApproval" });
-    render(<SessionsStrip sessions={[asks]} projectName={projectName} onOpen={onOpen} />);
+    render(<SessionsStrip sessions={[asks]} projectName={projectName} onOpen={onOpen} onShowAll={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: /Asks/ }));
     expect(onOpen).toHaveBeenCalledWith(asks);
   });
 
-  it("shows nothing when no session runs", () => {
-    const { container } = render(
-      <SessionsStrip sessions={[summary("Ended")]} projectName={projectName} onOpen={() => {}} />,
+  it("offers Show all with every saved session counted", () => {
+    const onShowAll = vi.fn();
+    render(
+      <SessionsStrip
+        sessions={[summary("Ended"), summary("Building", { running: true, activity: "working" })]}
+        projectName={projectName}
+        onOpen={() => {}}
+        onShowAll={onShowAll}
+      />,
     );
+    fireEvent.click(screen.getByRole("button", { name: "Show all 2 sessions" }));
+    expect(onShowAll).toHaveBeenCalled();
+  });
+
+  it("shows only the Show all link when sessions are saved but none runs", () => {
+    render(<SessionsStrip sessions={[summary("Ended")]} projectName={projectName} onOpen={() => {}} onShowAll={() => {}} />);
+    const strip = screen.getByRole("region", { name: "Sessions that need you or are running" });
+    expect(strip).toHaveTextContent("No sessions need you or are running");
+    expect(within(strip).getAllByRole("button").map((b) => b.textContent)).toEqual(["Show all 1 session"]);
+    expect(screen.queryByText("Ended")).toBeNull();
+  });
+
+  it("shows nothing when no session is saved", () => {
+    const { container } = render(<SessionsStrip sessions={[]} projectName={projectName} onOpen={() => {}} onShowAll={() => {}} />);
     expect(container).toBeEmptyDOMElement();
   });
 });

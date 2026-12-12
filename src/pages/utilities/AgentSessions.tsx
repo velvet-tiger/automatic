@@ -34,16 +34,18 @@ import SessionPanel from "./agent-sessions/SessionPanel";
  * area.
  *
  * When the provider shows one project (`projectFilter`), the form starts
- * sessions in that project only. `newSessionBlocked` says why that project
- * cannot take a new session; the reason then shows in place of the form.
- * `onOpenSettings` opens the project's Settings area, at a tab when given,
- * from the session's Context Rail.
+ * sessions in that project only. In the All sessions view (a null
+ * `projectFilter`) it offers every project with a folder.
+ * `newSessionBlocked` says why the project cannot take a new session; the
+ * reason then shows in place of the form. `onOpenSettings` opens the open
+ * session's project in its Settings area, at a tab when given, from the
+ * session's Context Rail.
  */
 export default function AgentSessions({
   onOpenSettings,
   newSessionBlocked = null,
 }: {
-  onOpenSettings: (tab?: ProjectEditorTab) => void;
+  onOpenSettings: (projectKey: string, tab?: ProjectEditorTab) => void;
   newSessionBlocked?: string | null;
 }) {
   const {
@@ -92,7 +94,7 @@ export default function AgentSessions({
             agents={agents}
             projectName={projectName(openSession.project)}
             projectDirectory={projectDirectory(openSession.project)}
-            onOpenProject={onOpenSettings}
+            onOpenProject={(tab) => onOpenSettings(openSession.project, tab)}
             view={feed.view}
             loading={!feed.loaded}
             error={sessionError}

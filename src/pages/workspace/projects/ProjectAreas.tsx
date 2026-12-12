@@ -1,12 +1,11 @@
 import { useMemo, type ComponentProps } from "react";
 import { ChevronLeft } from "lucide-react";
-import { mostUrgentState, sessionState, sessionsForProject } from "../../../lib/agentSessions";
+import { mostUrgentState, sessionState, sessionsForProject, type SessionSummary } from "../../../lib/agentSessions";
 import { useAgentSessionsEnabled } from "../../../lib/agentSessionsSetting";
 import type { ProjectEditorTab } from "../../../lib/contextRail";
 import { shownArea, type ProjectArea } from "../../../lib/projectAreas";
 import { newSessionBlockedReason } from "../../../lib/workspaceSessions";
 import AgentSessions from "../../utilities/AgentSessions";
-import { useSessionList } from "../../utilities/agent-sessions/useSessionList";
 import AreaSwitcher from "./AreaSwitcher";
 import { ProjectEditor } from "./editor/ProjectEditor";
 
@@ -26,6 +25,8 @@ interface ProjectAreasProps {
   onOpenArea: (area: ProjectArea, tab?: ProjectEditorTab) => void;
   /** Back to the Workspace front page. */
   onBack: () => void;
+  /** Every saved session, for the dot on the Sessions button. Null while not read or agents are off. */
+  sessions: readonly SessionSummary[] | null;
   editorProps: EditorProps;
 }
 
@@ -33,7 +34,8 @@ interface ProjectAreasProps {
  * An open project in the Workspace: its Settings area (the project editor)
  * or its Sessions area (the project's agent sessions). A switcher beside
  * the title moves between them while agents are on. With agents off, or
- * while the setting loads, there is no switcher. The new project wizard
+ * while the setting loads, there is no switcher and Settings shows; the
+ * chosen area is kept for when agents are on. The new project wizard
  * renders here too, Settings only, so the editor keeps its state once the
  * new project saves.
  *
@@ -48,19 +50,19 @@ export default function ProjectAreas({
   area,
   onOpenArea,
   onBack,
+  sessions,
   editorProps,
 }: ProjectAreasProps) {
   const setting = useAgentSessionsEnabled();
   // The wizard has no Sessions area.
   const agentsEnabled = projectKey === null ? false : setting;
   const shown = shownArea(area, agentsEnabled);
-  const { sessions } = useSessionList(agentsEnabled === true);
 
   const state = useMemo(() => {
-    if (sessions === null || projectKey === null) return null;
+    if (sessions === null || projectKey === null || agentsEnabled !== true) return null;
     const mine = sessionsForProject(sessions, projectKey, projectName).filter((s) => s.onHold !== true);
     return mostUrgentState(mine.map(sessionState));
-  }, [sessions, projectKey, projectName]);
+  }, [sessions, projectKey, projectName, agentsEnabled]);
 
   const switcher =
     agentsEnabled === true ? <AreaSwitcher area={shown} onChange={(next) => onOpenArea(next)} sessionState={state} /> : null;
@@ -93,7 +95,7 @@ export default function ProjectAreas({
           </div>
           <div className="flex-1 min-h-0">
             <AgentSessions
-              onOpenSettings={(tab) => onOpenArea("settings", tab)}
+              onOpenSettings={(_projectKey, tab) => onOpenArea("settings", tab)}
               newSessionBlocked={newSessionBlockedReason(hasFolder, readOnly)}
             />
           </div>

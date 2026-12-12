@@ -78,8 +78,8 @@ describe("shownArea", () => {
     expect(shownArea("sessions", false)).toBe("settings");
   });
 
-  it("keeps the chosen area while the setting loads", () => {
-    expect(shownArea("sessions", null)).toBe("sessions");
+  it("shows Settings while the setting loads", () => {
+    expect(shownArea("sessions", null)).toBe("settings");
   });
 });
 

@@ -38,11 +38,11 @@ const running = (over: Partial<SessionSummary>): SessionSummary => ({
 });
 
 async function setAgents(enabled: boolean) {
-  mockInvoke({ read_settings: { agent_sessions_enabled: enabled }, agent_session_list: sessions });
+  mockInvoke({ read_settings: { agent_sessions_enabled: enabled } });
   await act(() => loadAgentSessionsEnabled());
 }
 
-let sessions: SessionSummary[] = [];
+let sessions: SessionSummary[] | null = [];
 
 function renderAreas(over: Partial<Parameters<typeof ProjectAreas>[0]> = {}) {
   const onOpenArea = vi.fn();
@@ -55,6 +55,7 @@ function renderAreas(over: Partial<Parameters<typeof ProjectAreas>[0]> = {}) {
       area="settings"
       onOpenArea={onOpenArea}
       onBack={() => {}}
+      sessions={sessions}
       editorProps={{} as Parameters<typeof ProjectAreas>[0]["editorProps"]}
       {...over}
     />,
@@ -113,11 +114,15 @@ describe("ProjectAreas", () => {
     expect(screen.queryByRole("group", { name: "Project area" })).toBeNull();
   });
 
-  it("does not move the user to Settings while the setting loads", () => {
-    renderAreas({ area: "sessions" });
-    expect(screen.getByTestId("settings-area")).not.toBeVisible();
+  it("shows Settings while the setting loads, and Sessions once agents read as on", async () => {
+    const onOpenArea = renderAreas({ area: "sessions" });
+    expect(screen.getByTestId("settings-area")).toBeVisible();
     expect(screen.queryByTestId("sessions-pane")).toBeNull();
     expect(screen.queryByRole("group", { name: "Project area" })).toBeNull();
+    // The chosen area is not changed while it loads.
+    expect(onOpenArea).not.toHaveBeenCalled();
+    await setAgents(true);
+    expect(screen.getByTestId("sessions-pane")).toBeInTheDocument();
   });
 
   it("gives the new project wizard no switcher", async () => {

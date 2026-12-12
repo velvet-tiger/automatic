@@ -13,8 +13,11 @@ export type Section = "projects" | "library" | "discover" | "tools";
 /** Every section, in pill order. */
 export const SECTIONS: readonly Section[] = ["projects", "library", "discover", "tools"];
 
+/** The Workspace's All sessions view: every project's agent sessions. Needs agents on. */
+export const ALL_SESSIONS_TAB = "all-sessions";
+
 export const SECTION_TABS: Record<Section, string[]> = {
-  projects: ["projects", "project-groups"],
+  projects: ["projects", "project-groups", ALL_SESSIONS_TAB],
   library: ["library-home", "templates", "profiles", "contexts", "instructions", "rules", "subagents", "commands", "hooks", "skills", "mcp", "providers", "tools"],
   discover: ["discover-home", "community-featured", "discover-collections", "discover-templates", "skill-store", "discover-mcp"],
   tools: ["tools-home", "library-generator", "token-estimator", "ai-playground", "recommendations", "mcp-setup", "dev-servers", "maildev"],

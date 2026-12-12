@@ -73,7 +73,7 @@ function routes(over: Record<string, InvokeRoute> = {}): Record<string, InvokeRo
 function page(active = true) {
   return (
     <AgentSessionsProvider active={active}>
-      <SessionList onShowSessions={() => {}} />
+      <SessionList />
       <AgentSessions onOpenSettings={() => {}} />
     </AgentSessionsProvider>
   );

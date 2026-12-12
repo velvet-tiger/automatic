@@ -27,7 +27,6 @@ import type { ProjectEditorTab } from "../../lib/contextRail";
 import { DEFAULT_PROJECT_AREA, type ProjectArea } from "../../lib/projectAreas";
 import { useAgentSessionsEnabled } from "../../lib/agentSessionsSetting";
 import { useAgentSessions } from "../utilities/agent-sessions/AgentSessionsProvider";
-import { useSessionList } from "../utilities/agent-sessions/useSessionList";
 
 interface ProjectsProps {
   /** Increment to navigate back to the projects list (deselects any open project). */
@@ -55,6 +54,10 @@ interface ProjectsProps {
    * unset, nothing about sessions shows.
    */
   onOpenProjectArea?: (projectKey: string, area: ProjectArea, tab?: ProjectEditorTab) => void;
+  /** Opens the All sessions view, from the front page strip. */
+  onShowAllSessions?: () => void;
+  /** Every saved agent session, read once by the app. Null while not read or while agents are off. */
+  sessions?: readonly SessionSummary[] | null;
   /** When set, opens the new project wizard at step 3 with this template pre-selected. */
   initialCreateWithTemplate?: string | null;
   onInitialCreateWithTemplateConsumed?: () => void;
@@ -105,6 +108,8 @@ export default function Projects({
   onNavigateToContexts,
   projectArea = DEFAULT_PROJECT_AREA,
   onOpenProjectArea,
+  onShowAllSessions,
+  sessions = null,
   initialCreateWithTemplate = null,
   onInitialCreateWithTemplateConsumed,
   filterGroup = null,
@@ -350,30 +355,27 @@ export default function Projects({
   const { open: openSession } = useAgentSessions();
   const showingOverview = !selectedKey && !isCreating;
   const cardSessions = agentSessionsEnabled === true && onOpenProjectArea !== undefined;
-  // Read only while the overview shows: an open project reads its own.
-  const { sessions } = useSessionList(cardSessions && showingOverview);
   const sessionCounts = useMemo(() => {
     const counts = new Map<string, SessionCounts>();
-    if (!sessions) return counts;
+    if (!sessions || !cardSessions) return counts;
     for (const summary of summaries) {
       const key = projectKeyOf(summary);
       const mine = sessionsForProject(sessions, key, summary.name);
       if (mine.length > 0) counts.set(key, countSessions(mine));
     }
     return counts;
-  }, [sessions, summaries]);
+  }, [sessions, summaries, cardSessions]);
 
   const handleShowSessions = (key: string) => onOpenProjectArea?.(key, "sessions");
 
-  // A session saved under a project name (before keys existed) opens that project too.
+  // A session saved under a project name (before keys existed) opens that
+  // project too. A session of a removed or unregistered project has no
+  // Sessions area, so it opens in the All sessions view.
   const handleOpenStripSession = (session: SessionSummary) => {
-    const key = resolveProjectKey(summaries, session.project);
-    if (key === null) {
-      console.warn(`[workspace] no project matches the session's project "${session.project}"`);
-      return;
-    }
     void openSession(session.id);
-    onOpenProjectArea?.(key, "sessions");
+    const key = resolveProjectKey(summaries, session.project);
+    if (key === null) onShowAllSessions?.();
+    else onOpenProjectArea?.(key, "sessions");
   };
   const stripProjectName = (project: string) => {
     const key = resolveProjectKey(summaries, project);
@@ -408,8 +410,13 @@ export default function Projects({
           sessionCounts={sessionCounts}
           onShowSessions={cardSessions ? handleShowSessions : undefined}
           sessionsStrip={
-            cardSessions && sessions ? (
-              <SessionsStrip sessions={sessions} projectName={stripProjectName} onOpen={handleOpenStripSession} />
+            cardSessions && sessions && onShowAllSessions ? (
+              <SessionsStrip
+                sessions={sessions}
+                projectName={stripProjectName}
+                onOpen={handleOpenStripSession}
+                onShowAll={onShowAllSessions}
+              />
             ) : null
           }
         />
@@ -464,6 +471,7 @@ export default function Projects({
         if (openKey !== null) onOpenProjectArea?.(openKey, area, tab);
       }}
       onBack={handleBackToOverview}
+      sessions={agentSessionsEnabled === true ? sessions : null}
       editorProps={editorProps}
     />
   );

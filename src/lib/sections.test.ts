@@ -14,6 +14,7 @@ describe("sections", () => {
 
   it("puts project tabs, and unknown tabs, in Workspace", () => {
     expect(sectionForTab("project-groups")).toBe("projects");
+    expect(sectionForTab("all-sessions")).toBe("projects");
     expect(sectionForTab("unknown-tab")).toBe("projects");
     expect(sectionForTab("skills")).toBe("library");
   });

@@ -90,15 +90,15 @@ export function areaToOpen(projectKey: string, request: AreaRequest | null, area
 }
 
 /**
- * The area to show. Sessions shows only while agents are on: with agents
- * off a project shows Settings. While the setting is still loading (null)
- * the chosen area stays, so the user is not moved before it is known.
+ * The area to show. Sessions shows only while agents are on. With agents
+ * off, or while the setting is still loading (null), the project shows
+ * Settings. The chosen area is not changed, so it returns once agents are on.
  *
  * @param area the area chosen for the open project
  * @param agentsEnabled the Enable agents setting, or null while it loads
  */
 export function shownArea(area: ProjectArea, agentsEnabled: boolean | null): ProjectArea {
-  return agentsEnabled === false ? "settings" : area;
+  return agentsEnabled === true ? area : "settings";
 }
 
 /** Read the saved last areas from localStorage. Logs and returns an empty map when storage cannot be read. */

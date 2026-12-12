@@ -62,7 +62,7 @@ function renderList(list: SessionSummary[], over: Record<string, InvokeRoute> = 
   });
   return render(
     <AgentSessionsProvider active project={project}>
-      <SessionList onShowSessions={() => {}} />
+      <SessionList />
     </AgentSessionsProvider>,
   );
 }
@@ -222,6 +222,13 @@ describe("SessionList with All projects selected", () => {
     const again = renderList(mixed());
     await screen.findByText("Write notes");
     await waitFor(() => expect(headings(again.container)).toEqual(["Docs", "App"]));
+  });
+
+  it("lists a session saved under the open project's name, before keys existed", async () => {
+    renderList([session({ title: "Saved by name", project: "App" }), session({ id: NOTES, title: "Write notes", project: "key-docs" })], {}, "key-app");
+    expect(await screen.findByText("Saved by name")).toBeTruthy();
+    expect(screen.queryByText("Write notes")).toBeNull();
+    expect(screen.queryByText("No sessions in this project")).toBeNull();
   });
 
   it("hides Group by and the pill when one project is selected", async () => {

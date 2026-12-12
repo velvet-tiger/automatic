@@ -5,7 +5,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen } from "@testing-library/react";
-import { mockInvoke, resetInvokeMock } from "../../test/tauriMock";
+import { invokeMock, mockInvoke, resetInvokeMock } from "../../test/tauriMock";
 import { renderProjects } from "../../test/renderProjects";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../lib/agentSessionsSetting";
 import type { SessionSummary } from "../../lib/agentSessions";
@@ -39,19 +39,27 @@ const SESSIONS: SessionSummary[] = [
   },
 ];
 
-async function mount(agentsEnabled: boolean) {
+const ORPHAN: SessionSummary = {
+  ...SESSIONS[0]!,
+  id: "s-orphan",
+  project: "key-removed",
+  title: "Orphaned work",
+};
+
+async function mount(agentsEnabled: boolean, sessions: SessionSummary[] = SESSIONS) {
   mockInvoke({
     read_settings: { agent_sessions_enabled: agentsEnabled },
     get_project_summaries: [{ name: "alpha", local_key: "key-alpha", id: "id-alpha", directory: "/tmp/alpha" }],
     list_groups: [],
-    agent_session_list: SESSIONS,
     agent_session_transcript: [],
   });
   await act(() => loadAgentSessionsEnabled());
   const onOpenProjectArea = vi.fn();
-  renderProjects({ onOpenProjectArea });
+  const onShowAllSessions = vi.fn();
+  // App reads the list once and passes it down, null while agents are off.
+  renderProjects({ onOpenProjectArea, onShowAllSessions, sessions: agentsEnabled ? sessions : null });
   await screen.findAllByText("alpha");
-  return onOpenProjectArea;
+  return { onOpenProjectArea, onShowAllSessions };
 }
 
 describe("Projects front page sessions strip", () => {
@@ -62,11 +70,25 @@ describe("Projects front page sessions strip", () => {
   });
 
   it("lists the sessions that need the user, and opens one in its project's Sessions area", async () => {
-    const onOpenProjectArea = await mount(true);
+    const { onOpenProjectArea } = await mount(true);
     const row = await screen.findByRole("button", { name: /Asks first/ });
     expect(screen.queryByText("Finished work")).toBeNull();
     fireEvent.click(row);
     expect(onOpenProjectArea).toHaveBeenCalledWith("key-alpha", "sessions");
+  });
+
+  it("opens Show all in the All sessions view", async () => {
+    const { onShowAllSessions } = await mount(true);
+    fireEvent.click(await screen.findByRole("button", { name: "Show all 2 sessions" }));
+    expect(onShowAllSessions).toHaveBeenCalled();
+  });
+
+  it("opens a session of a removed project in the All sessions view", async () => {
+    const { onOpenProjectArea, onShowAllSessions } = await mount(true, [ORPHAN]);
+    fireEvent.click(await screen.findByRole("button", { name: /Orphaned work/ }));
+    expect(onShowAllSessions).toHaveBeenCalled();
+    expect(onOpenProjectArea).not.toHaveBeenCalled();
+    expect(invokeMock.mock.calls.some(([cmd, args]) => cmd === "agent_session_transcript" && (args as { sessionId?: string })?.sessionId === "s-orphan")).toBe(true);
   });
 
   it("is hidden while agents are off", async () => {

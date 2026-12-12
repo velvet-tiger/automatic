@@ -548,7 +548,7 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
                     </label>
                     {selected.projects.length === 0 ? (
                       <p className="text-[13px] text-text-muted italic">
-                        No projects are using {selected.label} yet. Add it to a project in the Projects tab.
+                        No projects are using {selected.label} yet. Add it to a project in Workspace.
                       </p>
                     ) : (
                       <ul className="space-y-2">

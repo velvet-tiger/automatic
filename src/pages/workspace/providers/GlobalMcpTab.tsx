@@ -106,7 +106,7 @@ export function GlobalMcpTab({ agent }: GlobalMcpTabProps) {
   if (agent.capabilities && !agent.capabilities.global_mcp_servers) {
     const note =
       agent.mcp_note ??
-      `${agent.label} does not expose a user-level MCP config file that Automatic can write. Assign MCP servers per project in the Projects tab.`;
+      `${agent.label} does not expose a user-level MCP config file that Automatic can write. Assign MCP servers per project in Workspace.`;
     return (
       <section className="max-w-2xl">
         <label className="block text-[11px] font-semibold text-text-muted tracking-wider uppercase mb-3 flex items-center gap-1.5">

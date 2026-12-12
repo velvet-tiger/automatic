@@ -54,7 +54,7 @@ describe("useProjectArea", () => {
     expect(result.current.area).toBe("sessions");
   });
 
-  it("goes back to Settings and saves nothing while agents are off", () => {
+  it("keeps the saved area when agents are turned off and on again", () => {
     localStorage.setItem(LAST_AREAS_STORAGE_KEY, JSON.stringify({ "key-a": "sessions" }));
     const { result, rerender } = renderHook(({ enabled }) => useProjectArea(true, enabled), {
       initialProps: { enabled: true as boolean | null },
@@ -62,7 +62,9 @@ describe("useProjectArea", () => {
     act(() => result.current.projectOpened("key-a"));
     expect(result.current.area).toBe("sessions");
     rerender({ enabled: false });
-    expect(result.current.area).toBe("settings");
+    expect(loadLastAreas()).toEqual({ "key-a": "sessions" });
+    rerender({ enabled: true });
+    expect(result.current.area).toBe("sessions");
     expect(loadLastAreas()).toEqual({ "key-a": "sessions" });
   });
 
