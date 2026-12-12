@@ -36,23 +36,47 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
         .map_err(|e| format!("A background task failed: {}", e))
 }
 
-/// Run `call` with the current token. When GitHub rejects a token from the
-/// GitHub CLI, the CLI is asked once more and the call is repeated once with
-/// the new token. A rejected request did nothing, so repeating it is safe.
+/// Run `call` with the current token. When GitHub rejects it, the call is
+/// repeated once with the token [`token::after_rejection`] offers. A
+/// rejected request did nothing, so repeating it is safe.
 async fn with_api<T, F, Fut>(call: F) -> Result<T, String>
 where
     F: Fn(Api) -> Fut,
     Fut: Future<Output = Result<T, ApiError>>,
 {
     let credential = blocking(token::current).await??.ok_or(NOT_SIGNED_IN)?;
-    match call(Api::new(&credential.token)?).await {
-        Err(ApiError::Unauthorized) => {
-            let fresh = blocking(move || token::after_rejection(&credential)).await?;
-            match fresh {
-                Some(fresh) => call(Api::new(&fresh.token)?).await.map_err(String::from),
-                None => Err(ApiError::Unauthorized.into()),
+    retry_once_on_rejection(
+        credential,
+        |rejected| async move { blocking(move || token::after_rejection(&rejected)).await? },
+        |token| {
+            let api = Api::new(&token).map_err(ApiError::Failed);
+            let pending = api.map(&call);
+            async move {
+                match pending {
+                    Ok(future) => future.await,
+                    Err(e) => Err(e),
+                }
             }
-        }
+        },
+    )
+    .await
+}
+
+/// Run `call` with `first`'s token. On a rejection, ask `replacement` for
+/// another credential and run `call` once more with it. Kept apart from
+/// the token store and the network so the retry can be tested.
+async fn retry_once_on_rejection<T, R, RFut, C, CFut>(first: token::Credential, replacement: R, call: C) -> Result<T, String>
+where
+    R: FnOnce(token::Credential) -> RFut,
+    RFut: Future<Output = Result<Option<token::Credential>, String>>,
+    C: Fn(String) -> CFut,
+    CFut: Future<Output = Result<T, ApiError>>,
+{
+    match call(first.token.clone()).await {
+        Err(ApiError::Unauthorized) => match replacement(first).await? {
+            Some(next) => call(next.token).await.map_err(String::from),
+            None => Err(ApiError::Unauthorized.into()),
+        },
         other => other.map_err(String::from),
     }
 }
@@ -282,6 +306,50 @@ mod tests {
             "http.https://github.com/acme/web.git.proxy".to_string(),
             "http://proxy:8080".to_string()
         )));
+    }
+
+    fn credential(token: &str) -> token::Credential {
+        token::Credential { token: token.into(), source: CredentialSource::Gh }
+    }
+
+    #[tokio::test]
+    async fn a_rejected_call_is_repeated_once_with_the_replacement() {
+        let calls = std::sync::Mutex::new(Vec::new());
+        let result = retry_once_on_rejection(
+            credential("old"),
+            |_| async { Ok(Some(credential("new"))) },
+            |token| {
+                calls.lock().unwrap().push(token.clone());
+                async move { if token == "old" { Err(ApiError::Unauthorized) } else { Ok(token) } }
+            },
+        )
+        .await;
+        assert_eq!(result, Ok("new".to_string()));
+        assert_eq!(*calls.lock().unwrap(), vec!["old".to_string(), "new".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_rejection_without_a_replacement_asks_to_sign_in() {
+        let result: Result<(), String> =
+            retry_once_on_rejection(credential("old"), |_| async { Ok(None) }, |_| async { Err(ApiError::Unauthorized) })
+                .await;
+        assert_eq!(result, Err(client::UNAUTHORIZED_MESSAGE.to_string()));
+    }
+
+    #[tokio::test]
+    async fn a_second_rejection_is_not_retried_again() {
+        let count = std::sync::atomic::AtomicUsize::new(0);
+        let result: Result<(), String> = retry_once_on_rejection(
+            credential("old"),
+            |_| async { Ok(Some(credential("new"))) },
+            |_| {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async { Err(ApiError::Unauthorized) }
+            },
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     #[test]

@@ -51,24 +51,33 @@ pub(crate) enum GhRead {
 pub(crate) struct TokenCache {
     /// `None` until `gh` has been asked.
     gh: Option<GhRead>,
-    /// True once `gh` has been asked again after a rejected token.
+    /// True once `gh` has been asked again after a rejected token. Reset
+    /// when that read gave a new token, so a later rejection of the new one
+    /// may ask again.
     gh_reread: bool,
+    /// A CLI token GitHub rejected. It is not used again, so calls fall
+    /// through to the saved token until `gh` gives a different one.
+    gh_rejected: Option<String>,
     /// `None` until the secret store has been read.
     saved: Option<Option<String>>,
 }
 
 impl TokenCache {
-    /// The token to use: the CLI's, else the saved one. Reads each source
-    /// at most once.
-    pub(crate) fn current(
+    /// The CLI's token, unless GitHub rejected it.
+    fn usable_gh(&self) -> Option<Credential> {
+        match &self.gh {
+            Some(GhRead::Token(token)) if self.gh_rejected.as_deref() != Some(token.as_str()) => {
+                Some(Credential { token: token.clone(), source: CredentialSource::Gh })
+            }
+            _ => None,
+        }
+    }
+
+    /// The saved token, reading the store the first time.
+    fn saved_token(
         &mut self,
-        read_gh: impl FnOnce() -> GhRead,
         read_saved: impl FnOnce() -> Result<Option<String>, String>,
     ) -> Result<Option<Credential>, String> {
-        let gh = self.gh.get_or_insert_with(read_gh);
-        if let GhRead::Token(token) = gh {
-            return Ok(Some(Credential { token: token.clone(), source: CredentialSource::Gh }));
-        }
         if self.saved.is_none() {
             self.saved = Some(read_saved()?);
         }
@@ -79,26 +88,51 @@ impl TokenCache {
             .map(|token| Credential { token, source: CredentialSource::Token }))
     }
 
-    /// GitHub rejected `rejected`. When it came from the CLI and the CLI has
-    /// not been asked again yet, ask once more and return the new token if it
-    /// differs. Otherwise `None`: the user must sign in again.
+    /// The token to use: the CLI's, else the saved one. Reads each source
+    /// at most once.
+    pub(crate) fn current(
+        &mut self,
+        read_gh: impl FnOnce() -> GhRead,
+        read_saved: impl FnOnce() -> Result<Option<String>, String>,
+    ) -> Result<Option<Credential>, String> {
+        if self.gh.is_none() {
+            self.gh = Some(read_gh());
+        }
+        if let Some(gh) = self.usable_gh() {
+            return Ok(Some(gh));
+        }
+        self.saved_token(read_saved)
+    }
+
+    /// GitHub rejected `rejected`. Returns the token to try instead, or
+    /// `None` when there is none and the user must sign in again.
+    ///
+    /// - A CLI token: when another call already got a different CLI token,
+    ///   that one. Otherwise ask `gh` once more. If it gives the same token,
+    ///   that token is not used again and the saved token, if any, is next.
+    /// - A saved token: nothing to fall back to.
     pub(crate) fn after_rejection(
         &mut self,
         rejected: &Credential,
         read_gh: impl FnOnce() -> GhRead,
-    ) -> Option<Credential> {
-        if rejected.source != CredentialSource::Gh || self.gh_reread {
-            return None;
+        read_saved: impl FnOnce() -> Result<Option<String>, String>,
+    ) -> Result<Option<Credential>, String> {
+        if rejected.source != CredentialSource::Gh {
+            return Ok(None);
         }
-        self.gh_reread = true;
-        let fresh = read_gh();
-        self.gh = Some(fresh.clone());
-        match fresh {
-            GhRead::Token(token) if token != rejected.token => {
-                Some(Credential { token, source: CredentialSource::Gh })
+        if let Some(gh) = self.usable_gh().filter(|gh| gh.token != rejected.token) {
+            return Ok(Some(gh));
+        }
+        if !self.gh_reread {
+            self.gh_reread = true;
+            self.gh = Some(read_gh());
+            if let Some(gh) = self.usable_gh().filter(|gh| gh.token != rejected.token) {
+                self.gh_reread = false;
+                return Ok(Some(gh));
             }
-            _ => None,
         }
+        self.gh_rejected = Some(rejected.token.clone());
+        self.saved_token(read_saved)
     }
 
     /// Whether `gh` was found, once it has been asked.
@@ -106,11 +140,13 @@ impl TokenCache {
         !matches!(self.gh, Some(GhRead::NotInstalled) | None)
     }
 
-    /// Ask `gh` again on the next call, when the last read found no token.
-    /// For the user's "Check again" after signing in to the CLI.
+    /// Ask `gh` again on the next call, when the last read found no token
+    /// or GitHub rejected the token it gave. For the user's "Check again"
+    /// after signing in to the CLI.
     pub(crate) fn recheck_missing_gh(&mut self) {
-        if !matches!(self.gh, Some(GhRead::Token(_))) {
+        if self.usable_gh().is_none() {
             self.gh = None;
+            self.gh_reread = false;
         }
     }
 
@@ -141,8 +177,8 @@ pub(crate) fn current() -> Result<Option<Credential>, String> {
 }
 
 /// A fresh CLI token after GitHub rejected `rejected`, or `None`. Blocks.
-pub(crate) fn after_rejection(rejected: &Credential) -> Option<Credential> {
-    cache().after_rejection(rejected, read_gh_token)
+pub(crate) fn after_rejection(rejected: &Credential) -> Result<Option<Credential>, String> {
+    cache().after_rejection(rejected, read_gh_token, read_saved_token)
 }
 
 /// Ask `gh` again on the next [`current`], if it gave no token before.
@@ -307,23 +343,27 @@ mod tests {
     fn a_rejected_cli_token_is_read_again_once() {
         let mut cache = TokenCache::default();
         let rejected = cache.current(|| token("old"), || Ok(None)).unwrap().unwrap();
-        let fresh = cache.after_rejection(&rejected, || token("new")).expect("fresh token");
+        let fresh = cache.after_rejection(&rejected, || token("new"), || Ok(None)).unwrap().expect("fresh token");
         assert_eq!(fresh.token, "new");
-        assert!(cache.after_rejection(&fresh, || panic!("gh was asked a third time")).is_none());
+        // The new token can be re-read once more after its own rejection.
+        let newer = cache.after_rejection(&fresh, || token("newer"), || Ok(None)).unwrap().expect("newer");
+        assert_eq!(newer.token, "newer");
     }
 
     #[test]
     fn the_same_cli_token_again_is_not_retried() {
         let mut cache = TokenCache::default();
         let rejected = cache.current(|| token("same"), || Ok(None)).unwrap().unwrap();
-        assert!(cache.after_rejection(&rejected, || token("same")).is_none());
+        assert!(cache.after_rejection(&rejected, || token("same"), || Ok(None)).unwrap().is_none());
+        // The rejected token is not offered again.
+        assert!(cache.current(|| panic!("gh was asked"), || panic!("read")).unwrap().is_none());
     }
 
     #[test]
     fn a_rejected_saved_token_is_not_retried() {
         let mut cache = TokenCache::default();
         let rejected = cache.current(|| GhRead::NotInstalled, || Ok(Some("ghp".into()))).unwrap().unwrap();
-        assert!(cache.after_rejection(&rejected, || panic!("gh was asked")).is_none());
+        assert!(cache.after_rejection(&rejected, || panic!("gh was asked"), || panic!("read")).unwrap().is_none());
     }
 
     #[test]
@@ -334,6 +374,46 @@ mod tests {
         assert_eq!(saved.token, "ghp_new");
         cache.remember_saved(None);
         assert!(cache.current(|| panic!("gh was asked twice"), || panic!("read")).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_rejected_cli_token_falls_back_to_the_saved_token() {
+        let mut cache = TokenCache::default();
+        let rejected = cache.current(|| token("gho_bad"), || panic!("read")).unwrap().unwrap();
+        let next = cache
+            .after_rejection(&rejected, || token("gho_bad"), || Ok(Some("ghp_saved".into())))
+            .unwrap()
+            .expect("the saved token");
+        assert_eq!(next.source, CredentialSource::Token);
+        // Later calls use the saved token, not the rejected CLI token.
+        let now = cache.current(|| panic!("gh was asked"), || panic!("read twice")).unwrap().unwrap();
+        assert_eq!(now.token, "ghp_saved");
+        assert_eq!(now.source, CredentialSource::Token);
+    }
+
+    #[test]
+    fn check_again_after_a_cli_login_replaces_a_rejected_token() {
+        let mut cache = TokenCache::default();
+        let rejected = cache.current(|| token("gho_bad"), || Ok(None)).unwrap().unwrap();
+        assert!(cache.after_rejection(&rejected, || token("gho_bad"), || Ok(None)).unwrap().is_none());
+        cache.recheck_missing_gh();
+        let now = cache.current(|| token("gho_good"), || panic!("read twice")).unwrap().unwrap();
+        assert_eq!(now.token, "gho_good");
+        assert_eq!(now.source, CredentialSource::Gh);
+    }
+
+    #[test]
+    fn a_second_rejection_of_the_old_token_gets_the_fresh_one() {
+        let mut cache = TokenCache::default();
+        let rejected = cache.current(|| token("old"), || Ok(None)).unwrap().unwrap();
+        let first = cache.after_rejection(&rejected, || token("new"), || Ok(None)).unwrap().unwrap();
+        // A call that started with the old token is rejected later.
+        let second = cache
+            .after_rejection(&rejected, || panic!("gh was asked again"), || panic!("read"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.token, "new");
+        assert_eq!(second.token, "new");
     }
 
     #[test]
