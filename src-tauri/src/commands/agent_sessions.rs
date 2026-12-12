@@ -272,6 +272,13 @@ pub async fn agent_session_start(
     );
     record.worktree_branch = worktree_branch;
     record.worktrees_at_start = worktrees_at_start;
+    // Before the agent starts, so the Changes view's starting point holds
+    // none of its work.
+    let start_folder = folder.clone();
+    record.head_at_start =
+        tauri::async_runtime::spawn_blocking(move || crate::agent_sessions::changes::head_now(&start_folder))
+            .await
+            .map_err(|e| format!("could not read the session folder's commit: {}", e))?;
     launch(&app, &sessions, record, None, Vec::new()).await?;
     Ok(id)
 }
@@ -963,6 +970,40 @@ pub async fn agent_session_worktree_git_activity(
     })
     .await
     .map_err(|e| format!("could not read the worktree's git history: {}", e))?
+}
+
+/// The files a session changed, for the Changes view: against the branch's
+/// fork point from main in a worktree, else against the commit HEAD was on
+/// when the session started. The folder comes from the saved record, never
+/// from the page.
+#[tauri::command]
+pub async fn agent_session_changes(
+    session_id: String,
+) -> Result<crate::agent_sessions::changes::SessionChanges, String> {
+    let store = TranscriptStore::default_location()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let record = store.load_record(&session_id)?;
+        crate::agent_sessions::changes::session_changes(&record)
+    })
+    .await
+    .map_err(|e| format!("could not read the session's changes: {}", e))?
+}
+
+/// The diff of one file a session changed, for the Changes view. The file
+/// must be one [`agent_session_changes`] lists for the session; any other
+/// path is refused.
+#[tauri::command]
+pub async fn agent_session_file_diff(
+    session_id: String,
+    path: String,
+) -> Result<crate::agent_sessions::changes::FileDiff, String> {
+    let store = TranscriptStore::default_location()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let record = store.load_record(&session_id)?;
+        crate::agent_sessions::changes::session_file_diff(&record, &path)
+    })
+    .await
+    .map_err(|e| format!("could not read the file's changes: {}", e))?
 }
 
 /// What a session's work needs next, for the Next Step bar: the git state

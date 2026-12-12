@@ -1,0 +1,266 @@
+//! Read-only git in one folder, for the agent session features that read a
+//! session's repository: the Next Step bar and the Changes view.
+//!
+//! Every call goes through [`git_guard`], because the repository can be one
+//! the user downloaded: its filters are blanked and external diff drivers
+//! and textconv are turned off. Each call is time-limited.
+//!
+//! [`git_guard`]: crate::core::git_guard
+
+use std::path::Path;
+use std::process::Output;
+use std::time::Duration;
+
+use crate::core::git_activity::count_status_entries;
+use crate::core::git_guard::{
+    check_git_reads_repo_config, check_git_supports, git_command, parse_repo_config, GitInstall, RepoConfig,
+    REPO_CONFIG_ARGS,
+};
+use crate::core::remote_sources::run_git_limited;
+
+/// A local read. A repository slower than this is reported as unreadable.
+const GIT_READ_LIMIT: Duration = Duration::from_secs(20);
+/// Branches taken as the merge target, in order, after `origin/HEAD`.
+const MAIN_NAMES: [&str; 2] = ["main", "master"];
+/// The start of each `git status` read. Submodules are left out, as the
+/// project Summary leaves them out.
+pub(crate) const STATUS_ARGS: [&str; 4] = ["status", "--porcelain=v2", "-z", "--ignore-submodules=all"];
+/// The options every diff read shares. No external diff program, no
+/// textconv, no colour, no rename pairing (each side is listed as its own
+/// path), and submodules left out. `--relative` limits the diff to this
+/// folder and prints paths relative to it, as pathspecs are.
+const DIFF_ARGS: [&str; 6] =
+    ["--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--ignore-submodules=all", "--relative"];
+
+/// Git in one folder, with the repository's filters blanked.
+pub(crate) struct GuardedGit<'a> {
+    install: &'a GitInstall,
+    dir: &'a Path,
+    config: RepoConfig,
+}
+
+impl<'a> GuardedGit<'a> {
+    /// Read the repository's config and refuse a git or config that could
+    /// run another program. `purpose` ends the "Update git to ..." sentence
+    /// when git is too old.
+    pub(crate) fn open(install: &'a GitInstall, dir: &'a Path, purpose: &str) -> Result<Self, String> {
+        check_git_reads_repo_config(install.version, purpose)?;
+        let unchecked = Self { install, dir, config: RepoConfig::default() };
+        let output = unchecked.run(&REPO_CONFIG_ARGS, "config")?;
+        // `git config --get-regexp` exits 1 when nothing matches.
+        if !output.status.success() && output.status.code() != Some(1) {
+            return Err(unchecked.failure("config", &output));
+        }
+        let config = parse_repo_config(&output.stdout);
+        check_git_supports(&config, install.version, purpose)?;
+        Ok(Self { config, ..unchecked })
+    }
+
+    fn run(&self, args: &[&str], what: &str) -> Result<Output, String> {
+        let mut command = git_command(self.install, self.dir, &self.config)?;
+        command.args(args);
+        run_git_limited(&mut command, GIT_READ_LIMIT, what, &self.dir.display().to_string())
+    }
+
+    fn run_ok(&self, args: &[&str], what: &str) -> Result<Output, String> {
+        let output = self.run(args, what)?;
+        if !output.status.success() {
+            return Err(self.failure(what, &output));
+        }
+        Ok(output)
+    }
+
+    fn failure(&self, what: &str, output: &Output) -> String {
+        format!(
+            "git {} failed in {}: {}",
+            what,
+            self.dir.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+    }
+
+    /// The branch work merges into: the one `origin/HEAD` names, else
+    /// `main`, else `master`, whichever exists locally first.
+    pub(crate) fn main_branch(&self) -> Result<Option<String>, String> {
+        let origin = self.run(&["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], "symbolic-ref")?;
+        let from_origin = origin
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&origin.stdout).trim().to_string())
+            .and_then(|name| name.strip_prefix("origin/").map(str::to_string))
+            .filter(|name| !name.is_empty());
+        for name in from_origin.iter().map(String::as_str).chain(MAIN_NAMES) {
+            if self.has_local_branch(name)? {
+                return Ok(Some(name.to_string()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The files in this folder a commit would pick up as the session's
+    /// work. Untracked files at `agent_config` paths are left out: they are
+    /// the agent config Automatic writes into every checkout, and a project
+    /// that does not ignore them always has them. Tracked changes there
+    /// still count, since a commit would include them. Untracked files are
+    /// counted one by one, so a folder holding only agent config adds
+    /// nothing.
+    pub(crate) fn uncommitted_work(&self, agent_config: &[String]) -> Result<usize, String> {
+        let excluded = exclude_pathspecs(agent_config);
+        let mut outside = STATUS_ARGS.to_vec();
+        outside.extend(["--untracked-files=all", "--", "."]);
+        outside.extend(excluded.iter().map(String::as_str));
+        let mut count = self.status_entries(&outside)?;
+        if agent_config.is_empty() {
+            return Ok(count);
+        }
+        let included: Vec<String> = agent_config.iter().map(|p| format!(":(literal){p}")).collect();
+        let mut tracked = STATUS_ARGS.to_vec();
+        tracked.extend(["--untracked-files=no", "--"]);
+        tracked.extend(included.iter().map(String::as_str));
+        count += self.status_entries(&tracked)?;
+        Ok(count)
+    }
+
+    fn status_entries(&self, args: &[&str]) -> Result<usize, String> {
+        Ok(count_status_entries(&self.run_ok(args, "status")?.stdout))
+    }
+
+    /// Whether the repository has local branch `name`.
+    pub(crate) fn has_local_branch(&self, name: &str) -> Result<bool, String> {
+        let local = format!("refs/heads/{}", name);
+        Ok(self.run(&["rev-parse", "--verify", "--quiet", &local], "rev-parse")?.status.success())
+    }
+
+    /// The commits HEAD has that local branch `main` does not.
+    pub(crate) fn ahead_of(&self, main: &str) -> Result<Option<u64>, String> {
+        let range = format!("refs/heads/{}..HEAD", main);
+        let output = self.run_ok(&["rev-list", "--count", &range], "rev-list")?;
+        Ok(String::from_utf8_lossy(&output.stdout).trim().parse().ok())
+    }
+
+    /// The entries in local branch `branch`'s reflog. A branch made by
+    /// `git worktree add -b` has one; each commit, reset or rebase adds
+    /// one. 0 when reflogs are off.
+    pub(crate) fn reflog_entries(&self, branch: &str) -> Result<usize, String> {
+        let reference = format!("refs/heads/{}", branch);
+        let output = self.run_ok(&["log", "--walk-reflogs", "--format=%H", &reference, "--"], "log")?;
+        Ok(String::from_utf8_lossy(&output.stdout).lines().filter(|l| !l.is_empty()).count())
+    }
+
+    /// Whether this folder is inside a git working tree.
+    pub(crate) fn is_work_tree(&self) -> Result<bool, String> {
+        let output = self.run(&["rev-parse", "--is-inside-work-tree"], "rev-parse")?;
+        Ok(output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "true")
+    }
+
+    /// The commit HEAD points at. `None` in a repository with no commits.
+    pub(crate) fn head_commit(&self) -> Result<Option<String>, String> {
+        let output = self.run(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], "rev-parse")?;
+        Ok(output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+            .filter(|hash| is_commit_hash(hash)))
+    }
+
+    /// Whether `hash` names a commit this repository still has. `hash` must
+    /// already be a full hash, so it cannot be read as an option.
+    pub(crate) fn has_commit(&self, hash: &str) -> Result<bool, String> {
+        if !is_commit_hash(hash) {
+            return Ok(false);
+        }
+        let object = format!("{hash}^{{commit}}");
+        Ok(self.run(&["cat-file", "-e", &object], "cat-file")?.status.success())
+    }
+
+    /// The newest commit both HEAD and local branch `main` have. `None`
+    /// when they share no history.
+    pub(crate) fn merge_base_with(&self, main: &str) -> Result<Option<String>, String> {
+        let local = format!("refs/heads/{}", main);
+        let output = self.run(&["merge-base", &local, "HEAD"], "merge-base")?;
+        // `git merge-base` exits 1 when there is no common ancestor.
+        if output.status.code() == Some(1) {
+            return Ok(None);
+        }
+        if !output.status.success() {
+            return Err(self.failure("merge-base", &output));
+        }
+        Ok(Some(String::from_utf8_lossy(&output.stdout).trim().to_string()).filter(|hash| is_commit_hash(hash)))
+    }
+
+    /// `git diff --numstat -z` from commit `base` to the working tree, for
+    /// tracked files. Untracked files are not included.
+    pub(crate) fn diff_numstat(&self, base: &str) -> Result<Vec<u8>, String> {
+        let base = checked_hash(base)?;
+        let mut args = vec!["diff", "--numstat", "-z"];
+        args.extend(DIFF_ARGS);
+        args.extend([base, "--"]);
+        Ok(self.run_ok(&args, "diff")?.stdout)
+    }
+
+    /// `git diff --name-status -z` from commit `base` to the working tree.
+    pub(crate) fn diff_name_status(&self, base: &str) -> Result<Vec<u8>, String> {
+        let base = checked_hash(base)?;
+        let mut args = vec!["diff", "--name-status", "-z"];
+        args.extend(DIFF_ARGS);
+        args.extend([base, "--"]);
+        Ok(self.run_ok(&args, "diff")?.stdout)
+    }
+
+    /// The unified patch for one tracked `path`, from commit `base` to the
+    /// working tree. `path` is matched literally, never as a pattern.
+    pub(crate) fn diff_patch(&self, base: &str, path: &str) -> Result<Vec<u8>, String> {
+        let base = checked_hash(base)?;
+        let literal = format!(":(literal){path}");
+        let mut args = vec!["diff", "-U3"];
+        args.extend(DIFF_ARGS);
+        args.extend([base, "--", literal.as_str()]);
+        Ok(self.run_ok(&args, "diff")?.stdout)
+    }
+
+    /// The untracked files in this folder, one by one, leaving out paths
+    /// under `excluded` (the agent config Automatic writes). Ignored files
+    /// are not listed.
+    pub(crate) fn untracked_files(&self, excluded: &[String]) -> Result<Vec<u8>, String> {
+        let excluded = exclude_pathspecs(excluded);
+        let mut args = vec!["ls-files", "--others", "--exclude-standard", "-z", "--", "."];
+        args.extend(excluded.iter().map(String::as_str));
+        Ok(self.run_ok(&args, "ls-files")?.stdout)
+    }
+}
+
+/// `:(exclude,literal)` pathspecs for `paths`.
+fn exclude_pathspecs(paths: &[String]) -> Vec<String> {
+    paths.iter().map(|p| format!(":(exclude,literal){p}")).collect()
+}
+
+/// A full SHA-1 or SHA-256 commit hash in lower-case hex. Anything else is
+/// refused before it reaches git, so a stored value cannot be read as an
+/// option or a revision expression.
+pub(crate) fn is_commit_hash(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn checked_hash(value: &str) -> Result<&str, String> {
+    if is_commit_hash(value) {
+        Ok(value)
+    } else {
+        Err(format!("'{}' is not a commit hash", value))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_full_lower_case_hashes_are_commit_hashes() {
+        assert!(is_commit_hash(&"a".repeat(40)));
+        assert!(is_commit_hash(&"0123456789abcdef".repeat(4)));
+        assert!(!is_commit_hash(&"A".repeat(40)));
+        assert!(!is_commit_hash("HEAD"));
+        assert!(!is_commit_hash("--output=/tmp/x"));
+        assert!(!is_commit_hash(&"a".repeat(39)));
+        assert!(checked_hash("main").is_err());
+    }
+}

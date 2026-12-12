@@ -86,6 +86,8 @@ export interface RailValue {
   pinned: RailChipId[];
   pin: (id: RailChipId) => void;
   unpin: (id: RailChipId) => void;
+  /** Open the session's sidebar, which lists the files the session changed. */
+  showChanges: () => void;
   /** Whether the Git chip is in the rail row now, not turned off or moved into the menu. */
   gitInRail: boolean;
   setGitInRail: (shown: boolean) => void;
@@ -109,6 +111,8 @@ export interface RailProviderProps {
   openSkills: () => void;
   /** A panel was pinned. The session opens its sidebar to show it. */
   onPinned: () => void;
+  /** Show the Changes section in the session's sidebar. */
+  onShowChanges: () => void;
   children: ReactNode;
 }
 
@@ -245,6 +249,7 @@ export function RailProvider(props: RailProviderProps) {
             onPinned();
           },
           unpin: (id) => changePinned(id, false),
+          showChanges: props.onShowChanges,
           gitInRail,
           setGitInRail,
         };

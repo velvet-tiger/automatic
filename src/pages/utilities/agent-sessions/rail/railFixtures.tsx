@@ -64,6 +64,7 @@ export interface RailSpies {
   openProject: Mock<(tab?: ProjectEditorTab) => void>;
   openSkills: Mock<() => void>;
   onPinned: Mock<() => void>;
+  onShowChanges: Mock<() => void>;
 }
 
 /** Render `children` inside a rail for the test project. */
@@ -77,6 +78,7 @@ export function renderInRail(
     openProject: vi.fn<(tab?: ProjectEditorTab) => void>(),
     openSkills: vi.fn<() => void>(),
     onPinned: vi.fn<() => void>(),
+    onShowChanges: vi.fn<() => void>(),
   };
   render(
     <RailProvider
@@ -91,6 +93,7 @@ export function renderInRail(
       openProject={spies.openProject}
       openSkills={spies.openSkills}
       onPinned={spies.onPinned}
+      onShowChanges={spies.onShowChanges}
     >
       {children}
     </RailProvider>,

@@ -86,6 +86,7 @@ function provider(turnActive: boolean, directory: string | null, running = true,
       openProject={noop}
       openSkills={noop}
       onPinned={noop}
+      onShowChanges={noop}
     >
       {children}
     </RailProvider>

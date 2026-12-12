@@ -16,31 +16,19 @@
 //! [`git_guard`]: crate::core::git_guard
 
 use std::path::{Path, PathBuf};
-use std::process::Output;
-use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::agent_sessions::guarded_git::GuardedGit;
 use crate::agent_sessions::transcript::SessionRecord;
-use crate::core::git_activity::{count_status_entries, read_git_activity, GitActivity};
-use crate::core::git_guard::{
-    check_git_reads_repo_config, check_git_supports, git_command, git_install, parse_repo_config, GitInstall,
-    RepoConfig, REPO_CONFIG_ARGS,
-};
-use crate::core::remote_sources::run_git_limited;
+use crate::core::git_activity::{read_git_activity, GitActivity};
+use crate::core::git_guard::git_install;
 use crate::core::Project;
 
-/// A local read. A repository slower than this shows no bar.
-const GIT_READ_LIMIT: Duration = Duration::from_secs(20);
 /// Ends the "Update git to ..." sentence when git is too old.
 const PURPOSE: &str = "see what a session needs next";
-/// Branches taken as the merge target, in order, after `origin/HEAD`.
-const MAIN_NAMES: [&str; 2] = ["main", "master"];
 /// Characters of the commit hash the bar shows.
 const SHORT_HASH: usize = 8;
-/// The start of each `git status` read. Submodules are left out, as the
-/// project Summary leaves them out.
-const STATUS_ARGS: [&str; 4] = ["status", "--porcelain=v2", "-z", "--ignore-submodules=all"];
 
 /// Where the session's work stands. Picks the bar's buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -213,7 +201,7 @@ fn removed_worktree_step(folder: &Path, branch: &str, project: &Project) -> Resu
     let Some(install) = git_install() else {
         return Ok(step);
     };
-    let git = GuardedGit::open(install, repo)?;
+    let git = GuardedGit::open(install, repo, PURPOSE)?;
     if !git.has_local_branch(branch)? {
         step.state = NextStepState::Finished;
     }
@@ -224,7 +212,7 @@ fn removed_worktree_step(folder: &Path, branch: &str, project: &Project) -> Resu
 /// relative to it. Read from the patterns the block is written from, which
 /// are literal paths anchored at the root, so they hold no globs. The list
 /// applies whether or not the project keeps the block.
-fn agent_config_paths(folder: &Path, project: &Project) -> Vec<String> {
+pub(crate) fn agent_config_paths(folder: &Path, project: &Project) -> Vec<String> {
     crate::core::gitignore::project_patterns(folder, project)
         .iter()
         .map(|pattern| pattern.trim_start_matches('/').trim_end_matches('/').to_string())
@@ -240,7 +228,7 @@ fn read_next_step(folder: &Path, in_worktree: bool, project: &Project) -> Result
     let Some(install) = git_install() else {
         return Ok(NextStep::none(folder, in_worktree));
     };
-    let git = GuardedGit::open(install, folder)?;
+    let git = GuardedGit::open(install, folder, PURPOSE)?;
     let uncommitted_files = git.uncommitted_work(&agent_config_paths(folder, project))?;
     let main_branch = git.main_branch()?;
     let ahead_of_main = match (&main_branch, activity.repo.has_commits) {
@@ -293,123 +281,6 @@ fn next_step_from(
         uncommitted_files,
         ahead_of_main,
         head: activity.commits.first().map(|c| c.hash.chars().take(SHORT_HASH).collect()),
-    }
-}
-
-/// Git in one folder, with the repository's filters blanked.
-struct GuardedGit<'a> {
-    install: &'a GitInstall,
-    dir: &'a Path,
-    config: RepoConfig,
-}
-
-impl<'a> GuardedGit<'a> {
-    /// Read the repository's config and refuse a git or config that could
-    /// run another program.
-    fn open(install: &'a GitInstall, dir: &'a Path) -> Result<Self, String> {
-        check_git_reads_repo_config(install.version, PURPOSE)?;
-        let unchecked = Self { install, dir, config: RepoConfig::default() };
-        let output = unchecked.run(&REPO_CONFIG_ARGS, "config")?;
-        // `git config --get-regexp` exits 1 when nothing matches.
-        if !output.status.success() && output.status.code() != Some(1) {
-            return Err(unchecked.failure("config", &output));
-        }
-        let config = parse_repo_config(&output.stdout);
-        check_git_supports(&config, install.version, PURPOSE)?;
-        Ok(Self { config, ..unchecked })
-    }
-
-    fn run(&self, args: &[&str], what: &str) -> Result<Output, String> {
-        let mut command = git_command(self.install, self.dir, &self.config)?;
-        command.args(args);
-        run_git_limited(&mut command, GIT_READ_LIMIT, what, &self.dir.display().to_string())
-    }
-
-    fn failure(&self, what: &str, output: &Output) -> String {
-        format!(
-            "git {} failed in {}: {}",
-            what,
-            self.dir.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        )
-    }
-
-    /// The branch work merges into: the one `origin/HEAD` names, else
-    /// `main`, else `master`, whichever exists locally first.
-    fn main_branch(&self) -> Result<Option<String>, String> {
-        let origin = self.run(&["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], "symbolic-ref")?;
-        let from_origin = origin
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&origin.stdout).trim().to_string())
-            .and_then(|name| name.strip_prefix("origin/").map(str::to_string))
-            .filter(|name| !name.is_empty());
-        for name in from_origin.iter().map(String::as_str).chain(MAIN_NAMES) {
-            if self.has_local_branch(name)? {
-                return Ok(Some(name.to_string()));
-            }
-        }
-        Ok(None)
-    }
-
-    /// The files in this folder a commit would pick up as the session's
-    /// work. Untracked files at `agent_config` paths are left out: they are
-    /// the agent config Automatic writes into every checkout, and a project
-    /// that does not ignore them always has them. Tracked changes there
-    /// still count, since a commit would include them. Untracked files are
-    /// counted one by one, so a folder holding only agent config adds
-    /// nothing.
-    fn uncommitted_work(&self, agent_config: &[String]) -> Result<usize, String> {
-        let excluded: Vec<String> = agent_config.iter().map(|p| format!(":(exclude,literal){p}")).collect();
-        let mut outside = STATUS_ARGS.to_vec();
-        outside.extend(["--untracked-files=all", "--", "."]);
-        outside.extend(excluded.iter().map(String::as_str));
-        let mut count = self.status_entries(&outside)?;
-        if agent_config.is_empty() {
-            return Ok(count);
-        }
-        let included: Vec<String> = agent_config.iter().map(|p| format!(":(literal){p}")).collect();
-        let mut tracked = STATUS_ARGS.to_vec();
-        tracked.extend(["--untracked-files=no", "--"]);
-        tracked.extend(included.iter().map(String::as_str));
-        count += self.status_entries(&tracked)?;
-        Ok(count)
-    }
-
-    fn status_entries(&self, args: &[&str]) -> Result<usize, String> {
-        let output = self.run(args, "status")?;
-        if !output.status.success() {
-            return Err(self.failure("status", &output));
-        }
-        Ok(count_status_entries(&output.stdout))
-    }
-
-    /// Whether the repository has local branch `name`.
-    fn has_local_branch(&self, name: &str) -> Result<bool, String> {
-        let local = format!("refs/heads/{}", name);
-        Ok(self.run(&["rev-parse", "--verify", "--quiet", &local], "rev-parse")?.status.success())
-    }
-
-    /// The commits HEAD has that local branch `main` does not.
-    fn ahead_of(&self, main: &str) -> Result<Option<u64>, String> {
-        let range = format!("refs/heads/{}..HEAD", main);
-        let output = self.run(&["rev-list", "--count", &range], "rev-list")?;
-        if !output.status.success() {
-            return Err(self.failure("rev-list", &output));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().parse().ok())
-    }
-
-    /// The entries in local branch `branch`'s reflog. A branch made by
-    /// `git worktree add -b` has one; each commit, reset or rebase adds
-    /// one. 0 when reflogs are off.
-    fn reflog_entries(&self, branch: &str) -> Result<usize, String> {
-        let reference = format!("refs/heads/{}", branch);
-        let output = self.run(&["log", "--walk-reflogs", "--format=%H", &reference, "--"], "log")?;
-        if !output.status.success() {
-            return Err(self.failure("log", &output));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).lines().filter(|l| !l.is_empty()).count())
     }
 }
 

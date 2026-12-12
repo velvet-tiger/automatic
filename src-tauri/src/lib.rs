@@ -527,6 +527,8 @@ pub fn run() {
             agent_session_offer_project_doc,
             agent_session_worktree_git_activity,
             agent_session_next_step,
+            agent_session_changes,
+            agent_session_file_diff,
             agent_session_cancel,
             agent_session_compact,
             agent_session_respond_permission,

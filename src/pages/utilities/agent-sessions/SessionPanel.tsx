@@ -67,6 +67,7 @@ import { useFollowLatest } from "./useFollowLatest";
 import NextStepBar, { useNextStep } from "./NextStepBar";
 import { nextStepActions, REWORK_PREFIX, type NextStepAction } from "./nextStep";
 import { appendToMessage, quoteText, type ProjectEditorTab } from "../../../lib/contextRail";
+import ChangesSection from "./changes/ChangesSection";
 import ContextRail from "./rail/ContextRail";
 import { RailProvider, useOptionalRail } from "./rail/RailContext";
 import { PinnedPanels } from "./rail/RailPanel";
@@ -506,6 +507,7 @@ export default function SessionPanel({
             if (conversationRef.current) revealSubagent(conversationRef.current, id);
           }}
         >
+          <ChangesSection sessionId={session.id} turnActive={turnRunning} />
           <PinnedPanels />
         </SessionSidebar>
       )}
@@ -542,6 +544,7 @@ export default function SessionPanel({
       openProject={onOpenProject}
       openSkills={() => setSkillsOpen(true)}
       onPinned={openSidebar}
+      onShowChanges={openSidebar}
     >
       {panel}
     </RailProvider>
