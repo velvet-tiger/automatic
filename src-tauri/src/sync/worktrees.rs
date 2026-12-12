@@ -297,21 +297,13 @@ fn create_review_worktree_with(
         }
     }
     let branch = checked_branch_name(&git, &format!("review/pr-{}", number))?;
-    if has_local_branch(&git, &branch)? {
-        return Err(format!(
-            "The branch {} already exists. Delete it to review this pull request again.",
-            branch
-        ));
-    }
     let folder = worktrees_dir.join(worktree_folder_name(&branch)?);
     if let Some(reason) = project_write_refusal(&root, &folder) {
         return Err(format!("Cannot create the worktree: {}", reason));
     }
-    if fs::symlink_metadata(&folder).is_ok() {
-        return Err(format!("{} already exists. Remove it to review this pull request again.", folder.display()));
-    }
+    let refs = ReviewRefs { head: review_head_ref(number), base: review_base_ref(number) };
+    clear_earlier_review(project, &git, &main, &folder, &branch, &refs)?;
 
-    let refs = ReviewRefs { head: format!("refs/automatic/review/pr-{}/head", number), base: review_base_ref(number) };
     let fetched = fetch(&git, &refs).and_then(|()| {
         // The base must be there too: the agent's prompt names it.
         resolve_commit(&git, &refs.base)?;
@@ -325,27 +317,146 @@ fn create_review_worktree_with(
     };
     let added = checked.and_then(|()| {
         hide_session_worktrees(&root, &main, &mut warnings);
-        run_worktree_add(&git, &main, &folder, &["-b", &branch], &oid)
+        // Every hook is off: the checkout holds the pull request author's
+        // files, and a repository-relative hooks path would run them.
+        worktree_add(git.hookless_command()?, &main, &folder, &["-b", &branch], &oid)
     });
-    // The head ref is only a handle on the fetched commit. The new branch
-    // now holds it, so the ref goes either way. The base ref stays for the
-    // agent, unless there is no worktree to review.
-    let mut leftovers = vec![&refs.head];
+    // Both refs stay with the worktree: the base for the agent to diff
+    // against, the head to tell later whether the review branch moved. With
+    // no worktree, they go.
     if added.is_err() {
-        leftovers.push(&refs.base);
-    }
-    for reference in leftovers {
-        if let Err(e) = delete_ref(&git, reference) {
-            warnings.push(format!("The temporary ref {} was not removed: {}", reference, e));
+        for reference in [&refs.head, &refs.base] {
+            if let Err(e) = delete_ref(&git, reference) {
+                warnings.push(format!("The ref {} was not removed: {}", reference, e));
+            }
         }
     }
     added?;
-    let folder = finish_session_worktree(project, &folder, &mut warnings)?;
+    let (folder, written) = finish_session_worktree_with_files(project, &folder, &mut warnings)?;
+    if let Err(e) = record_written(&folder, &written) {
+        warnings.push(format!("A later review of this pull request may not be able to replace this one: {}", e));
+    }
     Ok(CreatedWorktree {
         folder: folder.to_string_lossy().into_owned(),
         branch,
         warnings,
     })
+}
+
+/// The local ref that holds the pull request head a review branch started
+/// at. A review branch still there means nothing was added since.
+fn review_head_ref(number: u64) -> String {
+    format!("refs/automatic/review/pr-{}/head", number)
+}
+
+/// The folder a review worktree of pull request `number` goes in, so a
+/// caller can act on it before the worktree exists (for example to drop a
+/// stale trust entry). The same path [`create_review_worktree`] uses.
+pub fn review_worktree_folder(project: &Project, repository: Option<&str>, number: u64) -> Result<PathBuf, String> {
+    let number = core::github::check_number(number)?;
+    let root = fs::canonicalize(&project.directory)
+        .map_err(|e| format!("Cannot resolve the project folder {}: {}", project.directory, e))?;
+    let (_, worktrees_dir) = session_repository(&root, repository)?;
+    Ok(worktrees_dir.join(worktree_folder_name(&format!("review/pr-{}", number))?))
+}
+
+/// Remove an earlier review of the same pull request: its worktree at
+/// `folder`, its `branch` and its refs. Only when it holds nothing of the
+/// user's: no uncommitted changes and no commits past the pull request head
+/// it started at. Otherwise refused, naming the folder or branch, so the
+/// user's work is kept. Nothing to remove is fine.
+fn clear_earlier_review(
+    project: &Project,
+    git: &WorktreeGit,
+    main: &Path,
+    folder: &Path,
+    branch: &str,
+    refs: &ReviewRefs,
+) -> Result<(), String> {
+    // git still lists a worktree whose folder was deleted by hand.
+    run_ok(git.command()?.args(["worktree", "prune"]), "clear removed worktrees")?;
+    let folder_exists = fs::symlink_metadata(folder).is_ok();
+    let branch_exists = has_local_branch(git, branch)?;
+    if !folder_exists && !branch_exists {
+        for reference in [&refs.head, &refs.base] {
+            delete_ref(git, reference)?;
+        }
+        return Ok(());
+    }
+    let kept = |place: String| {
+        format!(
+            "An earlier review of this pull request in {} may hold your own work, so Automatic kept it. \
+             Remove it yourself, or move your work elsewhere, to start a new review.",
+            place
+        )
+    };
+    let place = if folder_exists { folder.display().to_string() } else { format!("the branch {}", branch) };
+    let start = resolve_commit(git, &refs.head).map_err(|_| kept(place.clone()))?;
+    if branch_exists && resolve_commit(git, &format!("refs/heads/{}", branch))? != start {
+        return Err(kept(place));
+    }
+    if folder_exists {
+        let canonical = fs::canonicalize(folder).map_err(|_| kept(place.clone()))?;
+        let main = fs::canonicalize(main).map_err(|e| format!("Cannot resolve {}: {}", main.display(), e))?;
+        if main_checkout_of(&canonical).ok() != Some(main) {
+            return Err(kept(place));
+        }
+        let old = WorktreeGit::open(&canonical, Some(git.install))?;
+        if resolve_commit(&old, "HEAD")? != start {
+            return Err(kept(place));
+        }
+        if has_own_changes(&old, &canonical, project)? {
+            return Err(kept(place));
+        }
+        run_ok(
+            git.hookless_command()?.args(["worktree", "remove", "--force"]).arg(&canonical),
+            "remove the earlier review worktree",
+        )?;
+    }
+    if branch_exists {
+        run_ok(git.hookless_command()?.args(["branch", "-D", branch]), "remove the earlier review branch")?;
+    }
+    for reference in [&refs.head, &refs.base] {
+        delete_ref(git, reference)?;
+    }
+    Ok(())
+}
+
+/// Whether the worktree `folder` holds changes of the user's: any change to
+/// a tracked file, or an untracked file outside the agent config Automatic
+/// copied in.
+fn has_own_changes(git: &WorktreeGit, folder: &Path, project: &Project) -> Result<bool, String> {
+    let tracked = run_ok(
+        git.command()?.args(["status", "--porcelain", "--untracked-files=no"]),
+        "check the earlier review for changes",
+    )?;
+    if !tracked.stdout.is_empty() {
+        return Ok(true);
+    }
+    let mut ours = core::git_activity::agent_config_paths(folder, project);
+    ours.extend(recorded_written(folder));
+    let excluded: Vec<String> = ours.into_iter().map(|rel| format!(":(exclude,literal){rel}")).collect();
+    let untracked = run_ok(
+        git.command()?
+            .args(["status", "--porcelain", "--untracked-files=all", "--", "."])
+            .args(&excluded),
+        "check the earlier review for new files",
+    )?;
+    Ok(!untracked.stdout.is_empty())
+}
+
+/// Run `command` and fail with git's message when it fails. `what` ends
+/// "git could not ...".
+fn run_ok(command: &mut Command, what: &str) -> Result<std::process::Output, String> {
+    let output = command.output().map_err(|e| format!("Cannot run git: {}", e))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git could not {}: {}",
+            what,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(output)
 }
 
 /// The github.com repository the `origin` remote names, if any.
@@ -723,10 +834,15 @@ fn run_worktree_add(
     flags: &[&str],
     commit: &str,
 ) -> Result<(), String> {
+    worktree_add(git.command()?, main, folder, flags, commit)
+}
+
+/// [`run_worktree_add`] with the git `command` given, so a caller can pick
+/// one with hooks off.
+fn worktree_add(mut command: Command, main: &Path, folder: &Path, flags: &[&str], commit: &str) -> Result<(), String> {
     let parent = folder.parent().expect("the worktree folder has a parent");
     fs::create_dir_all(parent).map_err(|e| format!("Cannot create {}: {}", parent.display(), e))?;
-    let output = git
-        .command()?
+    let output = command
         .args(["worktree", "add"])
         .args(flags)
         .arg("--")
@@ -750,16 +866,68 @@ fn finish_session_worktree(
     folder: &Path,
     warnings: &mut Vec<String>,
 ) -> Result<PathBuf, String> {
+    finish_session_worktree_with_files(project, folder, warnings).map(|(folder, _)| folder)
+}
+
+/// [`finish_session_worktree`], also returning the files the sync wrote,
+/// as it reports them.
+fn finish_session_worktree_with_files(
+    project: &Project,
+    folder: &Path,
+    warnings: &mut Vec<String>,
+) -> Result<(PathBuf, Vec<String>), String> {
     let folder = fs::canonicalize(folder)
         .map_err(|e| format!("Cannot resolve the new worktree {}: {}", folder.display(), e))?;
+    let mut written = Vec::new();
     match sync_worktree_for(project, &folder, git_guard::git_install()) {
-        Ok(result) => warnings.extend(result.problems()),
+        Ok(result) => {
+            warnings.extend(result.problems());
+            written = result.written;
+        }
         Err(e) => warnings.push(format!(
             "The project's agent config was not copied into the worktree: {}",
             e
         )),
     }
-    Ok(folder)
+    Ok((folder, written))
+}
+
+/// The file, in a review worktree's own git folder, that lists the files
+/// Automatic's sync wrote into it. git removes that folder with the
+/// worktree, and never shows or commits it.
+const REVIEW_WRITTEN_FILE: &str = "automatic-synced-files";
+
+/// The private git folder of the linked worktree `folder`, from its `.git`
+/// file.
+fn worktree_git_dir(folder: &Path) -> Option<PathBuf> {
+    let raw = fs::read_to_string(folder.join(".git")).ok()?;
+    let target = raw.trim().strip_prefix("gitdir:")?.trim();
+    fs::canonicalize(folder.join(target)).ok()
+}
+
+/// Record `written` (paths the sync reported) for the review worktree
+/// `folder`, relative to it, so a later dirty check can tell Automatic's
+/// files from the user's.
+fn record_written(folder: &Path, written: &[String]) -> Result<(), String> {
+    let dir = worktree_git_dir(folder).ok_or_else(|| format!("{} has no git folder of its own", folder.display()))?;
+    let lines: Vec<String> = written
+        .iter()
+        .filter_map(|path| {
+            let path = Path::new(path);
+            let path = if path.is_absolute() { path.to_path_buf() } else { folder.join(path) };
+            core::git_activity::relative_slash_path(folder, &path)
+        })
+        .collect();
+    let file = dir.join(REVIEW_WRITTEN_FILE);
+    fs::write(&file, lines.join("\n")).map_err(|e| format!("Cannot write {}: {}", file.display(), e))
+}
+
+/// The paths [`record_written`] kept for `folder`. None recorded is empty.
+fn recorded_written(folder: &Path) -> Vec<String> {
+    worktree_git_dir(folder)
+        .and_then(|dir| fs::read_to_string(dir.join(REVIEW_WRITTEN_FILE)).ok())
+        .map(|text| text.lines().filter(|l| !l.is_empty()).map(str::to_string).collect())
+        .unwrap_or_default()
 }
 
 /// The main checkout a session worktree of the project folder `root`
@@ -1433,6 +1601,12 @@ impl<'a> WorktreeGit<'a> {
     /// A `git` command run in the worktree.
     fn command(&self) -> Result<Command, String> {
         git_guard::isolated_git_command(self.install, self.worktree, &self.config)
+    }
+
+    /// [`Self::command`] with every hook off, for writes that can check out
+    /// or move refs in a repository whose content Automatic does not trust.
+    fn hookless_command(&self) -> Result<Command, String> {
+        git_guard::commit_command(self.install, self.worktree, &self.config)
     }
 }
 
@@ -2976,18 +3150,113 @@ mod tests {
         assert!(created.warnings.is_empty(), "{:?}", created.warnings);
         assert_eq!(head_of(&expected), head);
         assert!(expected.join(".mcp.json").is_file(), "the config was not copied");
-        let refs = Command::new("git")
+        // The head and base refs stay with the worktree.
+        assert_eq!(automatic_refs(&f.main), vec![review_base_ref(7), review_head_ref(7)]);
+        assert_eq!(head_of(&expected), head);
+    }
+
+    fn automatic_refs(main: &Path) -> Vec<String> {
+        let output = Command::new("git")
             .args(["for-each-ref", "--format=%(refname)", "refs/automatic"])
-            .current_dir(&f.main)
+            .current_dir(main)
             .output()
             .unwrap();
-        // Only the base ref stays, for the agent to diff against.
-        assert_eq!(String::from_utf8_lossy(&refs.stdout).trim(), review_base_ref(7));
-        assert_eq!(head_of(&expected), head);
+        let mut refs: Vec<String> = String::from_utf8_lossy(&output.stdout).lines().map(str::to_string).collect();
+        refs.sort();
+        refs
+    }
 
-        // A second review of the same pull request is refused.
-        let again = create_review_worktree_with(&project, None, pull, fake_fetch(head.clone())).unwrap_err();
-        assert!(again.contains("already exists"), "{again}");
+    /// Commit a new file in `main` and return the new head.
+    fn commit_file(main: &Path, name: &str, text: &str) -> String {
+        fs::write(main.join(name), text).unwrap();
+        git(main, &["add", name]);
+        git(main, &["commit", "-q", "-m", name]);
+        head_of(main)
+    }
+
+    #[test]
+    fn a_clean_earlier_review_is_replaced_by_a_new_one() {
+        let _home = core::temp_test_home();
+        let (f, project, slug, head) = review_fixture("wt-review-again");
+        let first = PullRequestCheckout { repo: &slug, number: 7, head_oid: &head, base_ref: "main" };
+        create_review_worktree_with(&project, None, first, fake_fetch(head.clone())).expect("first");
+
+        // The author pushed again.
+        let newer = commit_file(&f.main, "later.txt", "later\n");
+        let second = PullRequestCheckout { repo: &slug, number: 7, head_oid: &newer, base_ref: "main" };
+        let created = create_review_worktree_with(&project, None, second, fake_fetch(newer.clone())).expect("second");
+        assert_eq!(head_of(Path::new(&created.folder)), newer);
+        assert_eq!(automatic_refs(&f.main), vec![review_base_ref(7), review_head_ref(7)]);
+    }
+
+    #[test]
+    fn an_earlier_review_with_uncommitted_work_is_kept() {
+        let _home = core::temp_test_home();
+        let (_f, project, slug, head) = review_fixture("wt-review-dirty");
+        let pull = PullRequestCheckout { repo: &slug, number: 7, head_oid: &head, base_ref: "main" };
+        let created = create_review_worktree_with(&project, None, pull, fake_fetch(head.clone())).expect("first");
+        fs::write(Path::new(&created.folder).join("notes.txt"), "mine\n").unwrap();
+
+        let err = create_review_worktree_with(&project, None, pull, |_, _| panic!("fetched")).unwrap_err();
+        assert!(err.contains("may hold your own work"), "{err}");
+        assert!(err.contains(&created.folder), "the message does not name the folder: {err}");
+        assert!(Path::new(&created.folder).join("notes.txt").is_file());
+    }
+
+    #[test]
+    fn an_earlier_review_with_its_own_commits_is_kept() {
+        let _home = core::temp_test_home();
+        let (_f, project, slug, head) = review_fixture("wt-review-commits");
+        let pull = PullRequestCheckout { repo: &slug, number: 7, head_oid: &head, base_ref: "main" };
+        let created = create_review_worktree_with(&project, None, pull, fake_fetch(head.clone())).expect("first");
+        let folder = PathBuf::from(&created.folder);
+        commit_file(&folder, "fix.txt", "fix\n");
+
+        let err = create_review_worktree_with(&project, None, pull, |_, _| panic!("fetched")).unwrap_err();
+        assert!(err.contains("may hold your own work"), "{err}");
+        assert!(folder.join("fix.txt").is_file());
+    }
+
+    #[test]
+    fn a_review_branch_left_after_its_folder_was_deleted_is_replaced() {
+        let _home = core::temp_test_home();
+        let (_f, project, slug, head) = review_fixture("wt-review-gone");
+        let pull = PullRequestCheckout { repo: &slug, number: 7, head_oid: &head, base_ref: "main" };
+        let created = create_review_worktree_with(&project, None, pull, fake_fetch(head.clone())).expect("first");
+        fs::remove_dir_all(&created.folder).unwrap();
+        let again = create_review_worktree_with(&project, None, pull, fake_fetch(head.clone())).expect("again");
+        assert_eq!(head_of(Path::new(&again.folder)), head);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hook_in_the_pull_request_does_not_run_when_the_worktree_is_made() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = core::temp_test_home();
+        let (f, project, slug, _) = review_fixture("wt-review-hooks");
+        let outside = tempfile::tempdir().unwrap();
+        let marker = outside.path().join("hook-ran");
+        // The pull request commits a hook under a repository-relative hooks path.
+        fs::create_dir_all(f.main.join(".husky")).unwrap();
+        let hook = f.main.join(".husky/post-checkout");
+        fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let head = {
+            git(&f.main, &["add", ".husky/post-checkout"]);
+            git(&f.main, &["commit", "-q", "-m", "hook"]);
+            head_of(&f.main)
+        };
+        git(&f.main, &["config", "core.hooksPath", ".husky"]);
+        // The hook would run on an ordinary checkout.
+        git(&f.main, &["worktree", "add", "-q", "--detach", "../probe", &head]);
+        assert!(marker.exists(), "the test hook does not run, so the test proves nothing");
+        fs::remove_file(&marker).unwrap();
+        git(&f.main, &["worktree", "remove", "--force", "../probe"]);
+
+        let project = load_project(&project.name);
+        let pull = PullRequestCheckout { repo: &slug, number: 5, head_oid: &head, base_ref: "main" };
+        create_review_worktree_with(&project, None, pull, fake_fetch(head.clone())).expect("create");
+        assert!(!marker.exists(), "the pull request's post-checkout hook ran");
     }
 
     #[test]

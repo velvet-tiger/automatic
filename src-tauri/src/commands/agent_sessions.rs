@@ -162,6 +162,10 @@ pub async fn agent_session_create_review_worktree(
         let raw = crate::core::read_project(&project)?;
         let parsed: crate::core::Project =
             serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", project, e))?;
+        // Trust is keyed by path. Drop any entry for the target folder before
+        // anything is checked out there, so a failure later cannot leave an
+        // earlier review's trust on the new pull request's files.
+        trust.forget(&crate::sync::review_worktree_folder(&parsed, repository.as_deref(), number)?)?;
         let auth_header = crate::core::github::fetch_auth_header()?;
         let pull = crate::sync::PullRequestCheckout { repo: &slug, number, head_oid: &head_oid, base_ref: &base_ref };
         let created = crate::sync::create_review_worktree(&parsed, repository.as_deref(), pull, &auth_header)?;

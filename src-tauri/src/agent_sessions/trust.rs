@@ -667,6 +667,20 @@ impl TrustStore {
         Ok(true)
     }
 
+    /// Remove the trust entry for `folder`, if there is one. `folder` need
+    /// not exist yet: a path that cannot be resolved is matched as given,
+    /// so pass a path built from a canonical parent.
+    pub fn forget(&self, folder: &Path) -> Result<(), String> {
+        let key = canonical(folder).unwrap_or_else(|_| folder.to_path_buf());
+        let current = self.load()?;
+        if !current.contains(&key) {
+            return Ok(());
+        }
+        let mut next = current.clone();
+        next.folders.remove(&key.to_string_lossy().into_owned());
+        self.save(&next)
+    }
+
     /// The trust of a pull request worktree that was just created: always
     /// untrusted, so the user reviews it before a session starts.
     ///
@@ -896,6 +910,19 @@ mod tests {
         // The user's accept trusts it through the usual call.
         store.trust(worktree.path(), &trust.fingerprint).unwrap();
         assert!(store.is_trusted(worktree.path()).unwrap());
+    }
+
+    #[test]
+    fn forgetting_a_folder_that_is_gone_removes_its_entry() {
+        let (store, _data, _parent, worktree) = trusted_parent();
+        let path = fs::canonicalize(worktree.path()).unwrap();
+        store.trust(&path, &settings_fingerprint(&path)).unwrap();
+        drop(worktree);
+        assert!(!path.exists());
+        store.forget(&path).unwrap();
+        assert!(!store.load().unwrap().contains(&path));
+        // Nothing to forget is fine.
+        store.forget(&path).unwrap();
     }
 
     #[test]
