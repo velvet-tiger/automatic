@@ -3,12 +3,12 @@ import type { ProjectArea } from "../../../lib/projectAreas";
 import SessionDot from "../../utilities/agent-sessions/SessionDot";
 
 const AREAS: readonly { area: ProjectArea; label: string }[] = [
-  { area: "settings", label: "Settings" },
   { area: "sessions", label: "Sessions" },
+  { area: "settings", label: "Settings" },
 ];
 
 /**
- * The Settings | Sessions switcher beside an open project's title.
+ * The Sessions | Settings switcher at the left of an open project's top bar.
  * `sessionState` is the most urgent state of the project's running
  * sessions. It shows as a dot on Sessions, with its name for screen
  * readers. Null shows no dot.

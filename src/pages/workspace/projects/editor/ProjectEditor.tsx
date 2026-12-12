@@ -231,7 +231,7 @@ interface ProjectEditorProps {
   onNavigateToContexts?: () => void;
   /** Switches this project to its Sessions area, for the Memory tab's "Tidy with a session". Unset while agents are off. */
   onShowAgentSessions?: () => void;
-  /** Shown at the left of the top bar, such as the Settings | Sessions switcher. */
+  /** Shown at the left of the top bar, such as the Sessions | Settings switcher. */
   topBarAccessory?: ReactNode;
 }
 

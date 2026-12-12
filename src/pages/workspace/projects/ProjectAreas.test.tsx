@@ -74,6 +74,7 @@ describe("ProjectAreas", () => {
     const onOpenArea = renderAreas();
     expect(screen.getByTestId("settings-area")).toBeVisible();
     const switcher = screen.getByRole("group", { name: "Project area" });
+    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Settings"]);
     expect(within(switcher).getByRole("button", { name: "Settings" })).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(within(switcher).getByRole("button", { name: "Sessions" }));
     expect(onOpenArea).toHaveBeenCalledWith("sessions");
