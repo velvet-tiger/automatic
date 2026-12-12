@@ -17,6 +17,7 @@ import { useAgentSessions } from "./AgentSessionsProvider";
 import { FooterSelect } from "../../../components/FooterSelect";
 import SessionContextMenu from "./SessionContextMenu";
 import SessionStatus from "./SessionStatus";
+import SessionTitleInput from "./SessionTitleInput";
 import { NEW_SESSION_SHORTCUT_LABEL } from "./useNewSessionShortcut";
 
 /** An action on a saved session's row. */
@@ -54,7 +55,8 @@ const CONFIRM_LABEL: Record<SessionAction, string> = {
  * in the main pane.
  *
  * Right-clicking a session, or pressing the Menu key on it, opens a menu with
- * Put on hold or Remove from hold. Holding ends a running session first, and
+ * Rename, and Put on hold or Remove from hold. Rename turns the title into a
+ * text box and never stops the session. Holding ends a running session first, and
  * asks first when the session is mid-turn or waiting on the user. A held
  * session sits in On hold until the user sends it a message or resumes it.
  *
@@ -87,12 +89,15 @@ export default function SessionList({ onShowSessions }: {
     projectFilter,
     setArchived,
     setOnHold,
+    rename,
     removeSession,
   } = useAgentSessions();
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [archivedShown, setArchivedShown] = useState(false);
   const [grouping, setGrouping] = useState<SessionGrouping>(savedGrouping);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
+  /** The session whose title is a text box, or null. */
+  const [renaming, setRenaming] = useState<string | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const selectedId = feed?.sessionId ?? null;
   const allProjects = projectFilter === null;
@@ -142,48 +147,61 @@ export default function SessionList({ onShowSessions }: {
         openMenu(session, rect.left + 12, rect.bottom);
       }}
     >
-      <button
-        onClick={() => {
-          onShowSessions();
-          void open(session.id);
-        }}
-        className={`w-full text-left px-3 py-1.5 rounded-md transition-colors ${
-          session.id === selectedId ? "bg-bg-sidebar" : "hover:bg-bg-sidebar"
-        }`}
-      >
-        <div className="text-[13px] font-medium text-text-base truncate">{session.title ?? "New session"}</div>
-        <SessionStatus session={session}>
-          {agentLabel(session.agent)}
-          {showProject && (
-            <>
-              {" "}
-              <span
-                data-project-pill
-                className={`inline-block max-w-[60%] align-bottom truncate px-1.5 rounded text-[10px] font-medium leading-4 text-text-base ${projectPillClass(session.project)}`}
-              >
-                {projectName(session.project)}
-              </span>
-            </>
-          )}
-        </SessionStatus>
-      </button>
-      <div className="absolute right-1 top-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-        {session.archived ? (
-          // A running archived session stays archived until it ends, so it offers no Unarchive.
-          !session.running && (
-            <RowAction label="Unarchive session" onClick={() => void setArchived(session.id, false)}>
-              <ArchiveRestore size={13} />
+      {renaming === session.id ? (
+        <div className="px-3 py-1.5 rounded-md bg-bg-sidebar">
+          <SessionTitleInput
+            title={session.title}
+            onSave={(title) => void rename(session.id, title)}
+            onDone={() => setRenaming(null)}
+          />
+          <SessionStatus session={session}>{agentLabel(session.agent)}</SessionStatus>
+        </div>
+      ) : (
+        <button
+          onClick={() => {
+            onShowSessions();
+            void open(session.id);
+          }}
+          className={`w-full text-left px-3 py-1.5 rounded-md transition-colors ${
+            session.id === selectedId ? "bg-bg-sidebar" : "hover:bg-bg-sidebar"
+          }`}
+        >
+          <div className="text-[13px] font-medium text-text-base truncate">{session.title ?? "New session"}</div>
+          <SessionStatus session={session}>
+            {agentLabel(session.agent)}
+            {showProject && (
+              <>
+                {" "}
+                <span
+                  data-project-pill
+                  className={`inline-block max-w-[60%] align-bottom truncate px-1.5 rounded text-[10px] font-medium leading-4 text-text-base ${projectPillClass(session.project)}`}
+                >
+                  {projectName(session.project)}
+                </span>
+              </>
+            )}
+          </SessionStatus>
+        </button>
+      )}
+      {renaming !== session.id && (
+        <div className="absolute right-1 top-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+          {session.archived ? (
+            // A running archived session stays archived until it ends, so it offers no Unarchive.
+            !session.running && (
+              <RowAction label="Unarchive session" onClick={() => void setArchived(session.id, false)}>
+                <ArchiveRestore size={13} />
+              </RowAction>
+            )
+          ) : (
+            <RowAction label="Archive session" onClick={() => requestAction(session, "archive")}>
+              <Archive size={13} />
             </RowAction>
-          )
-        ) : (
-          <RowAction label="Archive session" onClick={() => requestAction(session, "archive")}>
-            <Archive size={13} />
+          )}
+          <RowAction label="Delete session" danger onClick={() => requestAction(session, "delete")}>
+            <Trash2 size={13} />
           </RowAction>
-        )}
-        <RowAction label="Delete session" danger onClick={() => requestAction(session, "delete")}>
-          <Trash2 size={13} />
-        </RowAction>
-      </div>
+        </div>
+      )}
       {pending?.sessionId === session.id && (
         <div className="flex items-center gap-2 px-3 pb-1.5 text-[11px]">
           <span className="text-text-muted">{session.running ? "Stops the session first." : "Are you sure?"}</span>
@@ -278,6 +296,13 @@ export default function SessionList({ onShowSessions }: {
           y={menu.y}
           onClose={closeMenu}
           items={[
+            {
+              label: "Rename",
+              onSelect: () => {
+                closeMenu();
+                setRenaming(menuSession.id);
+              },
+            },
             menuSession.onHold
               ? {
                   label: "Remove from hold",

@@ -59,6 +59,7 @@ function renderPanel(projectDirectory: string | null, over: Partial<SessionSumma
       onResume={() => Promise.resolve()}
       onRestartTurn={noop}
       onArchive={noop}
+      onRename={noop}
     />,
   );
 }

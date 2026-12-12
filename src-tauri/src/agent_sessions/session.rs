@@ -102,6 +102,10 @@ pub enum SessionCommand {
     /// Compact the conversation. With `reply` set, the result goes back on
     /// it, as for [`SessionCommand::Prompt`].
     Compact { reply: Option<PromptReply> },
+    /// Give the session a new title. Becomes a `Renamed` event; nothing
+    /// goes to the CLI. `reply` hears once the event went out, so the
+    /// caller knows the running session's record took the title.
+    Rename { title: String, reply: oneshot::Sender<()> },
     /// Close the CLI's input and end the session loop.
     Stop,
 }
@@ -283,6 +287,12 @@ where
                     Some(SessionCommand::SetMode(mode)) => Ok(protocol.set_mode(mode)),
                     Some(SessionCommand::SetChoice(choice)) => protocol.set_choice(choice),
                     Some(SessionCommand::Compact { reply }) => finish_compact(protocol.compact(), reply),
+                    Some(SessionCommand::Rename { title, reply }) => {
+                        emit(SessionEvent::Renamed { title });
+                        // A caller that stopped waiting needs no answer.
+                        let _ = reply.send(());
+                        continue;
+                    }
                     Some(SessionCommand::Stop) | None => return SessionEnd::Stopped,
                 };
                 let step = step.unwrap_or_else(|message| Step::event(SessionEvent::Error { message }));
@@ -718,6 +728,46 @@ mod tests {
             *events.lock().unwrap(),
             vec![SessionEvent::ModeChanged { mode: PermissionMode::AcceptEdits, next_turn: false }]
         );
+    }
+
+    #[tokio::test]
+    async fn a_rename_becomes_an_event_and_sends_nothing_to_the_cli() {
+        let (ours, theirs) = duplex(64 * 1024);
+        // A scripted Claude that reads its startup requests until its input
+        // closes. It returns every request other than those.
+        let cli = tokio::spawn(async move {
+            let (read, _write) = split(theirs);
+            let mut lines = JsonLineReader::new(read);
+            let mut others = Vec::new();
+            while let Some(line) = lines.next().await.unwrap() {
+                let Line::Json(message) = line else { continue };
+                let subtype = message["request"]["subtype"].as_str().unwrap_or_default().to_string();
+                if !matches!(subtype.as_str(), "initialize" | "get_usage" | "get_context_usage") {
+                    others.push(message);
+                }
+            }
+            others
+        });
+        let (read, write) = split(ours);
+        let (commands, receiver) = mpsc::channel(4);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&events);
+        let driver = tokio::spawn(async move {
+            let (reply, taken) = oneshot::channel();
+            commands.send(SessionCommand::Rename { title: "Fix the build".into(), reply }).await.unwrap();
+            taken.await.unwrap();
+            commands.send(SessionCommand::Stop).await.unwrap();
+        });
+
+        let end = run_session(ClaudeProtocol::new(), read, write, receiver, move |e| {
+            seen.lock().unwrap().push(e)
+        })
+        .await;
+        driver.await.unwrap();
+
+        assert_eq!(end, SessionEnd::Stopped);
+        assert_eq!(cli.await.unwrap(), Vec::<Value>::new());
+        assert_eq!(*events.lock().unwrap(), vec![SessionEvent::Renamed { title: "Fix the build".into() }]);
     }
 
     #[tokio::test]

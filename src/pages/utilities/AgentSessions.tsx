@@ -55,6 +55,7 @@ export default function AgentSessions({
     draft,
     clearDraft,
     setArchived,
+    rename,
   } = useAgentSessions();
 
   const act = (action: () => Promise<void>) => {
@@ -117,6 +118,7 @@ export default function AgentSessions({
               })
             }
             onArchive={() => void setArchived(openSession.id, true)}
+            onRename={(title) => void rename(openSession.id, title)}
             onCancel={() => act(() => cancelTurn(openSession.id))}
             onCompact={() =>
               act(async () => {

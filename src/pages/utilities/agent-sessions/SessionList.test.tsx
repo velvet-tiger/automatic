@@ -284,6 +284,67 @@ describe("SessionList holds", () => {
     expect(argsTo("agent_session_set_on_hold")).toEqual([{ sessionId: FIX, onHold: false }]);
   });
 
+  /** Records each rename on the saved sessions, as the backend does. */
+  const renaming: Record<string, InvokeRoute> = {
+    agent_session_rename: (args: InvokeArgs) => {
+      saved = saved.map((s) => (s.id === args?.sessionId ? { ...s, title: String(args?.title) } : s));
+    },
+  };
+
+  it("renames a session from its right-click menu, and keeps a running one running", async () => {
+    renderList([session({ running: true, activity: "working" })], renaming);
+    await screen.findByText("Fix the build");
+    openMenu("Fix the build");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+    const box = screen.getByLabelText("Session name");
+    expect(box).toHaveValue("Fix the build");
+    expect(box).toHaveFocus();
+
+    fireEvent.change(box, { target: { value: "  Release notes  " } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByText("Release notes");
+    expect(argsTo("agent_session_rename")).toEqual([{ sessionId: FIX, title: "Release notes" }]);
+    expect(argsTo("agent_session_set_archived")).toHaveLength(0);
+    expect(argsTo("agent_session_set_on_hold")).toHaveLength(0);
+    expect(screen.queryByLabelText("Session name")).toBeNull();
+  });
+
+  it("cancels a rename on Escape, and saves nothing for an empty or unchanged name", async () => {
+    renderList([session({})], renaming);
+    await screen.findByText("Fix the build");
+    for (const finish of ["Escape", "empty", "unchanged"]) {
+      openMenu("Fix the build");
+      fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+      const box = screen.getByLabelText("Session name");
+      if (finish === "Escape") {
+        fireEvent.change(box, { target: { value: "Other" } });
+        fireEvent.keyDown(box, { key: "Escape" });
+      } else {
+        if (finish === "empty") fireEvent.change(box, { target: { value: "   " } });
+        fireEvent.blur(box);
+      }
+      expect(screen.queryByLabelText("Session name")).toBeNull();
+    }
+    expect(screen.getByText("Fix the build")).toBeTruthy();
+    expect(argsTo("agent_session_rename")).toHaveLength(0);
+  });
+
+  it("keeps the old name when a rename fails", async () => {
+    renderList([session({})], {
+      agent_session_rename: () => {
+        throw "A session name must be one line of text";
+      },
+    });
+    await screen.findByText("Fix the build");
+    openMenu("Fix the build");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+    const box = screen.getByLabelText("Session name");
+    fireEvent.change(box, { target: { value: "New name" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(argsTo("agent_session_rename")).toHaveLength(1));
+    expect(screen.getByText("Fix the build")).toBeTruthy();
+  });
+
   it("shows the On hold group only while a session is held", async () => {
     const { unmount } = renderList([session({})]);
     await screen.findByText("Fix the build");
