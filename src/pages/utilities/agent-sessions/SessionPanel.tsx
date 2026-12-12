@@ -267,6 +267,16 @@ export default function SessionPanel({
   useEffect(() => {
     if (turnRunning) setNextStepHidden(false);
   }, [turnRunning]);
+
+  // The sidebar lists running subagents, so a session opened while one runs
+  // shows it. The panel mounts per session, so this checks once per switch,
+  // after the transcript loads. It leaves the saved preference alone.
+  const checkedSubagents = useRef(false);
+  useEffect(() => {
+    if (loading || checkedSubagents.current) return;
+    checkedSubagents.current = true;
+    if (subagentsRunning.length > 0) setSidebarOpen(true);
+  }, [loading, subagentsRunning.length]);
   const nextStep = useNextStep(session.id, nextStepWanted);
   const nextActions = nextStep && nextStepWanted && !nextStepHidden ? nextStepActions(nextStep) : null;
 

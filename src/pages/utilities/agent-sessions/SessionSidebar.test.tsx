@@ -48,17 +48,21 @@ const session: SessionSummary = {
 
 const view: SessionView = { ...EMPTY_SESSION, usage };
 
-function renderPanel() {
+function renderPanel(panelView: SessionView = view, loading = false) {
   const noop = () => {};
-  return render(
+  return render(panelElement(panelView, loading, noop));
+}
+
+function panelElement(panelView: SessionView, loading: boolean, noop: () => void) {
+  return (
     <SessionPanel
       session={session}
       agents={[]}
       projectName="demo"
       projectDirectory={null}
       onOpenProject={noop}
-      view={view}
-      loading={false}
+      view={panelView}
+      loading={loading}
       error={null}
       onSend={() => Promise.resolve(true)}
       onCancel={noop}
@@ -72,7 +76,7 @@ function renderPanel() {
       onRestartTurn={() => undefined}
       onArchive={() => undefined}
       onRename={() => undefined}
-    />,
+    />
   );
 }
 
@@ -105,6 +109,45 @@ describe("SessionPanel right sidebar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Hide session details" }));
     expect(screen.queryByRole("complementary", { name: "Session details" })).not.toBeInTheDocument();
     expect(localStorage.getItem("automatic.agentSessions.detailsSidebarOpen")).toBe("false");
+  });
+
+  const subagent = (status: SubagentEntry["status"]): SubagentEntry => ({
+    kind: "subagent",
+    subagentId: "a1",
+    toolCallId: null,
+    title: "Build plugin core",
+    agentType: "general-purpose",
+    activity: null,
+    report: "",
+    status,
+    startedAtMs: Date.now(),
+    runStartedAtMs: Date.now(),
+    finishedRunsMs: 0,
+    endedAtMs: status === "running" ? null : Date.now(),
+  });
+
+  it("opens for a session with a running subagent once it loads, without saving", () => {
+    const withSubagent: SessionView = { ...view, entries: [subagent("running")] };
+    const noop = () => {};
+    const { rerender } = render(panelElement({ ...view, entries: [] }, true, noop));
+    expect(screen.queryByRole("complementary", { name: "Session details" })).not.toBeInTheDocument();
+
+    rerender(panelElement(withSubagent, false, noop));
+    expect(screen.getByRole("complementary", { name: "Session details" })).toBeInTheDocument();
+    expect(localStorage.getItem("automatic.agentSessions.detailsSidebarOpen")).toBeNull();
+  });
+
+  it("stays closed when no subagent is running", () => {
+    renderPanel({ ...view, entries: [subagent("completed")] });
+    expect(screen.queryByRole("complementary", { name: "Session details" })).not.toBeInTheDocument();
+  });
+
+  it("does not reopen after the user closes it while a subagent runs", () => {
+    const noop = () => {};
+    const { rerender } = render(panelElement({ ...view, entries: [subagent("running")] }, false, noop));
+    fireEvent.click(screen.getByRole("button", { name: "Hide session details" }));
+    rerender(panelElement({ ...view, entries: [subagent("running"), { ...subagent("running"), subagentId: "a2" }] }, false, noop));
+    expect(screen.queryByRole("complementary", { name: "Session details" })).not.toBeInTheDocument();
   });
 });
 
