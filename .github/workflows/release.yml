@@ -23,7 +23,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Nothing here pushes, so the token is not left in .git/config.
           persist-credentials: false
@@ -45,7 +45,7 @@ jobs:
         run: bash scripts/third-party-licenses.sh licenses
 
       - name: Upload
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: third-party-licenses
           path: licenses/*.txt
@@ -78,7 +78,7 @@ jobs:
             args: --bundles nsis --config src-tauri/tauri.release.conf.json
 
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # build.rs packs the automatic-library submodule into the binary
           submodules: true
@@ -88,9 +88,12 @@ jobs:
       # This workflow holds the signing keys, so it restores no Actions cache.
       # Other jobs and workflows can write caches.
       - name: Install Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+          # setup-node turns on npm caching by itself if package.json ever
+          # gains a packageManager field. Keep it off here.
+          package-manager-cache: false
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
@@ -115,7 +118,7 @@ jobs:
         run: npm ci
 
       - name: Download the third-party licence files
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: third-party-licenses
           path: licenses-artifact
@@ -265,7 +268,7 @@ jobs:
 
       - name: Stash macOS signature as workflow artifact
         if: startsWith(github.ref, 'refs/tags/') && matrix.os == 'macos-latest'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sig-macos
           path: src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
@@ -295,7 +298,7 @@ jobs:
 
       - name: Stash Linux signature as workflow artifact
         if: startsWith(github.ref, 'refs/tags/') && matrix.os == 'ubuntu-22.04'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sig-linux
           path: src-tauri/target/release/bundle/appimage/*.AppImage.sig
@@ -327,7 +330,7 @@ jobs:
 
       - name: Stash Windows signature as workflow artifact
         if: startsWith(github.ref, 'refs/tags/') && matrix.os == 'windows-latest'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sig-windows
           path: src-tauri/target/release/bundle/nsis/*-setup.exe.sig
@@ -397,25 +400,25 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # No step uses git with the token. gh reads GITHUB_TOKEN from env.
           persist-credentials: false
 
       - name: Download macOS signature
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sig-macos
           path: sigs/macos
 
       - name: Download Linux signature
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sig-linux
           path: sigs/linux
 
       - name: Download Windows signature
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sig-windows
           path: sigs/windows
