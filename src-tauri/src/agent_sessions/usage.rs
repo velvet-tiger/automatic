@@ -105,6 +105,8 @@ pub struct ContextUsage {
     /// What the used tokens are made of, in the order the CLI gave them.
     /// Empty when the CLI gave no breakdown. Free space is not a part: it
     /// is `max_tokens` minus `used_tokens`.
+    /// Saved records from before this field existed have none, and load as empty.
+    #[serde(default)]
     pub parts: Vec<ContextPart>,
     /// The token count at which the CLI compacts the conversation, when it
     /// compacts on its own.
