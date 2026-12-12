@@ -128,9 +128,11 @@ pub fn classify(facts: &Facts) -> NextStepState {
 }
 
 /// The saved sessions the sweep checks: a session made in a worktree, not
-/// archived or complete, not running, and whose folder is gone. Pure, so the
-/// selection is tested without git. `is_running` and `folder_exists` answer
-/// for the session list and the disk.
+/// archived, not running, whose folder is gone, and whose state is not
+/// already `Finished`. A merged session is still checked, because its
+/// branch can be removed later and make it finished. Pure, so the selection
+/// is tested without git. `is_running` and `folder_exists` answer for the
+/// session list and the disk.
 pub fn sweep_candidates(
     records: &[SessionRecord],
     is_running: impl Fn(&str) -> bool,
@@ -139,7 +141,7 @@ pub fn sweep_candidates(
     records
         .iter()
         .filter(|record| record.worktree_branch.is_some())
-        .filter(|record| !record.archived && !record.is_complete())
+        .filter(|record| !record.archived && record.work_state != Some(NextStepState::Finished))
         .filter(|record| !is_running(&record.id) && !folder_exists(&record.folder))
         .collect()
 }
@@ -150,6 +152,24 @@ pub fn sweep_candidates(
 /// that the state is newly detected and that the session is not archived.
 pub fn auto_archive_due(state: NextStepState, complete_override: Option<bool>, setting_on: bool) -> bool {
     setting_on && state == NextStepState::Finished && complete_override != Some(false)
+}
+
+/// What a check's state does to a saved session. `store`: the state differs
+/// from the saved one, so it is saved. `archive`: the state is newly
+/// finished, the session is not archived yet, and the user's setting and
+/// mark allow it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkStateUpdate {
+    pub store: bool,
+    pub archive: bool,
+}
+
+/// What a check that found `state` does to `record`. Pure, so the decision
+/// is tested without git or the disk.
+pub fn work_state_update(record: &SessionRecord, state: NextStepState, setting_on: bool) -> WorkStateUpdate {
+    let store = record.work_state != Some(state);
+    let archive = store && !record.archived && auto_archive_due(state, record.complete_override, setting_on);
+    WorkStateUpdate { store, archive }
 }
 
 /// The worktrees in `now` that were not in `at_start`. Both hold canonical
@@ -384,7 +404,7 @@ mod tests {
     }
 
     #[test]
-    fn sweep_takes_only_unarchived_incomplete_worktree_sessions_with_a_missing_folder() {
+    fn sweep_takes_unarchived_unfinished_worktree_sessions_with_a_missing_folder() {
         let worktree = |id: &str| SessionRecord {
             id: id.into(),
             worktree_branch: Some("session/x".into()),
@@ -395,6 +415,7 @@ mod tests {
             worktree("a"),
             SessionRecord { archived: true, ..worktree("archived") },
             SessionRecord { work_state: Some(NextStepState::Merged), ..worktree("merged") },
+            SessionRecord { work_state: Some(NextStepState::Finished), ..worktree("finished") },
             SessionRecord {
                 complete_override: Some(false),
                 work_state: Some(NextStepState::Finished),
@@ -411,7 +432,68 @@ mod tests {
             .iter()
             .map(|record| record.id.as_str())
             .collect();
-        assert_eq!(picked, vec!["a", "reopened"]);
+        assert_eq!(picked, vec!["a", "merged", "marked"]);
+    }
+
+    #[test]
+    fn a_check_stores_a_changed_state_and_archives_only_a_newly_finished_session() {
+        let saved = |work_state: Option<NextStepState>, archived: bool, complete_override: Option<bool>| SessionRecord {
+            work_state,
+            archived,
+            complete_override,
+            ..record(Path::new("/work"), None)
+        };
+
+        // Unchanged: nothing is written, even when the setting would archive.
+        let finished = saved(Some(NextStepState::Finished), false, None);
+        assert_eq!(
+            work_state_update(&finished, NextStepState::Finished, true),
+            WorkStateUpdate { store: false, archive: false }
+        );
+
+        // Newly finished: stored, and archived when the setting is on.
+        let fresh = saved(Some(NextStepState::Merged), false, None);
+        assert_eq!(
+            work_state_update(&fresh, NextStepState::Finished, true),
+            WorkStateUpdate { store: true, archive: true }
+        );
+        assert_eq!(
+            work_state_update(&fresh, NextStepState::Finished, false),
+            WorkStateUpdate { store: true, archive: false }
+        );
+
+        // Already archived: stored, not archived again.
+        let archived = saved(Some(NextStepState::Merged), true, None);
+        assert_eq!(
+            work_state_update(&archived, NextStepState::Finished, true),
+            WorkStateUpdate { store: true, archive: false }
+        );
+
+        // Marked not complete: stored, not archived.
+        let reopened = saved(Some(NextStepState::Merged), false, Some(false));
+        assert_eq!(
+            work_state_update(&reopened, NextStepState::Finished, true),
+            WorkStateUpdate { store: true, archive: false }
+        );
+
+        // A mark of complete does not stop the archive.
+        let marked = saved(Some(NextStepState::Unmerged), false, Some(true));
+        assert_eq!(
+            work_state_update(&marked, NextStepState::Finished, true),
+            WorkStateUpdate { store: true, archive: true }
+        );
+
+        // Merged is stored but never archived.
+        let unmerged = saved(Some(NextStepState::Unmerged), false, None);
+        assert_eq!(
+            work_state_update(&unmerged, NextStepState::Merged, true),
+            WorkStateUpdate { store: true, archive: false }
+        );
+        let no_state = saved(None, false, None);
+        assert_eq!(
+            work_state_update(&no_state, NextStepState::Unmerged, true),
+            WorkStateUpdate { store: true, archive: false }
+        );
     }
 
     #[test]

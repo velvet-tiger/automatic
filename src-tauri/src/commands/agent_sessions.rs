@@ -31,6 +31,10 @@ use crate::sync::{CreatedWorktree, SessionRepositories};
 
 const SESSION_EVENT: &str = "agent-session-event";
 
+/// The event that tells the windows the saved session list changed, for a
+/// change that is not a session event, such as an archive a check made.
+const SESSIONS_CHANGED: &str = "agent-sessions-changed";
+
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct SessionEventPayload<'a> {
@@ -672,39 +676,68 @@ pub async fn agent_session_set_archived(
     set_archived(&sessions, &session_id, archived).await
 }
 
-/// The archive change behind [`agent_session_set_archived`]. A finished
-/// session archives itself through here too, so both paths stop a running
-/// session and save the record the same way.
+/// The archive change behind [`agent_session_set_archived`]. Stops a running
+/// session first, then saves the record archived. Archiving is also the
+/// step a finished session takes by itself, see [`archive_finished`].
 async fn set_archived(sessions: &SessionRegistry, session_id: &str, archived: bool) -> Result<(), String> {
     if archived {
         stop_before_change(sessions, session_id).await?;
     } else if sessions.is_running(session_id) {
         return Err("End the session before you unarchive it".into());
     }
-    change_saved_record(session_id, move |record| {
-        // A CLI that ended by itself leaves its record live, to resume at
-        // the next start. An archived session must not resume.
-        let live = record.live && !archived;
-        SessionRecord { archived, live, ..record }
-    })
-    .await
+    change_saved_record(session_id, move |record| archived_record(record, archived)).await
 }
 
-/// Load a saved session's record, change it with `change`, and save it,
-/// off the async thread. Only for a session that is not running: a running
-/// one writes its own copy of the record, so its change goes through it.
+/// The record after archiving it, or after unarchiving it.
+fn archived_record(record: SessionRecord, archived: bool) -> SessionRecord {
+    // A CLI that ended by itself leaves its record live, to resume at the
+    // next start. An archived session must not resume.
+    let live = record.live && !archived;
+    SessionRecord { archived, live, ..record }
+}
+
+/// Archive a session whose work has finished. Stops it first, as archiving
+/// by hand does, then saves it archived. The saved record is checked again
+/// under the record lock, because the user may have marked the session not
+/// complete while it stopped. Returns whether the session was archived.
+async fn archive_finished(sessions: &SessionRegistry, session_id: &str, setting_on: bool) -> Result<bool, String> {
+    stop_before_change(sessions, session_id).await?;
+    let store = TranscriptStore::default_location()?;
+    let session_id = session_id.to_string();
+    let saved = tauri::async_runtime::spawn_blocking(move || {
+        store.update_record(&session_id, |record| {
+            let due = !record.archived
+                && next_step::auto_archive_due(NextStepState::Finished, record.complete_override, setting_on);
+            due.then(|| archived_record(record, true))
+        })
+    })
+    .await
+    .map_err(|e| format!("could not archive the session: {}", e))??;
+    Ok(saved.is_some())
+}
+
+/// Change a saved session's record off the async thread, under the record
+/// lock. Only for a session that is not running: a running one writes its
+/// own copy of the record, so its change goes through it.
 async fn change_saved_record(
     session_id: &str,
     change: impl FnOnce(SessionRecord) -> SessionRecord + Send + 'static,
 ) -> Result<(), String> {
     let store = TranscriptStore::default_location()?;
     let session_id = session_id.to_string();
-    tauri::async_runtime::spawn_blocking(move || {
-        let record = store.load_record(&session_id)?;
-        store.save_record(&change(record))
-    })
-    .await
-    .map_err(|e| format!("could not change the session: {}", e))?
+    tauri::async_runtime::spawn_blocking(move || store.update_record(&session_id, |record| Some(change(record))))
+        .await
+        .map_err(|e| format!("could not change the session: {}", e))??;
+    Ok(())
+}
+
+/// Load a saved session's record off the async thread.
+async fn load_saved_record(session_id: &str) -> Result<SessionRecord, String> {
+    let store = TranscriptStore::default_location()?;
+    let session_id = session_id.to_string();
+    tauri::async_runtime::spawn_blocking(move || store.load_record(&session_id))
+        .await
+        .map_err(|e| format!("could not read the session: {}", e))?
 }
 
 /// Put a saved session On hold, or take it off hold. Holding ends a running
@@ -723,16 +756,13 @@ pub async fn agent_session_set_on_hold(
     } else if sessions.is_running(&session_id) {
         return Err("End the session before you take it off hold".into());
     }
-    let store = TranscriptStore::default_location()?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let record = store.load_record(&session_id)?;
+    change_saved_record(&session_id, move |record| {
         // A held session must not start again at the next app start, so it
         // is not left live.
         let live = record.live && !on_hold;
-        store.save_record(&SessionRecord { on_hold, live, ..record })
+        SessionRecord { on_hold, live, ..record }
     })
     .await
-    .map_err(|e| format!("could not change the session: {}", e))?
 }
 
 /// How long renaming waits for a running session to take the new title.
@@ -1049,20 +1079,21 @@ pub async fn agent_session_file_diff(
 /// What a session's work needs next, for the Next Step bar: the git state
 /// of its worktree, of a worktree the agent made, or of its folder. The
 /// folder comes from the saved record, never from the page. The state is
-/// kept on the record, so the session list can group by it.
+/// kept on the record, so the session list can group by it. A check that
+/// archives the session tells the windows, so they read the list again.
 #[tauri::command]
 pub async fn agent_session_next_step(
+    app: AppHandle,
     sessions: State<'_, SessionRegistry>,
     session_id: String,
 ) -> Result<crate::agent_sessions::next_step::NextStep, String> {
-    let store = TranscriptStore::default_location()?;
-    let record = tauri::async_runtime::spawn_blocking(move || store.load_record(&session_id))
-        .await
-        .map_err(|e| format!("could not read the session's git state: {}", e))??;
+    let record = load_saved_record(&session_id).await?;
     let step = read_step(record.clone()).await?;
     // The bar shows the state even when keeping it fails, so the failure is logged.
-    if let Err(e) = record_work_state(&sessions, &record, step.state).await {
-        eprintln!("[automatic] could not save the work state of agent session {}: {}", record.id, e);
+    match record_work_state(&sessions, &record.id, step.state).await {
+        Ok(true) => announce_sessions_changed(&app),
+        Ok(false) => {}
+        Err(e) => eprintln!("[automatic] could not save the work state of agent session {}: {}", record.id, e),
     }
     Ok(step)
 }
@@ -1074,23 +1105,35 @@ async fn read_step(record: SessionRecord) -> Result<NextStep, String> {
         .map_err(|e| format!("could not read the session's git state: {}", e))?
 }
 
+/// Tell the windows the saved session list changed, so they read it again.
+/// A check archives a session after its running session has ended, and that
+/// end already refreshed the list before the archive was saved.
+fn announce_sessions_changed(app: &AppHandle) {
+    if let Err(e) = app.emit(SESSIONS_CHANGED, ()) {
+        eprintln!("[automatic] could not tell the windows the session list changed: {}", e);
+    }
+}
+
 /// Record the work state a check found, when it differs from the saved one,
-/// then archive the session if the state and the user's setting say so.
-/// Nothing is written when the state has not changed, so a check that
-/// repeats the last answer adds no event to a running session's transcript.
+/// and archive the session when that finishes it. The saved record is read
+/// after the git check, so the decision uses what is saved now. Returns
+/// whether the session was archived.
 async fn record_work_state(
     sessions: &SessionRegistry,
-    record: &SessionRecord,
+    session_id: &str,
     state: NextStepState,
-) -> Result<(), String> {
-    if record.work_state == Some(state) {
-        return Ok(());
+) -> Result<bool, String> {
+    let setting_on = auto_archive_enabled();
+    let record = load_saved_record(session_id).await?;
+    let update = next_step::work_state_update(&record, state, setting_on);
+    if !update.store {
+        return Ok(false);
     }
-    store_work_state(sessions, &record.id, state).await?;
-    if !record.archived && next_step::auto_archive_due(state, record.complete_override, auto_archive_enabled()) {
-        set_archived(sessions, &record.id, true).await?;
+    store_work_state(sessions, session_id, state).await?;
+    if !update.archive {
+        return Ok(false);
     }
-    Ok(())
+    archive_finished(sessions, session_id, setting_on).await
 }
 
 /// Store `state` as a session's work state. A running session records it
@@ -1119,7 +1162,10 @@ fn auto_archive_enabled() -> bool {
 /// skipped. A session that fails its check is logged, and the rest still run.
 /// Run once when the session list first loads, not on every read.
 #[tauri::command]
-pub async fn agent_session_sweep_complete(sessions: State<'_, SessionRegistry>) -> Result<(), String> {
+pub async fn agent_session_sweep_complete(
+    app: AppHandle,
+    sessions: State<'_, SessionRegistry>,
+) -> Result<(), String> {
     let store = TranscriptStore::default_location()?;
     let records = tauri::async_runtime::spawn_blocking(move || store.list_records())
         .await
@@ -1129,14 +1175,19 @@ pub async fn agent_session_sweep_complete(sessions: State<'_, SessionRegistry>) 
             .into_iter()
             .cloned()
             .collect();
+    let mut archived_any = false;
     for record in candidates {
         let checked = match read_step(record.clone()).await {
-            Ok(step) => record_work_state(&sessions, &record, step.state).await,
+            Ok(step) => record_work_state(&sessions, &record.id, step.state).await,
             Err(e) => Err(e),
         };
-        if let Err(e) = checked {
-            eprintln!("[automatic] could not check agent session {}: {}", record.id, e);
+        match checked {
+            Ok(archived) => archived_any |= archived,
+            Err(e) => eprintln!("[automatic] could not check agent session {}: {}", record.id, e),
         }
+    }
+    if archived_any {
+        announce_sessions_changed(&app);
     }
     Ok(())
 }

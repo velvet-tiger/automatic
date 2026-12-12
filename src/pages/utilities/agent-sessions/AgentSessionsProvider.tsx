@@ -12,6 +12,7 @@ import {
   renameSession,
   setSessionComplete,
   setSessionOnHold,
+  SESSIONS_CHANGED_EVENT,
   sessionsForProjects,
   sweepCompleteSessions,
   withLiveEvent,
@@ -175,6 +176,23 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     void refreshSessions();
     void sweepSessions();
   }, [active, loaded, refreshAgents, refreshSessions, sweepSessions]);
+
+  // The backend changed the list without a session event, such as an
+  // archive a check made. Read it again.
+  useEffect(() => {
+    let subscribed = true;
+    let unlisten: UnlistenFn | null = null;
+    listen(SESSIONS_CHANGED_EVENT, () => void refreshSessions())
+      .then((fn) => {
+        if (subscribed) unlisten = fn;
+        else fn();
+      })
+      .catch((e: unknown) => setError(`Could not listen for session changes: ${String(e)}`));
+    return () => {
+      subscribed = false;
+      unlisten?.();
+    };
+  }, [refreshSessions]);
 
   // Projects are read on every visit, not once: an agent can register one
   // through the MCP server, which sends no window event.

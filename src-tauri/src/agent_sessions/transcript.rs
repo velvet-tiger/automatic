@@ -26,6 +26,12 @@ use super::AgentKind;
 /// The longest title kept from a session's first message, in characters.
 const TITLE_CHARS: usize = 80;
 
+/// Serialises the changes made to saved records from outside a running
+/// session, so two changes at once cannot overwrite each other. One lock
+/// for every record: each change is short, and running sessions do not
+/// take it.
+static RECORD_CHANGES: Mutex<()> = Mutex::new(());
+
 /// What the session list shows and what resume needs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,6 +161,27 @@ impl TranscriptStore {
         let path = self.file(id, "json")?;
         let text = fs::read_to_string(&path).map_err(|e| format!("Could not read the session {}: {}", id, e))?;
         serde_json::from_str(&text).map_err(|e| format!("The session record {} is damaged: {}", id, e))
+    }
+
+    /// Change a saved record: load it, apply `change`, and save the result
+    /// when `change` returns one. The load and the save happen under a lock,
+    /// so two changes to one record cannot overwrite each other. `change`
+    /// must not call back into the store. Returns the record as saved, or
+    /// `None` when `change` left it alone.
+    pub fn update_record(
+        &self,
+        id: &str,
+        change: impl FnOnce(SessionRecord) -> Option<SessionRecord>,
+    ) -> Result<Option<SessionRecord>, String> {
+        let _guard = RECORD_CHANGES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let record = self.load_record(id)?;
+        match change(record) {
+            Some(next) => {
+                self.save_record(&next)?;
+                Ok(Some(next))
+            }
+            None => Ok(None),
+        }
     }
 
     /// Every saved session, most recently used first. A damaged record is
@@ -686,6 +713,42 @@ mod tests {
         assert_eq!(loaded.work_state, None);
         assert_eq!(loaded.complete_override, None);
         assert!(!loaded.is_complete());
+    }
+
+    #[test]
+    fn a_change_to_a_record_is_saved_only_when_the_change_returns_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        store.save_record(&record()).unwrap();
+        assert_eq!(store.update_record(ID, |_| None).unwrap(), None);
+        assert_eq!(store.load_record(ID).unwrap(), record());
+        let saved = store.update_record(ID, |r| Some(SessionRecord { title: Some("Mine".into()), ..r })).unwrap();
+        assert_eq!(saved.unwrap().title.as_deref(), Some("Mine"));
+        assert_eq!(store.load_record(ID).unwrap().title.as_deref(), Some("Mine"));
+    }
+
+    #[test]
+    fn two_changes_to_one_record_both_survive_when_the_first_is_slow() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        store.save_record(&record()).unwrap();
+        let slow = store.clone();
+        let first = std::thread::spawn(move || {
+            slow.update_record(ID, |r| {
+                // Hold the record while the other change tries to load it.
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                Some(SessionRecord { complete_override: Some(true), ..r })
+            })
+            .unwrap();
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        store
+            .update_record(ID, |r| Some(SessionRecord { title: Some("Mine".into()), ..r }))
+            .unwrap();
+        first.join().unwrap();
+        let saved = store.load_record(ID).unwrap();
+        assert_eq!(saved.complete_override, Some(true), "the first change was lost");
+        assert_eq!(saved.title.as_deref(), Some("Mine"), "the second change was lost");
     }
 
     #[test]

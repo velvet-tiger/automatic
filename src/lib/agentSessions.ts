@@ -15,6 +15,12 @@ import type { NextStepState } from "../pages/utilities/agent-sessions/nextStep";
 /** The event name every session event arrives on. */
 export const AGENT_SESSION_EVENT = "agent-session-event";
 
+/**
+ * The event that says the saved session list changed without a session event,
+ * such as a session a check archived. The payload is empty.
+ */
+export const SESSIONS_CHANGED_EVENT = "agent-sessions-changed";
+
 /** Session events after which a session list should be read again. */
 export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set([
   "started",
