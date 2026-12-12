@@ -161,7 +161,7 @@ export default function SessionPanel({
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [memoryText, setMemoryText] = useState<string | null>(null);
   const conversationRef = useRef<HTMLDivElement>(null);
-  const { following, onScroll, follow, jumpToLatest } = useFollowLatest(conversationRef);
+  const { following, onScroll, onWheel, onKeyDown, follow, jumpToLatest } = useFollowLatest(conversationRef);
   const running = session.running && !view.exited;
   const attach = (paths: string[]) => setAttachments((current) => addAttachments(current, paths));
   const dragOver = useFileDrop(dropZone, attach, running);
@@ -359,7 +359,12 @@ export default function SessionPanel({
         {/* ── Conversation ── */}
         {/* The app body is select-none, so the conversation opts back in. */}
         <div className="relative flex-1 min-h-0 flex flex-col">
-          <div ref={conversationRef} onScroll={onScroll} className="flex-1 overflow-y-auto custom-scrollbar select-text">
+          <div
+            ref={conversationRef}
+            onScroll={onScroll}
+            onWheel={onWheel}
+            onKeyDown={onKeyDown}
+            className="flex-1 overflow-y-auto custom-scrollbar select-text">
             <div className="max-w-[760px] mx-auto px-6 py-4 space-y-4">
               {loading && (
                 <p className="flex items-center gap-2 text-[12px] text-text-muted">
