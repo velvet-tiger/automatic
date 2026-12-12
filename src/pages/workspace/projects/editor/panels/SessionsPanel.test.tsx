@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { mockInvoke, resetInvokeMock } from "../../../../../test/tauriMock";
-import type { SessionSummary } from "../../../../../lib/agentSessions";
+import { sessionsForProject, type SessionSummary } from "../../../../../lib/agentSessions";
 
 const open = vi.fn().mockResolvedValue(undefined);
 const startDraft = vi.fn();
@@ -9,7 +9,7 @@ vi.mock("../../../../utilities/agent-sessions/AgentSessionsProvider", () => ({
   useAgentSessions: () => ({ open, startDraft }),
 }));
 
-import { SessionsPanel, newSessionBlockedReason, sessionsForProject } from "./SessionsPanel";
+import { SessionsPanel, newSessionBlockedReason } from "./SessionsPanel";
 
 function session(overrides: Partial<SessionSummary>): SessionSummary {
   return {

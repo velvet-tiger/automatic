@@ -1,18 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Plus } from "lucide-react";
 import {
-  AGENT_SESSION_EVENT,
-  LIST_CHANGING_EVENTS,
   groupSessions,
-  listSessions,
+  sessionsForProject,
   SESSION_GROUPS,
   type AgentId,
-  type SessionEventPayload,
   type SessionSummary,
 } from "../../../../../lib/agentSessions";
 import { useAgentSessions } from "../../../../utilities/agent-sessions/AgentSessionsProvider";
 import SessionStatus from "../../../../utilities/agent-sessions/SessionStatus";
+import { useSessionList } from "../../../../utilities/agent-sessions/useSessionList";
 import { SummaryCard } from "../SummaryCharts";
 
 /**
@@ -33,18 +29,6 @@ export function newSessionBlockedReason(hasFolder: boolean, readOnly: boolean): 
   if (!hasFolder) return "This project has no folder, so a session has nowhere to run.";
   if (readOnly) return "This project is read-only, so it cannot take a new session.";
   return null;
-}
-
-/**
- * The sessions that ran in one project. A session names its project by
- * local_key, or by name for sessions saved before keys existed.
- */
-export function sessionsForProject(
-  sessions: readonly SessionSummary[],
-  projectKey: string,
-  projectName: string,
-): SessionSummary[] {
-  return sessions.filter((s) => s.project === projectKey || s.project === projectName);
 }
 
 interface SessionsPanelProps {
@@ -70,35 +54,7 @@ interface SessionsPanelProps {
  */
 export function SessionsPanel({ projectKey, projectName, hasFolder, readOnly, onShowSessions }: SessionsPanelProps) {
   const { open, startDraft } = useAgentSessions();
-  const [sessions, setSessions] = useState<SessionSummary[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const refresh = useCallback(async () => {
-    try {
-      setSessions(await listSessions());
-      setError(null);
-    } catch (e: unknown) {
-      setError(`Could not list the sessions: ${String(e)}`);
-    }
-  }, []);
-
-  useEffect(() => {
-    void refresh();
-    let subscribed = true;
-    let unlisten: UnlistenFn | null = null;
-    listen<SessionEventPayload>(AGENT_SESSION_EVENT, ({ payload }) => {
-      if (LIST_CHANGING_EVENTS.has(payload.event.type)) void refresh();
-    })
-      .then((fn) => {
-        if (subscribed) unlisten = fn;
-        else fn();
-      })
-      .catch((e: unknown) => setError(`Could not listen for session events: ${String(e)}`));
-    return () => {
-      subscribed = false;
-      unlisten?.();
-    };
-  }, [refresh]);
+  const { sessions, error } = useSessionList(true);
 
   if (error) {
     return <p className="text-[13px] text-danger">{error}</p>;
