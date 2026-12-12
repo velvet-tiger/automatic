@@ -11,6 +11,9 @@ import ModelPicker, { useAgentModels, type AgentChoice } from "../utilities/agen
 /** The settings.json field for session notifications. Missing means on. */
 const NOTIFICATIONS_FIELD = "session_notifications_enabled";
 
+/** What macOS lets Automatic show, as `agent_session_notification_permission` reports it. */
+type NotificationPermission = "not_asked" | "allowed" | "denied" | "unavailable";
+
 /**
  * Settings > Workspace: the beta switch that turns on agent sessions, and
  * the Sessions area of each project in the Workspace section that holds them.
@@ -85,6 +88,9 @@ function SessionNotificationsToggle() {
   const [on, setOn] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [permission, setPermission] = useState<NotificationPermission | null>(null);
+  const [permissionError, setPermissionError] = useState<string | null>(null);
+  const [openError, setOpenError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -99,6 +105,39 @@ function SessionNotificationsToggle() {
       cancelled = true;
     };
   }, []);
+
+  // Reads macOS's answer now, and again when the window regains focus, since
+  // the user may have allowed Automatic in System Settings meanwhile.
+  useEffect(() => {
+    let cancelled = false;
+    const checkPermission = () => {
+      invoke<NotificationPermission>("agent_session_notification_permission")
+        .then((value) => {
+          if (!cancelled) {
+            setPermission(value);
+            setPermissionError(null);
+          }
+        })
+        .catch((e: unknown) => {
+          if (!cancelled) setPermissionError(`Could not check macOS notifications: ${String(e)}`);
+        });
+    };
+    checkPermission();
+    window.addEventListener("focus", checkPermission);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", checkPermission);
+    };
+  }, []);
+
+  const openSettings = async () => {
+    setOpenError(null);
+    try {
+      await invoke("agent_session_open_notification_settings");
+    } catch (e: unknown) {
+      setOpenError(`Could not open System Settings: ${String(e)}`);
+    }
+  };
 
   const toggle = async (value: boolean) => {
     setError(null);
@@ -132,7 +171,27 @@ function SessionNotificationsToggle() {
           </span>
         </span>
       </label>
+      {permission === "denied" && (
+        <div
+          role="alert"
+          className="mt-3 p-4 rounded-lg border border-border-strong/40 bg-bg-input-dark flex items-center justify-between gap-4"
+        >
+          <span className="text-[12px] text-text-muted leading-relaxed">
+            macOS does not let Automatic show notifications. Turn on Allow notifications for Automatic in System
+            Settings.
+          </span>
+          <button
+            type="button"
+            onClick={() => void openSettings()}
+            className="shrink-0 h-7 px-3 text-[12px] rounded-md bg-brand text-white hover:bg-brand/90"
+          >
+            Open Notification settings
+          </button>
+        </div>
+      )}
       {error && <p className="mt-3 text-[13px] text-danger">{error}</p>}
+      {permissionError && <p className="mt-3 text-[13px] text-danger">{permissionError}</p>}
+      {openError && <p className="mt-3 text-[13px] text-danger">{openError}</p>}
     </>
   );
 }
