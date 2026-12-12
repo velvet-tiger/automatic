@@ -792,9 +792,12 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
       <div className="px-6 py-3 border-b border-border-strong/40 flex items-center justify-between bg-bg-base/50 flex-shrink-0">
         <div className="flex min-w-0 items-center gap-3">
           {scopeSwitcher}
-          <span className="truncate text-[13px] font-semibold text-text-muted tracking-wide uppercase">
-            {filterGroup === "__ungrouped__" ? "Other Projects" : filterGroup ? filterGroup : "Workspace"}
-          </span>
+          {/* The plain Workspace page shows no title. Only a group or Other Projects is named. */}
+          {filterGroup && (
+            <span className="truncate text-[13px] font-semibold text-text-muted tracking-wide uppercase">
+              {filterGroup === "__ungrouped__" ? "Other Projects" : filterGroup}
+            </span>
+          )}
           {/* "__ungrouped__" is the Other Projects view, not a group, so it has no settings. */}
           {!scopeSwitcher && onOpenGroupSettings && realGroup && (
             <button
