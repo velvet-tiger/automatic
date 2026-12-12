@@ -221,12 +221,15 @@ pub fn settings_fingerprint(folder: &Path) -> String {
 /// `parent`, its main checkout. Reads files.
 ///
 /// Each settings file in the worktree must be in the parent with the same
-/// content. A file the worktree lacks only makes the session do less. Two
+/// content. A file the worktree lacks only makes the session do less. Three
 /// differences are allowed in Claude Code settings files, because
 /// Automatic's own sync makes them (see `core::claude_dirs`):
 /// `permissions.additionalDirectories` entries that the parent's file
-/// also lists or that name the parent itself, and a file the parent lacks
-/// that holds nothing else. A file that cannot be read counts as adding
+/// also lists or that name the parent itself; a file the parent lacks
+/// that holds nothing else; and a `permissions.allow` list with fewer
+/// entries than the parent's. The sync writes the worktree's
+/// `settings.local.json` afresh, so it never carries the tools the user
+/// allowed in the parent. A file that cannot be read counts as adding
 /// something, so the user reviews it.
 fn worktree_adds_nothing(parent: &Path, worktree: &Path) -> bool {
     let parent_files: BTreeMap<String, PathBuf> = settings_files(parent).into_iter().collect();
@@ -259,7 +262,9 @@ fn read_present(path: &Path) -> Result<Option<Vec<u8>>, ()> {
 
 /// Whether the Claude Code settings `ours` match `theirs`, the parent's
 /// (`None` when the parent has no such file), apart from
-/// `additionalDirectories` entries the parent lists or that name `parent`.
+/// `additionalDirectories` entries the parent lists or that name `parent`,
+/// and `allow` entries the parent lists. Every other key must match
+/// exactly: a missing `deny` or `defaultMode` could loosen the session.
 fn same_claude_settings(ours: &[u8], theirs: Option<&[u8]>, parent: &Path) -> bool {
     let Ok(mut ours) = serde_json::from_slice::<Value>(ours) else {
         return false;
@@ -269,24 +274,34 @@ fn same_claude_settings(ours: &[u8], theirs: Option<&[u8]>, parent: &Path) -> bo
         Some(Ok(value)) => value,
         Some(Err(_)) => return false,
     };
-    let (Some(added), Some(accepted)) = (take_directories(&mut ours), take_directories(&mut theirs)) else {
+    let (Some(added), Some(accepted)) = (
+        take_permission_list(&mut ours, "additionalDirectories"),
+        take_permission_list(&mut theirs, "additionalDirectories"),
+    ) else {
+        return false;
+    };
+    let (Some(allowed), Some(parent_allowed)) =
+        (take_permission_list(&mut ours, "allow"), take_permission_list(&mut theirs, "allow"))
+    else {
         return false;
     };
     let parent = parent.to_string_lossy();
-    added.iter().all(|d| *d == parent || accepted.contains(d)) && ours == theirs
+    added.iter().all(|d| *d == parent || accepted.contains(d))
+        && allowed.iter().all(|rule| parent_allowed.contains(rule))
+        && ours == theirs
 }
 
-/// Remove `permissions.additionalDirectories` from `settings` and return
+/// Remove the string list `permissions.<key>` from `settings` and return
 /// its entries, dropping `permissions` if nothing else is left in it.
-/// `None` when the list is not a list of strings.
-fn take_directories(settings: &mut Value) -> Option<Vec<String>> {
+/// `None` when the value is not a list of strings.
+fn take_permission_list(settings: &mut Value, key: &str) -> Option<Vec<String>> {
     let Some(root) = settings.as_object_mut() else {
         return Some(Vec::new());
     };
     let Some(permissions) = root.get_mut("permissions").and_then(Value::as_object_mut) else {
         return Some(Vec::new());
     };
-    let Some(list) = permissions.remove("additionalDirectories") else {
+    let Some(list) = permissions.remove(key) else {
         return Some(Vec::new());
     };
     if permissions.is_empty() {
@@ -887,6 +902,27 @@ mod tests {
     }
 
     #[test]
+    fn a_worktree_without_the_parents_allowed_tools_is_trusted() {
+        let (store, _data, parent, worktree) = trusted_parent();
+        write(
+            parent.path(),
+            ".claude/settings.local.json",
+            r#"{"permissions":{"allow":["Bash(npm test *)","Bash(npx tsc *)"]}}"#,
+        );
+        let dirs = json!({ "permissions": { "additionalDirectories": [canonical_str(parent.path())] } });
+        write(worktree.path(), ".claude/settings.local.json", &dirs.to_string());
+        assert!(store.trust_matching_worktree(parent.path(), worktree.path()).unwrap());
+    }
+
+    #[test]
+    fn a_worktree_with_some_of_the_parents_allowed_tools_is_trusted() {
+        let (store, _data, parent, worktree) = trusted_parent();
+        write(parent.path(), ".claude/settings.json", r#"{"permissions":{"allow":["Bash(ls)","Bash(pwd)"]}}"#);
+        write(worktree.path(), ".claude/settings.json", r#"{"permissions":{"allow":["Bash(pwd)"]}}"#);
+        assert!(store.trust_matching_worktree(parent.path(), worktree.path()).unwrap());
+    }
+
+    #[test]
     fn a_worktree_that_adds_anything_is_left_to_the_user() {
         let cases: &[(&str, &str, &str)] = &[
             // An extra folder the parent never listed.
@@ -907,6 +943,20 @@ mod tests {
                 r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"./a.sh"}]}]}}"#,
                 r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"./b.sh"}]}]}}"#,
             ),
+            // An allow rule the parent does not have.
+            (
+                ".claude/settings.json",
+                r#"{"permissions":{"allow":["Bash(ls)"]}}"#,
+                r#"{"permissions":{"allow":["Bash(ls)","Bash(*)"]}}"#,
+            ),
+            // A dropped deny list, which loosens the session.
+            (
+                ".claude/settings.json",
+                r#"{"permissions":{"allow":["Bash(ls)"],"deny":["Bash(rm *)"]}}"#,
+                r#"{"permissions":{"allow":["Bash(ls)"]}}"#,
+            ),
+            // A malformed allow list.
+            (".claude/settings.json", "{}", r#"{"permissions":{"allow":"Bash(*)"}}"#),
             // A changed non-Claude file.
             (".mcp.json", r#"{"mcpServers":{}}"#, r#"{"mcpServers":{"x":{"command":"x"}}}"#),
             // A malformed folder list.
