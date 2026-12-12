@@ -1,4 +1,4 @@
-.PHONY: help dev build check clean install test tauri-dev tauri-build frontend-dev frontend-build rust-check cli dev-signing-setup dev-secrets-import licenses fresh
+.PHONY: help dev build install-app check clean install test tauri-dev tauri-build frontend-dev frontend-build rust-check cli dev-signing-setup dev-secrets-import licenses fresh
 
 # Default target
 .DEFAULT_GOAL := help
@@ -38,6 +38,27 @@ check: frontend-build rust-check ## Run all checks (frontend + backend)
 
 build: ## Build the full Tauri application
 	npm run tauri build
+
+APP_BUNDLE := src-tauri/target/release/bundle/macos/Automatic.app
+# Checks the GUI by bundle id. The executable name would also match the
+# stdio MCP server processes that agents run from the same binary.
+APP_RUNNING := osascript -e 'application id "com.velvet.automatic" is running'
+
+# Builds only the .app (no DMG) and skips updater artifacts, which need the
+# release signing key. The destination path is literal so the removal below
+# can never expand to an empty path.
+install-app: ## macOS: build a release .app and replace /Applications/Automatic.app with it
+	npm run tauri build -- --bundles app --config '{"bundle":{"createUpdaterArtifacts":false}}'
+	@test -d "$(APP_BUNDLE)" || { echo "Build output not found: $(APP_BUNDLE)"; exit 1; }
+	@if [ "$$($(APP_RUNNING))" = "true" ]; then \
+		echo "Quitting the running Automatic..."; \
+		osascript -e 'quit app id "com.velvet.automatic"'; \
+		for i in $$(seq 1 20); do [ "$$($(APP_RUNNING))" = "true" ] || break; sleep 0.5; done; \
+		if [ "$$($(APP_RUNNING))" = "true" ]; then echo "Automatic is still running. Quit it, then run make install-app again."; exit 1; fi; \
+	fi
+	rm -rf /Applications/Automatic.app
+	ditto "$(APP_BUNDLE)" /Applications/Automatic.app
+	@echo "Installed /Applications/Automatic.app version $$(defaults read "$(CURDIR)/$(APP_BUNDLE)/Contents/Info.plist" CFBundleShortVersionString)"
 
 tauri-dev: dev ## Alias for 'make dev'
 
