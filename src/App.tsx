@@ -589,6 +589,7 @@ function App() {
       onFilterByGroup={setActiveGroupFilter}
       activeProjectKey={activeProjectKey}
       sessions={agentSessionsEnabled === true ? sessionList : null}
+      projectSessionsShown={sessionsAreaShown}
     />
   );
 
