@@ -283,6 +283,10 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
             on_hold: false,
             ..record.clone()
         }),
+        SessionEvent::Renamed { title } if record.title.as_deref() != Some(title) => Some(SessionRecord {
+            title: Some(title.clone()),
+            ..record.clone()
+        }),
         SessionEvent::ModeChanged { mode, .. } if record.permission_mode != *mode => Some(SessionRecord {
             permission_mode: *mode,
             ..record.clone()
@@ -304,6 +308,23 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
         }),
         _ => None,
     }
+}
+
+/// A title the user typed, trimmed. Refuses an empty title, more than one
+/// line, control characters, and more than [`TITLE_CHARS`] characters, so
+/// a chosen title fits where a title from a message does.
+pub fn chosen_title(raw: &str) -> Result<String, String> {
+    let title = raw.trim();
+    if title.is_empty() {
+        return Err("Enter a name for the session".into());
+    }
+    if title.chars().any(char::is_control) {
+        return Err("A session name must be one line of text".into());
+    }
+    if title.chars().count() > TITLE_CHARS {
+        return Err(format!("A session name can be at most {} characters", TITLE_CHARS));
+    }
+    Ok(title.to_string())
 }
 
 /// A one-line title from a message.
@@ -611,6 +632,34 @@ mod tests {
         let recorder = Recorder::new(TranscriptStore::at(blocked), record(), 0);
         assert!(recorder.record(&SessionEvent::TurnStarted).save_error.is_some());
         assert!(recorder.record(&SessionEvent::TurnStarted).save_error.is_none());
+    }
+
+    #[test]
+    fn a_rename_sets_the_title_and_later_messages_keep_it() {
+        let renamed = updated_record(&record(), &SessionEvent::Renamed { title: "Mine".into() }, "now").unwrap();
+        assert_eq!(renamed.title.as_deref(), Some("Mine"));
+        let prompted =
+            updated_record(&renamed, &SessionEvent::UserPrompt { text: "go".into(), attachments: vec![] }, "now").unwrap();
+        assert_eq!(prompted.title.as_deref(), Some("Mine"));
+        assert_eq!(updated_record(&renamed, &SessionEvent::Renamed { title: "Mine".into() }, "now"), None);
+    }
+
+    #[test]
+    fn a_chosen_title_is_one_trimmed_line_of_limited_length() {
+        assert_eq!(chosen_title("  Fix the build \t").unwrap(), "Fix the build");
+        assert!(chosen_title("   ").is_err());
+        assert!(chosen_title("one\ntwo").is_err());
+        assert_eq!(chosen_title(&"é".repeat(TITLE_CHARS)).unwrap().chars().count(), TITLE_CHARS);
+        assert!(chosen_title(&"a".repeat(TITLE_CHARS + 1)).is_err());
+    }
+
+    #[test]
+    fn a_renamed_record_saves_and_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let recorder = Recorder::new(store.clone(), record(), 0);
+        recorder.record(&SessionEvent::Renamed { title: "Mine".into() });
+        assert_eq!(store.load_record(ID).unwrap().title.as_deref(), Some("Mine"));
     }
 
     #[test]

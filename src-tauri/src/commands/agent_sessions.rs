@@ -23,7 +23,7 @@ use crate::agent_sessions::registry::{self, AttentionSink, Emit, SessionRegistry
 use crate::agent_sessions::restart;
 use crate::agent_sessions::session::SessionCommand;
 use crate::agent_sessions::setup::{self, AgentSetup};
-use crate::agent_sessions::transcript::{Recorder, SavedEvent, SessionRecord, TranscriptStore};
+use crate::agent_sessions::transcript::{self, Recorder, SavedEvent, SessionRecord, TranscriptStore};
 use crate::agent_sessions::trust::{FolderTrust, TrustStore};
 use crate::agent_sessions::AgentKind;
 use crate::sync::{CreatedWorktree, SessionRepositories};
@@ -654,6 +654,32 @@ pub async fn agent_session_set_on_hold(
     })
     .await
     .map_err(|e| format!("could not change the session: {}", e))?
+}
+
+/// How long renaming waits for a running session to take the new title.
+const RENAME_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Give a saved session a title of the user's choosing. A running session
+/// is not stopped: it records the title itself, since it writes its own
+/// copy of the record back. A session that is not running has its record
+/// saved here. Later messages keep the chosen title.
+#[tauri::command]
+pub async fn agent_session_rename(
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+    title: String,
+) -> Result<(), String> {
+    let title = transcript::chosen_title(&title)?;
+    if sessions.rename(&session_id, &title, RENAME_LIMIT).await? {
+        return Ok(());
+    }
+    let store = TranscriptStore::default_location()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let record = store.load_record(&session_id)?;
+        store.save_record(&SessionRecord { title: Some(title), ..record })
+    })
+    .await
+    .map_err(|e| format!("could not rename the session: {}", e))?
 }
 
 /// Delete a saved session: its attachment copies, its transcript and its

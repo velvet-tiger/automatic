@@ -2,7 +2,8 @@
  * The Next Step bar in a session: it shows when a turn ends, its buttons
  * send their message or act in the app, Return in an empty box runs
  * nothing, an untouched worktree shows as a quiet note, and closing the
- * bar hides it.
+ * bar hides it. Also covers renaming from the panel's title line, which
+ * this harness renders.
  */
 import { invokeMock, mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -43,7 +44,7 @@ const unmerged = {
   head: "50a2b9ea",
 };
 
-function renderPanel(view: SessionView, handlers: { onSend?: (text: string, files: string[]) => Promise<boolean>; onArchive?: () => void } = {}) {
+function renderPanel(view: SessionView, handlers: { onSend?: (text: string, files: string[]) => Promise<boolean>; onArchive?: () => void; onRename?: (title: string) => void } = {}) {
   const noop = () => {};
   return render(
     <SessionPanel
@@ -65,6 +66,7 @@ function renderPanel(view: SessionView, handlers: { onSend?: (text: string, file
       onResume={() => Promise.resolve()}
       onRestartTurn={noop}
       onArchive={handlers.onArchive ?? noop}
+      onRename={handlers.onRename ?? noop}
     />,
   );
 }
@@ -160,5 +162,20 @@ describe("Next Step bar", () => {
     renderPanel(EMPTY_SESSION);
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("agent_session_models", expect.anything()));
     expect(invokeMock).not.toHaveBeenCalledWith("agent_session_next_step", expect.anything());
+  });
+});
+
+describe("Panel title", () => {
+  it("renames the session on double-click, and saves once on Enter", async () => {
+    const onRename = vi.fn();
+    renderPanel(ended, { onRename });
+    fireEvent.doubleClick(screen.getByText("Demo"));
+    const box = screen.getByLabelText("Session name");
+    expect(box).toHaveValue("Demo");
+    fireEvent.change(box, { target: { value: "Scroll fix" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(onRename).toHaveBeenCalledTimes(1);
+    expect(onRename).toHaveBeenCalledWith("Scroll fix");
+    expect(screen.queryByLabelText("Session name")).not.toBeInTheDocument();
   });
 });

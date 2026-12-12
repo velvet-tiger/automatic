@@ -157,6 +157,10 @@ pub enum SessionEvent {
         model: Option<String>,
         effort: Option<String>,
     },
+    /// The user renamed the session. Automatic makes this event itself; the
+    /// CLI never sees it. It goes through the session so the record the
+    /// running session holds takes the new title.
+    Renamed { title: String },
     /// The CLI reported plan limits or context use. A `None` field did not
     /// change. Only true while the session runs: a saved one is history.
     #[serde(rename_all = "camelCase")]
@@ -455,6 +459,10 @@ mod tests {
             (
                 SessionEvent::AgentChanged { agent: AgentKind::Codex, model: None, effort: Some("high".into()) },
                 json!({ "type": "agentChanged", "agent": "codex", "model": null, "effort": "high" }),
+            ),
+            (
+                SessionEvent::Renamed { title: "Fix the build".into() },
+                json!({ "type": "renamed", "title": "Fix the build" }),
             ),
             (
                 SessionEvent::ChoiceChanged { model: Some("opus".into()), effort: None, next_turn: false },

@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use super::activity::{Activity, Attention, SessionActivity};
 use super::attachments;
@@ -296,12 +296,36 @@ impl SessionRegistry {
             }
             handle.ended.clone()
         };
-        // A dropped `ended` sender means the task is gone, which is also an end.
-        let finished = tokio::time::timeout(limit, ended.wait_for(|done| *done)).await.is_ok();
-        if finished {
-            Ok(())
-        } else {
-            Err("The agent did not stop in time".into())
+        wait_for_end(&mut ended, limit).await
+    }
+
+    /// Give a running session a new title through its own recorder, so the
+    /// record it holds and writes back keeps the title. Returns `Ok(true)`
+    /// once the session recorded it. Returns `Ok(false)` when no session is
+    /// running, after waiting for one that was ending to finish its last
+    /// record write; the caller then saves the record itself.
+    pub async fn rename(&self, session_id: &str, title: &str, limit: Duration) -> Result<bool, String> {
+        let (reply, taken) = oneshot::channel();
+        let mut ended = {
+            let sessions = self.sessions.lock().unwrap();
+            let Some(handle) = sessions.get(session_id) else {
+                return Ok(false);
+            };
+            let command = SessionCommand::Rename { title: title.to_string(), reply };
+            match handle.commands.try_send(command) {
+                // A closed queue means the session is shutting down. Wait
+                // for it to end, then the caller saves the record.
+                Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
+                Err(e) => return Err(format!("The session could not take the command: {}", e)),
+            }
+            handle.ended.clone()
+        };
+        match tokio::time::timeout(limit, taken).await {
+            Ok(Ok(())) => Ok(true),
+            // The reply was dropped: the session ended before it read the
+            // command. Its last write used the old title, so wait for it.
+            Ok(Err(_)) => wait_for_end(&mut ended, limit).await.map(|()| false),
+            Err(_) => Err("The session did not take the new name in time".into()),
         }
     }
 
@@ -320,6 +344,15 @@ impl SessionRegistry {
                 launch::terminate_group(pid);
             }
         }
+    }
+}
+
+/// Wait until a session's task has finished. A dropped `ended` sender
+/// means the task is gone, which is also an end.
+async fn wait_for_end(ended: &mut watch::Receiver<bool>, limit: Duration) -> Result<(), String> {
+    match tokio::time::timeout(limit, ended.wait_for(|done| *done)).await {
+        Ok(_) => Ok(()),
+        Err(_) => Err("The agent did not stop in time".into()),
     }
 }
 
@@ -487,6 +520,28 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         panic!("the session recorded no exit");
+    }
+
+    #[tokio::test]
+    async fn a_running_session_records_a_rename_and_keeps_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = SessionRegistry::default();
+        let events = start_cat(&registry, dir.path());
+        let taken = registry.rename(S1, "Fix the build", Duration::from_secs(5)).await.unwrap();
+        assert!(taken);
+        assert!(registry.is_running(S1));
+        assert!(events
+            .lock()
+            .unwrap()
+            .contains(&SessionEvent::Renamed { title: "Fix the build".into() }));
+        registry.send(S1, SessionCommand::Stop).unwrap();
+        wait_for_exit(&events).await;
+    }
+
+    #[tokio::test]
+    async fn renaming_a_session_that_is_not_running_leaves_the_save_to_the_caller() {
+        let registry = SessionRegistry::default();
+        assert!(!registry.rename(S1, "Fix the build", Duration::from_secs(1)).await.unwrap());
     }
 
     #[tokio::test]

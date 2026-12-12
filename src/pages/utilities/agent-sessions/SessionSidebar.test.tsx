@@ -68,6 +68,7 @@ function renderPanel() {
       onResume={() => Promise.resolve()}
       onRestartTurn={() => undefined}
       onArchive={() => undefined}
+      onRename={() => undefined}
     />,
   );
 }

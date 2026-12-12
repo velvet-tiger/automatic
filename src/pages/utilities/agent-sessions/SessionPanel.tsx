@@ -50,6 +50,7 @@ import {
   type Verbosity,
 } from "../../../lib/agentSessions";
 import { useSessionStartLayers } from "../../../lib/sessionDefaultsSetting";
+import SessionTitleInput from "./SessionTitleInput";
 import ModelPicker, { useAgentModels } from "./ModelPicker";
 import { addAttachments, type ComposerAttachment } from "./attachments";
 import Composer, { DropOverlay, FooterLabel } from "./Composer";
@@ -81,6 +82,7 @@ import { ASSISTANT_REPLY_ATTR, SelectionMenu } from "./rail/SelectionMenu";
  * the message box runs one of the project's skills in the session. A
  * session in a known project shows the Context Rail under its title, and
  * text selected in a reply can be saved as a memory or quoted.
+ * Double-clicking the title renames the session.
  */
 export default function SessionPanel({
   session,
@@ -101,6 +103,7 @@ export default function SessionPanel({
   onResume,
   onRestartTurn,
   onArchive,
+  onRename,
 }: {
   session: SessionSummary;
   /** Every agent CLI and whether it can start, for the agent picker. */
@@ -134,11 +137,14 @@ export default function SessionPanel({
   onRestartTurn: () => void;
   /** Archive this session, from the Next Step bar. */
   onArchive: () => void;
+  /** Give this session a new name. */
+  onRename: (title: string) => void;
 }) {
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const dropZone = useRef<HTMLDivElement>(null);
   const [resuming, setResuming] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const [verbosity, setVerbosity] = useState<Verbosity>(savedVerbosity);
   const [sidebarOpen, setSidebarOpen] = useState(savedDetailsSidebarOpen);
   const [skillsOpen, setSkillsOpen] = useState(false);
@@ -284,7 +290,22 @@ export default function SessionPanel({
         {/* ── Title line ── */}
         <div className="px-5 py-2 flex items-center gap-2 shrink-0 text-[13px]">
           {running && <span className="text-success text-[10px]">●</span>}
-          <span className="truncate font-medium text-text-base">{session.title ?? "New session"}</span>
+          {renaming ? (
+            <SessionTitleInput
+              title={session.title}
+              className="max-w-md"
+              onSave={onRename}
+              onDone={() => setRenaming(false)}
+            />
+          ) : (
+            <span
+              onDoubleClick={() => setRenaming(true)}
+              title="Double-click to rename"
+              className="truncate font-medium text-text-base cursor-text"
+            >
+              {session.title ?? "New session"}
+            </span>
+          )}
           {session.worktreeBranch && <WorktreeLabel branch={session.worktreeBranch} folder={session.folder} />}
           <div className="ml-auto shrink-0 flex items-center gap-1">
             {!running && session.agentSessionId && (

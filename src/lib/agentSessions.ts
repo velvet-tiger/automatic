@@ -21,6 +21,7 @@ export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set([
   "exited",
   "resumedAfterRestart",
   "resumed",
+  "renamed",
   // These change what a running session is doing, which the list groups by.
   "turnStarted",
   "turnEnded",
@@ -433,6 +434,8 @@ export type SessionEvent =
   /** The session moved to another agent CLI, with this model and effort.
    * The next message carries the conversation so far. */
   | { type: "agentChanged"; agent: AgentId; model: string | null; effort: string | null }
+  /** The user renamed the session. The list shows the new title. */
+  | { type: "renamed"; title: string }
   /** Plan limits or context use. A null field did not change. */
   | {
       type: "usageUpdated";
@@ -1517,6 +1520,14 @@ export function setSessionOnHold(sessionId: string, onHold: boolean): Promise<vo
   return invoke<void>("agent_session_set_on_hold", { sessionId, onHold });
 }
 
+/** The longest session name, in characters. The backend refuses longer ones. */
+export const SESSION_TITLE_MAX = 80;
+
+/** Give a saved session a name. A running session keeps running. */
+export function renameSession(sessionId: string, title: string): Promise<void> {
+  return invoke<void>("agent_session_rename", { sessionId, title });
+}
+
 /** Delete a saved session: its record, transcript and attachment copies. Refused while it runs. */
 export function deleteSession(sessionId: string): Promise<void> {
   return invoke<void>("agent_session_delete", { sessionId });
@@ -1775,6 +1786,9 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         ],
       };
     }
+    case "renamed":
+      // The title lives in the session list, not in the conversation.
+      return view;
     case "usageUpdated": {
       const before = view.usage ?? { plan: null, limits: [], context: null };
       return {

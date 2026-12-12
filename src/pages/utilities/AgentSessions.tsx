@@ -52,6 +52,7 @@ export default function AgentSessions({
     draft,
     clearDraft,
     setArchived,
+    rename,
   } = useAgentSessions();
 
   const act = (action: () => Promise<void>) => {
@@ -103,6 +104,7 @@ export default function AgentSessions({
               })
             }
             onArchive={() => void setArchived(openSession.id, true)}
+            onRename={(title) => void rename(openSession.id, title)}
             onCancel={() => act(() => cancelTurn(openSession.id))}
             onAnswer={(requestId, optionId) => act(() => respondPermission(openSession.id, requestId, optionId))}
             onAnswerQuestion={(requestId, answers) => act(() => answerQuestion(openSession.id, requestId, answers))}

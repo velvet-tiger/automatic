@@ -9,6 +9,7 @@ import {
   loadTranscript,
   newFeed,
   setSessionArchived,
+  renameSession,
   setSessionOnHold,
   withLiveEvent,
   withTranscript,
@@ -64,6 +65,8 @@ export interface AgentSessionsState {
   setArchived: (sessionId: string, archived: boolean) => Promise<void>;
   /** Put a saved session On hold, or take it off hold. Holding ends a running session first. */
   setOnHold: (sessionId: string, onHold: boolean) => Promise<void>;
+  /** Give a saved session a name. A running session keeps running. */
+  rename: (sessionId: string, title: string) => Promise<void>;
   /** Delete a saved session for good. Closes it when it is open. */
   removeSession: (sessionId: string) => Promise<void>;
   projectName: (key: string) => string;
@@ -255,6 +258,19 @@ export function AgentSessionsProvider({ active, carriedProject = null, onProject
     [refreshSessions],
   );
 
+  const rename = useCallback(
+    async (sessionId: string, title: string) => {
+      setSessionError(null);
+      try {
+        await renameSession(sessionId, title);
+      } catch (e: unknown) {
+        setSessionError(`Could not rename the session: ${String(e)}`);
+      }
+      await refreshSessions();
+    },
+    [refreshSessions],
+  );
+
   const removeSession = useCallback(
     async (sessionId: string) => {
       setSessionError(null);
@@ -287,6 +303,7 @@ export function AgentSessionsProvider({ active, carriedProject = null, onProject
     clearDraft,
     setArchived,
     setOnHold,
+    rename,
     removeSession,
     projectName: (key) => projects.find((p) => p.key === key)?.name ?? key,
     projectDirectory: (key) => projects.find((p) => p.key === key)?.directory ?? null,
