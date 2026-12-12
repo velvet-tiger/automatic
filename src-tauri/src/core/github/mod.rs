@@ -19,7 +19,7 @@ mod validate;
 
 pub use remote_url::parse_github_remote;
 pub use types::*;
-pub use validate::{check_commit_id, check_number, RepoSlug};
+pub use validate::{check_base_ref, check_commit_id, check_number, RepoSlug};
 
 use std::future::Future;
 

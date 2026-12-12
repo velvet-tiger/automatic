@@ -106,6 +106,31 @@ pub fn check_commit_id(oid: &str) -> Result<String, String> {
     Ok(oid.to_ascii_lowercase())
 }
 
+/// The longest base branch name accepted.
+const MAX_BRANCH_LEN: usize = 255;
+
+/// A pull request's base branch name, checked before it goes into a git
+/// refspec. GitHub allows more than this, but anything outside ASCII
+/// letters, digits, `.`, `_`, `/` and `-` is refused, as are `..`, a
+/// leading `-`, `/` or `.`, an empty part and a trailing `/`, `.` or
+/// `.lock`. The author of the pull request may have named the branch.
+pub fn check_base_ref(name: &str) -> Result<String, String> {
+    let refused = || "The pull request's base branch name is not one Automatic can use safely".to_string();
+    let ok = !name.is_empty()
+        && name.len() <= MAX_BRANCH_LEN
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-'))
+        && !name.contains("..")
+        && !name.contains("//")
+        && !name.starts_with(['-', '/', '.'])
+        && !name.ends_with(['/', '.'])
+        && !name.ends_with(".lock")
+        && !name.split('/').any(|part| part.is_empty() || part.starts_with('.'));
+    if !ok {
+        return Err(refused());
+    }
+    Ok(name.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,6 +185,41 @@ mod tests {
         assert!(check_number(0).is_err());
         assert_eq!(check_number(1), Ok(1));
         assert!(check_number(i32::MAX as u64 + 1).is_err());
+    }
+
+    #[test]
+    fn accepts_ordinary_base_branches() {
+        for name in ["main", "release/1.2", "feature_x-y", "v2.0"] {
+            assert_eq!(check_base_ref(name).as_deref(), Ok(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn refuses_hostile_base_branches() {
+        for name in [
+            "",
+            "main$(touch pwned)",
+            "main;rm -rf ~",
+            "`id`",
+            "a b",
+            "-upload-pack=evil",
+            "../etc",
+            "a..b",
+            "/main",
+            "main/",
+            "a//b",
+            ".hidden",
+            "a/.b",
+            "main.",
+            "main.lock",
+            "ma:in",
+            "ma\nin",
+            "main\n",
+            "héllo",
+        ] {
+            assert!(check_base_ref(name).is_err(), "{name:?} was accepted");
+        }
+        assert!(check_base_ref(&"a".repeat(256)).is_err());
     }
 
     #[test]

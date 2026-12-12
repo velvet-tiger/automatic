@@ -159,11 +159,12 @@ export const mergePull = (repo: string, number: number, method: MergeMethod, hea
   invoke<MergeOutcome>("github_merge_pull", { ...splitRepo(repo), number, method, headOid });
 
 /** A worktree holding the pull request's head, for an agent to review. */
-export const createReviewWorktree = (tag: ProjectTag, repo: string, number: number, headOid: string) =>
+export const createReviewWorktree = (tag: ProjectTag, pull: PullDetail) =>
   invoke<SessionWorktree>("agent_session_create_review_worktree", {
     project: tag.key,
     repository: tag.repository,
-    ...splitRepo(repo),
-    number,
-    headOid,
+    ...splitRepo(pull.repo),
+    number: pull.number,
+    headOid: pull.headRefOid,
+    baseRef: pull.baseRef,
   });

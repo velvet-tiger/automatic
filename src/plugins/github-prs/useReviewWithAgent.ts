@@ -86,7 +86,7 @@ export function useReviewWithAgent(onOpenSession: (projectKey: string) => void) 
       const worktree =
         made && made.id === id && made.tag.key === tag.key
           ? made.worktree
-          : await createReviewWorktree(tag, pull.repo, pull.number, pull.headRefOid);
+          : await createReviewWorktree(tag, pull);
       setMade({ id, tag, worktree });
       if (worktree.trust.trusted) {
         await startIn(pull, tag, worktree);

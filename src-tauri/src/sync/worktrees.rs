@@ -212,13 +212,33 @@ pub fn create_session_worktree(
     })
 }
 
-/// A pull request to check out for review: its repository, number and the
-/// head commit the user saw.
+/// A pull request to check out for review: its repository, number, the
+/// head commit the user saw and the branch it targets.
 #[derive(Debug, Clone, Copy)]
 pub struct PullRequestCheckout<'a> {
     pub repo: &'a core::github::RepoSlug,
     pub number: u64,
     pub head_oid: &'a str,
+    /// The base branch name, as GitHub gave it. Checked with
+    /// `core::github::check_base_ref` before any use.
+    pub base_ref: &'a str,
+}
+
+/// The local ref that holds the base branch's commit for the review of pull
+/// request `number`. The agent diffs against it, so its prompt names no
+/// branch the pull request's author chose. The frontend's `reviewBaseRef`
+/// builds the same name.
+pub fn review_base_ref(number: u64) -> String {
+    format!("refs/automatic/review/pr-{}/base", number)
+}
+
+/// The refs a review fetch writes in the project repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReviewRefs {
+    /// The pull request's head. Removed once the review branch holds it.
+    head: String,
+    /// The base branch's commit, kept for the agent to diff against.
+    base: String,
 }
 
 /// How long a pull request fetch may take.
@@ -228,7 +248,8 @@ const PULL_FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(5 *
 /// new branch `review/pr-<number>`, so an agent can review it.
 ///
 /// The commit is fetched from `https://github.com/<owner>/<name>.git` as
-/// `refs/pull/<number>/head`, signed in with `auth_header` (see
+/// `refs/pull/<number>/head`, with the base branch's commit kept at
+/// [`review_base_ref`], signed in with `auth_header` (see
 /// `core::github::fetch_auth_header`), through a scratch repository (see
 /// [`fetch_pull_head`]). The repository's `origin` must name
 /// the same repository. The fetched commit must be `head_oid`, the one the
@@ -243,23 +264,24 @@ pub fn create_review_worktree(
     pull: PullRequestCheckout<'_>,
     auth_header: &str,
 ) -> Result<CreatedWorktree, String> {
-    create_review_worktree_with(project, repository, pull, |git, temp_ref| {
-        fetch_pull_head(git, pull, auth_header, temp_ref)
+    create_review_worktree_with(project, repository, pull, |git, refs| {
+        fetch_pull_head(git, pull, auth_header, refs)
     })
 }
 
 /// [`create_review_worktree`] with the fetch passed in, so tests can run
-/// without the network. `fetch` must leave the pull request's head at the
-/// ref it is given.
+/// without the network. `fetch` must leave the pull request's head at
+/// `refs.head` and the base branch's commit at `refs.base`.
 fn create_review_worktree_with(
     project: &Project,
     repository: Option<&str>,
     pull: PullRequestCheckout<'_>,
-    fetch: impl FnOnce(&WorktreeGit, &str) -> Result<(), String>,
+    fetch: impl FnOnce(&WorktreeGit, &ReviewRefs) -> Result<(), String>,
 ) -> Result<CreatedWorktree, String> {
     core::ensure_project_writable(project)?;
     let number = core::github::check_number(pull.number)?;
     let oid = core::github::check_commit_id(pull.head_oid)?;
+    core::github::check_base_ref(pull.base_ref)?;
     let root = fs::canonicalize(&project.directory)
         .map_err(|e| format!("Cannot resolve the project folder {}: {}", project.directory, e))?;
     let (main, worktrees_dir) = session_repository(&root, repository)?;
@@ -289,8 +311,12 @@ fn create_review_worktree_with(
         return Err(format!("{} already exists. Remove it to review this pull request again.", folder.display()));
     }
 
-    let temp_ref = format!("refs/automatic/review/pr-{}", number);
-    let fetched = fetch(&git, &temp_ref).and_then(|()| resolve_commit(&git, &temp_ref));
+    let refs = ReviewRefs { head: format!("refs/automatic/review/pr-{}/head", number), base: review_base_ref(number) };
+    let fetched = fetch(&git, &refs).and_then(|()| {
+        // The base must be there too: the agent's prompt names it.
+        resolve_commit(&git, &refs.base)?;
+        resolve_commit(&git, &refs.head)
+    });
     let mut warnings = Vec::new();
     let checked = match fetched {
         Ok(fetched) if fetched == oid => Ok(()),
@@ -301,10 +327,17 @@ fn create_review_worktree_with(
         hide_session_worktrees(&root, &main, &mut warnings);
         run_worktree_add(&git, &main, &folder, &["-b", &branch], &oid)
     });
-    // The temporary ref is only a handle on the fetched commit. The new
-    // branch now holds it, so the ref goes either way.
-    if let Err(e) = delete_ref(&git, &temp_ref) {
-        warnings.push(format!("The temporary ref {} was not removed: {}", temp_ref, e));
+    // The head ref is only a handle on the fetched commit. The new branch
+    // now holds it, so the ref goes either way. The base ref stays for the
+    // agent, unless there is no worktree to review.
+    let mut leftovers = vec![&refs.head];
+    if added.is_err() {
+        leftovers.push(&refs.base);
+    }
+    for reference in leftovers {
+        if let Err(e) = delete_ref(&git, reference) {
+            warnings.push(format!("The temporary ref {} was not removed: {}", reference, e));
+        }
     }
     added?;
     let folder = finish_session_worktree(project, &folder, &mut warnings)?;
@@ -335,14 +368,18 @@ fn origin_repo(git: &WorktreeGit) -> Result<Option<core::github::RepoSlug>, Stri
 /// The ref the pull request's head is fetched into in the scratch
 /// repository.
 const SCRATCH_REF: &str = "refs/automatic/pull";
+/// The ref the base branch is fetched into in the scratch repository.
+const SCRATCH_BASE_REF: &str = "refs/automatic/base";
 
-/// Bring the pull request's head commit into the project repository at
-/// `temp_ref`, in two steps, so the token never meets the project's config:
+/// Bring the pull request's head commit and its base branch's commit into
+/// the project repository at `refs`, in two steps, so the token never meets
+/// the project's config:
 ///
-/// 1. Fetch `refs/pull/<number>/head` from github.com into a new bare
-///    scratch repository Automatic made, with the token. This is the only
-///    git process that sees the token, and it reads no project config.
-/// 2. Check the fetched commit is `head_oid`, then fetch that commit from
+/// 1. Fetch `refs/pull/<number>/head` and the base branch from github.com
+///    into a new bare scratch repository Automatic made, with the token.
+///    This is the only git process that sees the token, and it reads no
+///    project config.
+/// 2. Check the fetched head is `head_oid`, then fetch both commits from
 ///    the scratch repository's path into the project repository, with no
 ///    token and the file transport only.
 ///
@@ -351,29 +388,36 @@ fn fetch_pull_head(
     git: &WorktreeGit,
     pull: PullRequestCheckout<'_>,
     auth_header: &str,
-    temp_ref: &str,
+    refs: &ReviewRefs,
 ) -> Result<(), String> {
-    pull_through_scratch(git, pull, temp_ref, |install, scratch| {
+    pull_through_scratch(git, pull, refs, |install, scratch| {
         network_fetch(install, scratch, pull, auth_header)
     })
 }
 
 /// [`fetch_pull_head`] with step 1 passed in as `network`, which must leave
-/// the pull request's head at [`SCRATCH_REF`] in the scratch repository.
+/// the pull request's head at [`SCRATCH_REF`] and the base branch at
+/// [`SCRATCH_BASE_REF`] in the scratch repository.
 fn pull_through_scratch(
     git: &WorktreeGit,
     pull: PullRequestCheckout<'_>,
-    temp_ref: &str,
+    refs: &ReviewRefs,
     network: impl FnOnce(&GitInstall, &Path) -> Result<(), String>,
 ) -> Result<(), String> {
     let oid = core::github::check_commit_id(pull.head_oid)?;
     with_scratch_repo(git.install, |scratch| {
         network(git.install, scratch)?;
-        let fetched = scratch_commit(git.install, scratch)?;
+        let fetched = scratch_commit(git.install, scratch, SCRATCH_REF)?;
         if fetched != oid {
             return Err("The pull request changed after you opened it. Refresh and try again.".to_string());
         }
-        local_fetch(git, scratch, &oid, temp_ref)
+        let base = scratch_commit(git.install, scratch, SCRATCH_BASE_REF)?;
+        local_fetch(git, scratch, &[(&oid, &refs.head), (&base, &refs.base)])?;
+        // A rewritten fetch URL could have brought another commit.
+        if resolve_commit(git, &refs.base)? != base {
+            return Err("git brought a different base commit into the project. Try again.".to_string());
+        }
+        Ok(())
     })
 }
 
@@ -411,6 +455,7 @@ fn network_fetch(
     pull: PullRequestCheckout<'_>,
     auth_header: &str,
 ) -> Result<(), String> {
+    let base = core::github::check_base_ref(pull.base_ref)?;
     let url = pull.repo.https_url();
     let proxy = core::github::env_https_proxy();
     let settings = core::github::fetch_settings(&url, auth_header, proxy.as_deref());
@@ -419,7 +464,8 @@ fn network_fetch(
         git_guard::fetch_command(install, scratch, &config, git_guard::FetchProtocol::Https, &settings)?;
     command
         .args(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", &url])
-        .arg(format!("+refs/pull/{}/head:{}", pull.number, SCRATCH_REF));
+        .arg(format!("+refs/pull/{}/head:{}", pull.number, SCRATCH_REF))
+        .arg(format!("+refs/heads/{}:{}", base, SCRATCH_BASE_REF));
     let output = crate::core::remote_sources::run_git_limited(&mut command, PULL_FETCH_LIMIT, "fetch", &pull.repo.full())
         .map_err(|e| redact(&e, auth_header))?;
     if !output.status.success() {
@@ -449,11 +495,11 @@ fn redact(text: &str, auth_header: &str) -> String {
     out
 }
 
-/// The commit at [`SCRATCH_REF`] in the scratch repository.
-fn scratch_commit(install: &GitInstall, scratch: &Path) -> Result<String, String> {
+/// The commit at `reference` in the scratch repository.
+fn scratch_commit(install: &GitInstall, scratch: &Path, reference: &str) -> Result<String, String> {
     let output = git_guard::isolated_git_command(install, scratch, &RepoConfig::default())?
         .args(["rev-parse", "--verify", "--quiet"])
-        .arg(format!("{}^{{commit}}", SCRATCH_REF))
+        .arg(format!("{}^{{commit}}", reference))
         .output()
         .map_err(|e| format!("Cannot run git: {}", e))?;
     if !output.status.success() {
@@ -478,9 +524,9 @@ fn local_fetch_settings() -> Vec<(String, String)> {
     ]
 }
 
-/// Step 2: fetch `oid` from the scratch repository's path into `temp_ref`
-/// in the project repository.
-fn local_fetch(git: &WorktreeGit, scratch: &Path, oid: &str, temp_ref: &str) -> Result<(), String> {
+/// Step 2: fetch each `(commit, ref)` pair from the scratch repository's
+/// path into the project repository.
+fn local_fetch(git: &WorktreeGit, scratch: &Path, commits: &[(&str, &str)]) -> Result<(), String> {
     let mut command = git_guard::fetch_command(
         git.install,
         git.worktree,
@@ -491,7 +537,7 @@ fn local_fetch(git: &WorktreeGit, scratch: &Path, oid: &str, temp_ref: &str) -> 
     command
         .args(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules"])
         .arg(scratch)
-        .arg(format!("+{}:{}", oid, temp_ref));
+        .args(commits.iter().map(|(commit, reference)| format!("+{}:{}", commit, reference)));
     let output = crate::core::remote_sources::run_git_limited(&mut command, PULL_FETCH_LIMIT, "fetch", "the pull request")?;
     if !output.status.success() {
         return Err(format!(
@@ -2900,9 +2946,10 @@ mod tests {
 
     /// A fetch stand-in: points the temporary ref at `commit`, as a fetch of
     /// the pull request's head would.
-    fn fake_fetch(commit: String) -> impl FnOnce(&WorktreeGit, &str) -> Result<(), String> {
-        move |repo: &WorktreeGit, temp_ref: &str| {
-            git(repo.worktree, &["update-ref", temp_ref, &commit]);
+    fn fake_fetch(commit: String) -> impl FnOnce(&WorktreeGit, &ReviewRefs) -> Result<(), String> {
+        move |repo: &WorktreeGit, refs: &ReviewRefs| {
+            git(repo.worktree, &["update-ref", &refs.head, &commit]);
+            git(repo.worktree, &["update-ref", &refs.base, &commit]);
             Ok(())
         }
     }
@@ -2919,7 +2966,7 @@ mod tests {
     fn a_review_worktree_checks_out_the_commit_the_user_saw() {
         let _home = core::temp_test_home();
         let (f, project, slug, head) = review_fixture("wt-review");
-        let pull = PullRequestCheckout { repo: &slug, number: 7, head_oid: &head };
+        let pull = PullRequestCheckout { repo: &slug, number: 7, head_oid: &head, base_ref: "main" };
 
         let created = create_review_worktree_with(&project, None, pull, fake_fetch(head.clone())).expect("create");
 
@@ -2930,11 +2977,13 @@ mod tests {
         assert_eq!(head_of(&expected), head);
         assert!(expected.join(".mcp.json").is_file(), "the config was not copied");
         let refs = Command::new("git")
-            .args(["for-each-ref", "refs/automatic"])
+            .args(["for-each-ref", "--format=%(refname)", "refs/automatic"])
             .current_dir(&f.main)
             .output()
             .unwrap();
-        assert!(refs.stdout.is_empty(), "the temporary ref was left behind");
+        // Only the base ref stays, for the agent to diff against.
+        assert_eq!(String::from_utf8_lossy(&refs.stdout).trim(), review_base_ref(7));
+        assert_eq!(head_of(&expected), head);
 
         // A second review of the same pull request is refused.
         let again = create_review_worktree_with(&project, None, pull, fake_fetch(head.clone())).unwrap_err();
@@ -2942,11 +2991,22 @@ mod tests {
     }
 
     #[test]
+    fn a_review_worktree_refuses_a_hostile_base_branch() {
+        let _home = core::temp_test_home();
+        let (_f, project, slug, head) = review_fixture("wt-review-base");
+        for base in ["main$(touch pwned)", "-upload-pack=x", "a..b", "main;id"] {
+            let pull = PullRequestCheckout { repo: &slug, number: 4, head_oid: &head, base_ref: base };
+            let err = create_review_worktree_with(&project, None, pull, |_, _| panic!("fetched")).unwrap_err();
+            assert!(err.contains("base branch name"), "{base}: {err}");
+        }
+    }
+
+    #[test]
     fn a_review_worktree_is_refused_when_the_pull_request_moved() {
         let _home = core::temp_test_home();
         let (f, project, slug, head) = review_fixture("wt-review-moved");
         let seen = "0".repeat(40);
-        let pull = PullRequestCheckout { repo: &slug, number: 3, head_oid: &seen };
+        let pull = PullRequestCheckout { repo: &slug, number: 3, head_oid: &seen, base_ref: "main" };
         let err = create_review_worktree_with(&project, None, pull, fake_fetch(head)).unwrap_err();
         assert!(err.contains("changed after you opened it"), "{err}");
         assert!(!f.main.join(".automatic/worktrees/review-pr-3").exists());
@@ -2963,12 +3023,12 @@ mod tests {
         let _home = core::temp_test_home();
         let (_f, project, _slug, head) = review_fixture("wt-review-origin");
         let other = core::github::RepoSlug::new("acme", "api").unwrap();
-        let pull = PullRequestCheckout { repo: &other, number: 1, head_oid: &head };
+        let pull = PullRequestCheckout { repo: &other, number: 1, head_oid: &head, base_ref: "main" };
         let err = create_review_worktree_with(&project, None, pull, |_, _| panic!("fetched")).unwrap_err();
         assert!(err.contains("is not acme/api"), "{err}");
 
         let slug = core::github::RepoSlug::new("acme", "web").unwrap();
-        let bad = PullRequestCheckout { repo: &slug, number: 1, head_oid: "HEAD" };
+        let bad = PullRequestCheckout { repo: &slug, number: 1, head_oid: "HEAD", base_ref: "main" };
         assert!(create_review_worktree_with(&project, None, bad, |_, _| panic!("fetched")).is_err());
     }
 
@@ -2978,7 +3038,7 @@ mod tests {
         let (_f, _project, slug, head) = review_fixture("wt-review-ro");
         core::set_project_read_only("wt-review-ro", true).expect("read-only");
         let project = load_project("wt-review-ro");
-        let pull = PullRequestCheckout { repo: &slug, number: 1, head_oid: &head };
+        let pull = PullRequestCheckout { repo: &slug, number: 1, head_oid: &head, base_ref: "main" };
         assert!(create_review_worktree_with(&project, None, pull, |_, _| panic!("fetched")).is_err());
     }
 
@@ -3059,7 +3119,9 @@ mod tests {
     /// fetch from GitHub would.
     fn push_into_scratch(main: PathBuf) -> impl FnOnce(&GitInstall, &Path) -> Result<(), String> {
         move |_: &GitInstall, scratch: &Path| {
-            git(&main, &["push", "-q", scratch.to_str().unwrap(), &format!("HEAD:{}", SCRATCH_REF)]);
+            let scratch = scratch.to_str().unwrap();
+            git(&main, &["push", "-q", scratch, &format!("HEAD:{}", SCRATCH_REF)]);
+            git(&main, &["push", "-q", scratch, &format!("HEAD:{}", SCRATCH_BASE_REF)]);
             Ok(())
         }
     }
@@ -3070,17 +3132,18 @@ mod tests {
         let (f, _project, slug, head) = review_fixture("wt-review-scratch");
         let install = git_guard::git_install().expect("git");
         let repo = WorktreeGit::open(&f.main, Some(install)).expect("open");
-        let pull = PullRequestCheckout { repo: &slug, number: 9, head_oid: &head };
-        pull_through_scratch(&repo, pull, "refs/automatic/review/pr-9", push_into_scratch(f.main.clone()))
-            .expect("fetch");
-        assert_eq!(resolve_commit(&repo, "refs/automatic/review/pr-9").unwrap(), head);
+        let pull = PullRequestCheckout { repo: &slug, number: 9, head_oid: &head, base_ref: "main" };
+        let refs = ReviewRefs { head: "refs/automatic/review/pr-9/head".into(), base: review_base_ref(9) };
+        pull_through_scratch(&repo, pull, &refs, push_into_scratch(f.main.clone())).expect("fetch");
+        assert_eq!(resolve_commit(&repo, &refs.head).unwrap(), head);
+        assert_eq!(resolve_commit(&repo, &refs.base).unwrap(), head);
 
         // A head other than the one the user saw is refused before the local step.
         let seen = "1".repeat(40);
-        let moved = PullRequestCheckout { repo: &slug, number: 10, head_oid: &seen };
-        let err = pull_through_scratch(&repo, moved, "refs/automatic/review/pr-10", push_into_scratch(f.main.clone()))
-            .unwrap_err();
+        let moved = PullRequestCheckout { repo: &slug, number: 10, head_oid: &seen, base_ref: "main" };
+        let refs = ReviewRefs { head: "refs/automatic/review/pr-10/head".into(), base: review_base_ref(10) };
+        let err = pull_through_scratch(&repo, moved, &refs, push_into_scratch(f.main.clone())).unwrap_err();
         assert!(err.contains("changed after you opened it"), "{err}");
-        assert!(resolve_commit(&repo, "refs/automatic/review/pr-10").is_err());
+        assert!(resolve_commit(&repo, &refs.head).is_err());
     }
 }
