@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Workspace merge (Projects + Sessions): design mockup</title>
+  <!--
+    Static design mockup for merging the Projects and Workspace sections.
+    Decisions it shows (2026-12-12): one section labelled Workspace; the
+    front page is the project overview plus a "Needs you / Running" strip;
+    a project has a Settings | Sessions switcher; the Sessions area keeps
+    the session list as a second sidebar column; the project remembers its
+    last area. With agents off there is no switcher and no strip.
+    Not loaded by the app. Open it in a browser.
+  -->
+  <style>
+    :root {
+      --brand: #6366f1;
+      --bg-base: #232328;
+      --bg-sidebar: #18181b;
+      --bg-input: #2e2e34;
+      --text: #fafafa;
+      --muted: #a1a1aa;
+      --line: rgba(63,63,70,.5);
+      --warning: #f59e0b;
+      --success: #22c55e;
+      --danger: #ef4444;
+      --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: #0c0c0e; color: var(--text); font-family: var(--font); font-size: 13px; }
+    body { display: flex; flex-direction: column; padding: 24px; gap: 16px; }
+    button { font-family: inherit; }
+
+    /* ── Mockup controls ─────────────────────────────────────────────── */
+    .banner { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+      padding: 12px 16px; border-radius: 10px; background: #151518; border: 1px solid #2a2a30; }
+    .banner h1 { margin: 0; font-size: 14px; font-weight: 600; }
+    .banner p { margin: 4px 0 0; font-size: 12px; color: var(--muted); max-width: 720px; }
+    .controls { display: flex; gap: 12px; align-items: center; }
+    .toggle { display: inline-flex; padding: 3px; border-radius: 8px; background: var(--bg-input); border: 1px solid var(--line); }
+    .toggle button { border: 0; background: transparent; color: var(--muted); font-size: 12px; font-weight: 500;
+      padding: 6px 12px; border-radius: 6px; cursor: pointer; }
+    .toggle button.active { background: var(--bg-sidebar); color: var(--text); }
+    label.check { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); cursor: pointer; }
+
+    /* ── App shell ───────────────────────────────────────────────────── */
+    .shell { flex: 1; min-height: 600px; display: flex; flex-direction: column; border-radius: 12px; overflow: hidden;
+      border: 1px solid var(--line); background: var(--bg-base); }
+    .topnav { height: 44px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; border-bottom: 1px solid var(--line); }
+    .pill { display: inline-flex; gap: 2px; padding: 3px; border-radius: 8px; background: var(--bg-input); border: 1px solid var(--line); }
+    .pill span { font-size: 12px; padding: 5px 10px; border-radius: 6px; color: var(--muted); }
+    .pill span.on { background: var(--bg-sidebar); color: var(--text); }
+    .body { flex: 1; display: flex; min-height: 0; }
+
+    .sidebar { width: 250px; flex-shrink: 0; background: var(--bg-input); border-right: 1px solid var(--line);
+      padding: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+    .sessions-col { width: 270px; flex-shrink: 0; background: var(--bg-input); border-right: 1px solid var(--line);
+      padding: 12px; overflow-y: auto; }
+    .sessions-col[hidden] { display: none; }
+    .resize { width: 3px; background: transparent; border-right: 1px dashed rgba(99,102,241,.35); }
+
+    .nav { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 6px; color: var(--muted); font-weight: 500; cursor: pointer; }
+    .nav:hover { background: rgba(255,255,255,.04); color: var(--text); }
+    .nav.on { background: var(--bg-sidebar); color: var(--text); }
+    .label { padding: 10px 10px 4px; font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+    .group { display: flex; align-items: center; gap: 6px; padding: 6px 10px; color: var(--muted); font-weight: 600; font-size: 12px; }
+    .group .count { margin-left: auto; font-size: 11px; opacity: .6; }
+    .proj { display: flex; align-items: center; gap: 8px; padding: 5px 10px 5px 22px; border-radius: 6px; color: var(--muted); cursor: pointer; }
+    .proj:hover { background: rgba(255,255,255,.04); color: var(--text); }
+    .proj.on { background: var(--bg-sidebar); color: var(--text); }
+    .proj .dots { margin-left: auto; display: inline-flex; gap: 3px; }
+    .spacer { flex: 1; }
+
+    .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+    .dot.needs { background: var(--warning); }
+    .dot.running { background: var(--success); }
+    .dot.idle { background: #52525b; }
+    .dot.failed { background: var(--danger); }
+
+    main { flex: 1; min-width: 0; overflow-y: auto; }
+    .page { padding: 20px 24px; }
+    .page[hidden] { display: none; }
+    h2 { margin: 0 0 4px; font-size: 18px; font-weight: 600; }
+    .sub { color: var(--muted); font-size: 12px; margin-bottom: 16px; }
+    .note { margin-top: 18px; padding: 10px 12px; border: 1px dashed rgba(99,102,241,.5); border-radius: 8px;
+      color: #c7d2fe; font-size: 12px; background: rgba(99,102,241,.06); }
+
+    /* ── Front page ──────────────────────────────────────────────────── */
+    .strip { border: 1px solid var(--line); border-radius: 10px; background: var(--bg-input); margin-bottom: 18px; overflow: hidden; }
+    .strip-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line);
+      font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+    .strip-head .more { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 500; color: var(--brand); cursor: pointer; }
+    .srow { display: grid; grid-template-columns: 14px 1fr 160px 90px; gap: 10px; align-items: center; padding: 8px 12px; cursor: pointer; }
+    .srow + .srow { border-top: 1px solid rgba(63,63,70,.3); }
+    .srow:hover { background: rgba(255,255,255,.03); }
+    .srow .proj-name { color: var(--muted); font-size: 12px; }
+    .srow .age { color: var(--muted); font-size: 11px; text-align: right; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+    .card { border: 1px solid var(--line); border-radius: 10px; background: var(--bg-input); padding: 12px; display: flex; flex-direction: column; gap: 8px; cursor: pointer; }
+    .card:hover { border-color: rgba(99,102,241,.6); }
+    .card .title { font-weight: 600; display: flex; align-items: center; gap: 6px; }
+    .card .meta { color: var(--muted); font-size: 11px; }
+    .card .srow-mini { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); border-top: 1px solid rgba(63,63,70,.3); padding-top: 8px; }
+    .card .srow-mini .btn { margin-left: auto; }
+    .sync { width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
+
+    /* ── Project header + area switcher ──────────────────────────────── */
+    .phead { display: flex; align-items: center; gap: 12px; padding: 14px 24px 0; }
+    .phead h2 { margin: 0; }
+    .crumb { color: var(--muted); font-size: 12px; padding: 14px 24px 0; }
+    .crumb a { color: var(--muted); text-decoration: none; cursor: pointer; }
+    .crumb a:hover { color: var(--text); }
+    .area { display: inline-flex; padding: 3px; border-radius: 8px; background: var(--bg-input); border: 1px solid var(--line); margin-left: auto; }
+    .area button { border: 0; background: transparent; color: var(--muted); font-size: 12px; font-weight: 500; padding: 5px 14px; border-radius: 6px; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
+    .area button.active { background: var(--bg-sidebar); color: var(--text); }
+    .area[hidden] { display: none; }
+    .tabs { display: flex; gap: 2px; padding: 12px 24px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+    .tabs span { padding: 7px 10px; font-size: 12px; color: var(--muted); border-bottom: 2px solid transparent; }
+    .tabs span.on { color: var(--text); border-color: var(--brand); }
+    .controlsbar { margin-left: auto; display: flex; gap: 10px; color: var(--muted); font-size: 12px; padding-bottom: 7px; align-self: flex-end; }
+    .panel { border: 1px solid var(--line); border-radius: 10px; background: var(--bg-input); padding: 14px; margin-bottom: 12px; }
+    .panel h3 { margin: 0 0 8px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+    .kv { display: grid; grid-template-columns: 140px 1fr; gap: 6px 12px; font-size: 12px; }
+    .kv dt { color: var(--muted); }
+    .kv dd { margin: 0; }
+
+    /* ── Sessions area ───────────────────────────────────────────────── */
+    .sgroup { padding: 8px 6px 4px; font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+    .sitem { display: flex; gap: 8px; align-items: center; padding: 6px 8px; border-radius: 6px; cursor: pointer; color: var(--muted); }
+    .sitem:hover { background: rgba(255,255,255,.04); color: var(--text); }
+    .sitem.on { background: var(--bg-sidebar); color: var(--text); }
+    .sitem .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sitem .a { font-size: 10px; opacity: .7; }
+    .btn { border: 1px solid var(--line); background: var(--bg-sidebar); color: var(--text); font-size: 12px; padding: 5px 10px; border-radius: 6px; cursor: pointer; }
+    .btn.primary { background: var(--brand); border-color: var(--brand); }
+    .chat { display: flex; flex-direction: column; height: 100%; }
+    .chat-head { display: flex; align-items: center; gap: 10px; padding: 12px 24px; border-bottom: 1px solid var(--line); }
+    .rail { display: flex; gap: 6px; padding: 8px 24px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+    .chip { font-size: 11px; padding: 3px 8px; border-radius: 999px; background: var(--bg-input); border: 1px solid var(--line); color: var(--muted); cursor: pointer; }
+    .chip:hover { color: var(--text); border-color: rgba(99,102,241,.6); }
+    .msgs { flex: 1; padding: 16px 24px; display: flex; flex-direction: column; gap: 12px; }
+    .msg { max-width: 640px; padding: 10px 12px; border-radius: 10px; background: var(--bg-input); border: 1px solid var(--line); font-size: 12px; line-height: 1.5; }
+    .msg.user { align-self: flex-end; background: rgba(99,102,241,.15); border-color: rgba(99,102,241,.4); }
+    .perm { border-color: rgba(245,158,11,.6); }
+    .perm .actions { display: flex; gap: 6px; margin-top: 8px; }
+    .composer { margin: 0 24px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg-input); padding: 10px 12px; color: var(--muted); display: flex; align-items: center; gap: 10px; }
+    .composer .spacer { flex: 1; }
+  </style>
+</head>
+<body>
+  <div class="banner">
+    <div>
+      <h1>Workspace merge: Projects + Sessions</h1>
+      <p>One section called Workspace. The front page lists projects and the sessions that need you. Open a project to switch between Settings and Sessions. Click the cards, sessions and switcher to move around.</p>
+    </div>
+    <div class="controls">
+      <div class="toggle" id="viewToggle">
+        <button data-view="front" class="active">Front page</button>
+        <button data-view="settings">Project › Settings</button>
+        <button data-view="sessions">Project › Sessions</button>
+      </div>
+      <label class="check"><input type="checkbox" id="agentsOff" /> Agents off</label>
+    </div>
+  </div>
+
+  <div class="shell">
+    <div class="topnav">
+      <div class="pill"><span class="on">Workspace</span><span>Library</span><span>Discover</span><span>Tools</span></div>
+    </div>
+
+    <div class="body">
+      <!-- One project tree for both areas. Status dots come from ProjectColumn. -->
+      <aside class="sidebar">
+        <div class="nav" data-go="front" id="navOverview">▦ View All</div>
+        <div class="label">Projects</div>
+        <div class="group">▾ Automatic <span class="count">3</span></div>
+        <div class="proj" data-project="automatic-app">automatic-app <span class="dots"><span class="dot needs"></span><span class="dot running"></span></span></div>
+        <div class="proj">automatic-cli <span class="dots"><span class="dot running"></span></span></div>
+        <div class="proj">automatic-webapp</div>
+        <div class="group">▾ Aurabox <span class="count">2</span></div>
+        <div class="proj">lasso <span class="dots"><span class="dot needs"></span></span></div>
+        <div class="proj">uhura</div>
+        <div class="group">▾ Other Projects <span class="count">1</span></div>
+        <div class="proj">deep-agents-rs <span class="dots"><span class="dot failed"></span></span></div>
+        <div class="spacer"></div>
+        <div class="nav">⧉ Groups</div>
+      </aside>
+
+      <!-- Second column: shown only in a project's Sessions area (unchanged from today). -->
+      <aside class="sessions-col" id="sessionsCol" hidden>
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
+          <strong style="font-size:12px;">automatic-app</strong>
+          <button class="btn primary" style="margin-left:auto;">+ New</button>
+        </div>
+        <div class="sgroup">Needs you</div>
+        <div class="sitem on"><span class="dot needs"></span><span class="t">Merge Projects and Workspace</span><span class="a">Claude</span></div>
+        <div class="sgroup">Running</div>
+        <div class="sitem"><span class="dot running"></span><span class="t">Fix drift poll on dirty projects</span><span class="a">Codex</span></div>
+        <div class="sgroup">Recent</div>
+        <div class="sitem"><span class="dot idle"></span><span class="t">Resume removed worktree</span><span class="a">Claude</span></div>
+        <div class="sitem"><span class="dot idle"></span><span class="t">Memory tidy</span><span class="a">Claude</span></div>
+        <div class="sitem"><span class="dot idle"></span><span class="t">Shared project selection</span><span class="a">Claude</span></div>
+      </aside>
+      <div class="resize" id="resize" hidden></div>
+
+      <main>
+        <!-- ── Front page ───────────────────────────────────────────── -->
+        <section class="page" id="front">
+          <h2>Workspace</h2>
+          <div class="sub">6 projects in 2 groups</div>
+
+          <div class="strip" id="strip">
+            <div class="strip-head"><span class="dot needs"></span> Needs you · 2 <span style="opacity:.4">|</span> <span class="dot running"></span> Running · 2 <span class="more">Show all 9 recent</span></div>
+            <div class="srow" data-go="sessions"><span class="dot needs"></span><span>Merge Projects and Workspace <span style="color:var(--warning);font-size:11px;">· asks permission to edit App.tsx</span></span><span class="proj-name">automatic-app</span><span class="age">2 min</span></div>
+            <div class="srow"><span class="dot needs"></span><span>Rotate GCP pub/sub keys <span style="color:var(--warning);font-size:11px;">· asks a question</span></span><span class="proj-name">lasso</span><span class="age">14 min</span></div>
+            <div class="srow" data-go="sessions"><span class="dot running"></span><span>Fix drift poll on dirty projects</span><span class="proj-name">automatic-app</span><span class="age">running</span></div>
+            <div class="srow"><span class="dot running"></span><span>Port auto-commit to 2.0-dev</span><span class="proj-name">automatic-cli</span><span class="age">running</span></div>
+          </div>
+
+          <div class="label" style="padding-left:0">Automatic</div>
+          <div class="cards">
+            <div class="card" data-go="last">
+              <div class="title"><span class="sync"></span> automatic-app</div>
+              <div class="meta">Claude Code · Codex · Cursor · 14 skills · 9 MCP</div>
+              <div class="srow-mini" data-sessions><span class="dot needs"></span> 1 needs you <span class="dot running"></span> 1 running <button class="btn" data-go="sessions">Sessions</button></div>
+            </div>
+            <div class="card">
+              <div class="title"><span class="sync"></span> automatic-cli</div>
+              <div class="meta">Claude Code · Codex · 6 skills · 4 MCP</div>
+              <div class="srow-mini" data-sessions><span class="dot running"></span> 1 running <button class="btn">Sessions</button></div>
+            </div>
+            <div class="card">
+              <div class="title"><span class="sync" style="background:var(--warning)"></span> automatic-webapp</div>
+              <div class="meta">Claude Code · 8 skills · 3 MCP · Out of sync</div>
+              <div class="srow-mini" data-sessions><span style="opacity:.45">No sessions running</span> <button class="btn">Sessions</button></div>
+            </div>
+          </div>
+          <div class="note" id="frontNote">The strip replaces the old "All projects" session view. It lists only sessions that need you or are running. "Show all" opens a full list. Clicking a row opens that project's Sessions area with the session selected. The strip is hidden when agents are off.</div>
+        </section>
+
+        <!-- ── Project › Settings ───────────────────────────────────── -->
+        <section class="page" id="settings" hidden style="padding:0">
+          <div class="crumb"><a data-go="front">Workspace</a> › Automatic › automatic-app</div>
+          <div class="phead">
+            <h2>automatic-app</h2>
+            <div class="area" data-area>
+              <button class="active" data-go="settings">Settings</button>
+              <button data-go="sessions">Sessions <span class="dot needs"></span></button>
+            </div>
+          </div>
+          <div class="tabs">
+            <span class="on">Summary</span><span>Instructions</span><span>Rules</span><span>Skills</span><span>MCP</span><span>Agents</span><span>Commands</span><span>Hooks</span><span>Contexts</span><span>Documentation</span>
+            <div class="controlsbar"><span>Configuration</span><span>Insights</span><span>Activity</span><span>Memory</span></div>
+          </div>
+          <div class="page">
+            <div class="panel">
+              <h3>Sync</h3>
+              <dl class="kv"><dt>Status</dt><dd><span class="sync" style="display:inline-block"></span> In sync, checked 1 min ago</dd><dt>Agents</dt><dd>Claude Code, Codex CLI, Cursor</dd><dt>Folder</dt><dd>~/working/velvet-tiger/automatic/automatic-app</dd></dl>
+            </div>
+            <div class="panel">
+              <h3>Loadout</h3>
+              <dl class="kv"><dt>Skills</dt><dd>14</dd><dt>MCP servers</dt><dd>9</dd><dt>Rules</dt><dd>11</dd></dl>
+            </div>
+            <div class="note">Settings is today's project editor without its Sessions tab. The switcher replaces that tab. The dot on Sessions shows the most urgent state of this project's sessions.</div>
+          </div>
+        </section>
+
+        <!-- ── Project › Sessions ───────────────────────────────────── -->
+        <section class="page" id="sessions" hidden style="padding:0;height:100%">
+          <div class="chat">
+            <div class="crumb"><a data-go="front">Workspace</a> › Automatic › automatic-app</div>
+            <div class="phead" style="padding-bottom:10px;border-bottom:1px solid var(--line);">
+              <h2>automatic-app</h2>
+              <div class="area" data-area>
+                <button data-go="settings">Settings</button>
+                <button class="active" data-go="sessions">Sessions <span class="dot needs"></span></button>
+              </div>
+            </div>
+            <div class="chat-head">
+              <span class="dot needs"></span><strong>Merge Projects and Workspace</strong>
+              <span style="color:var(--muted);font-size:12px;">Claude Code · Opus · worktree session-9cc4</span>
+            </div>
+            <div class="rail">
+              <span class="chip" data-go="settings">Contexts · 2</span>
+              <span class="chip" data-go="settings">Memory · 64</span>
+              <span class="chip">Git · session/20261212-9cc4</span>
+              <span class="chip">Dev servers · 1</span>
+              <span class="chip" data-go="settings">Agent loadout</span>
+            </div>
+            <div class="msgs">
+              <div class="msg user">Merge Projects and Workspace together. Explore.</div>
+              <div class="msg">The split lives in the shell, the two project trees and the cross-section jumps…</div>
+              <div class="msg perm">Claude wants to edit <code>src/App.tsx</code>.
+                <div class="actions"><button class="btn primary">Allow</button><button class="btn">Allow for session</button><button class="btn">Deny</button></div>
+              </div>
+            </div>
+            <div class="composer">Message Claude… <span class="spacer"></span> <span style="font-size:11px;">Opus · high · Ask</span> <button class="btn primary">Send</button></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script>
+    // Mockup navigation only. "last" opens the project's last-used area.
+    let lastArea = "settings";
+    const views = ["front", "settings", "sessions"];
+    const agentsOff = document.getElementById("agentsOff");
+
+    function show(view) {
+      if (view === "last") view = lastArea;
+      if (agentsOff.checked && view === "sessions") view = "settings";
+      if (view !== "front") lastArea = view;
+      views.forEach((v) => { document.getElementById(v).hidden = v !== view; });
+      document.getElementById("sessionsCol").hidden = view !== "sessions";
+      document.getElementById("resize").hidden = view !== "sessions";
+      document.getElementById("navOverview").classList.toggle("on", view === "front");
+      document.querySelector('[data-project="automatic-app"]').classList.toggle("on", view !== "front");
+      document.querySelectorAll("#viewToggle button").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
+    }
+
+    function applyAgents() {
+      const off = agentsOff.checked;
+      document.getElementById("strip").hidden = off;
+      document.querySelectorAll("[data-area]").forEach((el) => { el.hidden = off; });
+      document.querySelectorAll("[data-sessions], .proj .dots").forEach((el) => { el.style.display = off ? "none" : ""; });
+      document.querySelector('#viewToggle [data-view="sessions"]').disabled = off;
+      if (off && !document.getElementById("sessions").hidden) show("settings");
+    }
+
+    document.addEventListener("click", (e) => {
+      const target = e.target.closest("[data-go], [data-view], [data-project]");
+      if (!target) return;
+      e.stopPropagation();
+      show(target.dataset.go || target.dataset.view || "last");
+    });
+    agentsOff.addEventListener("change", applyAgents);
+  </script>
+</body>
+</html>
