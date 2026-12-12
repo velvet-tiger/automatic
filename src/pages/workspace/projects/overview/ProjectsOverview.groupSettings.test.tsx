@@ -84,6 +84,11 @@ describe("ProjectsOverview Sessions | Settings switcher", () => {
     expect(onShowScopeSessions).toHaveBeenCalled();
   });
 
+  it("shows no Workspace title beside the switcher on the Workspace page", () => {
+    renderWithSwitcher(null);
+    expect(screen.queryByText("Workspace", { exact: true })).toBeNull();
+  });
+
   it("opens a group's settings page from Settings, in place of the Group Settings button", () => {
     const { onOpenGroupSettings } = renderWithSwitcher("Velvet Tiger");
     expect(screen.queryByRole("button", { name: /group settings/i })).toBeNull();
