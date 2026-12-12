@@ -43,6 +43,7 @@ const running = (over: Partial<SessionSummary>): SessionSummary => ({
   running: true,
   activity: "working",
   activitySince: null,
+  backgroundTasks: 0,
   ...over,
 });
 

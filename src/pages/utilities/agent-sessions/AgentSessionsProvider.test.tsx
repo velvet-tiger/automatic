@@ -22,6 +22,7 @@ const session = (id: string, project: string): SessionSummary => ({
   running: false,
   activity: null,
   activitySince: null,
+  backgroundTasks: 0,
 });
 
 let state: AgentSessionsState | null = null;

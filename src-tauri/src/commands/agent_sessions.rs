@@ -49,6 +49,9 @@ pub struct SessionSummary {
     activity: Option<SessionActivity>,
     /// When `activity` last changed, as RFC 3339.
     activity_since: Option<String>,
+    /// Open background tasks that are not subagents, such as shell
+    /// commands. 0 when it is not running.
+    background_tasks: usize,
 }
 
 /// Whether each supported agent CLI is installed, new enough and signed
@@ -633,6 +636,7 @@ pub async fn agent_session_list(sessions: State<'_, SessionRegistry>) -> Result<
             SessionSummary {
                 running: activity.is_some(),
                 activity: activity.as_ref().map(|a| a.state),
+                background_tasks: activity.as_ref().map_or(0, |a| a.background_tasks),
                 activity_since: activity.map(|a| a.since),
                 record,
             }

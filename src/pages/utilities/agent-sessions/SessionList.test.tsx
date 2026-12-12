@@ -36,6 +36,7 @@ const session = (over: Partial<SessionSummary>): SessionSummary => ({
   running: false,
   activity: null,
   activitySince: null,
+  backgroundTasks: 0,
   ...over,
 });
 
@@ -360,6 +361,15 @@ describe("SessionList holds", () => {
     renderList([session({ onHold: true, title: "Parked" })]);
     await screen.findByText("Parked");
     expect(screen.getByText("On hold")).toBeTruthy();
+  });
+
+  it("says a Waiting session waits on its background task, and keeps it in Waiting", async () => {
+    renderList([
+      session({ running: true, activity: "waiting", activitySince: "2026-12-07T00:00:00Z", backgroundTasks: 1 }),
+    ]);
+    await screen.findByText("Fix the build");
+    expect(screen.getByText("Waiting")).toBeTruthy();
+    expect(screen.getByText("Waiting on background task ·")).toBeTruthy();
   });
 
   it("colours the On hold heading and keeps the row free of visible On hold text", async () => {
