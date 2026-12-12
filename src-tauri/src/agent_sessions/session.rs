@@ -591,7 +591,11 @@ mod tests {
 
     /// Send one prompt with a reply over a session no CLI answers, then
     /// stop. Returns the reply and the events.
-    async fn prompt_with_reply(text: &str, attachments: Vec<Attachment>) -> (Result<(), String>, Vec<SessionEvent>) {
+    async fn prompt_with_reply(
+        protocol: ClaudeProtocol,
+        text: &str,
+        attachments: Vec<Attachment>,
+    ) -> (Result<(), String>, Vec<SessionEvent>) {
         let (ours, theirs) = duplex(64 * 1024);
         let (read, write) = split(ours);
         let (commands, receiver) = mpsc::channel(4);
@@ -603,7 +607,7 @@ mod tests {
         commands.send(SessionCommand::Stop).await.unwrap();
         let events = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&events);
-        run_session(ClaudeProtocol::new(), read, write, receiver, move |e| seen.lock().unwrap().push(e)).await;
+        run_session(protocol, read, write, receiver, move |e| seen.lock().unwrap().push(e)).await;
         drop(theirs);
         let events = events.lock().unwrap().clone();
         (answer.await.unwrap(), events)
@@ -619,8 +623,8 @@ mod tests {
     async fn a_refused_prompt_answers_the_reply_and_deletes_its_copies() {
         let dir = tempfile::tempdir().unwrap();
         let copy = copy_in(dir.path());
-        let (result, events) = prompt_with_reply("   ", vec![copy.clone()]).await;
-        assert_eq!(result, Err("The message is empty".into()));
+        let (result, events) = prompt_with_reply(ClaudeProtocol::leaving_allow_all(), "hi", vec![copy.clone()]).await;
+        assert_eq!(result, Err("Wait until Claude Code has left Allow all".into()));
         assert!(events.is_empty(), "the reply carries the error, not an event: {:?}", events);
         assert!(!copy.path.exists());
     }
@@ -629,7 +633,7 @@ mod tests {
     async fn a_taken_prompt_answers_the_reply_and_records_its_files() {
         let dir = tempfile::tempdir().unwrap();
         let copy = copy_in(dir.path());
-        let (result, events) = prompt_with_reply("hi", vec![copy.clone()]).await;
+        let (result, events) = prompt_with_reply(ClaudeProtocol::new(), "hi", vec![copy.clone()]).await;
         assert_eq!(result, Ok(()));
         assert!(copy.path.exists());
         assert_eq!(

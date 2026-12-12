@@ -777,8 +777,9 @@ pub enum PromptStatus {
 /// itself times out after 10 seconds.
 const PROMPT_REPLY_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// Send the user's message. After a switch of agent, the first message
-/// also carries the conversation so far. `attachments` are the absolute
+/// Send the user's message, which may be attached files with no text.
+/// After a switch of agent, the first message also carries the
+/// conversation so far. `attachments` are the absolute
 /// paths of files the user attached, each dropped on the window or
 /// picked with [`agent_session_pick_files`]. Each is copied into the
 /// session's attachments folder first, and the agent gets the copies.
@@ -794,7 +795,8 @@ pub async fn agent_session_prompt(
     text: String,
     attachments: Vec<String>,
 ) -> Result<PromptStatus, String> {
-    if text.trim().is_empty() {
+    // Attached files alone make a message.
+    if text.trim().is_empty() && attachments.is_empty() {
         return Err("The message is empty".into());
     }
     offered.check(&attachments)?;
