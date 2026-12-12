@@ -229,7 +229,8 @@ const PULL_FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(5 *
 ///
 /// The commit is fetched from `https://github.com/<owner>/<name>.git` as
 /// `refs/pull/<number>/head`, signed in with `auth_header` (see
-/// `core::github::fetch_auth_header`). The repository's `origin` must name
+/// `core::github::fetch_auth_header`), through a scratch repository (see
+/// [`fetch_pull_head`]). The repository's `origin` must name
 /// the same repository. The fetched commit must be `head_oid`, the one the
 /// user saw, or the worktree is refused: the pull request changed.
 ///
@@ -331,27 +332,171 @@ fn origin_repo(git: &WorktreeGit) -> Result<Option<core::github::RepoSlug>, Stri
     }
 }
 
-/// Fetch `refs/pull/<number>/head` into `temp_ref`, over HTTPS only, with
-/// hooks off and the token scoped to the fetch URL.
+/// The ref the pull request's head is fetched into in the scratch
+/// repository.
+const SCRATCH_REF: &str = "refs/automatic/pull";
+
+/// Bring the pull request's head commit into the project repository at
+/// `temp_ref`, in two steps, so the token never meets the project's config:
+///
+/// 1. Fetch `refs/pull/<number>/head` from github.com into a new bare
+///    scratch repository Automatic made, with the token. This is the only
+///    git process that sees the token, and it reads no project config.
+/// 2. Check the fetched commit is `head_oid`, then fetch that commit from
+///    the scratch repository's path into the project repository, with no
+///    token and the file transport only.
+///
+/// The scratch repository is deleted on every path.
 fn fetch_pull_head(
     git: &WorktreeGit,
     pull: PullRequestCheckout<'_>,
     auth_header: &str,
     temp_ref: &str,
 ) -> Result<(), String> {
+    pull_through_scratch(git, pull, temp_ref, |install, scratch| {
+        network_fetch(install, scratch, pull, auth_header)
+    })
+}
+
+/// [`fetch_pull_head`] with step 1 passed in as `network`, which must leave
+/// the pull request's head at [`SCRATCH_REF`] in the scratch repository.
+fn pull_through_scratch(
+    git: &WorktreeGit,
+    pull: PullRequestCheckout<'_>,
+    temp_ref: &str,
+    network: impl FnOnce(&GitInstall, &Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let oid = core::github::check_commit_id(pull.head_oid)?;
+    with_scratch_repo(git.install, |scratch| {
+        network(git.install, scratch)?;
+        let fetched = scratch_commit(git.install, scratch)?;
+        if fetched != oid {
+            return Err("The pull request changed after you opened it. Refresh and try again.".to_string());
+        }
+        local_fetch(git, scratch, &oid, temp_ref)
+    })
+}
+
+/// Run `work` with a new, empty bare repository in a temporary folder, then
+/// delete the folder, whether `work` succeeded or not.
+fn with_scratch_repo<T>(
+    install: &GitInstall,
+    work: impl FnOnce(&Path) -> Result<T, String>,
+) -> Result<T, String> {
+    // Dropping the TempDir deletes the folder, on every return path.
+    let folder = tempfile::Builder::new()
+        .prefix("automatic-pull-fetch-")
+        .tempdir()
+        .map_err(|e| format!("Cannot make a temporary folder for the fetch: {}", e))?;
+    let scratch = folder.path().join("pull.git");
+    let output = git_guard::commit_command(install, folder.path(), &RepoConfig::default())?
+        .args(["init", "--quiet", "--bare", "--template="])
+        .arg(&scratch)
+        .output()
+        .map_err(|e| format!("Cannot run git: {}", e))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git could not make a temporary repository: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    work(&scratch)
+}
+
+/// Step 1: fetch the pull request's head from github.com into the scratch
+/// repository, signed in with `auth_header`. Errors never hold the token.
+fn network_fetch(
+    install: &GitInstall,
+    scratch: &Path,
+    pull: PullRequestCheckout<'_>,
+    auth_header: &str,
+) -> Result<(), String> {
     let url = pull.repo.https_url();
     let proxy = core::github::env_https_proxy();
     let settings = core::github::fetch_settings(&url, auth_header, proxy.as_deref());
-    let mut command = git_guard::fetch_command(git.install, git.worktree, &git.config, &settings)?;
+    let config = git_guard::read_checked_repo_config(install, scratch, "fetch pull requests")?;
+    let mut command =
+        git_guard::fetch_command(install, scratch, &config, git_guard::FetchProtocol::Https, &settings)?;
     command
         .args(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", &url])
-        .arg(format!("+refs/pull/{}/head:{}", pull.number, temp_ref));
-    let output = crate::core::remote_sources::run_git_limited(&mut command, PULL_FETCH_LIMIT, "fetch", &pull.repo.full())?;
+        .arg(format!("+refs/pull/{}/head:{}", pull.number, SCRATCH_REF));
+    let output = crate::core::remote_sources::run_git_limited(&mut command, PULL_FETCH_LIMIT, "fetch", &pull.repo.full())
+        .map_err(|e| redact(&e, auth_header))?;
     if !output.status.success() {
         return Err(format!(
             "git could not fetch pull request #{} from {}: {}",
             pull.number,
             pull.repo.full(),
+            redact(String::from_utf8_lossy(&output.stderr).trim(), auth_header)
+        ));
+    }
+    Ok(())
+}
+
+/// `text` with the auth header, and the credential inside it, replaced.
+fn redact(text: &str, auth_header: &str) -> String {
+    let mut secrets: Vec<&str> = vec![auth_header.trim()];
+    if let Some((_, value)) = auth_header.split_once(':') {
+        secrets.push(value.trim());
+        if let Some(credential) = value.split_whitespace().last() {
+            secrets.push(credential);
+        }
+    }
+    let mut out = text.to_string();
+    for secret in secrets.into_iter().filter(|s| s.len() >= 8) {
+        out = out.replace(secret, "[redacted]");
+    }
+    out
+}
+
+/// The commit at [`SCRATCH_REF`] in the scratch repository.
+fn scratch_commit(install: &GitInstall, scratch: &Path) -> Result<String, String> {
+    let output = git_guard::isolated_git_command(install, scratch, &RepoConfig::default())?
+        .args(["rev-parse", "--verify", "--quiet"])
+        .arg(format!("{}^{{commit}}", SCRATCH_REF))
+        .output()
+        .map_err(|e| format!("Cannot run git: {}", e))?;
+    if !output.status.success() {
+        return Err("git fetched no commit for the pull request".to_string());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_ascii_lowercase())
+}
+
+/// The settings for step 2, the local fetch into the project repository.
+/// They hold no credential. Only the file transport is allowed, and the
+/// alternates command, which runs a program during a fetch, is off.
+fn local_fetch_settings() -> Vec<(String, String)> {
+    vec![
+        ("protocol.allow".into(), "never".into()),
+        ("protocol.file.allow".into(), "always".into()),
+        ("core.alternateRefsCommand".into(), String::new()),
+        ("core.alternateRefsPrefixes".into(), String::new()),
+        ("credential.helper".into(), String::new()),
+        ("core.askPass".into(), String::new()),
+        ("fetch.recurseSubmodules".into(), "false".into()),
+        ("submodule.recurse".into(), "false".into()),
+    ]
+}
+
+/// Step 2: fetch `oid` from the scratch repository's path into `temp_ref`
+/// in the project repository.
+fn local_fetch(git: &WorktreeGit, scratch: &Path, oid: &str, temp_ref: &str) -> Result<(), String> {
+    let mut command = git_guard::fetch_command(
+        git.install,
+        git.worktree,
+        &git.config,
+        git_guard::FetchProtocol::File,
+        &local_fetch_settings(),
+    )?;
+    command
+        .args(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules"])
+        .arg(scratch)
+        .arg(format!("+{}:{}", oid, temp_ref));
+    let output = crate::core::remote_sources::run_git_limited(&mut command, PULL_FETCH_LIMIT, "fetch", "the pull request")?;
+    if !output.status.success() {
+        return Err(format!(
+            "git could not copy the pull request's commit into {}: {}",
+            git.worktree.display(),
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
@@ -374,7 +519,7 @@ fn resolve_commit(git: &WorktreeGit, reference: &str) -> Result<String, String> 
 
 /// Delete `reference`, with hooks off. A missing ref is fine.
 fn delete_ref(git: &WorktreeGit, reference: &str) -> Result<(), String> {
-    let output = git_guard::fetch_command(git.install, git.worktree, &git.config, &[])?
+    let output = git_guard::commit_command(git.install, git.worktree, &git.config)?
         .args(["update-ref", "-d", reference])
         .output()
         .map_err(|e| format!("Cannot run git: {}", e))?;
@@ -2844,7 +2989,8 @@ mod tests {
         };
         let settings = core::github::fetch_settings("https://github.com/a/b.git", "Authorization: Basic x", None);
         let command =
-            git_guard::fetch_command(install, Path::new("/repo"), &RepoConfig::default(), &settings).expect("command");
+            git_guard::fetch_command(install, Path::new("/repo"), &RepoConfig::default(), git_guard::FetchProtocol::Https, &settings)
+                .expect("command");
         let envs: Vec<(String, Option<String>)> = command
             .get_envs()
             .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
@@ -2861,5 +3007,80 @@ mod tests {
             .collect();
         assert!(keys.contains(&"core.hooksPath".to_string()), "{keys:?}");
         assert!(keys.contains(&"http.https://github.com/a/b.git.extraHeader".to_string()), "{keys:?}");
+    }
+
+    #[test]
+    fn only_the_network_step_carries_the_token() {
+        let header = "Authorization: Basic c2VjcmV0LXRva2Vu";
+        let network = core::github::fetch_settings("https://github.com/a/b.git", header, None);
+        assert!(network.iter().any(|(_, v)| v == header));
+        let local = local_fetch_settings();
+        assert!(local.iter().all(|(k, v)| !v.contains("Authorization") && !v.contains("c2VjcmV0") && !k.contains("extraHeader")));
+        let value = |key: &str| local.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        assert_eq!(value("protocol.allow"), Some("never"));
+        assert_eq!(value("protocol.file.allow"), Some("always"));
+        assert_eq!(value("core.alternateRefsCommand"), Some(""));
+        assert_eq!(value("core.alternateRefsPrefixes"), Some(""));
+    }
+
+    #[test]
+    fn fetch_errors_never_show_the_token() {
+        let header = "Authorization: Basic c2VjcmV0LXRva2Vu";
+        let stderr = format!("fatal: unable to access: header '{header}' and value c2VjcmV0LXRva2Vu rejected");
+        let shown = redact(&stderr, header);
+        assert!(!shown.contains("c2VjcmV0LXRva2Vu"), "{shown}");
+        assert!(shown.contains("[redacted]"));
+        assert_eq!(redact("nothing secret here", header), "nothing secret here");
+    }
+
+    #[test]
+    fn the_scratch_repository_is_deleted_on_success_and_failure() {
+        let Some(install) = git_guard::git_install() else {
+            return;
+        };
+        let mut seen = None;
+        let ok = with_scratch_repo(install, |scratch| {
+            assert!(scratch.join("HEAD").is_file(), "not a bare repository");
+            seen = Some(scratch.parent().unwrap().to_path_buf());
+            Ok(1)
+        });
+        assert_eq!(ok, Ok(1));
+        assert!(!seen.take().unwrap().exists(), "the scratch folder was left after success");
+
+        let failed: Result<(), String> = with_scratch_repo(install, |scratch| {
+            seen = Some(scratch.parent().unwrap().to_path_buf());
+            Err("network down".into())
+        });
+        assert_eq!(failed, Err("network down".to_string()));
+        assert!(!seen.unwrap().exists(), "the scratch folder was left after a failure");
+    }
+
+    /// Step 1 stand-in: puts the project's HEAD at the scratch ref, as a
+    /// fetch from GitHub would.
+    fn push_into_scratch(main: PathBuf) -> impl FnOnce(&GitInstall, &Path) -> Result<(), String> {
+        move |_: &GitInstall, scratch: &Path| {
+            git(&main, &["push", "-q", scratch.to_str().unwrap(), &format!("HEAD:{}", SCRATCH_REF)]);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_local_step_brings_the_checked_commit_into_the_project() {
+        let _home = core::temp_test_home();
+        let (f, _project, slug, head) = review_fixture("wt-review-scratch");
+        let install = git_guard::git_install().expect("git");
+        let repo = WorktreeGit::open(&f.main, Some(install)).expect("open");
+        let pull = PullRequestCheckout { repo: &slug, number: 9, head_oid: &head };
+        pull_through_scratch(&repo, pull, "refs/automatic/review/pr-9", push_into_scratch(f.main.clone()))
+            .expect("fetch");
+        assert_eq!(resolve_commit(&repo, "refs/automatic/review/pr-9").unwrap(), head);
+
+        // A head other than the one the user saw is refused before the local step.
+        let seen = "1".repeat(40);
+        let moved = PullRequestCheckout { repo: &slug, number: 10, head_oid: &seen };
+        let err = pull_through_scratch(&repo, moved, "refs/automatic/review/pr-10", push_into_scratch(f.main.clone()))
+            .unwrap_err();
+        assert!(err.contains("changed after you opened it"), "{err}");
+        assert!(resolve_commit(&repo, "refs/automatic/review/pr-10").is_err());
     }
 }

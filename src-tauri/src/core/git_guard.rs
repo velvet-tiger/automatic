@@ -312,26 +312,45 @@ pub(crate) fn commit_command(
     isolated_with(git, dir, config, &extra)
 }
 
-/// [`commit_command`] for `git fetch` over HTTPS from a URL the caller
-/// chose, and for the ref updates that follow it. Hooks, signing and
-/// automatic maintenance are off, as for a commit. `GIT_ALLOW_PROTOCOL`
-/// allows HTTPS only, and no password prompt program runs. `settings` are
-/// added last, so they beat the repository's config: the caller uses them
-/// to scope credentials and TLS settings to the fetch URL.
+/// The one transport a [`fetch_command`] may use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FetchProtocol {
+    /// HTTPS, for a fetch from a server.
+    Https,
+    /// A local repository path.
+    File,
+}
+
+impl FetchProtocol {
+    fn name(self) -> &'static str {
+        match self {
+            FetchProtocol::Https => "https",
+            FetchProtocol::File => "file",
+        }
+    }
+}
+
+/// [`commit_command`] for `git fetch` over `protocol` only. Hooks, signing
+/// and automatic maintenance are off, as for a commit, and no password
+/// prompt program runs. `settings` are added last, so they beat the
+/// repository's config.
 ///
-/// The fetch reads the repository's other `http.*` settings, so callers
-/// must pin every one that could send their credentials elsewhere.
+/// git still reads the repository's other config, and some of it can run a
+/// program or send traffic elsewhere during a fetch. So a fetch that carries
+/// a credential must run in a repository Automatic made itself, never in a
+/// project's repository.
 pub(crate) fn fetch_command(
     git: &GitInstall,
     dir: &Path,
     config: &RepoConfig,
+    protocol: FetchProtocol,
     settings: &[(String, String)],
 ) -> Result<Command, String> {
     let mut extra = no_hook_settings(git, config)?;
     extra.extend(settings.iter().cloned());
     let mut command = isolated_with(git, dir, config, &extra)?;
     command
-        .env("GIT_ALLOW_PROTOCOL", "https")
+        .env("GIT_ALLOW_PROTOCOL", protocol.name())
         .env("GIT_ASKPASS", "")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env_remove("SSH_ASKPASS");
