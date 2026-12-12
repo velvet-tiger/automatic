@@ -44,11 +44,15 @@ function describe(action: NextStepAction): string {
   }
 }
 
+/** The bordered button every next-step action uses, quiet or not. */
+const ACTION_BUTTON_CLASS =
+  "shrink-0 px-2 py-0.5 rounded-md border border-border-strong/40 text-[11px] text-text-base hover:bg-surface-hover transition-colors";
+
 /**
  * The Next Step bar, under the agent's last reply when a turn ends. One
  * line: what git says about the work, then a small button for each likely
  * next step. Every button is optional and nothing runs on its own. A quiet
- * state shows as muted text with links and no close button.
+ * state shows as muted text with the same buttons and no close button.
  */
 export default function NextStepBar({
   step,
@@ -67,15 +71,15 @@ export default function NextStepBar({
 
   if (actions.quiet) {
     return (
-      <p aria-label="Next step" className="flex flex-wrap items-center gap-x-2 text-[12px] text-text-muted">
-        <span>{summary}</span>
+      <p aria-label="Next step" className="flex flex-wrap items-center gap-1.5 text-[12px] text-text-muted">
+        <span className="mr-1">{summary}</span>
         {actions.actions.map((action) => (
           <button
             key={action.id}
             type="button"
             onClick={() => onRun(action)}
             title={describe(action)}
-            className="underline underline-offset-2 decoration-border-strong hover:text-text-base transition-colors"
+            className={ACTION_BUTTON_CLASS}
           >
             {action.label}
           </button>
@@ -93,7 +97,7 @@ export default function NextStepBar({
           type="button"
           onClick={() => onRun(action)}
           title={describe(action)}
-          className="shrink-0 px-2 py-0.5 rounded-md border border-border-strong/40 text-[11px] text-text-base hover:bg-surface-hover transition-colors"
+          className={ACTION_BUTTON_CLASS}
         >
           {action.label}
         </button>
