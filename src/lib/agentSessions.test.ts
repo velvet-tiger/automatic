@@ -246,6 +246,17 @@ describe("applyEvent", () => {
     ]);
   });
 
+  it("says which orchestrator sent a message or answered a question", () => {
+    const view = replay([
+      { type: "orchestratorActed", orchestrator: "Question helper", action: "answered", requestId: "r1" },
+      { type: "orchestratorActed", orchestrator: "Question helper", action: "sent" },
+    ]);
+    expect(view.entries.map((e) => (e.kind === "notice" ? e.text : e.kind))).toEqual([
+      "Answered by Question helper",
+      "Sent by Question helper",
+    ]);
+  });
+
   it("clears the ended state when the app resumes a session after a restart", () => {
     const view = replay([{ type: "exited", code: 0 }, { type: "resumedAfterRestart" }]);
     expect(view.exited).toBe(false);

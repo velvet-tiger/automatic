@@ -19,11 +19,15 @@ import {
   startingChoice,
   switchAgent,
   setPermissionMode,
+  type SessionFeed,
+  type SessionSummary,
 } from "../../lib/agentSessions";
 import type { ProjectEditorTab } from "../../lib/contextRail";
 import { useSessionStartLayers } from "../../lib/sessionDefaultsSetting";
 import { useAgentSessions } from "./agent-sessions/AgentSessionsProvider";
+import NewOrchestrator from "./agent-sessions/NewOrchestrator";
 import NewSession from "./agent-sessions/NewSession";
+import OrchestratorView from "./agent-sessions/OrchestratorView";
 import SessionPanel from "./agent-sessions/SessionPanel";
 
 /**
@@ -68,6 +72,11 @@ export default function AgentSessions({
     clearDraft,
     setArchived,
     rename,
+    showNew,
+    orchestratorId,
+    creatingOrchestrator,
+    openOrchestrator,
+    refreshOrchestrators,
   } = useAgentSessions();
 
   const act = (action: () => Promise<void>) => {
@@ -87,6 +96,102 @@ export default function AgentSessions({
 
   const startLayers = useSessionStartLayers();
 
+  /** The chat pane for `openSession`, whose live feed is `feed`. */
+  const panelFor = (openSession: SessionSummary, feed: SessionFeed) => (
+    <SessionPanel
+      key={openSession.id}
+      session={openSession}
+      agents={agents}
+      projectName={projectName(openSession.project)}
+      projectDirectory={projectDirectory(openSession.project)}
+      onOpenProject={(tab) => onOpenSettings(openSession.project, tab)}
+      view={feed.view}
+      loading={!feed.loaded}
+      error={sessionError}
+      onSend={async (text, attachments) => {
+        setSessionError(null);
+        const refusal = compactInstructionsRefusal(feed.view.agent ?? openSession.agent, text);
+        if (refusal !== null) {
+          setSessionError(refusal);
+          return false;
+        }
+        try {
+          // `/compact` compacts the conversation, whichever agent
+          // runs. It is not sent as a message.
+          if (isCompactCommand(text, attachments.length)) {
+            if ((await compactSession(openSession.id)) === "pending") setSessionError(PROMPT_PENDING_NOTICE);
+            return true;
+          }
+          // A pending message may still arrive, so it is not offered
+          // for sending again.
+          if ((await sendPrompt(openSession.id, text, attachments)) === "pending") {
+            setSessionError(PROMPT_PENDING_NOTICE);
+          }
+          return true;
+        } catch (e: unknown) {
+          setSessionError(String(e));
+          return false;
+        }
+      }}
+      onRestartTurn={() =>
+        act(async () => {
+          if ((await restartTurn(openSession.id)) === "pending") setSessionError(PROMPT_PENDING_NOTICE);
+        })
+      }
+      onArchive={() => void setArchived(openSession.id, true)}
+      onRename={(title) => void rename(openSession.id, title)}
+      onCancel={() => act(() => cancelTurn(openSession.id))}
+      onCompact={() =>
+        act(async () => {
+          if ((await compactSession(openSession.id)) === "pending") setSessionError(PROMPT_PENDING_NOTICE);
+        })
+      }
+      onAnswer={(requestId, optionId) => act(() => respondPermission(openSession.id, requestId, optionId))}
+      onAnswerQuestion={(requestId, answers) => act(() => answerQuestion(openSession.id, requestId, answers))}
+      onSetMode={(mode) =>
+        act(async () => {
+          await setPermissionMode(openSession.id, mode);
+          // The next new chat in this project starts in this mode.
+          saveMode(openSession.project, mode);
+        })
+      }
+      onSetChoice={(choice) =>
+        act(async () => {
+          await setChoice(openSession.id, choice);
+          // The next time this model runs in this project, it starts at this effort.
+          const agent = feed.view.agent ?? openSession.agent;
+          saveModel(openSession.project, agent, choice.model);
+          saveEffort(openSession.project, agent, choice.model, choice.effort);
+        })
+      }
+      onSwitchAgent={(agent) =>
+        act(async () => {
+          // The new agent starts on the model last chosen for it in this
+          // project, as a new chat does, with that model's own effort,
+          // else on the new session defaults.
+          const choice = await listModels(agent)
+            .then((models) => startingChoice(openSession.project, agent, models, startLayers))
+            .catch((e: unknown) => {
+              console.warn(`[agent-sessions] could not list the ${agent} models`, e);
+              return DEFAULT_CHOICE;
+            });
+          await switchAgent(openSession.id, agent, choice);
+          await refreshSessions();
+        })
+      }
+      onResume={async () => {
+        setSessionError(null);
+        try {
+          await resumeSession(openSession.id);
+          await refreshSessions();
+        } catch (e: unknown) {
+          setSessionError(String(e));
+        }
+      }}
+    />
+  );
+
+
   return (
     <div className="flex flex-col h-full">
       {error && (
@@ -96,98 +201,20 @@ export default function AgentSessions({
         </div>
       )}
       <div className="flex-1 flex min-h-0">
-        {feed && openSession ? (
-          <SessionPanel
-            key={openSession.id}
-            session={openSession}
-            agents={agents}
-            projectName={projectName(openSession.project)}
-            projectDirectory={projectDirectory(openSession.project)}
-            onOpenProject={(tab) => onOpenSettings(openSession.project, tab)}
-            view={feed.view}
-            loading={!feed.loaded}
-            error={sessionError}
-            onSend={async (text, attachments) => {
-              setSessionError(null);
-              const refusal = compactInstructionsRefusal(feed.view.agent ?? openSession.agent, text);
-              if (refusal !== null) {
-                setSessionError(refusal);
-                return false;
-              }
-              try {
-                // `/compact` compacts the conversation, whichever agent
-                // runs. It is not sent as a message.
-                if (isCompactCommand(text, attachments.length)) {
-                  if ((await compactSession(openSession.id)) === "pending") setSessionError(PROMPT_PENDING_NOTICE);
-                  return true;
-                }
-                // A pending message may still arrive, so it is not offered
-                // for sending again.
-                if ((await sendPrompt(openSession.id, text, attachments)) === "pending") {
-                  setSessionError(PROMPT_PENDING_NOTICE);
-                }
-                return true;
-              } catch (e: unknown) {
-                setSessionError(String(e));
-                return false;
-              }
+        {creatingOrchestrator ? (
+          <NewOrchestrator
+            onSaved={(saved) => {
+              void refreshOrchestrators().then(() => openOrchestrator(saved.id));
             }}
-            onRestartTurn={() =>
-              act(async () => {
-                if ((await restartTurn(openSession.id)) === "pending") setSessionError(PROMPT_PENDING_NOTICE);
-              })
-            }
-            onArchive={() => void setArchived(openSession.id, true)}
-            onRename={(title) => void rename(openSession.id, title)}
-            onCancel={() => act(() => cancelTurn(openSession.id))}
-            onCompact={() =>
-              act(async () => {
-                if ((await compactSession(openSession.id)) === "pending") setSessionError(PROMPT_PENDING_NOTICE);
-              })
-            }
-            onAnswer={(requestId, optionId) => act(() => respondPermission(openSession.id, requestId, optionId))}
-            onAnswerQuestion={(requestId, answers) => act(() => answerQuestion(openSession.id, requestId, answers))}
-            onSetMode={(mode) =>
-              act(async () => {
-                await setPermissionMode(openSession.id, mode);
-                // The next new chat in this project starts in this mode.
-                saveMode(openSession.project, mode);
-              })
-            }
-            onSetChoice={(choice) =>
-              act(async () => {
-                await setChoice(openSession.id, choice);
-                // The next time this model runs in this project, it starts at this effort.
-                const agent = feed.view.agent ?? openSession.agent;
-                saveModel(openSession.project, agent, choice.model);
-                saveEffort(openSession.project, agent, choice.model, choice.effort);
-              })
-            }
-            onSwitchAgent={(agent) =>
-              act(async () => {
-                // The new agent starts on the model last chosen for it in this
-                // project, as a new chat does, with that model's own effort,
-                // else on the new session defaults.
-                const choice = await listModels(agent)
-                  .then((models) => startingChoice(openSession.project, agent, models, startLayers))
-                  .catch((e: unknown) => {
-                    console.warn(`[agent-sessions] could not list the ${agent} models`, e);
-                    return DEFAULT_CHOICE;
-                  });
-                await switchAgent(openSession.id, agent, choice);
-                await refreshSessions();
-              })
-            }
-            onResume={async () => {
-              setSessionError(null);
-              try {
-                await resumeSession(openSession.id);
-                await refreshSessions();
-              } catch (e: unknown) {
-                setSessionError(String(e));
-              }
-            }}
+            onCancel={showNew}
           />
+        ) : orchestratorId !== null ? (
+          <OrchestratorView
+            id={orchestratorId}
+            runPanel={(run) => (feed && feed.sessionId === run.id ? panelFor(run, feed) : null)}
+          />
+        ) : feed && openSession ? (
+          panelFor(openSession, feed)
         ) : newSessionBlocked !== null ? (
           <div className="flex-1 flex items-center justify-center p-8">
             <p className="max-w-sm text-center text-[13px] text-text-muted">{newSessionBlocked}</p>

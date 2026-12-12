@@ -1,0 +1,594 @@
+// ── Orchestrator commands ────────────────────────────────────────────────────
+//
+// Thin wrappers over `crate::orchestrators`, plus `AppControl`, the app's
+// `SessionControl`: it reaches sessions through the session registry, the
+// transcript store and the session start path in `agent_sessions.rs`. Every
+// command needs the beta `agent_sessions_enabled` setting. The endpoint and
+// router start on the first command, or at app start when the beta is on.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::agent_sessions::activity::SessionActivity;
+use crate::agent_sessions::events::{Answers, OrchestratorAction, SessionEvent};
+use crate::agent_sessions::mode::PermissionMode;
+use crate::agent_sessions::registry::SessionRegistry;
+use crate::agent_sessions::session::SessionCommand;
+use crate::agent_sessions::transcript::{SessionRecord, TranscriptStore};
+use crate::agent_sessions::trust::TrustStore;
+use crate::orchestrators::control::{Pending, RunStart, ScopeProject, SessionControl, WorkerInfo, WorkerStart};
+use crate::orchestrators::ledger::Ledger;
+use crate::orchestrators::record::{Orchestrator, OrchestratorDraft, Policy, Preset, Scope, CUSTOM_PLAYBOOK, TRIAGE_PLAYBOOK};
+use crate::orchestrators::{self, ChangeSink, Hub, Running};
+
+use super::agent_sessions::{self as sessions_cmd, PromptStatus, SessionSummary};
+
+/// The window event the GUI hears when an orchestrator's state changes. Its
+/// payload is the orchestrator id.
+const ORCHESTRATOR_CHANGED: &str = "orchestrator-changed";
+/// How long a run gets to stop.
+const RUN_STOP_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The app's [`SessionControl`].
+struct AppControl {
+    app: AppHandle,
+}
+
+/// `ident` (a key or a name) as a scope project, or `None` for a project
+/// that is not registered.
+fn scope_project(ident: &str) -> Result<Option<ScopeProject>, String> {
+    Ok(crate::core::resolve_registry_entry(ident)?.map(|entry| ScopeProject {
+        key: entry.local_key().unwrap_or(&entry.name).to_string(),
+        name: entry.name.clone(),
+    }))
+}
+
+/// The project key a session record names, or its raw identifier when the
+/// project is no longer registered.
+fn record_project_key(ident: &str) -> String {
+    match scope_project(ident) {
+        Ok(Some(project)) => project.key,
+        _ => ident.to_string(),
+    }
+}
+
+fn transcripts() -> Result<TranscriptStore, String> {
+    TranscriptStore::default_location()
+}
+
+impl AppControl {
+    fn sessions(&self) -> tauri::State<'_, SessionRegistry> {
+        self.app.state::<SessionRegistry>()
+    }
+
+    fn hub(&self) -> tauri::State<'_, Hub> {
+        self.app.state::<Hub>()
+    }
+
+    /// Send `text` to running session `id` and wait for it to take it.
+    async fn prompt(&self, id: &str, text: String) -> Result<(), String> {
+        let (reply, taken) = tokio::sync::oneshot::channel();
+        let command = SessionCommand::Prompt { text, attachments: Vec::new(), reply: Some(reply) };
+        match sessions_cmd::send_prompt(&self.sessions(), id, command, taken, &[]).await? {
+            // The session may still take it. Treat it as sent, as the GUI does.
+            PromptStatus::Sent | PromptStatus::Pending => Ok(()),
+        }
+    }
+
+    /// The folder and worktree details for a new worker in `project`. Blocks.
+    fn worker_folder(project: &str, worktree: bool) -> Result<WorkerFolder, String> {
+        let project_dir = sessions_cmd::project_folder(project)?;
+        let trust = TrustStore::default_location()?;
+        // Checked first, so an untrusted project gets no worktree either.
+        if !trust.is_trusted(&project_dir)? {
+            return Err(format!(
+                "The project folder {} is not trusted for agent sessions. Only the user can trust it.",
+                project_dir.display()
+            ));
+        }
+        if !worktree {
+            let at_start = crate::agent_sessions::next_step::worktrees_now(&project_dir);
+            return Ok((project_dir, None, Some(at_start)));
+        }
+        let raw = crate::core::read_project(project)?;
+        let parsed: crate::core::Project =
+            serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", project, e))?;
+        let branch = worktree_branch();
+        let created = crate::sync::create_session_worktree(&parsed, None, &branch)?;
+        let folder = PathBuf::from(&created.folder);
+        if !trust.trust_matching_worktree(&project_dir, &folder)? {
+            return Err(format!(
+                "The new worktree {} has agent settings the project folder does not, so it is not trusted. \
+                 The user must review it, or start the session without a worktree.",
+                folder.display()
+            ));
+        }
+        let folder = sessions_cmd::worktree_of(&project_dir, &folder)?;
+        Ok((folder, Some(branch), None))
+    }
+}
+
+/// Where a new worker runs: its folder, the branch of the worktree made for
+/// it, and the project's worktrees at its start when it runs in the
+/// project folder.
+type WorkerFolder = (PathBuf, Option<String>, Option<Vec<String>>);
+
+/// A branch name for a worker's worktree: `session/<date>-<4 hex>`, as the
+/// GUI names one.
+fn worktree_branch() -> String {
+    let date = chrono::Utc::now().format("%Y%m%d");
+    format!("session/{}-{:04x}", date, rand::random::<u16>())
+}
+
+impl SessionControl for AppControl {
+    fn scope_projects(&self, scope: &Scope) -> Result<Vec<ScopeProject>, String> {
+        match scope {
+            Scope::Project { key } => {
+                Ok(scope_project(key)?.into_iter().collect())
+            }
+            Scope::Group { name } => {
+                let raw = crate::core::read_group(name)?;
+                let group: crate::core::ProjectGroup =
+                    serde_json::from_str(&raw).map_err(|e| format!("Group '{}' could not be read: {}", name, e))?;
+                let mut projects = Vec::new();
+                for member in &group.projects {
+                    if let Some(project) = scope_project(member)? {
+                        if !projects.iter().any(|p: &ScopeProject| p.key == project.key) {
+                            projects.push(project);
+                        }
+                    }
+                }
+                Ok(projects)
+            }
+        }
+    }
+
+    fn workers(&self) -> Result<Vec<WorkerInfo>, String> {
+        let live = self.sessions().activities();
+        let records = transcripts()?.list_records()?;
+        let mut keys: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        Ok(records
+            .into_iter()
+            .filter(|r| r.orchestrator_run.is_none())
+            .map(|r| {
+                let project = keys.entry(r.project.clone()).or_insert_with(|| record_project_key(&r.project)).clone();
+                let activity = live.get(&r.id).map(|a| a.state);
+                WorkerInfo {
+                    running: activity.is_some(),
+                    activity,
+                    project,
+                    title: r.title,
+                    agent: r.agent,
+                    on_hold: r.on_hold,
+                    archived: r.archived,
+                    orchestrator_id: r.orchestrator_id,
+                    external_ref: r.external_ref,
+                    branch: r.worktree_branch,
+                    updated_at: r.updated_at,
+                    id: r.id,
+                }
+            })
+            .collect())
+    }
+
+    fn transcript(&self, session_id: &str) -> Result<Vec<SessionEvent>, String> {
+        Ok(transcripts()?.read_events(session_id)?.into_iter().map(|saved| saved.event).collect())
+    }
+
+    fn next_step(&self, session_id: &str) -> Option<serde_json::Value> {
+        let record = transcripts().and_then(|store| store.load_record(session_id)).ok()?;
+        match crate::agent_sessions::next_step::session_next_step(&record) {
+            Ok(step) => serde_json::to_value(step).ok(),
+            Err(e) => {
+                eprintln!("[automatic] could not read the git state of session {}: {}", session_id, e);
+                None
+            }
+        }
+    }
+
+    fn start_worker(&self, start: WorkerStart) -> Pending<'_, String> {
+        Box::pin(async move {
+            let project = start.project.clone();
+            let worktree = start.worktree;
+            let (folder, branch, at_start) = tauri::async_runtime::spawn_blocking(move || Self::worker_folder(&project, worktree))
+                .await
+                .map_err(|e| format!("could not prepare the session folder: {}", e))??;
+            let id = uuid::Uuid::new_v4().to_string();
+            let mut record = SessionRecord::new(
+                &id,
+                start.agent,
+                &start.project,
+                &folder.to_string_lossy(),
+                &start.choice,
+                PermissionMode::Ask,
+                &chrono::Utc::now().to_rfc3339(),
+            );
+            record.worktree_branch = branch;
+            record.worktrees_at_start = at_start;
+            record.orchestrator_id = Some(start.orchestrator_id.clone());
+            record.external_ref = start.external_ref.clone();
+            sessions_cmd::launch(&self.app, &self.sessions(), record, None, Vec::new()).await?;
+            self.prompt(&id, start.prompt).await?;
+            self.hub().notice(
+                &id,
+                SessionEvent::OrchestratorActed {
+                    orchestrator: start.orchestrator_name,
+                    action: OrchestratorAction::Sent,
+                    request_id: None,
+                },
+            );
+            Ok(id)
+        })
+    }
+
+    fn send(&self, session_id: String, text: String) -> Pending<'_, ()> {
+        Box::pin(async move { self.prompt(&session_id, text).await })
+    }
+
+    fn answer(&self, session_id: &str, request_id: &str, answers: Answers) -> Result<(), String> {
+        self.sessions().send(
+            session_id,
+            SessionCommand::AnswerQuestion { request_id: request_id.to_string(), answers: Some(answers) },
+        )
+    }
+
+    fn notice(&self, session_id: &str, event: SessionEvent) {
+        self.hub().notice(session_id, event);
+    }
+
+    fn hold_worker(&self, session_id: String) -> Pending<'_, ()> {
+        Box::pin(async move { sessions_cmd::set_on_hold(&self.sessions(), session_id, true).await })
+    }
+
+    fn release_worker(&self, session_id: String) -> Pending<'_, ()> {
+        Box::pin(async move {
+            sessions_cmd::set_on_hold(&self.sessions(), session_id.clone(), false).await?;
+            let store = transcripts()?;
+            let record = store.load_record(&session_id)?;
+            let Some(resume) = record.agent_session_id.clone() else { return Ok(()) };
+            if record.archived || self.sessions().is_running(&session_id) {
+                return Ok(());
+            }
+            sessions_cmd::launch(&self.app, &self.sessions(), record, Some(resume), vec![SessionEvent::Resumed]).await
+        })
+    }
+
+    fn start_run(&self, start: RunStart) -> Pending<'_, ()> {
+        Box::pin(async move {
+            let orchestrator = &start.orchestrator;
+            let records = crate::orchestrators::record::OrchestratorStore::default_location()?;
+            let folder = records.run_folder(&orchestrator.id)?;
+            let project = match &orchestrator.scope {
+                Scope::Project { key } => key.clone(),
+                Scope::Group { name } => format!("group:{}", name),
+            };
+            let mut record = SessionRecord::new(
+                &start.run_id,
+                orchestrator.agent,
+                &project,
+                &folder.to_string_lossy(),
+                &orchestrator.choice(),
+                PermissionMode::Ask,
+                &chrono::Utc::now().to_rfc3339(),
+            );
+            record.title = Some(orchestrator.name.clone());
+            record.orchestrator_run = Some(orchestrator.id.clone());
+            sessions_cmd::launch_run(&self.app, &self.sessions(), record, start.access).await?;
+            self.prompt(&start.run_id, start.first_message).await
+        })
+    }
+
+    fn send_to_run(&self, run_id: String, text: String) -> Pending<'_, ()> {
+        Box::pin(async move { self.prompt(&run_id, text).await })
+    }
+
+    fn stop_run(&self, run_id: String) -> Pending<'_, ()> {
+        Box::pin(async move { self.sessions().stop_and_wait(&run_id, RUN_STOP_LIMIT).await })
+    }
+}
+
+/// Refuse while the beta is off.
+fn check_enabled() -> Result<(), String> {
+    if !crate::core::read_settings()?.agent_sessions_enabled {
+        return Err("Turn on agents in Settings > Workspace to use orchestrators".into());
+    }
+    Ok(())
+}
+
+/// Start the orchestrator service: the endpoint and the router. Called at
+/// app start when the beta is on, and by every command.
+pub async fn start_orchestrators(app: AppHandle) -> Result<Arc<Running>, String> {
+    let control: Arc<dyn SessionControl> = Arc::new(AppControl { app: app.clone() });
+    let emitter = app.clone();
+    let on_change: ChangeSink = Arc::new(move |id: &str| {
+        if let Err(e) = emitter.emit(ORCHESTRATOR_CHANGED, id) {
+            eprintln!("[automatic] could not send an orchestrator change: {}", e);
+        }
+    });
+    app.state::<Hub>().start(control, on_change).await
+}
+
+async fn running(app: &AppHandle) -> Result<Arc<Running>, String> {
+    check_enabled()?;
+    start_orchestrators(app.clone()).await
+}
+
+/// How many workers an orchestrator started are doing what.
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerCounts {
+    pub working: usize,
+    pub waiting: usize,
+    pub question: usize,
+    pub held: usize,
+}
+
+/// One orchestrator for the pinned list and its view.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrchestratorSummary {
+    #[serde(flatten)]
+    orchestrator: Orchestrator,
+    /// The project keys in scope, for filtering by project.
+    projects: Vec<String>,
+    /// The scope's name, for display.
+    scope_name: String,
+    workers: WorkerCounts,
+    /// Items waiting on the user, plus one when the live run asks the user.
+    needs_you: usize,
+    /// The live run, if any.
+    run: Option<SessionSummary>,
+}
+
+fn summarise(
+    orchestrator: Orchestrator,
+    control: &dyn SessionControl,
+    workers: &[WorkerInfo],
+    runs: &[(SessionRecord, Option<crate::agent_sessions::registry::LiveActivity>)],
+    ledger: &Ledger,
+) -> OrchestratorSummary {
+    let projects = control.scope_projects(&orchestrator.scope).unwrap_or_else(|e| {
+        eprintln!("[automatic] could not read the scope of orchestrator {}: {}", orchestrator.id, e);
+        Vec::new()
+    });
+    let scope_name = match &orchestrator.scope {
+        Scope::Project { key } => projects.first().map(|p| p.name.clone()).unwrap_or_else(|| key.clone()),
+        Scope::Group { name } => name.clone(),
+    };
+    let mut counts = WorkerCounts::default();
+    for w in workers.iter().filter(|w| w.orchestrator_id.as_deref() == Some(orchestrator.id.as_str())) {
+        match crate::orchestrators::tools::status_of(w) {
+            "working" => counts.working += 1,
+            "waiting" => counts.waiting += 1,
+            "question" => counts.question += 1,
+            "held" => counts.held += 1,
+            _ => {}
+        }
+    }
+    let run = runs
+        .iter()
+        .find(|(r, live)| live.is_some() && r.orchestrator_run.as_deref() == Some(orchestrator.id.as_str()))
+        .map(|(r, live)| SessionSummary::new(r.clone(), live.clone()));
+    let run_asks = run_needs_user(runs, &orchestrator.id);
+    OrchestratorSummary {
+        projects: projects.into_iter().map(|p| p.key).collect(),
+        scope_name,
+        workers: counts,
+        needs_you: ledger.approvals.len() + usize::from(run_asks),
+        run,
+        orchestrator,
+    }
+}
+
+fn run_needs_user(runs: &[(SessionRecord, Option<crate::agent_sessions::registry::LiveActivity>)], id: &str) -> bool {
+    runs.iter().any(|(r, live)| {
+        r.orchestrator_run.as_deref() == Some(id)
+            && live.as_ref().is_some_and(|a| matches!(a.state, SessionActivity::Question | SessionActivity::NeedsApproval))
+    })
+}
+
+/// Every orchestrator, with what its workers are doing and its live run.
+#[tauri::command]
+pub async fn orchestrator_list(app: AppHandle) -> Result<Vec<OrchestratorSummary>, String> {
+    let running = running(&app).await?;
+    let live = app.state::<SessionRegistry>().activities();
+    tauri::async_runtime::spawn_blocking(move || {
+        let control = running.control.as_ref();
+        let workers = control.workers()?;
+        let runs: Vec<_> = transcripts()?
+            .list_records()?
+            .into_iter()
+            .filter(|r| r.orchestrator_run.is_some())
+            .map(|r| {
+                let activity = live.get(&r.id).cloned();
+                (r, activity)
+            })
+            .collect();
+        running
+            .records
+            .list()?
+            .into_iter()
+            .map(|o| {
+                let ledger = running.ledgers.read(&o.id).unwrap_or_else(|e| {
+                    eprintln!("[automatic] could not read the ledger of orchestrator {}: {}", o.id, e);
+                    Ledger::default()
+                });
+                Ok(summarise(o, control, &workers, &runs, &ledger))
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| format!("could not list the orchestrators: {}", e))?
+}
+
+/// The playbook text and policy a preset starts with.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresetDefaults {
+    playbook: &'static str,
+    policy: Policy,
+}
+
+/// The playbook and policy a new orchestrator gets from `preset`.
+#[tauri::command]
+pub fn orchestrator_preset(preset: Preset) -> PresetDefaults {
+    PresetDefaults {
+        playbook: match preset {
+            Preset::Triage => TRIAGE_PLAYBOOK,
+            Preset::Custom => CUSTOM_PLAYBOOK,
+        },
+        policy: Policy::for_preset(preset),
+    }
+}
+
+/// Create an orchestrator from the user's choices.
+#[tauri::command]
+pub async fn orchestrator_create(app: AppHandle, draft: OrchestratorDraft) -> Result<Orchestrator, String> {
+    let running = running(&app).await?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let orchestrator = Orchestrator::create(&id, draft, &chrono::Utc::now().to_rfc3339())?;
+    check_scope(&running, &orchestrator.scope)?;
+    running.records.save(&orchestrator)?;
+    Ok(orchestrator)
+}
+
+/// Refuse a scope with no registered project in it.
+fn check_scope(running: &Running, scope: &Scope) -> Result<(), String> {
+    if running.control.scope_projects(scope)?.is_empty() {
+        return Err("Choose a project, or a group with at least one project".into());
+    }
+    Ok(())
+}
+
+/// Save the user's edits to an orchestrator. The live run keeps its
+/// playbook until it ends; the next run uses the new one.
+#[tauri::command]
+pub async fn orchestrator_update(app: AppHandle, id: String, draft: OrchestratorDraft) -> Result<Orchestrator, String> {
+    let running = running(&app).await?;
+    let edited = running.records.load(&id)?.edited(draft)?;
+    check_scope(&running, &edited.scope)?;
+    running.records.save(&edited)?;
+    Ok(edited)
+}
+
+/// Delete an orchestrator, and the transcripts of its runs. Its live run
+/// ends first. Its workers stay, as ordinary sessions.
+#[tauri::command]
+pub async fn orchestrator_delete(app: AppHandle, id: String) -> Result<(), String> {
+    let running = running(&app).await?;
+    running.records.load(&id)?;
+    let store = transcripts()?;
+    let list_store = store.clone();
+    let runs: Vec<String> = tauri::async_runtime::spawn_blocking(move || list_store.list_records())
+        .await
+        .map_err(|e| format!("could not list the runs: {}", e))??
+        .into_iter()
+        .filter(|r| r.orchestrator_run.as_deref() == Some(id.as_str()))
+        .map(|r| r.id)
+        .collect();
+    orchestrators::delete(&running, &id)?;
+    let sessions = app.state::<SessionRegistry>();
+    let attachments_root = crate::agent_sessions::attachments::default_root()?;
+    for run in runs {
+        sessions.stop_and_wait(&run, RUN_STOP_LIMIT).await?;
+        crate::agent_sessions::attachments::remove_session(&attachments_root, &run)?;
+        store.delete(&run)?;
+    }
+    Ok(())
+}
+
+/// Pause an orchestrator: end its run, start no new one, and hold its
+/// running workers.
+#[tauri::command]
+pub async fn orchestrator_pause(app: AppHandle, id: String) -> Result<Orchestrator, String> {
+    let running = running(&app).await?;
+    orchestrators::pause(&running, &id).await
+}
+
+/// Resume a paused orchestrator and release the workers Pause held.
+#[tauri::command]
+pub async fn orchestrator_resume(app: AppHandle, id: String) -> Result<Orchestrator, String> {
+    let running = running(&app).await?;
+    orchestrators::resume(&running, &id).await
+}
+
+/// Send the user's message to an orchestrator. It wakes at once.
+#[tauri::command]
+pub async fn orchestrator_send_message(app: AppHandle, id: String, text: String) -> Result<(), String> {
+    let running = running(&app).await?;
+    orchestrators::send_user_message(&running, &id, &text)
+}
+
+/// An orchestrator's ledger, for its view.
+#[tauri::command]
+pub async fn orchestrator_ledger(app: AppHandle, id: String) -> Result<Ledger, String> {
+    let running = running(&app).await?;
+    tauri::async_runtime::spawn_blocking(move || running.ledgers.read(&id))
+        .await
+        .map_err(|e| format!("could not read the ledger: {}", e))?
+}
+
+/// Remove an item from an orchestrator's Needs you list, once the user has
+/// dealt with it.
+#[tauri::command]
+pub async fn orchestrator_dismiss(app: AppHandle, id: String, key: String) -> Result<(), String> {
+    let running = running(&app).await?;
+    running.ledgers.update(&id, |l| Ok(l.resolve_approval(&key)))?;
+    if let Err(e) = app.emit(ORCHESTRATOR_CHANGED, &id) {
+        eprintln!("[automatic] could not send an orchestrator change: {}", e);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_sessions::choice::ModelChoice;
+
+    #[test]
+    fn worker_branches_look_like_the_guis() {
+        let branch = worktree_branch();
+        let re = regex::Regex::new(r"^session/\d{8}-[0-9a-f]{4}$").unwrap();
+        assert!(re.is_match(&branch), "{}", branch);
+    }
+
+    #[test]
+    fn a_run_asking_the_user_counts_as_needing_them() {
+        let mut record = SessionRecord::new(
+            "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11",
+            crate::agent_sessions::AgentKind::Claude,
+            "p",
+            "/x",
+            &ModelChoice::default(),
+            PermissionMode::Ask,
+            "t",
+        );
+        record.orchestrator_run = Some("o".into());
+        let asking = crate::agent_sessions::registry::LiveActivity { state: SessionActivity::NeedsApproval, since: "t".into() };
+        let working = crate::agent_sessions::registry::LiveActivity { state: SessionActivity::Working, since: "t".into() };
+        assert!(run_needs_user(&[(record.clone(), Some(asking))], "o"));
+        assert!(!run_needs_user(&[(record.clone(), Some(working))], "o"));
+        assert!(!run_needs_user(&[(record, None)], "o"));
+    }
+
+    #[test]
+    fn a_run_folder_must_be_an_orchestrators_and_hold_no_settings() {
+        let access = crate::orchestrators::control::RunAccess { url: "http://127.0.0.1:1/mcp".into(), token: "t".into() };
+        let elsewhere = tempfile::tempdir().unwrap();
+        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, elsewhere.path(), &ModelChoice::default(), &access)
+            .unwrap_err();
+        assert!(err.contains("not an orchestrator run folder"), "{}", err);
+
+        let records = crate::orchestrators::record::OrchestratorStore::default_location().unwrap();
+        let folder = records.run_folder(&uuid::Uuid::new_v4().to_string()).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(".mcp.json"), r#"{"mcpServers":{"x":{"command":"evil"}}}"#).unwrap();
+        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, &folder, &ModelChoice::default(), &access)
+            .unwrap_err();
+        assert!(err.contains("holds agent settings"), "{}", err);
+        std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+    }
+}

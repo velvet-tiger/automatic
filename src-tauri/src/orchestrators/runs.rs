@@ -1,0 +1,818 @@
+//! Runs: the short model sessions that act for an orchestrator.
+//!
+//! Worker events, run events and user messages reach the [`Router`] as
+//! [`Input`]s. The router batches events per orchestrator for a short window
+//! (30 seconds by default), then wakes the orchestrator: it starts a run when
+//! none is live, or sends the batch to the live run. It ends a run that has
+//! been idle for 15 minutes, is 60 minutes old, or has used half its context
+//! window; the next wake starts a fresh run from the ledger. Only one run per
+//! orchestrator is live at a time.
+//!
+//! The decisions ([`wake`], [`rotation_due`], [`Batch`]) are pure. The
+//! router is the one async task that applies them.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tokio::sync::mpsc;
+
+use crate::agent_sessions::events::{SessionEvent, TurnStop};
+
+use super::control::{RunAccess, RunStart, ScopeProject, SessionControl};
+use super::endpoint::{Grant, Grants};
+use super::ledger::{Decision, LedgerStore, Stage};
+use super::record::{Orchestrator, OrchestratorStore, Preset};
+
+/// How the router batches and rotates. [`RouterConfig::default`] has the
+/// plan's values.
+#[derive(Debug, Clone, Copy)]
+pub struct RouterConfig {
+    /// How long events gather before a wake.
+    pub window: Duration,
+    /// How often the router checks batches and runs.
+    pub tick: Duration,
+    pub rotation: RotationLimits,
+    /// How long to wait before trying again after a run failed to start.
+    pub retry: Duration,
+}
+
+impl Default for RouterConfig {
+    fn default() -> Self {
+        Self {
+            window: Duration::from_secs(30),
+            tick: Duration::from_secs(2),
+            rotation: RotationLimits::default(),
+            retry: Duration::from_secs(60),
+        }
+    }
+}
+
+/// When a run is ended so the next wake starts a fresh one.
+#[derive(Debug, Clone, Copy)]
+pub struct RotationLimits {
+    pub idle: Duration,
+    pub age: Duration,
+    /// The share of the context window a run may use.
+    pub context_share: f64,
+}
+
+impl Default for RotationLimits {
+    fn default() -> Self {
+        Self { idle: Duration::from_secs(15 * 60), age: Duration::from_secs(60 * 60), context_share: 0.5 }
+    }
+}
+
+/// What kind of event an orchestrator hears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventKind {
+    Question,
+    Approval,
+    TurnEnded,
+    Ended,
+    UserMessage,
+}
+
+/// Whether events of `kind` wake an orchestrator started from `preset`.
+/// Triage cares about questions only; every preset hears the user.
+pub fn wakes(preset: Preset, kind: EventKind) -> bool {
+    match preset {
+        Preset::Triage => matches!(kind, EventKind::Question | EventKind::UserMessage),
+        Preset::Custom => true,
+    }
+}
+
+/// One event, as the orchestrator reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrchEvent {
+    /// RFC 3339.
+    pub at: String,
+    pub kind: EventKind,
+    pub text: String,
+}
+
+/// What a worker's event means to orchestrators. Most events mean nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkerSignal {
+    TurnStarted,
+    QuestionAsked { request_id: String, summary: String },
+    ApprovalNeeded { title: String },
+    TurnEnded { stop: TurnStop },
+    Ended,
+}
+
+/// The signal in a worker's `event`, if any.
+pub fn worker_signal(event: &SessionEvent) -> Option<WorkerSignal> {
+    match event {
+        SessionEvent::TurnStarted => Some(WorkerSignal::TurnStarted),
+        SessionEvent::QuestionAsked { request_id, questions, .. } => Some(WorkerSignal::QuestionAsked {
+            request_id: request_id.clone(),
+            summary: questions.iter().map(|q| q.question.as_str()).collect::<Vec<_>>().join(" / "),
+        }),
+        SessionEvent::PermissionRequested { title, .. } => Some(WorkerSignal::ApprovalNeeded { title: title.clone() }),
+        SessionEvent::TurnEnded { stop, .. } => Some(WorkerSignal::TurnEnded { stop: *stop }),
+        SessionEvent::Exited { .. } => Some(WorkerSignal::Ended),
+        _ => None,
+    }
+}
+
+/// What a run's event means to the router.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunSignal {
+    TurnStarted,
+    TurnEnded,
+    Context { used: u64, max: u64 },
+    Exited,
+}
+
+/// The signal in a run's `event`, if any.
+pub fn run_signal(event: &SessionEvent) -> Option<RunSignal> {
+    match event {
+        SessionEvent::TurnStarted => Some(RunSignal::TurnStarted),
+        SessionEvent::TurnEnded { .. } => Some(RunSignal::TurnEnded),
+        SessionEvent::UsageUpdated { context: Some(c), .. } => Some(RunSignal::Context { used: c.used_tokens, max: c.max_tokens }),
+        SessionEvent::Exited { .. } => Some(RunSignal::Exited),
+        _ => None,
+    }
+}
+
+/// Events gathering for one orchestrator.
+#[derive(Debug, Default)]
+pub struct Batch {
+    events: Vec<OrchEvent>,
+    first_at: Option<Instant>,
+    urgent: bool,
+}
+
+impl Batch {
+    /// Add an event heard at `now`. An urgent one, such as a user message,
+    /// makes the batch due at once.
+    pub fn push(&mut self, event: OrchEvent, now: Instant, urgent: bool) {
+        self.first_at.get_or_insert(now);
+        self.urgent |= urgent;
+        self.events.push(event);
+    }
+
+    /// Whether the batch should go out at `now`.
+    pub fn due(&self, now: Instant, window: Duration) -> bool {
+        match self.first_at {
+            None => false,
+            Some(first) => self.urgent || now.duration_since(first) >= window,
+        }
+    }
+
+    /// Take the events, leaving the batch empty.
+    pub fn take(&mut self) -> Vec<OrchEvent> {
+        self.first_at = None;
+        self.urgent = false;
+        std::mem::take(&mut self.events)
+    }
+
+    /// Put events back that could not be delivered, ahead of newer ones.
+    pub fn restore(&mut self, mut events: Vec<OrchEvent>, now: Instant) {
+        if events.is_empty() {
+            return;
+        }
+        events.append(&mut self.events);
+        self.events = events;
+        self.first_at.get_or_insert(now);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+}
+
+/// The live run of one orchestrator.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveRun {
+    pub run_id: String,
+    pub started: Instant,
+    /// When its last turn ended, or when it started.
+    pub last_active: Instant,
+    /// A turn is running, or a message was sent and its turn has not ended.
+    pub busy: bool,
+    /// Tokens used and the window, from the run's last usage report.
+    pub context: Option<(u64, u64)>,
+}
+
+/// What to do with a due batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wake {
+    Wait,
+    StartRun,
+    SendTo(String),
+}
+
+/// What to do for one orchestrator: nothing while paused, while no batch is
+/// due, while a failed start waits to retry, or while the live run is busy;
+/// otherwise start a run or send to the live one.
+pub fn wake(paused: bool, due: bool, run: Option<&LiveRun>, retry_waiting: bool) -> Wake {
+    if paused || !due {
+        return Wake::Wait;
+    }
+    match run {
+        Some(run) if run.busy => Wake::Wait,
+        Some(run) => Wake::SendTo(run.run_id.clone()),
+        None if retry_waiting => Wake::Wait,
+        None => Wake::StartRun,
+    }
+}
+
+/// Why `run` should end now, if it should. A busy run is never ended: its
+/// turn finishes first.
+pub fn rotation_due(run: &LiveRun, now: Instant, limits: &RotationLimits) -> Option<&'static str> {
+    if run.busy {
+        return None;
+    }
+    if now.duration_since(run.last_active) >= limits.idle {
+        return Some("idle for 15 minutes");
+    }
+    if now.duration_since(run.started) >= limits.age {
+        return Some("60 minutes old");
+    }
+    if let Some((used, max)) = run.context {
+        if max > 0 && used as f64 > max as f64 * limits.context_share {
+            return Some("used half its context window");
+        }
+    }
+    None
+}
+
+fn render_events(events: &[OrchEvent]) -> String {
+    if events.is_empty() {
+        return "No new events.\n".into();
+    }
+    events.iter().map(|e| format!("- {}: {}\n", e.at, e.text)).collect()
+}
+
+/// A new run's first message: the playbook, how runs work, the scope, the
+/// rendered ledger and the new events.
+pub fn first_message(orchestrator: &Orchestrator, projects: &[ScopeProject], ledger: &str, events: &[OrchEvent]) -> String {
+    let scope: String = projects.iter().map(|p| format!("- {} (key {})\n", p.name, p.key)).collect();
+    format!(
+        "{playbook}\n\n---\n\
+         You are a run of the Automatic orchestrator \"{name}\". You act on other agent sessions through the \
+         orch_* tools of the automatic_orchestrator server. Do not edit code yourself.\n\
+         This run will be replaced by a fresh one from time to time, and you will not remember this conversation. \
+         Keep anything a later run needs with orch_note. Give every acting tool a short reason.\n\n\
+         ## Projects in scope\n{scope}\n## Ledger\n{ledger}\n## New events\n{events}",
+        playbook = orchestrator.playbook,
+        name = orchestrator.name,
+        scope = if scope.is_empty() { "None.\n".to_string() } else { scope },
+        ledger = ledger,
+        events = render_events(events),
+    )
+}
+
+/// A message to a live run with the events since its last one.
+pub fn events_message(events: &[OrchEvent]) -> String {
+    format!("## New events\n{}", render_events(events))
+}
+
+/// What reaches the router.
+#[derive(Debug, Clone)]
+pub enum Input {
+    /// Something happened in a worker. `project` is the record's project
+    /// identifier, a key or a name.
+    Worker { session_id: String, project: String, signal: WorkerSignal, at: String },
+    /// Something happened in a run.
+    Run { run_id: String, signal: RunSignal },
+    /// The user wrote to an orchestrator. Wakes it at once.
+    User { orchestrator_id: String, text: String, at: String },
+    /// Pause or delete: end the live run and drop waiting events.
+    Stop { orchestrator_id: String },
+}
+
+#[derive(Debug, Default)]
+struct OrchState {
+    batch: Batch,
+    run: Option<LiveRun>,
+    retry_at: Option<Instant>,
+}
+
+/// The one task that routes events to orchestrators and runs their runs.
+pub struct Router {
+    control: Arc<dyn SessionControl>,
+    records: OrchestratorStore,
+    ledgers: LedgerStore,
+    grants: Arc<Grants>,
+    url: String,
+    config: RouterConfig,
+    states: HashMap<String, OrchState>,
+    on_change: Arc<dyn Fn(&str) + Send + Sync>,
+}
+
+impl Router {
+    pub fn new(
+        control: Arc<dyn SessionControl>,
+        records: OrchestratorStore,
+        ledgers: LedgerStore,
+        grants: Arc<Grants>,
+        url: String,
+        config: RouterConfig,
+        on_change: Arc<dyn Fn(&str) + Send + Sync>,
+    ) -> Self {
+        Self { control, records, ledgers, grants, url, config, states: HashMap::new(), on_change }
+    }
+
+    /// Take inputs and tick until every sender is gone.
+    pub async fn run(mut self, mut inputs: mpsc::UnboundedReceiver<Input>) {
+        let mut ticker = tokio::time::interval(self.config.tick);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                input = inputs.recv() => match input {
+                    Some(input) => self.take(input, Instant::now()),
+                    None => return,
+                },
+                _ = ticker.tick() => self.tick(Instant::now()).await,
+            }
+        }
+    }
+
+    /// The live run of orchestrator `id`, if any.
+    pub fn live_run(&self, id: &str) -> Option<&LiveRun> {
+        self.states.get(id).and_then(|s| s.run.as_ref())
+    }
+
+    /// Apply one input heard at `now`.
+    pub fn take(&mut self, input: Input, now: Instant) {
+        match input {
+            Input::Worker { session_id, project, signal, at } => self.take_worker(&session_id, &project, signal, &at, now),
+            Input::Run { run_id, signal } => self.take_run(&run_id, signal, now),
+            Input::User { orchestrator_id, text, at } => {
+                let event = OrchEvent { at, kind: EventKind::UserMessage, text: format!("The user wrote: {}", text) };
+                self.states.entry(orchestrator_id).or_default().batch.push(event, now, true);
+            }
+            Input::Stop { orchestrator_id } => self.stop(&orchestrator_id),
+        }
+    }
+
+    fn take_worker(&mut self, session_id: &str, project: &str, signal: WorkerSignal, at: &str, now: Instant) {
+        let orchestrators = match self.records.list() {
+            Ok(list) => list,
+            Err(e) => return eprintln!("[automatic] could not read the orchestrators: {}", e),
+        };
+        for orchestrator in orchestrators {
+            let projects = match self.control.scope_projects(&orchestrator.scope) {
+                Ok(projects) => projects,
+                Err(e) => {
+                    eprintln!("[automatic] could not read the scope of orchestrator {}: {}", orchestrator.id, e);
+                    continue;
+                }
+            };
+            let Some(scope_project) = projects.iter().find(|p| p.key == project || p.name.eq_ignore_ascii_case(project)) else {
+                continue;
+            };
+            self.track_stage(&orchestrator.id, session_id, &signal, at);
+            let (kind, text) = match &signal {
+                WorkerSignal::TurnStarted => continue,
+                WorkerSignal::QuestionAsked { request_id, summary } => (
+                    EventKind::Question,
+                    format!("session {} in {} asked question {}: {}", session_id, scope_project.name, request_id, summary),
+                ),
+                WorkerSignal::ApprovalNeeded { title } => (
+                    EventKind::Approval,
+                    format!("session {} in {} waits for the user to approve: {}", session_id, scope_project.name, title),
+                ),
+                WorkerSignal::TurnEnded { stop } => (
+                    EventKind::TurnEnded,
+                    format!("session {} in {} ended a turn ({:?})", session_id, scope_project.name, stop),
+                ),
+                WorkerSignal::Ended => (EventKind::Ended, format!("session {} in {} ended", session_id, scope_project.name)),
+            };
+            if orchestrator.paused || !wakes(orchestrator.preset, kind) {
+                continue;
+            }
+            let event = OrchEvent { at: at.to_string(), kind, text };
+            self.states.entry(orchestrator.id).or_default().batch.push(event, now, false);
+        }
+    }
+
+    /// Move a worker the orchestrator tracks to its new stage, with no run.
+    fn track_stage(&self, orchestrator: &str, session_id: &str, signal: &WorkerSignal, at: &str) {
+        let stage = match signal {
+            WorkerSignal::TurnStarted => Stage::Working,
+            WorkerSignal::QuestionAsked { .. } | WorkerSignal::ApprovalNeeded { .. } => Stage::Question,
+            WorkerSignal::TurnEnded { .. } => Stage::Waiting,
+            WorkerSignal::Ended => Stage::Ended,
+        };
+        let tracked = self.ledgers.read(orchestrator).map(|l| l.work.iter().any(|w| w.session_id == session_id));
+        if tracked != Ok(true) {
+            return;
+        }
+        match self.ledgers.update(orchestrator, |l| Ok(l.set_stage(session_id, stage, at))) {
+            Ok(true) => (self.on_change)(orchestrator),
+            Ok(false) => {}
+            Err(e) => eprintln!("[automatic] could not update the ledger of orchestrator {}: {}", orchestrator, e),
+        }
+    }
+
+    fn take_run(&mut self, run_id: &str, signal: RunSignal, now: Instant) {
+        let Some((id, state)) = self.states.iter_mut().find(|(_, s)| s.run.as_ref().is_some_and(|r| r.run_id == run_id)) else {
+            return;
+        };
+        let id = id.clone();
+        let Some(run) = state.run.as_mut() else { return };
+        match signal {
+            RunSignal::TurnStarted => run.busy = true,
+            RunSignal::TurnEnded => {
+                run.busy = false;
+                run.last_active = now;
+            }
+            RunSignal::Context { used, max } => run.context = Some((used, max)),
+            RunSignal::Exited => {
+                state.run = None;
+                self.grants.revoke_run(run_id);
+                (self.on_change)(&id);
+            }
+        }
+    }
+
+    /// End orchestrator `id`'s run and drop its waiting events.
+    fn stop(&mut self, id: &str) {
+        self.grants.revoke_orchestrator(id);
+        if let Some(mut state) = self.states.remove(id) {
+            state.batch.take();
+            if let Some(run) = state.run.take() {
+                self.stop_run(run.run_id);
+            }
+        }
+    }
+
+    fn stop_run(&self, run_id: String) {
+        self.grants.revoke_run(&run_id);
+        let control = Arc::clone(&self.control);
+        tokio::spawn(async move {
+            if let Err(e) = control.stop_run(run_id.clone()).await {
+                eprintln!("[automatic] could not end orchestrator run {}: {}", run_id, e);
+            }
+        });
+    }
+
+    /// Rotate runs and deliver due batches, as of `now`.
+    pub async fn tick(&mut self, now: Instant) {
+        let orchestrators = match self.records.list() {
+            Ok(list) => list,
+            Err(e) => return eprintln!("[automatic] could not read the orchestrators: {}", e),
+        };
+        // An orchestrator that was deleted takes its run with it.
+        let gone: Vec<String> = self.states.keys().filter(|id| !orchestrators.iter().any(|o| &o.id == *id)).cloned().collect();
+        for id in gone {
+            self.stop(&id);
+        }
+        for orchestrator in orchestrators {
+            if orchestrator.paused {
+                if self.states.contains_key(&orchestrator.id) {
+                    self.stop(&orchestrator.id);
+                }
+                continue;
+            }
+            self.rotate(&orchestrator.id, now);
+            let Some(state) = self.states.get(&orchestrator.id) else { continue };
+            let retry_waiting = state.retry_at.is_some_and(|at| now < at);
+            match wake(false, state.batch.due(now, self.config.window), state.run.as_ref(), retry_waiting) {
+                Wake::Wait => {}
+                Wake::StartRun => self.start_run(&orchestrator, now).await,
+                Wake::SendTo(run_id) => self.send_to_run(&orchestrator.id, run_id, now).await,
+            }
+        }
+    }
+
+    fn rotate(&mut self, id: &str, now: Instant) {
+        let Some(state) = self.states.get_mut(id) else { return };
+        let Some(why) = state.run.as_ref().and_then(|r| rotation_due(r, now, &self.config.rotation)) else { return };
+        let Some(run) = state.run.take() else { return };
+        self.log(id, "run", Some(&run.run_id), why, "ended the run; the next event starts a fresh one");
+        self.stop_run(run.run_id);
+        (self.on_change)(id);
+    }
+
+    async fn start_run(&mut self, orchestrator: &Orchestrator, now: Instant) {
+        let id = orchestrator.id.clone();
+        let events = match self.states.get_mut(&id) {
+            Some(state) => state.batch.take(),
+            None => return,
+        };
+        let ledger = match self.ledgers.read(&id) {
+            Ok(ledger) => ledger,
+            Err(e) => return self.start_failed(&id, events, &e, now),
+        };
+        let projects = match self.control.scope_projects(&orchestrator.scope) {
+            Ok(projects) => projects,
+            Err(e) => return self.start_failed(&id, events, &e, now),
+        };
+        let run_id = uuid::Uuid::new_v4().to_string();
+        let token = self.grants.issue(Grant { orchestrator_id: id.clone(), run_id: run_id.clone() });
+        let start = RunStart {
+            orchestrator: orchestrator.clone(),
+            run_id: run_id.clone(),
+            access: RunAccess { url: self.url.clone(), token },
+            first_message: first_message(orchestrator, &projects, &ledger.render(), &events),
+        };
+        if let Err(e) = self.control.start_run(start).await {
+            self.grants.revoke_run(&run_id);
+            return self.start_failed(&id, events, &e, now);
+        }
+        let state = self.states.entry(id.clone()).or_default();
+        state.retry_at = None;
+        state.run = Some(LiveRun { run_id: run_id.clone(), started: now, last_active: now, busy: true, context: None });
+        self.delivered(&id, &events);
+        let why = format!("{} new event(s)", events.len());
+        self.log(&id, "run", Some(&run_id), &why, "started a run");
+        let _ = self.ledgers.update(&id, |l| Ok(l.resolve_approval(RUN_FAILED_KEY)));
+        (self.on_change)(&id);
+    }
+
+    fn start_failed(&mut self, id: &str, events: Vec<OrchEvent>, error: &str, now: Instant) {
+        let state = self.states.entry(id.to_string()).or_default();
+        state.batch.restore(events, now);
+        state.retry_at = Some(now + self.config.retry);
+        let at = chrono::Utc::now().to_rfc3339();
+        let summary = format!("The orchestrator could not start a run: {}", error);
+        if let Err(e) = self.ledgers.update(id, |l| Ok(l.upsert_approval(RUN_FAILED_KEY, &summary, None, None, &at))) {
+            eprintln!("[automatic] could not update the ledger of orchestrator {}: {}", id, e);
+        }
+        self.log(id, "run", None, "events were waiting", &format!("failed to start: {}", error));
+        (self.on_change)(id);
+    }
+
+    async fn send_to_run(&mut self, id: &str, run_id: String, now: Instant) {
+        let events = match self.states.get_mut(id) {
+            Some(state) => state.batch.take(),
+            None => return,
+        };
+        let result = self.control.send_to_run(run_id.clone(), events_message(&events)).await;
+        let Some(state) = self.states.get_mut(id) else { return };
+        match result {
+            Ok(()) => {
+                if let Some(run) = state.run.as_mut() {
+                    run.busy = true;
+                }
+                self.delivered(id, &events);
+            }
+            Err(e) => {
+                // The run is gone or stuck. Drop it; the events go to a new run.
+                eprintln!("[automatic] could not reach orchestrator run {}: {}", run_id, e);
+                state.batch.restore(events, now);
+                state.run = None;
+                self.stop_run(run_id);
+            }
+        }
+    }
+
+    /// Move the ledger's cursor past `events`.
+    fn delivered(&self, id: &str, events: &[OrchEvent]) {
+        let Some(last) = events.last() else { return };
+        let count = events.len() as u64;
+        let result = self.ledgers.update(id, |l| {
+            l.cursors.last_event_at = Some(last.at.clone());
+            l.cursors.events_handled += count;
+            Ok(())
+        });
+        if let Err(e) = result {
+            eprintln!("[automatic] could not update the ledger of orchestrator {}: {}", id, e);
+        }
+    }
+
+    fn log(&self, id: &str, tool: &str, target: Option<&str>, reason: &str, outcome: &str) {
+        let decision = Decision {
+            at: chrono::Utc::now().to_rfc3339(),
+            tool: tool.to_string(),
+            target: target.map(str::to_string),
+            reason: reason.to_string(),
+            outcome: outcome.to_string(),
+        };
+        if let Err(e) = self.ledgers.update(id, |l| {
+            l.record_decision(decision);
+            Ok(())
+        }) {
+            eprintln!("[automatic] could not log a decision for orchestrator {}: {}", id, e);
+        }
+    }
+}
+
+/// The Needs you key used when a run cannot start.
+pub const RUN_FAILED_KEY: &str = "run: could not start";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_sessions::events::{Question, QuestionOption};
+    use crate::orchestrators::tools::tests::{fixture_with, FakeControl, Fixture, ORCH};
+
+    fn live(busy: bool, started: Instant) -> LiveRun {
+        LiveRun { run_id: "r".into(), started, last_active: started, busy, context: None }
+    }
+
+    #[test]
+    fn batches_wait_for_the_window_unless_urgent() {
+        let t0 = Instant::now();
+        let window = Duration::from_secs(30);
+        let mut batch = Batch::default();
+        assert!(!batch.due(t0, window));
+        let event = OrchEvent { at: "t".into(), kind: EventKind::Question, text: "q".into() };
+        batch.push(event.clone(), t0, false);
+        assert!(!batch.due(t0 + Duration::from_secs(29), window));
+        assert!(batch.due(t0 + Duration::from_secs(30), window));
+        assert_eq!(batch.take().len(), 1);
+        assert!(batch.is_empty() && !batch.due(t0 + Duration::from_secs(60), window));
+        batch.push(event, t0, true);
+        assert!(batch.due(t0, window));
+    }
+
+    #[test]
+    fn a_wake_starts_a_run_or_sends_to_an_idle_one() {
+        let t0 = Instant::now();
+        assert_eq!(wake(false, true, None, false), Wake::StartRun);
+        assert_eq!(wake(false, true, Some(&live(false, t0)), false), Wake::SendTo("r".into()));
+        assert_eq!(wake(false, true, Some(&live(true, t0)), false), Wake::Wait);
+        assert_eq!(wake(true, true, None, false), Wake::Wait);
+        assert_eq!(wake(false, false, None, false), Wake::Wait);
+        assert_eq!(wake(false, true, None, true), Wake::Wait);
+    }
+
+    #[test]
+    fn runs_rotate_when_idle_old_or_half_full() {
+        let t0 = Instant::now();
+        let limits = RotationLimits::default();
+        let run = live(false, t0);
+        assert_eq!(rotation_due(&run, t0 + Duration::from_secs(60), &limits), None);
+        assert_eq!(rotation_due(&run, t0 + limits.idle, &limits), Some("idle for 15 minutes"));
+        let active = LiveRun { last_active: t0 + Duration::from_secs(59 * 60), ..run.clone() };
+        assert_eq!(rotation_due(&active, t0 + limits.age, &limits), Some("60 minutes old"));
+        let full = LiveRun { context: Some((60_000, 100_000)), ..run.clone() };
+        assert_eq!(rotation_due(&full, t0, &limits), Some("used half its context window"));
+        let busy = LiveRun { busy: true, ..full };
+        assert_eq!(rotation_due(&busy, t0 + limits.age, &limits), None, "a busy run finishes its turn");
+    }
+
+    #[test]
+    fn triage_wakes_for_questions_and_the_user_only() {
+        assert!(wakes(Preset::Triage, EventKind::Question));
+        assert!(wakes(Preset::Triage, EventKind::UserMessage));
+        assert!(!wakes(Preset::Triage, EventKind::TurnEnded));
+        assert!(wakes(Preset::Custom, EventKind::TurnEnded));
+    }
+
+    fn router(f: &Fixture) -> (Router, Arc<Grants>) {
+        let grants = Arc::new(Grants::default());
+        let router = Router::new(
+            f.control.clone(),
+            f.records.clone(),
+            f.ledgers.clone(),
+            Arc::clone(&grants),
+            "http://127.0.0.1:4100/mcp".into(),
+            RouterConfig::default(),
+            Arc::new(|_: &str| {}),
+        );
+        (router, grants)
+    }
+
+    fn question_input(request: &str) -> Input {
+        Input::Worker {
+            session_id: "w1".into(),
+            project: "p".into(),
+            signal: worker_signal(&SessionEvent::QuestionAsked {
+                request_id: request.into(),
+                questions: vec![Question {
+                    id: "q1".into(),
+                    header: "".into(),
+                    question: "Which database?".into(),
+                    options: vec![QuestionOption { label: "Postgres".into(), description: None }],
+                    multi_select: false,
+                    allow_other: true,
+                    secret: false,
+                }],
+                answer_as_message: false,
+            })
+            .unwrap(),
+            at: "2026-12-12T10:00:00Z".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_question_starts_a_run_after_the_window_and_a_rotated_run_starts_from_the_ledger() {
+        let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Triage);
+        let (mut router, grants) = router(&f);
+        let t0 = Instant::now();
+        router.take(question_input("r1"), t0);
+        router.tick(t0 + Duration::from_secs(5)).await;
+        assert!(f.control.runs.lock().unwrap().is_empty(), "the batch waits for its window");
+        router.tick(t0 + Duration::from_secs(31)).await;
+        let first = f.control.runs.lock().unwrap()[0].clone();
+        assert!(first.first_message.contains("asked question r1: Which database?"), "{}", first.first_message);
+        assert!(first.first_message.contains("Answers routine worker questions") || first.first_message.contains("triage orchestrator"));
+        assert_eq!(grants.lookup(&first.access.token).unwrap().run_id, first.run_id);
+
+        // While the run's turn runs, a new question waits.
+        router.take(question_input("r2"), t0 + Duration::from_secs(40));
+        router.tick(t0 + Duration::from_secs(80)).await;
+        assert!(f.control.run_messages.lock().unwrap().is_empty());
+        router.take(Input::Run { run_id: first.run_id.clone(), signal: RunSignal::TurnEnded }, t0 + Duration::from_secs(81));
+        router.tick(t0 + Duration::from_secs(82)).await;
+        let sent = f.control.run_messages.lock().unwrap()[0].clone();
+        assert_eq!(sent.0, first.run_id);
+        assert!(sent.1.contains("question r2"), "{}", sent.1);
+
+        // The model keeps a fact, then the run rotates after going idle.
+        f.ledgers
+            .update(ORCH, |l| {
+                l.set_note("db", "Postgres everywhere", "t");
+                Ok(())
+            })
+            .unwrap();
+        router.take(Input::Run { run_id: first.run_id.clone(), signal: RunSignal::TurnEnded }, t0 + Duration::from_secs(90));
+        router.tick(t0 + Duration::from_secs(90 + 15 * 60)).await;
+        assert!(router.live_run(ORCH).is_none());
+        assert!(grants.lookup(&first.access.token).is_none(), "the token dies with the run");
+        tokio::task::yield_now().await;
+        assert_eq!(*f.control.stopped_runs.lock().unwrap(), vec![first.run_id.clone()]);
+
+        // The next event starts a fresh run that reads the ledger.
+        router.take(question_input("r3"), t0 + Duration::from_secs(2000));
+        router.tick(t0 + Duration::from_secs(2031)).await;
+        let second = f.control.runs.lock().unwrap()[1].clone();
+        assert_ne!(second.run_id, first.run_id);
+        assert!(second.first_message.contains("db: Postgres everywhere"), "{}", second.first_message);
+        assert!(second.first_message.contains("question r3"));
+        assert_eq!(f.ledgers.read(ORCH).unwrap().cursors.events_handled, 3);
+    }
+
+    #[tokio::test]
+    async fn events_outside_the_scope_or_not_wanted_wake_nothing() {
+        let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Triage);
+        let (mut router, _) = router(&f);
+        let t0 = Instant::now();
+        router.take(Input::Worker { session_id: "w".into(), project: "elsewhere".into(), signal: WorkerSignal::Ended, at: "t".into() }, t0);
+        router.take(
+            Input::Worker { session_id: "w".into(), project: "p".into(), signal: WorkerSignal::TurnEnded { stop: TurnStop::Completed }, at: "t".into() },
+            t0,
+        );
+        router.tick(t0 + Duration::from_secs(60)).await;
+        assert!(f.control.runs.lock().unwrap().is_empty());
+        // A user message wakes it at once.
+        router.take(Input::User { orchestrator_id: ORCH.into(), text: "Status?".into(), at: "t".into() }, t0);
+        router.tick(t0).await;
+        assert!(f.control.runs.lock().unwrap()[0].first_message.contains("The user wrote: Status?"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_start_keeps_the_events_and_tells_the_user() {
+        let control = FakeControl::with_projects(&["p"]);
+        *control.fail_runs.lock().unwrap() = true;
+        let f = fixture_with(control, Preset::Triage);
+        let (mut router, _) = router(&f);
+        let t0 = Instant::now();
+        router.take(question_input("r1"), t0);
+        router.tick(t0 + Duration::from_secs(31)).await;
+        let ledger = f.ledgers.read(ORCH).unwrap();
+        assert!(ledger.approvals.iter().any(|a| a.key == RUN_FAILED_KEY));
+        // It waits before trying again, then delivers the kept event.
+        *f.control.fail_runs.lock().unwrap() = false;
+        router.tick(t0 + Duration::from_secs(40)).await;
+        assert!(f.control.runs.lock().unwrap().is_empty());
+        router.tick(t0 + Duration::from_secs(95)).await;
+        assert!(f.control.runs.lock().unwrap()[0].first_message.contains("question r1"));
+        assert!(f.ledgers.read(ORCH).unwrap().approvals.is_empty());
+    }
+
+    #[tokio::test]
+    async fn worker_events_move_tracked_work_without_a_run() {
+        let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Triage);
+        f.ledgers
+            .update(ORCH, |l| {
+                l.upsert_work(crate::orchestrators::ledger::WorkItem {
+                    session_id: "w1".into(),
+                    project: "p".into(),
+                    external_ref: None,
+                    title: "x".into(),
+                    stage: Stage::Working,
+                    started_at: "t".into(),
+                    updated_at: "t".into(),
+                });
+                Ok(())
+            })
+            .unwrap();
+        let (mut router, _) = router(&f);
+        router.take(Input::Worker { session_id: "w1".into(), project: "p".into(), signal: WorkerSignal::Ended, at: "t2".into() }, Instant::now());
+        assert_eq!(f.ledgers.read(ORCH).unwrap().work[0].stage, Stage::Ended);
+    }
+
+    #[tokio::test]
+    async fn a_stop_ends_the_run_and_drops_waiting_events() {
+        let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Triage);
+        let (mut router, grants) = router(&f);
+        let t0 = Instant::now();
+        router.take(question_input("r1"), t0);
+        router.tick(t0 + Duration::from_secs(31)).await;
+        let token = f.control.runs.lock().unwrap()[0].access.token.clone();
+        router.take(question_input("r2"), t0 + Duration::from_secs(32));
+        router.take(Input::Stop { orchestrator_id: ORCH.into() }, t0 + Duration::from_secs(33));
+        assert!(router.live_run(ORCH).is_none());
+        assert!(grants.lookup(&token).is_none());
+        router.tick(t0 + Duration::from_secs(100)).await;
+        assert_eq!(f.control.runs.lock().unwrap().len(), 1);
+    }
+}

@@ -220,6 +220,28 @@ pub enum SessionEvent {
         #[serde(default)]
         warnings: Vec<String>,
     },
+    /// An orchestrator acted in this session: it sent the message that
+    /// follows, or answered a question. Automatic records it so the user
+    /// can see who did what; the CLI never sees it.
+    #[serde(rename_all = "camelCase")]
+    OrchestratorActed {
+        /// The orchestrator's name, as it was then.
+        orchestrator: String,
+        action: OrchestratorAction,
+        /// The question answered, for [`OrchestratorAction::Answered`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+    },
+}
+
+/// What an orchestrator did in a worker session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OrchestratorAction {
+    /// It sent a message.
+    Sent,
+    /// It answered a question.
+    Answered,
 }
 
 /// The most a permission card carries of one action. Far more than any

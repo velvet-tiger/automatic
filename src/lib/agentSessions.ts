@@ -465,7 +465,10 @@ export type SessionEvent =
   /** The session's removed worktree was made again so it could resume.
    * `branchRecreated`: the branch was gone too, so it starts again from
    * the main checkout's HEAD. `warnings`: setup steps that did not work. */
-  | { type: "worktreeRestored"; branch: string; branchRecreated: boolean; warnings: string[] };
+  | { type: "worktreeRestored"; branch: string; branchRecreated: boolean; warnings: string[] }
+  /** An orchestrator sent the message that follows, or answered a question.
+   * `orchestrator` is its name then. */
+  | { type: "orchestratorActed"; orchestrator: string; action: "sent" | "answered"; requestId?: string };
 
 export interface SessionEventPayload {
   sessionId: string;
@@ -513,6 +516,10 @@ export interface SessionSummary {
   archived?: boolean;
   /** The user put the session On hold. Missing in records saved before holds existed. */
   onHold?: boolean;
+  /** The orchestrator that started the session. Missing or null when none did. */
+  orchestratorId?: string | null;
+  /** The orchestrator's reference for the work, such as a task id. */
+  externalRef?: string | null;
 }
 
 /** What a running session is doing. Mirrors `SessionActivity` in `activity.rs`. */
@@ -1934,6 +1941,8 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       };
     case "worktreeRestored":
       return { ...view, entries: [...view.entries, ...worktreeRestoredNotices(event.branch, event.branchRecreated, event.warnings)] };
+    case "orchestratorActed":
+      return { ...view, entries: [...view.entries, orchestratorNotice(event.orchestrator, event.action)] };
     case "exited":
       return {
         ...view,
@@ -2135,6 +2144,12 @@ export function compactNotice(
  * The transcript lines for a removed worktree made again on resume: what
  * the worktree now holds, then one line per setup step that did not work.
  */
+/** The notice for something an orchestrator did in a session. */
+export function orchestratorNotice(orchestrator: string, action: "sent" | "answered"): TranscriptEntry {
+  const text = action === "sent" ? `Sent by ${orchestrator}` : `Answered by ${orchestrator}`;
+  return { kind: "notice", tone: "info", text };
+}
+
 export function worktreeRestoredNotices(branch: string, branchRecreated: boolean, warnings: string[]): TranscriptEntry[] {
   const text = branchRecreated
     ? `Made the removed worktree again. Branch ${branch} was gone too, so it starts again from the main checkout's HEAD.`

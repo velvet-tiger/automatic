@@ -24,6 +24,7 @@ pub mod account;
 pub mod activity;
 pub mod agent;
 pub mod agent_sessions;
+pub mod orchestrators;
 pub mod bootstrap;
 pub mod cli;
 pub mod context;
@@ -61,6 +62,7 @@ pub fn run() {
         .on_window_event(handle_window_event)
         .manage(agent_sessions::registry::SessionRegistry::default())
         .manage(agent_sessions::attachments::OfferedFiles::default())
+        .manage(orchestrators::Hub::default())
         .setup(|app| {
             // ── Deep-link handler ────────────────────────────���────────────
             // Listens for automatic:// URLs from the OS and emits a Tauri
@@ -88,6 +90,13 @@ pub fn run() {
             match core::read_settings() {
                 Ok(settings) if settings.agent_sessions_enabled => {
                     tauri::async_runtime::spawn(commands::resume_live_sessions(app.handle().clone()));
+                    // Orchestrators hear worker events from the first one.
+                    let handle = app.handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(e) = commands::start_orchestrators(handle).await {
+                            eprintln!("[automatic] could not start orchestrators: {}", e);
+                        }
+                    });
                 }
                 Ok(_) => {}
                 Err(e) => eprintln!("[automatic] could not read settings to resume agent sessions: {}", e),
@@ -541,6 +550,16 @@ pub fn run() {
             agent_session_set_on_hold,
             agent_session_rename,
             agent_session_delete,
+            orchestrator_list,
+            orchestrator_preset,
+            orchestrator_create,
+            orchestrator_update,
+            orchestrator_delete,
+            orchestrator_pause,
+            orchestrator_resume,
+            orchestrator_send_message,
+            orchestrator_ledger,
+            orchestrator_dismiss,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -32,6 +32,7 @@ pub async fn read_codex_models(program: PathBuf) -> Result<Vec<ModelOption>, Str
         choice: ModelChoice::default(),
         // Unused: listing models starts no thread.
         mode: PermissionMode::Ask,
+        extra_env: Vec::new(),
     };
     let mut child = launch::spawn_cli(&spec)?;
     let pid = child.id();

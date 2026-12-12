@@ -20,6 +20,7 @@ import {
   type SessionSummary,
 } from "../../../lib/agentSessions";
 import { forgetFeatureChoice } from "../../../lib/contextRail";
+import { listOrchestrators, ORCHESTRATOR_CHANGED_EVENT, type OrchestratorSummary } from "../../../lib/orchestrators";
 import { loadProjectSummaries, projectKeyOf } from "../../../lib/projectIdentity";
 import type { ProjectOption } from "./NewSession";
 
@@ -81,6 +82,19 @@ export interface AgentSessionsState {
    * such as a group's members, or null for every project.
    */
   scopeFilter: ReadonlySet<string> | null;
+  /** Every orchestrator. The list pins those in view. */
+  orchestrators: OrchestratorSummary[];
+  refreshOrchestrators: () => Promise<void>;
+  /** The open orchestrator's id, or null. While one is open, `feed` is its live run's. */
+  orchestratorId: string | null;
+  /** Open an orchestrator's view. */
+  openOrchestrator: (id: string) => void;
+  /** True while the form for a new orchestrator shows. */
+  creatingOrchestrator: boolean;
+  /** Show the form for a new orchestrator. */
+  showNewOrchestrator: () => void;
+  /** The name of the orchestrator with this id, or null when it is not known. */
+  orchestratorName: (id: string) => string | null;
 }
 
 const AgentSessionsContext = createContext<AgentSessionsState | null>(null);
@@ -119,8 +133,19 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [draft, setDraft] = useState<SessionDraft | null>(null);
+  const [orchestrators, setOrchestrators] = useState<OrchestratorSummary[]>([]);
+  const [orchestratorId, setOrchestratorId] = useState<string | null>(null);
+  const [creatingOrchestrator, setCreatingOrchestrator] = useState(false);
   // The listener reads the open session id without re-subscribing.
   const openId = useRef<string | null>(null);
+
+  const refreshOrchestrators = useCallback(async () => {
+    try {
+      setOrchestrators(await listOrchestrators());
+    } catch (e: unknown) {
+      setError(`Could not list the orchestrators: ${String(e)}`);
+    }
+  }, []);
 
   const refreshSessions = useCallback(async () => {
     try {
@@ -158,7 +183,8 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     setLoaded(true);
     void refreshAgents();
     void refreshSessions();
-  }, [active, loaded, refreshAgents, refreshSessions]);
+    void refreshOrchestrators();
+  }, [active, loaded, refreshAgents, refreshSessions, refreshOrchestrators]);
 
   // Projects are read on every visit, not once: an agent can register one
   // through the MCP server, which sends no window event.
@@ -183,7 +209,11 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
       if (payload.sessionId === openId.current) {
         setFeed((prev) => (prev ? withLiveEvent(prev, payload) : prev));
       }
-      if (LIST_CHANGING_EVENTS.has(payload.event.type)) void refreshSessions();
+      if (LIST_CHANGING_EVENTS.has(payload.event.type)) {
+        void refreshSessions();
+        // A worker's or a run's state shows in the pinned orchestrators.
+        void refreshOrchestrators();
+      }
     })
       .then((fn) => {
         if (subscribed) unlisten = fn;
@@ -194,9 +224,25 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
       subscribed = false;
       unlisten?.();
     };
-  }, [refreshSessions]);
+  }, [refreshSessions, refreshOrchestrators]);
 
-  const open = useCallback(async (sessionId: string) => {
+  useEffect(() => {
+    let subscribed = true;
+    let unlisten: UnlistenFn | null = null;
+    listen<string>(ORCHESTRATOR_CHANGED_EVENT, () => void refreshOrchestrators())
+      .then((fn) => {
+        if (subscribed) unlisten = fn;
+        else fn();
+      })
+      .catch((e: unknown) => setError(`Could not listen for orchestrator changes: ${String(e)}`));
+    return () => {
+      subscribed = false;
+      unlisten?.();
+    };
+  }, [refreshOrchestrators]);
+
+  /** Follow a session's live events, then read what was saved. */
+  const loadFeed = useCallback(async (sessionId: string) => {
     openId.current = sessionId;
     setSessionError(null);
     setFeed(newFeed(sessionId));
@@ -209,11 +255,55 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     }
   }, []);
 
+  const open = useCallback(
+    async (sessionId: string) => {
+      setOrchestratorId(null);
+      setCreatingOrchestrator(false);
+      await loadFeed(sessionId);
+    },
+    [loadFeed],
+  );
+
   const showNew = useCallback(() => {
     openId.current = null;
     setSessionError(null);
     setFeed(null);
+    setOrchestratorId(null);
+    setCreatingOrchestrator(false);
   }, []);
+
+  const openOrchestrator = useCallback((id: string) => {
+    setOrchestratorId(id);
+    setCreatingOrchestrator(false);
+    setSessionError(null);
+  }, []);
+
+  const showNewOrchestrator = useCallback(() => {
+    openId.current = null;
+    setFeed(null);
+    setOrchestratorId(null);
+    setCreatingOrchestrator(true);
+    setSessionError(null);
+  }, []);
+
+  // An open orchestrator shows its live run's conversation. When a run
+  // starts or ends, the feed follows. A deleted orchestrator closes.
+  const openRunId = orchestrators.find((o) => o.id === orchestratorId)?.run?.id ?? null;
+  const orchestratorKnown = orchestrators.some((o) => o.id === orchestratorId);
+  useEffect(() => {
+    if (orchestratorId === null) return;
+    if (!orchestratorKnown) {
+      // Still loading after a create, or deleted. A later refresh settles it.
+      return;
+    }
+    if (openRunId === openId.current) return;
+    if (openRunId !== null) {
+      void loadFeed(openRunId);
+    } else {
+      openId.current = null;
+      setFeed(null);
+    }
+  }, [orchestratorId, openRunId, orchestratorKnown, loadFeed]);
 
   // Another project opened: a session of a different project does not stay
   // open under it. A session not in the list yet (a list still loading, or
@@ -333,6 +423,13 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     agentLabel: (id) => agents.find((a) => a.agent === id)?.label ?? id,
     projectFilter: project,
     scopeFilter: project === null ? scope : null,
+    orchestrators,
+    refreshOrchestrators,
+    orchestratorId,
+    openOrchestrator,
+    creatingOrchestrator,
+    showNewOrchestrator,
+    orchestratorName: (id) => orchestrators.find((o) => o.id === id)?.name ?? null,
   };
 
   return <AgentSessionsContext.Provider value={value}>{children}</AgentSessionsContext.Provider>;

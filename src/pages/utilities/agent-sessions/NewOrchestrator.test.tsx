@@ -1,0 +1,117 @@
+/**
+ * The form for a new orchestrator: a name, a project or group, a playbook
+ * that starts from a preset and stays editable, the agent, and the rules.
+ */
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { mockInvoke, resetInvokeMock, invokeMock, type InvokeArgs } from "../../../test/tauriMock";
+import { AgentSessionsProvider } from "./AgentSessionsProvider";
+import NewOrchestrator from "./NewOrchestrator";
+import type { AgentSetup } from "../../../lib/agentSessions";
+import type { OrchestratorPreset } from "../../../lib/orchestrators";
+
+const ready: AgentSetup = { agent: "claude", label: "Claude Code", state: "ready", version: "1.0.0", message: null, fix: null };
+
+const policy = (allowStart: boolean) => ({
+  limits: { maxLiveWorkers: 4, maxStartsPerHour: 6 },
+  startSession: { allow: allowStart, projects: [] },
+  answerQuestion: { allow: true },
+});
+
+function renderForm() {
+  const onSaved = vi.fn();
+  mockInvoke({
+    agent_session_list_agents: [ready],
+    agent_session_models: [],
+    get_project_summaries: [{ name: "App", local_key: "key-app", directory: "/work/app" }],
+    list_groups: ["Team"],
+    orchestrator_preset: (args: InvokeArgs) =>
+      (args?.preset as OrchestratorPreset) === "triage"
+        ? { playbook: "You are a triage orchestrator.", policy: policy(false) }
+        : { playbook: "Describe what this orchestrator is for.", policy: policy(true) },
+    orchestrator_create: (args: InvokeArgs) => ({ ...(args?.draft as object), id: "orch-1", paused: false, createdAt: "t" }),
+  });
+  render(
+    <AgentSessionsProvider active>
+      <NewOrchestrator onSaved={onSaved} />
+    </AgentSessionsProvider>,
+  );
+  return onSaved;
+}
+
+function draftSent(): Record<string, unknown> {
+  const call = invokeMock.mock.calls.find(([cmd]) => cmd === "orchestrator_create");
+  return (call?.[1] as { draft: Record<string, unknown> }).draft;
+}
+
+describe("NewOrchestrator", () => {
+  beforeEach(() => resetInvokeMock());
+
+  it("starts from the Triage playbook and creates an orchestrator for a project", async () => {
+    const onSaved = renderForm();
+    const playbook = await screen.findByLabelText("Playbook instructions");
+    await waitFor(() => expect((playbook as HTMLTextAreaElement).value).toBe("You are a triage orchestrator."));
+    const create = screen.getByRole("button", { name: "Create orchestrator" });
+    expect((create as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "  Helper " } });
+    fireEvent.click(screen.getByRole("button", { name: "Project" }));
+    fireEvent.click(await screen.findByRole("option", { name: "App" }));
+    fireEvent.change(playbook, { target: { value: "Answer only database questions." } });
+    await waitFor(() => expect((create as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(create);
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(draftSent()).toMatchObject({
+      name: "Helper",
+      scope: { kind: "project", key: "key-app" },
+      preset: "triage",
+      playbook: "Answer only database questions.",
+      agent: "claude",
+      policy: policy(false),
+    });
+  });
+
+  it("loads the Custom playbook and its rules, and works in a group", async () => {
+    renderForm();
+    await screen.findByLabelText("Playbook instructions");
+    fireEvent.click(screen.getByRole("radio", { name: "Custom" }));
+    await waitFor(() =>
+      expect((screen.getByLabelText("Playbook instructions") as HTMLTextAreaElement).value).toBe(
+        "Describe what this orchestrator is for.",
+      ),
+    );
+    expect((screen.getByLabelText("Start new sessions") as HTMLInputElement).checked).toBe(true);
+
+    fireEvent.click(screen.getByRole("radio", { name: "A group" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Group" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Team" }));
+    fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Dispatcher" } });
+    fireEvent.change(screen.getByLabelText("Sessions running at once, at most"), { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create orchestrator" }));
+
+    await waitFor(() => expect(draftSent()).toBeTruthy());
+    expect(draftSent()).toMatchObject({
+      scope: { kind: "group", name: "Team" },
+      preset: "custom",
+      policy: { limits: { maxLiveWorkers: 2, maxStartsPerHour: 6 }, startSession: { allow: true } },
+    });
+  });
+
+  it("shows why the backend refused", async () => {
+    renderForm();
+    mockInvoke({
+      agent_session_list_agents: [ready],
+      get_project_summaries: [{ name: "App", local_key: "key-app", directory: "/work/app" }],
+      list_groups: [],
+      orchestrator_preset: { playbook: "p", policy: policy(false) },
+      orchestrator_create: () => Promise.reject("Each limit must be at least 1"),
+    });
+    await screen.findByLabelText("Playbook instructions");
+    fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Helper" } });
+    fireEvent.click(screen.getByRole("button", { name: "Project" }));
+    fireEvent.click(await screen.findByRole("option", { name: "App" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create orchestrator" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Each limit must be at least 1");
+  });
+});

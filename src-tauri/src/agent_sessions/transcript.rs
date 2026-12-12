@@ -84,6 +84,19 @@ pub struct SessionRecord {
     /// saved before the snapshot existed, and those never guess.
     #[serde(default)]
     pub worktrees_at_start: Option<Vec<String>>,
+    /// The orchestrator that started this session, when one did. The list
+    /// shows it as "via <name>".
+    #[serde(default)]
+    pub orchestrator_id: Option<String>,
+    /// The opaque reference the orchestrator gave the work, such as a task
+    /// id. An orchestrator uses it so it does not start the same work twice.
+    #[serde(default)]
+    pub external_ref: Option<String>,
+    /// Set when this session is a run of an orchestrator: the orchestrator's
+    /// id. A run is hidden from the session list, never resumes, and is the
+    /// only kind of session that gets the orchestrator tools.
+    #[serde(default)]
+    pub orchestrator_run: Option<String>,
 }
 
 /// One saved event.
@@ -246,6 +259,9 @@ impl SessionRecord {
             on_hold: false,
             worktree_branch: None,
             worktrees_at_start: None,
+            orchestrator_id: None,
+            external_ref: None,
+            orchestrator_run: None,
         }
     }
 
@@ -420,6 +436,9 @@ mod tests {
             on_hold: false,
             worktree_branch: None,
             worktrees_at_start: None,
+            orchestrator_id: None,
+            external_ref: None,
+            orchestrator_run: None,
         }
     }
 

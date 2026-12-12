@@ -17,6 +17,7 @@ import {
 } from "../../../lib/agentSessions";
 import { useAgentSessions } from "./AgentSessionsProvider";
 import { FooterSelect } from "../../../components/FooterSelect";
+import OrchestratorList from "./OrchestratorList";
 import SessionContextMenu from "./SessionContextMenu";
 import SessionStatus from "./SessionStatus";
 import SessionTitleInput from "./SessionTitleInput";
@@ -77,6 +78,9 @@ const CONFIRM_LABEL: Record<SessionAction, string> = {
  * Headings carry no status dot, because each row already shows its own.
  * Grouped by status, each heading takes the colour of its rows' dot.
  * The choice is remembered.
+ *
+ * Orchestrators in view are pinned above the list (OrchestratorList). A
+ * session an orchestrator started shows "via <name>" after its agent.
  */
 export default function SessionList() {
   const {
@@ -92,6 +96,9 @@ export default function SessionList() {
     setOnHold,
     rename,
     removeSession,
+    orchestratorId,
+    creatingOrchestrator,
+    orchestratorName,
   } = useAgentSessions();
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [archivedShown, setArchivedShown] = useState(false);
@@ -100,7 +107,9 @@ export default function SessionList() {
   /** The session whose title is a text box, or null. */
   const [renaming, setRenaming] = useState<string | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
-  const selectedId = feed?.sessionId ?? null;
+  // While an orchestrator is open, the feed is its run's, which is not in this list.
+  const selectedId = orchestratorId === null ? (feed?.sessionId ?? null) : null;
+  const newSelected = selectedId === null && orchestratorId === null && !creatingOrchestrator;
   const allProjects = projectFilter === null;
   const byProject = allProjects && grouping === "project";
   // A session saved before keys existed names its project, so it is matched by name too.
@@ -136,6 +145,17 @@ export default function SessionList() {
   /** Opens the context menu for a session, at a point on screen. */
   const openMenu = (session: SessionSummary, x: number, y: number) => setMenu({ sessionId: session.id, x, y });
 
+  /** The "via <orchestrator>" tag of a session an orchestrator started, or null. */
+  const via = (session: SessionSummary) => {
+    const name = session.orchestratorId ? orchestratorName(session.orchestratorId) : null;
+    return name === null ? null : (
+      <span data-via-orchestrator className="text-text-muted">
+        {" "}
+        · via {name}
+      </span>
+    );
+  };
+
   /** A session row. `showProject` adds the project pill, for rows whose heading does not name the project. */
   const row = (session: SessionSummary, showProject: boolean) => (
     <li
@@ -161,7 +181,10 @@ export default function SessionList() {
             onSave={(title) => void rename(session.id, title)}
             onDone={() => setRenaming(null)}
           />
-          <SessionStatus session={session}>{agentLabel(session.agent)}</SessionStatus>
+          <SessionStatus session={session}>
+            {agentLabel(session.agent)}
+            {via(session)}
+          </SessionStatus>
         </div>
       ) : (
         <button
@@ -173,6 +196,7 @@ export default function SessionList() {
           <div className="text-[13px] font-medium text-text-base truncate">{session.title ?? "New session"}</div>
           <SessionStatus session={session}>
             {agentLabel(session.agent)}
+            {via(session)}
             {showProject && (
               <>
                 {" "}
@@ -230,13 +254,14 @@ export default function SessionList() {
 
   return (
     <div className="space-y-3">
+      <OrchestratorList />
       <ul className="space-y-0.5">
         <li>
           <button
             onClick={showNew}
             title={`New session (${NEW_SESSION_SHORTCUT_LABEL})`}
             className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-md text-[13px] font-medium transition-colors ${
-              selectedId === null ? "bg-bg-sidebar text-text-base" : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
+              newSelected ? "bg-bg-sidebar text-text-base" : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
             }`}
           >
             <Plus size={14} className="shrink-0" />

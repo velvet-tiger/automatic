@@ -466,6 +466,7 @@ mod tests {
             resume: None,
             choice: ModelChoice::default(),
             mode: PermissionMode::Ask,
+            extra_env: Vec::new(),
         };
         let sink: EventSink = Arc::new(|_: &str, _: SessionEvent| {});
         let registry = SessionRegistry::default();
@@ -491,6 +492,7 @@ mod tests {
             resume: None,
             choice: ModelChoice::default(),
             mode: PermissionMode::Ask,
+            extra_env: Vec::new(),
         }
     }
 

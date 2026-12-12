@@ -1,0 +1,411 @@
+//! The orchestrator record: what it is for, where it may act, and its rules.
+//!
+//! One file per orchestrator, at `<automatic dir>/orchestrators/<id>/orchestrator.json`.
+//! The record outlives every run. [`OrchestratorStore`] does the file I/O;
+//! the rest is pure.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::agent_sessions::choice::ModelChoice;
+use crate::agent_sessions::AgentKind;
+
+/// The longest orchestrator name, in characters.
+const NAME_CHARS: usize = 80;
+/// The longest playbook, in characters. A playbook is sent with every new
+/// run, so a runaway one would fill the model's context.
+const PLAYBOOK_CHARS: usize = 20_000;
+
+/// Where an orchestrator may act (plan decision D1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Scope {
+    /// One project, by its `local_key` (or its name while it has none).
+    Project { key: String },
+    /// Every member project of one group, by group name.
+    Group { name: String },
+}
+
+/// The playbook an orchestrator started from. It decides which events wake
+/// a run. The playbook text stays editable either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Preset {
+    /// Answers routine worker questions and escalates the rest.
+    Triage,
+    /// The user's own playbook. Every event wakes it.
+    Custom,
+}
+
+/// Caps on how much an orchestrator may start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Limits {
+    /// Workers this orchestrator started that may run at once.
+    pub max_live_workers: u32,
+    /// Workers this orchestrator may start in any 60 minutes.
+    pub max_starts_per_hour: u32,
+}
+
+/// Whether the orchestrator may start workers, and where.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartPolicy {
+    pub allow: bool,
+    /// Project keys inside the scope where starts are allowed. Empty: every
+    /// project in the scope.
+    #[serde(default)]
+    pub projects: Vec<String>,
+}
+
+/// Whether the orchestrator may answer worker questions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerPolicy {
+    pub allow: bool,
+}
+
+/// The rules the engine checks inside the tools. The model never decides
+/// these. See `policy.rs` for the checks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Policy {
+    pub limits: Limits,
+    pub start_session: StartPolicy,
+    pub answer_question: AnswerPolicy,
+}
+
+impl Policy {
+    /// The policy a new orchestrator gets from `preset`. Triage answers
+    /// questions only. Custom starts with every action allowed.
+    pub fn for_preset(preset: Preset) -> Self {
+        Self {
+            limits: Limits { max_live_workers: 4, max_starts_per_hour: 6 },
+            start_session: StartPolicy { allow: preset == Preset::Custom, projects: Vec::new() },
+            answer_question: AnswerPolicy { allow: true },
+        }
+    }
+
+    /// Refuse a limit of zero: it would make every start fail and look like
+    /// a broken orchestrator.
+    pub fn check(&self) -> Result<(), String> {
+        if self.limits.max_live_workers == 0 || self.limits.max_starts_per_hour == 0 {
+            return Err("Each limit must be at least 1".into());
+        }
+        Ok(())
+    }
+}
+
+/// The playbook text a Triage orchestrator starts with.
+pub const TRIAGE_PLAYBOOK: &str = "\
+You are a triage orchestrator. Worker sessions in your scope sometimes stop to ask a question.\n\
+\n\
+When a question arrives:\n\
+1. Read the worker with orch_read_session to see what it is doing and what it asked.\n\
+2. If the answer follows from the task, the code or an earlier decision, answer it with orch_answer.\n\
+3. If the question needs the user's judgement (scope, product choices, anything risky or destructive), \
+call orch_escalate with a short summary. Do not guess.\n\
+\n\
+Keep facts you will need later with orch_note. Give every action a short reason.";
+
+/// The playbook text a Custom orchestrator starts with, for the user to edit.
+pub const CUSTOM_PLAYBOOK: &str = "\
+Describe what this orchestrator is for and how it should decide.\n\
+\n\
+For example: which events matter, when to start a worker, when to answer a question, \
+and when to escalate to the user.";
+
+/// An orchestrator: a durable record that outlives any run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Orchestrator {
+    pub id: String,
+    pub name: String,
+    pub scope: Scope,
+    pub playbook: String,
+    pub preset: Preset,
+    /// The agent CLI each run uses.
+    pub agent: AgentKind,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    pub policy: Policy,
+    /// Pause stops the live run, starts no new one and holds the workers
+    /// this orchestrator started.
+    #[serde(default)]
+    pub paused: bool,
+    /// RFC 3339.
+    pub created_at: String,
+}
+
+/// What the user chooses when creating or editing an orchestrator.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrchestratorDraft {
+    pub name: String,
+    pub scope: Scope,
+    pub playbook: String,
+    pub preset: Preset,
+    pub agent: AgentKind,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    pub policy: Policy,
+}
+
+impl Orchestrator {
+    /// A new orchestrator from `draft`, checked. Not saved.
+    pub fn create(id: &str, draft: OrchestratorDraft, now: &str) -> Result<Self, String> {
+        let orchestrator = Self {
+            id: id.to_string(),
+            name: String::new(),
+            scope: draft.scope.clone(),
+            playbook: String::new(),
+            preset: draft.preset,
+            agent: draft.agent,
+            model: None,
+            effort: None,
+            policy: draft.policy.clone(),
+            paused: false,
+            created_at: now.to_string(),
+        };
+        orchestrator.edited(draft)
+    }
+
+    /// This orchestrator with the user's edits in `draft`, checked. The id,
+    /// creation time and pause state stay.
+    pub fn edited(&self, draft: OrchestratorDraft) -> Result<Self, String> {
+        let name = checked_name(&draft.name)?;
+        let playbook = checked_playbook(&draft.playbook)?;
+        check_scope(&draft.scope)?;
+        let choice = ModelChoice { model: draft.model.clone(), effort: draft.effort.clone() };
+        choice.check(draft.agent)?;
+        draft.policy.check()?;
+        Ok(Self {
+            name,
+            playbook,
+            scope: draft.scope,
+            preset: draft.preset,
+            agent: draft.agent,
+            model: draft.model,
+            effort: draft.effort,
+            policy: draft.policy,
+            ..self.clone()
+        })
+    }
+
+    /// The model and effort each run starts with.
+    pub fn choice(&self) -> ModelChoice {
+        ModelChoice { model: self.model.clone(), effort: self.effort.clone() }
+    }
+}
+
+/// A name the user typed, trimmed: one line, 1 to 80 characters.
+pub fn checked_name(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err("Enter a name for the orchestrator".into());
+    }
+    if name.chars().any(char::is_control) {
+        return Err("An orchestrator name must be one line of text".into());
+    }
+    if name.chars().count() > NAME_CHARS {
+        return Err(format!("An orchestrator name can be at most {} characters", NAME_CHARS));
+    }
+    Ok(name.to_string())
+}
+
+fn checked_playbook(raw: &str) -> Result<String, String> {
+    let playbook = raw.trim();
+    if playbook.is_empty() {
+        return Err("Write a playbook: what the orchestrator is for and how it decides".into());
+    }
+    if playbook.chars().count() > PLAYBOOK_CHARS {
+        return Err(format!("A playbook can be at most {} characters", PLAYBOOK_CHARS));
+    }
+    Ok(playbook.to_string())
+}
+
+fn check_scope(scope: &Scope) -> Result<(), String> {
+    let (value, what) = match scope {
+        Scope::Project { key } => (key, "project"),
+        Scope::Group { name } => (name, "group"),
+    };
+    if value.trim().is_empty() {
+        return Err(format!("Choose a {} for the orchestrator", what));
+    }
+    Ok(())
+}
+
+/// Reads and writes orchestrator records under one folder.
+#[derive(Debug, Clone)]
+pub struct OrchestratorStore {
+    dir: PathBuf,
+}
+
+impl OrchestratorStore {
+    pub fn at(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    /// `<automatic dir>/orchestrators`.
+    pub fn default_location() -> Result<Self, String> {
+        Ok(Self::at(crate::core::get_automatic_dir()?.join("orchestrators")))
+    }
+
+    /// The folder of orchestrator `id`. The id is a UUID Automatic made;
+    /// checking it keeps an id from the GUI or a tool from naming a folder
+    /// outside the store.
+    pub fn folder(&self, id: &str) -> Result<PathBuf, String> {
+        uuid::Uuid::parse_str(id).map_err(|_| format!("'{}' is not an orchestrator id", id))?;
+        Ok(self.dir.join(id))
+    }
+
+    /// The empty folder each run of orchestrator `id` starts in. A run acts
+    /// on sessions, not on code, so it gets no project's agent settings.
+    pub fn run_folder(&self, id: &str) -> Result<PathBuf, String> {
+        Ok(self.folder(id)?.join("run"))
+    }
+
+    pub fn save(&self, orchestrator: &Orchestrator) -> Result<(), String> {
+        let folder = self.folder(&orchestrator.id)?;
+        let text = serde_json::to_string_pretty(orchestrator)
+            .map_err(|e| format!("Could not encode the orchestrator: {}", e))?;
+        write_atomic(&folder.join("orchestrator.json"), &text)
+    }
+
+    pub fn load(&self, id: &str) -> Result<Orchestrator, String> {
+        let path = self.folder(id)?.join("orchestrator.json");
+        let text = fs::read_to_string(&path).map_err(|e| format!("Could not read the orchestrator {}: {}", id, e))?;
+        serde_json::from_str(&text).map_err(|e| format!("The orchestrator record {} is damaged: {}", id, e))
+    }
+
+    /// Every orchestrator, oldest first. A damaged record is logged and
+    /// left out, so one bad file does not hide the others.
+    pub fn list(&self) -> Result<Vec<Orchestrator>, String> {
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(format!("Could not read {}: {}", self.dir.display(), e)),
+        };
+        let mut found = Vec::new();
+        for entry in entries.filter_map(Result::ok) {
+            let Some(id) = entry.file_name().to_str().map(str::to_string) else { continue };
+            if uuid::Uuid::parse_str(&id).is_err() {
+                continue;
+            }
+            match self.load(&id) {
+                Ok(orchestrator) => found.push(orchestrator),
+                Err(e) => eprintln!("[automatic] skipping an orchestrator: {}", e),
+            }
+        }
+        found.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
+        Ok(found)
+    }
+
+    /// Delete orchestrator `id`: its record, ledger and run folder. A
+    /// missing folder is not an error.
+    pub fn delete(&self, id: &str) -> Result<(), String> {
+        let folder = self.folder(id)?;
+        match fs::remove_dir_all(&folder) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("Could not delete {}: {}", folder.display(), e)),
+        }
+    }
+}
+
+/// Write `text` to `path` through a temporary file and a rename, so a reader
+/// sees the old file or the new one, never a part.
+pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+    let folder = path.parent().ok_or_else(|| format!("{} has no folder", path.display()))?;
+    fs::create_dir_all(folder).map_err(|e| format!("Could not create {}: {}", folder.display(), e))?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, text).map_err(|e| format!("Could not write {}: {}", tmp.display(), e))?;
+    fs::rename(&tmp, path).map_err(|e| format!("Could not save {}: {}", path.display(), e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "3f0c1e3a-2b4d-4c8e-9a7b-1d2e3f405162";
+
+    fn draft() -> OrchestratorDraft {
+        OrchestratorDraft {
+            name: "  Triage bot ".into(),
+            scope: Scope::Project { key: "proj".into() },
+            playbook: TRIAGE_PLAYBOOK.into(),
+            preset: Preset::Triage,
+            agent: AgentKind::Claude,
+            model: Some("opus".into()),
+            effort: None,
+            policy: Policy::for_preset(Preset::Triage),
+        }
+    }
+
+    #[test]
+    fn a_new_orchestrator_is_checked_and_trimmed() {
+        let o = Orchestrator::create(ID, draft(), "t0").unwrap();
+        assert_eq!(o.name, "Triage bot");
+        assert!(!o.paused);
+        assert!(!o.policy.start_session.allow, "Triage starts no workers by default");
+        assert!(o.policy.answer_question.allow);
+    }
+
+    #[test]
+    fn bad_drafts_are_refused() {
+        let bad_name = OrchestratorDraft { name: " ".into(), ..draft() };
+        assert!(Orchestrator::create(ID, bad_name, "t0").is_err());
+        let bad_model = OrchestratorDraft { model: Some("--dangerously-skip-permissions".into()), ..draft() };
+        assert!(Orchestrator::create(ID, bad_model, "t0").is_err());
+        let mut policy = Policy::for_preset(Preset::Custom);
+        policy.limits.max_live_workers = 0;
+        assert!(Orchestrator::create(ID, OrchestratorDraft { policy, ..draft() }, "t0").is_err());
+        let no_scope = OrchestratorDraft { scope: Scope::Group { name: "".into() }, ..draft() };
+        assert!(Orchestrator::create(ID, no_scope, "t0").is_err());
+    }
+
+    #[test]
+    fn an_edit_keeps_the_id_time_and_pause() {
+        let mut o = Orchestrator::create(ID, draft(), "t0").unwrap();
+        o.paused = true;
+        let edited = o.edited(OrchestratorDraft { name: "Renamed".into(), ..draft() }).unwrap();
+        assert_eq!((edited.id.as_str(), edited.created_at.as_str(), edited.paused), (ID, "t0", true));
+        assert_eq!(edited.name, "Renamed");
+    }
+
+    #[test]
+    fn the_store_round_trips_and_lists_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = OrchestratorStore::at(dir.path().to_path_buf());
+        let o = Orchestrator::create(ID, draft(), "t0").unwrap();
+        store.save(&o).unwrap();
+        assert_eq!(store.load(ID).unwrap(), o);
+        // A stray folder that is not an id is ignored.
+        fs::create_dir_all(dir.path().join("not-an-id")).unwrap();
+        assert_eq!(store.list().unwrap(), vec![o]);
+        store.delete(ID).unwrap();
+        assert!(store.list().unwrap().is_empty());
+        store.delete(ID).unwrap();
+    }
+
+    #[test]
+    fn ids_cannot_name_a_folder_outside_the_store() {
+        let store = OrchestratorStore::at(PathBuf::from("/tmp/x"));
+        assert!(store.folder("../../etc").is_err());
+    }
+
+    #[test]
+    fn records_serialise_in_the_shape_the_frontend_reads() {
+        let o = Orchestrator::create(ID, draft(), "t0").unwrap();
+        let json = serde_json::to_value(&o).unwrap();
+        assert_eq!(json["scope"], serde_json::json!({ "kind": "project", "key": "proj" }));
+        assert_eq!(json["policy"]["limits"]["maxLiveWorkers"], 4);
+        assert_eq!(json["preset"], "triage");
+    }
+}

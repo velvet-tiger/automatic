@@ -26,6 +26,8 @@ use crate::agent_sessions::setup::{self, AgentSetup};
 use crate::agent_sessions::transcript::{self, Recorder, SavedEvent, SessionRecord, TranscriptStore};
 use crate::agent_sessions::trust::{FolderTrust, TrustStore};
 use crate::agent_sessions::AgentKind;
+use crate::orchestrators::control::RunAccess;
+use crate::orchestrators::{Hub, SessionOrigin};
 use crate::sync::{CreatedWorktree, SessionRepositories};
 
 const SESSION_EVENT: &str = "agent-session-event";
@@ -39,7 +41,7 @@ struct SessionEventPayload<'a> {
 }
 
 /// A saved session, whether it is running now, and what it is doing.
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSummary {
     #[serde(flatten)]
@@ -49,6 +51,18 @@ pub struct SessionSummary {
     activity: Option<SessionActivity>,
     /// When `activity` last changed, as RFC 3339.
     activity_since: Option<String>,
+}
+
+impl SessionSummary {
+    /// `record`, with what it is doing when it runs.
+    pub(crate) fn new(record: SessionRecord, activity: Option<registry::LiveActivity>) -> Self {
+        Self {
+            running: activity.is_some(),
+            activity: activity.as_ref().map(|a| a.state),
+            activity_since: activity.map(|a| a.since),
+            record,
+        }
+    }
 }
 
 /// Whether each supported agent CLI is installed, new enough and signed
@@ -61,7 +75,7 @@ pub async fn agent_session_list_agents() -> Result<Vec<AgentSetup>, String> {
 }
 
 /// The project's folder. Errors when the project has none.
-fn project_folder(project: &str) -> Result<PathBuf, String> {
+pub(crate) fn project_folder(project: &str) -> Result<PathBuf, String> {
     crate::core::project_directory(project)?
         .map(PathBuf::from)
         .ok_or_else(|| format!("Project '{}' has no folder set", project))
@@ -158,7 +172,7 @@ pub async fn agent_session_trust_worktree(project: String, worktree: String, fin
 /// main checkout is `project_dir`, or a session worktree of a repository
 /// inside `project_dir`. Keeps the GUI from starting a session in, or
 /// trusting, a folder outside the project it named. Blocks.
-fn worktree_of(project_dir: &Path, worktree: &Path) -> Result<PathBuf, String> {
+pub(crate) fn worktree_of(project_dir: &Path, worktree: &Path) -> Result<PathBuf, String> {
     let canonical = |p: &Path| {
         std::fs::canonicalize(p).map_err(|e| format!("Could not find the folder {}: {}", p.display(), e))
     };
@@ -287,6 +301,7 @@ pub async fn agent_session_resume(
 ) -> Result<(), String> {
     let store = TranscriptStore::default_location()?;
     let record = store.load_record(&session_id)?;
+    refuse_orchestrator_run(&record)?;
     let resume = record
         .agent_session_id
         .clone()
@@ -364,6 +379,7 @@ pub async fn agent_session_switch_agent(
     }
     let store = TranscriptStore::default_location()?;
     let old = store.load_record(&session_id)?;
+    refuse_orchestrator_run(&old)?;
     if old.agent == kind {
         return Err(format!("This session already uses {}", kind.label()));
     }
@@ -380,6 +396,16 @@ pub async fn agent_session_switch_agent(
     sessions.stop_and_wait(&session_id, SWITCH_STOP_LIMIT).await?;
     let changed = SessionEvent::AgentChanged { agent: kind, model: choice.model, effort: choice.effort };
     launch(&app, &sessions, record, None, vec![changed]).await
+}
+
+/// Refuse to resume or switch an orchestrator run. A run only works with the
+/// token it started with, which ended with it; the orchestrator starts a
+/// fresh run when it is next woken.
+fn refuse_orchestrator_run(record: &SessionRecord) -> Result<(), String> {
+    if record.orchestrator_run.is_some() {
+        return Err("An orchestrator run cannot be resumed. Send the orchestrator a message to start a new run.".into());
+    }
+    Ok(())
 }
 
 /// `old` moved to `kind`: a new CLI session, the new choice, and the
@@ -427,6 +453,16 @@ pub async fn resume_live_sessions(app: AppHandle) {
     let sessions = app.state::<SessionRegistry>();
     for record in records.into_iter().filter(|r| r.live) {
         let id = record.id.clone();
+        // A run's token died with the app. End it; the next event starts a
+        // fresh run from the ledger.
+        if record.orchestrator_run.is_some() {
+            let store = store.clone();
+            let ended = tauri::async_runtime::spawn_blocking(move || end_run_record(&store, record)).await;
+            if let Err(e) = ended.map_err(|e| e.to_string()).and_then(|r| r) {
+                eprintln!("[automatic] could not end orchestrator run {}: {}", id, e);
+            }
+            continue;
+        }
         let interrupted_turn = turn_was_open(&store, &id).await;
         let notice = SessionEvent::ResumedAfterRestart { interrupted_turn };
         let result = match record.agent_session_id.clone() {
@@ -466,6 +502,14 @@ async fn turn_was_open(store: &TranscriptStore, id: &str) -> bool {
     }
 }
 
+/// End an orchestrator run that was live when the app quit. Blocks.
+fn end_run_record(store: &TranscriptStore, record: SessionRecord) -> Result<(), String> {
+    let last_seq = store.last_seq(&record.id)?;
+    let recorder = Recorder::new(store.clone(), record, last_seq);
+    recorder.record(&SessionEvent::Exited { code: None, requested: true });
+    Ok(())
+}
+
 /// Save why a live session could not resume, and end it, so it shows as
 /// ended and is not tried again at the next start. Blocks.
 fn end_unresumable(store: &TranscriptStore, record: SessionRecord, message: &str) -> Result<(), String> {
@@ -482,12 +526,39 @@ fn end_unresumable(store: &TranscriptStore, record: SessionRecord, message: &str
 /// Check, start and record a session. `resume` is the CLI's own session
 /// or thread id to continue. `notice`, if any, is recorded once the CLI
 /// has started. The record is saved as live.
-async fn launch(
+pub(crate) async fn launch(
     app: &AppHandle,
     sessions: &SessionRegistry,
     record: SessionRecord,
     resume: Option<String>,
     notices: Vec<SessionEvent>,
+) -> Result<(), String> {
+    launch_with(app, sessions, record, resume, notices, None).await
+}
+
+/// Start an orchestrator run: a session in the orchestrator's own folder
+/// with the orchestrator tools on `access`. `record.orchestrator_run` must
+/// be set.
+pub(crate) async fn launch_run(
+    app: &AppHandle,
+    sessions: &SessionRegistry,
+    record: SessionRecord,
+    access: RunAccess,
+) -> Result<(), String> {
+    if record.orchestrator_run.is_none() {
+        return Err("Only an orchestrator run gets the orchestrator tools".into());
+    }
+    launch_with(app, sessions, record, None, Vec::new(), Some(access)).await
+}
+
+/// [`launch`], with the orchestrator tools when `access` is given.
+async fn launch_with(
+    app: &AppHandle,
+    sessions: &SessionRegistry,
+    record: SessionRecord,
+    resume: Option<String>,
+    notices: Vec<SessionEvent>,
+    access: Option<RunAccess>,
 ) -> Result<(), String> {
     let record = SessionRecord { live: true, ..record };
     if sessions.is_running(&record.id) {
@@ -502,7 +573,10 @@ async fn launch(
     let saved = record.clone();
     let saved_store = store.clone();
     let (spec, recorder) = tauri::async_runtime::spawn_blocking(move || {
-        let spec = registry::prepare_launch(kind, Path::new(&record.folder), &trust, resume.as_deref(), &record.choice(), record.permission_mode)?;
+        let spec = match &access {
+            Some(access) => crate::orchestrators::run_launch_spec(kind, Path::new(&record.folder), &record.choice(), access)?,
+            None => registry::prepare_launch(kind, Path::new(&record.folder), &trust, resume.as_deref(), &record.choice(), record.permission_mode)?,
+        };
         let last_seq = store.last_seq(&record.id)?;
         store.save_record(&record)?;
         Ok::<_, String>((spec, Recorder::new(store, record, last_seq)))
@@ -510,13 +584,14 @@ async fn launch(
     .await
     .map_err(|e| format!("could not prepare the agent: {}", e))??;
     let on_attention = attention_notifier(app);
-    let app = app.clone();
+    let emitter = app.clone();
     let emit: Emit = Arc::new(move |session_id: &str, seq: u64, event: SessionEvent| {
-        if let Err(e) = app.emit(SESSION_EVENT, SessionEventPayload { session_id, seq, event }) {
+        if let Err(e) = emitter.emit(SESSION_EVENT, SessionEventPayload { session_id, seq, event }) {
             eprintln!("[automatic] could not send an agent session event: {}", e);
         }
     });
-    let sink = registry::recording_sink(Arc::new(recorder), emit);
+    let recorded = registry::recording_sink(Arc::new(recorder), emit);
+    let sink = observed_sink(app.clone(), &saved, Arc::clone(&recorded));
     if let Err(e) = sessions.start(kind, &spec, &id, Arc::clone(&sink), on_attention) {
         // Another start of this session won the race. It is running, so
         // its record must stay live.
@@ -535,10 +610,26 @@ async fn launch(
         }
         return Err(e);
     }
+    app.state::<Hub>().register_sink(&id, recorded);
     for notice in notices {
         sink(&id, notice);
     }
     Ok(())
+}
+
+/// A sink that passes each event to the orchestrators, then to `sink`. A
+/// run's events tell the router how the run is doing; a worker's events may
+/// wake an orchestrator whose scope holds it.
+fn observed_sink(app: AppHandle, record: &SessionRecord, sink: registry::EventSink) -> registry::EventSink {
+    let origin = SessionOrigin {
+        session_id: record.id.clone(),
+        project: record.project.clone(),
+        run_of: record.orchestrator_run.clone(),
+    };
+    Arc::new(move |session_id: &str, event: SessionEvent| {
+        app.state::<Hub>().observe(&origin, &event);
+        sink(session_id, event);
+    })
 }
 
 /// An [`AttentionSink`] that shows a system notification when a session
@@ -621,14 +712,11 @@ pub async fn agent_session_list(sessions: State<'_, SessionRegistry>) -> Result<
         .map_err(|e| format!("could not list the sessions: {}", e))??;
     Ok(records
         .into_iter()
+        // Runs show in their orchestrator's view, not in the session list.
+        .filter(|record| record.orchestrator_run.is_none())
         .map(|record| {
             let activity = live.remove(&record.id);
-            SessionSummary {
-                running: activity.is_some(),
-                activity: activity.as_ref().map(|a| a.state),
-                activity_since: activity.map(|a| a.since),
-                record,
-            }
+            SessionSummary::new(record, activity)
         })
         .collect())
 }
@@ -685,8 +773,14 @@ pub async fn agent_session_set_on_hold(
     session_id: String,
     on_hold: bool,
 ) -> Result<(), String> {
+    set_on_hold(&sessions, session_id, on_hold).await
+}
+
+/// Put a session on hold or take it off hold. See
+/// [`agent_session_set_on_hold`].
+pub(crate) async fn set_on_hold(sessions: &SessionRegistry, session_id: String, on_hold: bool) -> Result<(), String> {
     if on_hold {
-        stop_before_change(&sessions, &session_id).await?;
+        stop_before_change(sessions, &session_id).await?;
     } else if sessions.is_running(&session_id) {
         return Err("End the session before you take it off hold".into());
     }
@@ -830,7 +924,7 @@ pub async fn agent_session_prompt(
 /// Send `command`, a message whose reply comes on `taken`, and wait for
 /// the session to take it. `attachments` are the message's copies, deleted
 /// when the message cannot reach the session.
-async fn send_prompt(
+pub(crate) async fn send_prompt(
     sessions: &SessionRegistry,
     session_id: &str,
     command: SessionCommand,
@@ -1072,6 +1166,7 @@ mod tests {
             resume: None,
             choice: ModelChoice::default(),
             mode: PermissionMode::Ask,
+            extra_env: Vec::new(),
         };
         let registry = SessionRegistry::default();
         registry.start(AgentKind::Claude, &spec, ID, Arc::new(|_: &str, _: SessionEvent| {}), Arc::new(|_: &str, _| {})).unwrap();

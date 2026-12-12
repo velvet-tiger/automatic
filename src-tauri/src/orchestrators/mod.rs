@@ -1,0 +1,305 @@
+//! Orchestrators: agent sessions that work on other sessions.
+//!
+//! See automatic-meta/general/plans/orchestrators/plan.md for the design.
+//! An orchestrator is a durable record ([`record`]) with a ledger
+//! ([`ledger`]) and a policy ([`policy`]). Short model sessions called runs
+//! act for it ([`runs`]), through tools ([`tools`]) served on a local MCP
+//! endpoint ([`endpoint`]) with a per-run token. Tools and runs reach
+//! sessions through [`control::SessionControl`], which the app implements.
+//!
+//! Nothing here imports Tauri (plan decision D2), so the module can move
+//! into a long-running CLI service with session supervision later. The
+//! app's Tauri layer adds commands and UI only.
+//!
+//! Shown only when the beta `agent_sessions_enabled` setting is on. The
+//! endpoint and router start only then.
+
+pub mod control;
+pub mod endpoint;
+pub mod ledger;
+pub mod policy;
+pub mod record;
+pub mod runs;
+pub mod tools;
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use tokio::sync::mpsc;
+
+use crate::agent_sessions::choice::ModelChoice;
+use crate::agent_sessions::events::SessionEvent;
+use crate::agent_sessions::launch::{self, ExtraMcpServer, LaunchSpec};
+use crate::agent_sessions::mode::PermissionMode;
+use crate::agent_sessions::registry::EventSink;
+use crate::agent_sessions::AgentKind;
+
+use control::SessionControl;
+use endpoint::{Endpoint, Grants};
+use ledger::{Decision, LedgerStore};
+use record::{Orchestrator, OrchestratorStore};
+use runs::{Input, Router, RouterConfig};
+use tools::Toolbox;
+
+/// The MCP server name runs see the orchestrator tools under.
+pub const TOOLS_SERVER: &str = "automatic_orchestrator";
+/// The environment variable a run's token is passed in.
+pub const TOKEN_ENV: &str = "AUTOMATIC_ORCHESTRATOR_TOKEN";
+
+/// The launch for a run in `folder`, with the orchestrator tools on
+/// `access`. Blocks.
+///
+/// A run starts in its orchestrator's own folder, never a project's: it
+/// acts on sessions, not code, and needs no project's hooks or settings.
+/// That folder is not in the trust store, so it is checked here instead: it
+/// must be an orchestrator run folder Automatic made, and hold no agent
+/// settings of any kind. The run asks before any tool other than the
+/// orchestrator tools.
+pub fn run_launch_spec(
+    kind: AgentKind,
+    folder: &Path,
+    choice: &ModelChoice,
+    access: &control::RunAccess,
+) -> Result<LaunchSpec, String> {
+    let root = OrchestratorStore::default_location()?;
+    let id = folder
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("{} is not an orchestrator run folder", folder.display()))?;
+    if root.run_folder(id).ok().as_deref() != Some(folder) {
+        return Err(format!("{} is not an orchestrator run folder", folder.display()));
+    }
+    std::fs::create_dir_all(folder).map_err(|e| format!("Could not create {}: {}", folder.display(), e))?;
+    let settings = crate::agent_sessions::trust::scan_repo_settings(folder);
+    if !settings.is_empty() {
+        return Err(format!(
+            "The orchestrator's run folder {} holds agent settings, so no run starts there. Remove them and try again.",
+            folder.display()
+        ));
+    }
+    let program = crate::agent_sessions::setup::ready_program(kind)?;
+    let server = ExtraMcpServer { name: TOOLS_SERVER, url: access.url.clone(), token_env: TOKEN_ENV, token: access.token.clone() };
+    launch::launch_spec(kind, program, folder, None, choice, PermissionMode::Ask)?.with_extra_mcp_server(kind, server)
+}
+
+/// Hears that an orchestrator's state changed, by orchestrator id, so the
+/// GUI can read it again.
+pub type ChangeSink = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// The started orchestrator service: stores, the endpoint and the router.
+pub struct Running {
+    pub records: OrchestratorStore,
+    pub ledgers: LedgerStore,
+    pub control: Arc<dyn SessionControl>,
+    endpoint: Endpoint,
+    inputs: mpsc::UnboundedSender<Input>,
+    on_change: ChangeSink,
+}
+
+impl Running {
+    /// Pass one input to the router. A router that has stopped is logged:
+    /// it only stops when the app does.
+    pub fn send(&self, input: Input) {
+        if self.inputs.send(input).is_err() {
+            eprintln!("[automatic] the orchestrator router has stopped");
+        }
+    }
+
+    pub fn endpoint_url(&self) -> String {
+        self.endpoint.url()
+    }
+
+    fn changed(&self, id: &str) {
+        (self.on_change)(id);
+    }
+
+    fn log(&self, id: &str, tool: &str, reason: &str, outcome: &str, also: impl FnOnce(&mut ledger::Ledger)) -> Result<(), String> {
+        self.ledgers.update(id, |l| {
+            also(l);
+            l.record_decision(Decision {
+                at: chrono::Utc::now().to_rfc3339(),
+                tool: tool.to_string(),
+                target: None,
+                reason: reason.to_string(),
+                outcome: outcome.to_string(),
+            });
+            Ok(())
+        })
+    }
+}
+
+/// Where a session came from, as the event forwarder needs it.
+#[derive(Debug, Clone)]
+pub struct SessionOrigin {
+    pub session_id: String,
+    /// The record's project identifier.
+    pub project: String,
+    /// The orchestrator whose run this is, for a run.
+    pub run_of: Option<String>,
+}
+
+/// The orchestrator service in the app. Held in app state from the start;
+/// [`Hub::start`] brings it up when the beta is on.
+#[derive(Default)]
+pub struct Hub {
+    starting: tokio::sync::Mutex<()>,
+    running: Mutex<Option<Arc<Running>>>,
+    /// Each live session's event sink, so an orchestrator can record a
+    /// provenance notice in a worker's transcript.
+    sinks: Mutex<HashMap<String, EventSink>>,
+}
+
+impl Hub {
+    /// The service, once started.
+    pub fn running(&self) -> Option<Arc<Running>> {
+        self.running.lock().unwrap().clone()
+    }
+
+    /// Start the endpoint and the router, once. Later calls return the
+    /// running service. Must run inside a tokio runtime.
+    pub async fn start(&self, control: Arc<dyn SessionControl>, on_change: ChangeSink) -> Result<Arc<Running>, String> {
+        let _held = self.starting.lock().await;
+        if let Some(running) = self.running() {
+            return Ok(running);
+        }
+        let records = OrchestratorStore::default_location()?;
+        let ledgers = LedgerStore::new(records.clone());
+        let grants = Arc::new(Grants::default());
+        let toolbox = Arc::new(Toolbox::new(
+            Arc::clone(&control),
+            records.clone(),
+            ledgers.clone(),
+            Arc::new(chrono::Utc::now),
+            Arc::clone(&on_change),
+        ));
+        let endpoint = Endpoint::start(toolbox, Arc::clone(&grants)).await?;
+        let (inputs, receiver) = mpsc::unbounded_channel();
+        let router = Router::new(
+            Arc::clone(&control),
+            records.clone(),
+            ledgers.clone(),
+            grants,
+            endpoint.url(),
+            RouterConfig::default(),
+            Arc::clone(&on_change),
+        );
+        tokio::spawn(router.run(receiver));
+        let running = Arc::new(Running { records, ledgers, control, endpoint, inputs, on_change });
+        *self.running.lock().unwrap() = Some(Arc::clone(&running));
+        Ok(running)
+    }
+
+    /// Keep `sink` for session `id` while it runs.
+    pub fn register_sink(&self, id: &str, sink: EventSink) {
+        self.sinks.lock().unwrap().insert(id.to_string(), sink);
+    }
+
+    /// Record `event` in live session `id`'s transcript. A session that is
+    /// not running has no sink, and the notice is dropped: there is no turn
+    /// for it to explain.
+    pub fn notice(&self, id: &str, event: SessionEvent) {
+        let sink = self.sinks.lock().unwrap().get(id).cloned();
+        match sink {
+            Some(sink) => sink(id, event),
+            None => eprintln!("[automatic] no live session {} for an orchestrator notice", id),
+        }
+    }
+
+    /// Pass `event` from a session to the router, when it means something
+    /// to orchestrators. Never blocks: it runs on the session's own task.
+    pub fn observe(&self, origin: &SessionOrigin, event: &SessionEvent) {
+        if matches!(event, SessionEvent::Exited { .. }) {
+            self.sinks.lock().unwrap().remove(&origin.session_id);
+        }
+        let Some(running) = self.running() else { return };
+        let input = match &origin.run_of {
+            Some(_) => runs::run_signal(event).map(|signal| Input::Run { run_id: origin.session_id.clone(), signal }),
+            None => runs::worker_signal(event).map(|signal| Input::Worker {
+                session_id: origin.session_id.clone(),
+                project: origin.project.clone(),
+                signal,
+                at: chrono::Utc::now().to_rfc3339(),
+            }),
+        };
+        if let Some(input) = input {
+            running.send(input);
+        }
+    }
+}
+
+/// Pause orchestrator `id`: save it paused, end its run, and hold every
+/// worker it started that is running. The held workers are kept in the
+/// ledger, so [`resume`] can release them. A worker that cannot be held is
+/// logged and the rest go on.
+pub async fn pause(running: &Running, id: &str) -> Result<Orchestrator, String> {
+    let orchestrator = Orchestrator { paused: true, ..running.records.load(id)? };
+    running.records.save(&orchestrator)?;
+    running.send(Input::Stop { orchestrator_id: id.to_string() });
+    let mut held = Vec::new();
+    let workers = running.control.workers()?;
+    for worker in workers.into_iter().filter(|w| w.running && w.orchestrator_id.as_deref() == Some(id)) {
+        match running.control.hold_worker(worker.id.clone()).await {
+            Ok(()) => held.push(worker.id),
+            Err(e) => eprintln!("[automatic] could not hold worker {} while pausing: {}", worker.id, e),
+        }
+    }
+    let outcome = format!("paused; held {} worker(s)", held.len());
+    running.log(id, "pause", "The user paused the orchestrator", &outcome, |l| {
+        for session in held {
+            if !l.held_by_pause.contains(&session) {
+                l.held_by_pause.push(session);
+            }
+        }
+    })?;
+    running.changed(id);
+    Ok(orchestrator)
+}
+
+/// Resume orchestrator `id`: save it unpaused and release the workers that
+/// [`pause`] held. A worker that cannot be released stays listed for the
+/// next resume.
+pub async fn resume(running: &Running, id: &str) -> Result<Orchestrator, String> {
+    let orchestrator = Orchestrator { paused: false, ..running.records.load(id)? };
+    running.records.save(&orchestrator)?;
+    let held = running.ledgers.read(id)?.held_by_pause;
+    let mut kept = Vec::new();
+    for session in held {
+        if let Err(e) = running.control.release_worker(session.clone()).await {
+            eprintln!("[automatic] could not release worker {} while resuming: {}", session, e);
+            kept.push(session);
+        }
+    }
+    let outcome = if kept.is_empty() { "resumed".to_string() } else { format!("resumed; {} worker(s) could not be released", kept.len()) };
+    running.log(id, "resume", "The user resumed the orchestrator", &outcome, |l| l.held_by_pause = kept)?;
+    running.changed(id);
+    Ok(orchestrator)
+}
+
+/// Pass the user's message to orchestrator `id`. It wakes the orchestrator
+/// at once: the live run gets it, or a new run starts with it.
+pub fn send_user_message(running: &Running, id: &str, text: &str) -> Result<(), String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("The message is empty".into());
+    }
+    if running.records.load(id)?.paused {
+        return Err("Resume the orchestrator before you send it a message".into());
+    }
+    running.send(Input::User {
+        orchestrator_id: id.to_string(),
+        text: text.to_string(),
+        at: chrono::Utc::now().to_rfc3339(),
+    });
+    Ok(())
+}
+
+/// Delete orchestrator `id`: end its run, then remove its record and
+/// ledger. Its workers stay, as ordinary sessions.
+pub fn delete(running: &Running, id: &str) -> Result<(), String> {
+    running.send(Input::Stop { orchestrator_id: id.to_string() });
+    running.records.delete(id)?;
+    running.changed(id);
+    Ok(())
+}

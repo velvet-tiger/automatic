@@ -1,0 +1,335 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { AlertCircle, FolderOpen, Users, Workflow } from "lucide-react";
+import { FooterSelect } from "../../../components/FooterSelect";
+import type { AgentId, ModelChoice } from "../../../lib/agentSessions";
+import {
+  createOrchestrator,
+  listGroupNames,
+  presetDefaults,
+  updateOrchestrator,
+  ORCHESTRATOR_NAME_MAX,
+  type Orchestrator,
+  type OrchestratorDraft,
+  type OrchestratorPolicy,
+  type OrchestratorPreset,
+} from "../../../lib/orchestrators";
+import { useAgentSessions } from "./AgentSessionsProvider";
+import ModelPicker, { useAgentModels } from "./ModelPicker";
+
+type ScopeKind = "project" | "group";
+
+const PRESETS: { value: OrchestratorPreset; label: string; blurb: string }[] = [
+  { value: "triage", label: "Triage", blurb: "Answers routine questions from sessions and sends the rest to you." },
+  { value: "custom", label: "Custom", blurb: "Your own instructions. Every session event wakes it." },
+];
+
+/**
+ * The form for a new orchestrator, or for editing one (`initial`). The user
+ * names it, picks a project or a group for it to work in, picks a playbook
+ * (Triage or Custom) and can edit its text, picks the agent and model its
+ * runs use, and sets what it may do. No ids or paths show.
+ *
+ * Picking a playbook fills in its text and rules. In edit mode the saved
+ * text and rules stay until the user picks a playbook.
+ */
+export default function NewOrchestrator({
+  initial = null,
+  onSaved,
+  onCancel,
+}: {
+  initial?: Orchestrator | null;
+  onSaved: (orchestrator: Orchestrator) => void;
+  onCancel?: () => void;
+}) {
+  const { agents, projects, projectFilter } = useAgentSessions();
+  const [name, setName] = useState(initial?.name ?? "");
+  const [scopeKind, setScopeKind] = useState<ScopeKind>(initial?.scope.kind ?? "project");
+  const [project, setProject] = useState<string>(
+    initial?.scope.kind === "project" ? initial.scope.key : (projectFilter ?? ""),
+  );
+  const [group, setGroup] = useState<string>(initial?.scope.kind === "group" ? initial.scope.name : "");
+  const [groups, setGroups] = useState<string[]>([]);
+  const [preset, setPreset] = useState<OrchestratorPreset>(initial?.preset ?? "triage");
+  const [playbook, setPlaybook] = useState(initial?.playbook ?? "");
+  const [policy, setPolicy] = useState<OrchestratorPolicy | null>(initial?.policy ?? null);
+  const [agent, setAgent] = useState<AgentId>(initial?.agent ?? "claude");
+  const [choice, setChoice] = useState<ModelChoice>({ model: initial?.model ?? null, effort: initial?.effort ?? null });
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const models = useAgentModels(agent);
+
+  useEffect(() => {
+    listGroupNames()
+      .then(setGroups)
+      .catch((e: unknown) => setError(`Could not list the groups: ${String(e)}`));
+  }, []);
+
+  // A new orchestrator starts from the Triage playbook.
+  useEffect(() => {
+    if (initial === null) void choosePreset("triage");
+    // Runs once, for a new orchestrator only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function choosePreset(next: OrchestratorPreset) {
+    setPreset(next);
+    try {
+      const defaults = await presetDefaults(next);
+      setPlaybook(defaults.playbook);
+      setPolicy(defaults.policy);
+    } catch (e: unknown) {
+      setError(`Could not load the playbook: ${String(e)}`);
+    }
+  }
+
+  const projectOptions = projects.filter((p) => !p.readOnly).map((p) => ({ value: p.key, label: p.name }));
+  const groupOptions = groups.map((g) => ({ value: g, label: g }));
+  const scopeValue = scopeKind === "project" ? project : group;
+  const ready = name.trim() !== "" && scopeValue !== "" && playbook.trim() !== "" && policy !== null && !saving;
+
+  const save = async () => {
+    if (!ready || policy === null) return;
+    const draft: OrchestratorDraft = {
+      name: name.trim(),
+      scope: scopeKind === "project" ? { kind: "project", key: project } : { kind: "group", name: group },
+      playbook,
+      preset,
+      agent,
+      model: choice.model,
+      effort: choice.effort,
+      policy,
+    };
+    setSaving(true);
+    setError(null);
+    try {
+      const saved = initial ? await updateOrchestrator(initial.id, draft) : await createOrchestrator(draft);
+      onSaved(saved);
+    } catch (e: unknown) {
+      setError(String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const setLimit = (key: keyof OrchestratorPolicy["limits"], raw: string) => {
+    const value = Math.max(1, Math.min(99, Number.parseInt(raw, 10) || 1));
+    setPolicy((p) => (p ? { ...p, limits: { ...p.limits, [key]: value } } : p));
+  };
+
+  return (
+    <form
+      aria-label={initial ? "Edit orchestrator" : "New orchestrator"}
+      className="flex-1 overflow-y-auto custom-scrollbar px-6 py-5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+    >
+      <div className="max-w-2xl space-y-5">
+        <h1 className="flex items-center gap-2 text-[15px] font-semibold text-text-base">
+          <Workflow size={16} className="text-brand" aria-hidden="true" />
+          {initial ? `Edit ${initial.name}` : "New orchestrator"}
+        </h1>
+        <p className="text-[12px] text-text-muted">
+          An orchestrator is an agent that looks after your other sessions. It works only through Automatic, and only
+          within the rules you set here.
+        </p>
+
+        <Field label="Name">
+          <input
+            value={name}
+            maxLength={ORCHESTRATOR_NAME_MAX}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Question helper"
+            className="w-full px-3 py-1.5 rounded-md bg-bg-input border border-border-strong/40 text-[13px] text-text-base focus:outline-none focus:border-brand"
+          />
+        </Field>
+
+        <Field label="Works in">
+          <div className="flex items-center gap-2">
+            <Segmented
+              label="Works in"
+              value={scopeKind}
+              options={[
+                { value: "project", label: "A project" },
+                { value: "group", label: "A group" },
+              ]}
+              onChange={(next) => setScopeKind(next as ScopeKind)}
+            />
+            <div className="min-w-0 flex-1 rounded-md border border-border-strong/40 bg-bg-input text-[13px] text-text-base">
+              {scopeKind === "project" ? (
+                <FooterSelect
+                  label="Project"
+                  icon={<FolderOpen size={13} aria-hidden="true" />}
+                  value={project}
+                  display={project === "" ? "Choose a project" : undefined}
+                  options={projectOptions}
+                  onChange={setProject}
+                />
+              ) : (
+                <FooterSelect
+                  label="Group"
+                  icon={<Users size={13} aria-hidden="true" />}
+                  value={group}
+                  display={group === "" ? (groups.length === 0 ? "No groups yet" : "Choose a group") : undefined}
+                  options={groupOptions}
+                  onChange={setGroup}
+                  disabled={groups.length === 0}
+                />
+              )}
+            </div>
+          </div>
+        </Field>
+
+        <Field label="Playbook">
+          <Segmented
+            label="Playbook"
+            value={preset}
+            options={PRESETS.map(({ value, label }) => ({ value, label }))}
+            onChange={(next) => void choosePreset(next as OrchestratorPreset)}
+          />
+          <p className="mt-1.5 text-[12px] text-text-muted">{PRESETS.find((p) => p.value === preset)?.blurb}</p>
+          <textarea
+            aria-label="Playbook instructions"
+            value={playbook}
+            onChange={(e) => setPlaybook(e.target.value)}
+            rows={9}
+            className="mt-2 w-full px-3 py-2 rounded-md bg-bg-input border border-border-strong/40 text-[12px] leading-5 text-text-base font-mono focus:outline-none focus:border-brand"
+          />
+        </Field>
+
+        <Field label="Agent">
+          <div className="inline-flex rounded-md border border-border-strong/40 bg-bg-input text-[12px] text-text-muted">
+            <ModelPicker
+              agents={agents.map((a) => ({ agent: a.agent, label: a.label }))}
+              agent={agent}
+              onAgentChange={(next) => {
+                setAgent(next);
+                setChoice({ model: null, effort: null });
+              }}
+              models={models}
+              value={choice}
+              onChange={setChoice}
+            />
+          </div>
+        </Field>
+
+        {policy && (
+          <Field label="What it may do">
+            <div className="space-y-2 text-[13px] text-text-base">
+              <Toggle
+                label="Answer questions from sessions"
+                checked={policy.answerQuestion.allow}
+                onChange={(allow) => setPolicy({ ...policy, answerQuestion: { allow } })}
+              />
+              <Toggle
+                label="Start new sessions"
+                checked={policy.startSession.allow}
+                onChange={(allow) => setPolicy({ ...policy, startSession: { ...policy.startSession, allow } })}
+              />
+              <div className="flex flex-wrap gap-4 pt-1 text-[12px] text-text-muted">
+                <NumberField
+                  label="Sessions running at once, at most"
+                  value={policy.limits.maxLiveWorkers}
+                  onChange={(v) => setLimit("maxLiveWorkers", v)}
+                />
+                <NumberField
+                  label="Sessions started per hour, at most"
+                  value={policy.limits.maxStartsPerHour}
+                  onChange={(v) => setLimit("maxStartsPerHour", v)}
+                />
+              </div>
+            </div>
+          </Field>
+        )}
+
+        {error && (
+          <div role="alert" className="flex items-start gap-2 text-[12px] text-danger">
+            <AlertCircle size={14} className="mt-0.5 shrink-0" />
+            <span className="break-words">{error}</span>
+          </div>
+        )}
+
+        <div className="flex items-center gap-2">
+          <button
+            type="submit"
+            disabled={!ready}
+            className="px-3 py-1.5 rounded-md bg-brand text-white text-[13px] font-medium hover:bg-brand-hover disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {initial ? "Save" : "Create orchestrator"}
+          </button>
+          {onCancel && (
+            <button
+              type="button"
+              onClick={onCancel}
+              className="px-3 py-1.5 rounded-md text-[13px] text-text-muted hover:text-text-base hover:bg-bg-sidebar"
+            >
+              Cancel
+            </button>
+          )}
+        </div>
+      </div>
+    </form>
+  );
+}
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div>
+      <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-text-muted">{label}</p>
+      {children}
+    </div>
+  );
+}
+
+/** A row of buttons where one is chosen. */
+function Segmented({ label, value, options, onChange }: {
+  label: string;
+  value: string;
+  options: { value: string; label: string }[];
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div role="radiogroup" aria-label={label} className="inline-flex shrink-0 rounded-md border border-border-strong/40 bg-bg-input p-0.5">
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          role="radio"
+          aria-checked={o.value === value}
+          onClick={() => onChange(o.value)}
+          className={`px-2.5 py-1 rounded text-[12px] transition-colors ${
+            o.value === value ? "bg-bg-sidebar text-text-base font-medium" : "text-text-muted hover:text-text-base"
+          }`}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Toggle({ label, checked, onChange }: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <label className="flex items-center gap-2 cursor-pointer">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="accent-brand" />
+      {label}
+    </label>
+  );
+}
+
+function NumberField({ label, value, onChange }: { label: string; value: number; onChange: (raw: string) => void }) {
+  return (
+    <label className="flex items-center gap-2">
+      <span>{label}</span>
+      <input
+        type="number"
+        min={1}
+        max={99}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="w-14 px-2 py-1 rounded-md bg-bg-input border border-border-strong/40 text-text-base"
+      />
+    </label>
+  );
+}

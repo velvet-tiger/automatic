@@ -1,0 +1,130 @@
+//! How orchestrators reach sessions.
+//!
+//! Tools and the run router act only through [`SessionControl`], so tests
+//! drive them with a fake and the app implements it over the session
+//! registry, the transcript store and the session start path
+//! (`commands/orchestrators.rs`).
+
+use std::future::Future;
+use std::pin::Pin;
+
+use serde::Serialize;
+
+use crate::agent_sessions::activity::SessionActivity;
+use crate::agent_sessions::choice::ModelChoice;
+use crate::agent_sessions::events::{Answers, SessionEvent};
+use crate::agent_sessions::AgentKind;
+
+use super::record::{Orchestrator, Scope};
+
+/// A session call that waits on the agent.
+pub type Pending<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
+
+/// One project inside an orchestrator's scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeProject {
+    /// The project's `local_key`, or its name while it has none.
+    pub key: String,
+    pub name: String,
+}
+
+/// A saved worker session, as an orchestrator sees it. Orchestrator runs
+/// are never workers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerInfo {
+    pub id: String,
+    /// The project's key, as [`ScopeProject::key`] has it.
+    pub project: String,
+    pub title: Option<String>,
+    pub agent: AgentKind,
+    pub running: bool,
+    /// What a running session is doing. `None` when it is not running.
+    pub activity: Option<SessionActivity>,
+    pub on_hold: bool,
+    pub archived: bool,
+    /// The orchestrator that started it, if one did.
+    pub orchestrator_id: Option<String>,
+    pub external_ref: Option<String>,
+    /// The branch of the worktree Automatic made for it, if any.
+    pub branch: Option<String>,
+    /// RFC 3339.
+    pub updated_at: String,
+}
+
+/// A worker an orchestrator asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerStart {
+    /// A project key inside the orchestrator's scope.
+    pub project: String,
+    /// The worker's first message.
+    pub prompt: String,
+    pub agent: AgentKind,
+    pub choice: ModelChoice,
+    /// Start in a new worktree of the project instead of its folder.
+    pub worktree: bool,
+    pub orchestrator_id: String,
+    /// Shown in the worker's transcript as "Sent by <name>".
+    pub orchestrator_name: String,
+    pub external_ref: Option<String>,
+}
+
+/// How a run reaches the orchestrator tools.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RunAccess {
+    /// The local endpoint, `http://127.0.0.1:<port>/mcp`.
+    pub url: String,
+    /// The run's bearer token. Goes in the CLI's environment, never argv.
+    pub token: String,
+}
+
+impl std::fmt::Debug for RunAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunAccess").field("url", &self.url).field("token", &"<redacted>").finish()
+    }
+}
+
+/// A run to start.
+#[derive(Debug, Clone)]
+pub struct RunStart {
+    pub orchestrator: Orchestrator,
+    /// The session id the run gets. Its token is tied to it.
+    pub run_id: String,
+    pub access: RunAccess,
+    /// The playbook, the rendered ledger and the new events.
+    pub first_message: String,
+}
+
+/// What orchestrators may do to sessions. Every method that takes a session
+/// id acts on workers only; the tools check scope before they call.
+pub trait SessionControl: Send + Sync {
+    /// The projects in `scope`. A group lists its member projects.
+    fn scope_projects(&self, scope: &Scope) -> Result<Vec<ScopeProject>, String>;
+    /// Every saved worker session. Orchestrator runs are left out.
+    fn workers(&self) -> Result<Vec<WorkerInfo>, String>;
+    /// A session's saved events, in order.
+    fn transcript(&self, session_id: &str) -> Result<Vec<SessionEvent>, String>;
+    /// What a session's work needs next (the Next Step bar's git state), as
+    /// JSON. `None` when it cannot be read.
+    fn next_step(&self, session_id: &str) -> Option<serde_json::Value>;
+    /// Start a worker, send it `prompt`, and return its session id. Refused
+    /// in a folder the user has not trusted.
+    fn start_worker(&self, start: WorkerStart) -> Pending<'_, String>;
+    /// Send a running worker a message, steering it if it is mid-turn.
+    fn send(&self, session_id: String, text: String) -> Pending<'_, ()>;
+    /// Answer an open question in a running worker.
+    fn answer(&self, session_id: &str, request_id: &str, answers: Answers) -> Result<(), String>;
+    /// Record `event` in a running worker's transcript, for provenance.
+    fn notice(&self, session_id: &str, event: SessionEvent);
+    /// End a worker if it runs and put it on hold.
+    fn hold_worker(&self, session_id: String) -> Pending<'_, ()>;
+    /// Take a worker off hold, and resume it if it can resume.
+    fn release_worker(&self, session_id: String) -> Pending<'_, ()>;
+    /// Start a run with the orchestrator tools and send its first message.
+    fn start_run(&self, start: RunStart) -> Pending<'_, ()>;
+    /// Send a message to a live run.
+    fn send_to_run(&self, run_id: String, text: String) -> Pending<'_, ()>;
+    /// End a run and wait for it to stop.
+    fn stop_run(&self, run_id: String) -> Pending<'_, ()>;
+}
