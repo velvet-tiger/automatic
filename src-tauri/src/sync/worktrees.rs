@@ -212,6 +212,178 @@ pub fn create_session_worktree(
     })
 }
 
+/// A pull request to check out for review: its repository, number and the
+/// head commit the user saw.
+#[derive(Debug, Clone, Copy)]
+pub struct PullRequestCheckout<'a> {
+    pub repo: &'a core::github::RepoSlug,
+    pub number: u64,
+    pub head_oid: &'a str,
+}
+
+/// How long a pull request fetch may take.
+const PULL_FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// Create a session worktree holding a pull request's head commit, on the
+/// new branch `review/pr-<number>`, so an agent can review it.
+///
+/// The commit is fetched from `https://github.com/<owner>/<name>.git` as
+/// `refs/pull/<number>/head`, signed in with `auth_header` (see
+/// `core::github::fetch_auth_header`). The repository's `origin` must name
+/// the same repository. The fetched commit must be `head_oid`, the one the
+/// user saw, or the worktree is refused: the pull request changed.
+///
+/// Placement and refusals match [`create_session_worktree`]: a read-only
+/// project, a folder that is not the named repository, a branch or folder
+/// that already exists, and a path that leads out of the project.
+pub fn create_review_worktree(
+    project: &Project,
+    repository: Option<&str>,
+    pull: PullRequestCheckout<'_>,
+    auth_header: &str,
+) -> Result<CreatedWorktree, String> {
+    create_review_worktree_with(project, repository, pull, |git, temp_ref| {
+        fetch_pull_head(git, pull, auth_header, temp_ref)
+    })
+}
+
+/// [`create_review_worktree`] with the fetch passed in, so tests can run
+/// without the network. `fetch` must leave the pull request's head at the
+/// ref it is given.
+fn create_review_worktree_with(
+    project: &Project,
+    repository: Option<&str>,
+    pull: PullRequestCheckout<'_>,
+    fetch: impl FnOnce(&WorktreeGit, &str) -> Result<(), String>,
+) -> Result<CreatedWorktree, String> {
+    core::ensure_project_writable(project)?;
+    let number = core::github::check_number(pull.number)?;
+    let oid = core::github::check_commit_id(pull.head_oid)?;
+    let root = fs::canonicalize(&project.directory)
+        .map_err(|e| format!("Cannot resolve the project folder {}: {}", project.directory, e))?;
+    let (main, worktrees_dir) = session_repository(&root, repository)?;
+    let git = WorktreeGit::open(&main, git_guard::git_install())?;
+    match origin_repo(&git)? {
+        Some(origin) if origin.same_repo(pull.repo) => {}
+        _ => {
+            return Err(format!(
+                "The origin of {} is not {}, so Automatic will not fetch its pull request there",
+                main.display(),
+                pull.repo.full()
+            ))
+        }
+    }
+    let branch = checked_branch_name(&git, &format!("review/pr-{}", number))?;
+    if has_local_branch(&git, &branch)? {
+        return Err(format!(
+            "The branch {} already exists. Delete it to review this pull request again.",
+            branch
+        ));
+    }
+    let folder = worktrees_dir.join(worktree_folder_name(&branch)?);
+    if let Some(reason) = project_write_refusal(&root, &folder) {
+        return Err(format!("Cannot create the worktree: {}", reason));
+    }
+    if fs::symlink_metadata(&folder).is_ok() {
+        return Err(format!("{} already exists. Remove it to review this pull request again.", folder.display()));
+    }
+
+    let temp_ref = format!("refs/automatic/review/pr-{}", number);
+    let fetched = fetch(&git, &temp_ref).and_then(|()| resolve_commit(&git, &temp_ref));
+    let mut warnings = Vec::new();
+    let checked = match fetched {
+        Ok(fetched) if fetched == oid => Ok(()),
+        Ok(_) => Err("The pull request changed after you opened it. Refresh and try again.".to_string()),
+        Err(e) => Err(e),
+    };
+    let added = checked.and_then(|()| {
+        hide_session_worktrees(&root, &main, &mut warnings);
+        run_worktree_add(&git, &main, &folder, &["-b", &branch], &oid)
+    });
+    // The temporary ref is only a handle on the fetched commit. The new
+    // branch now holds it, so the ref goes either way.
+    if let Err(e) = delete_ref(&git, &temp_ref) {
+        warnings.push(format!("The temporary ref {} was not removed: {}", temp_ref, e));
+    }
+    added?;
+    let folder = finish_session_worktree(project, &folder, &mut warnings)?;
+    Ok(CreatedWorktree {
+        folder: folder.to_string_lossy().into_owned(),
+        branch,
+        warnings,
+    })
+}
+
+/// The github.com repository the `origin` remote names, if any.
+fn origin_repo(git: &WorktreeGit) -> Result<Option<core::github::RepoSlug>, String> {
+    let output = git
+        .command()?
+        .args(["config", "--get", "remote.origin.url"])
+        .output()
+        .map_err(|e| format!("Cannot run git: {}", e))?;
+    match output.status.code() {
+        Some(0) => Ok(core::github::parse_github_remote(&String::from_utf8_lossy(&output.stdout))),
+        Some(1) => Ok(None),
+        _ => Err(format!(
+            "git could not read the origin remote: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+/// Fetch `refs/pull/<number>/head` into `temp_ref`, over HTTPS only, with
+/// hooks off and the token scoped to the fetch URL.
+fn fetch_pull_head(
+    git: &WorktreeGit,
+    pull: PullRequestCheckout<'_>,
+    auth_header: &str,
+    temp_ref: &str,
+) -> Result<(), String> {
+    let url = pull.repo.https_url();
+    let proxy = core::github::env_https_proxy();
+    let settings = core::github::fetch_settings(&url, auth_header, proxy.as_deref());
+    let mut command = git_guard::fetch_command(git.install, git.worktree, &git.config, &settings)?;
+    command
+        .args(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", &url])
+        .arg(format!("+refs/pull/{}/head:{}", pull.number, temp_ref));
+    let output = crate::core::remote_sources::run_git_limited(&mut command, PULL_FETCH_LIMIT, "fetch", &pull.repo.full())?;
+    if !output.status.success() {
+        return Err(format!(
+            "git could not fetch pull request #{} from {}: {}",
+            pull.number,
+            pull.repo.full(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+/// The commit `reference` points at, in lower case.
+fn resolve_commit(git: &WorktreeGit, reference: &str) -> Result<String, String> {
+    let output = git
+        .command()?
+        .args(["rev-parse", "--verify", "--quiet"])
+        .arg(format!("{}^{{commit}}", reference))
+        .output()
+        .map_err(|e| format!("Cannot run git: {}", e))?;
+    if !output.status.success() {
+        return Err(format!("git could not find the fetched commit at {}", reference));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_ascii_lowercase())
+}
+
+/// Delete `reference`, with hooks off. A missing ref is fine.
+fn delete_ref(git: &WorktreeGit, reference: &str) -> Result<(), String> {
+    let output = git_guard::fetch_command(git.install, git.worktree, &git.config, &[])?
+        .args(["update-ref", "-d", reference])
+        .output()
+        .map_err(|e| format!("Cannot run git: {}", e))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    Ok(())
+}
+
 /// How [`restore_session_worktree`] brought a session worktree back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestoredWorktree {
@@ -2568,5 +2740,126 @@ mod tests {
         assert_eq!(worktree_folder_name("feature/x").unwrap(), "feature-x");
         assert_eq!(worktree_folder_name(".hidden").unwrap(), "hidden");
         assert!(worktree_folder_name("..").is_err());
+    }
+
+    fn head_of(dir: &Path) -> String {
+        let output = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(dir)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .expect("git rev-parse");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    /// A fetch stand-in: points the temporary ref at `commit`, as a fetch of
+    /// the pull request's head would.
+    fn fake_fetch(commit: String) -> impl FnOnce(&WorktreeGit, &str) -> Result<(), String> {
+        move |repo: &WorktreeGit, temp_ref: &str| {
+            git(repo.worktree, &["update-ref", temp_ref, &commit]);
+            Ok(())
+        }
+    }
+
+    fn review_fixture(name: &str) -> (Fixture, Project, core::github::RepoSlug, String) {
+        let f = fixture_with(name, &[], |p| p.manage_gitignore = false);
+        git(&f.main, &["remote", "add", "origin", "git@github.com:Acme/Web.git"]);
+        let project = load_project(name);
+        let head = head_of(&f.main);
+        (f, project, core::github::RepoSlug::new("acme", "web").unwrap(), head)
+    }
+
+    #[test]
+    fn a_review_worktree_checks_out_the_commit_the_user_saw() {
+        let _home = core::temp_test_home();
+        let (f, project, slug, head) = review_fixture("wt-review");
+        let pull = PullRequestCheckout { repo: &slug, number: 7, head_oid: &head };
+
+        let created = create_review_worktree_with(&project, None, pull, fake_fetch(head.clone())).expect("create");
+
+        let expected = f.main.join(".automatic/worktrees/review-pr-7");
+        assert_eq!(PathBuf::from(&created.folder), expected);
+        assert_eq!(created.branch, "review/pr-7");
+        assert!(created.warnings.is_empty(), "{:?}", created.warnings);
+        assert_eq!(head_of(&expected), head);
+        assert!(expected.join(".mcp.json").is_file(), "the config was not copied");
+        let refs = Command::new("git")
+            .args(["for-each-ref", "refs/automatic"])
+            .current_dir(&f.main)
+            .output()
+            .unwrap();
+        assert!(refs.stdout.is_empty(), "the temporary ref was left behind");
+
+        // A second review of the same pull request is refused.
+        let again = create_review_worktree_with(&project, None, pull, fake_fetch(head.clone())).unwrap_err();
+        assert!(again.contains("already exists"), "{again}");
+    }
+
+    #[test]
+    fn a_review_worktree_is_refused_when_the_pull_request_moved() {
+        let _home = core::temp_test_home();
+        let (f, project, slug, head) = review_fixture("wt-review-moved");
+        let seen = "0".repeat(40);
+        let pull = PullRequestCheckout { repo: &slug, number: 3, head_oid: &seen };
+        let err = create_review_worktree_with(&project, None, pull, fake_fetch(head)).unwrap_err();
+        assert!(err.contains("changed after you opened it"), "{err}");
+        assert!(!f.main.join(".automatic/worktrees/review-pr-3").exists());
+        let branch = Command::new("git")
+            .args(["rev-parse", "--verify", "--quiet", "refs/heads/review/pr-3"])
+            .current_dir(&f.main)
+            .status()
+            .unwrap();
+        assert!(!branch.success(), "the branch was created");
+    }
+
+    #[test]
+    fn a_review_worktree_needs_the_matching_origin() {
+        let _home = core::temp_test_home();
+        let (_f, project, _slug, head) = review_fixture("wt-review-origin");
+        let other = core::github::RepoSlug::new("acme", "api").unwrap();
+        let pull = PullRequestCheckout { repo: &other, number: 1, head_oid: &head };
+        let err = create_review_worktree_with(&project, None, pull, |_, _| panic!("fetched")).unwrap_err();
+        assert!(err.contains("is not acme/api"), "{err}");
+
+        let slug = core::github::RepoSlug::new("acme", "web").unwrap();
+        let bad = PullRequestCheckout { repo: &slug, number: 1, head_oid: "HEAD" };
+        assert!(create_review_worktree_with(&project, None, bad, |_, _| panic!("fetched")).is_err());
+    }
+
+    #[test]
+    fn a_review_worktree_is_refused_for_a_read_only_project() {
+        let _home = core::temp_test_home();
+        let (_f, _project, slug, head) = review_fixture("wt-review-ro");
+        core::set_project_read_only("wt-review-ro", true).expect("read-only");
+        let project = load_project("wt-review-ro");
+        let pull = PullRequestCheckout { repo: &slug, number: 1, head_oid: &head };
+        assert!(create_review_worktree_with(&project, None, pull, |_, _| panic!("fetched")).is_err());
+    }
+
+    #[test]
+    fn the_fetch_command_allows_only_https_and_runs_no_hooks() {
+        let Some(install) = git_guard::git_install() else {
+            return;
+        };
+        let settings = core::github::fetch_settings("https://github.com/a/b.git", "Authorization: Basic x", None);
+        let command =
+            git_guard::fetch_command(install, Path::new("/repo"), &RepoConfig::default(), &settings).expect("command");
+        let envs: Vec<(String, Option<String>)> = command
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
+            .collect();
+        let env = |name: &str| envs.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+        assert_eq!(env("GIT_ALLOW_PROTOCOL"), Some(Some("https".into())));
+        assert_eq!(env("GIT_ASKPASS"), Some(Some(String::new())));
+        let values: Vec<String> = envs.iter().filter_map(|(_, v)| v.clone()).collect();
+        assert!(values.iter().any(|v| v == "Authorization: Basic x"));
+        let keys: Vec<String> = envs
+            .iter()
+            .filter(|(k, _)| k.starts_with("GIT_CONFIG_KEY_"))
+            .filter_map(|(_, v)| v.clone())
+            .collect();
+        assert!(keys.contains(&"core.hooksPath".to_string()), "{keys:?}");
+        assert!(keys.contains(&"http.https://github.com/a/b.git.extraHeader".to_string()), "{keys:?}");
     }
 }

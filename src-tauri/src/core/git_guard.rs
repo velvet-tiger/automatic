@@ -308,6 +308,39 @@ pub(crate) fn commit_command(
     dir: &Path,
     config: &RepoConfig,
 ) -> Result<Command, String> {
+    let extra = no_hook_settings(git, config)?;
+    isolated_with(git, dir, config, &extra)
+}
+
+/// [`commit_command`] for `git fetch` over HTTPS from a URL the caller
+/// chose, and for the ref updates that follow it. Hooks, signing and
+/// automatic maintenance are off, as for a commit. `GIT_ALLOW_PROTOCOL`
+/// allows HTTPS only, and no password prompt program runs. `settings` are
+/// added last, so they beat the repository's config: the caller uses them
+/// to scope credentials and TLS settings to the fetch URL.
+///
+/// The fetch reads the repository's other `http.*` settings, so callers
+/// must pin every one that could send their credentials elsewhere.
+pub(crate) fn fetch_command(
+    git: &GitInstall,
+    dir: &Path,
+    config: &RepoConfig,
+    settings: &[(String, String)],
+) -> Result<Command, String> {
+    let mut extra = no_hook_settings(git, config)?;
+    extra.extend(settings.iter().cloned());
+    let mut command = isolated_with(git, dir, config, &extra)?;
+    command
+        .env("GIT_ALLOW_PROTOCOL", "https")
+        .env("GIT_ASKPASS", "")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env_remove("SSH_ASKPASS");
+    Ok(command)
+}
+
+/// The settings that turn off every hook, commit signing and automatic
+/// maintenance. See [`commit_command`].
+fn no_hook_settings(git: &GitInstall, config: &RepoConfig) -> Result<Vec<(String, String)>, String> {
     let hooks_path = git.path.to_str().ok_or_else(|| {
         format!(
             "The path of git, {}, is not valid UTF-8, so its hooks cannot be turned off",
@@ -326,7 +359,7 @@ pub(crate) fn commit_command(
     for name in config.hooks.iter().filter(|name| !HOOK_EVENTS.contains(&name.as_str())) {
         extra.push((format!("hook.{name}.enabled"), "false".into()));
     }
-    isolated_with(git, dir, config, &extra)
+    Ok(extra)
 }
 
 /// Every hook event in githooks(5). [`commit_command`] turns each off, so a

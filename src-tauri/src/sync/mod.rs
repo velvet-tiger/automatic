@@ -58,8 +58,8 @@ pub use instruction_preview::{
     preview_instruction_files, InstructionFilePreview, InstructionPreview,
 };
 pub use worktrees::{
-    create_session_worktree, restore_session_worktree, session_repositories, sync_linked_worktree,
-    CreatedWorktree, RestoredWorktree, SessionRepositories, WorktreeSync, WorktreeWatch,
+    create_review_worktree, create_session_worktree, restore_session_worktree, session_repositories, sync_linked_worktree,
+    CreatedWorktree, PullRequestCheckout, RestoredWorktree, SessionRepositories, WorktreeSync, WorktreeWatch,
 };
 pub(crate) use worktrees::{linked_worktrees, main_checkout_of};
 pub use rebuild::{
