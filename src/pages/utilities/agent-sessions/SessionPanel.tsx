@@ -243,11 +243,19 @@ export default function SessionPanel({
   const canSend = canStartTurn || canSteer;
 
   // The Next Step bar: read from git each time a turn ends with nothing
-  // waiting on the user. Closing it hides it until the next turn.
+  // waiting on the user. Closing it hides it until the next turn. A
+  // background subagent is still changing the work, so the bar waits for it:
+  // its buttons could delete the subagent's worktree or archive the chat.
   const [focusRequest, setFocusRequest] = useState(0);
   const [nextStepHidden, setNextStepHidden] = useState(false);
+  const subagentsRunning = runningSubagents(view.entries);
   const nextStepWanted =
-    canStartTurn && !loading && view.permissions.length === 0 && view.questions.length === 0 && hasConversation(view);
+    canStartTurn &&
+    !loading &&
+    view.permissions.length === 0 &&
+    view.questions.length === 0 &&
+    subagentsRunning.length === 0 &&
+    hasConversation(view);
   useEffect(() => {
     if (turnRunning) setNextStepHidden(false);
   }, [turnRunning]);
@@ -493,7 +501,7 @@ export default function SessionPanel({
           selectedModel={selectedModel}
           running={running}
           onCompact={canStartTurn ? onCompact : undefined}
-          subagents={runningSubagents(view.entries)}
+          subagents={subagentsRunning}
           onShowSubagent={(id) => {
             if (conversationRef.current) revealSubagent(conversationRef.current, id);
           }}
