@@ -242,6 +242,8 @@ pub struct PullDetail {
     pub labels: Vec<Label>,
     pub viewer_can_update: bool,
     pub viewer_did_author: bool,
+    /// The viewer has write access or more, so GitHub lets them merge.
+    pub viewer_can_merge: bool,
     /// The merge methods the repository allows.
     pub merge_methods: Vec<MergeMethod>,
     pub projects: Vec<ProjectTag>,

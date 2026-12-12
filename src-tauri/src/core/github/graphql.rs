@@ -3,7 +3,6 @@
 
 use std::collections::HashMap;
 
-use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use super::types::{
@@ -42,7 +41,7 @@ pub(crate) fn inbox_query() -> String {
         .map(|(alias, qualifier)| {
             format!(
                 "{alias}: search(query: \"{SEARCH_BASE} {qualifier}\", type: ISSUE, first: {SEARCH_PAGE}) \
-                 {{ issueCount nodes {{ ... on PullRequest {{ {PULL_FIELDS} }} }} }}"
+                 {{ issueCount nodes {{ __typename ... on PullRequest {{ {PULL_FIELDS} }} }} }}"
             )
         })
         .collect();
@@ -51,7 +50,7 @@ pub(crate) fn inbox_query() -> String {
 
 /// The detail query. Owner, name and number go in as variables.
 pub(crate) const DETAIL_QUERY: &str = "query Detail($owner: String!, $name: String!, $number: Int!) { \
-repository(owner: $owner, name: $name) { nameWithOwner mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed \
+repository(owner: $owner, name: $name) { nameWithOwner viewerPermission mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed \
 pullRequest(number: $number) { number title url body state isDraft createdAt updatedAt reviewDecision mergeable \
 additions deletions changedFiles headRefName baseRefName headRefOid viewerCanUpdate viewerDidAuthor \
 author { login avatarUrl } labels(first: 20) { nodes { name color } } \
@@ -158,13 +157,15 @@ pub(crate) struct SearchResult {
     pub nodes: Vec<Option<SearchNode>>,
 }
 
-/// A search result. The searches ask for pull requests only, but an item
-/// of another type comes back as an empty object, so it is skipped.
+/// A search result, told apart by `__typename`. The searches ask for pull
+/// requests only, so another type is skipped. A pull request that does not
+/// parse is an error, not a silent gap in the list.
 #[derive(Debug, Deserialize)]
-#[serde(untagged)]
+#[serde(tag = "__typename")]
 pub(crate) enum SearchNode {
-    Pull(Box<SearchPull>),
-    Other(IgnoredAny),
+    PullRequest(Box<SearchPull>),
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Debug, Deserialize)]
@@ -221,8 +222,8 @@ pub(crate) fn map_inbox(data: InboxData, tags: impl Fn(&str) -> Vec<ProjectTag>)
             .into_iter()
             .flatten()
             .filter_map(|node| match node {
-                SearchNode::Pull(pull) => Some(pull),
-                SearchNode::Other(_) => None,
+                SearchNode::PullRequest(pull) => Some(pull),
+                SearchNode::Other => None,
             })
             .collect();
         if result.issue_count > found.len() as u64 {
@@ -294,6 +295,9 @@ pub(crate) struct DetailData {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DetailRepo {
     pub name_with_owner: String,
+    /// `ADMIN`, `MAINTAIN`, `WRITE`, `TRIAGE` or `READ`. Null when GitHub
+    /// does not say.
+    pub viewer_permission: Option<String>,
     pub merge_commit_allowed: bool,
     pub squash_merge_allowed: bool,
     pub rebase_merge_allowed: bool,
@@ -393,6 +397,7 @@ pub(crate) fn map_detail(data: DetailData, projects: Vec<ProjectTag>) -> Result<
         .repository
         .ok_or("The repository was not found, or your token cannot read it")?;
     let merge_methods = allowed_merge_methods(&repo);
+    let viewer_can_merge = can_merge(repo.viewer_permission.as_deref());
     let pull = repo.pull_request.ok_or("The pull request was not found")?;
     let rollup = pull.commits.into_items().last().and_then(|node| node.commit.status_check_rollup);
     let (checks_state, checks, checks_truncated) = match rollup {
@@ -442,9 +447,16 @@ pub(crate) fn map_detail(data: DetailData, projects: Vec<ProjectTag>) -> Result<
         labels: pull.labels.map(|l| l.into_items().collect()).unwrap_or_default(),
         viewer_can_update: pull.viewer_can_update,
         viewer_did_author: pull.viewer_did_author,
+        viewer_can_merge,
         merge_methods,
         projects,
     })
+}
+
+/// Whether the viewer's permission lets them merge: write access or more.
+/// The author of a pull request from a fork can update it without it.
+fn can_merge(permission: Option<&str>) -> bool {
+    matches!(permission, Some("WRITE" | "MAINTAIN" | "ADMIN"))
 }
 
 fn allowed_merge_methods(repo: &DetailRepo) -> Vec<MergeMethod> {
@@ -505,7 +517,7 @@ mod tests {
     const INBOX_FIXTURE: &str = r#"{
       "data": {
         "reviewRequested": { "issueCount": 1, "nodes": [
-          { "id": "PR_1", "number": 7, "title": "Add login", "url": "https://github.com/acme/web/pull/7",
+          { "__typename": "PullRequest", "id": "PR_1", "number": 7, "title": "Add login", "url": "https://github.com/acme/web/pull/7",
             "isDraft": false, "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-10T00:00:00Z",
             "reviewDecision": "REVIEW_REQUIRED", "mergeable": "MERGEABLE", "additions": 10, "deletions": 2,
             "headRefName": "login", "baseRefName": "main",
@@ -515,17 +527,17 @@ mod tests {
             "commits": { "nodes": [ { "commit": { "statusCheckRollup": { "state": "SUCCESS" } } } ] } }
         ] },
         "authored": { "issueCount": 2, "nodes": [
-          { "id": "PR_2", "number": 3, "title": "Fix crash", "url": "https://github.com/acme/api/pull/3",
+          { "__typename": "PullRequest", "id": "PR_2", "number": 3, "title": "Fix crash", "url": "https://github.com/acme/api/pull/3",
             "isDraft": true, "createdAt": "2026-11-01T00:00:00Z", "updatedAt": "2026-12-11T00:00:00Z",
             "reviewDecision": null, "mergeable": "CONFLICTING", "additions": 1, "deletions": 1,
             "headRefName": "fix", "baseRefName": "main", "author": null,
             "repository": { "nameWithOwner": "acme/api" }, "labels": { "nodes": [] },
             "commits": { "nodes": [ { "commit": { "statusCheckRollup": null } } ] } },
-          {}
+          { "__typename": "Issue" }
         ] },
         "assigned": { "issueCount": 0, "nodes": [] },
         "mentioned": { "issueCount": 1, "nodes": [
-          { "id": "PR_1", "number": 7, "title": "Add login", "url": "https://github.com/acme/web/pull/7",
+          { "__typename": "PullRequest", "id": "PR_1", "number": 7, "title": "Add login", "url": "https://github.com/acme/web/pull/7",
             "isDraft": false, "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-10T00:00:00Z",
             "reviewDecision": "REVIEW_REQUIRED", "mergeable": "SOMETHING_NEW", "additions": 10, "deletions": 2,
             "headRefName": "login", "baseRefName": "main",
@@ -598,7 +610,7 @@ mod tests {
     }
 
     const DETAIL_FIXTURE: &str = r#"{ "data": { "repository": {
-      "nameWithOwner": "acme/web", "mergeCommitAllowed": false, "squashMergeAllowed": true, "rebaseMergeAllowed": true,
+      "nameWithOwner": "acme/web", "viewerPermission": "WRITE", "mergeCommitAllowed": false, "squashMergeAllowed": true, "rebaseMergeAllowed": true,
       "pullRequest": {
         "number": 7, "title": "Add login", "url": "https://github.com/acme/web/pull/7", "body": "Adds **login**.",
         "state": "OPEN", "isDraft": false, "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-10T00:00:00Z",
@@ -640,6 +652,24 @@ mod tests {
         assert_eq!(detail.reviews[0].state, "APPROVED");
         assert_eq!(detail.head_ref_oid, "0123456789abcdef0123456789abcdef01234567");
         assert!(detail.viewer_can_update);
+        assert!(detail.viewer_can_merge);
+    }
+
+    #[test]
+    fn only_write_access_or_more_can_merge() {
+        for (permission, expected) in
+            [(Some("ADMIN"), true), (Some("MAINTAIN"), true), (Some("WRITE"), true), (Some("TRIAGE"), false), (Some("READ"), false), (None, false)]
+        {
+            assert_eq!(can_merge(permission), expected, "{permission:?}");
+        }
+    }
+
+    #[test]
+    fn a_pull_request_that_does_not_parse_is_an_error() {
+        let broken = r#"{ "issueCount": 1, "nodes": [ { "__typename": "PullRequest", "id": "PR_1" } ] }"#;
+        assert!(serde_json::from_str::<SearchResult>(broken).is_err());
+        let other = r#"{ "issueCount": 1, "nodes": [ { "__typename": "Issue" }, null ] }"#;
+        assert!(serde_json::from_str::<SearchResult>(other).is_ok());
     }
 
     #[test]
