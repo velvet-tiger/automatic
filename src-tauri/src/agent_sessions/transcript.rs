@@ -94,6 +94,13 @@ pub struct SavedEvent {
     pub event: SessionEvent,
 }
 
+/// Only the sequence number of a saved line, so a line whose event cannot
+/// be read still counts toward the last number used.
+#[derive(Deserialize)]
+struct SavedSeq {
+    seq: u64,
+}
+
 /// Reads and writes saved conversations in one folder.
 #[derive(Debug, Clone)]
 pub struct TranscriptStore {
@@ -172,31 +179,56 @@ impl TranscriptStore {
             .map_err(|e| format!("Could not save to {}: {}", path.display(), e))
     }
 
-    /// A session's saved events, in order. A line that cannot be read,
-    /// such as one cut short by a crash, is logged and skipped.
+    /// A session's saved events, in order. A line that cannot be read is
+    /// logged and skipped.
     pub fn read_events(&self, id: &str) -> Result<Vec<SavedEvent>, String> {
+        Ok(self
+            .scan(id)?
+            .into_iter()
+            .filter_map(|(seq, event)| event.map(|event| SavedEvent { seq, event }))
+            .collect())
+    }
+
+    /// The highest sequence number saved for a session, or 0. A line whose
+    /// event cannot be read still counts, so the next event never reuses
+    /// its number.
+    pub fn last_seq(&self, id: &str) -> Result<u64, String> {
+        Ok(self.scan(id)?.last().map(|(seq, _)| *seq).unwrap_or(0))
+    }
+
+    /// Each saved line's sequence number and event, in file order. The
+    /// event is `None` when the line's event cannot be read. A line with no
+    /// readable number, such as one cut short by a crash, is logged and
+    /// skipped. A number that does not rise is raised to one more than the
+    /// line before. An older build can repeat a number, and the frontend
+    /// ignores any event that is not past the last one it applied.
+    fn scan(&self, id: &str) -> Result<Vec<(u64, Option<SessionEvent>)>, String> {
         let path = self.file(id, "jsonl")?;
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(format!("Could not read {}: {}", path.display(), e)),
         };
-        Ok(text
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .filter_map(|line| match serde_json::from_str(line) {
-                Ok(saved) => Some(saved),
+        let mut scanned: Vec<(u64, Option<SessionEvent>)> = Vec::new();
+        for line in text.lines().filter(|line| !line.trim().is_empty()) {
+            let Ok(SavedSeq { seq }) = serde_json::from_str::<SavedSeq>(line) else {
+                eprintln!("[automatic] skipping a saved agent session line in {}: no sequence number", id);
+                continue;
+            };
+            let seq = match scanned.last() {
+                Some((last, _)) if seq <= *last => *last + 1,
+                _ => seq,
+            };
+            let event = match serde_json::from_str::<SavedEvent>(line) {
+                Ok(saved) => Some(saved.event),
                 Err(e) => {
                     eprintln!("[automatic] skipping a saved agent session event in {}: {}", id, e);
                     None
                 }
-            })
-            .collect())
-    }
-
-    /// The highest sequence number saved for a session, or 0.
-    pub fn last_seq(&self, id: &str) -> Result<u64, String> {
-        Ok(self.read_events(id)?.last().map(|e| e.seq).unwrap_or(0))
+            };
+            scanned.push((seq, event));
+        }
+        Ok(scanned)
     }
 
     /// Delete a session's transcript, then its record. The record goes last,
@@ -621,6 +653,46 @@ mod tests {
             .write_all(b"{\"seq\":2,\"ev")
             .unwrap();
         assert_eq!(store.read_events(ID).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_usage_event_saved_before_parts_existed_loads_with_no_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let line = r#"{"seq":1,"event":{"type":"usageUpdated","plan":null,"limits":null,"context":{"usedTokens":10,"maxTokens":100,"autoCompactAt":null}}}"#;
+        fs::write(dir.path().join(format!("{}.jsonl", ID)), format!("{}\n", line)).unwrap();
+        let events = store.read_events(ID).unwrap();
+        assert_eq!(events.len(), 1);
+        match &events[0].event {
+            SessionEvent::UsageUpdated { context: Some(context), .. } => {
+                assert_eq!(context.used_tokens, 10);
+                assert!(context.parts.is_empty());
+            }
+            other => panic!("expected a usage event, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn a_line_whose_event_cannot_be_read_still_counts_toward_the_last_sequence_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let first = serde_json::to_string(&SavedEvent { seq: 1, event: SessionEvent::TurnStarted }).unwrap();
+        let text = format!("{}\n{}\n", first, r#"{"seq":2,"event":{"type":"notAnEvent"}}"#);
+        fs::write(dir.path().join(format!("{}.jsonl", ID)), text).unwrap();
+        assert_eq!(store.read_events(ID).unwrap().len(), 1);
+        assert_eq!(store.last_seq(ID).unwrap(), 2);
+    }
+
+    #[test]
+    fn a_repeated_sequence_number_is_raised_so_the_later_event_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let line = |seq| serde_json::to_string(&SavedEvent { seq, event: SessionEvent::TurnStarted }).unwrap();
+        let text = format!("{}\n{}\n{}\n", line(1), line(2), line(2));
+        fs::write(dir.path().join(format!("{}.jsonl", ID)), text).unwrap();
+        let seqs: Vec<u64> = store.read_events(ID).unwrap().iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, vec![1, 2, 3]);
+        assert_eq!(store.last_seq(ID).unwrap(), 3);
     }
 
     #[test]
