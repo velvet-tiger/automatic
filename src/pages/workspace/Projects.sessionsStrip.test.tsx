@@ -23,6 +23,7 @@ const SESSIONS: SessionSummary[] = [
     running: true,
     activity: "question",
     activitySince: null,
+    backgroundTasks: 0,
   },
   {
     id: "s-done",
@@ -36,6 +37,7 @@ const SESSIONS: SessionSummary[] = [
     running: false,
     activity: null,
     activitySince: null,
+    backgroundTasks: 0,
   },
 ];
 

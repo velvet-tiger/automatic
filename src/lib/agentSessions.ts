@@ -28,6 +28,8 @@ export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set([
   "permissionRequested",
   "questionAsked",
   "permissionResolved",
+  // A Waiting session with open background tasks says so in the list.
+  "backgroundTasksChanged",
 ]);
 
 export type AgentId = "claude" | "codex";
@@ -439,6 +441,8 @@ export type SessionEvent =
   | { type: "agentChanged"; agent: AgentId; model: string | null; effort: string | null }
   /** The user renamed the session. The list shows the new title. */
   | { type: "renamed"; title: string }
+  /** The number of open background tasks that are not subagents changed. */
+  | { type: "backgroundTasksChanged"; count: number }
   /** Plan limits or context use. A null field did not change. */
   | {
       type: "usageUpdated";
@@ -509,6 +513,9 @@ export interface SessionSummary {
   activity: SessionActivity | null;
   /** When `activity` last changed. Null when it is not running. */
   activitySince: string | null;
+  /** Open background tasks that are not subagents, such as shell commands.
+   * The agent starts a turn by itself when one ends. 0 when not running. */
+  backgroundTasks: number;
   /** The user archived the session. Missing in records saved before archiving existed. */
   archived?: boolean;
   /** The user put the session On hold. Missing in records saved before holds existed. */
@@ -742,6 +749,19 @@ export function attentionLabel(activity: SessionActivity | null): string | null 
   if (activity === "question") return "Question";
   if (activity === "needsApproval") return "Approval needed";
   return null;
+}
+
+/**
+ * What a Waiting session waits on, when it is not only the user: "Waiting
+ * on background task" while a shell or other background task it started
+ * still runs. The agent goes on by itself when the task ends. Null
+ * otherwise.
+ */
+export function backgroundTasksLabel(session: SessionSummary): string | null {
+  if (!session.running || session.activity !== "waiting" || session.backgroundTasks < 1) return null;
+  return session.backgroundTasks === 1
+    ? "Waiting on background task"
+    : `Waiting on ${session.backgroundTasks} background tasks`;
 }
 
 /** Mirrors `ModelOption` in `agent_sessions/choice.rs`. */
@@ -1930,7 +1950,9 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       };
     }
     case "renamed":
-      // The title lives in the session list, not in the conversation.
+    case "backgroundTasksChanged":
+      // The title and the background tasks live in the session list, not
+      // in the conversation.
       return view;
     case "usageUpdated": {
       const before = view.usage ?? { plan: null, limits: [], context: null };

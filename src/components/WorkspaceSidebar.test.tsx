@@ -17,6 +17,7 @@ const running = (id: string, project: string, activity: SessionSummary["activity
   running: true,
   activity,
   activitySince: null,
+  backgroundTasks: 0,
 });
 
 const SESSIONS = [

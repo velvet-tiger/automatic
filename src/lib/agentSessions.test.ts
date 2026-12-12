@@ -16,6 +16,7 @@ import {
   compactInstructionsRefusal,
   isCompactCommand,
   attentionLabel,
+  backgroundTasksLabel,
   countSessions,
   draftAnswers,
   groupSessions,
@@ -717,6 +718,7 @@ describe("session groups", () => {
     running,
     activity,
     activitySince: running ? "2026-12-07T00:00:00Z" : null,
+    backgroundTasks: 0,
   });
 
   it("shows the groups as needs you, waiting, working, on hold, then earlier", () => {
@@ -775,6 +777,7 @@ describe("grouping by project", () => {
     running,
     activity,
     activitySince: running ? "2026-12-07T00:00:00Z" : null,
+    backgroundTasks: 0,
   });
   const names: Record<string, string> = { k1: "Zeta", k2: "Alpha", k3: "Mid", k4: "Beta" };
   const name = (key: string) => names[key] ?? key;
@@ -836,6 +839,7 @@ describe("archived sessions", () => {
     running,
     activity,
     activitySince: null,
+    backgroundTasks: 0,
   });
 
   it("keeps an ended archived session under Archived", () => {
@@ -864,6 +868,7 @@ describe("sessions on hold", () => {
     running: false,
     activity: null,
     activitySince: null,
+    backgroundTasks: 0,
     ...over,
   });
   const ids = (list: SessionSummary[]) => list.map((s) => s.id);
@@ -876,6 +881,7 @@ describe("sessions on hold", () => {
         running: true,
         activity: "waiting",
         activitySince: "2026-12-07T00:00:00Z",
+        backgroundTasks: 0,
       }),
       session("ended"),
     ]);
@@ -1180,6 +1186,7 @@ describe("sessionsForProjects", () => {
     running: false,
     activity: null,
     activitySince: null,
+    backgroundTasks: 0,
   });
   const names: Record<string, string> = { "key-a": "Alpha", "key-b": "Beta" };
   const projectName = (key: string) => names[key] ?? key;
@@ -1208,10 +1215,21 @@ describe("countSessions", () => {
     running: false,
     activity: null,
     activitySince: null,
+    backgroundTasks: 0,
     ...over,
   });
   const live = (id: string, activity: SessionSummary["activity"], over: Partial<SessionSummary> = {}) =>
     session(id, { running: true, activity, activitySince: "2026-12-07T00:00:00Z", ...over });
+
+  it("says what a Waiting session waits on while its background tasks run", () => {
+    expect(backgroundTasksLabel(live("one", "waiting", { backgroundTasks: 1 }))).toBe("Waiting on background task");
+    expect(backgroundTasksLabel(live("two", "waiting", { backgroundTasks: 2 }))).toBe("Waiting on 2 background tasks");
+    expect(backgroundTasksLabel(live("none", "waiting"))).toBeNull();
+    // Mid-turn or asking, the row already says what the session does.
+    expect(backgroundTasksLabel(live("busy", "working", { backgroundTasks: 1 }))).toBeNull();
+    expect(backgroundTasksLabel(live("ask", "question", { backgroundTasks: 1 }))).toBeNull();
+    expect(backgroundTasksLabel(session("ended", { backgroundTasks: 1 }))).toBeNull();
+  });
 
   it("counts running sessions by state and every session in the total", () => {
     expect(

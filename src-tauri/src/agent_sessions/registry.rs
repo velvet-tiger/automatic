@@ -83,6 +83,8 @@ struct SessionHandle {
 pub struct LiveActivity {
     pub state: SessionActivity,
     pub since: String,
+    /// Open background tasks that are not subagents, such as shells.
+    pub background_tasks: usize,
 }
 
 fn now() -> String {
@@ -259,6 +261,7 @@ impl SessionRegistry {
                 let activity = LiveActivity {
                     state: handle.activity.state(),
                     since: handle.activity.since().to_string(),
+                    background_tasks: handle.activity.background_tasks(),
                 };
                 (id.clone(), activity)
             })

@@ -43,6 +43,7 @@ const session: SessionSummary = {
   running: true,
   activity: null,
   activitySince: null,
+  backgroundTasks: 0,
 };
 
 const view: SessionView = { ...EMPTY_SESSION, usage };

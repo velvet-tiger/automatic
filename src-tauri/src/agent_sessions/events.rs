@@ -84,6 +84,11 @@ pub enum SessionEvent {
         /// subagent ran.
         at_ms: u64,
     },
+    /// The number of background tasks that are not subagents, such as
+    /// shell commands, changed. They can run on after a turn has ended,
+    /// and the agent starts a turn by itself when one ends. Only true
+    /// while the session runs: the tasks end with the CLI.
+    BackgroundTasksChanged { count: usize },
     /// The agent needs the user's permission before it goes on.
     #[serde(rename_all = "camelCase")]
     PermissionRequested {
@@ -494,6 +499,10 @@ mod tests {
             (
                 SessionEvent::Renamed { title: "Fix the build".into() },
                 json!({ "type": "renamed", "title": "Fix the build" }),
+            ),
+            (
+                SessionEvent::BackgroundTasksChanged { count: 2 },
+                json!({ "type": "backgroundTasksChanged", "count": 2 }),
             ),
             (
                 SessionEvent::ChoiceChanged { model: Some("opus".into()), effort: None, next_turn: false },
