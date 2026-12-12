@@ -561,6 +561,7 @@ pub fn run() {
             orchestrator_ledger,
             orchestrator_dismiss,
             orchestrator_scope_mcp_servers,
+            orchestrator_scope_projects,
             orchestrator_set_focused_session,
         ])
         .build(tauri::generate_context!())

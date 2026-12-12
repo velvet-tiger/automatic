@@ -15,7 +15,7 @@ export const ORCHESTRATOR_CHANGED_EVENT = "orchestrator-changed";
 export type OrchestratorScope = { kind: "project"; key: string } | { kind: "group"; name: string };
 
 /** The playbook an orchestrator started from. */
-export type OrchestratorPreset = "triage" | "dispatcher" | "custom";
+export type OrchestratorPreset = "triage" | "dispatcher" | "reviewer" | "mergeQueue" | "custom";
 
 export interface OrchestratorPolicy {
   limits: { maxLiveWorkers: number; maxStartsPerHour: number };
@@ -28,6 +28,8 @@ export interface OrchestratorPolicy {
   actOnUserSessions: { allow: boolean };
   /** The mode its sessions start in. Never "allowAll". */
   workerPermissionMode: PermissionMode;
+  /** Merge approved, checked work into these branches. */
+  merge: { allow: boolean; targets: string[] };
 }
 
 /** What the user chooses when creating or editing an orchestrator. */
@@ -44,6 +46,8 @@ export interface OrchestratorDraft {
   mcpServers: string[];
   /** Wake every this many minutes, or null for no schedule. */
   scheduleMinutes: number | null;
+  /** The shell command that checks a project's work, by project key. */
+  checkCommands: Record<string, string>;
 }
 
 /** A saved orchestrator. */
@@ -68,7 +72,7 @@ export interface OrchestratorSummary extends Orchestrator {
   run: SessionSummary | null;
 }
 
-export type WorkStage = "working" | "waiting" | "question" | "ended";
+export type WorkStage = "working" | "waiting" | "question" | "ended" | "review" | "mergeQueue" | "done";
 
 export interface WorkItem {
   sessionId: string;
@@ -221,4 +225,15 @@ export function orchestratorNeeds(list: OrchestratorSummary[]): OrchestratorNeed
   return list
     .filter((o) => !o.paused)
     .flatMap((o) => (o.approvals ?? []).map((approval) => ({ orchestratorId: o.id, orchestratorName: o.name, approval })));
+}
+
+/** A project in an orchestrator's scope. */
+export interface ScopeProject {
+  key: string;
+  name: string;
+}
+
+/** The projects in `scope`, for the per-project check commands. */
+export async function scopeProjects(scope: OrchestratorScope): Promise<ScopeProject[]> {
+  return (await invoke<ScopeProject[] | undefined>("orchestrator_scope_projects", { scope })) ?? [];
 }

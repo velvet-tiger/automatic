@@ -97,6 +97,10 @@ pub struct SessionRecord {
     /// only kind of session that gets the orchestrator tools.
     #[serde(default)]
     pub orchestrator_run: Option<String>,
+    /// Set when this session is a review worker: the session whose work it
+    /// reviews. Its verdict line is recorded on that work.
+    #[serde(default)]
+    pub reviews: Option<String>,
 }
 
 /// One saved event.
@@ -262,6 +266,7 @@ impl SessionRecord {
             orchestrator_id: None,
             external_ref: None,
             orchestrator_run: None,
+            reviews: None,
         }
     }
 
@@ -439,6 +444,7 @@ mod tests {
             orchestrator_id: None,
             external_ref: None,
             orchestrator_run: None,
+            reviews: None,
         }
     }
 

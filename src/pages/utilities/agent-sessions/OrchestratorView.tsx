@@ -26,6 +26,9 @@ const STAGE_LABEL: Record<WorkStage, string> = {
   waiting: "Waiting",
   question: "Asking",
   ended: "Ended",
+  review: "In review",
+  mergeQueue: "Ready to merge",
+  done: "Merged",
 };
 
 /** Plain words for each kind of decision. */
@@ -35,6 +38,8 @@ const DECISION_LABEL: Record<string, string> = {
   orch_answer: "Answered a question",
   orch_note: "Kept a note",
   orch_escalate: "Asked for you",
+  orch_run_checks: "Ran checks",
+  orch_merge: "Merged",
   run: "Run",
   pause: "Paused",
   resume: "Resumed",
@@ -288,7 +293,7 @@ export function LedgerPanel({
   onOpenSession: (sessionId: string) => void;
   onDismiss: (key: string) => void;
 }) {
-  const work = ledger?.work.filter((w) => w.stage !== "ended") ?? [];
+  const work = ledger?.work.filter((w) => w.stage !== "ended" && w.stage !== "done") ?? [];
   const notes = Object.entries(ledger?.notes ?? {});
   const decisions = [...(ledger?.decisions ?? [])].reverse().slice(0, SHOWN_DECISIONS);
   return (

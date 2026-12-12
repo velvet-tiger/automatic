@@ -6,6 +6,7 @@
 //! (`commands/orchestrators.rs`).
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 
 use serde::Serialize;
@@ -17,6 +18,7 @@ use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::AgentKind;
 
 use super::record::{Orchestrator, Scope};
+use super::work::Readiness;
 
 /// A session call that waits on the agent.
 pub type Pending<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
@@ -54,6 +56,22 @@ pub struct WorkerInfo {
     pub updated_at: String,
     /// The permission mode it runs in now.
     pub permission_mode: PermissionMode,
+    /// For a review worker: the session whose work it reviews.
+    pub reviews: Option<String>,
+}
+
+/// Where a worker's work is in git.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkPlace {
+    /// The folder the worker runs in, usually its worktree.
+    pub worktree: PathBuf,
+    /// The branch checked out there.
+    pub branch: Option<String>,
+    /// The repository's main checkout, where merges happen.
+    pub main_checkout: PathBuf,
+    /// The branch the work merges into.
+    pub target: Option<String>,
+    pub readiness: Readiness,
 }
 
 /// A worker an orchestrator asked for.
@@ -73,6 +91,8 @@ pub struct WorkerStart {
     /// Shown in the worker's transcript as "Sent by <name>".
     pub orchestrator_name: String,
     pub external_ref: Option<String>,
+    /// For a review worker: the session whose work it reviews.
+    pub reviews: Option<String>,
 }
 
 /// How a run reaches the orchestrator tools.
@@ -120,6 +140,8 @@ pub trait SessionControl: Send + Sync {
     fn send(&self, session_id: String, text: String) -> Pending<'_, ()>;
     /// Answer an open question in a running worker.
     fn answer(&self, session_id: &str, request_id: &str, answers: Answers) -> Result<(), String>;
+    /// Where worker `session_id`'s work is in git. Blocks on git.
+    fn work_place(&self, session_id: &str) -> Result<WorkPlace, String>;
     /// Whether the user has `session_id` open in a focused window now. An
     /// orchestrator does not answer or message a session the user is in.
     fn user_is_viewing(&self, session_id: &str) -> bool;

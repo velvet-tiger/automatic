@@ -47,6 +47,49 @@ pub struct Target {
     pub mode: PermissionMode,
 }
 
+/// What the engine knows when an orchestrator asks to merge a worker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeFacts {
+    /// Some orchestrator started the worker. The user's own sessions are
+    /// never merged by an orchestrator.
+    pub started_by_an_orchestrator: bool,
+    pub mode: PermissionMode,
+    pub target: String,
+    /// The review approved the branch's current head.
+    pub approved: bool,
+    /// Checks passed on the branch's current head.
+    pub checks_passed: bool,
+    /// Files that would conflict. Empty for a clean merge.
+    pub conflicts: Vec<String>,
+}
+
+/// Whether the orchestrator may merge, given `facts` the engine read.
+pub fn check_merge(policy: &Policy, facts: &MergeFacts) -> Result<(), Refusal> {
+    if !policy.merge.allow {
+        return Err(Refusal::new("merge.allow", "This orchestrator may not merge."));
+    }
+    if !facts.started_by_an_orchestrator {
+        return Err(Refusal::new("act_on_user_sessions", "An orchestrator never merges a session the user started."));
+    }
+    check_target_mode(Target { started_by_me: true, mode: facts.mode })?;
+    if !policy.merge.targets.iter().any(|t| t == &facts.target) {
+        return Err(Refusal::new("merge.targets", format!("This orchestrator may not merge into {}.", facts.target)));
+    }
+    if !facts.approved {
+        return Err(Refusal::new("merge.when.review", "The branch's current head has no approved review."));
+    }
+    if !facts.checks_passed {
+        return Err(Refusal::new("merge.when.checks", "Checks have not passed on the branch's current head."));
+    }
+    if !facts.conflicts.is_empty() {
+        return Err(Refusal::new(
+            "merge.when.conflicts",
+            format!("The branch conflicts with {} in: {}.", facts.target, facts.conflicts.join(", ")),
+        ));
+    }
+    Ok(())
+}
+
 /// Whether the orchestrator may start a worker in `project` (a key already
 /// checked to be in its scope), given its current `load`.
 pub fn check_start(policy: &Policy, project: &str, load: StartLoad) -> Result<(), Refusal> {
@@ -190,6 +233,35 @@ mod tests {
         let refusal = check_start(&policy, "q", busy).unwrap_err();
         assert_eq!(refusal.rule, "limits.max_starts_per_hour");
         assert!(refusal.tool_text().contains("orch_escalate"));
+    }
+
+    fn clean_facts() -> MergeFacts {
+        MergeFacts {
+            started_by_an_orchestrator: true,
+            mode: PermissionMode::Ask,
+            target: "main".into(),
+            approved: true,
+            checks_passed: true,
+            conflicts: vec![],
+        }
+    }
+
+    #[test]
+    fn merges_need_every_condition() {
+        let policy = preset(Preset::MergeQueue);
+        assert!(check_merge(&policy, &clean_facts()).is_ok());
+        let cases: [(MergeFacts, &str); 6] = [
+            (MergeFacts { started_by_an_orchestrator: false, ..clean_facts() }, "act_on_user_sessions"),
+            (MergeFacts { mode: PermissionMode::AllowAll, ..clean_facts() }, "session.permission_mode"),
+            (MergeFacts { target: "release".into(), ..clean_facts() }, "merge.targets"),
+            (MergeFacts { approved: false, ..clean_facts() }, "merge.when.review"),
+            (MergeFacts { checks_passed: false, ..clean_facts() }, "merge.when.checks"),
+            (MergeFacts { conflicts: vec!["a.rs".into()], ..clean_facts() }, "merge.when.conflicts"),
+        ];
+        for (facts, rule) in cases {
+            assert_eq!(check_merge(&policy, &facts).unwrap_err().rule, rule);
+        }
+        assert_eq!(check_merge(&preset(Preset::Dispatcher), &clean_facts()).unwrap_err().rule, "merge.allow");
     }
 
     #[test]

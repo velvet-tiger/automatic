@@ -793,6 +793,22 @@ pub(crate) fn check_git_supports(
     Ok(())
 }
 
+/// The first git with `git merge-tree --write-tree`, which checks a merge
+/// for conflicts without touching a checkout.
+const MIN_VERSION_MERGE_TREE: GitVersion = GitVersion(2, 38);
+
+/// Refuse a git too old for `git merge-tree --write-tree`. `purpose` ends
+/// the message's last sentence.
+pub(crate) fn check_git_merge_tree(version: GitVersion, purpose: &str) -> Result<(), String> {
+    if version < MIN_VERSION_MERGE_TREE {
+        return Err(format!(
+            "Checking a merge for conflicts needs git {MIN_VERSION_MERGE_TREE} or later, and git \
+             {version} is installed. Update git to {purpose}."
+        ));
+    }
+    Ok(())
+}
+
 /// Refuse a git or repository [`commit_command`] cannot protect: git before
 /// 2.31 ignores the `GIT_CONFIG_*` entries that turn hooks off, and a hook
 /// whose name is not valid UTF-8 cannot be named in one. `purpose` ends the

@@ -23,6 +23,7 @@ use super::control::{RunAccess, RunStart, ScopeProject, SessionControl};
 use super::endpoint::{Grant, Grants};
 use super::ledger::{Decision, LedgerStore, Stage};
 use super::record::{Orchestrator, OrchestratorStore, Preset};
+use super::engine::StageMove;
 use super::tools::Clock;
 use super::untrusted::{fence, WORKER_DATA_RULE};
 
@@ -75,6 +76,10 @@ pub enum EventKind {
     UserMessage,
     /// The orchestrator's schedule came round.
     Schedule,
+    /// A worker's committed work is ready for review.
+    EnteredReview,
+    /// A worker's work is approved and checked, ready to merge.
+    EnteredMergeQueue,
 }
 
 /// Whether events of `kind` wake an orchestrator started from `preset`.
@@ -89,6 +94,8 @@ pub fn wakes(preset: Preset, kind: EventKind, own: bool) -> bool {
         Preset::Triage => kind == EventKind::Question,
         Preset::Custom => true,
         Preset::Dispatcher => own && matches!(kind, EventKind::Question | EventKind::TurnEnded | EventKind::Ended),
+        Preset::Reviewer => kind == EventKind::EnteredReview,
+        Preset::MergeQueue => kind == EventKind::EnteredMergeQueue,
     }
 }
 
@@ -310,6 +317,8 @@ pub enum Input {
     User { orchestrator_id: String, text: String, at: String },
     /// Pause or delete: end the live run and drop waiting events.
     Stop { orchestrator_id: String },
+    /// The engine moved a worker's work to a new stage.
+    Stage(StageMove),
 }
 
 #[derive(Debug, Default)]
@@ -381,6 +390,7 @@ impl Router {
                 self.states.entry(orchestrator_id).or_default().batch.push(event, now, true);
             }
             Input::Stop { orchestrator_id } => self.stop(&orchestrator_id),
+            Input::Stage(moved) => self.take_stage(moved, now),
         }
     }
 
@@ -433,6 +443,34 @@ impl Router {
                 continue;
             }
             let event = OrchEvent { at: at.to_string(), kind, text };
+            self.states.entry(orchestrator.id).or_default().batch.push(event, now, false);
+        }
+    }
+
+    /// Wake the orchestrators that care about work entering review or the
+    /// merge queue in their scope.
+    fn take_stage(&mut self, moved: StageMove, now: Instant) {
+        let (kind, what) = match moved.stage {
+            Stage::Review => (EventKind::EnteredReview, "is ready for review"),
+            Stage::MergeQueue => (EventKind::EnteredMergeQueue, "is approved and checked, ready to merge"),
+            _ => return,
+        };
+        let orchestrators = match self.records.list() {
+            Ok(list) => list,
+            Err(e) => return eprintln!("[automatic] could not read the orchestrators: {}", e),
+        };
+        for orchestrator in orchestrators {
+            let own = moved.started_by.as_deref() == Some(orchestrator.id.as_str());
+            if orchestrator.paused || !wakes(orchestrator.preset, kind, own) {
+                continue;
+            }
+            let Ok(projects) = self.control.scope_projects(&orchestrator.scope) else { continue };
+            let Some(project) = projects.iter().find(|p| p.key == moved.project) else { continue };
+            let event = OrchEvent {
+                at: chrono::Utc::now().to_rfc3339(),
+                kind,
+                text: format!("the work of session {} in {} {}", moved.session_id, project.name, what),
+            };
             self.states.entry(orchestrator.id).or_default().batch.push(event, now, false);
         }
     }
@@ -731,6 +769,9 @@ mod tests {
         assert!(wakes(Preset::Dispatcher, EventKind::TurnEnded, true));
         assert!(!wakes(Preset::Dispatcher, EventKind::TurnEnded, false), "a dispatcher ignores the user's sessions");
         assert!(wakes(Preset::Dispatcher, EventKind::Schedule, false));
+        assert!(wakes(Preset::Reviewer, EventKind::EnteredReview, false));
+        assert!(!wakes(Preset::Reviewer, EventKind::EnteredMergeQueue, false));
+        assert!(wakes(Preset::MergeQueue, EventKind::EnteredMergeQueue, false));
     }
 
     fn router(f: &Fixture) -> (Router, Arc<Grants>) {
@@ -890,6 +931,20 @@ mod tests {
         router.take(ended(Some(ORCH)), t0 + Duration::from_secs(40));
         router.tick(t0 + Duration::from_secs(71)).await;
         assert_eq!(f.control.runs.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn work_entering_the_merge_queue_wakes_a_merge_queue() {
+        let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::MergeQueue);
+        let (mut router, _) = router(&f);
+        let t0 = Instant::now();
+        let moved = |stage| Input::Stage(StageMove { session_id: "w".into(), project: "p".into(), started_by: Some("d".into()), stage });
+        router.take(moved(Stage::Review), t0);
+        router.tick(t0 + Duration::from_secs(31)).await;
+        assert!(f.control.runs.lock().unwrap().is_empty(), "review is not the merge queue's");
+        router.take(moved(Stage::MergeQueue), t0 + Duration::from_secs(32));
+        router.tick(t0 + Duration::from_secs(63)).await;
+        assert!(f.control.runs.lock().unwrap()[0].first_message.contains("ready to merge"));
     }
 
     #[tokio::test]

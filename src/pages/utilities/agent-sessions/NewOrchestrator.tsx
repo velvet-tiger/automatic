@@ -6,6 +6,8 @@ import { McpSelector } from "../../../components/McpSelector";
 import {
   createOrchestrator,
   listGroupNames,
+  scopeProjects,
+  type ScopeProject,
   listLibraryMcpServers,
   scopeMcpServers,
   presetDefaults,
@@ -31,6 +33,8 @@ const PRESETS: { value: OrchestratorPreset; label: string; blurb: string }[] = [
     label: "Dispatcher",
     blurb: "Reads ready tasks from your task manager through its MCP servers and starts a session for each.",
   },
+  { value: "reviewer", label: "Reviewer", blurb: "Starts a review session for finished work and runs your checks." },
+  { value: "mergeQueue", label: "Merge queue", blurb: "Merges approved work with passing checks, in order. Never pushes." },
   { value: "custom", label: "Custom", blurb: "Your own instructions. Every session event wakes it." },
 ];
 
@@ -67,6 +71,11 @@ export default function NewOrchestrator({
   const [choice, setChoice] = useState<ModelChoice>({ model: initial?.model ?? null, effort: initial?.effort ?? null });
   const [mcpServers, setMcpServers] = useState<string[]>(initial?.mcpServers ?? []);
   const [scheduleMinutes, setScheduleMinutes] = useState<number | null>(initial?.scheduleMinutes ?? null);
+  const [checkCommands, setCheckCommands] = useState<Record<string, string>>(initial?.checkCommands ?? {});
+  const [inScope, setInScope] = useState<ScopeProject[]>([]);
+  // The scope's default MCP servers and projects load after a scope is
+  // picked. Create waits for them, so a fast click cannot drop them.
+  const [scopeLoading, setScopeLoading] = useState(0);
   const [libraryServers, setLibraryServers] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -84,16 +93,41 @@ export default function NewOrchestrator({
   // A new orchestrator starts with its scope's MCP servers: the project's
   // selected ones, or none for a group. Editing keeps the saved list.
   const scopeKey = scopeKind === "project" ? `p:${project}` : `g:${group}`;
+
+  // The projects in scope, for a check command each.
+  useEffect(() => {
+    const scope = scopeKind === "project" ? { kind: "project" as const, key: project } : { kind: "group" as const, name: group };
+    if ((scope.kind === "project" ? project : group) === "") {
+      setInScope([]);
+      return;
+    }
+    let current = true;
+    setScopeLoading((n) => n + 1);
+    scopeProjects(scope)
+      .then((list) => {
+        if (current) setInScope(list);
+      })
+      .catch((e: unknown) => setError(`Could not read the projects in scope: ${String(e)}`))
+      .finally(() => setScopeLoading((n) => n - 1));
+    return () => {
+      current = false;
+    };
+    // The scope key covers the kind, project and group.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeKey]);
+
   useEffect(() => {
     if (initial !== null) return;
     const scope = scopeKind === "project" ? { kind: "project" as const, key: project } : { kind: "group" as const, name: group };
     if ((scope.kind === "project" ? project : group) === "") return;
     let current = true;
+    setScopeLoading((n) => n + 1);
     scopeMcpServers(scope)
       .then((servers) => {
         if (current) setMcpServers(servers);
       })
-      .catch((e: unknown) => setError(`Could not read the project's MCP servers: ${String(e)}`));
+      .catch((e: unknown) => setError(`Could not read the project's MCP servers: ${String(e)}`))
+      .finally(() => setScopeLoading((n) => n - 1));
     return () => {
       current = false;
     };
@@ -124,7 +158,8 @@ export default function NewOrchestrator({
   const projectOptions = projects.filter((p) => !p.readOnly).map((p) => ({ value: p.key, label: p.name }));
   const groupOptions = groups.map((g) => ({ value: g, label: g }));
   const scopeValue = scopeKind === "project" ? project : group;
-  const ready = name.trim() !== "" && scopeValue !== "" && playbook.trim() !== "" && policy !== null && !saving;
+  const ready =
+    name.trim() !== "" && scopeValue !== "" && playbook.trim() !== "" && policy !== null && !saving && scopeLoading === 0;
 
   const save = async () => {
     if (!ready || policy === null) return;
@@ -139,6 +174,8 @@ export default function NewOrchestrator({
       policy,
       mcpServers,
       scheduleMinutes,
+      // Only the projects still in scope keep a command.
+      checkCommands: Object.fromEntries(inScope.map((p) => [p.key, checkCommands[p.key] ?? ""]).filter(([, c]) => c.trim() !== "")),
     };
     setSaving(true);
     setError(null);
@@ -278,6 +315,27 @@ export default function NewOrchestrator({
                 checked={policy.sendMessage.allow}
                 onChange={(allow) => setPolicy({ ...policy, sendMessage: { allow } })}
               />
+              <Toggle
+                label="Merge approved work with passing checks, without asking"
+                checked={policy.merge.allow}
+                onChange={(allow) => setPolicy({ ...policy, merge: { ...policy.merge, allow } })}
+              />
+              {policy.merge.allow && (
+                <label className="flex items-center gap-2 pl-6 text-[12px] text-text-muted">
+                  <span>Into branches</span>
+                  <input
+                    aria-label="Branches it may merge into"
+                    value={policy.merge.targets.join(", ")}
+                    onChange={(e) =>
+                      setPolicy({
+                        ...policy,
+                        merge: { ...policy.merge, targets: e.target.value.split(",").map((t) => t.trim()).filter((t) => t !== "") },
+                      })
+                    }
+                    className="w-48 px-2 py-1 rounded-md bg-bg-input border border-border-strong/40 text-text-base"
+                  />
+                </label>
+              )}
               <div className="flex items-center gap-2 text-[12px] text-text-muted">
                 <span>Sessions it starts use</span>
                 <div className="rounded-md border border-border-strong/40 bg-bg-input text-text-base">
@@ -326,6 +384,29 @@ export default function NewOrchestrator({
           </div>
           <p className="mt-1 text-[12px] text-text-muted">After the computer sleeps, the missed wakes come as one.</p>
         </Field>
+
+        {inScope.length > 0 && (
+          <Field label="Checks">
+            <p className="mb-2 text-[12px] text-text-muted">
+              The command that checks a project's work, such as <code>make check</code>. It runs in the session's
+              worktree when the orchestrator asks. Leave it empty to skip checks.
+            </p>
+            <div className="space-y-1.5">
+              {inScope.map((p) => (
+                <label key={p.key} className="flex items-center gap-2 text-[12px] text-text-muted">
+                  <span className="w-32 truncate text-text-base">{p.name}</span>
+                  <input
+                    aria-label={`Check command for ${p.name}`}
+                    value={checkCommands[p.key] ?? ""}
+                    onChange={(e) => setCheckCommands((all) => ({ ...all, [p.key]: e.target.value }))}
+                    placeholder="make check"
+                    className="flex-1 px-2 py-1 rounded-md bg-bg-input border border-border-strong/40 text-text-base font-mono"
+                  />
+                </label>
+              ))}
+            </div>
+          </Field>
+        )}
 
         <McpSelector
           label="MCP servers for its runs"

@@ -65,6 +65,6 @@ describe("LedgerPanel", () => {
   });
 
   it("words unknown tools as they are", () => {
-    expect(decisionText({ at: "t", tool: "orch_merge", target: null, reason: "r", outcome: "o" })).toBe("orch_merge: r");
+    expect(decisionText({ at: "t", tool: "orch_future", target: null, reason: "r", outcome: "o" })).toBe("orch_future: r");
   });
 });

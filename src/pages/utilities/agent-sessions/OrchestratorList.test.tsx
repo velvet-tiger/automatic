@@ -44,6 +44,7 @@ const orchestrator = (over: Partial<OrchestratorSummary>): OrchestratorSummary =
     sendMessage: { allow: false },
     actOnUserSessions: { allow: true },
     workerPermissionMode: "ask",
+    merge: { allow: false, targets: ["main"] },
   },
   paused: false,
   createdAt: "2026-12-12T00:00:00Z",
@@ -54,6 +55,7 @@ const orchestrator = (over: Partial<OrchestratorSummary>): OrchestratorSummary =
   approvals: [],
   mcpServers: [],
   scheduleMinutes: null,
+  checkCommands: {},
   run: null,
   ...over,
 });

@@ -4,6 +4,7 @@
 //! The record outlives every run. [`OrchestratorStore`] does the file I/O;
 //! the rest is pure.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -45,6 +46,10 @@ pub enum Preset {
     /// Pulls tasks through the task manager's MCP servers, writes a brief
     /// for each and starts a worker. Its schedule and its own workers wake it.
     Dispatcher,
+    /// Starts a review worker for work that enters review.
+    Reviewer,
+    /// Merges approved, checked work in order.
+    MergeQueue,
 }
 
 /// Caps on how much an orchestrator may start.
@@ -76,6 +81,23 @@ pub struct Rule {
     pub allow: bool,
 }
 
+/// When the orchestrator may merge a worker's branch. The engine always
+/// also requires an approved review and passing checks on the branch's
+/// current head, no conflicts, and a clean main checkout on the target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergePolicy {
+    pub allow: bool,
+    /// The branches it may merge into.
+    pub targets: Vec<String>,
+}
+
+impl Default for MergePolicy {
+    fn default() -> Self {
+        Self { allow: false, targets: vec!["main".into()] }
+    }
+}
+
 /// The rules the engine checks inside the tools. The model never decides
 /// these. See `policy.rs` for the checks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +118,8 @@ pub struct Policy {
     /// The permission mode its workers start in. Never Allow all.
     #[serde(default)]
     pub worker_permission_mode: PermissionMode,
+    #[serde(default)]
+    pub merge: MergePolicy,
 }
 
 impl Policy {
@@ -104,14 +128,16 @@ impl Policy {
     /// sessions too, and does nothing else. The other presets start and
     /// message their own workers and leave the user's sessions alone.
     pub fn for_preset(preset: Preset, worker_mode: PermissionMode) -> Self {
-        let custom = preset != Preset::Triage;
+        let triage = preset == Preset::Triage;
+        let merge_queue = preset == Preset::MergeQueue;
         Self {
             limits: Limits { max_live_workers: 4, max_starts_per_hour: 6 },
-            start_session: StartPolicy { allow: custom, projects: Vec::new() },
+            start_session: StartPolicy { allow: !triage && !merge_queue, projects: Vec::new() },
             answer_question: Rule { allow: true },
-            send_message: Rule { allow: custom },
-            act_on_user_sessions: Rule { allow: !custom },
+            send_message: Rule { allow: !triage },
+            act_on_user_sessions: Rule { allow: triage },
             worker_permission_mode: worker_mode,
+            merge: MergePolicy { allow: merge_queue, ..MergePolicy::default() },
         }
     }
 
@@ -124,6 +150,12 @@ impl Policy {
         }
         if self.worker_permission_mode == PermissionMode::AllowAll {
             return Err("Sessions an orchestrator starts cannot use Allow all".into());
+        }
+        if self.merge.allow && self.merge.targets.is_empty() {
+            return Err("Name at least one branch the orchestrator may merge into".into());
+        }
+        for target in &self.merge.targets {
+            super::repo::check_branch(target)?;
         }
         Ok(())
     }
@@ -158,6 +190,29 @@ instructions say so.\n\
 \n\
 Keep what you learn about the task manager with orch_note. Give every action a short reason.";
 
+/// The playbook text a Reviewer orchestrator starts with.
+pub const REVIEWER_PLAYBOOK: &str = "\
+You are a reviewer. Work enters review when a worker's branch is committed and ready.\n\
+\n\
+When work enters review:\n\
+1. Read it with orch_read_session and orch_session_diff.\n\
+2. Start a review worker with orch_start_session, passing reviews = the work's session id. Brief it on \
+what the work was meant to do and what to look for: correctness, tests, security, and fit with the code \
+around it. Automatic asks it to end with a verdict line.\n\
+3. Run the project's checks with orch_run_checks.\n\
+\n\
+Automatic reads the review worker's verdict. Approved work with passing checks moves to the merge queue. \
+If changes are requested, Automatic sends the findings to the author. Escalate anything you cannot judge.";
+
+/// The playbook text a Merge queue orchestrator starts with.
+pub const MERGE_QUEUE_PLAYBOOK: &str = "\
+You are a merge queue. Work enters the queue once it is approved and its checks pass.\n\
+\n\
+When work enters the queue, merge it with orch_merge, oldest first. Automatic checks the policy, the \
+review, the checks and conflicts before it merges, and never pushes. After a merge, Automatic rebases \
+and re-checks the next item. If a merge is refused for a conflict, Automatic sends the work back to its \
+author; do not try to resolve conflicts yourself. Escalate anything that stays stuck.";
+
 /// The playbook text a Custom orchestrator starts with, for the user to edit.
 pub const CUSTOM_PLAYBOOK: &str = "\
 Describe what this orchestrator is for and how it should decide.\n\
@@ -188,6 +243,10 @@ pub struct Orchestrator {
     /// come as one, not one per interval.
     #[serde(default)]
     pub schedule_minutes: Option<u32>,
+    /// The shell command that checks a project's work, by project key. Set
+    /// by the user only; `orch_run_checks` runs it in a worker's worktree.
+    #[serde(default)]
+    pub check_commands: BTreeMap<String, String>,
     /// Pause stops the live run, starts no new one and holds the workers
     /// this orchestrator started.
     #[serde(default)]
@@ -214,6 +273,8 @@ pub struct OrchestratorDraft {
     pub mcp_servers: Vec<String>,
     #[serde(default)]
     pub schedule_minutes: Option<u32>,
+    #[serde(default)]
+    pub check_commands: BTreeMap<String, String>,
 }
 
 impl Orchestrator {
@@ -231,6 +292,7 @@ impl Orchestrator {
             policy: draft.policy.clone(),
             mcp_servers: Vec::new(),
             schedule_minutes: None,
+            check_commands: BTreeMap::new(),
             paused: false,
             created_at: now.to_string(),
         };
@@ -252,8 +314,10 @@ impl Orchestrator {
                 return Err(format!("A schedule must be every {} to {} minutes", MIN_SCHEDULE, MAX_SCHEDULE));
             }
         }
+        let check_commands = checked_commands(draft.check_commands.clone())?;
         Ok(Self {
             mcp_servers,
+            check_commands,
             schedule_minutes: draft.schedule_minutes,
             name,
             playbook,
@@ -286,6 +350,25 @@ pub fn checked_name(raw: &str) -> Result<String, String> {
         return Err(format!("An orchestrator name can be at most {} characters", NAME_CHARS));
     }
     Ok(name.to_string())
+}
+
+/// The longest check command, in characters.
+const COMMAND_CHARS: usize = 1_000;
+
+/// Check commands, trimmed, without empty ones. Each must be one line.
+fn checked_commands(commands: BTreeMap<String, String>) -> Result<BTreeMap<String, String>, String> {
+    let mut out = BTreeMap::new();
+    for (project, command) in commands {
+        let command = command.trim();
+        if command.is_empty() {
+            continue;
+        }
+        if command.contains(['\n', '\r']) || command.chars().count() > COMMAND_CHARS {
+            return Err(format!("A check command must be one line of at most {} characters", COMMAND_CHARS));
+        }
+        out.insert(project, command.to_string());
+    }
+    Ok(out)
 }
 
 /// MCP server names, without repeats, each one a plain library name.
@@ -431,6 +514,7 @@ mod tests {
             policy: Policy::for_preset(Preset::Triage, PermissionMode::Ask),
             mcp_servers: vec!["linear".into(), "linear".into()],
             schedule_minutes: None,
+            check_commands: BTreeMap::from([("proj".to_string(), "  make check ".to_string()), ("other".into(), " ".into())]),
         }
     }
 
@@ -444,6 +528,9 @@ mod tests {
         assert!(!o.policy.send_message.allow, "Triage sends no messages");
         assert!(o.policy.act_on_user_sessions.allow, "Triage answers the user's sessions");
         assert_eq!(o.mcp_servers, vec!["linear".to_string()]);
+        assert_eq!(o.check_commands, BTreeMap::from([("proj".to_string(), "make check".to_string())]));
+        assert!(!o.policy.merge.allow, "only a merge queue merges by default");
+        assert!(Policy::for_preset(Preset::MergeQueue, PermissionMode::Ask).merge.allow);
     }
 
     #[test]
@@ -458,6 +545,11 @@ mod tests {
         let allow_all = Policy::for_preset(Preset::Custom, PermissionMode::AllowAll);
         let err = Orchestrator::create(ID, OrchestratorDraft { policy: allow_all, ..draft() }, "t0").unwrap_err();
         assert!(err.contains("Allow all"), "{}", err);
+        let two_lines = BTreeMap::from([("proj".to_string(), "make\nrm -rf /".to_string())]);
+        assert!(Orchestrator::create(ID, OrchestratorDraft { check_commands: two_lines, ..draft() }, "t0").is_err());
+        let mut bad_target = Policy::for_preset(Preset::MergeQueue, PermissionMode::Ask);
+        bad_target.merge.targets = vec!["-f".into()];
+        assert!(Orchestrator::create(ID, OrchestratorDraft { policy: bad_target, ..draft() }, "t0").is_err());
         for minutes in [0, 1441] {
             assert!(Orchestrator::create(ID, OrchestratorDraft { schedule_minutes: Some(minutes), ..draft() }, "t0").is_err());
         }

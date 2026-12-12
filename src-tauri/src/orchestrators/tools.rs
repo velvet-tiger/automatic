@@ -33,7 +33,10 @@ use super::control::{ScopeProject, SessionControl, WorkerInfo, WorkerStart};
 use super::endpoint::Grant;
 use super::ledger::{Decision, LedgerStore, Stage, WorkItem};
 use super::policy::{self, Refusal, StartLoad};
+use super::engine::{Engine, Outcome, Refused, StageMove};
 use super::record::{Orchestrator, OrchestratorStore};
+use super::repo::Repo;
+use super::work::{WorkStore, VERDICT_INSTRUCTION};
 use super::untrusted::fence;
 
 /// Transcript blocks `orch_read_session` returns when the call names none.
@@ -44,6 +47,10 @@ const MAX_BLOCKS: usize = 100;
 const BLOCK_CHARS: usize = 2_000;
 /// The longest `reason`, note key or escalation subject, in characters.
 const SHORT_TEXT: usize = 500;
+/// The diff `orch_session_diff` returns when the call sets no limit, and
+/// the most it returns, in bytes.
+const DEFAULT_DIFF_BYTES: usize = 60_000;
+const MAX_DIFF_BYTES: usize = 200_000;
 /// The longest message or first prompt a tool sends, in characters.
 const MESSAGE_CHARS: usize = 50_000;
 
@@ -61,6 +68,42 @@ pub struct Toolbox {
     start_lock: tokio::sync::Mutex<()>,
     /// Hears each change to a ledger, by orchestrator id.
     on_change: Arc<dyn Fn(&str) + Send + Sync>,
+    engine: Arc<Engine>,
+    /// Hears each stage move the engine makes, for the router.
+    stage_sink: StageSink,
+}
+
+/// Hears a stage move the engine made.
+pub type StageSink = Arc<dyn Fn(StageMove) + Send + Sync>;
+
+/// Send the engine's messages to workers and pass its stage moves on. A
+/// message to a worker that is not running, or that the user has open,
+/// waits in its orchestrator's Needs you list instead.
+pub async fn deliver(control: &dyn SessionControl, ledgers: &LedgerStore, outcome: Outcome, stage_sink: &StageSink) {
+    for message in outcome.messages {
+        let running = control.workers().map(|ws| ws.iter().any(|w| w.id == message.session_id && w.running)).unwrap_or(false);
+        let sent = running
+            && !control.user_is_viewing(&message.session_id)
+            && control.send(message.session_id.clone(), message.text.clone()).await.is_ok();
+        if sent {
+            control.notice(
+                &message.session_id,
+                SessionEvent::OrchestratorActed { orchestrator: message.from.clone(), action: OrchestratorAction::Sent, request_id: None },
+            );
+            continue;
+        }
+        let key = format!("message: {}", message.session_id);
+        let at = chrono::Utc::now().to_rfc3339();
+        let held = ledgers.update(&message.orchestrator_id, |l| {
+            Ok(l.upsert_approval(&key, "A message for a session could not be sent", Some(&message.text), Some(&message.session_id), &at))
+        });
+        if let Err(e) = held {
+            eprintln!("[automatic] could not keep an undelivered orchestrator message: {}", e);
+        }
+    }
+    for moved in outcome.moves {
+        stage_sink(moved);
+    }
 }
 
 /// An orchestrator and the projects it may act in, for one call.
@@ -93,10 +136,101 @@ impl Toolbox {
         control: Arc<dyn SessionControl>,
         records: OrchestratorStore,
         ledgers: LedgerStore,
+        work: WorkStore,
         clock: Clock,
         on_change: Arc<dyn Fn(&str) + Send + Sync>,
+        stage_sink: StageSink,
     ) -> Self {
-        Self { control, records, ledgers, clock, start_lock: tokio::sync::Mutex::new(()), on_change }
+        let engine = Arc::new(Engine::new(Arc::clone(&control), records.clone(), ledgers.clone(), work));
+        Self { control, records, ledgers, clock, start_lock: tokio::sync::Mutex::new(()), on_change, engine, stage_sink }
+    }
+
+    /// The engine the tools use, for the router's turn-end steps.
+    pub fn engine(&self) -> Arc<Engine> {
+        Arc::clone(&self.engine)
+    }
+
+    async fn deliver(&self, outcome: Outcome) {
+        deliver(self.control.as_ref(), &self.ledgers, outcome, &self.stage_sink).await;
+    }
+
+    /// Run blocking engine work off the async runtime.
+    async fn blocking<T: Send + 'static>(&self, work: impl FnOnce(&Engine) -> T + Send + 'static) -> Result<T, String> {
+        let engine = Arc::clone(&self.engine);
+        tokio::task::spawn_blocking(move || work(&engine)).await.map_err(|e| format!("The step stopped before it finished: {}", e))
+    }
+
+    /// A worker in scope that some orchestrator started, for review and
+    /// merge tools. The user's own sessions are never reviewed or merged.
+    fn orchestrated_worker(&self, scope: &CallScope, session_id: &str) -> Result<WorkerInfo, String> {
+        let worker = self.worker(scope, session_id)?;
+        if worker.orchestrator_id.is_none() {
+            return Err("That session was started by the user. Orchestrators review and merge only work an orchestrator started.".into());
+        }
+        Ok(worker)
+    }
+
+    /// `orch_session_diff`: the change a worker's branch makes against its
+    /// target, cut at `max_bytes`.
+    pub async fn session_diff(&self, grant: &Grant, params: DiffParams) -> Result<String, String> {
+        let scope = self.scope(grant)?;
+        let worker = self.worker(&scope, &params.session_id)?;
+        let limit = params.max_bytes.unwrap_or(DEFAULT_DIFF_BYTES).clamp(1_000, MAX_DIFF_BYTES);
+        let id = worker.id.clone();
+        let control = Arc::clone(&self.control);
+        let diff = tokio::task::spawn_blocking(move || {
+            let place = control.work_place(&id)?;
+            let branch = place.branch.ok_or("The worker is not on a branch")?;
+            let target = place.target.ok_or("The project has no main branch")?;
+            Repo::open(&place.main_checkout)?.diff(&target, &branch, limit)
+        })
+        .await
+        .map_err(|e| format!("The diff stopped before it finished: {}", e))??;
+        Ok(fence("diff", &diff))
+    }
+
+    /// `orch_run_checks`: run the project's check command in the worker's
+    /// worktree and record the result on its head.
+    pub async fn run_checks(&self, grant: &Grant, params: ChecksParams) -> Result<String, String> {
+        let scope = self.acting_scope(grant, &params.reason)?;
+        let worker = self.orchestrated_worker(&scope, &params.session_id)?;
+        let orchestrator = scope.orchestrator.clone();
+        let target = worker.id.clone();
+        let result = self.blocking(move |engine| engine.run_checks(&orchestrator, &worker)).await?;
+        match result {
+            Ok((run, outcome)) => {
+                self.deliver(outcome).await;
+                let verdict = if run.passed { "passed" } else { "failed" };
+                self.decide(&scope.orchestrator.id, "orch_run_checks", Some(&target), &params.reason, verdict, |_| {})?;
+                Ok(format!("Checks {}.\n{}", verdict, fence("check output", &run.summary)))
+            }
+            Err(e) => {
+                self.decide(&scope.orchestrator.id, "orch_run_checks", Some(&target), &params.reason, &format!("failed: {}", e), |_| {})?;
+                Err(e)
+            }
+        }
+    }
+
+    /// `orch_merge`: merge a worker's branch into its target, if the
+    /// engine's checks and the policy allow. Never pushes.
+    pub async fn merge(&self, grant: &Grant, params: MergeParams) -> Result<String, String> {
+        let scope = self.acting_scope(grant, &params.reason)?;
+        let worker = self.worker(&scope, &params.session_id)?;
+        let orchestrator = scope.orchestrator.clone();
+        let target = worker.id.clone();
+        let (result, outcome) = self.blocking(move |engine| engine.merge(&orchestrator, &worker)).await?;
+        self.deliver(outcome).await;
+        match result {
+            Ok(text) => {
+                self.decide(&scope.orchestrator.id, "orch_merge", Some(&target), &params.reason, &text, |_| {})?;
+                Ok(text)
+            }
+            Err(Refused::Policy(refusal)) => Err(self.refuse(&scope, "orch_merge", Some(&target), &params.reason, refusal)),
+            Err(Refused::Other(text)) => {
+                self.decide(&scope.orchestrator.id, "orch_merge", Some(&target), &params.reason, &format!("refused: {}", text), |_| {})?;
+                Err(text)
+            }
+        }
     }
 
     fn now(&self) -> String {
@@ -257,6 +391,16 @@ impl Toolbox {
             Some(id) => AgentKind::parse(id)?,
             None => orchestrator.agent,
         };
+        // A review worker reviews work an orchestrator started, and is told
+        // to end with a verdict line the engine reads.
+        let (reviews, prompt) = match params.reviews.as_deref() {
+            Some(author) => {
+                self.orchestrated_worker(&scope, author)?;
+                (Some(author.to_string()), format!("{}\n\n{}", prompt, VERDICT_INSTRUCTION))
+            }
+            None => (None, prompt.to_string()),
+        };
+        let prompt = prompt.as_str();
         let choice = ModelChoice { model: params.model.clone(), effort: params.effort.clone() };
         choice.check(agent)?;
 
@@ -295,6 +439,7 @@ impl Toolbox {
             orchestrator_id: orchestrator.id.clone(),
             orchestrator_name: orchestrator.name.clone(),
             external_ref: external_ref.clone(),
+            reviews,
         };
         let session_id = match self.control.start_worker(start).await {
             Ok(id) => id,
@@ -701,6 +846,32 @@ pub struct StartSessionParams {
     /// Start in a new git worktree of the project. Default false.
     #[serde(default)]
     pub worktree: Option<bool>,
+    /// Make this a review worker for the work of this session id. Automatic
+    /// asks it to end with a verdict line, and records the verdict.
+    #[serde(default)]
+    pub reviews: Option<String>,
+    /// Why, for the decision log.
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DiffParams {
+    pub session_id: String,
+    /// The most bytes of diff to return. Default 60000, at most 200000.
+    #[serde(default)]
+    pub max_bytes: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ChecksParams {
+    pub session_id: String,
+    /// Why, for the decision log.
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MergeParams {
+    pub session_id: String,
     /// Why, for the decision log.
     pub reason: String,
 }
@@ -853,6 +1024,36 @@ impl OrchestratorMcp {
         blocking(&self.toolbox, move |t| t.answer(&grant, params.0)).await
     }
 
+    #[tool(name = "orch_session_diff", description = "Read the change a worker's branch makes against the branch it merges into: a file summary, then the diff, cut at max_bytes.")]
+    async fn orch_session_diff(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+        params: Parameters<DiffParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let grant = grant_of(&parts)?;
+        reply(self.toolbox.session_diff(&grant, params.0).await)
+    }
+
+    #[tool(name = "orch_run_checks", description = "Run the project's check command, set by the user, in a worker's worktree. Records whether checks passed on the branch's current head and returns the last lines of output. Can take minutes.")]
+    async fn orch_run_checks(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+        params: Parameters<ChecksParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let grant = grant_of(&parts)?;
+        reply(self.toolbox.run_checks(&grant, params.0).await)
+    }
+
+    #[tool(name = "orch_merge", description = "Merge a worker's branch into its target in the project's main checkout. Automatic checks the policy, an approved review and passing checks on the current head, conflicts, and a clean main checkout first. Never pushes. A conflict is sent back to the author. \"Already merged\" is a success.")]
+    async fn orch_merge(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+        params: Parameters<MergeParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let grant = grant_of(&parts)?;
+        reply(self.toolbox.merge(&grant, params.0).await)
+    }
+
     #[tool(name = "orch_note", description = "Keep a fact in the ledger under a key, so later runs know it. Writing a key again replaces the note. Leave text out to remove it.")]
     async fn orch_note(
         &self,
@@ -915,6 +1116,7 @@ pub(crate) mod tests {
         pub stopped_runs: Mutex<Vec<String>>,
         pub fail_runs: Mutex<bool>,
         pub viewing: Mutex<Option<String>>,
+        pub places: Mutex<HashMap<String, crate::orchestrators::control::WorkPlace>>,
     }
 
     pub fn worker(id: &str, project: &str) -> WorkerInfo {
@@ -932,6 +1134,7 @@ pub(crate) mod tests {
             branch: None,
             updated_at: "2026-12-12T10:00:00Z".into(),
             permission_mode: crate::agent_sessions::mode::PermissionMode::Ask,
+            reviews: None,
         }
     }
 
@@ -990,6 +1193,9 @@ pub(crate) mod tests {
             events.push(SessionEvent::QuestionAnswered { request_id: request_id.into(), questions: vec![], skipped: false });
             events.push(SessionEvent::PermissionResolved { request_id: request_id.into() });
             Ok(())
+        }
+        fn work_place(&self, session_id: &str) -> Result<crate::orchestrators::control::WorkPlace, String> {
+            self.places.lock().unwrap().get(session_id).cloned().ok_or_else(|| format!("no place for {}", session_id))
         }
         fn user_is_viewing(&self, session_id: &str) -> bool {
             self.viewing.lock().unwrap().as_deref() == Some(session_id)
@@ -1056,11 +1262,13 @@ pub(crate) mod tests {
             policy: Policy::for_preset(preset, crate::agent_sessions::mode::PermissionMode::Ask),
             mcp_servers: Vec::new(),
             schedule_minutes: None,
+            check_commands: Default::default(),
         };
         records.save(&Orchestrator::create(ORCH, draft, "2026-12-12T00:00:00Z").unwrap()).unwrap();
         let control = Arc::new(control);
         let clock: Clock = Arc::new(|| chrono::DateTime::parse_from_rfc3339("2026-12-12T12:00:00Z").unwrap().with_timezone(&chrono::Utc));
-        let toolbox = Toolbox::new(control.clone(), records.clone(), ledgers.clone(), clock, Arc::new(|_: &str| {}));
+        let work = WorkStore::at(dir.path().join("work"));
+        let toolbox = Toolbox::new(control.clone(), records.clone(), ledgers.clone(), work, clock, Arc::new(|_: &str| {}), Arc::new(|_| {}));
         let grant = Grant { orchestrator_id: ORCH.into(), run_id: "run-1".into() };
         Fixture { _dir: dir, control, records, ledgers, toolbox, grant }
     }
@@ -1078,6 +1286,7 @@ pub(crate) mod tests {
             effort: None,
             external_ref: external_ref.map(str::to_string),
             worktree: None,
+            reviews: None,
             reason: "VEL-1 is ready".into(),
         }
     }

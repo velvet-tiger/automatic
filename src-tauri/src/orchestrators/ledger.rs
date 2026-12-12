@@ -38,6 +38,12 @@ pub enum Stage {
     Question,
     /// The session ended.
     Ended,
+    /// Its branch is committed and waits for a review or checks.
+    Review,
+    /// Approved, with checks passing: waits to be merged.
+    MergeQueue,
+    /// Merged into its target.
+    Done,
 }
 
 impl Stage {
@@ -47,7 +53,15 @@ impl Stage {
             Stage::Waiting => "waiting",
             Stage::Question => "question open",
             Stage::Ended => "ended",
+            Stage::Review => "in review",
+            Stage::MergeQueue => "in the merge queue",
+            Stage::Done => "merged",
         }
+    }
+
+    /// Whether the work is finished, so a rendered ledger leaves it out.
+    pub fn finished(self) -> bool {
+        matches!(self, Stage::Ended | Stage::Done)
     }
 }
 
@@ -165,7 +179,7 @@ impl Ledger {
             None => self.work.push(item),
         }
         while self.work.len() > WORK_CAP {
-            let drop = self.work.iter().position(|w| w.stage == Stage::Ended).unwrap_or(0);
+            let drop = self.work.iter().position(|w| w.stage.finished()).unwrap_or(0);
             self.work.remove(drop);
         }
     }
@@ -257,7 +271,7 @@ impl Ledger {
     pub fn render(&self) -> String {
         let mut out = String::new();
         out.push_str("### Work\n");
-        let open: Vec<&WorkItem> = self.work.iter().filter(|w| w.stage != Stage::Ended).collect();
+        let open: Vec<&WorkItem> = self.work.iter().filter(|w| !w.stage.finished()).collect();
         if open.is_empty() {
             out.push_str("No workers in flight.\n");
         }

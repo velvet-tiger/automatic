@@ -14,14 +14,18 @@
 //! Shown only when the beta `agent_sessions_enabled` setting is on. The
 //! endpoint and router start only then.
 
+pub mod checks;
 pub mod control;
 pub mod endpoint;
+pub mod engine;
 pub mod ledger;
 pub mod policy;
 pub mod record;
+pub mod repo;
 pub mod runs;
 pub mod tools;
 pub mod untrusted;
+pub mod work;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -42,7 +46,9 @@ use endpoint::{Endpoint, Grants};
 use ledger::{Decision, LedgerStore};
 use record::{Orchestrator, OrchestratorStore};
 use runs::{Input, Router, RouterConfig};
-use tools::Toolbox;
+use engine::Engine;
+use tools::{StageSink, Toolbox};
+use work::WorkStore;
 
 /// The MCP server name runs see the orchestrator tools under.
 pub const TOOLS_SERVER: &str = "automatic_orchestrator";
@@ -134,9 +140,26 @@ pub struct Running {
     endpoint: Endpoint,
     inputs: mpsc::UnboundedSender<Input>,
     on_change: ChangeSink,
+    engine: Arc<Engine>,
+    stage_sink: StageSink,
 }
 
 impl Running {
+    /// Run the engine's turn-end steps for worker `session_id` off the
+    /// async runtime, then send its messages and stage moves.
+    fn after_turn(self: &Arc<Self>, session_id: String) {
+        let running = Arc::clone(self);
+        tokio::spawn(async move {
+            let engine = Arc::clone(&running.engine);
+            let id = session_id.clone();
+            match tokio::task::spawn_blocking(move || engine.after_turn(&id)).await {
+                Ok(Ok(outcome)) => tools::deliver(running.control.as_ref(), &running.ledgers, outcome, &running.stage_sink).await,
+                Ok(Err(e)) => eprintln!("[automatic] could not move the work of session {} on: {}", session_id, e),
+                Err(e) => eprintln!("[automatic] the work step for session {} stopped: {}", session_id, e),
+            }
+        });
+    }
+
     /// Pass one input to the router. A router that has stopped is logged:
     /// it only stops when the app does.
     pub fn send(&self, input: Input) {
@@ -209,15 +232,24 @@ impl Hub {
         let records = OrchestratorStore::default_location()?;
         let ledgers = LedgerStore::new(records.clone());
         let grants = Arc::new(Grants::default());
+        let (inputs, receiver) = mpsc::unbounded_channel();
+        let stage_inputs = inputs.clone();
+        let stage_sink: StageSink = Arc::new(move |moved| {
+            if stage_inputs.send(Input::Stage(moved)).is_err() {
+                eprintln!("[automatic] the orchestrator router has stopped");
+            }
+        });
         let toolbox = Arc::new(Toolbox::new(
             Arc::clone(&control),
             records.clone(),
             ledgers.clone(),
+            WorkStore::default_location()?,
             Arc::new(chrono::Utc::now),
             Arc::clone(&on_change),
+            Arc::clone(&stage_sink),
         ));
+        let engine = toolbox.engine();
         let endpoint = Endpoint::start(toolbox, Arc::clone(&grants)).await?;
-        let (inputs, receiver) = mpsc::unbounded_channel();
         let router = Router::new(
             Arc::clone(&control),
             records.clone(),
@@ -229,7 +261,7 @@ impl Hub {
             Arc::new(chrono::Utc::now),
         );
         tokio::spawn(router.run(receiver));
-        let running = Arc::new(Running { records, ledgers, control, endpoint, inputs, on_change });
+        let running = Arc::new(Running { records, ledgers, control, endpoint, inputs, on_change, engine, stage_sink });
         *self.running.lock().unwrap() = Some(Arc::clone(&running));
         Ok(running)
     }
@@ -277,6 +309,11 @@ impl Hub {
                 at: chrono::Utc::now().to_rfc3339(),
             }),
         };
+        // A turn of a worker an orchestrator started may move its work on.
+        let turn_ended = matches!(event, SessionEvent::TurnEnded { .. });
+        if turn_ended && origin.run_of.is_none() && origin.started_by.is_some() {
+            running.after_turn(origin.session_id.clone());
+        }
         if let Some(input) = input {
             running.send(input);
         }
@@ -379,6 +416,7 @@ mod tests {
         control.workers.lock().unwrap().push(my_worker("mine", "p"));
         control.workers.lock().unwrap().push(tools::tests::worker("users", "p"));
         let f = fixture_with(control, Preset::Dispatcher);
+        let engine = f.toolbox.engine();
         let endpoint = Endpoint::start(Arc::new(f.toolbox), Arc::new(Grants::default())).await.unwrap();
         let (inputs, mut heard) = mpsc::unbounded_channel();
         let running = Running {
@@ -388,6 +426,8 @@ mod tests {
             endpoint,
             inputs,
             on_change: Arc::new(|_: &str| {}),
+            engine,
+            stage_sink: Arc::new(|_| {}),
         };
 
         assert!(pause(&running, ORCH).await.unwrap().paused);

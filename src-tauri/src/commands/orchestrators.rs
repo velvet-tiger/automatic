@@ -19,9 +19,11 @@ use crate::agent_sessions::registry::SessionRegistry;
 use crate::agent_sessions::session::SessionCommand;
 use crate::agent_sessions::transcript::{SessionRecord, TranscriptStore};
 use crate::agent_sessions::trust::TrustStore;
-use crate::orchestrators::control::{Pending, RunStart, ScopeProject, SessionControl, WorkerInfo, WorkerStart};
+use crate::orchestrators::control::{Pending, RunStart, ScopeProject, SessionControl, WorkPlace, WorkerInfo, WorkerStart};
+use crate::orchestrators::repo::Repo;
+use crate::orchestrators::work::Readiness;
 use crate::orchestrators::ledger::Ledger;
-use crate::orchestrators::record::{Orchestrator, OrchestratorDraft, Policy, Preset, Scope, CUSTOM_PLAYBOOK, DISPATCHER_PLAYBOOK, TRIAGE_PLAYBOOK};
+use crate::orchestrators::record::{Orchestrator, OrchestratorDraft, Policy, Preset, Scope, CUSTOM_PLAYBOOK, DISPATCHER_PLAYBOOK, MERGE_QUEUE_PLAYBOOK, REVIEWER_PLAYBOOK, TRIAGE_PLAYBOOK};
 use crate::orchestrators::{self, ChangeSink, Hub, Running};
 
 use super::agent_sessions::{self as sessions_cmd, PromptStatus, SessionSummary};
@@ -169,6 +171,7 @@ impl SessionControl for AppControl {
                     branch: r.worktree_branch,
                     updated_at: r.updated_at,
                     permission_mode: r.permission_mode,
+                    reviews: r.reviews,
                     id: r.id,
                 }
             })
@@ -211,6 +214,7 @@ impl SessionControl for AppControl {
             record.worktrees_at_start = at_start;
             record.orchestrator_id = Some(start.orchestrator_id.clone());
             record.external_ref = start.external_ref.clone();
+            record.reviews = start.reviews.clone();
             sessions_cmd::launch(&self.app, &self.sessions(), record, None, Vec::new()).await?;
             self.prompt(&id, start.prompt).await?;
             self.hub().notice(
@@ -234,6 +238,25 @@ impl SessionControl for AppControl {
             session_id,
             SessionCommand::AnswerQuestion { request_id: request_id.to_string(), answers: Some(answers) },
         )
+    }
+
+    fn work_place(&self, session_id: &str) -> Result<WorkPlace, String> {
+        use crate::agent_sessions::next_step::{session_next_step, NextStepState};
+        let record = transcripts()?.load_record(session_id)?;
+        let step = session_next_step(&record)?;
+        let worktree = PathBuf::from(&step.folder);
+        let readiness = match step.state {
+            NextStepState::Unmerged => Readiness::Ready { head: Repo::open(&worktree)?.head()? },
+            NextStepState::Merged => Readiness::Merged,
+            _ => Readiness::NotReady,
+        };
+        Ok(WorkPlace {
+            main_checkout: crate::sync::main_checkout_of(&worktree)?,
+            worktree,
+            branch: step.branch,
+            target: step.main_branch,
+            readiness,
+        })
     }
 
     fn user_is_viewing(&self, session_id: &str) -> bool {
@@ -455,6 +478,8 @@ pub fn orchestrator_preset(preset: Preset) -> Result<PresetDefaults, String> {
             Preset::Triage => TRIAGE_PLAYBOOK,
             Preset::Custom => CUSTOM_PLAYBOOK,
             Preset::Dispatcher => DISPATCHER_PLAYBOOK,
+            Preset::Reviewer => REVIEWER_PLAYBOOK,
+            Preset::MergeQueue => MERGE_QUEUE_PLAYBOOK,
         },
         policy: Policy::for_preset(preset, worker_mode(saved)),
     })
@@ -485,6 +510,15 @@ pub async fn orchestrator_scope_mcp_servers(scope: Scope) -> Result<Vec<String>,
     })
     .await
     .map_err(|e| format!("could not read the project's MCP servers: {}", e))?
+}
+
+/// The projects in `scope`, for the per-project check commands in the form.
+#[tauri::command]
+pub async fn orchestrator_scope_projects(app: AppHandle, scope: Scope) -> Result<Vec<ScopeProject>, String> {
+    let control = AppControl { app };
+    tauri::async_runtime::spawn_blocking(move || control.scope_projects(&scope))
+        .await
+        .map_err(|e| format!("could not read the scope: {}", e))?
 }
 
 /// The session the user has open in the GUI, or none. An orchestrator does

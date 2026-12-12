@@ -17,6 +17,7 @@ const base = {
     sendMessage: { allow: false },
     actOnUserSessions: { allow: true },
     workerPermissionMode: "ask",
+    merge: { allow: false, targets: ["main"] },
   },
   paused: false,
   createdAt: "t",
@@ -27,6 +28,7 @@ const base = {
   approvals: [],
   mcpServers: [],
   scheduleMinutes: null,
+  checkCommands: {},
   run: null,
 } satisfies OrchestratorSummary;
 

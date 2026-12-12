@@ -19,6 +19,7 @@ const policy = (custom: boolean) => ({
   sendMessage: { allow: custom },
   actOnUserSessions: { allow: !custom },
   workerPermissionMode: "acceptEdits",
+  merge: { allow: false, targets: ["main"] },
 });
 
 function renderForm() {
@@ -29,6 +30,8 @@ function renderForm() {
     get_project_summaries: [{ name: "App", local_key: "key-app", directory: "/work/app" }],
     list_groups: ["Team"],
     list_mcp_server_configs: ["linear", "github"],
+    orchestrator_scope_projects: (args: InvokeArgs) =>
+      (args?.scope as { kind: string }).kind === "project" ? [{ key: "key-app", name: "App" }] : [],
     orchestrator_scope_mcp_servers: (args: InvokeArgs) =>
       (args?.scope as { kind: string }).kind === "project" ? ["github"] : [],
     orchestrator_preset: (args: InvokeArgs) =>
@@ -43,6 +46,13 @@ function renderForm() {
     </AgentSessionsProvider>,
   );
   return onSaved;
+}
+
+/** Press Create once the form has loaded what the scope needs. */
+async function clickCreate() {
+  const create = screen.getByRole("button", { name: "Create orchestrator" }) as HTMLButtonElement;
+  await waitFor(() => expect(create.disabled).toBe(false));
+  fireEvent.click(create);
 }
 
 function draftSent(): Record<string, unknown> {
@@ -96,7 +106,7 @@ describe("NewOrchestrator", () => {
     fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Helper" } });
     fireEvent.click(screen.getByRole("button", { name: "Project" }));
     fireEvent.click(await screen.findByRole("option", { name: "App" }));
-    fireEvent.click(screen.getByRole("button", { name: "Create orchestrator" }));
+    await clickCreate();
     await waitFor(() => expect(draftSent()).toBeTruthy());
     expect(draftSent()).toMatchObject({
       policy: { sendMessage: { allow: true }, actOnUserSessions: { allow: false }, workerPermissionMode: "plan" },
@@ -113,9 +123,28 @@ describe("NewOrchestrator", () => {
     fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Dispatcher" } });
     fireEvent.click(screen.getByRole("button", { name: "Project" }));
     fireEvent.click(await screen.findByRole("option", { name: "App" }));
-    fireEvent.click(screen.getByRole("button", { name: "Create orchestrator" }));
+    await clickCreate();
     await waitFor(() => expect(draftSent()).toBeTruthy());
     expect(draftSent()).toMatchObject({ preset: "dispatcher", scheduleMinutes: 15 });
+  });
+
+  it("sets a check command per project and merge rules for a merge queue", async () => {
+    renderForm();
+    await screen.findByLabelText("Playbook instructions");
+    fireEvent.click(screen.getByRole("radio", { name: "Merge queue" }));
+    fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Queue" } });
+    fireEvent.click(screen.getByRole("button", { name: "Project" }));
+    fireEvent.click(await screen.findByRole("option", { name: "App" }));
+    fireEvent.change(await screen.findByLabelText("Check command for App"), { target: { value: "make check" } });
+    fireEvent.click(screen.getByLabelText("Merge approved work with passing checks, without asking"));
+    fireEvent.change(screen.getByLabelText("Branches it may merge into"), { target: { value: "main, release" } });
+    await clickCreate();
+    await waitFor(() => expect(draftSent()).toBeTruthy());
+    expect(draftSent()).toMatchObject({
+      preset: "mergeQueue",
+      checkCommands: { "key-app": "make check" },
+      policy: { merge: { allow: true, targets: ["main", "release"] } },
+    });
   });
 
   it("loads the Custom playbook and its rules, and works in a group", async () => {
@@ -134,7 +163,7 @@ describe("NewOrchestrator", () => {
     fireEvent.click(await screen.findByRole("option", { name: "Team" }));
     fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Dispatcher" } });
     fireEvent.change(screen.getByLabelText("Sessions running at once, at most"), { target: { value: "2" } });
-    fireEvent.click(screen.getByRole("button", { name: "Create orchestrator" }));
+    await clickCreate();
 
     await waitFor(() => expect(draftSent()).toBeTruthy());
     expect(draftSent()).toMatchObject({
@@ -157,7 +186,7 @@ describe("NewOrchestrator", () => {
     fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Helper" } });
     fireEvent.click(screen.getByRole("button", { name: "Project" }));
     fireEvent.click(await screen.findByRole("option", { name: "App" }));
-    fireEvent.click(screen.getByRole("button", { name: "Create orchestrator" }));
+    await clickCreate();
     expect((await screen.findByRole("alert")).textContent).toContain("Each limit must be at least 1");
   });
 });
