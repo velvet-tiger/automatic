@@ -31,12 +31,10 @@ import LibraryGenerator from "./pages/tools/LibraryGenerator";
 import McpSetup from "./pages/tools/McpSetup";
 import TokenEstimator from "./pages/utilities/TokenEstimator";
 import AiPlayground from "./pages/utilities/AiPlayground";
-import AgentSessions from "./pages/utilities/AgentSessions";
 import { AgentSessionsProvider } from "./pages/utilities/agent-sessions/AgentSessionsProvider";
-import SessionList from "./pages/utilities/agent-sessions/SessionList";
-import ProjectColumn from "./pages/utilities/agent-sessions/ProjectColumn";
 import { useAgentSessions } from "./pages/utilities/agent-sessions/AgentSessionsProvider";
 import { useNewSessionShortcut } from "./pages/utilities/agent-sessions/useNewSessionShortcut";
+import { useSessionList } from "./pages/utilities/agent-sessions/useSessionList";
 import Recommendations from "./pages/Recommendations";
 import Settings from "./pages/Settings";
 import Library from "./pages/library/Library";
@@ -62,23 +60,21 @@ import { ClipboardList, Code, Server, ServerCog, LayoutTemplate, Bot, Layers, Bo
 import { flag } from "./lib/flags";
 import { useAgentSessionsEnabled } from "./lib/agentSessionsSetting";
 import { migrateSavedSection, migrateSavedTab, migrateSidebarStates } from "./lib/savedNavigation";
-import { clampProjectWidth, clampSidebarWidth } from "./lib/sessionColumns";
+import { clampProjectWidth } from "./lib/sessionColumns";
 import { useSessionColumnWidths } from "./lib/useSessionColumnWidths";
-import { projectForWorkspace, projectToReopen, type PickedProject } from "./lib/sharedProjectSelection";
-import { DEFAULT_TAB, SECTION_LABELS, knownTabs, sectionForTab, shownSections, type Section } from "./lib/sections";
+import { ALL_SESSIONS_TAB, DEFAULT_TAB, SECTION_LABELS, SECTIONS, knownTabs, sectionForTab, type Section } from "./lib/sections";
+import AllSessions from "./pages/workspace/AllSessions";
+import { shownArea, type ProjectArea } from "./lib/projectAreas";
+import { useProjectArea } from "./lib/useProjectArea";
+import type { ProjectEditorTab } from "./lib/contextRail";
 import CloudSync from "./pages/CloudSync";
 import graphLogo from "../logos/graph_5.svg";
 import "./App.css";
 
 // ── Section / Tab mapping ────────────────────────────────────────────────────
 
-/**
- * Every section, Workspace included. Saved navigation is read against these,
- * because the Enable agents setting loads after the first render; Workspace
- * is hidden once the setting reads as off.
- */
-const ALL_SECTIONS = shownSections(true);
-const ALL_TABS = knownTabs(ALL_SECTIONS);
+/** Every tab the content area renders. Saved navigation is read against these. */
+const ALL_TABS = knownTabs(SECTIONS);
 
 // ── Small helper components ──────────────────────────────────────────────────
 
@@ -131,16 +127,14 @@ function AnalyticsBootstrap() {
 }
 
 /**
- * Starts a new agent session on ⌘N (Ctrl+N off macOS) while `enabled`.
- * It does what the sidebar's "New session" button does. Rendered inside
- * AgentSessionsProvider so it can reach `showNew`.
+ * Starts a new agent session on ⌘N (Ctrl+N off macOS) while `enabled`
+ * (a project's Sessions area shows). It does what the sidebar's "New
+ * session" button does. Rendered inside AgentSessionsProvider so it can
+ * reach `showNew`.
  */
-function NewSessionShortcut({ enabled, onShowSessions }: { enabled: boolean; onShowSessions: () => void }) {
+function NewSessionShortcut({ enabled }: { enabled: boolean }) {
   const { showNew } = useAgentSessions();
-  useNewSessionShortcut(enabled, () => {
-    onShowSessions();
-    showNew();
-  });
+  useNewSessionShortcut(enabled, showNew);
   return null;
 }
 
@@ -148,7 +142,6 @@ function App() {
   const devServersEnabled = usePlugin("dev-servers");
   // null until settings.json is read.
   const agentSessionsEnabled = useAgentSessionsEnabled();
-  const sections = shownSections(agentSessionsEnabled === true);
   const maildevEnabled = usePlugin("maildev");
 
   // ── Active tab + section state ───────────────────────────────────────────
@@ -166,7 +159,7 @@ function App() {
   const [activeSection, setActiveSection] = useState<Section>(() => {
     if (activeTab === "settings") {
       // When settings is active, restore last real section for the sidebar
-      return migrateSavedSection(localStorage.getItem("automatic.activeSection"), ALL_SECTIONS);
+      return migrateSavedSection(localStorage.getItem("automatic.activeSection"), SECTIONS);
     }
     return sectionForTab(activeTab);
   });
@@ -174,7 +167,6 @@ function App() {
   // ── Per-section sidebar collapsed state ────────────────────────────────────
   const SIDEBAR_COLLAPSED_DEFAULTS: Record<Section, boolean> = {
     projects: false,
-    sessions: false,
     library: false,
     discover: false,
     tools: false,
@@ -186,26 +178,49 @@ function App() {
       if (saved) {
         const parsed = JSON.parse(saved) as Record<string, boolean>;
         // Merge with defaults so new sections get their default value.
-        return { ...SIDEBAR_COLLAPSED_DEFAULTS, ...migrateSidebarStates(parsed, ALL_SECTIONS) };
+        return { ...SIDEBAR_COLLAPSED_DEFAULTS, ...migrateSidebarStates(parsed, SECTIONS) };
       }
     } catch { /* ignore parse errors */ }
     // Migrate legacy single-value setting
     const legacy = localStorage.getItem("automatic.sidebarCollapsed");
     if (legacy !== null) {
       const val = legacy === "true";
-      return { projects: val, sessions: val, library: val, discover: val, tools: val };
+      return { projects: val, library: val, discover: val, tools: val };
     }
     return { ...SIDEBAR_COLLAPSED_DEFAULTS };
   });
 
   const sidebarCollapsed = sidebarBySection[activeSection] ?? false;
-  /** The Workspace sidebar holds two columns: projects, then sessions. */
-  const sessionsTwoColumn = agentSessionsEnabled === true && activeSection === "sessions";
+
+  // ── Open project and its area (Settings or Sessions) ───────────────────────
+  const projectPageShown = activeTab === "projects";
+  const {
+    openKey: activeProjectKey,
+    area: projectArea,
+    projectOpened,
+    requestArea,
+  } = useProjectArea(projectPageShown, agentSessionsEnabled);
+  /** A project's Sessions area is in front. */
+  const sessionsAreaShown =
+    agentSessionsEnabled === true &&
+    projectPageShown &&
+    activeProjectKey !== null &&
+    shownArea(projectArea, agentSessionsEnabled) === "sessions";
+  /** The All sessions view (every project's sessions) is in front. */
+  const allSessionsShown = agentSessionsEnabled === true && activeTab === ALL_SESSIONS_TAB;
+  /** A Sessions area or All sessions is in front: the session list shows, under the top bar. */
+  const sessionsColumnShown = sessionsAreaShown || allSessionsShown;
+  /**
+   * Every saved session, read once here: the project tree's dots, the front
+   * page strip, the cards and the switcher dot all use it.
+   */
+  const { sessions: sessionList } = useSessionList(agentSessionsEnabled === true);
   const sidebarHidden = sidebarCollapsed || activeTab === "settings" || activeTab === "sync";
-  /** The two Workspace dividers, and whether a drag is in progress. */
+  /** The project tree width (the Workspace sidebar), and whether its divider is being dragged. */
   const [columnWidths, setColumnWidths] = useSessionColumnWidths();
   const [columnDragging, setColumnDragging] = useState(false);
-  const sessionsSidebarShown = sessionsTwoColumn && !sidebarHidden;
+  /** The Workspace sidebar is the project tree, the same resizable width in every area. */
+  const treeSidebarShown = activeSection === "projects" && !sidebarHidden;
 
   const setSidebarCollapsed = useCallback((valueOrFn: boolean | ((prev: boolean) => boolean)) => {
     setSidebarBySection((prev) => {
@@ -233,30 +248,13 @@ function App() {
     return () => window.removeEventListener("groups-updated", handler);
   }, []);
 
-  // ── Currently open project (drives sidebar active-project highlighting) ────
-  // Holds the project's local_key; names are display-only.
-  const [activeProjectKey, setActiveProjectKey] = useState<string | null>(null);
-
-  // ── Project shared between Projects and Workspace ──────────────────────────
-  // The last project picked in either section, and which section picked it.
-  // The other section selects it when the user switches over. Clearing a
-  // selection (the project list, or "All projects") is not shared, so the
-  // other section keeps its last project.
-  const [lastPickedProject, setLastPickedProject] = useState<PickedProject | null>(null);
-  const lastPickedProjectRef = useRef(lastPickedProject);
-  lastPickedProjectRef.current = lastPickedProject;
   /** The project last open on the Projects page, or null for its list. Kept after the page unmounts. */
   const projectsPageKeyRef = useRef<string | null>(null);
 
   const handleProjectsPageProject = useCallback((key: string | null) => {
-    setActiveProjectKey(key);
     projectsPageKeyRef.current = key;
-    if (key !== null) setLastPickedProject({ key, from: "projects" });
-  }, []);
-
-  const handleWorkspaceProjectPicked = useCallback((key: string) => {
-    setLastPickedProject({ key, from: "sessions" });
-  }, []);
+    projectOpened(key);
+  }, [projectOpened]);
 
   // ── Pending navigation state ─────────────────────────────────────────────
   /** local_key (or, for an orphan row, the name) of the project to open. */
@@ -375,24 +373,23 @@ function App() {
     localStorage.setItem("automatic.activeSection", activeSection);
   }, [activeSection, activeTab]);
 
-  // Agents turned off (or off at launch): leave Workspace for Projects.
-  useEffect(() => {
-    if (agentSessionsEnabled !== false) return;
-    if (activeSection === "sessions") setActiveSection("projects");
-    if (activeTab === "agent-sessions") setActiveTab("projects");
-  }, [agentSessionsEnabled, activeSection, activeTab]);
-
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
 
+  // All sessions needs agents. Once the setting reads as off, a saved All
+  // sessions tab goes to the front page. While it loads, nothing moves.
+  useEffect(() => {
+    if (agentSessionsEnabled === false && activeTab === ALL_SESSIONS_TAB) setActiveTab("projects");
+  }, [agentSessionsEnabled, activeTab]);
+
   /**
    * The Projects page unmounts when the user leaves it. On the way back it
-   * reopens a project: the one last picked in Workspace if that is newer,
-   * otherwise its own last one. A project a caller already asked to open wins.
+   * reopens its last project, on that project's last area. A project a
+   * caller already asked to open wins.
    */
   const reopenProjectOnEntry = useCallback((tabId: string) => {
     if (tabId !== "projects" || activeTabRef.current === "projects") return;
-    const key = projectToReopen(lastPickedProjectRef.current, projectsPageKeyRef.current);
+    const key = projectsPageKeyRef.current;
     if (key !== null) setPendingProjectKey((pending) => pending ?? key);
   }, []);
 
@@ -406,14 +403,40 @@ function App() {
 
   // ── Navigation helpers ───────────────────────────────────────────────────
   /**
-   * Open a project's editor. `projectKey` is the project's local_key; a name
-   * is accepted too and resolved by the Projects page (used for rows that
-   * name a project with no key).
+   * Open a project. `projectKey` is the project's local_key; a name is
+   * accepted too and resolved by the Projects page (used for rows that name
+   * a project with no key). `area` picks the area to show; null opens the
+   * project's last area. `tab` opens that editor tab in Settings.
    */
-  const navigateToProject = (projectKey: string, tab?: string) => {
+  const openProject = (projectKey: string, area: ProjectArea | null, tab: string | null) => {
+    if (area !== null) requestArea(projectKey, area);
     setPendingProjectKey(projectKey);
-    setPendingProjectTab(tab ?? null);
+    setPendingProjectTab(tab);
     setActiveTabWithSection("projects");
+  };
+
+  /** Open a project on its last area, or on Settings at `tab` when given. */
+  const navigateToProject = (projectKey: string, tab?: string) => {
+    openProject(projectKey, tab ? "settings" : null, tab ?? null);
+  };
+
+  /** Open a project on `area`, at an editor `tab` for Settings. */
+  const openProjectArea = (projectKey: string, area: ProjectArea, tab?: ProjectEditorTab) => {
+    openProject(projectKey, area, tab ?? null);
+  };
+
+  /**
+   * Back from All sessions to the Workspace front page. The project page
+   * mounts on its list: no project is reopened.
+   */
+  const leaveAllSessions = () => {
+    projectsPageKeyRef.current = null;
+    setActiveTab("projects");
+  };
+
+  /** A project picked in the tree. In a Sessions area the next project opens on Sessions too. */
+  const openProjectFromTree = (projectKey: string) => {
+    openProject(projectKey, sessionsAreaShown ? "sessions" : null, null);
   };
 
   const navigateToTemplate = (templateName: string) => {
@@ -543,8 +566,20 @@ function App() {
     );
   };
 
-  // Theme switcher and app version. The Sessions view has two columns in the
-  // sidebar, so it renders this under the project column instead of the whole sidebar.
+  // The Workspace project tree. In a Sessions area it is the first of two sidebar columns.
+  const projectTree = (
+    <WorkspaceSidebar
+      activeTab={activeTab}
+      onTabClick={handleTabClick}
+      onNavigateToProject={openProjectFromTree}
+      activeGroupFilter={activeGroupFilter}
+      onFilterByGroup={setActiveGroupFilter}
+      activeProjectKey={activeProjectKey}
+      sessions={agentSessionsEnabled === true ? sessionList : null}
+    />
+  );
+
+  // Theme switcher and app version, at the foot of the sidebar.
   const sidebarFooter = (
     <>
       <SidebarThemeSwitcher />
@@ -563,17 +598,10 @@ function App() {
     <UpdateProvider>
     <TaskLogProvider>
     <ProfileProvider>
-    <AgentSessionsProvider
-      active={agentSessionsEnabled === true && activeSection === "sessions" && activeTab === "agent-sessions"}
-      carriedProject={projectForWorkspace(lastPickedProject)}
-      onProjectPicked={handleWorkspaceProjectPicked}
-    >
+    <AgentSessionsProvider active={sessionsColumnShown} project={allSessionsShown ? null : activeProjectKey}>
     <AnalyticsBootstrap />
     <Snowfall />
-    <NewSessionShortcut
-      enabled={agentSessionsEnabled === true && activeSection === "sessions"}
-      onShowSessions={() => handleTabClick("agent-sessions")}
-    />
+    <NewSessionShortcut enabled={sessionsColumnShown} />
     {showWizard === true && (
       <FirstRunWizard
         onComplete={handleWizardComplete}
@@ -615,7 +643,7 @@ function App() {
         {/* Center: section toggle pill */}
         <div className="absolute left-0 right-0 flex items-center justify-center pointer-events-none z-0">
           <div className="flex items-center bg-bg-input border border-border-strong/40 rounded-lg p-0.5 pointer-events-auto">
-            {sections.map((section) => {
+            {SECTIONS.map((section) => {
               const isActive = activeSection === section && activeTab !== "settings" && activeTab !== "sync";
               return (
                 <button
@@ -698,44 +726,18 @@ function App() {
       <div className="flex flex-1 min-h-0 overflow-hidden">
       {/* ── Sidebar ─────────────────────────────────────────────────────── */}
       <aside
-        className={`flex-shrink-0 bg-bg-input border-r border-border-strong/40 flex flex-col overflow-hidden ${columnDragging ? "" : "transition-all duration-200"} ${sidebarHidden ? "w-0 border-r-0" : sessionsTwoColumn ? "" : "w-[270px]"}`}
-        style={sessionsSidebarShown ? { width: columnWidths.sidebar } : undefined}
+        className={`flex-shrink-0 bg-bg-input border-r border-border-strong/40 flex flex-col overflow-hidden ${columnDragging ? "" : "transition-all duration-200"} ${sidebarHidden ? "w-0 border-r-0" : treeSidebarShown ? "" : "w-[270px]"}`}
+        style={treeSidebarShown ? { width: columnWidths.projects } : undefined}
       >
 
         {/* Section-specific navigation */}
-        <nav className={`flex-1 min-h-0 flex flex-col ${sessionsTwoColumn ? "" : "overflow-y-auto py-3 px-3 custom-scrollbar"}`}>
+        <nav className={`flex-1 min-h-0 flex flex-col ${activeSection === "projects" ? "" : "overflow-y-auto py-3 px-3 custom-scrollbar"}`}>
 
-          {/* ── Projects sidebar ───────────────────────────────────────── */}
+          {/* ── Workspace sidebar: the project tree. It keeps one place in
+                the tree of elements, so switching areas does not remount it. ── */}
           {activeSection === "projects" && (
-            <WorkspaceSidebar
-              activeTab={activeTab}
-              onTabClick={handleTabClick}
-              onNavigateToProject={navigateToProject}
-              activeGroupFilter={activeGroupFilter}
-              onFilterByGroup={setActiveGroupFilter}
-              activeProjectKey={activeProjectKey}
-            />
-          )}
-
-          {/* ── Workspace sidebar: projects column, then agent sessions ──── */}
-          {agentSessionsEnabled === true && activeSection === "sessions" && (
-            <div className="flex flex-1 min-h-0">
-              <div className="shrink-0 flex flex-col min-h-0 border-r border-border-strong/40" style={{ width: columnWidths.projects }}>
-                <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar py-3 px-3">
-                  <ProjectColumn onShowSessions={() => handleTabClick("agent-sessions")} />
-                </div>
-                {sidebarFooter}
-              </div>
-              <ColumnResizeHandle
-                label="Resize the project column"
-                width={columnWidths.projects}
-                clamp={(width) => clampProjectWidth(width, columnWidths.sidebar)}
-                onChange={(projects) => setColumnWidths((prev) => ({ ...prev, projects }))}
-                onDragChange={setColumnDragging}
-              />
-              <div className="flex-1 min-w-0 overflow-y-auto custom-scrollbar py-3 px-3">
-                <SessionList onShowSessions={() => handleTabClick("agent-sessions")} />
-              </div>
+            <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar py-3 px-3">
+              {projectTree}
             </div>
           )}
 
@@ -799,15 +801,15 @@ function App() {
 
         </nav>
 
-        {!sessionsTwoColumn && sidebarFooter}
+        {sidebarFooter}
       </aside>
 
-      {sessionsSidebarShown && (
+      {treeSidebarShown && (
         <ColumnResizeHandle
-          label="Resize the sessions sidebar"
-          width={columnWidths.sidebar}
-          clamp={(width) => clampSidebarWidth(width, columnWidths.projects, window.innerWidth)}
-          onChange={(sidebar) => setColumnWidths((prev) => ({ ...prev, sidebar }))}
+          label="Resize the project tree"
+          width={columnWidths.projects}
+          clamp={clampProjectWidth}
+          onChange={(projects) => setColumnWidths((prev) => ({ ...prev, projects }))}
           onDragChange={setColumnDragging}
         />
       )}
@@ -839,7 +841,10 @@ function App() {
                 onNavigateToCommand={navigateToCommand}
                 onNavigateToRule={navigateToRule}
                 onNavigateToContexts={() => setActiveTabWithSection("contexts")}
-                onShowAgentSessions={() => setActiveTabWithSection("agent-sessions")}
+                projectArea={projectArea}
+                onOpenProjectArea={openProjectArea}
+                onShowAllSessions={() => setActiveTabWithSection(ALL_SESSIONS_TAB)}
+                sessions={agentSessionsEnabled === true ? sessionList : null}
                 initialCreateWithTemplate={pendingCreateWithTemplate}
                 onInitialCreateWithTemplateConsumed={() => setPendingCreateWithTemplate(null)}
                 filterGroup={activeGroupFilter}
@@ -927,9 +932,15 @@ function App() {
               <AiPlayground />
             </div>
           )}
-          {agentSessionsEnabled === true && activeTab === "agent-sessions" && (
+          {activeTab === ALL_SESSIONS_TAB && agentSessionsEnabled === null && (
+            <div className="flex-1 h-full flex items-center justify-center text-[13px] text-text-muted">Loading sessions…</div>
+          )}
+          {allSessionsShown && (
             <div className="flex-1 h-full">
-              <AgentSessions onNavigateToProject={navigateToProject} />
+              <AllSessions
+                onBack={leaveAllSessions}
+                onOpenSettings={(projectKey, tab) => openProjectArea(projectKey, "settings", tab)}
+              />
             </div>
           )}
           {devServersEnabled && activeTab === "dev-servers" && (

@@ -1,6 +1,6 @@
 /**
  * The first message of a session that tidies a project's Automatic
- * memories. The Memory tab puts it in a new Workspace chat for the project,
+ * memories. The Memory tab puts it in a new chat in the project's Sessions area,
  * where the user reads it and presses Send.
  *
  * The agent must show its proposal and wait for approval before it changes

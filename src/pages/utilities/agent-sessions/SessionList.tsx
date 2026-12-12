@@ -7,6 +7,7 @@ import {
   projectPillClass,
   saveGrouping,
   savedGrouping,
+  sessionsForProject,
   SESSION_GROUPINGS,
   SESSION_GROUPS,
   type SessionGroups,
@@ -49,7 +50,7 @@ const CONFIRM_LABEL: Record<SessionAction, string> = {
 };
 
 /**
- * The Workspace sidebar: a button to start a session, then the saved
+ * The session list in a project's Sessions area: a button to start a session, then the saved
  * sessions grouped by what they need: the ones waiting on the user first,
  * then working, waiting for a message, held, and ended. Selecting one opens it
  * in the main pane.
@@ -66,19 +67,16 @@ const CONFIRM_LABEL: Record<SessionAction, string> = {
  * session ends it first. Archived sessions leave the groups and sit in a
  * collapsed group at the bottom, where Unarchive and Delete show. A running
  * archived session shows Delete only, until it ends.
- * When a project is selected in the project column, only its sessions show.
+ * When a project is open (the provider's `projectFilter`), only its sessions show.
  *
- * With All projects selected, each row shows its project as a coloured pill,
+ * In the All sessions view (a null `projectFilter`), each row shows its project as a coloured pill,
  * and a Group by picker switches between grouping by status and by project.
  * Grouped by project, each heading names the project, so rows drop the pill.
  * Headings carry no status dot, because each row already shows its own.
  * Grouped by status, each heading takes the colour of its rows' dot.
  * The choice is remembered.
  */
-export default function SessionList({ onShowSessions }: {
-  /** Shows the Agent Sessions pane, for when another tab is in front. */
-  onShowSessions: () => void;
-}) {
+export default function SessionList() {
   const {
     sessions,
     feed,
@@ -102,7 +100,8 @@ export default function SessionList({ onShowSessions }: {
   const selectedId = feed?.sessionId ?? null;
   const allProjects = projectFilter === null;
   const byProject = allProjects && grouping === "project";
-  const visible = allProjects ? sessions : sessions.filter((s) => s.project === projectFilter);
+  // A session saved before keys existed names its project, so it is matched by name too.
+  const visible = projectFilter === null ? sessions : sessionsForProject(sessions, projectFilter, projectName(projectFilter));
   const listed = visible.filter((s) => !isArchivedSession(s));
   const archived = visible.filter(isArchivedSession);
   const groups = groupSessions(listed);
@@ -158,10 +157,7 @@ export default function SessionList({ onShowSessions }: {
         </div>
       ) : (
         <button
-          onClick={() => {
-            onShowSessions();
-            void open(session.id);
-          }}
+          onClick={() => void open(session.id)}
           className={`w-full text-left px-3 py-1.5 rounded-md transition-colors ${
             session.id === selectedId ? "bg-bg-sidebar" : "hover:bg-bg-sidebar"
           }`}
@@ -229,10 +225,7 @@ export default function SessionList({ onShowSessions }: {
       <ul className="space-y-0.5">
         <li>
           <button
-            onClick={() => {
-              onShowSessions();
-              showNew();
-            }}
+            onClick={showNew}
             title={`New session (${NEW_SESSION_SHORTCUT_LABEL})`}
             className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-md text-[13px] font-medium transition-colors ${
               selectedId === null ? "bg-bg-sidebar text-text-base" : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"

@@ -12,8 +12,8 @@ import ModelPicker, { useAgentModels, type AgentChoice } from "../utilities/agen
 const NOTIFICATIONS_FIELD = "session_notifications_enabled";
 
 /**
- * Settings > Workspace: the beta switch that turns on agent sessions and
- * the Workspace section that holds them.
+ * Settings > Workspace: the beta switch that turns on agent sessions, and
+ * the Sessions area of each project in the Workspace section that holds them.
  */
 export default function SettingsWorkspace() {
   const enabled = useAgentSessionsEnabled();
@@ -58,12 +58,12 @@ export default function SettingsWorkspace() {
             </span>
           </span>
           <span className="block text-[12px] text-text-muted mt-1 leading-relaxed">
-            Adds the Workspace section, where you can chat with Claude Code or Codex in a project's folder. Sessions run
+            Adds a Sessions area to each project in Workspace, where you can chat with Claude Code or Codex in the project's folder. Sessions run
             through the CLI you installed and signed in to, so they use your own Claude or ChatGPT plan. This feature is
             still changing and may not work as expected.
           </span>
           <span className="block text-[12px] text-text-muted mt-1 leading-relaxed">
-            Turning it off hides Workspace. Your saved sessions are kept.
+            Turning it off hides the Sessions areas. Your saved sessions are kept.
           </span>
         </span>
       </label>

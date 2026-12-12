@@ -1,5 +1,5 @@
 /**
- * The beta "Enable agents" setting, which shows the Workspace section.
+ * The beta "Enable agents" setting, which shows each project's Sessions area in Workspace.
  *
  * The value lives in settings.json as `agent_sessions_enabled`. A module
  * store shares it, so ticking the box in Settings updates the top bar at

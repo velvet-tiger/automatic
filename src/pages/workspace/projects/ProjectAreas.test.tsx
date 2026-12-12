@@ -1,0 +1,142 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
+import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../../lib/agentSessionsSetting";
+import { resetSessionColumnWidthsForTests } from "../../../lib/useSessionColumnWidths";
+import type { SessionSummary } from "../../../lib/agentSessions";
+
+// The editor and the session pane have their own tests. Here they only show which area is in front.
+vi.mock("./editor/ProjectEditor", () => ({
+  ProjectEditor: ({ topBarAccessory }: { topBarAccessory?: ReactNode }) => (
+    <div data-testid="settings-area">
+      <h1>Editor</h1>
+      {topBarAccessory}
+    </div>
+  ),
+}));
+vi.mock("../../utilities/agent-sessions/SessionList", () => ({ default: () => <div data-testid="session-list" /> }));
+vi.mock("../../utilities/AgentSessions", () => ({
+  default: ({ newSessionBlocked }: { newSessionBlocked: string | null }) => (
+    <div data-testid="sessions-pane">{newSessionBlocked}</div>
+  ),
+}));
+
+import ProjectAreas from "./ProjectAreas";
+
+const running = (over: Partial<SessionSummary>): SessionSummary => ({
+  id: "s1",
+  agent: "claude",
+  project: "key-a",
+  folder: "/a",
+  title: "Fix",
+  agentSessionId: null,
+  startedAt: "2026-12-01T00:00:00Z",
+  updatedAt: "2026-12-01T00:00:00Z",
+  running: true,
+  activity: "working",
+  activitySince: null,
+  ...over,
+});
+
+async function setAgents(enabled: boolean) {
+  mockInvoke({ read_settings: { agent_sessions_enabled: enabled } });
+  await act(() => loadAgentSessionsEnabled());
+}
+
+let sessions: SessionSummary[] | null = [];
+
+function renderAreas(over: Partial<Parameters<typeof ProjectAreas>[0]> = {}) {
+  const onOpenArea = vi.fn();
+  render(
+    <ProjectAreas
+      projectKey="key-a"
+      projectName="alpha"
+      hasFolder
+      readOnly={false}
+      area="settings"
+      onOpenArea={onOpenArea}
+      sessions={sessions}
+      editorProps={{} as Parameters<typeof ProjectAreas>[0]["editorProps"]}
+      {...over}
+    />,
+  );
+  return onOpenArea;
+}
+
+describe("ProjectAreas", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    resetSessionColumnWidthsForTests();
+    resetAgentSessionsEnabledForTests();
+    sessions = [];
+  });
+
+  it("shows Settings with a switcher while agents are on, and asks for Sessions on click", async () => {
+    await setAgents(true);
+    const onOpenArea = renderAreas();
+    expect(screen.getByTestId("settings-area")).toBeVisible();
+    const switcher = screen.getByRole("group", { name: "Project area" });
+    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Settings"]);
+    expect(within(switcher).getByRole("button", { name: "Settings" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(within(switcher).getByRole("button", { name: "Sessions" }));
+    expect(onOpenArea).toHaveBeenCalledWith("sessions");
+  });
+
+  it("shows the Sessions area with the title and switcher, and keeps the editor mounted", async () => {
+    await setAgents(true);
+    const onOpenArea = renderAreas({ area: "sessions" });
+    expect(await screen.findByTestId("sessions-pane")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "alpha" })).toBeInTheDocument();
+    expect(screen.getByTestId("settings-area")).not.toBeVisible();
+    const switcher = screen.getAllByRole("group", { name: "Project area" }).find((g) => g.closest("[data-testid]") === null)!;
+    // The session list sits under the switcher's bar, so the bar spans it.
+    const list = screen.getByTestId("session-list-column");
+    expect(within(list).getByTestId("session-list")).toBeInTheDocument();
+    expect(switcher.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(list.contains(switcher)).toBe(false);
+    expect(within(switcher).getByRole("button", { name: "Sessions" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(within(switcher).getByRole("button", { name: "Settings" }));
+    expect(onOpenArea).toHaveBeenCalledWith("settings");
+  });
+
+  it("puts the most urgent session state on the Sessions button", async () => {
+    sessions = [running({ id: "s1", activity: "working" }), running({ id: "s2", activity: "question" }), running({ id: "s3", project: "key-b", activity: "waiting" })];
+    await setAgents(true);
+    renderAreas();
+    const button = await screen.findByRole("button", { name: /Sessions Needs you/ });
+    expect(button.querySelector("[data-session-state]")).toHaveAttribute("data-session-state", "needsYou");
+  });
+
+  it("says why a project without a folder cannot take a session", async () => {
+    await setAgents(true);
+    renderAreas({ area: "sessions", hasFolder: false });
+    expect(await screen.findByTestId("sessions-pane")).toHaveTextContent(/no folder/);
+  });
+
+  it("shows Settings only, with no switcher, while agents are off", async () => {
+    await setAgents(false);
+    renderAreas({ area: "sessions" });
+    expect(screen.getByTestId("settings-area")).toBeVisible();
+    expect(screen.queryByTestId("sessions-pane")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Project area" })).toBeNull();
+  });
+
+  it("shows Settings while the setting loads, and Sessions once agents read as on", async () => {
+    const onOpenArea = renderAreas({ area: "sessions" });
+    expect(screen.getByTestId("settings-area")).toBeVisible();
+    expect(screen.queryByTestId("sessions-pane")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Project area" })).toBeNull();
+    // The chosen area is not changed while it loads.
+    expect(onOpenArea).not.toHaveBeenCalled();
+    await setAgents(true);
+    expect(screen.getByTestId("sessions-pane")).toBeInTheDocument();
+  });
+
+  it("gives the new project wizard no switcher", async () => {
+    await setAgents(true);
+    renderAreas({ projectKey: null, area: "sessions" });
+    expect(screen.getByTestId("settings-area")).toBeVisible();
+    expect(screen.queryByRole("group", { name: "Project area" })).toBeNull();
+  });
+});

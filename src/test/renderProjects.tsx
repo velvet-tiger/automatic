@@ -70,7 +70,7 @@ import { AgentSessionsProvider } from "../pages/utilities/agent-sessions/AgentSe
 
 export type ProjectsProps = React.ComponentProps<typeof Projects>;
 
-/** The app mounts Projects inside the Workspace sessions provider. */
+/** The app mounts Projects inside the agent sessions provider. */
 function SessionsWrapper({ children }: { children: React.ReactNode }) {
   return <AgentSessionsProvider active={false}>{children}</AgentSessionsProvider>;
 }

@@ -47,7 +47,7 @@ function renderScreen() {
   render(
     <NewSession
       agents={AGENTS}
-      projects={[{ key: "key-app", name: "App", directory: "/tmp/app" }]}
+      projects={[{ key: "key-app", name: "App", directory: "/tmp/app", readOnly: false }]}
       preferredProject={null}
       onRecheck={async () => {}}
       onStarted={() => {}}
@@ -142,8 +142,8 @@ describe("NewSession draft", () => {
     mockScreen(() => ({}));
     const used: number[] = [];
     const projects = [
-      { key: "key-app", name: "App", directory: "/tmp/app" },
-      { key: "key-docs", name: "Docs", directory: "/tmp/docs" },
+      { key: "key-app", name: "App", directory: "/tmp/app", readOnly: false },
+      { key: "key-docs", name: "Docs", directory: "/tmp/docs", readOnly: false },
     ];
     const view = (draft: { id: number; project: string; text: string } | null) => (
       <NewSession
@@ -173,8 +173,8 @@ describe("NewSession draft", () => {
   it("an empty draft picks its project and keeps that project's unsent message", async () => {
     mockScreen(() => ({}));
     const projects = [
-      { key: "key-app", name: "App", directory: "/tmp/app" },
-      { key: "key-docs", name: "Docs", directory: "/tmp/docs" },
+      { key: "key-app", name: "App", directory: "/tmp/app", readOnly: false },
+      { key: "key-docs", name: "Docs", directory: "/tmp/docs", readOnly: false },
     ];
     const view = (draft: { id: number; project: string; text: string }) => (
       <NewSession
@@ -202,8 +202,8 @@ describe("NewSession draft", () => {
 });
 
 const PROJECTS = [
-  { key: "key-app", name: "App", directory: "/tmp/app" },
-  { key: "key-site", name: "Site", directory: "/tmp/site" },
+  { key: "key-app", name: "App", directory: "/tmp/app", readOnly: false },
+  { key: "key-site", name: "Site", directory: "/tmp/site", readOnly: false },
 ];
 
 function screenFor(preferredProject: string | null, onStarted: (id: string) => void = () => {}) {

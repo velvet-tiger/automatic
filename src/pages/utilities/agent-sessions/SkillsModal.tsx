@@ -123,7 +123,7 @@ export default function SkillsModal({
             </p>
           ) : skills.length === 0 ? (
             <p className="text-[12px] text-text-muted">
-              This project has no skills. Add skills to it on the Projects page.
+              This project has no skills. Add skills to it in the project's Settings.
             </p>
           ) : shown.length === 0 ? (
             <p className="text-[12px] text-text-muted">No skills match your search.</p>

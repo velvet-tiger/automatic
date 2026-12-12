@@ -1,7 +1,7 @@
-import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
+import { useSyncExternalStore } from "react";
 import { DEFAULT_SESSION_COLUMN_WIDTHS, parseSessionColumnWidths, type SessionColumnWidths } from "./sessionColumns";
 
-/** Where the Workspace sessions column widths are kept between launches. */
+/** Where the Workspace column widths are kept between launches. */
 export const SESSION_COLUMNS_STORAGE_KEY = "automatic.sessionColumns";
 
 function loadWidths(): SessionColumnWidths {
@@ -14,23 +14,52 @@ function loadWidths(): SessionColumnWidths {
   }
 }
 
+// One shared copy: the sidebar sets the tree width and the Sessions area sets
+// the session list width. Separate copies would overwrite each other's field.
+let widths: SessionColumnWidths | null = null;
+const listeners = new Set<() => void>();
+
+function current(): SessionColumnWidths {
+  if (widths === null) widths = loadWidths();
+  return widths;
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
 /**
- * The Workspace sessions column widths. The widths load from storage on the
- * first render and save again after each change, so a drag survives a restart.
+ * Change one or both widths, save them, and tell every reader.
  *
- * @returns the current widths and a setter for them
+ * @param change the new widths, or a function of the current ones
  */
-export function useSessionColumnWidths(): [SessionColumnWidths, Dispatch<SetStateAction<SessionColumnWidths>>] {
-  const [widths, setWidths] = useState<SessionColumnWidths>(loadWidths);
+export function setSessionColumnWidths(change: SessionColumnWidths | ((prev: SessionColumnWidths) => SessionColumnWidths)): void {
+  const next = typeof change === "function" ? change(current()) : change;
+  if (next === widths) return;
+  widths = next;
+  try {
+    localStorage.setItem(SESSION_COLUMNS_STORAGE_KEY, JSON.stringify(next));
+  } catch (err) {
+    // The widths still apply for this launch.
+    console.warn("[agent-sessions] could not save the column widths", err);
+  }
+  listeners.forEach((listener) => listener());
+}
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(SESSION_COLUMNS_STORAGE_KEY, JSON.stringify(widths));
-    } catch (err) {
-      // The widths still apply for this launch.
-      console.warn("[agent-sessions] could not save the column widths", err);
-    }
-  }, [widths]);
+/**
+ * The Workspace column widths: the project tree and the session list. They
+ * load from storage on first use and save after each change, so a drag
+ * survives a restart. Every caller shares one copy.
+ *
+ * @returns the current widths and the setter for them
+ */
+export function useSessionColumnWidths(): [SessionColumnWidths, typeof setSessionColumnWidths] {
+  const value = useSyncExternalStore(subscribe, current, current);
+  return [value, setSessionColumnWidths];
+}
 
-  return [widths, setWidths];
+/** Forget the shared copy, so the next read loads from storage again. For tests. */
+export function resetSessionColumnWidthsForTests(): void {
+  widths = null;
 }

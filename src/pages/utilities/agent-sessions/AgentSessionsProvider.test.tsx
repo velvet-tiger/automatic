@@ -1,0 +1,105 @@
+/**
+ * The provider's response to the open project changing: a session of a
+ * different project closes, a session of the new project stays open (also
+ * one saved under the project's name), and a session not in the list yet
+ * stays open.
+ */
+import { beforeEach, describe, expect, it } from "vitest";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
+import type { SessionSummary } from "../../../lib/agentSessions";
+import { AgentSessionsProvider, useAgentSessions, type AgentSessionsState } from "./AgentSessionsProvider";
+
+const session = (id: string, project: string): SessionSummary => ({
+  id,
+  agent: "claude",
+  project,
+  folder: "/x",
+  title: id,
+  agentSessionId: null,
+  startedAt: "2026-12-01T00:00:00Z",
+  updatedAt: "2026-12-01T00:00:00Z",
+  running: false,
+  activity: null,
+  activitySince: null,
+});
+
+let state: AgentSessionsState | null = null;
+
+/** Shows the open session's id and keeps the state for the test to call. */
+function Probe() {
+  state = useAgentSessions();
+  return <div data-testid="open">{state.feed?.sessionId ?? "none"}</div>;
+}
+
+function mount(list: SessionSummary[]) {
+  mockInvoke({
+    agent_session_list_agents: [],
+    agent_session_list: list,
+    agent_session_transcript: [],
+    get_project_summaries: [
+      { name: "App", local_key: "key-app", id: "id-app", directory: "/app" },
+      { name: "Docs", local_key: "key-docs", id: "id-docs", directory: "/docs" },
+    ],
+  });
+  const view = render(
+    <AgentSessionsProvider active project="key-app">
+      <Probe />
+    </AgentSessionsProvider>,
+  );
+  const switchTo = (project: string | null) =>
+    view.rerender(
+      <AgentSessionsProvider active project={project}>
+        <Probe />
+      </AgentSessionsProvider>,
+    );
+  return switchTo;
+}
+
+async function openSession(id: string) {
+  await act(async () => {
+    await state!.open(id);
+  });
+  expect(screen.getByTestId("open")).toHaveTextContent(id);
+}
+
+describe("AgentSessionsProvider when the open project changes", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    state = null;
+  });
+
+  it("closes an open session that belongs to another project", async () => {
+    const switchTo = mount([session("s-app", "key-app")]);
+    await waitFor(() => expect(state!.sessions).toHaveLength(1));
+    await openSession("s-app");
+    switchTo("key-docs");
+    expect(screen.getByTestId("open")).toHaveTextContent("none");
+  });
+
+  it("keeps an open session of the new project, also one saved under its name", async () => {
+    const switchTo = mount([session("s-docs", "Docs")]);
+    await waitFor(() => expect(state!.sessions).toHaveLength(1));
+    await waitFor(() => expect(state!.projects).toHaveLength(2));
+    await openSession("s-docs");
+    switchTo("key-docs");
+    expect(screen.getByTestId("open")).toHaveTextContent("s-docs");
+  });
+
+  it("keeps an open session the list does not hold yet", async () => {
+    const switchTo = mount([]);
+    await waitFor(() => expect(state!.projects).toHaveLength(2));
+    await openSession("s-new");
+    switchTo("key-docs");
+    expect(screen.getByTestId("open")).toHaveTextContent("s-new");
+  });
+
+  it("keeps the open session when no project is open, such as in All sessions", async () => {
+    const switchTo = mount([session("s-app", "key-app")]);
+    await waitFor(() => expect(state!.sessions).toHaveLength(1));
+    await openSession("s-app");
+    switchTo(null);
+    expect(screen.getByTestId("open")).toHaveTextContent("s-app");
+    expect(state!.projectFilter).toBeNull();
+  });
+});
