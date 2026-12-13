@@ -579,3 +579,58 @@ fn a_review_stalls_only_while_its_verdict_is_awaited() {
     engine.work.update(AUTHOR, |s| s.pending_review = None).unwrap();
     assert!(stalled_ids(&engine, &f, "2026-12-12T10:00:00Z").is_empty(), "a review that gave its verdict is finished");
 }
+
+#[test]
+fn a_reviews_stage_follows_what_it_does_and_moves_nothing() {
+    let (f, engine) = review_fixture();
+    let set = |change: &dyn Fn(&mut WorkerInfo)| {
+        let mut workers = f.control.workers.lock().unwrap();
+        change(workers.iter_mut().find(|w| w.id == REVIEWER).unwrap());
+    };
+    let stage_after = |engine: &Engine| {
+        let mut outcome = Outcome::default();
+        engine.refresh(REVIEWER, &mut outcome).unwrap();
+        assert!(outcome.moves.is_empty(), "a review's own stage moves no work");
+        engine.work.read(REVIEWER).unwrap().stage
+    };
+    set(&|w| w.activity = Some(SessionActivity::Working));
+    assert_eq!(stage_after(&engine), Some(Stage::Working));
+    set(&|w| w.activity = Some(SessionActivity::NeedsApproval));
+    assert_eq!(stage_after(&engine), Some(Stage::Question));
+    set(&|w| w.activity = Some(SessionActivity::Waiting));
+    assert_eq!(stage_after(&engine), Some(Stage::Waiting));
+    set(&|w| {
+        w.on_hold = true;
+        w.running = false;
+        w.activity = None;
+    });
+    assert_eq!(stage_after(&engine), Some(Stage::Waiting), "a held review still waits");
+    set(&|w| w.archived = true);
+    assert_eq!(stage_after(&engine), Some(Stage::Ended));
+}
+
+#[test]
+fn an_archived_worker_is_done_once_merged_and_ended_otherwise() {
+    let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+    let archived = |id: &str| WorkerInfo { archived: true, running: false, activity: None, ..my_worker(id, "p") };
+    f.control.workers.lock().unwrap().extend([archived(AUTHOR), archived(REVIEWER)]);
+    let engine = engine(&f);
+    let merged = Merged { into: "main".into(), commit: "c".into(), head: "h".into(), at: "t".into() };
+    engine.work.update(AUTHOR, |s| s.merged = Some(merged)).unwrap();
+    let mut outcome = Outcome::default();
+    engine.refresh(AUTHOR, &mut outcome).unwrap();
+    engine.refresh(REVIEWER, &mut outcome).unwrap();
+    assert_eq!(engine.work.read(AUTHOR).unwrap().stage, Some(Stage::Done));
+    assert_eq!(engine.work.read(REVIEWER).unwrap().stage, Some(Stage::Ended), "archived without a merge");
+}
+
+#[test]
+fn the_users_own_sessions_get_no_work_state() {
+    let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+    f.control.workers.lock().unwrap().push(worker(AUTHOR, "p"));
+    let engine = engine(&f);
+    let mut outcome = Outcome::default();
+    engine.refresh(AUTHOR, &mut outcome).unwrap();
+    assert!(outcome.moves.is_empty());
+    assert!(!f._dir.path().join("work").join(format!("{}.json", AUTHOR)).exists(), "no file for the user's session");
+}

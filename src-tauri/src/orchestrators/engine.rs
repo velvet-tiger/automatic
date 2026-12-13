@@ -31,7 +31,7 @@ use super::policy::{self, MergeFacts, Owner, Refusal};
 use super::record::{Orchestrator, OrchestratorStore};
 use super::repo::{Rebased, Repo};
 use super::untrusted::fence;
-use super::work_list::{work_rows, WorkRow, WorkStatus};
+use super::work_list::{work_rows, Stages, WorkRow, WorkStatus};
 use super::work::{
     last_reply, parse_verdict, stage_for, Checks, Conflict, Merged, PendingReview, Readiness, Review, Verdict, WorkStore,
     VERDICT_INSTRUCTION,
@@ -290,6 +290,26 @@ impl Engine {
         Ok(outcome)
     }
 
+    /// The stage of each of `workers` an orchestrator started, as the
+    /// engine last worked it out, from its work state. The one record of
+    /// stages for every orchestrator, so a worker handed to another
+    /// orchestrator, or one its ledger lost, still shows review, merge
+    /// queue or done. A worker with no stage yet, or whose state cannot be
+    /// read, is left out. Blocks on files.
+    pub fn stages(&self, workers: &[WorkerInfo]) -> Stages {
+        workers
+            .iter()
+            .filter(|w| w.orchestrator_id.is_some())
+            .filter_map(|w| match self.work.read(&w.id) {
+                Ok(state) => state.stage.map(|stage| (w.id.clone(), stage)),
+                Err(e) => {
+                    eprintln!("[automatic] could not read the work state of session {}: {}", w.id, e);
+                    None
+                }
+            })
+            .collect()
+    }
+
     /// Workers `orchestrator` started that stalled as of `now`, and that it
     /// was not woken about yet. A worker stalls when the Work list shows it
     /// idle (running, its turn finished, no open question or approval, no
@@ -303,7 +323,7 @@ impl Engine {
         let ledger = self.ledgers.read(&orchestrator.id)?;
         let cutoff = now - chrono::Duration::minutes(i64::from(orchestrator.policy.limits.stall_minutes));
         let mut stalled = Vec::new();
-        for row in work_rows(&orchestrator.id, workers, &ledger) {
+        for row in work_rows(&orchestrator.id, workers, &ledger, &self.stages(workers)) {
             let idle_too_long = super::ledger::parse_time(&row.since).is_some_and(|since| since <= cutoff);
             if row.status != WorkStatus::Idle || !idle_too_long || ledger.stall_seen(&row.session_id, &row.since) {
                 continue;

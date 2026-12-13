@@ -28,6 +28,9 @@ import OrchestratorWork from "./OrchestratorWork";
 import WaitingOnYou, { itemVersion } from "./WaitingOnYou";
 
 /** The orchestrator view's tabs. */
+/** How often the open Work tab reads the Work list again, in milliseconds. */
+export const WORK_POLL_MS = 10_000;
+
 export type OrchestratorTab = "conversation" | "work" | "notes" | "activity";
 
 const TABS: { id: OrchestratorTab; label: string }[] = [
@@ -96,6 +99,19 @@ export default function OrchestratorView({
     setConfirmDelete(false);
     void refreshLedger();
   }, [refreshLedger]);
+
+  // A worker can start or end a turn, or ask something, without changing
+  // the ledger, so no change event comes. The open Work tab reads its list
+  // again on a timer.
+  useEffect(() => {
+    if (tab !== "work") return;
+    const timer = setInterval(() => {
+      loadWork(id)
+        .then(setWork)
+        .catch((e: unknown) => setLedgerError(`Could not read the ledger: ${plainText(String(e))}`));
+    }, WORK_POLL_MS);
+    return () => clearInterval(timer);
+  }, [id, tab]);
 
   useEffect(() => {
     let subscribed = true;

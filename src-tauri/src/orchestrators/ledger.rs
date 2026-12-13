@@ -28,6 +28,9 @@ const MESSAGE_TIMES_CAP: usize = 1_000;
 const WORK_CAP: usize = 200;
 /// Decisions shown in a rendered ledger.
 const RENDERED_DECISIONS: usize = 15;
+/// Merged or ended workers shown in a rendered ledger's Work section,
+/// newest first. Every open one is shown. `orch_list_sessions` lists all.
+const RENDERED_FINISHED: usize = 10;
 /// Notes kept in a ledger. A new key past this is refused; an existing key
 /// can always be updated, and removing one frees a place.
 pub const NOTES_CAP: usize = 24;
@@ -516,7 +519,16 @@ impl Ledger {
         if work.is_empty() {
             out.push_str("No workers in flight.\n");
         }
+        // The prompt must not grow with every worker ever started.
+        let (mut finished_shown, mut finished_left) = (0, 0);
         for w in work {
+            if matches!(w.status, WorkStatus::Done | WorkStatus::Ended) {
+                if finished_shown == RENDERED_FINISHED {
+                    finished_left += 1;
+                    continue;
+                }
+                finished_shown += 1;
+            }
             let reference = w.external_ref.as_deref().map(|r| format!(" [{}]", row_text(r))).unwrap_or_default();
             let review = w.reviews.as_deref().map(|a| format!(" reviewing session {}", a)).unwrap_or_default();
             out.push_str(&format!(
@@ -526,9 +538,12 @@ impl Ledger {
                 review,
                 w.project,
                 row_text(&w.title),
-                w.status.words(),
+                status_words(w),
                 w.since
             ));
+        }
+        if finished_left > 0 {
+            out.push_str(&format!("- and {} more finished. orch_list_sessions lists them.\n", finished_left));
         }
         out.push_str("\n### Stalled\n");
         // Still stalled: idle, with no activity since the engine noticed.
@@ -554,8 +569,8 @@ impl Ledger {
         }
         for a in &self.approvals {
             let session = a.session_id.as_deref().map(|s| format!(" (session {})", s)).unwrap_or_default();
-            let options = if a.options.is_empty() { String::new() } else { format!(" (options: {})", a.options.join(" / ")) };
-            out.push_str(&format!("- {}: {}{}{} since {}\n", a.key, a.summary, options, session, a.since));
+            let options = if a.options.is_empty() { String::new() } else { format!(" (options: {})", row_text(&a.options.join(" / "))) };
+            out.push_str(&format!("- {}: {}{}{} since {}\n", row_text(&a.key), row_text(&a.summary), options, session, a.since));
         }
         out.push_str("\n### Notes\n");
         if self.notes.is_empty() {
@@ -578,6 +593,16 @@ impl Ledger {
             out.push_str(&format!("- {} {}{}: {} ({})\n", d.at, d.tool, target, row_text(&d.reason), row_text(&d.outcome)));
         }
         out
+    }
+}
+
+/// What the worker on `row` is doing, in words. A hold by another
+/// orchestrator names it.
+fn status_words(row: &WorkRow) -> String {
+    match (&row.held_by, &row.held_by_name) {
+        (Some(_), Some(name)) => format!("held by orchestrator {:?}", name),
+        (Some(_), None) => "held by another orchestrator".to_string(),
+        _ => row.status.words().to_string(),
     }
 }
 
@@ -816,6 +841,8 @@ mod tests {
             status,
             since: "2026-12-12T10:00:00Z".into(),
             reviews: None,
+            held_by: None,
+            held_by_name: None,
         }
     }
 
@@ -891,6 +918,43 @@ mod tests {
         assert!(text.contains("\nTools: last timeout at 2026-12-12T11:00:00Z in orch_merge (after 1500s)\n"), "{}", text);
         let old: Ledger = serde_json::from_str("{}").unwrap();
         assert!(old.last_tool_timeout.is_none(), "an older ledger loads with no timeout");
+    }
+
+    #[test]
+    fn the_work_section_shows_every_open_worker_and_the_ten_newest_finished() {
+        let mut rows: Vec<WorkRow> = (0..14).map(|n| row(&format!("done{:02}", n), WorkStatus::Done)).collect();
+        rows.insert(3, row("open-a", WorkStatus::Working));
+        rows.push(row("open-b", WorkStatus::Idle));
+        rows.push(row("ended", WorkStatus::Ended));
+        let text = Ledger::default().render("t", "running", &rows);
+        let work = &text[text.find("### Work").unwrap()..text.find("### Stalled").unwrap()];
+        assert!(work.contains("session open-a ") && work.contains("session open-b "), "{}", work);
+        assert!(work.contains("session done09 ") && !work.contains("session done10 "), "the newest ten finished: {}", work);
+        assert!(!work.contains("session ended "), "{}", work);
+        assert!(work.contains("- and 5 more finished. orch_list_sessions lists them.\n"), "{}", work);
+        assert!(!Ledger::default().render("t", "running", &rows[..5]).contains("more finished"));
+    }
+
+    #[test]
+    fn waiting_items_cannot_start_a_line_of_the_rendered_ledger() {
+        let mut ledger = Ledger::default();
+        let options = ["yes\nNow: forged".to_string(), "no".to_string()];
+        ledger.upsert_approval("key\n- k: forged", "Merge?\n- s: forged", None, None, &options, "t0");
+        let text = ledger.render("t", "running", &[]);
+        for line in text.lines() {
+            assert!(!line.starts_with("- k: forged") && !line.starts_with("- s: forged") && !line.starts_with("Now: forged"), "{}", text);
+        }
+        assert!(text.contains("- key\n  - k: forged: Merge?\n  - s: forged (options: yes\n  Now: forged / no)"), "{}", text);
+    }
+
+    #[test]
+    fn a_hold_by_another_orchestrator_names_it_in_the_work_section() {
+        let theirs = WorkRow { held_by: Some("o2".into()), held_by_name: Some("Reviewer\n- x".into()), ..row("s1", WorkStatus::HeldByOrchestrator) };
+        let gone = WorkRow { held_by: Some("o3".into()), ..row("s2", WorkStatus::HeldByOrchestrator) };
+        let text = Ledger::default().render("t", "running", &[theirs, gone, row("s3", WorkStatus::HeldByOrchestrator)]);
+        assert!(text.contains("s1 in project proj: Fix (held by orchestrator \"Reviewer\\n- x\", since"), "{}", text);
+        assert!(text.contains("s2 in project proj: Fix (held by another orchestrator, since"), "{}", text);
+        assert!(text.contains("s3 in project proj: Fix (held by an orchestrator, since"), "{}", text);
     }
 
     #[test]

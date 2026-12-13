@@ -5,6 +5,8 @@
 //! not caught up with. One list feeds the rendered ledger, `orch_list_sessions`
 //! and the GUI's Work tab, so all three agree. Pure.
 
+use std::collections::HashMap;
+
 use serde::Serialize;
 
 use crate::agent_sessions::activity::SessionActivity;
@@ -134,12 +136,28 @@ pub struct WorkRow {
     pub since: String,
     /// For a review worker: the session whose work it reviews.
     pub reviews: Option<String>,
+    /// For a worker held by another orchestrator than the one whose list
+    /// this is: that orchestrator's id, and its name when it still exists
+    /// (see [`name_holders`]).
+    pub held_by: Option<String>,
+    pub held_by_name: Option<String>,
+}
+
+/// Each worker's stage as the engine last worked it out, by session id
+/// (see [`super::engine::Engine::stages`]).
+pub type Stages = HashMap<String, Stage>;
+
+/// The stage of `worker` for its status: the engine's, from `stages`, or
+/// else the stage `ledger` tracks for it.
+pub fn stage_of(worker: &WorkerInfo, stages: &Stages, ledger: &Ledger) -> Option<Stage> {
+    stages.get(&worker.id).copied().or_else(|| ledger.work.iter().find(|i| i.session_id == worker.id).map(|i| i.stage))
 }
 
 /// Every worker orchestrator `orchestrator_id` started that is not
-/// archived, newest activity first, from `workers` joined with `ledger`.
-/// A worker the ledger no longer tracks is listed too.
-pub fn work_rows(orchestrator_id: &str, workers: &[WorkerInfo], ledger: &Ledger) -> Vec<WorkRow> {
+/// archived, newest activity first, from `workers` joined with `ledger`,
+/// with each stage from `stages` (see [`stage_of`]). A worker the ledger
+/// no longer tracks is listed too.
+pub fn work_rows(orchestrator_id: &str, workers: &[WorkerInfo], ledger: &Ledger, stages: &Stages) -> Vec<WorkRow> {
     let mut rows: Vec<WorkRow> = workers
         .iter()
         .filter(|w| !w.archived && w.orchestrator_id.as_deref() == Some(orchestrator_id))
@@ -153,9 +171,11 @@ pub fn work_rows(orchestrator_id: &str, workers: &[WorkerInfo], ledger: &Ledger)
                     .map(|i| i.title.clone())
                     .or_else(|| w.title.clone())
                     .unwrap_or_else(|| "Untitled session".to_string()),
-                status: status_of(w, item.map(|i| i.stage)),
+                status: status_of(w, stage_of(w, stages, ledger)),
                 since: w.last_activity().to_string(),
                 reviews: w.reviews.clone(),
+                held_by: w.held_by.clone().filter(|by| w.on_hold && by != orchestrator_id),
+                held_by_name: None,
             }
         })
         .collect();
@@ -163,11 +183,29 @@ pub fn work_rows(orchestrator_id: &str, workers: &[WorkerInfo], ledger: &Ledger)
     rows
 }
 
+/// Fill in the name of each row's holding orchestrator from `name`, which
+/// gives an orchestrator's name by id, or `None` for one that is gone.
+pub fn name_holders(rows: &mut [WorkRow], name: impl Fn(&str) -> Option<String>) {
+    for row in rows {
+        row.held_by_name = row.held_by.as_deref().and_then(&name);
+    }
+}
+
 /// The ledger as text for the model, as [`Ledger::render`] writes it, with
 /// `state` (see [`super::record::Orchestrator::state_text`]) on its first
-/// line and the Work section built from `workers`.
-pub fn render(orchestrator: &super::record::Orchestrator, ledger: &Ledger, workers: &[WorkerInfo], now: &str) -> String {
-    ledger.render(now, &orchestrator.state_text(), &work_rows(&orchestrator.id, workers, ledger))
+/// line and the Work section built from `workers`, each holder named by
+/// `holder_name` (see [`name_holders`]).
+pub fn render(
+    orchestrator: &super::record::Orchestrator,
+    ledger: &Ledger,
+    workers: &[WorkerInfo],
+    stages: &Stages,
+    holder_name: impl Fn(&str) -> Option<String>,
+    now: &str,
+) -> String {
+    let mut rows = work_rows(&orchestrator.id, workers, ledger, stages);
+    name_holders(&mut rows, holder_name);
+    ledger.render(now, &orchestrator.state_text(), &rows)
 }
 
 /// The first 8 characters of session id `id`, as limit refusals name it.
@@ -257,7 +295,7 @@ mod tests {
         review.activity = Some(SessionActivity::Working);
         let archived = WorkerInfo { archived: true, ..my_worker("archived", "p") };
         let users = worker("users", "p");
-        let rows = work_rows(ORCH, &[tracked, untracked, review, archived, users], &ledger);
+        let rows = work_rows(ORCH, &[tracked, untracked, review, archived, users], &ledger, &Stages::new());
         let ids: Vec<_> = rows.iter().map(|r| r.session_id.as_str()).collect();
         assert_eq!(ids, vec!["untracked", "tracked", "review"], "newest activity first; archived and the user's left out");
         assert_eq!((rows[1].title.as_str(), rows[1].external_ref.as_deref()), ("Fix the login", Some("VEL-1")));
@@ -278,7 +316,26 @@ mod tests {
         w.active_since = None;
         assert_eq!(w.last_activity(), "2026-12-14T10:00:00Z");
         w.active_since = Some("2026-12-14T12:00:00Z".into());
-        assert_eq!(work_rows(ORCH, &[w], &Ledger::default())[0].since, "2026-12-14T12:00:00Z");
+        assert_eq!(work_rows(ORCH, &[w], &Ledger::default(), &Stages::new())[0].since, "2026-12-14T12:00:00Z");
+    }
+
+    #[test]
+    fn a_worker_held_by_another_orchestrator_names_it() {
+        let held = |id: &str, by: &str| WorkerInfo {
+            on_hold: true,
+            running: false,
+            activity: None,
+            hold_reason: Some(HoldReason::Orchestrator),
+            held_by: Some(by.into()),
+            ..my_worker(id, "p")
+        };
+        let workers = [held("mine", ORCH), held("theirs", "other-orch"), held("gone", "deleted-orch")];
+        let mut rows = work_rows(ORCH, &workers, &Ledger::default(), &Stages::new());
+        name_holders(&mut rows, |id| (id == "other-orch").then(|| "Reviewer".to_string()));
+        let holder = |id: &str| rows.iter().find(|r| r.session_id == id).map(|r| (r.held_by.clone(), r.held_by_name.clone())).unwrap();
+        assert_eq!(holder("mine"), (None, None), "its own hold needs no name");
+        assert_eq!(holder("theirs"), (Some("other-orch".into()), Some("Reviewer".into())));
+        assert_eq!(holder("gone"), (Some("deleted-orch".into()), None));
     }
 
     #[test]

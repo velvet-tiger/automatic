@@ -1,5 +1,5 @@
 import { whenLabel } from "../../../lib/agentSessions";
-import { STATUS_LABEL, isLiveStatus } from "../../../lib/orchestratorActivity";
+import { isLiveStatus, statusLabel } from "../../../lib/orchestratorActivity";
 import type { WorkRow } from "../../../lib/orchestrators";
 
 /**
@@ -72,7 +72,7 @@ export default function OrchestratorWork({
                       open ? "bg-success/15 text-success" : "bg-bg-input text-text-muted"
                     }`}
                   >
-                    {STATUS_LABEL[w.status]}
+                    {statusLabel(w)}
                   </span>
                 </td>
                 <td className="px-2.5 py-2 text-text-muted whitespace-nowrap">{whenLabel(w.since)}</td>

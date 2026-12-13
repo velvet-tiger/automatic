@@ -5,9 +5,9 @@
  * error states.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
-import OrchestratorView, { IdleRun, OrchestratorTabs } from "./OrchestratorView";
+import OrchestratorView, { IdleRun, OrchestratorTabs, WORK_POLL_MS } from "./OrchestratorView";
 import type { Ledger, OrchestratorSummary, WorkRow } from "../../../lib/orchestrators";
 
 const openSession = vi.fn();
@@ -127,6 +127,26 @@ describe("OrchestratorView", () => {
     expect(rows[1].textContent).toContain("Ended");
     fireEvent.click(within(panel).getByText("Fix the build"));
     expect(openSession).toHaveBeenCalledWith("s1");
+  });
+
+  it("reads the Work list again while the Work tab is open, with no ledger change", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let rows: WorkRow[] = work;
+      mockInvoke({ orchestrator_ledger: { ...ledger, work: [] }, orchestrator_work: () => Promise.resolve(rows) });
+      render(<OrchestratorView id="o1" runPanel={() => null} />);
+      await screen.findByText("A deploy needs you");
+      fireEvent.click(screen.getByRole("tab", { name: /Work/ }));
+      const panel = screen.getByRole("tabpanel", { name: /Work/ });
+      expect(within(panel).getAllByRole("row")[1].textContent).toContain("Asking");
+      rows = [{ ...work[0], status: "working" }, work[1]];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(WORK_POLL_MS);
+      });
+      await waitFor(() => expect(within(panel).getAllByRole("row")[1].textContent).toContain("Working"));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows loading and errors in the ledger tabs", async () => {

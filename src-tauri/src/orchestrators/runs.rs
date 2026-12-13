@@ -973,16 +973,21 @@ impl Router {
         };
         // Read off the async task, which routes every orchestrator's events.
         let (ledgers, control, read_id, scope) = (self.ledgers.clone(), Arc::clone(&self.control), id.clone(), orchestrator.scope.clone());
+        let engine = self.engine.clone();
         let read = tokio::task::spawn_blocking(move || {
-            Ok::<_, String>((ledgers.read(&read_id)?, control.scope_projects(&scope)?, control.workers()?))
+            let workers = control.workers()?;
+            let stages = engine.map(|e| e.stages(&workers)).unwrap_or_default();
+            Ok::<_, String>((ledgers.read(&read_id)?, control.scope_projects(&scope)?, workers, stages))
         })
         .await
         .map_err(|e| format!("Reading the orchestrator stopped before it finished: {}", e))
         .and_then(|r| r);
-        let (ledger, projects, workers) = match read {
+        let (ledger, projects, workers, stages) = match read {
             Ok(read) => read,
             Err(e) => return self.start_failed(&id, events, &e, now),
         };
+        let snapshot = self.snapshot();
+        let holder_name = |holder: &str| snapshot.iter().find(|(o, _)| o.id == holder).map(|(o, _)| o.name.clone());
         let run_id = uuid::Uuid::new_v4().to_string();
         let token = self.grants.issue(Grant { orchestrator_id: id.clone(), run_id: run_id.clone() });
         let wall = (self.clock)().to_rfc3339();
@@ -990,7 +995,7 @@ impl Router {
             orchestrator: orchestrator.clone(),
             run_id: run_id.clone(),
             access: RunAccess { url: self.url.clone(), token },
-            first_message: first_message(orchestrator, &projects, &super::work_list::render(orchestrator, &ledger, &workers, &wall), ledger.cursors.last_event_at.as_deref(), &events),
+            first_message: first_message(orchestrator, &projects, &super::work_list::render(orchestrator, &ledger, &workers, &stages, &holder_name, &wall), ledger.cursors.last_event_at.as_deref(), &events),
             first_details: engine_message(EngineMessageKind::Instructions, &events),
         };
         if let Err(e) = self.control.start_run(start).await {

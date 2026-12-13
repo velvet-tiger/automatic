@@ -4,7 +4,7 @@
  * over `Ledger` data from `./orchestrators`. The backend writes decisions
  * oldest first and keeps the last 100 (src-tauri/src/orchestrators/).
  */
-import { plainText, type Decision, type WorkItem, type WorkStatus } from "./orchestrators";
+import { plainText, type Decision, type WorkItem, type WorkRow, type WorkStatus } from "./orchestrators";
 
 /** True while a work item still has a live session. */
 export function isLiveWork(item: WorkItem): boolean {
@@ -26,6 +26,14 @@ export const STATUS_LABEL: Record<WorkStatus, string> = {
   done: "Merged",
   ended: "Ended",
 };
+
+/** What a row's worker is doing, in plain words. A hold by another orchestrator names it. */
+export function statusLabel(row: WorkRow): string {
+  if (row.status === "heldByOrchestrator" && row.heldBy) {
+    return `Held by ${row.heldByName ?? "another orchestrator"}`;
+  }
+  return STATUS_LABEL[row.status];
+}
 
 /** True while a worker's work is still open: not merged and not ended. */
 export function isLiveStatus(status: WorkStatus): boolean {
@@ -200,6 +208,18 @@ export function outcomeText(d: Decision): string {
   if (/^set aside: |^not recorded: /.test(outcome)) return "Waiting on you";
   const text = plainText(outcome);
   return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/**
+ * The message of a refused decision, such as which sessions hold the
+ * slots, for a detail line under the outcome. The backend logs refusals as
+ * "refused by <rule>: <message>". Null for anything else, or a refusal
+ * logged with its rule alone. Session ids stay, since they name the holders.
+ */
+export function refusalDetail(d: Decision): string | null {
+  const shown = d.outcome.replace(/\p{Cf}/gu, "").replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ").trim();
+  const detail = /^refused by [^\s:]+:\s+(.+)$/.exec(shown);
+  return detail ? detail[1] : null;
 }
 
 /**

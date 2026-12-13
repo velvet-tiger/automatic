@@ -135,6 +135,9 @@ export interface WorkRow {
   since: string;
   /** For a review worker: the session whose work it reviews. */
   reviews: string | null;
+  /** For a worker held by another orchestrator: that orchestrator's id, and its name if it still exists. */
+  heldBy?: string | null;
+  heldByName?: string | null;
 }
 
 export interface Approval {
