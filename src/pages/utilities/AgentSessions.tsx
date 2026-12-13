@@ -79,6 +79,7 @@ export default function AgentSessions({
     creatingOrchestrator,
     openOrchestrator,
     refreshOrchestrators,
+    orchestratorsOn,
   } = useAgentSessions();
 
   const act = (action: () => Promise<void>) => {
@@ -211,14 +212,14 @@ export default function AgentSessions({
         </div>
       )}
       <div className="flex-1 flex min-h-0">
-        {creatingOrchestrator ? (
+        {orchestratorsOn && creatingOrchestrator ? (
           <NewOrchestrator
             onSaved={(saved) => {
               void refreshOrchestrators().then(() => openOrchestrator(saved.id));
             }}
             onCancel={showNew}
           />
-        ) : orchestratorId !== null ? (
+        ) : orchestratorsOn && orchestratorId !== null ? (
           <OrchestratorView
             key={orchestratorId}
             id={orchestratorId}

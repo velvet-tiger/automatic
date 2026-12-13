@@ -3,8 +3,9 @@
 // Thin wrappers over `crate::orchestrators`, plus `AppControl`, the app's
 // `SessionControl`: it reaches sessions through the session registry, the
 // transcript store and the session start path in `agent_sessions.rs`. Every
-// command needs the beta `agent_sessions_enabled` setting. The endpoint and
-// router start on the first command, or at app start when the beta is on.
+// command needs agents and orchestrators on (`Settings::orchestrators_active`).
+// The endpoint and router start on the first command, or at app start when
+// that is on.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -418,16 +419,16 @@ pub(crate) fn verified_main_checkout(project_dir: &std::path::Path, worktree: &s
     Ok(project)
 }
 
-/// Refuse while the beta is off.
+/// Refuse unless agents and orchestrators are both on.
 fn check_enabled() -> Result<(), String> {
-    if !crate::core::read_settings()?.agent_sessions_enabled {
-        return Err("Turn on agents in Settings > Workspace to use orchestrators".into());
+    if !crate::core::read_settings()?.orchestrators_active() {
+        return Err("Turn on agents and orchestrators in Settings > Workspace to use orchestrators".into());
     }
     Ok(())
 }
 
 /// Start the orchestrator service: the endpoint and the router. Called at
-/// app start when the beta is on, and by every command.
+/// app start when orchestrators are on, and by every command.
 pub async fn start_orchestrators(app: AppHandle) -> Result<Arc<Running>, String> {
     let control: Arc<dyn SessionControl> = Arc::new(AppControl { app: app.clone() });
     let emitter = app.clone();
@@ -621,9 +622,13 @@ pub async fn orchestrator_scope_projects(app: AppHandle, scope: Scope) -> Result
 
 /// The session the user has open in the GUI, or none. An orchestrator does
 /// not answer or message that session while the window has focus.
+/// Clearing it is always allowed: the GUI clears it as orchestrators turn
+/// off, and a cleared focus gives an orchestrator nothing.
 #[tauri::command]
 pub fn orchestrator_set_focused_session(app: AppHandle, session_id: Option<String>) -> Result<(), String> {
-    check_enabled()?;
+    if session_id.is_some() {
+        check_enabled()?;
+    }
     app.state::<Hub>().set_focused(session_id);
     Ok(())
 }

@@ -11,8 +11,9 @@
 //! into a long-running CLI service with session supervision later. The
 //! app's Tauri layer adds commands and UI only.
 //!
-//! Shown only when the beta `agent_sessions_enabled` setting is on. The
-//! endpoint and router start only then, and stop acting when it turns off.
+//! Shown only when agents and orchestrators are both on (see
+//! `Settings::orchestrators_active`). The endpoint and router start only
+//! then, and stop acting when either setting turns off.
 
 pub mod checks;
 pub mod control;
@@ -418,7 +419,7 @@ pub struct SessionOrigin {
 }
 
 /// The orchestrator service in the app. Held in app state from the start;
-/// [`Hub::start`] brings it up when the beta is on.
+/// [`Hub::start`] brings it up when orchestrators are on.
 #[derive(Default)]
 pub struct Hub {
     starting: tokio::sync::Mutex<()>,
@@ -711,11 +712,11 @@ pub fn delete(running: &Running, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Read the beta setting for the router. `None` when settings cannot be
-/// read, so the router keeps its last value rather than guess.
+/// Read whether orchestrators are on, for the router. `None` when settings
+/// cannot be read, so the router keeps its last value rather than guess.
 fn read_beta_setting() -> Option<bool> {
     match crate::core::read_settings() {
-        Ok(settings) => Some(settings.agent_sessions_enabled),
+        Ok(settings) => Some(settings.orchestrators_active()),
         Err(e) => {
             eprintln!("[automatic] could not read settings for orchestrators: {}", e);
             None

@@ -107,6 +107,7 @@ export default function SessionList() {
     orchestratorId,
     creatingOrchestrator,
     orchestratorName,
+    orchestratorsOn,
   } = useAgentSessions();
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [archivedShown, setArchivedShown] = useState(false);
@@ -262,7 +263,7 @@ export default function SessionList() {
 
   return (
     <div className="space-y-3">
-      <OrchestratorList />
+      {orchestratorsOn && <OrchestratorList />}
       <ul className="space-y-0.5">
         <li>
           <button

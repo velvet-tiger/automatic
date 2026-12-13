@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mockInvoke, resetInvokeMock, invokeMock, type InvokeArgs, type InvokeRoute } from "../../test/tauriMock";
-import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
+import { act, render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import AgentSessions from "./AgentSessions";
 import { AgentSessionsProvider } from "./agent-sessions/AgentSessionsProvider";
@@ -15,9 +15,12 @@ import type { AgentSetup, FolderTrust, ModelOption, SavedEvent, SessionSummary }
 import type { Approval, OrchestratorSummary } from "../../lib/orchestrators";
 import { saveEffort, saveModel } from "../../lib/agentSessions";
 import { resetSessionDefaultsForTests } from "../../lib/sessionDefaultsSetting";
+import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../lib/agentSessionsSetting";
+import { loadOrchestratorsEnabled, resetOrchestratorsEnabledForTests, setOrchestratorsEnabled } from "../../lib/orchestratorsSetting";
 import { agentInPicker, choose, chooseAgent, chooseEffort, chooseModel, openModelPicker, shownChoice, shownText } from "../../test/footerPickers";
 
 const SESSION_ID = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+const RUN_ID = "7c1d2e3f-0a1b-4c5d-8e9f-a0b1c2d3e4f5";
 
 const ready = (agent: "claude" | "codex", label: string): AgentSetup => ({
   agent,
@@ -903,9 +906,16 @@ describe("AgentSessions attachments", () => {
   const trusted = { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] };
   const running = summary({ running: true, activity: "waiting", activitySince: "2026-12-07T00:00:00Z" });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     resetInvokeMock();
     localStorage.clear();
+    // Agents and orchestrators are both on, so the orchestrator tests show them.
+    mockInvoke({ read_settings: { agent_sessions_enabled: true, orchestrators_enabled: true } });
+    resetAgentSessionsEnabledForTests();
+    resetOrchestratorsEnabledForTests();
+    await act(async () => {
+      await Promise.all([loadAgentSessionsEnabled(), loadOrchestratorsEnabled()]);
+    });
   });
 
   it("sends picked files with a new chat's first message, after checking them", async () => {
@@ -920,7 +930,8 @@ describe("AgentSessions attachments", () => {
     );
     render(page());
     await screen.findByRole("button", { name: "Model" });
-    fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    // Attach shows once the projects load, since files go to a project's draft.
+    fireEvent.click(await screen.findByRole("button", { name: "Attach files" }));
     expect(await screen.findByText("shot.png")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Remove notes.txt" }));
     expect(screen.queryByText("notes.txt")).toBeNull();
@@ -946,7 +957,8 @@ describe("AgentSessions attachments", () => {
     );
     render(page());
     await screen.findByRole("button", { name: "Model" });
-    fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    // Attach shows once the projects load, since files go to a project's draft.
+    fireEvent.click(await screen.findByRole("button", { name: "Attach files" }));
     await screen.findByText("folder");
     typeAndSend("Look");
     expect(await screen.findByText(/It is a folder/)).toBeTruthy();
@@ -1220,6 +1232,77 @@ describe("AgentSessions attachments", () => {
     expect(strip.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByText("Sent")).toBeTruthy();
     expect((screen.getByRole("button", { name: "main" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("closes an open orchestrator and its run when orchestrators are turned off", async () => {
+    let stored: Record<string, unknown> = { agent_sessions_enabled: true, orchestrators_enabled: true };
+    const orchestrator: OrchestratorSummary = {
+      id: "orch-1",
+      name: "Dispatcher",
+      scope: { kind: "project", key: "key-app" },
+      playbook: "Dispatch.",
+      preset: "dispatcher",
+      agent: "claude",
+      model: null,
+      effort: null,
+      policy: {
+        limits: { maxLiveWorkers: 4, maxStartsPerHour: 6 },
+        startSession: { allow: true, projects: [] },
+        answerQuestion: { allow: true },
+        sendMessage: { allow: true },
+        actOnUserSessions: { allow: false },
+        workerPermissionMode: "ask",
+        merge: { allow: false, targets: ["main"] },
+        handOffTo: [],
+        runChecksWithoutApproval: { allow: false },
+        workersInMainCheckout: { allow: false },
+      },
+      paused: false,
+      createdAt: "2026-12-12T00:00:00Z",
+      projects: ["key-app"],
+      scopeName: "App",
+      workers: { working: 0, waiting: 0, question: 0, held: 0 },
+      needsYou: 0,
+      approvals: [],
+      mcpServers: [],
+      scheduleMinutes: null,
+      checkCommands: {},
+      run: summary({ id: RUN_ID, title: "Dispatcher run", running: true }),
+    };
+    mockInvoke(
+      routes({
+        read_settings: () => stored,
+        write_settings: (args: InvokeArgs) => {
+          stored = (args as { settings: Record<string, unknown> }).settings;
+          return null;
+        },
+        // The pane mounts the new-session form, which reads each project's default choice.
+        agent_session_default_choice: { model: null, effort: null },
+        orchestrator_list: [orchestrator],
+        orchestrator_ledger: { work: [], approvals: [], decisions: [], notes: {} },
+        agent_session_transcript: [{ seq: 1, event: { type: "messageChunk", text: "Watching the workers." } }],
+      }),
+    );
+    render(page());
+    fireEvent.click(await screen.findByText("Dispatcher"));
+    await waitFor(() => expect(callsTo("orchestrator_ledger").length).toBeGreaterThan(0));
+    // The open orchestrator shows its live run's conversation.
+    expect(await screen.findByText("Watching the workers.")).toBeTruthy();
+    const focusCallsBefore = callsTo("orchestrator_set_focused_session").length;
+
+    await act(() => setOrchestratorsEnabled(false));
+    await waitFor(() => expect(screen.queryByText("Dispatcher")).toBeNull());
+    expect(screen.queryByRole("region", { name: "Orchestrators" })).toBeNull();
+    // The run's conversation closes with it, so New session is the selected row again.
+    expect(screen.queryByText("Watching the workers.")).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /New session/ }).classList.contains("text-text-base")).toBe(true),
+    );
+    // The backend hears that no session has focus any more.
+    const focusCalls = callsTo("orchestrator_set_focused_session").slice(focusCallsBefore);
+    expect(focusCalls[focusCalls.length - 1]?.[1]).toEqual({ sessionId: null });
+    // The pane falls back to the new-session form.
+    expect(await screen.findByRole("button", { name: "Model" })).toBeTruthy();
   });
 
   it("clears a pending message and says it may still arrive", async () => {

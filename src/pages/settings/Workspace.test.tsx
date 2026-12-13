@@ -1,12 +1,13 @@
 /**
- * Settings > Workspace: the beta Enable agents checkbox, saved to
- * settings.json without touching any other setting.
+ * Settings > Workspace: the beta Enable agents and Enable orchestrators
+ * checkboxes, saved to settings.json without touching any other setting.
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { mockInvoke, resetInvokeMock, invokeMock, type InvokeArgs } from "../../test/tauriMock";
 import { render, screen, waitFor, fireEvent, act, within } from "@testing-library/react";
 import SettingsWorkspace from "./Workspace";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../lib/agentSessionsSetting";
+import { loadOrchestratorsEnabled, resetOrchestratorsEnabledForTests } from "../../lib/orchestratorsSetting";
 import { resetSessionDefaultsForTests } from "../../lib/sessionDefaultsSetting";
 import type { ModelOption } from "../../lib/agentSessions";
 
@@ -22,6 +23,7 @@ describe("SettingsWorkspace", () => {
   beforeEach(() => {
     resetInvokeMock();
     resetAgentSessionsEnabledForTests();
+    resetOrchestratorsEnabledForTests();
     resetSessionDefaultsForTests();
   });
 
@@ -71,6 +73,71 @@ describe("SettingsWorkspace", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: /Enable agents/ }));
     expect(await screen.findByText(/Could not save the setting/)).toBeTruthy();
     expect((screen.getByRole("checkbox", { name: /Enable agents/ }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("shows Enable orchestrators only while agents are on", async () => {
+    let stored: Record<string, unknown> = { sync_mode: "copy", agent_sessions_enabled: false };
+    mockInvoke({
+      read_settings: () => stored,
+      write_settings: (args: InvokeArgs) => {
+        stored = (args as { settings: Record<string, unknown> }).settings;
+        return null;
+      },
+      agent_session_models: [],
+    });
+    await act(() => loadAgentSessionsEnabled());
+    await act(() => loadOrchestratorsEnabled());
+    render(<SettingsWorkspace />);
+    expect(screen.queryByRole("checkbox", { name: /Enable orchestrators/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: /Enable agents/ }));
+    expect(await screen.findByRole("checkbox", { name: /Enable orchestrators/ })).toBeTruthy();
+  });
+
+  it("saves Enable orchestrators and keeps every other setting", async () => {
+    let stored: Record<string, unknown> = { sync_mode: "copy", nvm_enabled: true, agent_sessions_enabled: true };
+    mockInvoke({
+      read_settings: () => stored,
+      write_settings: (args: InvokeArgs) => {
+        stored = (args as { settings: Record<string, unknown> }).settings;
+        return null;
+      },
+      agent_session_models: [],
+    });
+    await act(() => loadAgentSessionsEnabled());
+    await act(() => loadOrchestratorsEnabled());
+    render(<SettingsWorkspace />);
+
+    const box = (await screen.findByRole("checkbox", { name: /Enable orchestrators/ })) as HTMLInputElement;
+    await waitFor(() => expect(box.disabled).toBe(false));
+    expect(box.checked).toBe(false);
+    fireEvent.click(box);
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    expect(stored).toEqual({
+      sync_mode: "copy",
+      nvm_enabled: true,
+      agent_sessions_enabled: true,
+      orchestrators_enabled: true,
+    });
+    await waitFor(() => expect(box.checked).toBe(true));
+  });
+
+  it("shows its own save error and leaves Enable orchestrators as it was", async () => {
+    mockInvoke({
+      read_settings: { agent_sessions_enabled: true, orchestrators_enabled: false },
+      write_settings: () => {
+        throw new Error("disk full");
+      },
+      agent_session_models: [],
+    });
+    await act(() => loadAgentSessionsEnabled());
+    await act(() => loadOrchestratorsEnabled());
+    render(<SettingsWorkspace />);
+
+    const box = screen.getByRole("checkbox", { name: /Enable orchestrators/ }) as HTMLInputElement;
+    fireEvent.click(box);
+    expect(await screen.findByText(/Could not save the setting/)).toBeTruthy();
+    expect(box.checked).toBe(false);
   });
 
   it("hides the notification switch while agents are off", async () => {
