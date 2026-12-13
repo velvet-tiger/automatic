@@ -57,8 +57,10 @@ pub enum Preset {
 #[serde(rename_all = "camelCase")]
 pub struct Limits {
     /// Workers this orchestrator started that may work at once. A worker
-    /// counts while it is working, or waiting on a question or approval. An
-    /// idle worker, waiting for the user's next message, does not count.
+    /// counts while it is working, waiting on a question or approval, or
+    /// waiting on a background task. An idle worker, which waits only for a
+    /// message, does not count. Checked when a worker starts and when an
+    /// orchestrator's message would wake an idle one.
     pub max_live_workers: u32,
     /// Starts stop once the plan's weekly limit, as the agent last reported
     /// it, is this percent used. `None`: no such limit.

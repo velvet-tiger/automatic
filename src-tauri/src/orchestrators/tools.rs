@@ -99,6 +99,16 @@ pub struct PeerMessage {
 /// Hears a message for another orchestrator.
 pub type MessageSink = Arc<dyn Fn(PeerMessage) + Send + Sync>;
 
+/// The workers `orchestrator_id` started that hold a slot now.
+fn live_load(orchestrator_id: &str, workers: &[WorkerInfo]) -> StartLoad {
+    StartLoad {
+        live_workers: workers
+            .iter()
+            .filter(|w| w.orchestrator_id.as_deref() == Some(orchestrator_id) && w.holds_slot())
+            .count(),
+    }
+}
+
 /// Send the engine's messages to workers and pass its stage moves on.
 ///
 /// Each message goes as the worker's own orchestrator, under that
@@ -115,6 +125,11 @@ pub async fn deliver(
     stage_sink: &StageSink,
     on_change: &(dyn Fn(&str) + Send + Sync),
 ) {
+    // The engine's messages skip `max_live_workers`. Each answers an event
+    // the engine saw, such as a review's verdict going to its author, so
+    // the model cannot multiply them, and the review that sent the verdict
+    // has stopped working. Holding one back would only park routine work
+    // with the user.
     for message in outcome.messages {
         let worker = control.workers().ok().and_then(|ws| ws.into_iter().find(|w| w.id == message.session_id));
         let why_not = match (&worker, records.load(&message.orchestrator_id)) {
@@ -691,19 +706,7 @@ impl Toolbox {
                 return Ok(Planned::Existing(id));
             }
         }
-        // An idle worker waits for the user's next message and holds no slot.
-        let load = StartLoad {
-            live_workers: workers
-                .iter()
-                .filter(|w| w.orchestrator_id.as_deref() == Some(orchestrator.id.as_str()))
-                .filter(|w| {
-                    matches!(
-                        w.activity,
-                        Some(SessionActivity::Working | SessionActivity::Question | SessionActivity::NeedsApproval)
-                    )
-                })
-                .count(),
-        };
+        let load = live_load(&orchestrator.id, workers);
         let refuse = StartRefused::Policy;
         policy::check_start(&orchestrator.policy, &project, load).map_err(refuse)?;
         policy::check_plan_share(&orchestrator.policy, self.control.plan_use(agent)).map_err(refuse)?;
@@ -793,6 +796,19 @@ impl Toolbox {
             return Err("The session is not running, so it cannot take a message.".into());
         }
         self.check_not_viewing(&worker.id)?;
+        // Held to the end of the send, as a start holds it, so two calls
+        // cannot both take the last slot. Waking an idle worker sets it
+        // working, so it needs a free slot; one that holds a slot already
+        // adds nothing.
+        let _held = self.start_lock.lock().await;
+        let workers = self.control.workers()?;
+        let busy = workers.iter().find(|w| w.id == worker.id).is_some_and(WorkerInfo::holds_slot);
+        if !busy {
+            let load = live_load(id, &workers);
+            if let Err(refusal) = policy::check_live_workers(&scope.orchestrator.policy, load) {
+                return Err(self.refuse(&scope, "orch_send", Some(&worker.id), &params.reason, refusal));
+            }
+        }
         let reserved = self.ledgers.update(id, |l| {
             if l.client_id_seen(client_id) {
                 return Ok(false);
@@ -1846,6 +1862,7 @@ pub(crate) mod tests {
             agent: AgentKind::Claude,
             running: true,
             activity: Some(SessionActivity::Waiting),
+            background_tasks: 0,
             on_hold: false,
             archived: false,
             orchestrator_id: None,
@@ -2571,6 +2588,52 @@ pub(crate) mod tests {
         let err = custom.toolbox.send(&custom.grant, send_params("users", "c2")).await.unwrap_err();
         assert!(err.contains("act_on_user_sessions"), "{}", err);
         assert!(custom.control.sent.lock().unwrap().is_empty());
+    }
+
+    /// Fixture [`Preset::Custom`] with its four slots taken by working
+    /// workers, and one idle worker `idle`.
+    fn at_the_worker_limit() -> Fixture {
+        let f = fixture(Preset::Custom);
+        let mut workers = f.control.workers.lock().unwrap();
+        for n in 0..4 {
+            let mut busy = my_worker(&format!("busy-{}", n), "p");
+            busy.activity = Some(SessionActivity::Working);
+            workers.push(busy);
+        }
+        workers.push(my_worker("idle", "p"));
+        drop(workers);
+        f
+    }
+
+    #[tokio::test]
+    async fn a_message_that_would_wake_an_idle_worker_past_the_limit_is_refused() {
+        let f = at_the_worker_limit();
+        let err = f.toolbox.send(&f.grant, send_params("idle", "c1")).await.unwrap_err();
+        assert!(err.contains("limits.max_live_workers"), "{}", err);
+        assert!(f.control.sent.lock().unwrap().is_empty());
+        // The refused client id is free, so the same message can go later.
+        f.control.workers.lock().unwrap().retain(|w| w.id != "busy-0");
+        f.toolbox.send(&f.grant, send_params("idle", "c1")).await.unwrap();
+        assert_eq!(f.control.sent.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_message_to_a_worker_that_holds_a_slot_is_not_limited() {
+        let f = at_the_worker_limit();
+        f.toolbox.send(&f.grant, send_params("busy-0", "c1")).await.unwrap();
+        assert_eq!(f.control.sent.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_worker_waiting_on_a_background_task_holds_a_slot() {
+        let f = fixture(Preset::Custom);
+        for n in 0..4 {
+            let mut waiting = my_worker(&format!("bg-{}", n), "p");
+            waiting.background_tasks = 1;
+            f.control.workers.lock().unwrap().push(waiting);
+        }
+        let err = f.toolbox.start_session(&f.grant, start_params(Some("T-1"))).await.unwrap_err();
+        assert!(err.contains("limits.max_live_workers"), "{}", err);
     }
 
     #[tokio::test]

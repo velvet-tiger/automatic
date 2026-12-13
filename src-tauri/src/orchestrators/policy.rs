@@ -32,9 +32,9 @@ impl Refusal {
 /// What a start would add to, counted by the caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StartLoad {
-    /// Workers this orchestrator started that are working, or waiting on a
-    /// question or approval. An idle worker that waits for the user's next
-    /// message does not count.
+    /// Workers this orchestrator started that hold a slot, as
+    /// [`WorkerInfo::holds_slot`](super::control::WorkerInfo::holds_slot)
+    /// decides.
     pub live_workers: usize,
 }
 
@@ -202,6 +202,12 @@ pub fn check_start(policy: &Policy, project: &str, load: StartLoad) -> Result<()
             "This orchestrator may not start sessions in that project.",
         ));
     }
+    check_live_workers(policy, load)
+}
+
+/// Whether the orchestrator may set one more of its workers working,
+/// by starting it or by waking an idle one, given its current `load`.
+pub fn check_live_workers(policy: &Policy, load: StartLoad) -> Result<(), Refusal> {
     if load.live_workers >= policy.limits.max_live_workers as usize {
         return Err(Refusal::new(
             "limits.max_live_workers",

@@ -141,30 +141,43 @@ impl SessionCommand {
 }
 
 /// Finish a message the protocol took or refused. A taken message is
-/// recorded as a [`SessionEvent::UserPrompt`] with its `origin`. A refused
-/// one deletes its attachment copies, and its error goes to `reply` when
-/// there is one, else it becomes an error event.
+/// recorded as a [`SessionEvent::UserPrompt`] with its `origin`, and its
+/// `reply` comes back unsent: the caller sends it with [`confirm_prompt`]
+/// once the step's events are out. A refused one deletes its attachment
+/// copies, and its error goes to `reply` when there is one, else it
+/// becomes an error event.
 fn finish_prompt(
     result: Result<Step, String>,
     text: String,
     attachments: &[Attachment],
     reply: Option<PromptReply>,
     origin: Option<PromptOrigin>,
-) -> Result<Step, String> {
+) -> (Result<Step, String>, Option<PromptReply>) {
     match result {
         Ok(mut step) => {
             step.events.insert(0, SessionEvent::UserPrompt { text, attachments: attached_files(attachments), origin });
-            if let Some(reply) = reply {
-                // The caller may have stopped waiting; the message is sent anyway.
-                let _ = reply.send(Ok(()));
-            }
-            Ok(step)
+            (Ok(step), reply)
         }
         Err(message) => {
             attachments::remove_copies(attachments);
-            refuse(message, reply)
+            (refuse(message, reply), None)
         }
     }
+}
+
+/// Tell the caller of a taken message how it went, after its step was
+/// applied. The reply waits until then because the step's events set the
+/// session's activity: a caller that reads the activity once it hears
+/// back must see the turn that started. Orchestrators count working
+/// sessions this way to keep to their limit.
+fn confirm_prompt(reply: Option<PromptReply>, applied: &Result<(), SessionEnd>) {
+    let Some(reply) = reply else { return };
+    let outcome = match applied {
+        Ok(()) => Ok(()),
+        Err(_) => Err("The session ended before the message reached the agent.".to_string()),
+    };
+    // The caller may have stopped waiting; the message is sent anyway.
+    let _ = reply.send(outcome);
 }
 
 /// Finish a compaction the protocol took or refused, as [`finish_prompt`]
@@ -328,16 +341,22 @@ where
                         emit(event);
                     }
                 }
+                // A taken message's caller, told once its step is applied.
+                let mut taken: Option<PromptReply> = None;
                 let step = match command {
                     // The prompt is an event too, so the transcript and a
                     // page that reattaches both see it.
                     Some(SessionCommand::Prompt { text, attachments, reply, origin }) => {
                         let result = protocol.prompt(&text, &attachments);
-                        finish_prompt(result, text, &attachments, reply, origin)
+                        let (step, reply) = finish_prompt(result, text, &attachments, reply, origin);
+                        taken = reply;
+                        step
                     }
                     Some(SessionCommand::PromptWithContext { text, context, attachments, reply }) => {
                         let result = protocol.prompt(&format!("{}\n\n{}", context, text), &attachments);
-                        finish_prompt(result, text, &attachments, reply, None)
+                        let (step, reply) = finish_prompt(result, text, &attachments, reply, None);
+                        taken = reply;
+                        step
                     }
                     Some(SessionCommand::Cancel) => Ok(protocol.cancel()),
                     Some(SessionCommand::RespondPermission { request_id, option_id }) => {
@@ -368,7 +387,9 @@ where
                     Some(SessionCommand::Stop) | None => return SessionEnd::Stopped,
                 };
                 let step = step.unwrap_or_else(|message| Step::event(SessionEvent::Error { message }));
-                if let Err(end) = apply(step, &mut retries, &outbox, &emit) {
+                let applied = apply(step, &mut retries, &outbox, &emit);
+                confirm_prompt(taken, &applied);
+                if let Err(end) = applied {
                     return end;
                 }
             }
@@ -422,7 +443,7 @@ mod tests {
     fn a_refusal_after_the_caller_stopped_waiting_shows_in_the_session() {
         let (reply, answer) = oneshot::channel();
         drop(answer);
-        let step = finish_prompt(Err("Refused".into()), "hi".into(), &[], Some(reply), None).unwrap();
+        let step = finish_prompt(Err("Refused".into()), "hi".into(), &[], Some(reply), None).0.unwrap();
         assert_eq!(step.events, vec![SessionEvent::Error { message: "Refused".into() }]);
     }
 
@@ -430,16 +451,16 @@ mod tests {
     fn a_taken_prompt_is_recorded_with_its_origin() {
         let step = || Ok(Step { events: Vec::new(), send: Vec::new() });
         let origin = PromptOrigin::Orchestrator { name: "Dispatcher".into() };
-        let engine = finish_prompt(step(), "go".into(), &[], None, Some(origin.clone())).unwrap();
+        let engine = finish_prompt(step(), "go".into(), &[], None, Some(origin.clone())).0.unwrap();
         assert_eq!(engine.events[0], SessionEvent::UserPrompt { text: "go".into(), attachments: vec![], origin: Some(origin) });
-        let user = finish_prompt(step(), "hi".into(), &[], None, None).unwrap();
+        let user = finish_prompt(step(), "hi".into(), &[], None, None).0.unwrap();
         assert_eq!(user.events[0], SessionEvent::UserPrompt { text: "hi".into(), attachments: vec![], origin: None });
     }
 
     #[test]
     fn a_refusal_goes_to_a_waiting_caller_only() {
         let (reply, mut answer) = oneshot::channel();
-        let step = finish_prompt(Err("Refused".into()), "hi".into(), &[], Some(reply), None).unwrap();
+        let step = finish_prompt(Err("Refused".into()), "hi".into(), &[], Some(reply), None).0.unwrap();
         assert!(step.events.is_empty());
         assert_eq!(answer.try_recv().unwrap(), Err("Refused".to_string()));
     }
@@ -904,6 +925,45 @@ mod tests {
                 origin: None,
             }
         );
+    }
+
+    #[tokio::test]
+    async fn a_taken_prompt_replies_only_after_its_turn_started() {
+        let (ours, theirs) = duplex(64 * 1024);
+        let (read, write) = split(ours);
+        let (commands, receiver) = mpsc::channel(4);
+        let (reply, answer) = oneshot::channel();
+        commands
+            .send(SessionCommand::Prompt { text: "hi".into(), attachments: Vec::new(), reply: Some(reply), origin: None })
+            .await
+            .unwrap();
+        commands.send(SessionCommand::Stop).await.unwrap();
+        // What the emitter had seen when the reply went out, read the way
+        // a caller reads the session's activity once it hears back.
+        let answer = Arc::new(Mutex::new(Some(answer)));
+        let seen_at_reply = Arc::new(Mutex::new(None::<Vec<SessionEvent>>));
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let (log, waiting, at_reply) = (Arc::clone(&events), Arc::clone(&answer), Arc::clone(&seen_at_reply));
+        run_session(ClaudeProtocol::new(), read, write, receiver, move |e| {
+            log.lock().unwrap().push(e);
+            let mut slot = waiting.lock().unwrap();
+            if let Some(rx) = slot.as_mut() {
+                if rx.try_recv().is_ok() {
+                    *at_reply.lock().unwrap() = Some(log.lock().unwrap().clone());
+                    *slot = None;
+                }
+            }
+        })
+        .await;
+        drop(theirs);
+        // The reply is never sent before an event is emitted, so it is
+        // still waiting after the last one.
+        assert!(seen_at_reply.lock().unwrap().is_none(), "the reply went out before the turn's events");
+        let rx = answer.lock().unwrap().take().expect("the reply was not read early");
+        assert_eq!(rx.await.unwrap(), Ok(()));
+        let events = events.lock().unwrap().clone();
+        assert!(matches!(events[0], SessionEvent::UserPrompt { .. }));
+        assert!(events.contains(&SessionEvent::TurnStarted), "{:?}", events);
     }
 
     #[tokio::test]
