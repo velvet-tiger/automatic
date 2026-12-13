@@ -54,6 +54,20 @@ const calls = (command: string) => invokeMock.mock.calls.filter(([cmd]) => cmd =
 
 const chip = (id: string) => document.querySelector<HTMLButtonElement>(`nav [data-chip="${id}"]`);
 
+/** A reply from `agent_session_changes`: two files, read from the session's worktree. */
+const changesReply = {
+  available: true,
+  folder: "/tmp/demo",
+  inWorktree: false,
+  baseKind: "forkPoint",
+  base: "50a2b9ea",
+  mainBranch: "main",
+  files: [{ path: "src/app.ts", kind: "modified", insertions: 3, deletions: 1 }],
+  truncated: false,
+  insertions: 3,
+  deletions: 1,
+};
+
 async function renderRail(...args: Parameters<typeof mockRail>) {
   await mockRail(...args);
   const spies = renderInRail(
@@ -240,7 +254,7 @@ describe("ContextRail", () => {
       const shown = Array.from(document.querySelectorAll("nav [data-chip]")).map((el) => el.getAttribute("data-chip"));
       expect(shown).toEqual(["contexts", "notes"]);
       const more = screen.getByRole("button", { name: /more chips/ });
-      expect(more).toHaveTextContent("⋯ 3 more");
+      expect(more).toHaveTextContent("⋯ 4 more");
 
       fireEvent.click(more);
       const hidden = within(screen.getByRole("list", { name: "Hidden for space" }));
@@ -251,7 +265,10 @@ describe("ContextRail", () => {
 
   it("shows every chip when they fit beside the bare more button", async () => {
     // Two chips: 20 + 2 × 104 = 228 fits in 240, though 40 + 208 = 248 would not.
-    localStorage.setItem("automatic.agentSessions.rail.hiddenChips", JSON.stringify(["usage", "memory", "git", "loadout"]));
+    localStorage.setItem(
+      "automatic.agentSessions.rail.hiddenChips",
+      JSON.stringify(["usage", "memory", "git", "changes", "loadout"]),
+    );
     await withWidths({ chip: 100, bare: 20, wide: 40, row: 240 }, async () => {
       await mockRail({ read_project: JSON.stringify(project({ tools: [] })) });
       renderInRail(<ContextRail />);
@@ -323,6 +340,29 @@ describe("ContextRail", () => {
     fireEvent.click(within(screen.getByRole("dialog", { name: "Usage" })).getByRole("button", { name: "Pin" }));
     expect(screen.getByRole("region", { name: "Usage" })).toHaveTextContent("Max plan");
     expect(JSON.parse(localStorage.getItem("automatic.agentSessions.rail.pinnedPanels")!)).toEqual(["usage"]);
+  });
+
+  it("shows Changes in the rail and pins it into the sidebar only when asked", async () => {
+    await mockRail({ agent_session_changes: changesReply });
+    const spies = renderInRail(
+      <>
+        <ContextRail />
+        <PinnedPanels />
+      </>,
+    );
+    await waitFor(() => expect(chip("changes")).not.toBeNull());
+    expect(screen.queryByRole("region", { name: "Changes" })).toBeNull();
+
+    fireEvent.click(chip("changes")!);
+    const dialog = screen.getByRole("dialog", { name: "Changes" });
+    expect(await within(dialog).findByText("Since the branch left main (50a2b9ea)")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Pin" }));
+
+    expect(spies.onPinned).toHaveBeenCalled();
+    const pinned = screen.getByRole("region", { name: "Changes" });
+    expect(await within(pinned).findByText("Since the branch left main (50a2b9ea)")).toBeInTheDocument();
+    expect(pinned).toHaveTextContent("src/app.ts");
+    expect(JSON.parse(localStorage.getItem("automatic.agentSessions.rail.pinnedPanels")!)).toEqual(["changes"]);
   });
 
   it("opens the project at the panel's tab", async () => {

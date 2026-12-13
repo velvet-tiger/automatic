@@ -7,6 +7,7 @@ import { invokeMock, mockInvoke, resetInvokeMock } from "../../../../test/tauriM
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { clearGitActivityCache } from "../../../workspace/projects/editor/useProjectGitActivity";
+import { PinnedPanels } from "./RailPanel";
 import { RailProvider, useRail } from "./RailContext";
 import { mockRail, PROJECT_KEY, railRoutes, SESSION_ID } from "./railFixtures";
 import { SERVER_POLL_MS, useDevServerStatuses } from "./useRailSources";
@@ -88,7 +89,6 @@ function provider(turnActive: boolean, directory: string | null, running = true,
       openProject={noop}
       openSkills={noop}
       onPinned={noop}
-      onShowChanges={noop}
     >
       {children}
     </RailProvider>
@@ -102,6 +102,28 @@ describe("RailProvider", () => {
     await waitFor(() => expect(calls("get_project_memories")).toHaveLength(1));
     rerender(provider(false, "/work/app"));
     await waitFor(() => expect(calls("get_project_memories")).toHaveLength(2));
+  });
+
+  it("reads a pinned Changes panel again when a turn ends", async () => {
+    localStorage.setItem("automatic.agentSessions.rail.pinnedPanels", JSON.stringify(["changes"]));
+    await mockRail({
+      agent_session_changes: {
+        available: true,
+        folder: "/work/app",
+        inWorktree: false,
+        baseKind: "head",
+        base: "abc1234",
+        mainBranch: "main",
+        files: [],
+        truncated: false,
+        insertions: 0,
+        deletions: 0,
+      },
+    });
+    const { rerender } = render(provider(true, "/work/app", true, <PinnedPanels />));
+    await waitFor(() => expect(calls("agent_session_changes")).toHaveLength(1));
+    rerender(provider(false, "/work/app", true, <PinnedPanels />));
+    await waitFor(() => expect(calls("agent_session_changes")).toHaveLength(2));
   });
 
   it("holds a sync made while the session runs until the session starts again", async () => {

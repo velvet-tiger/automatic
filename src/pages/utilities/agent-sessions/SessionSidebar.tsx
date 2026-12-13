@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
-import { Bot, Gauge } from "lucide-react";
+import { Bot, FileDiff, Gauge } from "lucide-react";
+import type { RailChipId } from "../../../lib/contextRail";
+import { availableChips } from "./rail/chips";
 import {
   DETAILS_SIDEBAR_DEFAULT_WIDTH,
   formatElapsed,
@@ -10,17 +12,20 @@ import {
 } from "../../../lib/agentSessions";
 import { useOptionalRail } from "./rail/RailContext";
 import { UsageBody } from "./rail/UsagePanel";
+import ChangesSection from "./changes/ChangesSection";
 import { STATUS_DOT, useNow } from "./SubagentGroup";
 
 /**
  * The right sidebar of an open session. It shows the subagents still
  * working, while there are any, and then the panels pinned from the Context
- * Rail, as `children`. Usage is a rail panel. When the rail cannot show it
- * (the project folder is not known, or the project cannot be read), the
- * sidebar shows `usage` itself, so the reading and Compact now stay reachable.
+ * Rail, as `children`. Usage and Changes are rail panels too. When the rail
+ * cannot show them (the project folder is not known, or the project cannot
+ * be read), the sidebar shows them itself, so the reading, Compact and the
+ * changes stay reachable.
  */
 export default function SessionSidebar({
   usage,
+  changes,
   subagents = [],
   onShowSubagent,
   width = DETAILS_SIDEBAR_DEFAULT_WIDTH,
@@ -34,6 +39,8 @@ export default function SessionSidebar({
     /** Compact the conversation. Absent while it cannot be compacted. */
     onCompact?: () => void;
   };
+  /** The session's changes, shown here only when the rail cannot show them. */
+  changes: { sessionId: string; turnActive: boolean };
   /** The subagents still working. */
   subagents?: SubagentEntry[];
   /** Show a subagent in the transcript. Without it the rows are not buttons. */
@@ -43,7 +50,14 @@ export default function SessionSidebar({
   children?: ReactNode;
 }) {
   const rail = useOptionalRail();
-  const railShowsUsage = rail !== null && !rail.project.projectError;
+  // The sidebar shows Usage and Changes itself when the rail cannot: there is
+  // no rail, or the project cannot be read and the panel is not pinned. A
+  // pinned panel shows below instead, so it is never shown twice.
+  const sidebarShows = (id: RailChipId) =>
+    rail === null || (Boolean(rail.project.projectError) && !rail.pinned.includes(id));
+  // A pinned panel the rail can show now renders below, through PinnedPanels.
+  const pinnedShown = rail !== null && rail.pinned.some((id) => availableChips(rail).includes(id));
+  const sidebarEmpty = subagents.length === 0 && !sidebarShows("usage") && !sidebarShows("changes") && !pinnedShown;
   return (
     <aside
       aria-label="Session details"
@@ -52,7 +66,7 @@ export default function SessionSidebar({
       style={{ width, maxWidth: `calc(100% - ${SESSION_CONVERSATION_MIN}px)` }}
       className="shrink-0 border-l border-border-strong/40 bg-bg-input overflow-y-auto custom-scrollbar [&>section:first-child]:border-t-0"
     >
-      {!railShowsUsage && (
+      {sidebarShows("usage") && (
         <section aria-label="Usage" className="px-2.5 py-3 text-[12px] border-t border-border-strong/30">
           <h2 className="flex items-center gap-1.5 px-1.5 mb-2 text-[10px] font-semibold uppercase tracking-wider text-text-muted">
             <Gauge size={12} aria-hidden="true" />
@@ -62,7 +76,17 @@ export default function SessionSidebar({
         </section>
       )}
       {subagents.length > 0 && <RunningSubagents subagents={subagents} onShow={onShowSubagent} />}
+      {sidebarShows("changes") && (
+        <section aria-label="Changes" className="px-2.5 py-3 text-[12px] border-t border-border-strong/30">
+          <h2 className="flex items-center gap-1.5 px-1.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+            <FileDiff size={12} aria-hidden="true" />
+            Changes
+          </h2>
+          <ChangesSection sessionId={changes.sessionId} turnActive={changes.turnActive} />
+        </section>
+      )}
       {children}
+      {sidebarEmpty && <p className="px-4 py-3 text-[12px] text-text-muted">Pin a panel from the rail to keep it here.</p>}
     </aside>
   );
 }

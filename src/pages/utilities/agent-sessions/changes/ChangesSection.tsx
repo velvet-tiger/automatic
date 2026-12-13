@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ChevronDown, ChevronRight, FileDiff as FileDiffIcon, Loader2, RefreshCw } from "lucide-react";
+import { ChevronDown, ChevronRight, Loader2, RefreshCw } from "lucide-react";
 import {
   baseLine,
   KIND_LABEL,
@@ -39,9 +39,10 @@ function errorText(error: unknown): string {
 }
 
 /**
- * The Changes section of a session's sidebar: the files the session
- * changed, with added and removed line counts, and the diff of one file at
- * a time. Read-only. It reads again when a turn ends, and on Refresh.
+ * The files a session changed, with added and removed line counts, and the
+ * diff of one file at a time. Read-only. It reads again when a turn ends,
+ * and on Refresh. The heading comes from the panel that shows it, so this
+ * renders only the body.
  */
 export default function ChangesSection({ sessionId, turnActive }: { sessionId: string; turnActive: boolean }) {
   const [changes, setChanges] = useState<Loaded<SessionChanges>>({ status: "loading" });
@@ -85,12 +86,10 @@ export default function ChangesSection({ sessionId, turnActive }: { sessionId: s
   const loaded = changes.status === "loaded" ? changes.value : null;
 
   return (
-    <section aria-label="Changes" className="px-2.5 py-3 text-[12px] border-t border-border-strong/30">
-      <h2 className="flex items-center gap-1.5 px-1.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-text-muted">
-        <FileDiffIcon size={12} aria-hidden="true" />
-        Changes
+    <div className="text-[12px]">
+      <div className="flex items-center gap-1.5 px-1.5 mb-1.5 text-[11px] text-text-muted">
         {loaded?.available && loaded.files.length > 0 && (
-          <span className="ml-1 font-normal normal-case tracking-normal text-[11px] tabular-nums">
+          <span className="font-mono tabular-nums">
             <span className="text-success">+{loaded.insertions}</span>{" "}
             <span className="text-danger">−{loaded.deletions}</span>
           </span>
@@ -105,7 +104,7 @@ export default function ChangesSection({ sessionId, turnActive }: { sessionId: s
         >
           <RefreshCw size={11} className={refreshing ? "animate-spin" : undefined} aria-hidden="true" />
         </button>
-      </h2>
+      </div>
       {changes.status === "loading" && <p className="px-1.5 text-text-muted">Reading the changes</p>}
       {changes.status === "failed" && <p className="px-1.5 text-danger">Could not read the changes: {changes.error}</p>}
       {loaded && !loaded.available && (
@@ -133,7 +132,7 @@ export default function ChangesSection({ sessionId, turnActive }: { sessionId: s
           )}
         </>
       )}
-    </section>
+    </div>
   );
 }
 
