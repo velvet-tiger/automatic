@@ -271,6 +271,8 @@ cargo test        # Rust unit tests (from src-tauri/)
 npm run lint      # TypeScript type checking
 ```
 
+`package.json` pins `typescript` with `~5.9.3`. TypeScript does not follow semver, so a minor release can add new type errors. Raise the pin on purpose and run `make check`. The move to TypeScript 7 is tracked in VEL-671.
+
 ## Architecture
 
 The desktop app has two main parts:
