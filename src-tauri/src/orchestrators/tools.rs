@@ -643,7 +643,7 @@ impl Toolbox {
         };
         let refuse = StartRefused::Policy;
         policy::check_start(&orchestrator.policy, &project, load).map_err(refuse)?;
-        policy::check_plan_share(&orchestrator.policy, self.control.weekly_plan_percent(agent)).map_err(refuse)?;
+        policy::check_plan_share(&orchestrator.policy, self.control.plan_use(agent)).map_err(refuse)?;
         let in_main = match &review {
             Some(review) => review.in_main_checkout,
             None => params.worktree == Some(false),
@@ -1499,7 +1499,7 @@ pub(crate) mod tests {
         pub viewing: Mutex<Option<String>>,
         pub places: Mutex<HashMap<String, crate::orchestrators::control::WorkPlace>>,
         pub archived: Mutex<Vec<String>>,
-        pub weekly_percent: Mutex<Option<f64>>,
+        pub plan_use: Mutex<Option<policy::PlanUse>>,
     }
 
     pub fn worker(id: &str, project: &str) -> WorkerInfo {
@@ -1608,8 +1608,8 @@ pub(crate) mod tests {
                 Ok(())
             })
         }
-        fn weekly_plan_percent(&self, _agent: AgentKind) -> Option<f64> {
-            *self.weekly_percent.lock().unwrap()
+        fn plan_use(&self, _agent: AgentKind) -> policy::PlanUse {
+            self.plan_use.lock().unwrap().unwrap_or(policy::PlanUse::NoWeeklyLimit)
         }
         fn release_worker(&self, session_id: String) -> Pending<'_, ()> {
             Box::pin(async move {
@@ -2039,10 +2039,10 @@ pub(crate) mod tests {
     async fn starts_stop_at_the_weekly_plan_limit() {
         let f = fixture(Preset::Custom);
         f.records.update(ORCH, |o| o.policy.limits.max_weekly_plan_percent = Some(30)).unwrap();
-        *f.control.weekly_percent.lock().unwrap() = Some(31.0);
+        *f.control.plan_use.lock().unwrap() = Some(policy::PlanUse::Used(31.0));
         let err = f.toolbox.start_session(&f.grant, start_params(None)).await.unwrap_err();
         assert!(err.contains("limits.max_weekly_plan_percent"), "{}", err);
-        *f.control.weekly_percent.lock().unwrap() = Some(10.0);
+        *f.control.plan_use.lock().unwrap() = Some(policy::PlanUse::Used(10.0));
         f.toolbox.start_session(&f.grant, start_params(None)).await.unwrap();
     }
 

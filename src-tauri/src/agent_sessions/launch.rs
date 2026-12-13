@@ -75,7 +75,7 @@ impl LaunchSpec {
         servers: &[ExtraServer],
         write_config: impl FnOnce(&str) -> Result<PathBuf, String>,
     ) -> Result<Self, String> {
-        let rendered = extra_mcp::render(kind, servers, self.removed_env)?;
+        let rendered = extra_mcp::render(kind, servers, self.removed_env, &crate::core::automatic_binary_path())?;
         if let Some(config) = &rendered.config_file {
             let path = write_config(config)?;
             self.args.push("--mcp-config".into());

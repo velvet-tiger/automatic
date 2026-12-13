@@ -594,16 +594,21 @@ pub(super) static LEDGER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Write `text` to `path` so only the user can read it: the folder is 0700
 /// and the file 0600 on Unix. For files that hold secrets.
+///
+/// Only the file's own folder is made, never its parent, so a write after a
+/// delete is refused rather than bringing the orchestrator's folder back.
 pub fn write_private(path: &Path, text: &str) -> Result<(), String> {
     let folder = path.parent().ok_or_else(|| format!("{} has no folder", path.display()))?;
+    ensure_child_folder(folder)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(folder)
-            .map_err(|e| format!("Could not create {}: {}", folder.display(), e))?;
+        if !folder.is_dir() {
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(folder)
+                .map_err(|e| format!("Could not create {}: {}", folder.display(), e))?;
+        }
         // A folder that existed keeps its mode, so set it.
         fs::set_permissions(folder, fs::Permissions::from_mode(0o700))
             .map_err(|e| format!("Could not protect {}: {}", folder.display(), e))?;
@@ -621,8 +626,19 @@ pub fn write_private(path: &Path, text: &str) -> Result<(), String> {
     {
         // TODO(orchestrators): restrict the file with an ACL on Windows.
         // Agent sessions run on macOS and Linux only today.
-        fs::create_dir_all(folder).map_err(|e| format!("Could not create {}: {}", folder.display(), e))?;
+        if !folder.is_dir() {
+            fs::create_dir(folder).map_err(|e| format!("Could not create {}: {}", folder.display(), e))?;
+        }
         fs::write(path, text).map_err(|e| format!("Could not write {}: {}", path.display(), e))
+    }
+}
+
+/// Refuse a `folder` whose parent, the orchestrator's own folder, is gone.
+/// The folder itself may be made inside it.
+pub fn ensure_child_folder(folder: &Path) -> Result<(), String> {
+    match folder.parent() {
+        Some(parent) if parent.is_dir() => Ok(()),
+        _ => Err(format!("{} no longer exists", folder.parent().unwrap_or(folder).display())),
     }
 }
 
@@ -635,7 +651,8 @@ pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     if !folder.is_dir() {
         return Err(format!("{} no longer exists", folder.display()));
     }
-    let tmp = path.with_extension("json.tmp");
+    // A name of its own per write, so two writers never share a temp file.
+    let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
     fs::write(&tmp, text).map_err(|e| format!("Could not write {}: {}", tmp.display(), e))?;
     fs::rename(&tmp, path).map_err(|e| format!("Could not save {}: {}", path.display(), e))
 }
@@ -733,6 +750,20 @@ mod tests {
         assert!(store.save(&o).is_err(), "and a late save brings nothing back");
         assert!(!dir.path().join(ID).exists());
         store.delete(ID).unwrap();
+    }
+
+    #[test]
+    fn private_files_need_the_orchestrator_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = OrchestratorStore::at(dir.path().to_path_buf());
+        let o = Orchestrator::create(ID, draft(), "t0").unwrap();
+        store.insert(&o).unwrap();
+        let run = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+        let file = store.private_file(ID, run).unwrap();
+        write_private(&file, "{}").unwrap();
+        store.delete(ID).unwrap();
+        assert!(write_private(&file, "{}").is_err(), "a late write is refused");
+        assert!(!dir.path().join(ID).exists(), "and brings nothing back");
     }
 
     #[test]

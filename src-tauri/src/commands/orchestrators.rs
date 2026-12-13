@@ -310,7 +310,7 @@ impl SessionControl for AppControl {
         Box::pin(async move { sessions_cmd::set_archived(&self.sessions(), session_id, true).await })
     }
 
-    fn weekly_plan_percent(&self, agent: crate::agent_sessions::AgentKind) -> Option<f64> {
+    fn plan_use(&self, agent: crate::agent_sessions::AgentKind) -> crate::orchestrators::policy::PlanUse {
         self.hub().weekly_use(agent)
     }
 

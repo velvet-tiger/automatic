@@ -32,8 +32,13 @@ pub struct CheckRun {
 pub fn run_check(command: &str, folder: &Path, log: &Path, limit: Duration) -> Result<CheckRun, String> {
     use std::os::unix::process::CommandExt;
 
+    // The log folder is made inside the orchestrator's folder only while
+    // that exists, so a check never brings back a deleted orchestrator.
     if let Some(parent) = log.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {}", parent.display(), e))?;
+        crate::orchestrators::record::ensure_child_folder(parent)?;
+        if !parent.is_dir() {
+            std::fs::create_dir(parent).map_err(|e| format!("Could not create {}: {}", parent.display(), e))?;
+        }
     }
     let out = File::create(log).map_err(|e| format!("Could not create {}: {}", log.display(), e))?;
     let err = out.try_clone().map_err(|e| format!("Could not open {}: {}", log.display(), e))?;
@@ -94,6 +99,9 @@ mod tests {
     fn a_check_passes_fails_or_runs_out_of_time() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("logs/check.log");
+        let gone = dir.path().join("deleted/checks/check.log");
+        assert!(run_check("true", dir.path(), &gone, Duration::from_secs(10)).is_err(), "no folder is made for a deleted orchestrator");
+        assert!(!dir.path().join("deleted").exists());
         let ok = run_check("echo building; echo done", dir.path(), &log, Duration::from_secs(10)).unwrap();
         assert!(ok.passed);
         assert!(ok.summary.contains("Exit code 0") && ok.summary.contains("done"), "{}", ok.summary);

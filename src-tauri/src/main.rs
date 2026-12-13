@@ -4,6 +4,20 @@
 fn main() {
     let args: Vec<String> = std::env::args().collect();
 
+    // Handled before anything else: it renames variables and execs a
+    // library MCP server for a Codex orchestrator run. It reads no secret
+    // store, probes no login shell, starts no GUI and runs no engine verb.
+    // See `automatic_lib::mcp_env_exec`.
+    if args.get(1).map(String::as_str) == Some("mcp-env-exec") {
+        match automatic_lib::mcp_env_exec::run(&args[2..]) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                eprintln!("mcp-env-exec: {}", e);
+                std::process::exit(2);
+            }
+        }
+    }
+
     // A mistyped AUTOMATIC_KEYCHAIN would otherwise read as "no secrets
     // stored" for the whole run.
     if let Err(e) = automatic_lib::core::check_secret_store_config() {

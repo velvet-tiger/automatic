@@ -159,9 +159,9 @@ pub trait SessionControl: Send + Sync {
     fn release_worker(&self, session_id: String) -> Pending<'_, ()>;
     /// End a worker if it runs and archive it.
     fn archive_worker(&self, session_id: String) -> Pending<'_, ()>;
-    /// How much of the plan's weekly limit `agent` last reported used, 0 to
-    /// 100. `None` when no session has reported it since the app started.
-    fn weekly_plan_percent(&self, agent: AgentKind) -> Option<f64>;
+    /// What `agent` last reported about its plan's weekly use, kept across
+    /// restarts.
+    fn plan_use(&self, agent: AgentKind) -> super::policy::PlanUse;
     /// Start a run with the orchestrator tools and send its first message.
     fn start_run(&self, start: RunStart) -> Pending<'_, ()>;
     /// Send a message to a live run.

@@ -15,8 +15,10 @@
 //!   stdio server's `env` uses `env_vars`, which forwards variables by
 //!   their own names. Codex's shell leaves out every variable whose name
 //!   holds `KEY` or `TOKEN` by default (checked in 0.172.0), so every value
-//!   set here has such a name: the generated ones by design, and a stdio
-//!   server's own value is refused otherwise. The launch turns those
+//!   set here has such a name. A stdio server's value whose real name the
+//!   shell would see travels under a generated name, and the server is
+//!   started through `automatic mcp-env-exec`, which gives it the real name
+//!   (see [`crate::mcp_env_exec`]). The launch turns those
 //!   defaults on with `shell_environment_policy.ignore_default_excludes=false`.
 //!   It sets no `exclude` list, which would replace the user's own, and
 //!   which Codex refuses beside the newer `filters`. Codex starts a stdio server with
@@ -118,7 +120,10 @@ fn toml_strings(values: &[String]) -> String {
 /// not plain, two servers with one name, an auto-approved server off
 /// 127.0.0.1, an SSE server for Codex, and two Codex servers that need one
 /// variable with different values.
-pub fn render(kind: AgentKind, servers: &[ExtraServer], removed_env: &[&str]) -> Result<Rendered, String> {
+///
+/// `automatic` is Automatic's own binary, which a Codex stdio server is
+/// started through when one of its values needs renaming.
+pub fn render(kind: AgentKind, servers: &[ExtraServer], removed_env: &[&str], automatic: &str) -> Result<Rendered, String> {
     let mut seen: Vec<&str> = Vec::new();
     for server in servers {
         if !plain_name(server.name()) {
@@ -139,7 +144,7 @@ pub fn render(kind: AgentKind, servers: &[ExtraServer], removed_env: &[&str]) ->
     }
     match kind {
         AgentKind::Claude => Ok(render_claude(servers)),
-        AgentKind::Codex => render_codex(servers, removed_env),
+        AgentKind::Codex => render_codex(servers, removed_env, automatic),
     }
 }
 
@@ -175,7 +180,7 @@ fn render_claude(servers: &[ExtraServer]) -> Rendered {
     Rendered { args, env: Vec::new(), config_file: Some(json!({ "mcpServers": config }).to_string()) }
 }
 
-fn render_codex(servers: &[ExtraServer], removed_env: &[&str]) -> Result<Rendered, String> {
+fn render_codex(servers: &[ExtraServer], removed_env: &[&str], automatic: &str) -> Result<Rendered, String> {
     let mut rendered = Rendered::default();
     let mut generated = 0;
     let set = |args: &mut Vec<String>, key: String, value: String| {
@@ -210,19 +215,22 @@ fn render_codex(servers: &[ExtraServer], removed_env: &[&str]) -> Result<Rendere
                 }
             }
             ExtraServer::Stdio { command, args, env, name } => {
-                set(&mut rendered.args, format!("{}.command", base), toml_string(command));
-                set(&mut rendered.args, format!("{}.args", base), toml_strings(args));
                 let mut names = Vec::new();
+                // Values whose real names the shell would see travel under a
+                // generated name; `automatic mcp-env-exec` renames them as
+                // the server starts. Real name, generated name.
+                let mut renames: Vec<(String, String)> = Vec::new();
                 for (key, value) in env {
                     if !env_key(key) || removed_env.contains(&key.as_str()) {
                         return Err(format!("Codex runs cannot pass '{}' to the MCP server '{}'", key, name));
                     }
-                    if value.is_some() && !hidden_from_codex_shell(key) {
-                        return Err(format!(
-                            "Codex runs pass '{}' to the MCP server '{}' only if its name holds KEY or TOKEN, so the \
-                             run's shell cannot see it. Rename it in the library, or leave its value empty to inherit it.",
-                            key, name
-                        ));
+                    if let (Some(value), false) = (value, hidden_from_codex_shell(key)) {
+                        let var = format!("AUTOMATIC_MCP_TOKEN_{}", generated);
+                        generated += 1;
+                        rendered.env.push((var.clone(), value.clone()));
+                        renames.push((key.clone(), var.clone()));
+                        names.push(var);
+                        continue;
                     }
                     if let Some(value) = value {
                         match rendered.env.iter().find(|(k, _)| k == key) {
@@ -238,6 +246,21 @@ fn render_codex(servers: &[ExtraServer], removed_env: &[&str]) -> Result<Rendere
                     }
                     names.push(key.clone());
                 }
+                let (program, program_args) = if renames.is_empty() {
+                    (command.clone(), args.clone())
+                } else {
+                    let mut wrapped = vec!["mcp-env-exec".to_string()];
+                    for (real, var) in &renames {
+                        wrapped.push("--env".into());
+                        wrapped.push(format!("{}={}", real, var));
+                    }
+                    wrapped.push("--".into());
+                    wrapped.push(command.clone());
+                    wrapped.extend(args.iter().cloned());
+                    (automatic.to_string(), wrapped)
+                };
+                set(&mut rendered.args, format!("{}.command", base), toml_string(&program));
+                set(&mut rendered.args, format!("{}.args", base), toml_strings(&program_args));
                 set(&mut rendered.args, format!("{}.env_vars", base), toml_strings(&names));
             }
         }
@@ -301,6 +324,8 @@ pub fn from_library_config(name: &str, config: &Value) -> Result<ExtraServer, St
 mod tests {
     use super::*;
 
+    const AUTOMATIC: &str = "/app/automatic";
+
     fn tools() -> ExtraServer {
         ExtraServer::Http {
             name: "automatic_orchestrator".into(),
@@ -339,7 +364,7 @@ mod tests {
 
     #[test]
     fn claude_gets_its_secrets_in_a_file_and_none_in_argv_or_its_environment() {
-        let r = render(AgentKind::Claude, &[tools(), linear(), remote()], &[]).unwrap();
+        let r = render(AgentKind::Claude, &[tools(), linear(), remote()], &[], AUTOMATIC).unwrap();
         no_secret_in_args(&r);
         assert!(r.env.is_empty(), "no secret in Claude's environment, so its shell cannot read one");
         assert_eq!(r.args, ["--allowedTools".to_string(), "mcp__automatic_orchestrator".to_string()]);
@@ -355,7 +380,7 @@ mod tests {
 
     #[test]
     fn codex_gets_overrides_and_variable_names_only() {
-        let r = render(AgentKind::Codex, &[tools(), linear(), remote()], &[]).unwrap();
+        let r = render(AgentKind::Codex, &[tools(), linear(), remote()], &[], AUTOMATIC).unwrap();
         no_secret_in_args(&r);
         assert!(r.config_file.is_none());
         let settings: Vec<&String> = r.args.iter().skip(1).step_by(2).collect();
@@ -379,20 +404,41 @@ mod tests {
 
     #[test]
     fn codex_sets_values_only_under_names_its_shell_hides() {
-        let r = render(AgentKind::Codex, &[tools(), linear(), remote()], &[]).unwrap();
+        let r = render(AgentKind::Codex, &[tools(), linear(), remote()], &[], AUTOMATIC).unwrap();
         for (name, _) in &r.env {
             assert!(hidden_from_codex_shell(name), "{} would reach the shell", name);
         }
         assert!(!r.args.iter().any(|a| a.starts_with("shell_environment_policy.exclude")), "the user's own list is kept");
         let visible = ExtraServer::Stdio {
             name: "db".into(),
-            command: "c".into(),
-            args: vec![],
-            env: vec![("DATABASE_URL".into(), Some("postgres://u:p@h/db".into()))],
+            command: "npx".into(),
+            args: vec!["pg-mcp".into()],
+            env: vec![("DATABASE_URL".into(), Some("postgres://u:p@h/db".into())), ("PG_API_KEY".into(), Some("k".into()))],
         };
-        assert!(render(AgentKind::Codex, &[visible], &[]).unwrap_err().contains("KEY or TOKEN"));
+        let r = render(AgentKind::Codex, &[visible], &[], AUTOMATIC).unwrap();
+        let settings: Vec<&str> = r.args.iter().skip(1).step_by(2).map(String::as_str).collect();
+        assert_eq!(
+            settings,
+            [
+                "mcp_servers.db.command=\"/app/automatic\"",
+                "mcp_servers.db.args=[\"mcp-env-exec\", \"--env\", \"DATABASE_URL=AUTOMATIC_MCP_TOKEN_0\", \"--\", \"npx\", \"pg-mcp\"]",
+                "mcp_servers.db.env_vars=[\"AUTOMATIC_MCP_TOKEN_0\", \"PG_API_KEY\"]",
+                "shell_environment_policy.ignore_default_excludes=false",
+            ]
+        );
+        assert_eq!(r.env[0], ("AUTOMATIC_MCP_TOKEN_0".to_string(), "postgres://u:p@h/db".to_string()));
+        for (name, _) in &r.env {
+            assert!(hidden_from_codex_shell(name), "{} would reach the shell", name);
+        }
+        // The verb's arguments, as Codex passes them, give the value its real name.
+        let verb_args: Vec<String> = ["--env", "DATABASE_URL=AUTOMATIC_MCP_TOKEN_0", "--", "npx", "pg-mcp"].iter().map(|s| s.to_string()).collect();
+        let plan = crate::mcp_env_exec::parse(&verb_args).unwrap();
+        let codex_env = [("AUTOMATIC_MCP_TOKEN_0".into(), "postgres://u:p@h/db".into()), ("PG_API_KEY".into(), "k".into())];
+        let env = crate::mcp_env_exec::child_env(&codex_env, &plan).unwrap();
+        assert!(env.contains(&("DATABASE_URL".into(), "postgres://u:p@h/db".into())));
+        assert!(!env.iter().any(|(k, _)| k.to_string_lossy().starts_with("AUTOMATIC_MCP_TOKEN_")));
         let inherited = ExtraServer::Stdio { name: "db".into(), command: "c".into(), args: vec![], env: vec![("DATABASE_URL".into(), None)] };
-        assert!(render(AgentKind::Codex, &[inherited], &[]).is_ok(), "an inherited variable sets no value");
+        assert!(render(AgentKind::Codex, &[inherited], &[], AUTOMATIC).is_ok(), "an inherited variable sets no value");
     }
 
     #[test]
@@ -404,16 +450,16 @@ mod tests {
             headers: vec![],
             auto_approve: true,
         };
-        assert!(render(AgentKind::Claude, &[off_box], &[]).is_err(), "only local servers skip approval");
-        assert!(render(AgentKind::Claude, &[linear(), linear()], &[]).is_err());
+        assert!(render(AgentKind::Claude, &[off_box], &[], AUTOMATIC).is_err(), "only local servers skip approval");
+        assert!(render(AgentKind::Claude, &[linear(), linear()], &[], AUTOMATIC).is_err());
         let api_key = ExtraServer::Stdio { name: "x".into(), command: "c".into(), args: vec![], env: vec![("OPENAI_API_KEY".into(), Some("k".into()))] };
-        assert!(render(AgentKind::Codex, std::slice::from_ref(&api_key), &["OPENAI_API_KEY"]).is_err(), "Codex would bill the API");
-        assert!(render(AgentKind::Claude, &[api_key], &["OPENAI_API_KEY"]).is_ok(), "Claude renames it");
+        assert!(render(AgentKind::Codex, std::slice::from_ref(&api_key), &["OPENAI_API_KEY"], AUTOMATIC).is_err(), "Codex would bill the API");
+        assert!(render(AgentKind::Claude, &[api_key], &["OPENAI_API_KEY"], AUTOMATIC).is_ok(), "Claude renames it");
         let clash = ExtraServer::Stdio { name: "y".into(), command: "c".into(), args: vec![], env: vec![("LINEAR_API_KEY".into(), Some("other".into()))] };
-        assert!(render(AgentKind::Codex, &[linear(), clash], &[]).is_err());
+        assert!(render(AgentKind::Codex, &[linear(), clash], &[], AUTOMATIC).is_err());
         let sse = ExtraServer::Http { name: "s".into(), url: "https://e/sse".into(), sse: true, headers: vec![], auto_approve: false };
-        assert!(render(AgentKind::Codex, &[sse], &[]).is_err());
-        assert_eq!(render(AgentKind::Codex, &[], &[]).unwrap(), Rendered::default());
+        assert!(render(AgentKind::Codex, &[sse], &[], AUTOMATIC).is_err());
+        assert_eq!(render(AgentKind::Codex, &[], &[], AUTOMATIC).unwrap(), Rendered::default());
     }
 
     #[test]

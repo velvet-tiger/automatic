@@ -32,6 +32,7 @@ pub mod core;
 pub mod doc_notes;
 pub mod languages;
 pub mod mcp;
+pub mod mcp_env_exec;
 pub mod memory;
 pub mod node_runtime;
 pub mod oauth;

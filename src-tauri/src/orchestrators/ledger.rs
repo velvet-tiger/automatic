@@ -592,6 +592,11 @@ mod tests {
         // A ledger written before a section existed still loads.
         fs::write(dir.path().join(ID).join("ledger.json"), r#"{"notes":{}}"#).unwrap();
         assert_eq!(store.read(ID).unwrap(), Ledger::default());
-        assert!(!dir.path().join(ID).join("ledger.json.tmp").exists());
+        let leftovers: Vec<_> = fs::read_dir(dir.path().join(ID))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "no temp file is left behind");
     }
 }
