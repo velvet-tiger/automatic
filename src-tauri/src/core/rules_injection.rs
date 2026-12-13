@@ -116,33 +116,6 @@ pub fn save_project_file_with_rules_and_custom(
     save_project_file(directory, filename, &full_content)
 }
 
-/// Read-only check: returns `true` if the instruction file at `path` already
-/// contains the exact inline rules section that sync would write for these
-/// library rules and custom rule contents.  Only the rules section is
-/// compared; user content and other managed sections are ignored.
-///
-/// The read is contained to `root`, so a link out of the project or a FIFO
-/// is an error rather than a read or a hang.
-pub fn is_file_rules_current_with_custom(
-    root: &Path,
-    path: &Path,
-    rule_names: &[String],
-    custom_contents: &[String],
-) -> Result<bool, String> {
-    let Some(raw) = crate::sync::read_project_text(root, path)? else {
-        return Ok(false);
-    };
-    let expected_section = build_rules_section_with_custom(rule_names, custom_contents)?;
-
-    if expected_section.is_empty() {
-        // No rules expected — current if the file has no rules section.
-        return Ok(!raw.contains(RULES_START_MARKER));
-    }
-
-    // Check if the file contains the exact expected rules section.
-    Ok(raw.contains(&expected_section))
-}
-
 /// Write one Automatic-managed rule file when its content changed.  A file
 /// the contained reader or writer refuses (a FIFO, a link out of the
 /// project) is skipped with a log line.  Returns whether it was written.
@@ -181,12 +154,16 @@ pub fn sync_rules_to_dot_claude_rules(
 ) -> Result<Vec<String>, String> {
     let rules_dir = PathBuf::from(project_dir).join(".claude").join("rules");
     let root = Path::new(project_dir);
-    crate::sync::create_project_dir(root, &rules_dir)?;
+    let files = rule_files_to_write(RuleFileKind::DotClaude, rule_names);
 
     let mut touched: Vec<String> = Vec::new();
 
     // Build the set of filenames we intend to write so we can remove stale ones.
-    let intended: HashSet<String> = rule_names.iter().map(|n| format!("{}.md", n)).collect();
+    // A rule with no content gets no file, so its old file is removed too.
+    let intended: HashSet<String> = files
+        .iter()
+        .map(|(name, _)| format!("{}.md", name))
+        .collect();
 
     // Remove files that were previously managed by Automatic but are no
     // longer in the rule list.  We only remove files whose first line
@@ -215,18 +192,16 @@ pub fn sync_rules_to_dot_claude_rules(
         }
     }
 
-    // Write each rule as `<machine_name>.md`.
-    for machine_name in rule_names {
-        let content = match read_rule_content(machine_name) {
-            Ok(c) if !c.trim().is_empty() => c,
-            _ => continue, // Skip missing or empty rules silently.
-        };
+    if !files.is_empty() {
+        crate::sync::create_project_dir(root, &rules_dir)?;
+    }
 
+    // Write each rule as `<machine_name>.md`.
+    for (machine_name, file_content) in &files {
         let file_path = rules_dir.join(format!("{}.md", machine_name));
-        let file_content = format!("{}{}\n", CLAUDE_RULES_MANAGED_HEADER, content.trim_end());
 
         // Only write if different from what is already on disk.
-        if write_managed_rule_file(root, &file_path, &file_content)? {
+        if write_managed_rule_file(root, &file_path, file_content)? {
             touched.push(file_path.display().to_string());
         }
     }
@@ -234,86 +209,18 @@ pub fn sync_rules_to_dot_claude_rules(
     Ok(touched)
 }
 
+/// The `(machine name, file text)` pairs that `kind` writes for `rule_names`.
+/// A rule with no content has no file, so it is left out.
+fn rule_files_to_write(kind: RuleFileKind, rule_names: &[String]) -> Vec<(String, String)> {
+    rule_names
+        .iter()
+        .filter_map(|name| kind.expected(name).map(|text| (name.clone(), text)))
+        .collect()
+}
+
 /// Marker placed at the very start of every rule file written by Automatic.
 /// Used to identify files that are safe to delete on cleanup.
 const CLAUDE_RULES_MANAGED_HEADER: &str = "<!-- managed by Automatic — do not edit by hand -->\n\n";
-
-/// Read-only check: returns `true` if the on-disk `.claude/rules/` directory
-/// already contains exactly the files that would be generated from `rule_names`
-/// (same filenames, same content, no extra Automatic-managed files).
-///
-/// A rule that is missing from the library or empty is skipped, as the
-/// writer skips it, so it never counts as an expected file.
-pub fn is_dot_claude_rules_current(
-    project_dir: &str,
-    rule_names: &[String],
-) -> Result<bool, String> {
-    let root = Path::new(project_dir);
-    let rules_dir = root.join(".claude").join("rules");
-    let expected: Vec<(String, String)> = rule_names
-        .iter()
-        .filter_map(|name| match read_rule_content(name) {
-            Ok(c) if !c.trim().is_empty() => Some((
-                format!("{}.md", name),
-                format!("{}{}\n", CLAUDE_RULES_MANAGED_HEADER, c.trim_end()),
-            )),
-            _ => None,
-        })
-        .collect();
-    Ok(managed_rule_dir_matches(root, &rules_dir, "md", &expected, |content| {
-        content.starts_with(CLAUDE_RULES_MANAGED_HEADER)
-    }))
-}
-
-/// Compare an Automatic-managed rules directory with the files sync would
-/// write there.  `expected` pairs each file name with its full content.
-/// The directory matches when its managed files (those `is_managed` accepts)
-/// are exactly the expected names, and each holds the expected content.
-///
-/// Reads are contained to `root`.  A file that cannot be read safely counts
-/// as out of date, since sync would also refuse to write it.
-fn managed_rule_dir_matches(
-    root: &Path,
-    rules_dir: &Path,
-    extension: &str,
-    expected: &[(String, String)],
-    is_managed: impl Fn(&str) -> bool,
-) -> bool {
-    let mut managed_on_disk: HashSet<String> = HashSet::new();
-    if let Ok(entries) = fs::read_dir(rules_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some(extension) {
-                continue;
-            }
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            match crate::sync::read_project_text(root, &path) {
-                Ok(Some(content)) if is_managed(&content) => {
-                    managed_on_disk.insert(name.to_string());
-                }
-                Ok(_) => {}
-                // An unreadable file under an expected name is stale; any
-                // other unreadable file is not ours to judge.
-                Err(_) if expected.iter().any(|(n, _)| n == name) => return false,
-                Err(_) => {}
-            }
-        }
-    }
-
-    let intended: HashSet<String> = expected.iter().map(|(n, _)| n.clone()).collect();
-    if managed_on_disk != intended {
-        return false;
-    }
-
-    expected.iter().all(|(name, content)| {
-        matches!(
-            crate::sync::read_project_text(root, &rules_dir.join(name)),
-            Ok(Some(actual)) if actual == *content
-        )
-    })
-}
 
 // ── .cursor/rules/ MDC-based rules ──────────────────────────────────────────
 
@@ -385,10 +292,14 @@ pub fn sync_rules_to_cursor_mdc_rules(
 ) -> Result<Vec<String>, String> {
     let rules_dir = PathBuf::from(project_dir).join(".cursor").join("rules");
     let root = Path::new(project_dir);
-    crate::sync::create_project_dir(root, &rules_dir)?;
+    let files = rule_files_to_write(RuleFileKind::CursorMdc, rule_names);
 
     let mut touched: Vec<String> = Vec::new();
-    let intended: HashSet<String> = rule_names.iter().map(|n| format!("{}.mdc", n)).collect();
+    // A rule with no content gets no file, so its old file is removed too.
+    let intended: HashSet<String> = files
+        .iter()
+        .map(|(name, _)| format!("{}.mdc", name))
+        .collect();
 
     // Remove stale Automatic-managed files.
     if let Ok(entries) = fs::read_dir(&rules_dir) {
@@ -412,41 +323,20 @@ pub fn sync_rules_to_cursor_mdc_rules(
         }
     }
 
+    if !files.is_empty() {
+        crate::sync::create_project_dir(root, &rules_dir)?;
+    }
+
     // Write each rule as `<machine_name>.mdc` (write-if-different).
-    for machine_name in rule_names {
-        let Some((display, content)) = read_rule_for_mdc(machine_name) else {
-            continue; // Skip missing or empty rules silently.
-        };
-
+    for (machine_name, file_content) in &files {
         let file_path = rules_dir.join(format!("{}.mdc", machine_name));
-        let file_content = render_cursor_mdc_rule(&display, &content);
 
-        if write_managed_rule_file(root, &file_path, &file_content)? {
+        if write_managed_rule_file(root, &file_path, file_content)? {
             touched.push(file_path.display().to_string());
         }
     }
 
     Ok(touched)
-}
-
-/// Read-only check: returns `true` if the on-disk `.cursor/rules/` directory
-/// already contains exactly the MDC files that would be generated from
-/// `rule_names` (same filenames, same content, no extra managed files).
-pub fn is_cursor_mdc_rules_current(
-    project_dir: &str,
-    rule_names: &[String],
-) -> Result<bool, String> {
-    let root = Path::new(project_dir);
-    let rules_dir = root.join(".cursor").join("rules");
-    let expected: Vec<(String, String)> = rule_names
-        .iter()
-        .filter_map(|name| {
-            read_rule_for_mdc(name).map(|(display, content)| {
-                (format!("{}.mdc", name), render_cursor_mdc_rule(&display, &content))
-            })
-        })
-        .collect();
-    Ok(managed_rule_dir_matches(root, &rules_dir, "mdc", &expected, is_managed_mdc_content))
 }
 
 // ── Instructions Index Mode ──────────────────────────────────────────────────
@@ -560,54 +450,6 @@ pub fn sync_rules_to_automatic_instructions(
     }
 
     Ok(touched)
-}
-
-/// Read-only check for index mode: returns `true` when each library rule's
-/// file under `<project_dir>/.automatic/instructions/` holds its current
-/// content, and the instruction file at `instruction_path` carries the index
-/// section sync would write and no inline rules section.
-///
-/// Custom rule files are not compared here.  Sync keeps an on-disk custom
-/// rule file while its conflict is open, and drift reports those conflicts.
-/// `instruction_root` contains the read of the instruction file; it differs
-/// from `project_dir` in Silent mode.
-pub fn is_index_rules_current(
-    project_dir: &str,
-    instruction_root: &Path,
-    instruction_path: &Path,
-    rule_names: &[String],
-    custom_rules: &[crate::core::CustomRule],
-) -> Result<bool, String> {
-    let root = Path::new(project_dir);
-    let instructions_dir = root.join(AUTOMATIC_INSTRUCTIONS_DIR);
-    for machine_name in rule_names {
-        let content = match read_rule_content(machine_name) {
-            Ok(c) if !c.trim().is_empty() => c,
-            _ => continue,
-        };
-        let expected = format!(
-            "{}{}\n",
-            AUTOMATIC_INSTRUCTIONS_MANAGED_HEADER,
-            content.trim_end()
-        );
-        let path = instructions_dir.join(format!("{}.md", machine_name));
-        match crate::sync::read_project_text(root, &path) {
-            Ok(Some(actual)) if actual == expected => {}
-            _ => return Ok(false),
-        }
-    }
-
-    let Some(raw) = crate::sync::read_project_text(instruction_root, instruction_path)? else {
-        return Ok(false);
-    };
-    if raw.contains(RULES_START_MARKER) {
-        return Ok(false);
-    }
-    let index_section = build_index_section(rule_names, custom_rules);
-    if index_section.is_empty() {
-        return Ok(!raw.contains(INDEX_START_MARKER));
-    }
-    Ok(raw.contains(&index_section))
 }
 
 /// Build the index section that is injected into the main instruction file when
@@ -870,25 +712,6 @@ pub fn sync_rules_to_rules_folder(
     Ok(touched)
 }
 
-/// Read-only check: `true` when the managed files under
-/// `<project_dir>/.automatic/rules/` are exactly the ones a pruning
-/// [`sync_rules_to_rules_folder`] writes for `rule_names`, with the same
-/// content.  With no rules, `true` only when no managed file is left.
-pub fn is_rules_folder_current(project_dir: &str, rule_names: &[String]) -> bool {
-    let root = Path::new(project_dir);
-    let expected: Vec<(String, String)> = rules_folder_files(rule_names)
-        .into_iter()
-        .map(|(name, content)| (format!("{}.md", name), content))
-        .collect();
-    managed_rule_dir_matches(
-        root,
-        &root.join(AUTOMATIC_RULES_DIR),
-        "md",
-        &expected,
-        |content| content.starts_with(AUTOMATIC_RULES_MANAGED_HEADER),
-    )
-}
-
 /// The block that lists the rule files in an instruction file.  Empty when
 /// no rule has a file.
 pub fn build_rules_folder_section(rule_names: &[String]) -> String {
@@ -996,35 +819,104 @@ pub fn inject_rules_folder_into_project_file(
     }
 }
 
-/// Read-only check: `true` when the instruction file at `path` holds the
-/// rules folder block and the inline custom rules section sync writes, and
-/// no index section.  The rule files are checked by
-/// [`is_rules_folder_current`].
-pub fn is_rules_folder_file_current(
-    root: &Path,
-    path: &Path,
-    rule_names: &[String],
-    custom_contents: &[String],
-) -> Result<bool, String> {
-    let Some(raw) = crate::sync::read_project_text(root, path)? else {
-        return Ok(false);
-    };
-    if raw.contains(INDEX_START_MARKER) {
-        return Ok(false);
+// ── Per-rule checks ─────────────────────────────────────────────────────────
+
+/// A managed file that holds one library rule.  Sync writes the file for a rule
+/// with content, and removes it when the rule leaves the project or is emptied.
+#[derive(Clone, Copy)]
+pub enum RuleFileKind {
+    /// `.claude/rules/<rule>.md`.
+    DotClaude,
+    /// `.cursor/rules/<rule>.mdc`.
+    CursorMdc,
+    /// `.automatic/rules/<rule>.md`, the rules folder.
+    RulesFolder,
+    /// `.automatic/instructions/<rule>.md`, used in index mode.
+    Instructions,
+}
+
+impl RuleFileKind {
+    /// The file sync writes for `rule` under `root`.
+    fn path(self, root: &Path, rule: &str) -> PathBuf {
+        match self {
+            Self::DotClaude => root
+                .join(".claude")
+                .join("rules")
+                .join(format!("{}.md", rule)),
+            Self::CursorMdc => root
+                .join(".cursor")
+                .join("rules")
+                .join(format!("{}.mdc", rule)),
+            Self::RulesFolder => root.join(AUTOMATIC_RULES_DIR).join(format!("{}.md", rule)),
+            Self::Instructions => root
+                .join(AUTOMATIC_INSTRUCTIONS_DIR)
+                .join(format!("{}.md", rule)),
+        }
     }
-    let folder_section = build_rules_folder_section(rule_names);
-    let folder_current = if folder_section.is_empty() {
-        !raw.contains(RULES_FOLDER_START_MARKER)
-    } else {
-        raw.contains(&folder_section)
-    };
-    let custom_section = build_rules_section_with_custom(&[], custom_contents)?;
-    let custom_current = if custom_section.is_empty() {
-        !raw.contains(RULES_START_MARKER)
-    } else {
-        raw.contains(&custom_section)
-    };
-    Ok(folder_current && custom_current)
+
+    /// The exact text sync writes for `rule`.  `None` when the rule has no content.
+    fn expected(self, rule: &str) -> Option<String> {
+        match self {
+            Self::DotClaude => managed_rule_text(rule, CLAUDE_RULES_MANAGED_HEADER),
+            Self::RulesFolder => managed_rule_text(rule, AUTOMATIC_RULES_MANAGED_HEADER),
+            Self::Instructions => managed_rule_text(rule, AUTOMATIC_INSTRUCTIONS_MANAGED_HEADER),
+            Self::CursorMdc => read_rule_for_mdc(rule)
+                .map(|(display, content)| render_cursor_mdc_rule(&display, &content)),
+        }
+    }
+
+    /// Whether a file's content marks it as written by Automatic.
+    fn is_managed(self, content: &str) -> bool {
+        match self {
+            Self::DotClaude => content.starts_with(CLAUDE_RULES_MANAGED_HEADER),
+            Self::RulesFolder => content.starts_with(AUTOMATIC_RULES_MANAGED_HEADER),
+            Self::Instructions => content.starts_with(AUTOMATIC_INSTRUCTIONS_MANAGED_HEADER),
+            Self::CursorMdc => is_managed_mdc_content(content),
+        }
+    }
+
+    /// Read-only check of this file for `rule`.  `wanted` says whether sync keeps
+    /// the rule in this file set.  If it does and the rule has content, the file
+    /// must hold the text sync writes.  Otherwise no managed file may remain under
+    /// the rule's name.  An unreadable file is stale only where sync expects one.
+    pub fn is_current(self, root: &Path, rule: &str, wanted: bool) -> bool {
+        let expected = if wanted { self.expected(rule) } else { None };
+        match (
+            expected,
+            crate::sync::read_project_text(root, &self.path(root, rule)),
+        ) {
+            (Some(text), Ok(Some(actual))) => actual == text,
+            (Some(_), _) => false,
+            (None, Ok(Some(actual))) => !self.is_managed(&actual),
+            (None, _) => true,
+        }
+    }
+}
+
+/// The managed file text for a rule with the given header.  `None` when the rule has no content.
+fn managed_rule_text(rule: &str, header: &str) -> Option<String> {
+    let content = read_rule_content(rule).ok()?;
+    if content.trim().is_empty() {
+        return None;
+    }
+    Some(format!("{}{}\n", header, content.trim_end()))
+}
+
+/// The rule's content without surrounding whitespace.  `None` when it has none.
+pub fn rule_text(rule: &str) -> Option<String> {
+    let content = read_rule_content(rule).ok()?;
+    let trimmed = content.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+/// Whether the rules folder block in `raw` lists `rule`'s file.
+pub fn rules_folder_block_lists(raw: &str, rule: &str) -> bool {
+    raw.contains(&format!("* {}/{}.md", AUTOMATIC_RULES_DIR, rule))
+}
+
+/// Whether the index section in `raw` links `rule`'s instruction file.
+pub fn index_section_lists(raw: &str, rule: &str) -> bool {
+    raw.contains(&format!("({}/{}.md)", AUTOMATIC_INSTRUCTIONS_DIR, rule))
 }
 
 /// Convert a rule machine name (e.g. `automatic-service`) to a display label
@@ -1543,62 +1435,18 @@ mod tests {
         assert!(!on_disk.contains("Some rule."));
     }
 
-    // ── is_file_rules_current_with_custom ────────────────────────────────────
-
-    #[test]
-    fn file_with_correct_rules_is_reported_as_current() {
-        let dir = tmp();
-        let file = dir.path().join("AGENTS.md");
-
-        // Build and write the section we will then check against.
-        let section =
-            build_rules_section_with_custom(&[], &custom("My rule.")).expect("build section");
-        let content = format!("# File\n\n{}\n", section);
-        fs::write(&file, &content).expect("write");
-
-        let is_current = is_file_rules_current_with_custom(dir.path(), &file, &no_rules(), &custom("My rule."))
-            .expect("check");
-        assert!(is_current);
-    }
-
-    #[test]
-    fn file_with_stale_rules_is_reported_as_not_current() {
-        let dir = tmp();
-        let file = dir.path().join("AGENTS.md");
-        fs::write(
-            &file,
-            "# File\n\n<!-- automatic:rules:start -->\nOld rule.\n<!-- automatic:rules:end -->\n",
-        )
-        .expect("write");
-
-        let is_current =
-            is_file_rules_current_with_custom(dir.path(), &file, &no_rules(), &custom("New rule."))
-                .expect("check");
-        assert!(!is_current);
-    }
-
-    #[test]
-    fn missing_file_is_reported_as_not_current() {
-        let dir = tmp();
-        let file = dir.path().join("NONEXISTENT.md");
-
-        let is_current = is_file_rules_current_with_custom(dir.path(), &file, &no_rules(), &custom("A rule."))
-            .expect("check");
-        assert!(!is_current);
-    }
-
     // ── sync_rules_to_dot_claude_rules ───────────────────────────────────────
 
     #[test]
-    fn sync_creates_dot_claude_rules_directory() {
+    fn sync_with_no_rules_creates_no_dot_claude_rules_directory() {
         let dir = tmp();
         let rules_dir = dir.path().join(".claude").join("rules");
         assert!(!rules_dir.exists());
 
-        // No rule names → nothing to write, but dir should be created.
+        // No rule has content, so there is nothing to write and no folder is made.
         sync_rules_to_dot_claude_rules(dir.path().to_str().unwrap(), &no_rules()).expect("sync");
 
-        assert!(rules_dir.exists());
+        assert!(!rules_dir.exists());
     }
 
     #[test]
@@ -1636,14 +1484,14 @@ mod tests {
     // ── sync_rules_to_cursor_mdc_rules ───────────────────────────────────────
 
     #[test]
-    fn mdc_sync_creates_cursor_rules_directory() {
+    fn mdc_sync_with_no_rules_creates_no_cursor_rules_directory() {
         let dir = tmp();
         let rules_dir = dir.path().join(".cursor").join("rules");
         assert!(!rules_dir.exists());
 
         sync_rules_to_cursor_mdc_rules(dir.path().to_str().unwrap(), &no_rules()).expect("sync");
 
-        assert!(rules_dir.exists());
+        assert!(!rules_dir.exists());
     }
 
     #[test]
@@ -1728,7 +1576,7 @@ mod tests {
             assert!(on_disk.contains("Always be testing."));
 
             // Reported current after sync, and idempotent.
-            assert!(is_cursor_mdc_rules_current(project_dir, &rule_names).expect("check"));
+            assert!(RuleFileKind::CursorMdc.is_current(dir.path(), "my-rule", true));
             let touched2 =
                 sync_rules_to_cursor_mdc_rules(project_dir, &rule_names).expect("re-sync");
             assert!(touched2.is_empty());
@@ -1739,7 +1587,7 @@ mod tests {
                 "---\nautomatic-managed: true\n---\ntampered",
             )
             .expect("tamper");
-            assert!(!is_cursor_mdc_rules_current(project_dir, &rule_names).expect("check"));
+            assert!(!RuleFileKind::CursorMdc.is_current(dir.path(), "my-rule", true));
         });
     }
 
@@ -2016,6 +1864,6 @@ mod tests {
             sync_rules_to_rules_folder(dir.path().to_str().unwrap(), &rules, true).unwrap();
         assert!(touched.is_empty());
         assert!(!dir.path().join(".automatic").exists());
-        assert!(is_rules_folder_current(dir.path().to_str().unwrap(), &rules));
+        assert!(RuleFileKind::RulesFolder.is_current(dir.path(), "missing-rule", true));
     }
 }

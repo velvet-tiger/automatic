@@ -32,7 +32,7 @@ pub(crate) use agent_adopt::{
     unwritable_other_agent_files, OtherAgentFile,
 };
 pub(crate) use helpers::{scan_custom_agent, CustomAgentFinding};
-pub(crate) use rule_status::{project_rule_names, project_rules_current};
+pub(crate) use rule_status::{project_rule_current, project_rule_names};
 
 /// Force-write custom agents (empty skip set). Used by overwrite resolution.
 pub fn sync_custom_agents_force(

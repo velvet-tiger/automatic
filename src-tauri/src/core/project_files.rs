@@ -234,7 +234,7 @@ pub fn save_project_file_for_project(
                 &[],
                 &custom_contents,
             )?;
-            if !dot_claude_synced && !rules.is_empty() {
+            if !dot_claude_synced {
                 sync_rules_to_dot_claude_rules(&project.directory, &rules)?;
                 dot_claude_synced = true;
             }

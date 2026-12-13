@@ -1,23 +1,22 @@
-//! Read-only check of whether a project's rules are on disk the way sync
-//! writes them.
+//! Read-only check of whether one library rule is on disk in a project the
+//! way sync writes it.
 //!
-//! The Rules page shows this per project.  It must follow the same routing as
-//! `sync_instruction_target_file` and the Cursor `.mdc` step in the engine:
-//! the same resolved rule list (mandatory and gitignore rules included), the
-//! same owner agent per instruction file, and the same target for each mode.
-//! A check that drifts from the writer reports projects as stale for ever,
-//! because a sync cannot change what the check expects.
+//! The Rules page shows this per project and per rule.  It follows the same
+//! routing as `sync_instruction_target_file` and the Cursor `.mdc` step in the
+//! engine: the same resolved rule list (mandatory and gitignore rules
+//! included), the same owner agent per instruction file, and the same target
+//! for each mode.  Only the named rule is judged, so a stale copy of another
+//! rule does not mark this rule out of date.  A check that drifts from the
+//! writer reports projects as stale for ever, because a sync cannot change
+//! what the check expects.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use super::engine::{
-    instruction_targets, resolve_rules_for_target, rules_folder_rule_names, rules_placement,
-    RulesPlacement,
-};
+use super::engine::{resolve_rules_for_target, rules_placement, RulesPlacement};
 use super::helpers::escaped_silent_dir;
 use crate::agent;
-use crate::core::{self, Project, ProjectMode};
+use crate::core::{self, Project, ProjectMode, RuleFileKind};
 
 /// One instruction file sync writes, and the agent whose rule routing
 /// applies to it.  As in the engine, the first agent listed that uses a file
@@ -61,130 +60,147 @@ pub(crate) fn project_rule_names(project: &Project) -> Vec<String> {
     names
 }
 
-/// Returns `true` when every rule sync would write for `project` is already
-/// on disk with the content sync would write.  Nothing is written.
+/// Returns `true` when `rule_name` is on disk in `project` the way sync writes
+/// it.  Nothing is written.  Other rules in the project are not judged.
 ///
 /// A project whose folder is missing is never current: sync cannot run.
-/// Custom rules are compared with their stored content.  While a custom rule
-/// conflict is open, sync keeps the on-disk text instead, so the project
-/// reads as not current until the conflict is resolved.
-pub(crate) fn project_rules_current(project: &Project) -> bool {
-    if project.directory.is_empty() {
+pub(crate) fn project_rule_current(project: &Project, rule_name: &str) -> bool {
+    let Some(effective_dir) = effective_rules_dir(project) else {
         return false;
+    };
+    let unified = uses_unified_rules(project);
+    let targets = rule_targets(project);
+    let targets_current = targets
+        .iter()
+        .all(|target| target_rule_current(project, &effective_dir, target, rule_name, unified));
+    targets_current && own_rule_files_current(project, &effective_dir, rule_name, unified, &targets)
+}
+
+/// The folder sync writes instruction files in: the project folder, or
+/// `.automatic/silent` in Silent mode.  `None` when sync cannot run there.
+fn effective_rules_dir(project: &Project) -> Option<PathBuf> {
+    if project.directory.is_empty() {
+        return None;
     }
     let dir = PathBuf::from(&project.directory);
     if !dir.is_dir() {
-        return false;
+        return None;
     }
-    let effective_dir = match project.mode {
+    let effective = match project.mode {
         ProjectMode::Silent => dir.join(".automatic").join("silent"),
         ProjectMode::Normal => dir.clone(),
     };
-    if escaped_silent_dir(&dir, &effective_dir).is_some() {
-        return false;
-    }
-
-    let unified = uses_unified_rules(project);
-    let custom_contents: Vec<String> = project
-        .custom_rules
-        .iter()
-        .filter(|r| !r.content.trim().is_empty())
-        .map(|r| r.content.clone())
-        .collect();
-
-    let targets_current = rule_targets(project).iter().all(|target| {
-        let rules = resolve_rules_for_target(project, &target.filename, unified);
-        target_rules_current(project, &effective_dir, target, &rules, &custom_contents)
-    });
-    // The rules folder lives under the real project directory, even in
-    // Silent mode.  With the mode off it must hold no managed file.
-    let folder_rules = rules_folder_rule_names(project, &instruction_targets(project));
-    targets_current
-        && core::is_rules_folder_current(&project.directory, &folder_rules)
-        && shared_file_cursor_mdc_current(project, &effective_dir, unified)
+    escaped_silent_dir(&dir, &effective)
+        .is_none()
+        .then_some(effective)
 }
 
-/// Where sync routes the library rules of one instruction file.
-enum RulesDir {
-    DotClaude,
-    CursorMdc,
-}
-
-fn target_rules_current(
+/// Whether one instruction file holds `rule` the way sync writes it for that
+/// file's placement.  The rule's own managed file is checked separately.
+fn target_rule_current(
     project: &Project,
     effective_dir: &Path,
     target: &RuleTarget,
-    rules: &[String],
-    custom_contents: &[String],
+    rule: &str,
+    unified: bool,
 ) -> bool {
+    let applies = resolve_rules_for_target(project, &target.filename, unified)
+        .iter()
+        .any(|r| r == rule);
     let path = effective_dir.join(&target.filename);
-    let rules_dir = match target.agent_id.as_str() {
-        "claude" if core::project_uses_dot_claude_rules(project, &target.filename) => {
-            Some(RulesDir::DotClaude)
-        }
-        "cursor" if core::project_uses_cursor_mdc_rules(project, &target.filename) => {
-            Some(RulesDir::CursorMdc)
-        }
-        _ => None,
+    let raw = match crate::sync::read_project_text(effective_dir, &path) {
+        Ok(raw) => raw.unwrap_or_default(),
+        Err(_) => return false,
     };
-    let effective_str = effective_dir.to_string_lossy();
-
-    if rules_dir.is_none()
-        && rules_placement(project, &target.agent_id, &target.filename)
-            == RulesPlacement::RulesFolder
-    {
-        return core::is_rules_folder_file_current(effective_dir, &path, rules, custom_contents)
-            .unwrap_or(false);
-    }
-
-    match rules_dir {
-        Some(kind) => {
-            // The agent writes its rules directory only when there are rules,
-            // and keeps custom rules inline in the instruction file.
-            let dir_current = rules.is_empty()
-                || match kind {
-                    RulesDir::DotClaude => core::is_dot_claude_rules_current(&effective_str, rules),
-                    RulesDir::CursorMdc => core::is_cursor_mdc_rules_current(&effective_str, rules),
-                }
-                .unwrap_or(false);
-            dir_current
-                && core::is_file_rules_current_with_custom(effective_dir, &path, &[], custom_contents)
-                    .unwrap_or(false)
+    // A rule with no content writes no text into the instruction file.
+    let text = core::rule_text(rule);
+    let in_file = text.as_deref().is_some_and(|t| raw.contains(t));
+    match rules_placement(project, &target.agent_id, &target.filename) {
+        // The agent's own folder holds the rule, so the file must not repeat it.
+        RulesPlacement::AgentRulesDir => !in_file,
+        RulesPlacement::RulesFolder => {
+            core::rules_folder_block_lists(&raw, rule) == (applies && text.is_some()) && !in_file
         }
-        None if project.instructions_index_mode => core::is_index_rules_current(
-            &project.directory,
-            effective_dir,
-            &path,
-            rules,
-            &project.custom_rules,
-        )
-        .unwrap_or(false),
-        None => core::is_file_rules_current_with_custom(effective_dir, &path, rules, custom_contents)
-            .unwrap_or(false),
+        RulesPlacement::Index => core::index_section_lists(&raw, rule) == applies && !in_file,
+        RulesPlacement::Inline => text.is_none() || in_file == applies,
     }
 }
 
-/// Cursor's `.cursor/rules/` option, when Cursor shares `AGENTS.md` with
-/// another agent: the rules stay inline for the other agent, and sync also
-/// writes the `.mdc` files.  `true` when that case does not apply.
-fn shared_file_cursor_mdc_current(project: &Project, effective_dir: &Path, unified: bool) -> bool {
-    if !project.agents.iter().any(|a| a == "cursor") {
-        return true;
-    }
-    let Some(cursor) = agent::from_id("cursor") else {
-        return true;
+/// Whether the managed files that hold `rule` match what sync writes.  A file
+/// is checked only where sync owns one for the project's agents and modes, so
+/// a leftover from an agent or mode no longer in use is not judged here.
+fn own_rule_files_current(
+    project: &Project,
+    effective_dir: &Path,
+    rule: &str,
+    unified: bool,
+    targets: &[RuleTarget],
+) -> bool {
+    let project_dir = Path::new(&project.directory);
+    let applies_in = |filename: &str| {
+        resolve_rules_for_target(project, filename, unified)
+            .iter()
+            .any(|r| r == rule)
     };
-    let option_on = project
-        .agent_options
-        .get("cursor")
-        .cloned()
-        .unwrap_or_default()
-        .cursor_rules_in_dot_cursor;
-    if !option_on || core::project_uses_cursor_mdc_rules(project, cursor.project_file_name()) {
-        return true;
+
+    // Claude's own folder, when Claude keeps its rules there.
+    if let Some(file) = configured_file(project, "claude") {
+        if core::project_uses_dot_claude_rules(project, &file)
+            && !RuleFileKind::DotClaude.is_current(effective_dir, rule, applies_in(&file))
+        {
+            return false;
+        }
     }
-    let rules = resolve_rules_for_target(project, cursor.project_file_name(), unified);
-    core::is_cursor_mdc_rules_current(&effective_dir.to_string_lossy(), &rules).unwrap_or(false)
+
+    // Cursor's `.cursor/rules/`: when Cursor owns its instruction file, or when
+    // the shared-file option writes the sidecar `.mdc` files.
+    if let Some(file) = configured_file(project, "cursor") {
+        let option_on = project
+            .agent_options
+            .get("cursor")
+            .is_some_and(|o| o.cursor_rules_in_dot_cursor);
+        if (option_on || core::project_uses_cursor_mdc_rules(project, &file))
+            && !RuleFileKind::CursorMdc.is_current(effective_dir, rule, applies_in(&file))
+        {
+            return false;
+        }
+    }
+
+    // The rules folder holds one file per rule, shared by every target placed
+    // there.  Sync prunes it, so it is judged even when no target uses it.
+    let folder_wanted = targets.iter().any(|t| {
+        matches!(
+            rules_placement(project, &t.agent_id, &t.filename),
+            RulesPlacement::RulesFolder
+        ) && applies_in(&t.filename)
+    });
+    if !RuleFileKind::RulesFolder.is_current(project_dir, rule, folder_wanted) {
+        return false;
+    }
+
+    // Index mode keeps one file per rule under `.automatic/instructions/`.
+    if project.instructions_index_mode {
+        let index_wanted = targets.iter().any(|t| {
+            matches!(
+                rules_placement(project, &t.agent_id, &t.filename),
+                RulesPlacement::Index
+            ) && applies_in(&t.filename)
+        });
+        if !RuleFileKind::Instructions.is_current(project_dir, rule, index_wanted) {
+            return false;
+        }
+    }
+
+    true
+}
+
+/// The instruction file an agent owns in this project, when the agent is
+/// configured on the project.
+fn configured_file(project: &Project, agent_id: &str) -> Option<String> {
+    if !project.agents.iter().any(|a| a == agent_id) {
+        return None;
+    }
+    agent::from_id(agent_id).map(|a| a.project_file_name().to_string())
 }
 
 #[cfg(test)]
@@ -193,10 +209,14 @@ mod tests {
     use crate::core::{CustomRule, Project};
 
     const RULE: &str = "team-style";
+    const OTHER: &str = "other-style";
 
     fn project_in(dir: &Path) -> Project {
         let mut file_rules = std::collections::HashMap::new();
-        file_rules.insert("_project".to_string(), vec![RULE.to_string()]);
+        file_rules.insert(
+            "_project".to_string(),
+            vec![RULE.to_string(), OTHER.to_string()],
+        );
         Project {
             name: "rule-status".into(),
             directory: dir.display().to_string(),
@@ -217,21 +237,64 @@ mod tests {
         }
     }
 
-    /// Sync the project, then expect it current; change the rule in the
-    /// library and expect it stale; sync again and expect it current.
-    fn assert_round_trip(label: &str, project: &Project) {
-        crate::core::save_rule(RULE, "Team style", "Use short names.").expect("save rule");
-        crate::sync::sync_project(project).expect("sync");
-        assert!(project_rules_current(project), "{label}: current after sync");
+    type Configure = fn(&mut Project);
 
-        crate::core::save_rule(RULE, "Team style", "Use long names.").expect("edit rule");
-        assert!(!project_rules_current(project), "{label}: stale after a rule edit");
-
-        crate::sync::sync_project(project).expect("resync");
-        assert!(project_rules_current(project), "{label}: current after resync");
+    /// Every mode the check must follow, with the setting that selects it.
+    fn modes() -> Vec<(&'static str, Configure)> {
+        vec![
+            ("inline", |_| {}),
+            ("dot-claude", |p| {
+                p.agent_options
+                    .entry("claude".into())
+                    .or_default()
+                    .claude_rules_in_dot_claude = true;
+            }),
+            ("cursor-shared", |p| {
+                p.agent_options
+                    .entry("cursor".into())
+                    .or_default()
+                    .cursor_rules_in_dot_cursor = true;
+            }),
+            ("cursor-only", |p| {
+                p.agents = vec!["claude".into(), "cursor".into()];
+                p.agent_options
+                    .entry("cursor".into())
+                    .or_default()
+                    .cursor_rules_in_dot_cursor = true;
+            }),
+            ("index", |p| p.instructions_index_mode = true),
+            ("rules-folder", |p| p.rules_folder = Some(true)),
+            ("rules-folder-dot-claude", |p| {
+                p.rules_folder = Some(true);
+                p.agent_options
+                    .entry("claude".into())
+                    .or_default()
+                    .claude_rules_in_dot_claude = true;
+            }),
+            ("rules-folder-silent", |p| {
+                p.rules_folder = Some(true);
+                p.instruction_mode = "per-agent".into();
+                p.mode = ProjectMode::Silent;
+            }),
+            ("per-agent", |p| p.instruction_mode = "per-agent".into()),
+            ("silent", |p| p.mode = ProjectMode::Silent),
+        ]
     }
 
-    fn with_project(label: &str, configure: impl Fn(&mut Project)) {
+    /// Modes that keep each rule in its own managed file.  Inline modes keep
+    /// the rule text in the instruction file and are not covered by the
+    /// emptied-rule test, because the old text is not known once the rule is empty.
+    const FILE_MODES: &[&str] = &[
+        "dot-claude",
+        "cursor-shared",
+        "cursor-only",
+        "index",
+        "rules-folder",
+        "rules-folder-dot-claude",
+    ];
+
+    /// Runs `body` on a fresh project folder and library, configured by `configure`.
+    fn in_project(configure: Configure, body: impl FnOnce(&Project)) {
         let home = tempfile::tempdir().unwrap();
         let dir = tempfile::tempdir().unwrap();
         crate::core::with_test_home(home.path().to_path_buf(), || {
@@ -239,106 +302,103 @@ mod tests {
             configure(&mut project);
             let data = serde_json::to_string_pretty(&project).expect("serialise");
             crate::core::save_project(&project.name, &data).expect("save project");
-            assert_round_trip(label, &project);
+            body(&project);
         });
     }
 
     #[test]
-    fn inline_rules_round_trip() {
-        with_project("inline", |_| {});
+    fn every_mode_round_trips_the_rule() {
+        for (label, configure) in modes() {
+            in_project(configure, |project| {
+                crate::core::save_rule(RULE, "Team style", "Use short names.").expect("save rule");
+                crate::sync::sync_project(project).expect("sync");
+                assert!(
+                    project_rule_current(project, RULE),
+                    "{label}: current after sync"
+                );
+
+                crate::core::save_rule(RULE, "Team style", "Use long names.").expect("edit rule");
+                assert!(
+                    !project_rule_current(project, RULE),
+                    "{label}: stale after a rule edit"
+                );
+
+                crate::sync::sync_project(project).expect("resync");
+                assert!(
+                    project_rule_current(project, RULE),
+                    "{label}: current after resync"
+                );
+            });
+        }
     }
 
     #[test]
-    fn dot_claude_rules_with_gitignore_rule_round_trip() {
-        // The reported case: `.claude/rules/` holds the implicit
-        // automatic-gitignore rule, which the old check did not expect.
-        with_project("dot-claude", |p| {
-            p.agent_options.entry("claude".into()).or_default().claude_rules_in_dot_claude = true;
-        });
+    fn a_stale_copy_of_another_rule_does_not_mark_this_rule_stale() {
+        for (label, configure) in modes() {
+            in_project(configure, |project| {
+                crate::core::save_rule(RULE, "Team style", "Use short names.").expect("save rule");
+                crate::core::save_rule(OTHER, "Other style", "Use plain words.")
+                    .expect("save other");
+                crate::sync::sync_project(project).expect("sync");
+                assert!(
+                    project_rule_current(project, RULE),
+                    "{label}: {} current after sync",
+                    RULE
+                );
+                assert!(
+                    project_rule_current(project, OTHER),
+                    "{label}: {} current after sync",
+                    OTHER
+                );
+
+                crate::core::save_rule(OTHER, "Other style", "Use simple words.")
+                    .expect("edit other");
+                assert!(
+                    project_rule_current(project, RULE),
+                    "{label}: editing {} must not stale {}",
+                    OTHER,
+                    RULE
+                );
+                assert!(
+                    !project_rule_current(project, OTHER),
+                    "{label}: {} stale after its edit",
+                    OTHER
+                );
+
+                crate::sync::sync_project(project).expect("resync");
+                assert!(
+                    project_rule_current(project, OTHER),
+                    "{label}: {} current after resync",
+                    OTHER
+                );
+            });
+        }
     }
 
     #[test]
-    fn cursor_mdc_rules_shared_file_round_trip() {
-        with_project("cursor-shared", |p| {
-            p.agent_options.entry("cursor".into()).or_default().cursor_rules_in_dot_cursor = true;
-        });
-    }
+    fn an_emptied_rule_loses_its_file_on_sync() {
+        for (label, configure) in modes().into_iter().filter(|(l, _)| FILE_MODES.contains(l)) {
+            in_project(configure, |project| {
+                crate::core::save_rule(RULE, "Team style", "Use short names.").expect("save rule");
+                crate::sync::sync_project(project).expect("sync");
+                assert!(
+                    project_rule_current(project, RULE),
+                    "{label}: current after sync"
+                );
 
-    #[test]
-    fn cursor_mdc_rules_sole_owner_round_trip() {
-        with_project("cursor-only", |p| {
-            p.agents = vec!["claude".into(), "cursor".into()];
-            p.agent_options.entry("cursor".into()).or_default().cursor_rules_in_dot_cursor = true;
-        });
-    }
+                crate::core::save_rule(RULE, "Team style", "").expect("empty rule");
+                assert!(
+                    !project_rule_current(project, RULE),
+                    "{label}: stale while the emptied rule's file remains"
+                );
 
-    #[test]
-    fn index_mode_round_trip() {
-        with_project("index", |p| p.instructions_index_mode = true);
-    }
-
-    #[test]
-    fn rules_folder_round_trip() {
-        with_project("rules-folder", |p| p.rules_folder = Some(true));
-    }
-
-    #[test]
-    fn rules_folder_with_dot_claude_round_trip() {
-        with_project("rules-folder-dot-claude", |p| {
-            p.rules_folder = Some(true);
-            p.agent_options.entry("claude".into()).or_default().claude_rules_in_dot_claude = true;
-        });
-    }
-
-    #[test]
-    fn rules_folder_per_agent_silent_round_trip() {
-        with_project("rules-folder-silent", |p| {
-            p.rules_folder = Some(true);
-            p.instruction_mode = "per-agent".into();
-            p.mode = ProjectMode::Silent;
-        });
-    }
-
-    #[test]
-    fn rules_folder_from_global_default_round_trip() {
-        with_project("rules-folder-default", |_| {
-            let settings = core::Settings {
-                rules_folder_default: true,
-                ..Default::default()
-            };
-            core::write_settings(&settings).expect("write settings");
-        });
-    }
-
-    #[test]
-    fn rules_folder_left_behind_is_stale_until_sync() {
-        let home = tempfile::tempdir().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        crate::core::with_test_home(home.path().to_path_buf(), || {
-            crate::core::save_rule(RULE, "Team style", "Use short names.").expect("save rule");
-            let mut project = project_in(dir.path());
-            project.rules_folder = Some(true);
-            crate::sync::sync_project(&project).expect("sync on");
-            assert!(project_rules_current(&project));
-
-            // Turning the mode off leaves the folder and the block until
-            // the next sync, and the check says so.
-            project.rules_folder = Some(false);
-            assert!(!project_rules_current(&project), "stale after switching off");
-            crate::sync::sync_project(&project).expect("sync off");
-            assert!(project_rules_current(&project), "current after sync");
-            assert!(!dir.path().join(".automatic/rules").exists());
-        });
-    }
-
-    #[test]
-    fn per_agent_mode_round_trip() {
-        with_project("per-agent", |p| p.instruction_mode = "per-agent".into());
-    }
-
-    #[test]
-    fn silent_mode_round_trip() {
-        with_project("silent", |p| p.mode = ProjectMode::Silent);
+                crate::sync::sync_project(project).expect("resync");
+                assert!(
+                    project_rule_current(project, RULE),
+                    "{label}: current after resync"
+                );
+            });
+        }
     }
 
     #[test]
@@ -354,6 +414,30 @@ mod tests {
     fn missing_folder_is_not_current() {
         let dir = tempfile::tempdir().unwrap();
         let project = project_in(&dir.path().join("gone"));
-        assert!(!project_rules_current(&project));
+        assert!(!project_rule_current(&project, RULE));
+    }
+
+    #[test]
+    fn rules_folder_left_behind_is_stale_until_sync() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        crate::core::with_test_home(home.path().to_path_buf(), || {
+            crate::core::save_rule(RULE, "Team style", "Use short names.").expect("save rule");
+            let mut project = project_in(dir.path());
+            project.rules_folder = Some(true);
+            crate::sync::sync_project(&project).expect("sync on");
+            assert!(project_rule_current(&project, RULE));
+
+            // Turning the mode off leaves the folder and the block until
+            // the next sync, and the check says so.
+            project.rules_folder = Some(false);
+            assert!(
+                !project_rule_current(&project, RULE),
+                "stale after switching off"
+            );
+            crate::sync::sync_project(&project).expect("sync off");
+            assert!(project_rule_current(&project, RULE), "current after sync");
+            assert!(!dir.path().join(".automatic/rules").exists());
+        });
     }
 }
