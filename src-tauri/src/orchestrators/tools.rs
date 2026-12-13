@@ -2987,7 +2987,7 @@ pub(crate) mod tests {
         }
         let refused = f.toolbox.note(&f.grant, write("one-more", "v", "r")).unwrap_err();
         assert_eq!(refused, "There are already 24 notes. Remove or merge one first.");
-        assert!(f.ledgers.read(ORCH).unwrap().notes.get("one-more").is_none());
+        assert!(!f.ledgers.read(ORCH).unwrap().notes.contains_key("one-more"));
 
         f.toolbox.note(&f.grant, write("k0", "changed", "second")).unwrap();
         let ledger = f.ledgers.read(ORCH).unwrap();
