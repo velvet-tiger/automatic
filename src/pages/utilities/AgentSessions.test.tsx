@@ -930,7 +930,8 @@ describe("AgentSessions attachments", () => {
     );
     render(page());
     await screen.findByRole("button", { name: "Model" });
-    fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    // Attach shows once the projects load, since files go to a project's draft.
+    fireEvent.click(await screen.findByRole("button", { name: "Attach files" }));
     expect(await screen.findByText("shot.png")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Remove notes.txt" }));
     expect(screen.queryByText("notes.txt")).toBeNull();
@@ -956,7 +957,8 @@ describe("AgentSessions attachments", () => {
     );
     render(page());
     await screen.findByRole("button", { name: "Model" });
-    fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    // Attach shows once the projects load, since files go to a project's draft.
+    fireEvent.click(await screen.findByRole("button", { name: "Attach files" }));
     await screen.findByText("folder");
     typeAndSend("Look");
     expect(await screen.findByText(/It is a folder/)).toBeTruthy();

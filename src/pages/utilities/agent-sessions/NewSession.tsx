@@ -440,6 +440,9 @@ export default function NewSession({
   };
 
   const locked = review !== null || busy;
+  // Files belong to a project's draft. Until the projects load there is none,
+  // and files attached then would be lost once one is chosen.
+  const canAttach = !locked && chosenProject !== "";
   const attach = (paths: string[]) =>
     updateDraft(chosenProject, (d) => ({
       ...d,
@@ -448,7 +451,7 @@ export default function NewSession({
         paths,
       ).map((a) => a.path),
     }));
-  const dragOver = useFileDrop(dropZone, attach, !locked);
+  const dragOver = useFileDrop(dropZone, attach, canAttach);
 
   const runSkill = (message: string) => {
     setSkillsOpen(false);
@@ -571,7 +574,7 @@ export default function NewSession({
             canSend={canSend}
             busy={busy}
             attachments={attachments}
-            onAttach={locked ? undefined : attach}
+            onAttach={canAttach ? attach : undefined}
             onRemoveAttachment={
               locked
                 ? undefined
