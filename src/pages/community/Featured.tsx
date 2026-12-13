@@ -6,12 +6,12 @@ import {
   ArrowLeft,
   ArrowRight,
   Globe,
-  Github,
   Puzzle,
   Download,
   Clock,
   Loader2,
 } from "lucide-react";
+import { GithubMark } from "../../components/GithubMark";
 import { SkillAvatar } from "../../components/SkillAvatar";
 import { usePlugin } from "../../plugins/usePlugin";
 import { openExternalUrl } from "../../lib/externalLinks";
@@ -429,7 +429,7 @@ export default function Featured({ onNavigateToTab, onNavigateToSettings }: Feat
                       }}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-bg-sidebar border border-border-strong/40 text-[12px] text-text-muted hover:text-text-base hover:border-border-strong transition-colors"
                     >
-                      <Github size={12} />
+                      <GithubMark size={12} />
                       GitHub
                     </a>
                   )}

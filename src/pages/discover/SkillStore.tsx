@@ -9,11 +9,11 @@ import {
   ExternalLink,
   Loader2,
   CheckCircle2,
-  Github,
   Package,
   ArrowRight,
   ArrowLeft,
 } from "lucide-react";
+import { GithubMark } from "../../components/GithubMark";
 import featuredSkillsData from "../../../src-tauri/assets/discover/featured-skills.json";
 import { SkillAvatar } from "../../components/SkillAvatar";
 import {
@@ -862,7 +862,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                       onClick={handleExternalLinkClick(`https://github.com/${selected.source}`)}
                       className="inline-flex items-center gap-1.5 text-[12px] text-text-muted hover:text-text-base bg-surface hover:bg-surface-active rounded-md px-3 py-1.5 transition-colors"
                     >
-                      <Github size={11} />
+                      <GithubMark size={11} />
                       Browse repository
                     </a>
                   </div>
@@ -1009,7 +1009,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
                       onClick={handleExternalLinkClick(`https://github.com/${selected.source}`)}
                       className="flex items-center gap-1.5 text-[12px] text-icon-skill hover:text-icon-skill-light transition-colors"
                     >
-                      <Github size={12} className="flex-shrink-0" />
+                      <GithubMark size={12} className="flex-shrink-0" />
                       <span className="truncate">{selected.source}</span>
                     </a>
                   </div>
