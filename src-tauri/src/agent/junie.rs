@@ -79,27 +79,7 @@ impl Agent for Junie {
     // ── Config writing ──────────────────────────────────────────────────
 
     fn write_mcp_config(&self, dir: &Path, servers: &Map<String, Value>) -> Result<String, String> {
-        // Junie uses the same mcpServers JSON format as Claude Code.
-        let mut junie_servers = Map::new();
-
-        for (name, config) in servers {
-            let transport = config
-                .get("type")
-                .and_then(|v| v.as_str())
-                .unwrap_or("stdio");
-
-            let mut server = config.clone();
-            if let Some(obj) = server.as_object_mut() {
-                if transport == "stdio" {
-                    obj.remove("type");
-                    obj.remove("enabled");
-                    obj.remove("timeout");
-                }
-            }
-            junie_servers.insert(name.clone(), server);
-        }
-
-        let output = json!({ "mcpServers": Value::Object(junie_servers) });
+        let output = json!({ "mcpServers": Value::Object(render_junie_servers(servers)) });
 
         let mcp_dir = dir.join(".junie").join("mcp");
         if !mcp_dir.exists() {
@@ -133,26 +113,7 @@ impl Agent for Junie {
             return Err("Home directory not available for Junie global MCP write".to_string());
         };
 
-        // Mirror the project writer's entry dialect: strip type/enabled/timeout
-        // for stdio entries; leave http/sse otherwise alone.
-        let mut rendered = Map::new();
-        for (name, config) in desired {
-            let transport = config
-                .get("type")
-                .and_then(|v| v.as_str())
-                .unwrap_or("stdio");
-
-            let mut server = config.clone();
-            if let Some(obj) = server.as_object_mut() {
-                if transport == "stdio" {
-                    obj.remove("type");
-                    obj.remove("enabled");
-                    obj.remove("timeout");
-                }
-            }
-            rendered.insert(name.clone(), server);
-        }
-
+        let rendered = render_junie_servers(desired);
         super::merge_global_mcp_entries_json(&target.path, "mcpServers", &rendered, previously_managed)
     }
 
@@ -198,6 +159,72 @@ impl Agent for Junie {
         let path = home.join(".junie").join("mcp").join("mcp.json");
         super::read_global_mcp_entry_names_json(&path, "mcpServers")
     }
+}
+
+/// Shortest and longest `timeout` Junie accepts, in milliseconds.  Junie
+/// ignores a value outside this range, logs a warning and waits 60 seconds.
+const JUNIE_TIMEOUT_MIN_MS: u64 = 1_000;
+const JUNIE_TIMEOUT_MAX_MS: u64 = 3_600_000;
+
+/// Render servers into Junie's `mcpServers` dialect.  Used by both the
+/// project and the global writer, so the two files never differ.
+///
+/// Stdio entries drop `type` and `enabled`.  Every entry's `timeout` is
+/// replaced by [`junie_timeout`], or removed when that returns `None`.
+fn render_junie_servers(servers: &Map<String, Value>) -> Map<String, Value> {
+    let mut rendered = Map::new();
+    for (name, config) in servers {
+        let transport = config
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("stdio");
+
+        let mut server = config.clone();
+        if let Some(obj) = server.as_object_mut() {
+            if transport == "stdio" {
+                obj.remove("type");
+                obj.remove("enabled");
+            }
+            match obj.get("timeout").and_then(junie_timeout) {
+                Some(ms) => {
+                    obj.insert("timeout".to_string(), Value::from(ms));
+                }
+                None => {
+                    obj.remove("timeout");
+                }
+            }
+        }
+        rendered.insert(name.clone(), server);
+    }
+    rendered
+}
+
+/// Convert Automatic's `timeout` into a value Junie accepts, in whole
+/// milliseconds, or `None` when there is no usable value.
+///
+/// Automatic stores the timeout in milliseconds (the editor's "Timeout (ms)"
+/// field).  But Cline and Pi use seconds, and their discovery and the paste
+/// import copy `timeout` unchanged, so a stored value can be in seconds.  A
+/// value below 1000 is therefore read as seconds: a sub-second MCP timeout
+/// cannot work, and Junie would ignore it anyway.
+///
+/// After that conversion, a value above one hour is clamped to one hour (the
+/// user wanted a long wait, and that is the longest Junie allows).  A value
+/// that is still below one second, or that is not a positive number, is
+/// dropped so Junie uses its 60-second default.
+fn junie_timeout(value: &Value) -> Option<u64> {
+    let raw = value.as_f64().filter(|t| t.is_finite() && *t > 0.0)?;
+    let ms = if raw < JUNIE_TIMEOUT_MIN_MS as f64 {
+        raw * 1000.0
+    } else {
+        raw
+    };
+    let ms = ms.round();
+    if ms < JUNIE_TIMEOUT_MIN_MS as f64 {
+        return None;
+    }
+    // `as` saturates, and the clamp bounds the result anyway.
+    Some((ms as u64).min(JUNIE_TIMEOUT_MAX_MS))
 }
 
 /// Pass-through normaliser: Junie's format is already canonical.
@@ -306,6 +333,98 @@ mod tests {
                 "/.junie/".to_string(),
             ]
         );
+    }
+
+    /// Write one server through the project writer and return its entry.
+    fn written_entry(config: Value) -> Value {
+        let dir = tempdir().unwrap();
+        let mut servers = Map::new();
+        servers.insert("srv".to_string(), config);
+        Junie.write_mcp_config(dir.path(), &servers).unwrap();
+        let content = fs::read_to_string(dir.path().join(".junie/mcp/mcp.json")).unwrap();
+        let parsed: Value = serde_json::from_str(&content).unwrap();
+        parsed["mcpServers"]["srv"].clone()
+    }
+
+    #[test]
+    fn stdio_entry_keeps_its_timeout() {
+        let entry = written_entry(
+            json!({"type":"stdio","command":"npx","enabled":true,"timeout":120000}),
+        );
+        assert_eq!(entry["timeout"], 120000);
+        assert!(entry.get("type").is_none());
+        assert!(entry.get("enabled").is_none());
+    }
+
+    #[test]
+    fn remote_entry_keeps_an_in_range_timeout() {
+        let entry = written_entry(
+            json!({"type":"http","url":"https://mcp.example.com/v1","timeout":900000}),
+        );
+        assert_eq!(entry["timeout"], 900000);
+        assert_eq!(entry["type"], "http");
+    }
+
+    #[test]
+    fn seconds_value_is_converted_to_milliseconds() {
+        // A Cline or Pi import stores `30` meaning 30 seconds.  Junie would
+        // reject 30 ms, so it must become 30000, not be dropped.
+        let stdio = written_entry(json!({"command":"npx","timeout":30}));
+        assert_eq!(stdio["timeout"], 30000);
+
+        let remote = written_entry(json!({"type":"http","url":"https://x/mcp","timeout":60}));
+        assert_eq!(remote["timeout"], 60000);
+    }
+
+    #[test]
+    fn range_boundaries_pass_through() {
+        assert_eq!(written_entry(json!({"command":"a","timeout":1000}))["timeout"], 1000);
+        assert_eq!(written_entry(json!({"command":"a","timeout":3600000}))["timeout"], 3600000);
+    }
+
+    #[test]
+    fn value_above_one_hour_is_clamped() {
+        let entry = written_entry(json!({"command":"a","timeout":7200000}));
+        assert_eq!(entry["timeout"], 3600000);
+        let remote = written_entry(json!({"type":"sse","url":"https://x/sse","timeout":9000000}));
+        assert_eq!(remote["timeout"], 3600000);
+        // A value of 1000 or more is already milliseconds, so 7200 is 7.2 s.
+        assert_eq!(written_entry(json!({"command":"a","timeout":7200}))["timeout"], 7200);
+    }
+
+    #[test]
+    fn fractional_values_round_to_whole_milliseconds() {
+        assert_eq!(written_entry(json!({"command":"a","timeout":1500.6}))["timeout"], 1501);
+        // 2.5 seconds.
+        assert_eq!(written_entry(json!({"command":"a","timeout":2.5}))["timeout"], 2500);
+    }
+
+    #[test]
+    fn unusable_timeouts_are_dropped() {
+        for bad in [json!(0), json!(-1), json!("5000"), json!(null), json!(0.0004)] {
+            let stdio = written_entry(json!({"command":"a","timeout":bad.clone()}));
+            assert!(stdio.get("timeout").is_none(), "stdio kept {bad}");
+            let remote = written_entry(json!({"type":"http","url":"https://x","timeout":bad.clone()}));
+            assert!(remote.get("timeout").is_none(), "remote kept {bad}");
+        }
+    }
+
+    #[test]
+    fn global_writer_applies_the_same_timeout_rules() {
+        let _home = crate::core::temp_test_home();
+        let mut desired = Map::new();
+        desired.insert("slow".to_string(), json!({"type":"stdio","command":"npx","timeout":30}));
+        desired.insert(
+            "remote".to_string(),
+            json!({"type":"http","url":"https://x/mcp","timeout":9000000}),
+        );
+        Junie.write_global_mcp_config(&desired, &[]).expect("global write");
+
+        let path = Junie.global_mcp_target().unwrap().path;
+        let parsed: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(parsed["mcpServers"]["slow"]["timeout"], 30000);
+        assert!(parsed["mcpServers"]["slow"].get("type").is_none());
+        assert_eq!(parsed["mcpServers"]["remote"]["timeout"], 3600000);
     }
 
     #[test]
