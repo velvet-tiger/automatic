@@ -30,6 +30,11 @@
 //! commits. Without it, an agent's `git add -A` could commit `.mcp.json` and
 //! the env values it holds.
 //!
+//! Since `info/exclude` holds the block, the worktree needs no block file of
+//! its own. A `.gitignore` or `.worktreeinclude` the branch does not track is
+//! put back as it was before the sync, so a sync never leaves a new
+//! untracked `.gitignore` for an agent to commit.
+//!
 //! The repository can be one the user downloaded with its `.git` folder, so
 //! its config is not trusted. Every git call goes through [`WorktreeGit`],
 //! which blanks every git filter and turns off the other settings that run a
@@ -1385,6 +1390,7 @@ fn sync_worktree_for(
     targets.extend(unreported.iter().cloned());
     let pathspecs = literal_pathspecs(worktree, &targets);
     let snapshot = TrackedSnapshot::take(&git, &pathspecs)?;
+    let untracked_blocks = snapshot.untracked(&unreported);
     let modified_before = modified_tracked_files(&git, &pathspecs)?;
 
     let synced = sync_to_directory(&mut copy);
@@ -1414,8 +1420,20 @@ fn sync_worktree_for(
         .collect();
 
     if copy.manage_gitignore {
-        if let Err(e) = exclude_managed_paths(worktree, &copy) {
-            result.warnings.push(e);
+        match exclude_managed_paths(worktree, &copy) {
+            // Without the `info/exclude` block, the block sync wrote into an
+            // untracked `.gitignore` is all that hides the synced files, so
+            // it stays.
+            Err(e) => result.warnings.push(e),
+            Ok(()) => {
+                let put_back = untracked_blocks.restore(|_| true);
+                result.warnings.extend(put_back.failed.into_iter().map(|rel| {
+                    format!(
+                        "Could not put back {rel}, which the branch does not track, \
+                         as it was before the sync"
+                    )
+                }));
+            }
         }
         match unignored_files(&git, &result.written) {
             Ok(unignored) => result.unignored = unignored,
@@ -1712,6 +1730,32 @@ impl TrackedSnapshot {
             root: root.to_path_buf(),
             entries,
         })
+    }
+
+    /// The state of each of `files` that this snapshot does not hold, so git
+    /// does not track it: missing, or its current bytes. A file that cannot
+    /// be read (a folder, say) is left out, because sync then fails on it or
+    /// leaves it alone, and there is nothing to put back.
+    fn untracked(&self, files: &[PathBuf]) -> TrackedSnapshot {
+        let entries = files
+            .iter()
+            .filter_map(|path| {
+                let rel = path
+                    .strip_prefix(&self.root)
+                    .ok()?
+                    .to_str()?
+                    .replace('\\', "/");
+                if self.entries.iter().any(|(tracked, _)| *tracked == rel) {
+                    return None;
+                }
+                let state = read_state(path).ok()?;
+                Some((rel, state))
+            })
+            .collect();
+        TrackedSnapshot {
+            root: self.root.clone(),
+            entries,
+        }
     }
 
     /// Put back every entry that `may_restore` accepts and that no longer
@@ -2247,20 +2291,11 @@ mod tests {
         fs::create_dir_all(&main).expect("mkdir");
         git(&main, &["init", "-q"]);
         fs::write(main.join(".worktreeinclude"), ".env\n").expect("write");
-        fs::write(main.join(".gitignore"), BRANCH_GITIGNORE).expect("write");
-        git(&main, &["add", ".worktreeinclude", ".gitignore"]);
+        git(&main, &["add", ".worktreeinclude"]);
         git(&main, &["commit", "-q", "-m", "init"]);
         git(&main, &["worktree", "add", "-q", "-b", "feature", "../wt"]);
         let worktree = base.join("wt");
-        let project = Project {
-            name: "wt-include".into(),
-            directory: main.to_str().unwrap().into(),
-            agents: vec!["claude".into()],
-            manage_gitignore: true,
-            ..Default::default()
-        };
-        core::save_project("wt-include", &serde_json::to_string(&project).unwrap())
-            .expect("register");
+        register("wt-include", &main);
 
         let result = sync_linked_worktree(&worktree).expect("sync worktree");
 
@@ -2270,6 +2305,72 @@ mod tests {
             "{result:?}"
         );
         assert_eq!(status(&worktree), "");
+    }
+
+    /// Register the Claude project at `main`, managing its `.gitignore`.
+    fn register(name: &str, main: &Path) {
+        let project = Project {
+            name: name.into(),
+            directory: main.to_str().unwrap().into(),
+            agents: vec!["claude".into()],
+            manage_gitignore: true,
+            ..Default::default()
+        };
+        core::save_project(name, &serde_json::to_string(&project).unwrap()).expect("register");
+    }
+
+    /// A repository at `<tmp>/main` whose only commit holds `CLAUDE.md`, with
+    /// no `.gitignore` or `.worktreeinclude`, and a linked worktree at
+    /// `<tmp>/wt`. Returns the temp folder, the main checkout and the worktree.
+    fn bare_branch_fixture(name: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let base = fs::canonicalize(tmp.path()).expect("canonical");
+        let main = base.join("main");
+        fs::create_dir_all(&main).expect("mkdir");
+        git(&main, &["init", "-q"]);
+        fs::write(main.join("CLAUDE.md"), BRANCH_CLAUDE_MD).expect("write");
+        git(&main, &["add", "CLAUDE.md"]);
+        git(&main, &["commit", "-q", "-m", "init"]);
+        git(&main, &["worktree", "add", "-q", "-b", "feature", "../wt"]);
+        register(name, &main);
+        (tmp, main, base.join("wt"))
+    }
+
+    #[test]
+    fn a_branch_without_block_files_gets_none_from_the_sync() {
+        let _home = core::temp_test_home();
+        let (_tmp, main, worktree) = bare_branch_fixture("wt-no-gitignore");
+
+        let result = sync_linked_worktree(&worktree).expect("sync worktree");
+
+        assert!(worktree.join(".mcp.json").is_file(), "{result:?}");
+        assert!(!worktree.join(".gitignore").exists(), "{result:?}");
+        assert!(!worktree.join(".worktreeinclude").exists(), "{result:?}");
+        assert!(result.warnings.is_empty(), "{result:?}");
+        assert!(result.unignored.is_empty(), "{result:?}");
+        assert!(result.kept_tracked.is_empty(), "{result:?}");
+        assert_eq!(status(&worktree), "", "the worktree shows changes");
+        let exclude = read(&main.join(".git/info/exclude"));
+        assert!(exclude.contains("/.mcp.json"), "{exclude}");
+
+        // A second sync, with the files already in place, stays clean.
+        sync_linked_worktree(&worktree).expect("sync again");
+        assert!(!worktree.join(".gitignore").exists());
+        assert_eq!(status(&worktree), "");
+    }
+
+    #[test]
+    fn an_untracked_gitignore_keeps_its_content() {
+        let _home = core::temp_test_home();
+        let (_tmp, _main, worktree) = bare_branch_fixture("wt-own-gitignore");
+        let own = "# Mine, not committed\nscratch/\n";
+        fs::write(worktree.join(".gitignore"), own).expect("write");
+
+        let result = sync_linked_worktree(&worktree).expect("sync worktree");
+
+        assert_eq!(read(&worktree.join(".gitignore")), own);
+        assert!(result.warnings.is_empty(), "{result:?}");
+        assert_eq!(status(&worktree), "?? .gitignore\n");
     }
 
     #[test]
