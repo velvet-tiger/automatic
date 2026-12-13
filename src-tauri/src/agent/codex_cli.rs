@@ -301,7 +301,7 @@ impl Agent for CodexCli {
             .map(|s| s.as_str())
             .filter(|n| existing_names.contains(*n))
             .collect();
-        if to_remove.is_empty() && !holds_only_skill_descriptions_default(&existing) {
+        if to_remove.is_empty() && !is_only_automatics_feature_block(&existing) {
             return vec![];
         }
 
@@ -325,7 +325,7 @@ impl Agent for CodexCli {
         // is Automatic's own, so the file still counts as empty, and removal
         // can delete it and then `.codex/` with it.
         let mut final_trimmed = retained.trim_end();
-        if holds_only_skill_descriptions_default(final_trimmed) {
+        if is_only_automatics_feature_block(final_trimmed) {
             final_trimmed = "";
         }
         if final_trimmed.is_empty() {
@@ -961,9 +961,14 @@ fn write_codex_global_mcp(
     // Add the skill-descriptions feature key only when there is a file to
     // write anyway, so it never creates `~/.codex/config.toml` on its own.
     // It goes into the retained part so it stays above the servers.
-    // Once every managed server is gone, a file left holding only that key
-    // goes back to empty, as it was before Automatic wrote to it.
-    if appended.trim().is_empty() && holds_only_skill_descriptions_default(&retained) {
+    // When this apply removes the last managed server and the file is left
+    // holding exactly the block Automatic wrote, it goes back to empty, as
+    // it was before Automatic wrote to it.  A key the user wrote by hand
+    // (any other layout or a comment) is theirs and stays.
+    if appended.trim().is_empty()
+        && !removed.is_empty()
+        && is_only_automatics_feature_block(&retained)
+    {
         retained.clear();
     }
     if !retained.trim().is_empty() || !appended.trim().is_empty() {
@@ -1098,20 +1103,16 @@ fn insert_after_features_headers(text: &str, line: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether `text` sets nothing but `features.omit_skill_descriptions =
-/// false`, the key [`with_skill_descriptions_shown`] adds.
-fn holds_only_skill_descriptions_default(text: &str) -> bool {
-    let Ok(document) = toml::from_str::<toml::Table>(text) else {
-        return false;
-    };
-    let mut features = toml::Table::new();
-    features.insert(
-        OMIT_SKILL_DESCRIPTIONS.to_string(),
-        toml::Value::Boolean(false),
-    );
-    let mut expected = toml::Table::new();
-    expected.insert("features".to_string(), toml::Value::Table(features));
-    document == expected
+/// The exact block [`append_features_table`] writes into a config that had
+/// no `features` before.
+const AUTOMATIC_FEATURE_BLOCK: &str = "[features]\nomit_skill_descriptions = false";
+
+/// Whether `text`, trimmed, is exactly the block Automatic writes into an
+/// otherwise empty config.  This compares bytes, not parsed values, so a key
+/// the user wrote by hand (with a comment or another layout) is never taken
+/// for Automatic's and deleted.
+fn is_only_automatics_feature_block(text: &str) -> bool {
+    text.trim() == AUTOMATIC_FEATURE_BLOCK
 }
 
 /// `text` with `line` added among the root keys, before the first table
@@ -2382,7 +2383,9 @@ mod tests {
 
     #[test]
     fn skill_descriptions_key_is_added_to_an_empty_config() {
-        assert_eq!(with_skill_descriptions_shown(""), SHOW_DESCRIPTIONS);
+        let result = with_skill_descriptions_shown("");
+        assert_eq!(result, SHOW_DESCRIPTIONS);
+        assert!(is_only_automatics_feature_block(&result));
     }
 
     #[test]
@@ -2649,5 +2652,61 @@ mod tests {
         assert_eq!(doc["model"].as_str(), Some("gpt-5"));
         let names: Vec<&String> = doc["mcp_servers"].as_table().unwrap().keys().collect();
         assert_eq!(names, vec!["github"], "{first}");
+    }
+
+    /// A key the user wrote by hand is theirs, even when it parses the same
+    /// as Automatic's.  An empty apply must not wipe the file.
+    #[test]
+    fn global_writer_keeps_a_hand_written_key_on_an_empty_apply() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let user = "[features]\nomit_skill_descriptions = false # mine\n";
+        fs::write(&path, user).unwrap();
+
+        let report = write_codex_global_mcp(&path, &Map::new(), &[]).unwrap();
+
+        assert!(report.unchanged);
+        assert_eq!(fs::read_to_string(&path).unwrap(), user);
+    }
+
+    #[test]
+    fn global_writer_keeps_a_hand_written_key_when_a_managed_server_goes() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let user = "[features]\n# keep descriptions\nomit_skill_descriptions = false\n";
+        fs::write(&path, user).unwrap();
+        let mut desired = Map::new();
+        desired.insert("github".to_string(), stdio_server());
+        write_codex_global_mcp(&path, &desired, &[]).unwrap();
+
+        write_codex_global_mcp(&path, &Map::new(), &["github".to_string()]).unwrap();
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), user);
+    }
+
+    #[test]
+    fn global_writer_keeps_automatics_key_when_no_managed_server_goes() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, SHOW_DESCRIPTIONS).unwrap();
+
+        let report = write_codex_global_mcp(&path, &Map::new(), &[]).unwrap();
+
+        assert!(report.unchanged);
+        assert_eq!(fs::read_to_string(&path).unwrap(), SHOW_DESCRIPTIONS);
+    }
+
+    #[test]
+    fn cleanup_keeps_a_hand_written_skill_descriptions_key() {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".codex")).unwrap();
+        let path = dir.path().join(".codex/config.toml");
+        let user = "[features]\nomit_skill_descriptions = false # mine\n";
+        fs::write(&path, user).unwrap();
+
+        let changed = CodexCli.cleanup_mcp_config(dir.path(), &[]);
+
+        assert!(changed.is_empty());
+        assert_eq!(fs::read_to_string(&path).unwrap(), user);
     }
 }
