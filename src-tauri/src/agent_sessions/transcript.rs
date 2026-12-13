@@ -20,10 +20,17 @@ use serde::{Deserialize, Serialize};
 use super::choice::ModelChoice;
 use super::events::SessionEvent;
 use super::mode::PermissionMode;
+use super::next_step::NextStepState;
 use super::AgentKind;
 
 /// The longest title kept from a session's first message, in characters.
 const TITLE_CHARS: usize = 80;
+
+/// Serialises the changes made to saved records from outside a running
+/// session, so two changes at once cannot overwrite each other. One lock
+/// for every record: each change is short, and running sessions do not
+/// take it.
+static RECORD_CHANGES: Mutex<()> = Mutex::new(());
 
 /// What the session list shows and what resume needs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +97,15 @@ pub struct SessionRecord {
     /// commits.
     #[serde(default)]
     pub head_at_start: Option<String>,
+    /// The work state the last Next Step check found. `None` until a check
+    /// has run, and in records saved before the field existed.
+    #[serde(default)]
+    pub work_state: Option<NextStepState>,
+    /// The user's pick: `Some(true)` complete, `Some(false)` not complete.
+    /// `None` follows the work state. Records saved before it existed load
+    /// as `None`.
+    #[serde(default)]
+    pub complete_override: Option<bool>,
 }
 
 /// One saved event.
@@ -98,6 +114,13 @@ pub struct SessionRecord {
 pub struct SavedEvent {
     pub seq: u64,
     pub event: SessionEvent,
+}
+
+/// Only the sequence number of a saved line, so a line whose event cannot
+/// be read still counts toward the last number used.
+#[derive(Deserialize)]
+struct SavedSeq {
+    seq: u64,
 }
 
 /// Reads and writes saved conversations in one folder.
@@ -140,6 +163,27 @@ impl TranscriptStore {
         serde_json::from_str(&text).map_err(|e| format!("The session record {} is damaged: {}", id, e))
     }
 
+    /// Change a saved record: load it, apply `change`, and save the result
+    /// when `change` returns one. The load and the save happen under a lock,
+    /// so two changes to one record cannot overwrite each other. `change`
+    /// must not call back into the store. Returns the record as saved, or
+    /// `None` when `change` left it alone.
+    pub fn update_record(
+        &self,
+        id: &str,
+        change: impl FnOnce(SessionRecord) -> Option<SessionRecord>,
+    ) -> Result<Option<SessionRecord>, String> {
+        let _guard = RECORD_CHANGES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let record = self.load_record(id)?;
+        match change(record) {
+            Some(next) => {
+                self.save_record(&next)?;
+                Ok(Some(next))
+            }
+            None => Ok(None),
+        }
+    }
+
     /// Every saved session, most recently used first. A damaged record is
     /// logged and left out, so one bad file does not hide the others.
     pub fn list_records(&self) -> Result<Vec<SessionRecord>, String> {
@@ -178,31 +222,56 @@ impl TranscriptStore {
             .map_err(|e| format!("Could not save to {}: {}", path.display(), e))
     }
 
-    /// A session's saved events, in order. A line that cannot be read,
-    /// such as one cut short by a crash, is logged and skipped.
+    /// A session's saved events, in order. A line that cannot be read is
+    /// logged and skipped.
     pub fn read_events(&self, id: &str) -> Result<Vec<SavedEvent>, String> {
+        Ok(self
+            .scan(id)?
+            .into_iter()
+            .filter_map(|(seq, event)| event.map(|event| SavedEvent { seq, event }))
+            .collect())
+    }
+
+    /// The highest sequence number saved for a session, or 0. A line whose
+    /// event cannot be read still counts, so the next event never reuses
+    /// its number.
+    pub fn last_seq(&self, id: &str) -> Result<u64, String> {
+        Ok(self.scan(id)?.last().map(|(seq, _)| *seq).unwrap_or(0))
+    }
+
+    /// Each saved line's sequence number and event, in file order. The
+    /// event is `None` when the line's event cannot be read. A line with no
+    /// readable number, such as one cut short by a crash, is logged and
+    /// skipped. A number that does not rise is raised to one more than the
+    /// line before. An older build can repeat a number, and the frontend
+    /// ignores any event that is not past the last one it applied.
+    fn scan(&self, id: &str) -> Result<Vec<(u64, Option<SessionEvent>)>, String> {
         let path = self.file(id, "jsonl")?;
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(format!("Could not read {}: {}", path.display(), e)),
         };
-        Ok(text
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .filter_map(|line| match serde_json::from_str(line) {
-                Ok(saved) => Some(saved),
+        let mut scanned: Vec<(u64, Option<SessionEvent>)> = Vec::new();
+        for line in text.lines().filter(|line| !line.trim().is_empty()) {
+            let Ok(SavedSeq { seq }) = serde_json::from_str::<SavedSeq>(line) else {
+                eprintln!("[automatic] skipping a saved agent session line in {}: no sequence number", id);
+                continue;
+            };
+            let seq = match scanned.last() {
+                Some((last, _)) if seq <= *last => *last + 1,
+                _ => seq,
+            };
+            let event = match serde_json::from_str::<SavedEvent>(line) {
+                Ok(saved) => Some(saved.event),
                 Err(e) => {
                     eprintln!("[automatic] skipping a saved agent session event in {}: {}", id, e);
                     None
                 }
-            })
-            .collect())
-    }
-
-    /// The highest sequence number saved for a session, or 0.
-    pub fn last_seq(&self, id: &str) -> Result<u64, String> {
-        Ok(self.read_events(id)?.last().map(|e| e.seq).unwrap_or(0))
+            };
+            scanned.push((seq, event));
+        }
+        Ok(scanned)
     }
 
     /// Delete a session's transcript, then its record. The record goes last,
@@ -253,7 +322,17 @@ impl SessionRecord {
             worktree_branch: None,
             worktrees_at_start: None,
             head_at_start: None,
+            work_state: None,
+            complete_override: None,
         }
+    }
+
+    /// Whether the session counts as complete. The user's pick wins when
+    /// there is one. Otherwise a session is complete when its work is merged
+    /// or finished.
+    pub fn is_complete(&self) -> bool {
+        self.complete_override
+            .unwrap_or(matches!(self.work_state, Some(NextStepState::Merged | NextStepState::Finished)))
     }
 
     ///The model and effort to start the CLI with.
@@ -292,6 +371,14 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
         }),
         SessionEvent::Renamed { title } if record.title.as_deref() != Some(title) => Some(SessionRecord {
             title: Some(title.clone()),
+            ..record.clone()
+        }),
+        SessionEvent::WorkStateChanged { state } if record.work_state != Some(*state) => Some(SessionRecord {
+            work_state: Some(*state),
+            ..record.clone()
+        }),
+        SessionEvent::CompleteMarked { complete } if record.complete_override != *complete => Some(SessionRecord {
+            complete_override: *complete,
             ..record.clone()
         }),
         SessionEvent::ModeChanged { mode, .. } if record.permission_mode != *mode => Some(SessionRecord {
@@ -428,6 +515,8 @@ mod tests {
             worktree_branch: None,
             worktrees_at_start: None,
             head_at_start: None,
+            work_state: None,
+            complete_override: None,
         }
     }
 
@@ -569,6 +658,100 @@ mod tests {
     }
 
     #[test]
+    fn a_work_state_change_is_saved_and_an_unchanged_one_is_not() {
+        let state = SessionEvent::WorkStateChanged { state: NextStepState::Finished };
+        let after = updated_record(&record(), &state, "now").unwrap();
+        assert_eq!(after.work_state, Some(NextStepState::Finished));
+        assert_eq!(after.updated_at, record().updated_at, "a check is not a use of the session");
+        assert_eq!(updated_record(&after, &state, "now"), None);
+    }
+
+    #[test]
+    fn a_complete_mark_is_saved_and_an_unchanged_one_is_not() {
+        let mark = SessionEvent::CompleteMarked { complete: Some(false) };
+        let after = updated_record(&record(), &mark, "now").unwrap();
+        assert_eq!(after.complete_override, Some(false));
+        assert_eq!(updated_record(&after, &mark, "now"), None);
+        let cleared = updated_record(&after, &SessionEvent::CompleteMarked { complete: None }, "now").unwrap();
+        assert_eq!(cleared.complete_override, None);
+    }
+
+    #[test]
+    fn the_override_decides_completeness_and_otherwise_the_work_state_does() {
+        let with = |work_state: Option<NextStepState>, complete_override: Option<bool>| SessionRecord {
+            work_state,
+            complete_override,
+            ..record()
+        };
+        for state in [NextStepState::Merged, NextStepState::Finished] {
+            assert!(with(Some(state), None).is_complete(), "{:?} is complete", state);
+            assert!(!with(Some(state), Some(false)).is_complete(), "{:?} marked not complete", state);
+            assert!(with(Some(state), Some(true)).is_complete());
+        }
+        for state in [
+            NextStepState::Uncommitted,
+            NextStepState::Unmerged,
+            NextStepState::Untouched,
+            NextStepState::Clean,
+            NextStepState::None,
+        ] {
+            assert!(!with(Some(state), None).is_complete(), "{:?} is not complete", state);
+            assert!(with(Some(state), Some(true)).is_complete(), "{:?} marked complete", state);
+        }
+        assert!(!with(None, None).is_complete());
+        assert!(with(None, Some(true)).is_complete());
+    }
+
+    #[test]
+    fn records_saved_before_completion_existed_load_without_it() {
+        let finished = SessionRecord { work_state: Some(NextStepState::Finished), ..record() };
+        let mut json = serde_json::to_value(finished).unwrap();
+        let object = json.as_object_mut().unwrap();
+        object.remove("workState");
+        object.remove("completeOverride");
+        let loaded: SessionRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(loaded.work_state, None);
+        assert_eq!(loaded.complete_override, None);
+        assert!(!loaded.is_complete());
+    }
+
+    #[test]
+    fn a_change_to_a_record_is_saved_only_when_the_change_returns_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        store.save_record(&record()).unwrap();
+        assert_eq!(store.update_record(ID, |_| None).unwrap(), None);
+        assert_eq!(store.load_record(ID).unwrap(), record());
+        let saved = store.update_record(ID, |r| Some(SessionRecord { title: Some("Mine".into()), ..r })).unwrap();
+        assert_eq!(saved.unwrap().title.as_deref(), Some("Mine"));
+        assert_eq!(store.load_record(ID).unwrap().title.as_deref(), Some("Mine"));
+    }
+
+    #[test]
+    fn two_changes_to_one_record_both_survive_when_the_first_is_slow() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        store.save_record(&record()).unwrap();
+        let slow = store.clone();
+        let first = std::thread::spawn(move || {
+            slow.update_record(ID, |r| {
+                // Hold the record while the other change tries to load it.
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                Some(SessionRecord { complete_override: Some(true), ..r })
+            })
+            .unwrap();
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        store
+            .update_record(ID, |r| Some(SessionRecord { title: Some("Mine".into()), ..r }))
+            .unwrap();
+        first.join().unwrap();
+        let saved = store.load_record(ID).unwrap();
+        assert_eq!(saved.complete_override, Some(true), "the first change was lost");
+        assert_eq!(saved.title.as_deref(), Some("Mine"), "the second change was lost");
+    }
+
+    #[test]
     fn a_held_record_round_trips_and_old_records_load_not_held() {
         let dir = tempfile::tempdir().unwrap();
         let store = TranscriptStore::at(dir.path().to_path_buf());
@@ -629,6 +812,46 @@ mod tests {
             .write_all(b"{\"seq\":2,\"ev")
             .unwrap();
         assert_eq!(store.read_events(ID).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_usage_event_saved_before_parts_existed_loads_with_no_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let line = r#"{"seq":1,"event":{"type":"usageUpdated","plan":null,"limits":null,"context":{"usedTokens":10,"maxTokens":100,"autoCompactAt":null}}}"#;
+        fs::write(dir.path().join(format!("{}.jsonl", ID)), format!("{}\n", line)).unwrap();
+        let events = store.read_events(ID).unwrap();
+        assert_eq!(events.len(), 1);
+        match &events[0].event {
+            SessionEvent::UsageUpdated { context: Some(context), .. } => {
+                assert_eq!(context.used_tokens, 10);
+                assert!(context.parts.is_empty());
+            }
+            other => panic!("expected a usage event, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn a_line_whose_event_cannot_be_read_still_counts_toward_the_last_sequence_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let first = serde_json::to_string(&SavedEvent { seq: 1, event: SessionEvent::TurnStarted }).unwrap();
+        let text = format!("{}\n{}\n", first, r#"{"seq":2,"event":{"type":"notAnEvent"}}"#);
+        fs::write(dir.path().join(format!("{}.jsonl", ID)), text).unwrap();
+        assert_eq!(store.read_events(ID).unwrap().len(), 1);
+        assert_eq!(store.last_seq(ID).unwrap(), 2);
+    }
+
+    #[test]
+    fn a_repeated_sequence_number_is_raised_so_the_later_event_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let line = |seq| serde_json::to_string(&SavedEvent { seq, event: SessionEvent::TurnStarted }).unwrap();
+        let text = format!("{}\n{}\n{}\n", line(1), line(2), line(2));
+        fs::write(dir.path().join(format!("{}.jsonl", ID)), text).unwrap();
+        let seqs: Vec<u64> = store.read_events(ID).unwrap().iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, vec![1, 2, 3]);
+        assert_eq!(store.last_seq(ID).unwrap(), 3);
     }
 
     #[test]

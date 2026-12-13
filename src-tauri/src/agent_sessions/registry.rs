@@ -17,6 +17,7 @@ use super::activity::{Activity, Attention, SessionActivity};
 use super::attachments;
 use super::choice::ModelChoice;
 use super::mode::PermissionMode;
+use super::next_step::NextStepState;
 use super::claude::ClaudeProtocol;
 use super::codex::CodexProtocol;
 use super::events::SessionEvent;
@@ -83,6 +84,8 @@ struct SessionHandle {
 pub struct LiveActivity {
     pub state: SessionActivity,
     pub since: String,
+    /// Open background tasks that are not subagents, such as shells.
+    pub background_tasks: usize,
 }
 
 fn now() -> String {
@@ -259,6 +262,7 @@ impl SessionRegistry {
                 let activity = LiveActivity {
                     state: handle.activity.state(),
                     since: handle.activity.since().to_string(),
+                    background_tasks: handle.activity.background_tasks(),
                 };
                 (id.clone(), activity)
             })
@@ -305,14 +309,51 @@ impl SessionRegistry {
     /// running, after waiting for one that was ending to finish its last
     /// record write; the caller then saves the record itself.
     pub async fn rename(&self, session_id: &str, title: &str, limit: Duration) -> Result<bool, String> {
+        let title = title.to_string();
+        self.record_in_session(session_id, move |reply| SessionCommand::Rename { title, reply }, limit)
+            .await
+    }
+
+    /// Store a detected work state through a running session's recorder, as
+    /// [`SessionRegistry::rename`] does for the title. Same return values.
+    pub async fn set_work_state(
+        &self,
+        session_id: &str,
+        state: NextStepState,
+        limit: Duration,
+    ) -> Result<bool, String> {
+        self.record_in_session(session_id, move |reply| SessionCommand::WorkState { state, reply }, limit)
+            .await
+    }
+
+    /// Store the user's complete mark through a running session's recorder,
+    /// as [`SessionRegistry::rename`] does for the title. Same return values.
+    pub async fn set_complete(
+        &self,
+        session_id: &str,
+        complete: Option<bool>,
+        limit: Duration,
+    ) -> Result<bool, String> {
+        self.record_in_session(session_id, move |reply| SessionCommand::Complete { complete, reply }, limit)
+            .await
+    }
+
+    /// Send a command that changes what a running session records, and wait
+    /// until the session has recorded it. `command` builds the command from
+    /// the reply channel. Returns `Ok(false)` when no session is running.
+    async fn record_in_session(
+        &self,
+        session_id: &str,
+        command: impl FnOnce(oneshot::Sender<()>) -> SessionCommand,
+        limit: Duration,
+    ) -> Result<bool, String> {
         let (reply, taken) = oneshot::channel();
         let mut ended = {
             let sessions = self.sessions.lock().unwrap();
             let Some(handle) = sessions.get(session_id) else {
                 return Ok(false);
             };
-            let command = SessionCommand::Rename { title: title.to_string(), reply };
-            match handle.commands.try_send(command) {
+            match handle.commands.try_send(command(reply)) {
                 // A closed queue means the session is shutting down. Wait
                 // for it to end, then the caller saves the record.
                 Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
@@ -323,9 +364,9 @@ impl SessionRegistry {
         match tokio::time::timeout(limit, taken).await {
             Ok(Ok(())) => Ok(true),
             // The reply was dropped: the session ended before it read the
-            // command. Its last write used the old title, so wait for it.
+            // command. Its last write used the old record, so wait for it.
             Ok(Err(_)) => wait_for_end(&mut ended, limit).await.map(|()| false),
-            Err(_) => Err("The session did not take the new name in time".into()),
+            Err(_) => Err("The session did not take the change in time".into()),
         }
     }
 
@@ -539,6 +580,28 @@ mod tests {
             .contains(&SessionEvent::Renamed { title: "Fix the build".into() }));
         registry.send(S1, SessionCommand::Stop).unwrap();
         wait_for_exit(&events).await;
+    }
+
+    #[tokio::test]
+    async fn a_running_session_records_a_work_state_and_a_complete_mark_and_keeps_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = SessionRegistry::default();
+        let events = start_cat(&registry, dir.path());
+        assert!(registry.set_work_state(S1, NextStepState::Merged, Duration::from_secs(5)).await.unwrap());
+        assert!(registry.set_complete(S1, Some(true), Duration::from_secs(5)).await.unwrap());
+        assert!(registry.is_running(S1));
+        let recorded = events.lock().unwrap().clone();
+        assert!(recorded.contains(&SessionEvent::WorkStateChanged { state: NextStepState::Merged }));
+        assert!(recorded.contains(&SessionEvent::CompleteMarked { complete: Some(true) }));
+        registry.send(S1, SessionCommand::Stop).unwrap();
+        wait_for_exit(&events).await;
+    }
+
+    #[tokio::test]
+    async fn recording_a_work_state_for_a_session_that_is_not_running_leaves_the_save_to_the_caller() {
+        let registry = SessionRegistry::default();
+        assert!(!registry.set_work_state(S1, NextStepState::Finished, Duration::from_secs(1)).await.unwrap());
+        assert!(!registry.set_complete(S1, None, Duration::from_secs(1)).await.unwrap());
     }
 
     #[tokio::test]

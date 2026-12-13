@@ -135,6 +135,11 @@ pub struct Settings {
     /// default; the user turns it on in Settings.
     #[serde(default)]
     pub agent_sessions_enabled: bool,
+    /// Whether a session whose worktree and branch have both been removed
+    /// is archived as soon as Automatic finds that out. Off by default; the
+    /// user turns it on in Settings > Workspace.
+    #[serde(default)]
+    pub agent_sessions_auto_archive_complete: bool,
     /// Whether a system notification tells the user when an agent session
     /// finishes a turn or waits for them, while Automatic is in the
     /// background. On by default.
@@ -388,6 +393,7 @@ impl Default for Settings {
             rules_folder_default: false,
             auto_commit_default: false,
             agent_sessions_enabled: false,
+            agent_sessions_auto_archive_complete: false,
             session_notifications_enabled: true,
             agent_session_defaults: SessionDefaults::default(),
         }
@@ -1105,6 +1111,21 @@ mod tests {
         s.agent_sessions_enabled = true;
         write_at(dir.path(), &s).expect("write");
         assert!(read_at(dir.path()).expect("read").agent_sessions_enabled);
+    }
+
+    #[test]
+    fn finished_sessions_are_kept_until_the_user_archives_them_automatically() {
+        let dir = tmp();
+        // A settings.json from before the setting has no such field.
+        let raw = r#"{"sync_mode":"symlink","agent_sessions_enabled":true}"#;
+        fs::write(settings_path(dir.path()), raw).expect("write legacy");
+        assert!(!read_at(dir.path()).expect("read").agent_sessions_auto_archive_complete);
+
+        let mut s = Settings::default();
+        assert!(!s.agent_sessions_auto_archive_complete);
+        s.agent_sessions_auto_archive_complete = true;
+        write_at(dir.path(), &s).expect("write");
+        assert!(read_at(dir.path()).expect("read").agent_sessions_auto_archive_complete);
     }
 
     #[test]

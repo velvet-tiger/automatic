@@ -4,10 +4,11 @@
  * one saved under the project's name), and a session not in the list yet
  * stays open.
  */
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
-import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
-import type { SessionSummary } from "../../../lib/agentSessions";
+import { invokeMock, mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
+import { listen } from "@tauri-apps/api/event";
+import { SESSIONS_CHANGED_EVENT, type SessionSummary } from "../../../lib/agentSessions";
 import { AgentSessionsProvider, useAgentSessions, type AgentSessionsState } from "./AgentSessionsProvider";
 
 const session = (id: string, project: string): SessionSummary => ({
@@ -22,6 +23,7 @@ const session = (id: string, project: string): SessionSummary => ({
   running: false,
   activity: null,
   activitySince: null,
+  backgroundTasks: 0,
 });
 
 let state: AgentSessionsState | null = null;
@@ -101,5 +103,27 @@ describe("AgentSessionsProvider when the open project changes", () => {
     switchTo(null);
     expect(screen.getByTestId("open")).toHaveTextContent("s-app");
     expect(state!.projectFilter).toBeNull();
+  });
+});
+
+describe("AgentSessionsProvider when the backend changes the list", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    vi.mocked(listen).mockClear();
+    state = null;
+  });
+
+  it("reads the list again when the backend says it changed, such as after an archive", async () => {
+    mount([session("s-app", "key-app")]);
+    await waitFor(() => expect(state!.sessions).toHaveLength(1));
+    const reads = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "agent_session_list").length;
+    const before = reads();
+    const subscription = vi.mocked(listen).mock.calls.find(([name]) => name === SESSIONS_CHANGED_EVENT);
+    expect(subscription).toBeDefined();
+    const handler = subscription![1] as (event: { event: string; id: number; payload: null }) => void;
+    await act(async () => {
+      handler({ event: SESSIONS_CHANGED_EVENT, id: 1, payload: null });
+    });
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
   });
 });

@@ -15,6 +15,7 @@ const summary = (id: string, over: Partial<SessionSummary> = {}): SessionSummary
   running: false,
   activity: null,
   activitySince: null,
+  backgroundTasks: 0,
   ...over,
 });
 

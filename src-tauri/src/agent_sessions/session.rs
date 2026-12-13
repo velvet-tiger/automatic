@@ -14,6 +14,7 @@ use super::choice::ModelChoice;
 use super::events::{Answers, AttachedFile, SessionEvent};
 use super::jsonl::{json_line, write_line, JsonLineReader, Line};
 use super::mode::PermissionMode;
+use super::next_step::NextStepState;
 
 /// What a protocol wants done after handling an input: events for the GUI
 /// and messages for the CLI, in order.
@@ -106,6 +107,13 @@ pub enum SessionCommand {
     /// goes to the CLI. `reply` hears once the event went out, so the
     /// caller knows the running session's record took the title.
     Rename { title: String, reply: oneshot::Sender<()> },
+    /// Store the work state the Next Step check found. Becomes a
+    /// `WorkStateChanged` event, as `Rename` does for the title. `reply`
+    /// hears once the event went out.
+    WorkState { state: NextStepState, reply: oneshot::Sender<()> },
+    /// Store the user's complete mark. Becomes a `CompleteMarked` event.
+    /// `reply` hears once the event went out.
+    Complete { complete: Option<bool>, reply: oneshot::Sender<()> },
     /// Close the CLI's input and end the session loop.
     Stop,
 }
@@ -290,6 +298,16 @@ where
                     Some(SessionCommand::Rename { title, reply }) => {
                         emit(SessionEvent::Renamed { title });
                         // A caller that stopped waiting needs no answer.
+                        let _ = reply.send(());
+                        continue;
+                    }
+                    Some(SessionCommand::WorkState { state, reply }) => {
+                        emit(SessionEvent::WorkStateChanged { state });
+                        let _ = reply.send(());
+                        continue;
+                    }
+                    Some(SessionCommand::Complete { complete, reply }) => {
+                        emit(SessionEvent::CompleteMarked { complete });
                         let _ = reply.send(());
                         continue;
                     }
@@ -591,7 +609,11 @@ mod tests {
 
     /// Send one prompt with a reply over a session no CLI answers, then
     /// stop. Returns the reply and the events.
-    async fn prompt_with_reply(text: &str, attachments: Vec<Attachment>) -> (Result<(), String>, Vec<SessionEvent>) {
+    async fn prompt_with_reply(
+        protocol: ClaudeProtocol,
+        text: &str,
+        attachments: Vec<Attachment>,
+    ) -> (Result<(), String>, Vec<SessionEvent>) {
         let (ours, theirs) = duplex(64 * 1024);
         let (read, write) = split(ours);
         let (commands, receiver) = mpsc::channel(4);
@@ -603,7 +625,7 @@ mod tests {
         commands.send(SessionCommand::Stop).await.unwrap();
         let events = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&events);
-        run_session(ClaudeProtocol::new(), read, write, receiver, move |e| seen.lock().unwrap().push(e)).await;
+        run_session(protocol, read, write, receiver, move |e| seen.lock().unwrap().push(e)).await;
         drop(theirs);
         let events = events.lock().unwrap().clone();
         (answer.await.unwrap(), events)
@@ -619,8 +641,8 @@ mod tests {
     async fn a_refused_prompt_answers_the_reply_and_deletes_its_copies() {
         let dir = tempfile::tempdir().unwrap();
         let copy = copy_in(dir.path());
-        let (result, events) = prompt_with_reply("   ", vec![copy.clone()]).await;
-        assert_eq!(result, Err("The message is empty".into()));
+        let (result, events) = prompt_with_reply(ClaudeProtocol::leaving_allow_all(), "hi", vec![copy.clone()]).await;
+        assert_eq!(result, Err("Wait until Claude Code has left Allow all".into()));
         assert!(events.is_empty(), "the reply carries the error, not an event: {:?}", events);
         assert!(!copy.path.exists());
     }
@@ -629,7 +651,7 @@ mod tests {
     async fn a_taken_prompt_answers_the_reply_and_records_its_files() {
         let dir = tempfile::tempdir().unwrap();
         let copy = copy_in(dir.path());
-        let (result, events) = prompt_with_reply("hi", vec![copy.clone()]).await;
+        let (result, events) = prompt_with_reply(ClaudeProtocol::new(), "hi", vec![copy.clone()]).await;
         assert_eq!(result, Ok(()));
         assert!(copy.path.exists());
         assert_eq!(
@@ -768,6 +790,55 @@ mod tests {
         assert_eq!(end, SessionEnd::Stopped);
         assert_eq!(cli.await.unwrap(), Vec::<Value>::new());
         assert_eq!(*events.lock().unwrap(), vec![SessionEvent::Renamed { title: "Fix the build".into() }]);
+    }
+
+    #[tokio::test]
+    async fn a_work_state_and_a_complete_mark_become_events_and_send_nothing_to_the_cli() {
+        let (ours, theirs) = duplex(64 * 1024);
+        // A scripted Claude that reads its startup requests until its input
+        // closes. It returns every request other than those.
+        let cli = tokio::spawn(async move {
+            let (read, _write) = split(theirs);
+            let mut lines = JsonLineReader::new(read);
+            let mut others = Vec::new();
+            while let Some(line) = lines.next().await.unwrap() {
+                let Line::Json(message) = line else { continue };
+                let subtype = message["request"]["subtype"].as_str().unwrap_or_default().to_string();
+                if !matches!(subtype.as_str(), "initialize" | "get_usage" | "get_context_usage") {
+                    others.push(message);
+                }
+            }
+            others
+        });
+        let (read, write) = split(ours);
+        let (commands, receiver) = mpsc::channel(4);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&events);
+        let driver = tokio::spawn(async move {
+            let (reply, taken) = oneshot::channel();
+            commands.send(SessionCommand::WorkState { state: NextStepState::Finished, reply }).await.unwrap();
+            taken.await.unwrap();
+            let (reply, taken) = oneshot::channel();
+            commands.send(SessionCommand::Complete { complete: Some(false), reply }).await.unwrap();
+            taken.await.unwrap();
+            commands.send(SessionCommand::Stop).await.unwrap();
+        });
+
+        let end = run_session(ClaudeProtocol::new(), read, write, receiver, move |e| {
+            seen.lock().unwrap().push(e)
+        })
+        .await;
+        driver.await.unwrap();
+
+        assert_eq!(end, SessionEnd::Stopped);
+        assert_eq!(cli.await.unwrap(), Vec::<Value>::new());
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![
+                SessionEvent::WorkStateChanged { state: NextStepState::Finished },
+                SessionEvent::CompleteMarked { complete: Some(false) },
+            ]
+        );
     }
 
     #[tokio::test]

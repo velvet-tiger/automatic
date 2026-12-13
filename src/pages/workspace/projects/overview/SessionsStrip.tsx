@@ -1,4 +1,10 @@
-import { attentionLabel, sessionState, whenLabel, type SessionSummary } from "../../../../lib/agentSessions";
+import {
+  attentionLabel,
+  backgroundTasksLabel,
+  sessionState,
+  whenLabel,
+  type SessionSummary,
+} from "../../../../lib/agentSessions";
 import { stripSessions } from "../../../../lib/workspaceSessions";
 import SessionDot from "../../../utilities/agent-sessions/SessionDot";
 
@@ -63,6 +69,7 @@ export default function SessionsStrip({ sessions, projectName, onOpen, onShowAll
           {listed.map((session) => {
             const state = sessionState(session);
             const attention = attentionLabel(session.activity);
+            const background = backgroundTasksLabel(session);
             return (
               <li key={session.id} className="border-t border-border-strong/20 first:border-t-0">
                 <button
@@ -74,6 +81,7 @@ export default function SessionsStrip({ sessions, projectName, onOpen, onShowAll
                   <span className="min-w-0 truncate text-[13px] text-text-base">
                     {session.title ?? "New session"}
                     {attention && <span className="text-[11px] font-medium text-warning"> · {attention}</span>}
+                    {background && <span className="text-[11px] text-text-muted"> · {background}</span>}
                   </span>
                   <span className="min-w-0 truncate text-[12px] text-text-muted">{projectName(session.project)}</span>
                   <span className="text-right text-[11px] text-text-muted">

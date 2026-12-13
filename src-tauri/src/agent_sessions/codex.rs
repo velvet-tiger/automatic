@@ -828,7 +828,8 @@ impl AgentProtocol for CodexProtocol {
     }
 
     fn prompt(&mut self, text: &str, attachments: &[Attachment]) -> Result<Step, String> {
-        if text.trim().is_empty() {
+        // Files alone are a message: the agent gets their paths and images.
+        if text.trim().is_empty() && attachments.is_empty() {
             return Err("The message is empty".into());
         }
         if self.blocked {
@@ -1598,6 +1599,26 @@ mod tests {
                 { "type": "localImage", "path": "/a/1-shot.png" },
             ])
         );
+    }
+
+    #[test]
+    fn a_turn_of_files_alone_is_sent_and_lists_them() {
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        protocol.thread_id = Some("t".into());
+        let attached = [Attachment {
+            name: "shot.png".into(),
+            path: PathBuf::from("/a/1-shot.png"),
+            image: Some(attachments::Image { media_type: "image/png", data: "QUJD".into() }),
+        }];
+        let step = protocol.prompt("", &attached).unwrap();
+        assert_eq!(
+            step.send[0]["params"]["input"],
+            json!([
+                { "type": "text", "text": "The user attached these files:\n- /a/1-shot.png" },
+                { "type": "localImage", "path": "/a/1-shot.png" },
+            ])
+        );
+        assert!(protocol.prompt("  ", &[]).is_err());
     }
 
     #[test]

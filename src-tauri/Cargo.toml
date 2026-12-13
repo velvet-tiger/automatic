@@ -104,3 +104,14 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 winreg = "0.55"
+
+# Session alerts on macOS go through UNUserNotificationCenter, which can ask
+# for permission and report whether macOS allows them. See
+# `desktop_notifications.rs`. The features are the crate defaults plus NSBundle
+# and NSError, which the module uses to find a bundled app and read errors.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSRunningApplication"] }
+objc2-foundation = { version = "0.3", features = ["NSBundle", "NSError", "NSString"] }
+objc2-user-notifications = "0.3"

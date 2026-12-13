@@ -59,7 +59,12 @@
 //!   its end. `task_started` names the `Agent` tool call that started it
 //!   (`tool_use_id`), and has `subagent_type` for a subagent. The
 //!   subagent's own messages carry `parent_tool_use_id` and are left out
-//!   of the transcript.
+//!   of the transcript. Shells send the same messages, foreground ones too
+//!   (`is_backgrounded: false`), and are left out.
+//! - `system`/`background_tasks_changed`: the whole list of open
+//!   background tasks, subagents and shells alike, each time it changes.
+//!   An empty list when the last one ends. Recorded from 2.1.332 in
+//!   `fixtures/claude_background_shell.jsonl`.
 //! - `system`/`init` again, with no turn open, after a background task
 //!   ended: Claude started a turn by itself to take the task's result. In
 //!   2.1.332 a turn's `result` arrives while its background subagents run
@@ -248,6 +253,13 @@ impl ClaudeProtocol {
         Self::default()
     }
 
+    /// A session waiting to leave an Allow all it did not choose, so it
+    /// refuses every message.
+    #[cfg(test)]
+    pub(super) fn leaving_allow_all() -> Self {
+        Self { unchosen_allow_all: true, ..Self::default() }
+    }
+
     /// A session launched with `--permission-mode` set to `mode`.
     pub fn with_mode(mode: PermissionMode) -> Self {
         Self {
@@ -282,9 +294,7 @@ impl ClaudeProtocol {
         let task_id = str_at(message, "task_id")?.to_string();
         let subtype = str_at(message, "subtype")?;
         if subtype == "task_started" {
-            let is_subagent = message.get("subagent_type").is_some_and(Value::is_string)
-                || str_at(message, "task_type").is_some_and(|t| t.ends_with("agent"));
-            if !is_subagent {
+            if !is_subagent_task(message) {
                 return None;
             }
             self.subagents.insert(task_id.clone());
@@ -592,7 +602,8 @@ impl AgentProtocol for ClaudeProtocol {
     }
 
     fn prompt(&mut self, text: &str, attachments: &[Attachment]) -> Result<Step, String> {
-        if text.trim().is_empty() {
+        // Files alone are a message: the agent gets their paths and images.
+        if text.trim().is_empty() && attachments.is_empty() {
             return Err("The message is empty".into());
         }
         if self.unchosen_allow_all {
@@ -745,6 +756,9 @@ impl AgentProtocol for ClaudeProtocol {
                     self.follow_up_due = true;
                 }
                 self.task_event(message).map(Step::event).unwrap_or_default()
+            }
+            Some("system") if str_at(message, "subtype") == Some("background_tasks_changed") => {
+                background_tasks_event(message).map(Step::event).unwrap_or_default()
             }
             Some("system") if matches!(str_at(message, "subtype"), Some("init" | "status")) => {
                 let mut events = Vec::new();
@@ -933,6 +947,24 @@ fn stream_events(message: &Value) -> Vec<SessionEvent> {
             .unwrap_or_default(),
         _ => Vec::new(),
     }
+}
+
+/// Whether a task in a `task_started` message or a
+/// `background_tasks_changed` list is a subagent, not a shell or other task.
+fn is_subagent_task(task: &Value) -> bool {
+    task.get("subagent_type").is_some_and(Value::is_string)
+        || str_at(task, "task_type").is_some_and(|t| t.ends_with("agent"))
+}
+
+/// The count of background tasks that are not subagents, from a
+/// `background_tasks_changed` message. Claude sends the whole list each
+/// time it changes, and an empty list when the last task ends. Subagents
+/// are tracked by their own `task_*` messages. `None` when the message has
+/// no list.
+fn background_tasks_event(message: &Value) -> Option<SessionEvent> {
+    let tasks = message.get("tasks")?.as_array()?;
+    let count = tasks.iter().filter(|task| !is_subagent_task(task)).count();
+    Some(SessionEvent::BackgroundTasksChanged { count })
 }
 
 /// A subagent status from a `task_updated` patch or `task_notification`.
@@ -1436,6 +1468,21 @@ mod tests {
             step.send[0]["message"]["content"],
             json!([
                 { "type": "text", "text": "Look\n\nThe user attached these files:\n- /a/1-shot.png\n- /a/2-notes.txt" },
+                { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "QUJD" } },
+            ])
+        );
+    }
+
+    #[test]
+    fn a_prompt_of_files_alone_is_sent_and_lists_them() {
+        let mut claude = ClaudeProtocol::new();
+        let attached = [attachment("shot.png", "/a/1-shot.png", Some("image/png"))];
+        let step = claude.prompt("  ", &attached).unwrap();
+        assert_eq!(step.events, vec![SessionEvent::TurnStarted]);
+        assert_eq!(
+            step.send[0]["message"]["content"],
+            json!([
+                { "type": "text", "text": "The user attached these files:\n- /a/1-shot.png" },
                 { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "QUJD" } },
             ])
         );
@@ -2217,6 +2264,55 @@ mod tests {
         );
         assert!(states[follow_up..states.len() - 1].iter().all(|s| *s == SessionActivity::Working));
         assert_eq!(states.last(), Some(&SessionActivity::Waiting), "the shell it left behind does not count");
+        let mut activity = Activity::new("t");
+        events.iter().for_each(|event| {
+            activity.apply(event, "t");
+        });
+        assert_eq!(activity.background_tasks(), 1, "the shell the subagent left behind is still open");
+    }
+
+    #[test]
+    fn a_background_shell_is_counted_until_it_ends() {
+        // Recorded from 2.1.332: the turn ends while a background shell
+        // runs; the shell ends; Claude opens a follow-up turn by itself.
+        let mut claude = ClaudeProtocol::new();
+        let mut events = claude.prompt("Run sleep in the background", &[]).unwrap().events;
+        for line in include_str!("fixtures/claude_background_shell.jsonl").lines() {
+            events.extend(claude.on_message(&serde_json::from_str(line).unwrap()).events);
+        }
+        let counts: Vec<usize> = events
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::BackgroundTasksChanged { count } => Some(*count),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(counts, vec![1, 0]);
+        assert!(subagent_updates(&events).is_empty(), "a shell is not a subagent");
+
+        let mut activity = Activity::new("t");
+        let mut after_first_turn = None;
+        for event in &events {
+            activity.apply(event, "t");
+            if matches!(event, SessionEvent::TurnEnded { .. }) && after_first_turn.is_none() {
+                after_first_turn = Some((activity.state(), activity.background_tasks()));
+            }
+        }
+        assert_eq!(after_first_turn, Some((SessionActivity::Waiting, 1)), "waiting on the shell");
+        assert_eq!((activity.state(), activity.background_tasks()), (SessionActivity::Waiting, 0));
+    }
+
+    #[test]
+    fn subagents_in_the_background_task_list_are_not_counted() {
+        let mut claude = ClaudeProtocol::new();
+        let list = json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": [
+            { "task_id": "a1", "task_type": "local_agent", "subagent_type": "Explore" },
+            { "task_id": "b1", "task_type": "local_bash" },
+            { "task_id": "b2", "task_type": "local_bash", "parent_task_id": "a1" },
+        ] });
+        assert_eq!(claude.on_message(&list).events, vec![SessionEvent::BackgroundTasksChanged { count: 2 }]);
+        let malformed = json!({ "type": "system", "subtype": "background_tasks_changed" });
+        assert!(claude.on_message(&malformed).events.is_empty());
     }
 
     #[test]

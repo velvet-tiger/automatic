@@ -161,7 +161,7 @@ export default function SessionPanel({
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [memoryText, setMemoryText] = useState<string | null>(null);
   const conversationRef = useRef<HTMLDivElement>(null);
-  const { following, onScroll, follow, jumpToLatest } = useFollowLatest(conversationRef);
+  const { following, onScroll, onWheel, onKeyDown, follow, jumpToLatest } = useFollowLatest(conversationRef);
   const running = session.running && !view.exited;
   const attach = (paths: string[]) => setAttachments((current) => addAttachments(current, paths));
   const dragOver = useFileDrop(dropZone, attach, running);
@@ -230,8 +230,9 @@ export default function SessionPanel({
   /** Send `message`, the text typed so far unless given. */
   const send = (message: string = input) => {
     const text = message.trim();
-    if (!text) return;
     const files = attachments.map((a) => a.path);
+    // Attached files alone make a message.
+    if (!text && files.length === 0) return;
     setInput("");
     // The user wants to see the reply to what they sent.
     jumpToLatest();
@@ -267,6 +268,16 @@ export default function SessionPanel({
   useEffect(() => {
     if (turnRunning) setNextStepHidden(false);
   }, [turnRunning]);
+
+  // The sidebar lists running subagents, so a session opened while one runs
+  // shows it. The panel mounts per session, so this checks once per switch,
+  // after the transcript loads. It leaves the saved preference alone.
+  const checkedSubagents = useRef(false);
+  useEffect(() => {
+    if (loading || checkedSubagents.current) return;
+    checkedSubagents.current = true;
+    if (subagentsRunning.length > 0) setSidebarOpen(true);
+  }, [loading, subagentsRunning.length]);
   const nextStep = useNextStep(session.id, nextStepWanted);
   const nextActions = nextStep && nextStepWanted && !nextStepHidden ? nextStepActions(nextStep) : null;
 
@@ -359,7 +370,12 @@ export default function SessionPanel({
         {/* ── Conversation ── */}
         {/* The app body is select-none, so the conversation opts back in. */}
         <div className="relative flex-1 min-h-0 flex flex-col">
-          <div ref={conversationRef} onScroll={onScroll} className="flex-1 overflow-y-auto custom-scrollbar select-text">
+          <div
+            ref={conversationRef}
+            onScroll={onScroll}
+            onWheel={onWheel}
+            onKeyDown={onKeyDown}
+            className="flex-1 overflow-y-auto custom-scrollbar select-text">
             <div className="max-w-[760px] mx-auto px-6 py-4 space-y-4">
               {loading && (
                 <p className="flex items-center gap-2 text-[12px] text-text-muted">
@@ -597,9 +613,11 @@ function Entry({ entry }: { entry: TranscriptEntry }) {
     case "user":
       return (
         <div className="flex flex-col items-end gap-1">
-          <div className="max-w-[80%] rounded-2xl px-4 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words bg-bg-input border border-border-strong text-text-base">
-            {entry.text}
-          </div>
+          {entry.text.trim() !== "" && (
+            <div className="max-w-[80%] rounded-2xl px-4 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words bg-bg-input border border-border-strong text-text-base">
+              {entry.text}
+            </div>
+          )}
           {entry.attachments.length > 0 && (
             <ul aria-label="Attached files" className="flex flex-wrap justify-end gap-1.5 max-w-[80%]">
               {entry.attachments.map((name, i) => (

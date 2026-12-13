@@ -1,4 +1,10 @@
-import { attentionLabel, sessionState, whenLabel, type SessionSummary } from "../../../lib/agentSessions";
+import {
+  attentionLabel,
+  backgroundTasksLabel,
+  sessionState,
+  whenLabel,
+  type SessionSummary,
+} from "../../../lib/agentSessions";
 import SessionDot from "./SessionDot";
 
 /**
@@ -11,12 +17,15 @@ import SessionDot from "./SessionDot";
  *   are for screen readers only, which cannot see the dot.
  * - Needs you: an amber dot and "Question" or "Approval needed".
  * - Working: a pulsing blue dot.
- * - Waiting: a green dot and when the last turn ended.
+ * - Waiting: a green dot and when the last turn ended. With a background
+ *   task still running, "Waiting on background task" first, since the agent
+ *   goes on by itself when the task ends.
  * - Not running: when it was last used.
  */
 export default function SessionStatus({ session, children }: { session: SessionSummary; children: React.ReactNode }) {
   const held = session.onHold === true;
   const attention = session.running && !held ? attentionLabel(session.activity) : null;
+  const background = held ? null : backgroundTasksLabel(session);
   const state = held ? "onHold" : sessionState(session);
   const when = !session.running
     ? whenLabel(session.updatedAt)
@@ -32,6 +41,7 @@ export default function SessionStatus({ session, children }: { session: SessionS
       )}
       {held && <span className="sr-only">On hold: </span>}
       {attention && <span className="font-medium text-warning">{attention} · </span>}
+      {background && <span>{background} · </span>}
       {children}
       {when && ` · ${when}`}
     </div>

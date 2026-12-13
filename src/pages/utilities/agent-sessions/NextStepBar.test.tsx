@@ -23,6 +23,7 @@ const session: SessionSummary = {
   running: true,
   activity: null,
   activitySince: null,
+  backgroundTasks: 0,
 };
 
 const ended: SessionView = {

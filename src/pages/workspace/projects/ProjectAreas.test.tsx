@@ -43,6 +43,7 @@ const running = (over: Partial<SessionSummary>): SessionSummary => ({
   running: true,
   activity: "working",
   activitySince: null,
+  backgroundTasks: 0,
   ...over,
 });
 
@@ -90,11 +91,13 @@ describe("ProjectAreas", () => {
     expect(onOpenArea).toHaveBeenCalledWith("sessions");
   });
 
-  it("shows the Sessions area with the title and switcher, and keeps the editor mounted", async () => {
+  it("shows the Sessions area with a hidden title and switcher, and keeps the editor mounted", async () => {
     await setAgents(true);
     const onOpenArea = renderAreas({ area: "sessions" });
     expect(await screen.findByTestId("sessions-pane")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 1, name: "alpha" })).toBeInTheDocument();
+    const heading = screen.getByRole("heading", { level: 1, name: "alpha" });
+    expect(heading).toBeInTheDocument();
+    expect(heading).toHaveClass("sr-only");
     expect(screen.getByTestId("settings-area")).not.toBeVisible();
     const switcher = screen.getByRole("group", { name: "Project area" });
     // The editor's top bar, with the project's actions, stays above Sessions.

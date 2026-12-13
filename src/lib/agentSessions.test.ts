@@ -16,10 +16,12 @@ import {
   compactInstructionsRefusal,
   isCompactCommand,
   attentionLabel,
+  backgroundTasksLabel,
   countSessions,
   draftAnswers,
   groupSessions,
   groupSessionsByProject,
+  isCompleteSession,
   projectPillClass,
   saveGrouping,
   savedGrouping,
@@ -91,6 +93,18 @@ function replay(events: SessionEvent[], start: SessionView = EMPTY_SESSION): Ses
 }
 
 describe("applyEvent", () => {
+  it("leaves the conversation alone for the work state and the complete mark", () => {
+    const before = replay([{ type: "userPrompt", text: "codeword?" }]);
+    const after = replay(
+      [
+        { type: "workStateChanged", state: "finished" },
+        { type: "completeMarked", complete: true },
+      ],
+      before,
+    );
+    expect(after).toEqual(before);
+  });
+
   it("joins streamed chunks into one reply and keeps thoughts apart", () => {
     const view = replay(
       [
@@ -717,10 +731,18 @@ describe("session groups", () => {
     running,
     activity,
     activitySince: running ? "2026-12-07T00:00:00Z" : null,
+    backgroundTasks: 0,
   });
 
-  it("shows the groups as needs you, waiting, working, on hold, then earlier", () => {
-    expect(SESSION_GROUPS.map((group) => group.key)).toEqual(["needsYou", "waiting", "working", "onHold", "earlier"]);
+  it("shows the groups as needs you, waiting, working, on hold, complete, then earlier", () => {
+    expect(SESSION_GROUPS.map((group) => group.key)).toEqual([
+      "needsYou",
+      "waiting",
+      "working",
+      "onHold",
+      "complete",
+      "earlier",
+    ]);
   });
 
   it("puts open questions and approvals first, then working, waiting and ended", () => {
@@ -775,6 +797,7 @@ describe("grouping by project", () => {
     running,
     activity,
     activitySince: running ? "2026-12-07T00:00:00Z" : null,
+    backgroundTasks: 0,
   });
   const names: Record<string, string> = { k1: "Zeta", k2: "Alpha", k3: "Mid", k4: "Beta" };
   const name = (key: string) => names[key] ?? key;
@@ -836,6 +859,7 @@ describe("archived sessions", () => {
     running,
     activity,
     activitySince: null,
+    backgroundTasks: 0,
   });
 
   it("keeps an ended archived session under Archived", () => {
@@ -864,6 +888,7 @@ describe("sessions on hold", () => {
     running: false,
     activity: null,
     activitySince: null,
+    backgroundTasks: 0,
     ...over,
   });
   const ids = (list: SessionSummary[]) => list.map((s) => s.id);
@@ -876,6 +901,7 @@ describe("sessions on hold", () => {
         running: true,
         activity: "waiting",
         activitySince: "2026-12-07T00:00:00Z",
+        backgroundTasks: 0,
       }),
       session("ended"),
     ]);
@@ -886,6 +912,62 @@ describe("sessions on hold", () => {
 
   it("treats a session saved before holds existed as not held", () => {
     expect(ids(groupSessions([session("old")]).earlier)).toEqual(["old"]);
+  });
+});
+
+describe("complete sessions", () => {
+  const session = (id: string, over: Partial<SessionSummary> = {}): SessionSummary => ({
+    id,
+    agent: "claude",
+    project: "p",
+    folder: "/p",
+    title: id,
+    agentSessionId: null,
+    startedAt: "2026-12-07T00:00:00Z",
+    updatedAt: "2026-12-07T00:00:00Z",
+    running: false,
+    activity: null,
+    activitySince: null,
+    backgroundTasks: 0,
+    ...over,
+  });
+  const ids = (list: SessionSummary[]) => list.map((s) => s.id);
+  const running = { running: true, activity: "waiting" as const, activitySince: "2026-12-07T00:00:00Z" };
+
+  it("counts a session as complete when its work is merged or finished, unless marked otherwise", () => {
+    expect(isCompleteSession(session("merged", { workState: "merged" }))).toBe(true);
+    expect(isCompleteSession(session("finished", { workState: "finished" }))).toBe(true);
+    expect(isCompleteSession(session("unmerged", { workState: "unmerged" }))).toBe(false);
+    expect(isCompleteSession(session("none"))).toBe(false);
+    expect(isCompleteSession(session("reopened", { workState: "merged", completeOverride: false }))).toBe(false);
+    expect(isCompleteSession(session("marked", { workState: "unmerged", completeOverride: true }))).toBe(true);
+  });
+
+  it("groups an ended complete session under Complete, above Earlier", () => {
+    const groups = groupSessions([
+      session("done", { workState: "finished" }),
+      session("open", { workState: "unmerged" }),
+    ]);
+    expect(ids(groups.complete)).toEqual(["done"]);
+    expect(ids(groups.earlier)).toEqual(["open"]);
+  });
+
+  it("keeps a running complete session in its running group", () => {
+    const groups = groupSessions([session("busy", { workState: "merged", ...running, activity: "working" })]);
+    expect(ids(groups.working)).toEqual(["busy"]);
+    expect(ids(groups.complete)).toEqual([]);
+  });
+
+  it("keeps a held complete session on hold", () => {
+    const groups = groupSessions([session("parked", { workState: "finished", onHold: true })]);
+    expect(ids(groups.onHold)).toEqual(["parked"]);
+    expect(ids(groups.complete)).toEqual([]);
+  });
+
+  it("moves a complete session back to Earlier when the user marks it not complete", () => {
+    const groups = groupSessions([session("reopened", { workState: "finished", completeOverride: false })]);
+    expect(ids(groups.earlier)).toEqual(["reopened"]);
+    expect(ids(groups.complete)).toEqual([]);
   });
 });
 
@@ -1180,6 +1262,7 @@ describe("sessionsForProjects", () => {
     running: false,
     activity: null,
     activitySince: null,
+    backgroundTasks: 0,
   });
   const names: Record<string, string> = { "key-a": "Alpha", "key-b": "Beta" };
   const projectName = (key: string) => names[key] ?? key;
@@ -1208,10 +1291,21 @@ describe("countSessions", () => {
     running: false,
     activity: null,
     activitySince: null,
+    backgroundTasks: 0,
     ...over,
   });
   const live = (id: string, activity: SessionSummary["activity"], over: Partial<SessionSummary> = {}) =>
     session(id, { running: true, activity, activitySince: "2026-12-07T00:00:00Z", ...over });
+
+  it("says what a Waiting session waits on while its background tasks run", () => {
+    expect(backgroundTasksLabel(live("one", "waiting", { backgroundTasks: 1 }))).toBe("Waiting on background task");
+    expect(backgroundTasksLabel(live("two", "waiting", { backgroundTasks: 2 }))).toBe("Waiting on 2 background tasks");
+    expect(backgroundTasksLabel(live("none", "waiting"))).toBeNull();
+    // Mid-turn or asking, the row already says what the session does.
+    expect(backgroundTasksLabel(live("busy", "working", { backgroundTasks: 1 }))).toBeNull();
+    expect(backgroundTasksLabel(live("ask", "question", { backgroundTasks: 1 }))).toBeNull();
+    expect(backgroundTasksLabel(session("ended", { backgroundTasks: 1 }))).toBeNull();
+  });
 
   it("counts running sessions by state and every session in the total", () => {
     expect(
