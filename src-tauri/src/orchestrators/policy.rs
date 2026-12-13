@@ -32,10 +32,15 @@ impl Refusal {
 /// What a start would add to, counted by the caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StartLoad {
-    /// Workers this orchestrator started that hold a slot, as
+    /// Units of work this orchestrator started that hold a slot. An author
+    /// and its reviews are one unit, which holds a slot when any of them
+    /// does, as
     /// [`WorkerInfo::holds_slot`](super::control::WorkerInfo::holds_slot)
     /// decides.
     pub live_workers: usize,
+    /// The unit the new or woken session belongs to already holds a slot,
+    /// so it takes none more.
+    pub unit_live: bool,
 }
 
 /// The session an acting tool would act on.
@@ -208,7 +213,7 @@ pub fn check_start(policy: &Policy, project: &str, load: StartLoad) -> Result<()
 /// Whether the orchestrator may set one more of its workers working,
 /// by starting it or by waking an idle one, given its current `load`.
 pub fn check_live_workers(policy: &Policy, load: StartLoad) -> Result<(), Refusal> {
-    if load.live_workers >= policy.limits.max_live_workers as usize {
+    if !load.unit_live && load.live_workers >= policy.limits.max_live_workers as usize {
         return Err(Refusal::new(
             "limits.max_live_workers",
             format!("{} of its sessions are working now, the most allowed.", load.live_workers),
@@ -319,7 +324,7 @@ mod tests {
     use super::*;
     use crate::orchestrators::record::Preset;
 
-    const IDLE: StartLoad = StartLoad { live_workers: 0 };
+    const IDLE: StartLoad = StartLoad { live_workers: 0, unit_live: false };
     const MINE: Target = Target { started_by_me: true, mode: PermissionMode::Ask };
     const USERS: Target = Target { started_by_me: false, mode: PermissionMode::Ask };
 
@@ -370,12 +375,14 @@ mod tests {
         assert_eq!(check_start(&policy, "p", IDLE).unwrap_err().rule, "start_session.projects");
         assert!(check_start(&policy, "q", IDLE).is_ok());
 
-        assert!(check_start(&policy, "q", StartLoad { live_workers: 3 }).is_ok());
-        let full = StartLoad { live_workers: 4 };
+        assert!(check_start(&policy, "q", StartLoad { live_workers: 3, unit_live: false }).is_ok());
+        let full = StartLoad { live_workers: 4, unit_live: false };
         let refusal = check_start(&policy, "q", full).unwrap_err();
         assert_eq!(refusal.rule, "limits.max_live_workers");
         assert!(refusal.message.contains("working now"), "{}", refusal.message);
         assert!(refusal.tool_text().contains("orch_escalate"));
+        let joins_a_live_unit = StartLoad { live_workers: 4, unit_live: true };
+        assert!(check_start(&policy, "q", joins_a_live_unit).is_ok(), "a review of live work takes no new slot");
     }
 
     fn clean_facts() -> MergeFacts {

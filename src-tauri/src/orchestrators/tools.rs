@@ -29,6 +29,7 @@ use serde_json::json;
 use crate::agent_sessions::activity::SessionActivity;
 use crate::agent_sessions::choice::ModelChoice;
 use crate::agent_sessions::events::{check_answers, OrchestratorAction, Question, SessionEvent};
+use crate::agent_sessions::hold::{continue_prompt, HoldReason};
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::AgentKind;
 
@@ -99,14 +100,56 @@ pub struct PeerMessage {
 /// Hears a message for another orchestrator.
 pub type MessageSink = Arc<dyn Fn(PeerMessage) + Send + Sync>;
 
-/// The workers `orchestrator_id` started that hold a slot now.
-fn live_load(orchestrator_id: &str, workers: &[WorkerInfo]) -> StartLoad {
-    StartLoad {
-        live_workers: workers
-            .iter()
-            .filter(|w| w.orchestrator_id.as_deref() == Some(orchestrator_id) && w.holds_slot())
-            .count(),
+/// The unit of work `worker` counts in for `orchestrator_id`'s
+/// `max_live_workers`, named by an id. A review shares its author's unit
+/// when `orchestrator_id` started the author. Any other worker, including
+/// a review of someone else's work, is a unit of its own.
+fn slot_unit<'a>(orchestrator_id: &str, worker: &'a WorkerInfo, workers: &[WorkerInfo]) -> &'a str {
+    match worker.reviews.as_deref() {
+        Some(author) if workers.iter().any(|w| w.id == author && w.orchestrator_id.as_deref() == Some(orchestrator_id)) => author,
+        _ => &worker.id,
     }
+}
+
+/// The units of work `orchestrator_id` started that hold a slot now, and
+/// whether `unit` (as [`slot_unit`] names it) is one of them. A unit holds
+/// one slot when its author or any of its reviews holds a slot, so an
+/// author and its review never take two.
+fn live_load(orchestrator_id: &str, workers: &[WorkerInfo], unit: Option<&str>) -> StartLoad {
+    let live: std::collections::HashSet<&str> = workers
+        .iter()
+        .filter(|w| w.orchestrator_id.as_deref() == Some(orchestrator_id) && w.holds_slot())
+        .map(|w| slot_unit(orchestrator_id, w, workers))
+        .collect();
+    StartLoad { live_workers: live.len(), unit_live: unit.is_some_and(|u| live.contains(u)) }
+}
+
+/// Take `worker` off hold as orchestrator `name`, record the resume in its
+/// transcript, and tell it to carry on when its hold cut something off
+/// (see [`continue_prompt`]). That message shows as the orchestrator's,
+/// never as the user's. One that does not arrive is noted in the worker's
+/// transcript and logged: the release itself stands, so it is not an
+/// error.
+pub(crate) async fn release_held(control: &dyn SessionControl, worker: &WorkerInfo, name: &str) -> Result<(), String> {
+    control.release_worker(worker.id.clone()).await?;
+    control.notice(&worker.id, acted(name, OrchestratorAction::Resumed, None));
+    let Some(text) = worker.held_with.as_ref().and_then(continue_prompt) else { return Ok(()) };
+    let running = match control.workers() {
+        Ok(workers) => workers.iter().any(|w| w.id == worker.id && w.running),
+        Err(e) => {
+            eprintln!("[automatic] could not tell whether session {} resumed after its hold: {}", worker.id, e);
+            return Ok(());
+        }
+    };
+    if !running {
+        eprintln!("[automatic] session {} did not resume after its hold, so it was not told to carry on", worker.id);
+        return Ok(());
+    }
+    if let Err(e) = control.send(worker.id.clone(), text, name.to_string()).await {
+        eprintln!("[automatic] could not tell session {} to carry on after its hold: {}", worker.id, e);
+        control.notice(&worker.id, SessionEvent::Error { message: format!("Automatic could not tell the session to carry on after its hold: {}", e) });
+    }
+    Ok(())
 }
 
 /// Send the engine's messages to workers and pass its stage moves on.
@@ -146,7 +189,8 @@ pub async fn deliver(
                     Ok(()) if !worker.holds_slot() => control
                         .workers()
                         .and_then(|ws| {
-                            policy::check_live_workers(&sender.policy, live_load(&sender.id, &ws)).map_err(|r| r.message)
+                            let load = live_load(&sender.id, &ws, Some(slot_unit(&sender.id, worker, &ws)));
+                            policy::check_live_workers(&sender.policy, load).map_err(|r| r.message)
                         })
                         .err(),
                     Ok(()) => None,
@@ -402,10 +446,26 @@ impl Toolbox {
         }
     }
 
-    /// `orch_hold`, `orch_resume` and `orch_archive`: change the state of a
-    /// worker the caller may control. Setting a state that is already set
-    /// does nothing.
+    /// `orch_hold`: put a worker the caller may control on hold. A worker
+    /// with background tasks running is held only with `force`, since the
+    /// hold ends them.
+    pub async fn hold(&self, grant: &Grant, params: HoldParams) -> Result<String, String> {
+        let force = params.force.unwrap_or(false);
+        let state = StateParams { session_id: params.session_id, reason: params.reason };
+        self.change_state(grant, state, StateChange::Hold, force).await
+    }
+
+    /// `orch_hold` without `force`, `orch_resume` and `orch_archive`.
+    /// See [`Toolbox::change_state`].
     pub async fn set_state(&self, grant: &Grant, params: StateParams, change: StateChange) -> Result<String, String> {
+        self.change_state(grant, params, change, false).await
+    }
+
+    /// Change the state of a worker the caller may control. Setting a state
+    /// that is already set does nothing. A hold is recorded as the
+    /// orchestrator's, and a release tells the worker to carry on with
+    /// what the hold cut off.
+    async fn change_state(&self, grant: &Grant, params: StateParams, change: StateChange, force: bool) -> Result<String, String> {
         let tool = change.tool();
         let scope = self.acting_scope(grant, &params.reason)?;
         short_text("session_id", &params.session_id)?;
@@ -425,21 +485,23 @@ impl Toolbox {
             let who = if worker.held_by.is_none() { "the user" } else { "another orchestrator" };
             return Err(format!("That session was put on hold by {}, so only they can take it off hold.", who));
         }
+        if change == StateChange::Hold && worker.background_tasks > 0 && !force {
+            return Err(format!(
+                "That session has {} background task(s) running, such as a shell command or a dev server. \
+                 A hold ends its CLI, which ends them, and they do not start again on release. \
+                 Call orch_hold again with force: true to hold it anyway.",
+                worker.background_tasks
+            ));
+        }
         let name = scope.orchestrator.name.clone();
         let id = worker.id.clone();
         let result = match change {
             StateChange::Hold => {
                 // Recorded first: once held, the session has no live transcript.
                 self.control.notice(&id, acted(&name, OrchestratorAction::Held, None));
-                self.control.hold_worker(id.clone(), scope.orchestrator.id.clone()).await
+                self.control.hold_worker(id.clone(), scope.orchestrator.id.clone(), HoldReason::Orchestrator).await
             }
-            StateChange::Resume => {
-                let result = self.control.release_worker(id.clone()).await;
-                if result.is_ok() {
-                    self.control.notice(&id, acted(&name, OrchestratorAction::Resumed, None));
-                }
-                result
-            }
+            StateChange::Resume => release_held(self.control.as_ref(), &worker, &name).await,
             StateChange::Archive => self.control.archive_worker(id.clone()).await,
         };
         let outcome = match &result {
@@ -717,7 +779,9 @@ impl Toolbox {
                 return Ok(Planned::Existing(id));
             }
         }
-        let load = live_load(&orchestrator.id, workers);
+        // A review joins its author's unit of work, so it needs no slot of
+        // its own while the author's unit holds one.
+        let load = live_load(&orchestrator.id, workers, review.as_ref().map(|r| r.author.as_str()));
         let refuse = StartRefused::Policy;
         policy::check_start(&orchestrator.policy, &project, load).map_err(refuse)?;
         policy::check_plan_share(&orchestrator.policy, self.control.plan_use(agent)).map_err(refuse)?;
@@ -813,9 +877,10 @@ impl Toolbox {
         // adds nothing.
         let _held = self.start_lock.lock().await;
         let workers = self.control.workers()?;
-        let busy = workers.iter().find(|w| w.id == worker.id).is_some_and(WorkerInfo::holds_slot);
+        let current = workers.iter().find(|w| w.id == worker.id);
+        let busy = current.is_some_and(WorkerInfo::holds_slot);
         if !busy {
-            let load = live_load(id, &workers);
+            let load = live_load(id, &workers, current.map(|w| slot_unit(id, w, &workers)));
             if let Err(refusal) = policy::check_live_workers(&scope.orchestrator.policy, load) {
                 return Err(self.refuse(&scope, "orch_send", Some(&worker.id), &params.reason, refusal));
             }
@@ -1557,6 +1622,18 @@ pub struct StateParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct HoldParams {
+    pub session_id: String,
+    /// Why, in one line, for the decision log.
+    pub reason: String,
+    /// Hold the worker even though it has background tasks running, such
+    /// as a shell command. The hold ends them, and they do not start again
+    /// when it is released.
+    #[serde(default)]
+    pub force: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct SendParams {
     pub session_id: String,
     pub text: String,
@@ -1776,17 +1853,17 @@ impl OrchestratorMcp {
         reply(self.toolbox.merge(&grant, params.0).await)
     }
 
-    #[tool(name = "orch_hold", description = "Put a worker this orchestrator started (or was handed) on hold, ending its CLI. Holding a held worker does nothing.")]
+    #[tool(name = "orch_hold", description = "Put a worker this orchestrator started (or was handed) on hold, ending its CLI. A turn it was working on stops, and open approvals and questions are withdrawn; orch_resume tells it to carry on. A worker with background tasks running (such as a shell command) is refused unless force is true, since the hold ends them. Holding a held worker does nothing.")]
     async fn orch_hold(
         &self,
         Extension(parts): Extension<http::request::Parts>,
-        params: Parameters<StateParams>,
+        params: Parameters<HoldParams>,
     ) -> Result<CallToolResult, McpError> {
         let grant = grant_of(&parts)?;
-        reply(self.toolbox.set_state(&grant, params.0, StateChange::Hold).await)
+        reply(self.toolbox.hold(&grant, params.0).await)
     }
 
-    #[tool(name = "orch_resume", description = "Take a held worker this orchestrator started (or was handed) off hold and resume it. A worker that is not held is left as it is.")]
+    #[tool(name = "orch_resume", description = "Take a held worker this orchestrator started (or was handed) off hold and resume it. If the hold cut off a turn, an open question or approval, or background tasks, Automatic tells the worker to carry on and rerun them. A worker that is not held is left as it is.")]
     async fn orch_resume(
         &self,
         Extension(parts): Extension<http::request::Parts>,
@@ -1887,6 +1964,9 @@ pub(crate) mod tests {
         pub places: Mutex<HashMap<String, crate::orchestrators::control::WorkPlace>>,
         pub archived: Mutex<Vec<String>>,
         pub plan_use: Mutex<Option<policy::PlanUse>>,
+        /// When set, each hold waits for one permit before it holds, so a
+        /// test can act while a hold is in flight.
+        pub hold_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     }
 
     pub fn worker(id: &str, project: &str) -> WorkerInfo {
@@ -1907,6 +1987,8 @@ pub(crate) mod tests {
             permission_mode: crate::agent_sessions::mode::PermissionMode::Ask,
             reviews: None,
             held_by: None,
+            hold_reason: None,
+            held_with: None,
         }
     }
 
@@ -1978,12 +2060,24 @@ pub(crate) mod tests {
         fn notice(&self, session_id: &str, event: SessionEvent) {
             self.notices.lock().unwrap().push((session_id.into(), event));
         }
-        fn hold_worker(&self, session_id: String, by: String) -> Pending<'_, ()> {
+        fn hold_worker(&self, session_id: String, by: String, reason: HoldReason) -> Pending<'_, ()> {
             Box::pin(async move {
+                let gate = self.hold_gate.lock().unwrap().clone();
+                if let Some(gate) = gate {
+                    gate.acquire().await.unwrap().forget();
+                }
+                let events = self.transcript(&session_id)?;
                 if let Some(w) = self.workers.lock().unwrap().iter_mut().find(|w| w.id == session_id) {
+                    // What the app records: the live activity and the
+                    // transcript, before the CLI ends.
+                    let activity = if w.running { w.activity } else { None };
+                    w.held_with = Some(crate::agent_sessions::hold::held_with(activity, w.background_tasks, &events));
                     w.on_hold = true;
                     w.running = false;
+                    w.activity = None;
+                    w.background_tasks = 0;
                     w.held_by = Some(by);
+                    w.hold_reason = Some(reason);
                 }
                 self.held.lock().unwrap().push(session_id);
                 Ok(())
@@ -2007,7 +2101,10 @@ pub(crate) mod tests {
                 if let Some(w) = self.workers.lock().unwrap().iter_mut().find(|w| w.id == session_id) {
                     w.on_hold = false;
                     w.running = true;
+                    w.activity = Some(SessionActivity::Waiting);
                     w.held_by = None;
+                    w.hold_reason = None;
+                    w.held_with = None;
                 }
                 self.released.lock().unwrap().push(session_id);
                 Ok(())
@@ -2929,6 +3026,126 @@ pub(crate) mod tests {
         assert!(!f.control.released.lock().unwrap().contains(&"w3".to_string()));
         let notices = f.control.notices.lock().unwrap();
         assert!(matches!(&notices[0].1, SessionEvent::OrchestratorActed { action: OrchestratorAction::Held, .. }));
+    }
+
+    fn hold_params(session: &str, force: Option<bool>) -> HoldParams {
+        HoldParams { session_id: session.into(), reason: "the user asked".into(), force }
+    }
+
+    #[tokio::test]
+    async fn orch_hold_refuses_a_worker_with_background_tasks_unless_forced() {
+        let f = fixture(Preset::Custom);
+        let mut busy = my_worker("w1", "p");
+        busy.background_tasks = 2;
+        f.control.workers.lock().unwrap().push(busy);
+        let err = f.toolbox.hold(&f.grant, hold_params("w1", None)).await.unwrap_err();
+        assert!(err.contains("2 background task(s)") && err.contains("force: true"), "{}", err);
+        assert!(f.control.held.lock().unwrap().is_empty());
+        let err = f.toolbox.hold(&f.grant, hold_params("w1", Some(false))).await.unwrap_err();
+        assert!(err.contains("force: true"), "{}", err);
+        assert_eq!(f.toolbox.hold(&f.grant, hold_params("w1", Some(true))).await.unwrap(), "Put on hold.");
+        let held = f.control.workers.lock().unwrap()[0].clone();
+        assert_eq!(held.hold_reason, Some(HoldReason::Orchestrator));
+        assert_eq!(held.held_with.unwrap().background_tasks, 2, "what the hold cut off is kept");
+    }
+
+    #[tokio::test]
+    async fn orch_resume_tells_a_worker_held_mid_turn_to_carry_on_as_the_orchestrator() {
+        let f = fixture(Preset::Custom);
+        let mut working = my_worker("w1", "p");
+        working.activity = Some(SessionActivity::Working);
+        f.control.workers.lock().unwrap().push(working);
+        f.control.workers.lock().unwrap().push(my_worker("idle", "p"));
+        for id in ["w1", "idle"] {
+            f.toolbox.hold(&f.grant, hold_params(id, None)).await.unwrap();
+            f.toolbox.set_state(&f.grant, state_params(id), StateChange::Resume).await.unwrap();
+        }
+        let sent = f.control.sent.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1, "an idle worker with a finished turn gets no prompt: {:?}", sent);
+        assert_eq!(sent[0].0, "w1");
+        assert!(sent[0].1.contains("You were held and resumed") && sent[0].1.contains("the turn you were working on"), "{}", sent[0].1);
+        assert_eq!(*f.control.senders.lock().unwrap(), vec!["Triage".to_string()], "the prompt is the orchestrator's, not the user's");
+        let notices = f.control.notices.lock().unwrap();
+        let resumed = notices.iter().position(|(id, e)| {
+            id == "w1" && matches!(e, SessionEvent::OrchestratorActed { action: OrchestratorAction::Resumed, .. })
+        });
+        assert!(resumed.is_some(), "the resume is recorded before the prompt");
+    }
+
+    /// An author and its review, both started by [`ORCH`].
+    fn author_and_review(author_activity: SessionActivity, review_activity: SessionActivity) -> Vec<WorkerInfo> {
+        let mut author = my_worker("author", "p");
+        author.activity = Some(author_activity);
+        let mut review = my_worker("review", "p");
+        review.activity = Some(review_activity);
+        review.reviews = Some("author".into());
+        vec![author, review]
+    }
+
+    #[test]
+    fn an_author_and_its_reviews_share_one_slot() {
+        let mut workers = Vec::new();
+        for n in 0..5 {
+            workers.push(my_worker(&format!("idle-{}", n), "p"));
+        }
+        let mut review = my_worker("review", "p");
+        review.activity = Some(SessionActivity::Working);
+        review.reviews = Some("idle-0".into());
+        workers.push(review);
+        assert_eq!(live_load(ORCH, &workers, None).live_workers, 1, "five idle authors and one working review take one slot");
+
+        let both = author_and_review(SessionActivity::Working, SessionActivity::Working);
+        let load = live_load(ORCH, &both, Some("author"));
+        assert_eq!((load.live_workers, load.unit_live), (1, true), "an author and its review at work take one slot");
+
+        // A review of work this orchestrator did not start is its own unit.
+        let mut theirs = both.clone();
+        theirs[0].orchestrator_id = Some("other".into());
+        assert_eq!(live_load(ORCH, &theirs, None).live_workers, 1);
+        assert_eq!(slot_unit(ORCH, &theirs[1], &theirs), "review");
+    }
+
+    #[tokio::test]
+    async fn a_review_of_an_author_that_holds_a_slot_is_not_refused_by_the_limit() {
+        let f = at_the_worker_limit();
+        f.control.workers.lock().unwrap().retain(|w| w.id != "idle");
+        let scope = f.toolbox.scope(&f.grant).unwrap();
+        let workers = f.control.workers().unwrap();
+        let ledger = f.ledgers.read(ORCH).unwrap();
+        let review = |author: &str| ReviewRequest {
+            author: author.into(),
+            brief: "Review it".into(),
+            head: "abc".into(),
+            in_main_checkout: false,
+        };
+        let params = StartSessionParams { reviews: Some("busy-0".into()), ..start_params(None) };
+        let planned = f.toolbox.plan_start(&scope, &params, "Review".into(), Some(review("busy-0")), &workers, &ledger);
+        assert!(matches!(planned, Ok(Planned::Start(_))), "the review joins busy-0's slot");
+        let other = f.toolbox.plan_start(&scope, &start_params(None), "New work".into(), None, &workers, &ledger);
+        assert!(matches!(other, Err(StartRefused::Policy(r)) if r.rule == "limits.max_live_workers"), "new work still needs a slot");
+    }
+
+    #[tokio::test]
+    async fn a_message_to_an_idle_author_whose_review_works_is_not_limited() {
+        let f = at_the_worker_limit();
+        {
+            let mut workers = f.control.workers.lock().unwrap();
+            // busy-3's slot now belongs to a review of the idle worker.
+            let review = workers.iter_mut().find(|w| w.id == "busy-3").unwrap();
+            review.reviews = Some("idle".into());
+        }
+        f.toolbox.send(&f.grant, send_params("idle", "c1")).await.unwrap();
+        let outcome = Outcome {
+            messages: vec![crate::orchestrators::engine::Message {
+                session_id: "idle".into(),
+                text: "Address the review".into(),
+                orchestrator_id: ORCH.into(),
+                from: "Custom".into(),
+            }],
+            moves: vec![],
+        };
+        f.toolbox.deliver(outcome).await;
+        assert_eq!(f.control.sent.lock().unwrap().len(), 2, "the author shares its review's slot");
     }
 
     #[tokio::test]

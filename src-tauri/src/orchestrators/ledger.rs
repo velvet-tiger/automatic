@@ -217,7 +217,11 @@ pub struct Ledger {
     /// The client ids of messages `orch_send` already sent, oldest first.
     #[serde(default)]
     pub sent_client_ids: Vec<String>,
-    /// Workers that Pause put on hold, for Resume to release.
+    /// Workers an older build's Pause put on hold, before session records
+    /// kept the reason for a hold. Resume and the release at app start
+    /// read it, release those workers and clear it. Nothing adds to it
+    /// now; a worker that could not be released stays listed for the next
+    /// try.
     #[serde(default)]
     pub held_by_pause: Vec<String>,
     /// RFC 3339: when each message to another orchestrator went, oldest

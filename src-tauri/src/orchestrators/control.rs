@@ -14,6 +14,7 @@ use serde::Serialize;
 use crate::agent_sessions::activity::SessionActivity;
 use crate::agent_sessions::choice::ModelChoice;
 use crate::agent_sessions::events::{Answers, EngineMessage, SessionEvent};
+use crate::agent_sessions::hold::{HeldWith, HoldReason};
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::AgentKind;
 
@@ -64,6 +65,12 @@ pub struct WorkerInfo {
     /// The orchestrator that put it on hold. `None` when it is not held, or
     /// the user held it.
     pub held_by: Option<String>,
+    /// Why it is on hold. `None` when it is not held, or for a hold placed
+    /// before reasons were recorded.
+    pub hold_reason: Option<HoldReason>,
+    /// What its hold cut off. `None` when it is not held, or for a hold
+    /// placed before this was recorded.
+    pub held_with: Option<HeldWith>,
 }
 
 impl WorkerInfo {
@@ -173,9 +180,11 @@ pub trait SessionControl: Send + Sync {
     fn user_is_viewing(&self, session_id: &str) -> bool;
     /// Record `event` in a running worker's transcript, for provenance.
     fn notice(&self, session_id: &str, event: SessionEvent);
-    /// End a worker if it runs and put it on hold.
-    fn hold_worker(&self, session_id: String, by: String) -> Pending<'_, ()>;
-    /// Take a worker off hold, and resume it if it can resume.
+    /// End a worker if it runs and put it on hold for orchestrator `by`,
+    /// recording `reason` and what the hold cut off on its record.
+    fn hold_worker(&self, session_id: String, by: String, reason: HoldReason) -> Pending<'_, ()>;
+    /// Take a worker off hold, and resume it if it can resume. Sends
+    /// nothing: [`super::tools::release_held`] tells it to carry on.
     fn release_worker(&self, session_id: String) -> Pending<'_, ()>;
     /// End a worker if it runs and archive it.
     fn archive_worker(&self, session_id: String) -> Pending<'_, ()>;

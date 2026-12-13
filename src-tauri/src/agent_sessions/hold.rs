@@ -1,0 +1,221 @@
+//! Holds: why a session was put on hold, and what the hold cut off.
+//!
+//! A hold ends the session's CLI. A turn that was running stops, open
+//! approvals and questions are withdrawn, and background tasks such as
+//! shell commands end with it. The session record keeps what was cut off
+//! ([`HeldWith`]), so a release can tell the agent to pick it up again
+//! ([`continue_prompt`]).
+
+use serde::{Deserialize, Serialize};
+
+use super::activity::SessionActivity;
+use super::events::SessionEvent;
+
+/// Who put a session on hold, and how.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HoldReason {
+    /// The user paused the orchestrator that started the session. Resuming
+    /// the orchestrator releases it.
+    Pause,
+    /// An orchestrator held it with `orch_hold`.
+    Orchestrator,
+    /// The user held it.
+    User,
+}
+
+/// What a session was doing when it was put on hold.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldWith {
+    /// A turn or a subagent was running, or the agent waited on an
+    /// approval or a question inside a turn.
+    #[serde(default)]
+    pub mid_turn: bool,
+    /// The approvals and questions that were open, in the order asked, as
+    /// short descriptions.
+    #[serde(default)]
+    pub open_requests: Vec<String>,
+    /// Background tasks that were open, such as shell commands. The
+    /// transcript does not record their commands, only how many there were.
+    #[serde(default)]
+    pub background_tasks: usize,
+}
+
+impl HeldWith {
+    /// Whether the hold cut anything off.
+    pub fn cut_off_anything(&self) -> bool {
+        self.mid_turn || !self.open_requests.is_empty() || self.background_tasks > 0
+    }
+}
+
+/// The most open requests a [`HeldWith`] keeps.
+const MAX_REQUESTS: usize = 10;
+/// The longest description of one open request, in characters.
+const REQUEST_CHARS: usize = 200;
+
+/// What a session doing `activity`, with `background_tasks` open and
+/// transcript `events`, would lose to a hold now. `activity` is `None` for
+/// a session that is not running, which loses nothing.
+pub fn held_with(activity: Option<SessionActivity>, background_tasks: usize, events: &[SessionEvent]) -> HeldWith {
+    let Some(activity) = activity else { return HeldWith::default() };
+    HeldWith {
+        mid_turn: matches!(activity, SessionActivity::Working | SessionActivity::Question | SessionActivity::NeedsApproval),
+        open_requests: open_requests(events),
+        background_tasks,
+    }
+}
+
+/// The approvals and questions still open at the end of `events`, as the
+/// session's activity tracks them: a turn's end withdraws approvals, and
+/// the end or restart of the CLI withdraws everything.
+fn open_requests(events: &[SessionEvent]) -> Vec<String> {
+    // (request id, is an approval, description), in the order asked.
+    let mut open: Vec<(String, bool, String)> = Vec::new();
+    for event in events {
+        match event {
+            SessionEvent::PermissionRequested { request_id, title, .. } => {
+                open.retain(|(id, ..)| id != request_id);
+                open.push((request_id.clone(), true, format!("an approval for {}", clip(title))));
+            }
+            SessionEvent::QuestionAsked { request_id, questions, .. } => {
+                let asked = questions.iter().map(|q| q.question.as_str()).collect::<Vec<_>>().join(" / ");
+                open.retain(|(id, ..)| id != request_id);
+                open.push((request_id.clone(), false, format!("a question: {}", clip(&asked))));
+            }
+            SessionEvent::PermissionResolved { request_id } => open.retain(|(id, ..)| id != request_id),
+            SessionEvent::TurnEnded { .. } => open.retain(|(_, approval, _)| !approval),
+            SessionEvent::Exited { .. } | SessionEvent::Resumed | SessionEvent::ResumedAfterRestart { .. } => open.clear(),
+            _ => {}
+        }
+    }
+    open.into_iter().take(MAX_REQUESTS).map(|(_, _, text)| text).collect()
+}
+
+/// `text` on one line, cut to [`REQUEST_CHARS`].
+fn clip(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(REQUEST_CHARS) {
+        Some((cut, _)) => format!("{}…", &line[..cut]),
+        None => line,
+    }
+}
+
+/// The message Automatic sends a released session so it carries on with
+/// what the hold cut off. `None` when the hold cut nothing off: a session
+/// that had finished its turn waits for its next message as before.
+pub fn continue_prompt(held: &HeldWith) -> Option<String> {
+    if !held.cut_off_anything() {
+        return None;
+    }
+    let mut lines = vec!["You were held and resumed. These were cut off:".to_string()];
+    if held.mid_turn {
+        lines.push("- the turn you were working on".into());
+    }
+    for request in &held.open_requests {
+        lines.push(format!("- {}", request));
+    }
+    match held.background_tasks {
+        0 => {}
+        1 => lines.push("- 1 background task, such as a shell command".into()),
+        n => lines.push(format!("- {} background tasks, such as shell commands", n)),
+    }
+    lines.push("Continue where you left off, and rerun anything that was cut off.".into());
+    Some(lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_sessions::events::{Question, TurnStop};
+
+    fn approval(id: &str, title: &str) -> SessionEvent {
+        SessionEvent::PermissionRequested {
+            request_id: id.into(),
+            title: title.into(),
+            detail: "d".into(),
+            reason: None,
+            options: Vec::new(),
+            complete: true,
+        }
+    }
+
+    fn question(id: &str, text: &str) -> SessionEvent {
+        let q = Question {
+            id: "q".into(),
+            header: String::new(),
+            question: text.into(),
+            options: Vec::new(),
+            multi_select: false,
+            allow_other: true,
+            secret: false,
+        };
+        SessionEvent::QuestionAsked { request_id: id.into(), questions: vec![q], answer_as_message: false }
+    }
+
+    #[test]
+    fn a_session_that_is_not_running_loses_nothing() {
+        let held = held_with(None, 3, &[approval("a", "Run tests")]);
+        assert_eq!(held, HeldWith::default());
+        assert_eq!(continue_prompt(&held), None);
+    }
+
+    #[test]
+    fn an_idle_session_with_a_finished_turn_gets_no_prompt() {
+        let events = [SessionEvent::TurnStarted, SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None }];
+        let held = held_with(Some(SessionActivity::Waiting), 0, &events);
+        assert!(!held.cut_off_anything());
+        assert_eq!(continue_prompt(&held), None);
+    }
+
+    #[test]
+    fn open_approvals_questions_and_tasks_are_kept_in_order() {
+        let events = [
+            approval("old", "Old"),
+            SessionEvent::Exited { code: Some(0), requested: true },
+            SessionEvent::Resumed,
+            SessionEvent::TurnStarted,
+            approval("done", "Done"),
+            SessionEvent::PermissionResolved { request_id: "done".into() },
+            question("q1", "Which  database?\nPick one"),
+            approval("a1", "Run `make test`"),
+        ];
+        let held = held_with(Some(SessionActivity::Question), 2, &events);
+        assert!(held.mid_turn);
+        assert_eq!(held.open_requests, vec!["a question: Which database? Pick one", "an approval for Run `make test`"]);
+        assert_eq!(held.background_tasks, 2);
+        let prompt = continue_prompt(&held).unwrap();
+        assert!(prompt.starts_with("You were held and resumed. These were cut off:"));
+        assert!(prompt.contains("- the turn you were working on"));
+        assert!(prompt.contains("- an approval for Run `make test`"));
+        assert!(prompt.contains("- 2 background tasks"));
+        assert!(prompt.ends_with("Continue where you left off, and rerun anything that was cut off."));
+    }
+
+    #[test]
+    fn a_turn_end_withdraws_approvals_but_keeps_questions() {
+        let events = [
+            SessionEvent::TurnStarted,
+            approval("a1", "Edit"),
+            question("q1", "Why?"),
+            SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None },
+        ];
+        let held = held_with(Some(SessionActivity::Question), 0, &events);
+        assert_eq!(held.open_requests, vec!["a question: Why?"]);
+    }
+
+    #[test]
+    fn background_tasks_alone_call_for_a_prompt() {
+        let held = held_with(Some(SessionActivity::Waiting), 1, &[]);
+        assert!(!held.mid_turn);
+        assert!(continue_prompt(&held).unwrap().contains("- 1 background task,"));
+    }
+
+    #[test]
+    fn a_long_request_is_cut() {
+        let long = "x".repeat(500);
+        let held = held_with(Some(SessionActivity::NeedsApproval), 0, &[approval("a", &long)]);
+        assert!(held.open_requests[0].chars().count() < 230);
+        assert!(held.open_requests[0].ends_with('…'));
+    }
+}

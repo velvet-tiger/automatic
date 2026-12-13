@@ -16,6 +16,7 @@ use crate::agent_sessions::defaults;
 use crate::agent_sessions::activity::{Attention, SessionActivity};
 use crate::agent_sessions::events::{Answers, SessionEvent};
 use crate::agent_sessions::handover::{handover_text, HANDOVER_LIMIT};
+use crate::agent_sessions::hold::{self, HeldWith, HoldReason};
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::model_list;
 use crate::agent_sessions::next_step::{self, NextStep, NextStepState};
@@ -899,26 +900,73 @@ pub async fn agent_session_set_on_hold(
     session_id: String,
     on_hold: bool,
 ) -> Result<(), String> {
-    set_on_hold(&sessions, session_id, on_hold, None).await
+    let change = if on_hold { HoldChange::Hold { by: None, reason: HoldReason::User } } else { HoldChange::Release };
+    set_on_hold(&sessions, session_id, change).await
+}
+
+/// A change [`set_on_hold`] makes.
+pub(crate) enum HoldChange {
+    /// Put the session on hold. `by` is the orchestrator placing the hold,
+    /// or `None` for the user.
+    Hold { by: Option<String>, reason: HoldReason },
+    /// Take it off hold.
+    Release,
 }
 
 /// Put a session on hold or take it off hold. See
-/// [`agent_session_set_on_hold`]. `by` is the orchestrator placing the
-/// hold, or `None` for the user.
-pub(crate) async fn set_on_hold(sessions: &SessionRegistry, session_id: String, on_hold: bool, by: Option<String>) -> Result<(), String> {
-    if on_hold {
-        stop_before_change(sessions, &session_id).await?;
-    } else if sessions.is_running(&session_id) {
-        return Err("End the session before you take it off hold".into());
-    }
-    change_saved_record(&session_id, move |record| {
+/// [`agent_session_set_on_hold`]. A hold first records what the session
+/// was doing, which ending it cuts off, on the record with the reason. A
+/// release clears both.
+pub(crate) async fn set_on_hold(sessions: &SessionRegistry, session_id: String, change: HoldChange) -> Result<(), String> {
+    let hold = match change {
+        HoldChange::Hold { by, reason } => {
+            let cut_off = held_with(sessions, &session_id).await;
+            stop_before_change(sessions, &session_id).await?;
+            Some((by, reason, cut_off))
+        }
+        HoldChange::Release if sessions.is_running(&session_id) => {
+            return Err("End the session before you take it off hold".into());
+        }
+        HoldChange::Release => None,
+    };
+    change_saved_record(&session_id, move |record| match hold {
         // A held session must not start again at the next app start, so it
         // is not left live.
-        let live = record.live && !on_hold;
-        let held_by = if on_hold { by.clone() } else { None };
-        SessionRecord { on_hold, live, held_by, ..record }
+        Some((held_by, reason, cut_off)) => SessionRecord {
+            on_hold: true,
+            live: false,
+            held_by,
+            hold_reason: Some(reason),
+            held_with: Some(cut_off),
+            ..record
+        },
+        None => SessionRecord { on_hold: false, held_by: None, hold_reason: None, held_with: None, ..record },
     })
     .await
+}
+
+/// What holding session `session_id` now would cut off, from its live
+/// activity and its transcript. A transcript that cannot be read is
+/// logged and its open requests left out: the hold still has to happen,
+/// and the turn and background tasks are still known.
+async fn held_with(sessions: &SessionRegistry, session_id: &str) -> HeldWith {
+    let live = sessions.activities().remove(session_id);
+    let Some(live) = live else { return HeldWith::default() };
+    let id = session_id.to_string();
+    let events = tauri::async_runtime::spawn_blocking(move || {
+        TranscriptStore::default_location()?.read_events(&id).map(|saved| saved.into_iter().map(|s| s.event).collect::<Vec<_>>())
+    })
+    .await
+    .map_err(|e| format!("could not read the transcript: {}", e))
+    .and_then(|read| read);
+    let events = match events {
+        Ok(events) => events,
+        Err(e) => {
+            eprintln!("[automatic] could not read what session {} was doing before its hold: {}", session_id, e);
+            Vec::new()
+        }
+    };
+    hold::held_with(Some(live.state), live.background_tasks, &events)
 }
 
 /// How long renaming waits for a running session to take the new title.

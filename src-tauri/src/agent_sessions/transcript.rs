@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use super::choice::ModelChoice;
 use super::events::SessionEvent;
+use super::hold::{HeldWith, HoldReason};
 use super::mode::PermissionMode;
 use super::next_step::NextStepState;
 use super::AgentKind;
@@ -112,6 +113,14 @@ pub struct SessionRecord {
     /// for the user's own hold. An orchestrator releases only its own holds.
     #[serde(default)]
     pub held_by: Option<String>,
+    /// Why the session is on hold. `None` when it is not held, and in
+    /// records saved before reasons existed.
+    #[serde(default)]
+    pub hold_reason: Option<HoldReason>,
+    /// What the hold cut off, so a release can tell the agent to carry on.
+    /// `None` when it is not held, and in records saved before it existed.
+    #[serde(default)]
+    pub held_with: Option<HeldWith>,
     /// The commit HEAD pointed at in the session folder when the session
     /// started, so the Changes view can show what changed since. `None` in
     /// records saved before it existed, and in a repository with no
@@ -345,6 +354,8 @@ impl SessionRecord {
             orchestrator_run: None,
             reviews: None,
             held_by: None,
+            hold_reason: None,
+            held_with: None,
             head_at_start: None,
             work_state: None,
             complete_override: None,
@@ -387,12 +398,16 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
             handover_pending: false,
             on_hold: false,
             held_by: None,
+            hold_reason: None,
+            held_with: None,
             ..record.clone()
         }),
         // Resume is the other way the user picks a held session up.
         SessionEvent::Resumed if record.on_hold => Some(SessionRecord {
             on_hold: false,
             held_by: None,
+            hold_reason: None,
+            held_with: None,
             ..record.clone()
         }),
         SessionEvent::Renamed { title } if record.title.as_deref() != Some(title) => Some(SessionRecord {
@@ -545,6 +560,8 @@ mod tests {
             orchestrator_run: None,
             reviews: None,
             held_by: None,
+            hold_reason: None,
+            held_with: None,
             head_at_start: None,
             work_state: None,
             complete_override: None,
@@ -816,11 +833,42 @@ mod tests {
     }
 
     #[test]
+    fn a_hold_reason_and_what_it_cut_off_round_trip_and_old_records_load_without_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let held_with = HeldWith { mid_turn: true, open_requests: vec!["a question: Why?".into()], background_tasks: 1 };
+        let held = SessionRecord {
+            on_hold: true,
+            held_by: Some("orch".into()),
+            hold_reason: Some(HoldReason::Pause),
+            held_with: Some(held_with.clone()),
+            ..record()
+        };
+        store.save_record(&held).unwrap();
+        let loaded = store.load_record(ID).unwrap();
+        assert_eq!(loaded.hold_reason, Some(HoldReason::Pause));
+        assert_eq!(loaded.held_with, Some(held_with));
+        let mut json = serde_json::to_value(&held).unwrap();
+        json.as_object_mut().unwrap().remove("holdReason");
+        json.as_object_mut().unwrap().remove("heldWith");
+        let old = serde_json::from_value::<SessionRecord>(json).unwrap();
+        assert_eq!((old.hold_reason, old.held_with), (None, None));
+    }
+
+    #[test]
     fn a_message_or_a_resume_takes_a_session_off_hold_and_other_events_do_not() {
-        let held = SessionRecord { on_hold: true, ..record() };
+        let held = SessionRecord {
+            on_hold: true,
+            hold_reason: Some(HoldReason::User),
+            held_with: Some(HeldWith { mid_turn: true, ..HeldWith::default() }),
+            ..record()
+        };
         let prompt = SessionEvent::UserPrompt { text: "carry on".into(), attachments: vec![], origin: None };
-        assert!(!updated_record(&held, &prompt, "t").unwrap().on_hold);
-        assert!(!updated_record(&held, &SessionEvent::Resumed, "t").unwrap().on_hold);
+        for event in [prompt, SessionEvent::Resumed] {
+            let released = updated_record(&held, &event, "t").unwrap();
+            assert!(!released.on_hold);
+            assert_eq!((released.hold_reason, released.held_with), (None, None), "a release clears why and what was cut off");
+        }
         assert!(updated_record(&held, &SessionEvent::TurnStarted, "t").is_none());
     }
 

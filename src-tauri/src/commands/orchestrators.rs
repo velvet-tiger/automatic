@@ -15,6 +15,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::agent_sessions::activity::SessionActivity;
 use crate::agent_sessions::events::{Answers, EngineMessage, OrchestratorAction, PromptOrigin, SessionEvent};
+use crate::agent_sessions::hold::HoldReason;
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::registry::SessionRegistry;
 use crate::agent_sessions::session::SessionCommand;
@@ -199,6 +200,8 @@ impl SessionControl for AppControl {
                     permission_mode: r.permission_mode,
                     reviews: r.reviews,
                     held_by: r.held_by,
+                    hold_reason: r.hold_reason,
+                    held_with: r.held_with,
                     id: r.id,
                 }
             })
@@ -307,8 +310,11 @@ impl SessionControl for AppControl {
         self.hub().notice(session_id, event);
     }
 
-    fn hold_worker(&self, session_id: String, by: String) -> Pending<'_, ()> {
-        Box::pin(async move { sessions_cmd::set_on_hold(&self.sessions(), session_id, true, Some(by)).await })
+    fn hold_worker(&self, session_id: String, by: String, reason: HoldReason) -> Pending<'_, ()> {
+        Box::pin(async move {
+            let change = sessions_cmd::HoldChange::Hold { by: Some(by), reason };
+            sessions_cmd::set_on_hold(&self.sessions(), session_id, change).await
+        })
     }
 
     fn archive_worker(&self, session_id: String) -> Pending<'_, ()> {
@@ -321,7 +327,7 @@ impl SessionControl for AppControl {
 
     fn release_worker(&self, session_id: String) -> Pending<'_, ()> {
         Box::pin(async move {
-            sessions_cmd::set_on_hold(&self.sessions(), session_id.clone(), false, None).await?;
+            sessions_cmd::set_on_hold(&self.sessions(), session_id.clone(), sessions_cmd::HoldChange::Release).await?;
             let store = transcripts()?;
             let record = store.load_record(&session_id)?;
             let Some(resume) = record.agent_session_id.clone() else { return Ok(()) };

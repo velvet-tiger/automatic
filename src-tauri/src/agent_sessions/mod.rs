@@ -46,6 +46,7 @@ pub mod events;
 pub mod extra_mcp;
 pub(crate) mod guarded_git;
 pub mod handover;
+pub mod hold;
 pub mod instructions;
 pub mod jsonl;
 pub mod launch;
