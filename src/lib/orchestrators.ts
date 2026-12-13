@@ -20,8 +20,8 @@ export type OrchestratorPreset = "triage" | "dispatcher" | "reviewer" | "mergeQu
 export interface OrchestratorPolicy {
   /** `maxWeeklyPlanPercent`: starts stop once the plan's weekly limit is this used. Null: no such limit. */
   limits: {
+    /** Workers it started that may work at once. Idle workers do not count. */
     maxLiveWorkers: number;
-    maxStartsPerHour: number;
     maxWeeklyPlanPercent?: number | null;
     /** Messages it may send other orchestrators in any hour. At least 1. */
     maxMessagesPerHour: number;
@@ -297,7 +297,8 @@ export function actionText(action: NonNullable<Approval["action"]>): string {
 const RULE_WORDS: Record<string, string> = {
   "start_session.allow": "it may not start sessions",
   "start_session.projects": "it may not start sessions in that project",
-  "limits.max_live_workers": "too many of its sessions are running",
+  "limits.max_live_workers": "too many of its sessions are working",
+  // Retired. Kept so refusals already in activity logs still read plainly.
   "limits.max_starts_per_hour": "it started too many sessions this hour",
   "limits.max_weekly_plan_percent": "the plan's weekly limit is nearly used",
   "answer_question.allow": "it may not answer questions",

@@ -11,7 +11,7 @@ const base = {
   model: null,
   effort: null,
   policy: {
-    limits: { maxLiveWorkers: 4, maxStartsPerHour: 6, maxMessagesPerHour: 20 },
+    limits: { maxLiveWorkers: 4, maxMessagesPerHour: 20 },
     startSession: { allow: false, projects: [] },
     answerQuestion: { allow: true },
     sendMessage: { allow: false },
@@ -71,7 +71,7 @@ describe("plainText", () => {
   });
 
   it("turns rule paths into words and leaves out hashes and paths", () => {
-    expect(plainText("refused by limits.max_live_workers")).toBe("Refused: too many of its sessions are running");
+    expect(plainText("refused by limits.max_live_workers")).toBe("Refused: too many of its sessions are working");
     expect(plainText("Refused by policy rule `merge.allow`: This orchestrator may not merge.")).toBe(
       "Refused (merging is not allowed): This orchestrator may not merge.",
     );

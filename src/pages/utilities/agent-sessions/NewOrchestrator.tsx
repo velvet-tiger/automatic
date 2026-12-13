@@ -206,7 +206,7 @@ export default function NewOrchestrator({
   // Every other orchestrator, which this one may be allowed to message.
   const messageOptions = orchestrators.filter((o) => o.id !== initial?.id).map((o) => ({ id: o.id, name: o.name }));
 
-  const setLimit = (key: "maxLiveWorkers" | "maxStartsPerHour" | "maxMessagesPerHour", raw: string) => {
+  const setLimit = (key: "maxLiveWorkers" | "maxMessagesPerHour", raw: string) => {
     const value = Math.max(1, Math.min(99, Number.parseInt(raw, 10) || 1));
     setPolicy((p) => (p ? { ...p, limits: { ...p.limits, [key]: value } } : p));
   };
@@ -441,14 +441,9 @@ export default function NewOrchestrator({
               </div>
               <div className="flex flex-wrap gap-4 pt-1 text-[12px] text-text-muted">
                 <NumberField
-                  label="Sessions running at once, at most"
+                  label="Sessions working at once, at most"
                   value={policy.limits.maxLiveWorkers}
                   onChange={(v) => setLimit("maxLiveWorkers", v)}
-                />
-                <NumberField
-                  label="Sessions started per hour, at most"
-                  value={policy.limits.maxStartsPerHour}
-                  onChange={(v) => setLimit("maxStartsPerHour", v)}
                 />
               </div>
             </div>

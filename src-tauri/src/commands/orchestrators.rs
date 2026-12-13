@@ -181,10 +181,12 @@ impl SessionControl for AppControl {
             .filter(|r| r.orchestrator_run.is_none())
             .map(|r| {
                 let project = keys.entry(r.project.clone()).or_insert_with(|| record_project_key(&r.project)).clone();
-                let activity = live.get(&r.id).map(|a| a.state);
+                let live = live.get(&r.id);
+                let activity = live.map(|a| a.state);
                 WorkerInfo {
                     running: activity.is_some(),
                     activity,
+                    background_tasks: live.map_or(0, |a| a.background_tasks),
                     project,
                     title: r.title,
                     agent: r.agent,

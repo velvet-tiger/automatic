@@ -45,6 +45,9 @@ pub struct WorkerInfo {
     pub running: bool,
     /// What a running session is doing. `None` when it is not running.
     pub activity: Option<SessionActivity>,
+    /// Background tasks, other than subagents, that it has open. The agent
+    /// starts a turn by itself when one ends.
+    pub background_tasks: usize,
     pub on_hold: bool,
     pub archived: bool,
     /// The orchestrator that started it, if one did.
@@ -61,6 +64,20 @@ pub struct WorkerInfo {
     /// The orchestrator that put it on hold. `None` when it is not held, or
     /// the user held it.
     pub held_by: Option<String>,
+}
+
+impl WorkerInfo {
+    /// Whether it uses one of its orchestrator's `max_live_workers` slots:
+    /// it is working, waiting on a question or approval, or waiting on a
+    /// background task that will start a turn when it ends. An idle worker,
+    /// which waits only for a message, holds none.
+    pub fn holds_slot(&self) -> bool {
+        match self.activity {
+            Some(SessionActivity::Working | SessionActivity::Question | SessionActivity::NeedsApproval) => true,
+            Some(SessionActivity::Waiting) => self.background_tasks > 0,
+            None => false,
+        }
+    }
 }
 
 /// Where a worker's work is in git.

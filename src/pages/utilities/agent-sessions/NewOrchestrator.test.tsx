@@ -15,7 +15,7 @@ import { loadOrchestratorsEnabled, resetOrchestratorsEnabledForTests } from "../
 const ready: AgentSetup = { agent: "claude", label: "Claude Code", state: "ready", version: "1.0.0", message: null, fix: null };
 
 const policy = (custom: boolean) => ({
-  limits: { maxLiveWorkers: 4, maxStartsPerHour: 6, maxMessagesPerHour: 20 },
+  limits: { maxLiveWorkers: 4, maxMessagesPerHour: 20 },
   startSession: { allow: custom, projects: [] },
   answerQuestion: { allow: true },
   sendMessage: { allow: custom },
@@ -238,14 +238,14 @@ describe("NewOrchestrator", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Group" }));
     fireEvent.click(await screen.findByRole("option", { name: "Team" }));
     fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Dispatcher" } });
-    fireEvent.change(screen.getByLabelText("Sessions running at once, at most"), { target: { value: "2" } });
+    fireEvent.change(screen.getByLabelText("Sessions working at once, at most"), { target: { value: "2" } });
     await clickCreate();
 
     await waitFor(() => expect(draftSent()).toBeTruthy());
     expect(draftSent()).toMatchObject({
       scope: { kind: "group", name: "Team" },
       preset: "custom",
-      policy: { limits: { maxLiveWorkers: 2, maxStartsPerHour: 6 }, startSession: { allow: true } },
+      policy: { limits: { maxLiveWorkers: 2 }, startSession: { allow: true } },
     });
   });
 
