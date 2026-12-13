@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 use super::choice::ModelChoice;
 use super::mode::PermissionMode;
@@ -179,12 +180,61 @@ pub fn check_version(kind: AgentKind, version_output: &str) -> Result<(u32, u32,
     Ok(version)
 }
 
-/// Run `program --version` and return what it printed. Blocks.
+/// How long a CLI check, such as `--version` or the sign-in status, may
+/// run. Every session start runs both; one that waits on the network or a
+/// keychain prompt must not hold the start, or an orchestrator's locks,
+/// for good.
+pub(crate) const CLI_CHECK_LIMIT: Duration = Duration::from_secs(30);
+/// How long to wait for stdout to close after the command exited. A
+/// process it left behind can hold the pipe open.
+const PIPE_GRACE: Duration = Duration::from_secs(2);
+/// The most stdout a check keeps.
+const CHECK_OUTPUT_BYTES: u64 = 1024 * 1024;
+
+/// Run `command`, built by [`crate::spawn_safe::safe_command_captured`]
+/// (stdout piped, its own session), for at most `limit`, and return its
+/// exit status and stdout. Past the limit it is killed with everything it
+/// started, and the call fails. Blocks.
+pub(crate) fn output_within(mut command: std::process::Command, limit: Duration, what: &str) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    let mut child = command.spawn().map_err(|e| format!("Could not run {}: {}", what, e))?;
+    let stdout = child.stdout.take();
+    let (sent, received) = std::sync::mpsc::channel();
+    // Read on another thread, so a full pipe cannot stall the command.
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        if let Some(stdout) = stdout {
+            let _ = stdout.take(CHECK_OUTPUT_BYTES).read_to_end(&mut out);
+        }
+        let _ = sent.send(out);
+    });
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| format!("Could not wait for {}: {}", what, e))? {
+            break status;
+        }
+        if started.elapsed() >= limit {
+            #[cfg(unix)]
+            crate::path_env::kill_process_group(&mut child);
+            #[cfg(not(unix))]
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            return Err(format!("{} did not answer within {} seconds", what, limit.as_secs()));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let stdout = received.recv_timeout(PIPE_GRACE).unwrap_or_default();
+    Ok(std::process::Output { status, stdout, stderr: Vec::new() })
+}
+
+/// Run `program --version` and return what it printed. Blocks, for at most
+/// [`CLI_CHECK_LIMIT`].
 pub fn read_version(program: &Path) -> Result<String, String> {
-    let output = crate::spawn_safe::safe_command_captured(program)
-        .arg("--version")
-        .output()
-        .map_err(|e| format!("Could not run '{}': {}", program.display(), e))?;
+    let mut command = crate::spawn_safe::safe_command_captured(program);
+    command.arg("--version");
+    let output = output_within(command, CLI_CHECK_LIMIT, &format!("'{} --version'", program.display()))?;
     if !output.status.success() {
         return Err(format!("'{} --version' failed", program.display()));
     }
@@ -240,6 +290,22 @@ pub fn terminate_group(_pid: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_check_past_its_limit_is_killed_and_fails() {
+        let started = Instant::now();
+        let mut slow = crate::spawn_safe::safe_command_captured("/bin/sh");
+        slow.args(["-c", "sleep 30"]);
+        let err = output_within(slow, Duration::from_millis(200), "the check").unwrap_err();
+        assert_eq!(err, "the check did not answer within 0 seconds");
+        assert!(started.elapsed() < Duration::from_secs(10), "it did not wait for the command");
+
+        let mut quick = crate::spawn_safe::safe_command_captured("/bin/sh");
+        quick.args(["-c", "echo ready; exit 3"]);
+        let output = output_within(quick, Duration::from_secs(10), "the check").unwrap();
+        assert_eq!((String::from_utf8_lossy(&output.stdout).as_ref(), output.status.code()), ("ready\n", Some(3)));
+    }
 
     #[test]
     fn claude_spec_routes_permissions_to_the_host_and_strips_api_keys() {
