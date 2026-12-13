@@ -974,7 +974,7 @@ mod tests {
     async fn started(control: FakeControl) -> Started {
         let f = fixture_with(control, Preset::Dispatcher);
         let engine = f.toolbox.engine();
-        let toolbox = Arc::new(f.toolbox);
+        let toolbox = Arc::clone(&f.toolbox);
         let endpoint = Endpoint::start(Arc::clone(&toolbox), Arc::new(Grants::default())).await.unwrap();
         let (inputs, heard) = mpsc::unbounded_channel();
         let running = Arc::new(Running {

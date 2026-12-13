@@ -292,7 +292,7 @@ mod tests {
     async fn the_endpoint_refuses_bad_tokens_and_hosts_and_serves_a_live_token() {
         let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Triage);
         let grants = Arc::new(Grants::default());
-        let endpoint = Endpoint::start(Arc::new(f.toolbox), Arc::clone(&grants)).await.unwrap();
+        let endpoint = Endpoint::start(f.toolbox, Arc::clone(&grants)).await.unwrap();
         let addr = endpoint.url().trim_start_matches("http://").trim_end_matches("/mcp").to_string();
         assert!(endpoint.url().starts_with("http://127.0.0.1:"));
         let token = grants.issue(grant());

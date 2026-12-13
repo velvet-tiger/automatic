@@ -16,7 +16,9 @@
 //! - `orch_resolve`: removing an item that is gone does nothing.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rmcp::handler::server::tool::{Extension, ToolRouter};
 use rmcp::handler::server::wrapper::Parameters;
@@ -33,9 +35,10 @@ use crate::agent_sessions::hold::{continue_prompt, HoldReason};
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::AgentKind;
 
+use super::checks::CHECK_LIMIT;
 use super::control::{ScopeProject, SessionControl, WorkerInfo, WorkerStart};
 use super::endpoint::Grant;
-use super::ledger::{Decision, LedgerStore, NoteAuthor, PendingAction, Stage, WorkItem};
+use super::ledger::{Decision, LedgerStore, NoteAuthor, PendingAction, Stage, ToolTimeout, WorkItem};
 use super::policy::{self, Recipient, Refusal, StartLoad};
 use super::engine::{Checked, Engine, Outcome, Refused, StageMove};
 use super::record::{Orchestrator, OrchestratorStore};
@@ -225,7 +228,7 @@ fn why_not_send(control: &dyn SessionControl, sender: &Orchestrator, worker: &Wo
 /// reads in order; if the message then fails, a notice says so.
 #[allow(clippy::too_many_arguments)]
 pub async fn deliver(
-    control: &dyn SessionControl,
+    control: &Arc<dyn SessionControl>,
     records: &OrchestratorStore,
     ledgers: &LedgerStore,
     outcome: Outcome,
@@ -238,12 +241,21 @@ pub async fn deliver(
         let lock = locks.of(&message.orchestrator_id);
         let _acting = lock.read().await;
         let _slots = start_lock.lock().await;
-        let workers = control.workers();
-        let worker = workers.as_ref().ok().and_then(|ws| ws.iter().find(|w| w.id == message.session_id));
-        let why_not = match (worker, records.load(&message.orchestrator_id)) {
-            (None, _) => Some("the session no longer exists".to_string()),
-            (_, Err(e)) => Some(e),
-            (Some(worker), Ok(sender)) => why_not_send(control, &sender, worker, workers.as_deref().unwrap_or_default()),
+        // Read off the async runtime: every session record, and the sender's.
+        let (reader, records_copy, sender_id) = (Arc::clone(control), records.clone(), message.orchestrator_id.clone());
+        let read = tokio::task::spawn_blocking(move || (reader.workers(), records_copy.load(&sender_id)))
+            .await
+            .map_err(|e| format!("Reading the sessions stopped before it finished: {}", e));
+        let why_not = match read {
+            Err(e) => Some(e),
+            Ok((workers, sender)) => {
+                let worker = workers.as_ref().ok().and_then(|ws| ws.iter().find(|w| w.id == message.session_id));
+                match (worker, sender) {
+                    (None, _) => Some("the session no longer exists".to_string()),
+                    (_, Err(e)) => Some(e),
+                    (Some(worker), Ok(sender)) => why_not_send(control.as_ref(), &sender, worker, workers.as_deref().unwrap_or_default()),
+                }
+            }
         };
         let failed = match why_not {
             Some(reason) => Some(reason),
@@ -383,7 +395,7 @@ impl Toolbox {
         self.refresh_stage(&worker.id).await;
         let Some(text) = worker.held_with.as_ref().and_then(continue_prompt) else { return Ok(()) };
         let _slots = self.start_lock.lock().await;
-        let workers = match self.control.workers() {
+        let workers = match self.workers_off_thread().await {
             Ok(workers) => workers,
             Err(e) => {
                 eprintln!("[automatic] could not tell whether session {} resumed after its hold: {}", worker.id, e);
@@ -443,8 +455,26 @@ impl Toolbox {
     /// Send the engine's messages and stage moves, as [`deliver`] does,
     /// with this toolbox's locks. Call it with no pause lock held.
     pub(crate) async fn deliver(&self, outcome: Outcome) {
-        let (control, on_change) = (self.control.as_ref(), self.on_change.as_ref());
+        let (control, on_change) = (&self.control, self.on_change.as_ref());
         deliver(control, &self.records, &self.ledgers, outcome, &self.stage_sink, on_change, &self.pause_locks, &self.start_lock).await;
+    }
+
+    /// Every worker, read off the async runtime: it reads every saved
+    /// session record.
+    async fn workers_off_thread(&self) -> Result<Vec<WorkerInfo>, String> {
+        let control = Arc::clone(&self.control);
+        tokio::task::spawn_blocking(move || control.workers())
+            .await
+            .map_err(|e| format!("Reading the sessions stopped before it finished: {}", e))?
+    }
+
+    /// Orchestrator `id`'s ledger, read off the async runtime under the
+    /// ledger lock.
+    async fn ledger_off_thread(&self, id: &str) -> Result<super::ledger::Ledger, String> {
+        let (ledgers, id) = (self.ledgers.clone(), id.to_string());
+        tokio::task::spawn_blocking(move || ledgers.read(&id))
+            .await
+            .map_err(|e| format!("Reading the ledger stopped before it finished: {}", e))?
     }
 
     /// Run blocking engine work off the async runtime.
@@ -652,6 +682,15 @@ impl Toolbox {
 
     fn now(&self) -> String {
         (self.clock)().to_rfc3339()
+    }
+
+    /// Record that `tool` ran past `limit` for orchestrator `id`: the
+    /// ledger's last timeout, for its "Tools:" line, and a decision. Blocks.
+    pub fn record_timeout(&self, id: &str, tool: &str, limit: Duration) -> Result<(), String> {
+        let at = self.now();
+        let timeout = ToolTimeout { tool: tool.to_string(), at: at.clone(), limit_secs: limit.as_secs() };
+        let outcome = format!("timed out after {}s; it may still finish", limit.as_secs());
+        self.decide(id, tool, None, "the call ran past its time limit", &outcome, |l| l.last_tool_timeout = Some(timeout))
     }
 
     fn scope(&self, grant: &Grant) -> Result<CallScope, String> {
@@ -864,8 +903,8 @@ impl Toolbox {
             None => None,
         };
         let _held = self.start_lock.lock().await;
-        let workers = self.control.workers()?;
-        let ledger = self.ledgers.read(&scope.orchestrator.id)?;
+        let workers = self.workers_off_thread().await?;
+        let ledger = self.ledger_off_thread(&scope.orchestrator.id).await?;
         let plan = match self.plan_start(&scope, &params, prompt, review, &workers, &ledger, true) {
             Ok(Planned::Existing(id)) => {
                 self.decide(&scope.orchestrator.id, "orch_start_session", Some(&id), &params.reason, "returned the existing worker", |_| {})?;
@@ -918,7 +957,7 @@ impl Toolbox {
             Err(refusal) => return Err(self.refuse(&scope, TOOL, Some(&author), &params.reason, refusal)),
         };
         let _held = self.start_lock.lock().await;
-        let workers = self.control.workers()?;
+        let workers = self.workers_off_thread().await?;
         // Read again under the start lock: the review may have started a
         // turn since.
         if workers.iter().any(|w| w.id == old.id && w.activity == Some(SessionActivity::Working)) {
@@ -926,7 +965,7 @@ impl Toolbox {
         }
         // The old review is about to go, so it holds no slot in the checks.
         let others: Vec<WorkerInfo> = workers.into_iter().filter(|w| w.id != old.id).collect();
-        let ledger = self.ledgers.read(&scope.orchestrator.id)?;
+        let ledger = self.ledger_off_thread(&scope.orchestrator.id).await?;
         let start = StartSessionParams {
             project: old.project.clone(),
             prompt: context.clone(),
@@ -1098,8 +1137,10 @@ impl Toolbox {
                 return Err(format!("Could not start the session: {}", e));
             }
         };
-        if let Some((author, head)) = &plan.reviews {
-            self.engine.expect_review(author, &session_id, head)?;
+        if let Some((author, head)) = plan.reviews.clone() {
+            // Off the async runtime: it takes the work store's lock.
+            let reviewer = session_id.clone();
+            self.blocking(move |engine| engine.expect_review(&author, &reviewer, &head)).await??;
         }
         let stamp = (self.clock)().to_rfc3339();
         let item = WorkItem {
@@ -1128,7 +1169,7 @@ impl Toolbox {
         let client_id = short_text("client_id", &params.client_id)?;
         let worker = self.worker(&scope, &params.session_id)?;
         let id = &scope.orchestrator.id;
-        if self.ledgers.read(id)?.client_id_seen(client_id) {
+        if self.ledger_off_thread(id).await?.client_id_seen(client_id) {
             return Ok(format!("Message {} was already sent. Nothing was sent again.", client_id));
         }
         if worker.reviews.is_some() {
@@ -1146,7 +1187,7 @@ impl Toolbox {
         // working, so it needs a free slot; one that holds a slot already
         // adds nothing.
         let _held = self.start_lock.lock().await;
-        let workers = self.control.workers()?;
+        let workers = self.workers_off_thread().await?;
         let current = workers.iter().find(|w| w.id == worker.id);
         let busy = current.is_some_and(WorkerInfo::holds_slot);
         if !busy {
@@ -1967,12 +2008,62 @@ pub struct ResolveParams {
 
 // ── The MCP handler ─────────────────────────────────────────────────────
 
+/// How long each tool call may take before the run hears that it timed
+/// out. A call that times out keeps running and may still finish; the run
+/// is told to check before it tries again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolLimits {
+    /// Every tool not named below.
+    pub default: Duration,
+    /// `orch_start_session` and `orch_restart_review`: a review brief reads
+    /// git, and a start launches the CLI and waits for it to take its brief.
+    pub start: Duration,
+    /// `orch_run_checks`: the check command may run for [`CHECK_LIMIT`].
+    pub checks: Duration,
+    /// `orch_merge`: git, and the next item's checks after the merge.
+    pub merge: Duration,
+}
+
+impl Default for ToolLimits {
+    fn default() -> Self {
+        Self {
+            default: Duration::from_secs(60),
+            start: Duration::from_secs(5 * 60),
+            checks: CHECK_LIMIT + Duration::from_secs(5 * 60),
+            merge: CHECK_LIMIT + Duration::from_secs(10 * 60),
+        }
+    }
+}
+
+impl ToolLimits {
+    /// The limit for `tool`.
+    pub fn of(&self, tool: &str) -> Duration {
+        match tool {
+            "orch_start_session" | "orch_restart_review" => self.start,
+            "orch_run_checks" => self.checks,
+            "orch_merge" => self.merge,
+            _ => self.default,
+        }
+    }
+}
+
+/// What a run reads when `tool` ran past `limit`.
+pub fn timeout_text(tool: &str, limit: Duration) -> String {
+    format!(
+        "{} timed out after {}s. It may still finish; check orch_list_sessions before retrying.",
+        tool,
+        limit.as_secs()
+    )
+}
+
 /// The rmcp handler the endpoint serves. Each tool reads the [`Grant`] the
-/// endpoint put on the HTTP request and calls [`Toolbox`].
+/// endpoint put on the HTTP request and calls [`Toolbox`], under the tool's
+/// time limit (see [`ToolLimits`]).
 #[derive(Clone)]
 pub struct OrchestratorMcp {
     tool_router: ToolRouter<Self>,
     toolbox: Arc<Toolbox>,
+    limits: ToolLimits,
 }
 
 fn reply(result: Result<String, String>) -> Result<CallToolResult, McpError> {
@@ -1982,16 +2073,18 @@ fn reply(result: Result<String, String>) -> Result<CallToolResult, McpError> {
     })
 }
 
-/// Run a tool that reads files or git off the async runtime.
-async fn blocking(
+/// A tool that reads files or git, as a call that runs off the async
+/// runtime.
+fn off_thread(
     toolbox: &Arc<Toolbox>,
     call: impl FnOnce(&Toolbox) -> Result<String, String> + Send + 'static,
-) -> Result<CallToolResult, McpError> {
+) -> impl Future<Output = Result<String, String>> + Send + 'static {
     let toolbox = Arc::clone(toolbox);
-    let result = tokio::task::spawn_blocking(move || call(&toolbox))
-        .await
-        .unwrap_or_else(|e| Err(format!("The tool stopped before it finished: {}", e)));
-    reply(result)
+    async move {
+        tokio::task::spawn_blocking(move || call(&toolbox))
+            .await
+            .unwrap_or_else(|e| Err(format!("The tool stopped before it finished: {}", e)))
+    }
 }
 
 /// The grant the endpoint attached. Missing only if the handler is served
@@ -2007,13 +2100,52 @@ fn grant_of(parts: &http::request::Parts) -> Result<Grant, McpError> {
 #[tool_router]
 impl OrchestratorMcp {
     pub fn new(toolbox: Arc<Toolbox>) -> Self {
-        Self { tool_router: Self::tool_router(), toolbox }
+        Self::with_limits(toolbox, ToolLimits::default())
+    }
+
+    /// The handler with tool time limits `limits`.
+    pub fn with_limits(toolbox: Arc<Toolbox>, limits: ToolLimits) -> Self {
+        Self { tool_router: Self::tool_router(), toolbox, limits }
+    }
+
+    /// Run `call`, tool `tool` for `grant`, as a task of its own, and
+    /// answer with what it returned, or with a timeout once the tool's
+    /// limit passes. The task is not stopped, since stopping it part-way
+    /// could leave a hold or a start half done; it may still finish. Run as
+    /// its own task, the limit fires even when the call blocks a thread.
+    /// A timeout is recorded in the orchestrator's ledger, for its "Tools:"
+    /// line and its decision log.
+    async fn limited(
+        &self,
+        grant: &Grant,
+        tool: &'static str,
+        call: impl Future<Output = Result<String, String>> + Send + 'static,
+    ) -> Result<CallToolResult, McpError> {
+        let limit = self.limits.of(tool);
+        let result = match tokio::time::timeout(limit, tokio::spawn(call)).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(e)) => Err(format!("The tool stopped before it finished: {}", e)),
+            Err(_) => {
+                let toolbox = Arc::clone(&self.toolbox);
+                let id = grant.orchestrator_id.clone();
+                let recorded = tokio::task::spawn_blocking(move || toolbox.record_timeout(&id, tool, limit))
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r);
+                if let Err(e) = recorded {
+                    eprintln!("[automatic] could not record that {} timed out for orchestrator {}: {}", tool, grant.orchestrator_id, e);
+                }
+                Err(timeout_text(tool, limit))
+            }
+        };
+        reply(result)
     }
 
     #[tool(name = "orch_ledger", description = "Read this orchestrator's ledger: work in flight, items waiting on the user, notes and recent decisions. Start every run with it.")]
     async fn orch_ledger(&self, Extension(parts): Extension<http::request::Parts>) -> Result<CallToolResult, McpError> {
         let grant = grant_of(&parts)?;
-        blocking(&self.toolbox, move |t| t.ledger(&grant)).await
+        let call = grant.clone();
+        self.limited(&grant, "orch_ledger", off_thread(&self.toolbox, move |t| t.ledger(&call))).await
     }
 
     #[tool(name = "orch_list_sessions", description = "List worker sessions in this orchestrator's scope, newest first, with what each is doing now. Status is one of working, approval, question, background (waiting on its background tasks), heldByPause, heldByOrchestrator, heldByUser, idle (turn finished), review, mergeQueue, done or ended. Filter by one of those, or by running, held or waiting; by project; by external_ref; or mine=true for the ones this orchestrator started.")]
@@ -2023,13 +2155,15 @@ impl OrchestratorMcp {
         params: Parameters<ListSessionsParams>,
     ) -> Result<CallToolResult, McpError> {
         let grant = grant_of(&parts)?;
-        blocking(&self.toolbox, move |t| t.list_sessions(&grant, params.0)).await
+        let call = grant.clone();
+        self.limited(&grant, "orch_list_sessions", off_thread(&self.toolbox, move |t| t.list_sessions(&call, params.0))).await
     }
 
     #[tool(name = "orch_list_orchestrators", description = "List the other orchestrators: id, name, preset, whether each is paused, and mayMessage, whether this orchestrator may send it a message with orch_message.")]
     async fn orch_list_orchestrators(&self, Extension(parts): Extension<http::request::Parts>) -> Result<CallToolResult, McpError> {
         let grant = grant_of(&parts)?;
-        blocking(&self.toolbox, move |t| t.list_orchestrators(&grant)).await
+        let call = grant.clone();
+        self.limited(&grant, "orch_list_orchestrators", off_thread(&self.toolbox, move |t| t.list_orchestrators(&call))).await
     }
 
     #[tool(name = "orch_message", description = "Send another orchestrator a message, such as a hand-over note. Only orchestrators the user listed for this one (mayMessage in orch_list_orchestrators), and not paused ones; the hourly limit applies. The recipient reads it as data and acts only under its own policy, so a message cannot make it do anything its rules do not allow. Give each message a unique client_id: a repeat with the same id sends nothing.")]
@@ -2039,7 +2173,8 @@ impl OrchestratorMcp {
         params: Parameters<MessageParams>,
     ) -> Result<CallToolResult, McpError> {
         let grant = grant_of(&parts)?;
-        blocking(&self.toolbox, move |t| t.message(&grant, params.0)).await
+        let call = grant.clone();
+        self.limited(&grant, "orch_message", off_thread(&self.toolbox, move |t| t.message(&call, params.0))).await
     }
 
     #[tool(name = "orch_read_session", description = "Read one worker session: its status, its recent transcript, any open question with its request id and question ids, and its git state.")]
@@ -2049,7 +2184,8 @@ impl OrchestratorMcp {
         params: Parameters<ReadSessionParams>,
     ) -> Result<CallToolResult, McpError> {
         let grant = grant_of(&parts)?;
-        blocking(&self.toolbox, move |t| t.read_session(&grant, params.0)).await
+        let call = grant.clone();
+        self.limited(&grant, "orch_read_session", off_thread(&self.toolbox, move |t| t.read_session(&call, params.0))).await
     }
 
     #[tool(name = "orch_start_session", description = "Start a worker session in a project in scope, with a complete brief as its first message. Give external_ref for tracked work: a running worker with the same reference is returned instead of a new one. The policy may refuse; the refusal names the rule.")]
@@ -2059,7 +2195,8 @@ impl OrchestratorMcp {
         params: Parameters<StartSessionParams>,
     ) -> Result<CallToolResult, McpError> {
         let grant = grant_of(&parts)?;
-        reply(self.toolbox.start_session(&grant, params.0).await)
+        let (toolbox, call) = (Arc::clone(&self.toolbox), grant.clone());
+        self.limited(&grant, "orch_start_session", async move { toolbox.start_session(&call, params.0).await }).await
     }
 
     #[tool(name = "orch_restart_review", description = "Replace a review worker this orchestrator started, such as one that stalled or reviewed an older head: Automatic archives it and starts a new review of the same work at its current head, with the same external_ref. Automatic writes the new brief, with your reason as context. Refused while the review is working. The start rules and the live worker limit apply, as for orch_start_session.")]
@@ -2069,7 +2206,8 @@ impl OrchestratorMcp {
         params: Parameters<RestartReviewParams>,
     ) -> Result<CallToolResult, McpError> {
         let grant = grant_of(&parts)?;
-        reply(self.toolbox.restart_review(&grant, params.0).await)
+        let (toolbox, call) = (Arc::clone(&self.toolbox), grant.clone());
+        self.limited(&grant, "orch_restart_review", async move { toolbox.restart_review(&call, params.0).await }).await
     }
 
     #[tool(name = "orch_send", description = "Send a message to a running worker, steering it if it is mid-turn. Give each message a unique client_id: a repeat with the same id sends nothing.")]
@@ -2079,7 +2217,8 @@ impl OrchestratorMcp {
         params: Parameters<SendParams>,
     ) -> Result<CallToolResult, McpError> {
         let grant = grant_of(&parts)?;
-        reply(self.toolbox.send(&grant, params.0).await)
+        let (toolbox, call) = (Arc::clone(&self.toolbox), grant.clone());
+        self.limited(&grant, "orch_send", async move { toolbox.send(&call, params.0).await }).await
     }
 
     #[tool(name = "orch_answer", description = "Answer a worker's open question. answers maps each question id to the chosen option labels or typed text. Refused if the question was already answered; the refusal says who answered it.")]
@@ -2089,7 +2228,8 @@ impl OrchestratorMcp {
         params: Parameters<AnswerParams>,
     ) -> Result<CallToolResult, McpError> {
         let grant = grant_of(&parts)?;
-        blocking(&self.toolbox, move |t| t.answer(&grant, params.0)).await
+        let call = grant.clone();
+        self.limited(&grant, "orch_answer", off_thread(&self.toolbox, move |t| t.answer(&call, params.0))).await
     }
 
     #[tool(name = "orch_session_diff", description = "Read the change a worker's branch makes against the branch it merges into: a file summary, then the diff, cut at max_bytes.")]
@@ -2099,7 +2239,8 @@ impl OrchestratorMcp {
         params: Parameters<DiffParams>,
     ) -> Result<CallToolResult, McpError> {
         let grant = grant_of(&parts)?;
-        reply(self.toolbox.session_diff(&grant, params.0).await)
+        let (toolbox, call) = (Arc::clone(&self.toolbox), grant.clone());
+        self.limited(&grant, "orch_session_diff", async move { toolbox.session_diff(&call, params.0).await }).await
     }
 
     #[tool(name = "orch_run_checks", description = "Run the project's check command, set by the user, in a worker's worktree. Unless the user allowed checks without asking, this puts the run in their Waiting on you list to approve. Records whether checks passed on the branch's current head. Can take minutes.")]
@@ -2109,7 +2250,8 @@ impl OrchestratorMcp {
         params: Parameters<ChecksParams>,
     ) -> Result<CallToolResult, McpError> {
         let grant = grant_of(&parts)?;
-        reply(self.toolbox.run_checks(&grant, params.0).await)
+        let (toolbox, call) = (Arc::clone(&self.toolbox), grant.clone());
+        self.limited(&grant, "orch_run_checks", async move { toolbox.run_checks(&call, params.0).await }).await
     }
 
     #[tool(name = "orch_merge", description = "Merge a worker's branch into its target in the project's main checkout. Automatic checks the policy, an approved review and passing checks on the current head, conflicts, and a clean main checkout first. Never pushes. A conflict is sent back to the author. \"Already merged\" is a success.")]
@@ -2119,7 +2261,8 @@ impl OrchestratorMcp {
         params: Parameters<MergeParams>,
     ) -> Result<CallToolResult, McpError> {
         let grant = grant_of(&parts)?;
-        reply(self.toolbox.merge(&grant, params.0).await)
+        let (toolbox, call) = (Arc::clone(&self.toolbox), grant.clone());
+        self.limited(&grant, "orch_merge", async move { toolbox.merge(&call, params.0).await }).await
     }
 
     #[tool(name = "orch_hold", description = "Put a worker this orchestrator started (or was handed) on hold, ending its CLI. A turn it was working on stops, and open approvals and questions are withdrawn; orch_resume tells it to carry on. A worker with background tasks running (such as a shell command) is refused unless force is true, since the hold ends them. Holding a held worker does nothing.")]
@@ -2129,7 +2272,8 @@ impl OrchestratorMcp {
         params: Parameters<HoldParams>,
     ) -> Result<CallToolResult, McpError> {
         let grant = grant_of(&parts)?;
-        reply(self.toolbox.hold(&grant, params.0).await)
+        let (toolbox, call) = (Arc::clone(&self.toolbox), grant.clone());
+        self.limited(&grant, "orch_hold", async move { toolbox.hold(&call, params.0).await }).await
     }
 
     #[tool(name = "orch_resume", description = "Take a held worker this orchestrator started (or was handed) off hold and resume it. If the hold cut off a turn, an open question or approval, or background tasks, Automatic tells the worker to carry on and rerun them. A worker that is not held is left as it is.")]
@@ -2139,7 +2283,8 @@ impl OrchestratorMcp {
         params: Parameters<StateParams>,
     ) -> Result<CallToolResult, McpError> {
         let grant = grant_of(&parts)?;
-        reply(self.toolbox.set_state(&grant, params.0, StateChange::Resume).await)
+        let (toolbox, call) = (Arc::clone(&self.toolbox), grant.clone());
+        self.limited(&grant, "orch_resume", async move { toolbox.set_state(&call, params.0, StateChange::Resume).await }).await
     }
 
     #[tool(name = "orch_archive", description = "Archive a finished worker this orchestrator started (or was handed), ending its CLI. Its transcript is kept. Archiving an archived worker does nothing.")]
@@ -2149,7 +2294,8 @@ impl OrchestratorMcp {
         params: Parameters<StateParams>,
     ) -> Result<CallToolResult, McpError> {
         let grant = grant_of(&parts)?;
-        reply(self.toolbox.set_state(&grant, params.0, StateChange::Archive).await)
+        let (toolbox, call) = (Arc::clone(&self.toolbox), grant.clone());
+        self.limited(&grant, "orch_archive", async move { toolbox.set_state(&call, params.0, StateChange::Archive).await }).await
     }
 
     #[tool(name = "orch_note", description = "Keep a lasting fact in the ledger under a key, so later runs know it: a user preference, a repo quirk or a lesson learned. Do not use it for work status, plans, limits or permissions; the ledger and the policy already hold those. One topic per note, with no times or dates, since Automatic records them. Writing a key again replaces the note. Leave text out to remove it. Notes the user wrote cannot be changed or removed; use orch_escalate to suggest a change. The ledger holds at most 24 notes.")]
@@ -2159,7 +2305,8 @@ impl OrchestratorMcp {
         params: Parameters<NoteParams>,
     ) -> Result<CallToolResult, McpError> {
         let grant = grant_of(&parts)?;
-        blocking(&self.toolbox, move |t| t.note(&grant, params.0)).await
+        let call = grant.clone();
+        self.limited(&grant, "orch_note", off_thread(&self.toolbox, move |t| t.note(&call, params.0))).await
     }
 
     #[tool(name = "orch_escalate", description = "Put an item in the user's Waiting on you list, for anything the user must decide. Write the summary as the question the user must answer, and pass the choices as options when there is a fixed set. Keyed by subject: a repeat updates the item. A pick of one of the options removes the item. Call orch_resolve once you have acted on an answer the user sent as a message.")]
@@ -2169,7 +2316,8 @@ impl OrchestratorMcp {
         params: Parameters<EscalateParams>,
     ) -> Result<CallToolResult, McpError> {
         let grant = grant_of(&parts)?;
-        blocking(&self.toolbox, move |t| t.escalate(&grant, params.0)).await
+        let call = grant.clone();
+        self.limited(&grant, "orch_escalate", off_thread(&self.toolbox, move |t| t.escalate(&call, params.0))).await
     }
 
     #[tool(name = "orch_resolve", description = "Remove an item this orchestrator put in the user's Waiting on you list, once you have acted on an answer the user sent as a message. A pick of one of the options removes the item already. Name it by the subject you escalated it with. Removing an item that is gone does nothing.")]
@@ -2179,7 +2327,8 @@ impl OrchestratorMcp {
         params: Parameters<ResolveParams>,
     ) -> Result<CallToolResult, McpError> {
         let grant = grant_of(&parts)?;
-        blocking(&self.toolbox, move |t| t.resolve(&grant, params.0)).await
+        let call = grant.clone();
+        self.limited(&grant, "orch_resolve", off_thread(&self.toolbox, move |t| t.resolve(&call, params.0))).await
     }
 }
 
@@ -2436,7 +2585,7 @@ pub(crate) mod tests {
         pub control: Arc<FakeControl>,
         pub records: OrchestratorStore,
         pub ledgers: LedgerStore,
-        pub toolbox: Toolbox,
+        pub toolbox: Arc<Toolbox>,
         pub grant: Grant,
         /// Messages the toolbox passed on for other orchestrators.
         pub messages: Arc<Mutex<Vec<PeerMessage>>>,
@@ -2466,7 +2615,7 @@ pub(crate) mod tests {
         let messages: Arc<Mutex<Vec<PeerMessage>>> = Arc::default();
         let heard = Arc::clone(&messages);
         let sink: MessageSink = Arc::new(move |m| heard.lock().unwrap().push(m));
-        let toolbox = Toolbox::new(control.clone(), records.clone(), ledgers.clone(), work, clock, Arc::new(|_: &str| {}), Arc::new(|_| {}), sink);
+        let toolbox = Arc::new(Toolbox::new(control.clone(), records.clone(), ledgers.clone(), work, clock, Arc::new(|_: &str| {}), Arc::new(|_| {}), sink));
         let grant = Grant { orchestrator_id: ORCH.into(), run_id: "run-1".into() };
         Fixture { _dir: dir, control, records, ledgers, toolbox, grant, messages }
     }
@@ -3216,6 +3365,67 @@ pub(crate) mod tests {
 
     const AUTHOR_ID: &str = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
 
+    fn request_with(grant: &Grant) -> http::request::Parts {
+        let (mut parts, ()) = http::Request::new(()).into_parts();
+        parts.extensions.insert(grant.clone());
+        parts
+    }
+
+    fn reply_text(result: &CallToolResult) -> String {
+        serde_json::to_value(result).unwrap()["content"][0]["text"].as_str().unwrap_or_default().to_string()
+    }
+
+    #[test]
+    fn merge_checks_and_starts_get_longer_limits_than_other_tools() {
+        let limits = ToolLimits::default();
+        assert_eq!(limits.of("orch_note"), Duration::from_secs(60));
+        assert!(limits.of("orch_run_checks") > CHECK_LIMIT, "a check may run its whole limit");
+        assert!(limits.of("orch_merge") > limits.of("orch_run_checks"), "a merge can run the next item's checks");
+        assert!(limits.of("orch_start_session") > limits.default);
+        assert_eq!(limits.of("orch_restart_review"), limits.of("orch_start_session"));
+    }
+
+    #[tokio::test]
+    async fn a_tool_past_its_limit_answers_with_a_timeout_and_the_ledger_records_it() {
+        let f = fixture(Preset::Custom);
+        f.control.workers.lock().unwrap().push(my_worker("w1", "p"));
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *f.control.hold_gate.lock().unwrap() = Some(Arc::clone(&gate));
+        let limits = ToolLimits { default: Duration::from_millis(50), ..ToolLimits::default() };
+        let mcp = OrchestratorMcp::with_limits(Arc::clone(&f.toolbox), limits);
+        let params = HoldParams { session_id: "w1".into(), reason: "stop".into(), force: None };
+        let result = mcp.orch_hold(Extension(request_with(&f.grant)), Parameters(params)).await.unwrap();
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(
+            reply_text(&result),
+            "orch_hold timed out after 0s. It may still finish; check orch_list_sessions before retrying."
+        );
+        let ledger = f.ledgers.read(ORCH).unwrap();
+        assert_eq!(ledger.last_tool_timeout.as_ref().map(|t| t.tool.as_str()), Some("orch_hold"));
+        assert!(ledger.decisions.iter().any(|d| d.tool == "orch_hold" && d.outcome.starts_with("timed out")));
+        let rendered = reply_text(&mcp.orch_ledger(Extension(request_with(&f.grant))).await.unwrap());
+        assert!(rendered.contains("Tools: last timeout at 2026-12-12T12:00:00+00:00 in orch_hold"), "{}", rendered);
+
+        // The call was not stopped: once the hold goes through, it finishes.
+        gate.add_permits(1);
+        for _ in 0..100 {
+            if !f.control.held.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(f.control.held.lock().unwrap().as_slice(), ["w1".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_tool_within_its_limit_answers_as_before() {
+        let f = fixture(Preset::Custom);
+        let mcp = OrchestratorMcp::new(Arc::clone(&f.toolbox));
+        let result = mcp.orch_ledger(Extension(request_with(&f.grant))).await.unwrap();
+        assert_ne!(result.is_error, Some(true));
+        assert!(reply_text(&result).contains("Tools: ok"));
+    }
+
     fn state_params(session: &str) -> StateParams {
         StateParams { session_id: session.into(), reason: "r".into() }
     }
@@ -3610,18 +3820,19 @@ pub(crate) mod tests {
         let heard = Arc::clone(&changed);
         let on_change = move |id: &str| heard.lock().unwrap().push(id.to_string());
         let (locks, start_lock) = (PauseLocks::default(), tokio::sync::Mutex::new(()));
-        deliver(f.control.as_ref(), &f.records, &f.ledgers, message(), &sink, &on_change, &locks, &start_lock).await;
+        let control: Arc<dyn SessionControl> = f.control.clone();
+        deliver(&control, &f.records, &f.ledgers, message(), &sink, &on_change, &locks, &start_lock).await;
         assert!(f.control.sent.lock().unwrap().is_empty(), "Triage may not send messages");
         assert!(f.ledgers.read(ORCH).unwrap().approvals.iter().any(|a| a.key == "message: w1"));
         assert_eq!(*changed.lock().unwrap(), vec![ORCH.to_string()], "the open view hears the held message");
 
         f.records.update(ORCH, |o| o.policy.send_message.allow = true).unwrap();
         f.control.workers.lock().unwrap()[0].permission_mode = PermissionMode::AllowAll;
-        deliver(f.control.as_ref(), &f.records, &f.ledgers, message(), &sink, &on_change, &locks, &start_lock).await;
+        deliver(&control, &f.records, &f.ledgers, message(), &sink, &on_change, &locks, &start_lock).await;
         assert!(f.control.sent.lock().unwrap().is_empty(), "never into a session in Allow all");
 
         f.control.workers.lock().unwrap()[0].permission_mode = PermissionMode::Ask;
-        deliver(f.control.as_ref(), &f.records, &f.ledgers, message(), &sink, &on_change, &locks, &start_lock).await;
+        deliver(&control, &f.records, &f.ledgers, message(), &sink, &on_change, &locks, &start_lock).await;
         assert_eq!(f.control.sent.lock().unwrap().len(), 1);
     }
 

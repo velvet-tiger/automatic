@@ -971,16 +971,16 @@ impl Router {
             Some(state) => state.batch.take(),
             None => return,
         };
-        let ledger = match self.ledgers.read(&id) {
-            Ok(ledger) => ledger,
-            Err(e) => return self.start_failed(&id, events, &e, now),
-        };
-        let projects = match self.control.scope_projects(&orchestrator.scope) {
-            Ok(projects) => projects,
-            Err(e) => return self.start_failed(&id, events, &e, now),
-        };
-        let workers = match self.control.workers() {
-            Ok(workers) => workers,
+        // Read off the async task, which routes every orchestrator's events.
+        let (ledgers, control, read_id, scope) = (self.ledgers.clone(), Arc::clone(&self.control), id.clone(), orchestrator.scope.clone());
+        let read = tokio::task::spawn_blocking(move || {
+            Ok::<_, String>((ledgers.read(&read_id)?, control.scope_projects(&scope)?, control.workers()?))
+        })
+        .await
+        .map_err(|e| format!("Reading the orchestrator stopped before it finished: {}", e))
+        .and_then(|r| r);
+        let (ledger, projects, workers) = match read {
+            Ok(read) => read,
             Err(e) => return self.start_failed(&id, events, &e, now),
         };
         let run_id = uuid::Uuid::new_v4().to_string();

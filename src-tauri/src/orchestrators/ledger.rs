@@ -201,6 +201,16 @@ pub struct Stall {
     pub at: String,
 }
 
+/// The last tool call that ran past its time limit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolTimeout {
+    pub tool: String,
+    /// RFC 3339: when the limit passed.
+    pub at: String,
+    pub limit_secs: u64,
+}
+
 /// An orchestrator's state. Every field defaults, so a ledger from an
 /// older build still loads.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,6 +247,10 @@ pub struct Ledger {
     /// most [`STALLS_CAP`]. Left out of the file when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stalls: Vec<Stall>,
+    /// The last tool call that timed out, if any. Left out of the file
+    /// when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_tool_timeout: Option<ToolTimeout>,
 }
 
 impl Ledger {
@@ -490,10 +504,14 @@ impl Ledger {
 
     /// The ledger as text for the model: the orchestrator's `state` (see
     /// [`super::record::Orchestrator::state_text`]), the time `now` (RFC
-    /// 3339), the Work list `work` (see [`super::work_list::work_rows`]),
+    /// 3339), the tools' health (the last timeout, if any), the Work list `work` (see [`super::work_list::work_rows`]),
     /// items waiting on the user, notes and recent decisions.
     pub fn render(&self, now: &str, state: &str, work: &[WorkRow]) -> String {
-        let mut out = format!("State: {}\nNow: {}\n\n", row_text(state), now);
+        let tools = match &self.last_tool_timeout {
+            None => "ok".to_string(),
+            Some(t) => format!("last timeout at {} in {} (after {}s)", t.at, row_text(&t.tool), t.limit_secs),
+        };
+        let mut out = format!("State: {}\nNow: {}\nTools: {}\n\n", row_text(state), now, tools);
         out.push_str("### Work\n");
         if work.is_empty() {
             out.push_str("No workers in flight.\n");
@@ -862,6 +880,17 @@ mod tests {
             "### Stalled\n- session s1 [VEL-2] in project proj: Fix (idle with no finished work since 2026-12-12T10:00:00Z)\n\n"
         );
         assert!(Ledger::default().render("t", "running", &rows).contains("### Stalled\nNone.\n"));
+    }
+
+    #[test]
+    fn the_tools_line_says_ok_or_names_the_last_timeout() {
+        let mut ledger = Ledger::default();
+        assert!(ledger.render("2026-12-12T12:00:00Z", "running", &[]).contains("Now: 2026-12-12T12:00:00Z\nTools: ok\n\n"));
+        ledger.last_tool_timeout = Some(ToolTimeout { tool: "orch_merge".into(), at: "2026-12-12T11:00:00Z".into(), limit_secs: 1500 });
+        let text = ledger.render("2026-12-12T12:00:00Z", "running", &[]);
+        assert!(text.contains("\nTools: last timeout at 2026-12-12T11:00:00Z in orch_merge (after 1500s)\n"), "{}", text);
+        let old: Ledger = serde_json::from_str("{}").unwrap();
+        assert!(old.last_tool_timeout.is_none(), "an older ledger loads with no timeout");
     }
 
     #[test]
