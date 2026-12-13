@@ -89,6 +89,8 @@ export interface AgentSessionsState {
   scopeFilter: ReadonlySet<string> | null;
   /** Every orchestrator. The list pins those in view. */
   orchestrators: OrchestratorSummary[];
+  /** True once the orchestrators were read at least once. */
+  orchestratorsLoaded: boolean;
   refreshOrchestrators: () => Promise<void>;
   /** The open orchestrator's id, or null. While one is open, `feed` is its live run's. */
   orchestratorId: string | null;
@@ -141,6 +143,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
   const [loaded, setLoaded] = useState(false);
   const [draft, setDraft] = useState<SessionDraft | null>(null);
   const [orchestrators, setOrchestrators] = useState<OrchestratorSummary[]>([]);
+  const [orchestratorsLoaded, setOrchestratorsLoaded] = useState(false);
   const [orchestratorId, setOrchestratorId] = useState<string | null>(null);
   const [creatingOrchestrator, setCreatingOrchestrator] = useState(false);
   const [orchestratorItem, setOrchestratorItem] = useState<string | null>(null);
@@ -150,6 +153,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
   const refreshOrchestrators = useCallback(async () => {
     try {
       setOrchestrators(await listOrchestrators());
+      setOrchestratorsLoaded(true);
     } catch (e: unknown) {
       setError(`Could not list the orchestrators: ${String(e)}`);
     }
@@ -322,7 +326,8 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
   useEffect(() => {
     if (orchestratorId === null) return;
     if (!orchestratorKnown) {
-      // Still loading after a create, or deleted. A later refresh settles it.
+      // Gone from a list that has loaded: it was deleted, so it closes.
+      if (orchestratorsLoaded) showNew();
       return;
     }
     if (openRunId === openId.current) return;
@@ -332,7 +337,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
       openId.current = null;
       setFeed(null);
     }
-  }, [orchestratorId, openRunId, orchestratorKnown, loadFeed]);
+  }, [orchestratorId, openRunId, orchestratorKnown, orchestratorsLoaded, loadFeed, showNew]);
 
   // Another project opened: a session of a different project does not stay
   // open under it. A session not in the list yet (a list still loading, or
@@ -453,6 +458,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     projectFilter: project,
     scopeFilter: project === null ? scope : null,
     orchestrators,
+    orchestratorsLoaded,
     refreshOrchestrators,
     orchestratorId,
     openOrchestrator,

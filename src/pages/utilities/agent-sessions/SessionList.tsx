@@ -17,7 +17,7 @@ import {
 } from "../../../lib/agentSessions";
 import { useAgentSessions } from "./AgentSessionsProvider";
 import { FooterSelect } from "../../../components/FooterSelect";
-import { orchestratorNeeds, orchestratorsForView, type OrchestratorNeed } from "../../../lib/orchestrators";
+import { orchestratorNeeds, orchestratorsForView, plainText, type OrchestratorNeed } from "../../../lib/orchestrators";
 import OrchestratorList from "./OrchestratorList";
 import SessionDot from "./SessionDot";
 import SessionContextMenu from "./SessionContextMenu";
@@ -269,12 +269,12 @@ export default function SessionList() {
             selected ? "bg-bg-sidebar" : "hover:bg-bg-sidebar"
           }`}
         >
-          <div className="text-[13px] font-medium text-text-base truncate">{need.approval.summary}</div>
+          <div className="text-[13px] font-medium text-text-base truncate">{plainText(need.approval.summary)}</div>
           <div className="text-[11px] text-text-muted truncate">
             <span className="mr-1">
               <SessionDot state="needsYou" />
             </span>
-            {need.orchestratorName} · orchestrator
+            {need.orchestratorName} · {need.paused ? "orchestrator, paused" : "orchestrator"}
           </div>
         </button>
       </li>

@@ -56,7 +56,7 @@ export default function NewOrchestrator({
   onSaved: (orchestrator: Orchestrator) => void;
   onCancel?: () => void;
 }) {
-  const { agents, projects, projectFilter } = useAgentSessions();
+  const { agents, projects, projectFilter, orchestrators } = useAgentSessions();
   const [name, setName] = useState(initial?.name ?? "");
   const [scopeKind, setScopeKind] = useState<ScopeKind>(initial?.scope.kind ?? "project");
   const [project, setProject] = useState<string>(
@@ -73,6 +73,8 @@ export default function NewOrchestrator({
   const [scheduleMinutes, setScheduleMinutes] = useState<number | null>(initial?.scheduleMinutes ?? null);
   const [checkCommands, setCheckCommands] = useState<Record<string, string>>(initial?.checkCommands ?? {});
   const [inScope, setInScope] = useState<ScopeProject[]>([]);
+  // Kept as typed, so commas and spaces survive; read into the policy on save.
+  const [targetsText, setTargetsText] = useState((initial?.policy.merge.targets ?? ["main"]).join(", "));
   // The scope's default MCP servers and projects load after a scope is
   // picked. Create waits for them, so a fast click cannot drop them.
   const [scopeLoading, setScopeLoading] = useState(0);
@@ -163,6 +165,7 @@ export default function NewOrchestrator({
 
   const save = async () => {
     if (!ready || policy === null) return;
+    const targets = parseTargets(targetsText);
     const draft: OrchestratorDraft = {
       name: name.trim(),
       scope: scopeKind === "project" ? { kind: "project", key: project } : { kind: "group", name: group },
@@ -171,7 +174,7 @@ export default function NewOrchestrator({
       agent,
       model: choice.model,
       effort: choice.effort,
-      policy,
+      policy: { ...policy, merge: { ...policy.merge, targets }, handOffTo: policy.handOffTo.filter((h) => handOffOptions.some((o) => o.id === h)) },
       mcpServers,
       scheduleMinutes,
       // Only the projects still in scope keep a command.
@@ -189,7 +192,12 @@ export default function NewOrchestrator({
     }
   };
 
-  const setLimit = (key: keyof OrchestratorPolicy["limits"], raw: string) => {
+  // Other orchestrators that share a project with this scope, which this
+  // one can hand its work to.
+  const scopeKeys = new Set(inScope.map((p) => p.key));
+  const handOffOptions = orchestrators.filter((o) => o.id !== initial?.id && o.projects.some((p) => scopeKeys.has(p)));
+
+  const setLimit = (key: "maxLiveWorkers" | "maxStartsPerHour", raw: string) => {
     const value = Math.max(1, Math.min(99, Number.parseInt(raw, 10) || 1));
     setPolicy((p) => (p ? { ...p, limits: { ...p.limits, [key]: value } } : p));
   };
@@ -325,16 +333,69 @@ export default function NewOrchestrator({
                   <span>Into branches</span>
                   <input
                     aria-label="Branches it may merge into"
-                    value={policy.merge.targets.join(", ")}
-                    onChange={(e) =>
-                      setPolicy({
-                        ...policy,
-                        merge: { ...policy.merge, targets: e.target.value.split(",").map((t) => t.trim()).filter((t) => t !== "") },
-                      })
-                    }
+                    value={targetsText}
+                    onChange={(e) => setTargetsText(e.target.value)}
+                    onBlur={() => setTargetsText(parseTargets(targetsText).join(", "))}
+                    placeholder="main"
                     className="w-48 px-2 py-1 rounded-md bg-bg-input border border-border-strong/40 text-text-base"
                   />
                 </label>
+              )}
+              <Toggle
+                label="Let sessions it starts work in the project's main checkout"
+                checked={policy.workersInMainCheckout.allow}
+                onChange={(allow) => setPolicy({ ...policy, workersInMainCheckout: { allow } })}
+              />
+              <p className="pl-6 text-[12px] text-text-muted">
+                Off: each session gets a worktree of its own, and its work reaches the main checkout only through review and merge.
+              </p>
+              <Toggle
+                label="Run checks without asking me first"
+                checked={policy.runChecksWithoutApproval.allow}
+                onChange={(allow) => setPolicy({ ...policy, runChecksWithoutApproval: { allow } })}
+              />
+              <p className="pl-6 text-[12px] text-warning">
+                Checks run commands from files the sessions wrote. A session that can edit files without asking could make a check run
+                anything on this computer.
+              </p>
+              <div className="flex items-center gap-2 text-[12px] text-text-muted">
+                <Toggle
+                  label="Stop starting sessions when the plan's weekly limit is"
+                  checked={policy.limits.maxWeeklyPlanPercent != null}
+                  onChange={(on) => setPolicy({ ...policy, limits: { ...policy.limits, maxWeeklyPlanPercent: on ? 50 : null } })}
+                />
+                <input
+                  type="number"
+                  aria-label="Weekly plan limit percent"
+                  min={1}
+                  max={100}
+                  value={policy.limits.maxWeeklyPlanPercent ?? 50}
+                  disabled={policy.limits.maxWeeklyPlanPercent == null}
+                  onChange={(e) => {
+                    const value = Math.max(1, Math.min(100, Number.parseInt(e.target.value, 10) || 1));
+                    setPolicy({ ...policy, limits: { ...policy.limits, maxWeeklyPlanPercent: value } });
+                  }}
+                  className="w-14 px-2 py-1 rounded-md bg-bg-input border border-border-strong/40 text-text-base disabled:opacity-50"
+                />
+                <span>% used</span>
+              </div>
+              {handOffOptions.length > 0 && (
+                <div className="space-y-1 pt-1">
+                  <p className="text-[12px] text-text-muted">Let these orchestrators review, check and merge its work:</p>
+                  {handOffOptions.map((o) => (
+                    <Toggle
+                      key={o.id}
+                      label={o.name}
+                      checked={policy.handOffTo.includes(o.id)}
+                      onChange={(on) =>
+                        setPolicy({
+                          ...policy,
+                          handOffTo: on ? [...policy.handOffTo, o.id] : policy.handOffTo.filter((h) => h !== o.id),
+                        })
+                      }
+                    />
+                  ))}
+                </div>
               )}
               <div className="flex items-center gap-2 text-[12px] text-text-muted">
                 <span>Sessions it starts use</span>
@@ -446,6 +507,12 @@ export default function NewOrchestrator({
       </div>
     </form>
   );
+}
+
+/** Branch names from the typed text: split on commas and spaces, without blanks or repeats. */
+export function parseTargets(text: string): string[] {
+  const names = text.split(/[\s,]+/).map((t) => t.trim()).filter((t) => t !== "");
+  return names.filter((name, i) => names.indexOf(name) === i);
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {

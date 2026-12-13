@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { AlertCircle, BookOpen, Inbox, ListChecks, Pause, Pencil, Play, ScrollText, Trash2, Workflow, X } from "lucide-react";
+import { AlertCircle, BookOpen, Check, Inbox, ListChecks, Pause, Pencil, Play, ScrollText, Trash2, Workflow, X } from "lucide-react";
 import { whenLabel, type SessionSummary } from "../../../lib/agentSessions";
 import {
+  actionText,
+  approveItem,
   deleteOrchestrator,
   dismissApproval,
+  plainText,
   loadLedger,
   orchestratorSummaryLine,
   pauseOrchestrator,
@@ -40,6 +43,10 @@ const DECISION_LABEL: Record<string, string> = {
   orch_escalate: "Asked for you",
   orch_run_checks: "Ran checks",
   orch_merge: "Merged",
+  orch_hold: "Put a session on hold",
+  orch_resume: "Took a session off hold",
+  orch_archive: "Archived a session",
+  engine: "Automatic",
   run: "Run",
   pause: "Paused",
   resume: "Resumed",
@@ -48,7 +55,7 @@ const DECISION_LABEL: Record<string, string> = {
 /** The words for one decision: what it did and why. */
 export function decisionText(d: Decision): string {
   const what = DECISION_LABEL[d.tool] ?? d.tool;
-  return `${what}: ${d.reason}`;
+  return `${what}: ${plainText(d.reason)}`;
 }
 
 /**
@@ -66,18 +73,22 @@ export default function OrchestratorView({
   /** The chat pane for the live run, or null while its feed loads. */
   runPanel: (run: SessionSummary) => ReactNode;
 }) {
-  const { orchestrators, refreshOrchestrators, showNew, projectName, open, orchestratorItem } = useAgentSessions();
+  const { orchestrators, orchestratorsLoaded, refreshOrchestrators, showNew, projectName, open, orchestratorItem } =
+    useAgentSessions();
   const orchestrator = orchestrators.find((o) => o.id === id) ?? null;
   const [ledger, setLedger] = useState<Ledger | null>(null);
+  const [ledgerError, setLedgerError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const refreshLedger = useCallback(async () => {
     try {
       setLedger(await loadLedger(id));
+      setLedgerError(null);
     } catch (e: unknown) {
-      setError(`Could not read the ledger: ${String(e)}`);
+      setLedgerError(`Could not read the ledger: ${plainText(String(e))}`);
     }
   }, [id]);
 
@@ -106,15 +117,23 @@ export default function OrchestratorView({
   }, [id, refreshLedger]);
 
   if (orchestrator === null) {
-    return <div className="flex-1 flex items-center justify-center text-[13px] text-text-muted">Loading…</div>;
+    return (
+      <div className="flex-1 flex items-center justify-center text-[13px] text-text-muted">
+        {orchestratorsLoaded ? "This orchestrator no longer exists." : "Loading…"}
+      </div>
+    );
   }
 
   const act = (action: () => Promise<unknown>) => {
     setError(null);
+    setNotice(null);
     action()
+      .then((result) => {
+        if (typeof result === "string") setNotice(plainText(result));
+      })
       .then(() => refreshOrchestrators())
       .then(() => refreshLedger())
-      .catch((e: unknown) => setError(String(e)));
+      .catch((e: unknown) => setError(plainText(String(e))));
   };
 
   if (editing) {
@@ -184,6 +203,7 @@ export default function OrchestratorView({
           <span className="break-words">{error}</span>
         </div>
       )}
+      {notice && <div className="px-5 py-2 text-[12px] text-text-muted border-b border-border-strong/40">{notice}</div>}
       <div className="flex-1 flex min-h-0">
         <div className="flex-1 flex min-w-0">
           {orchestrator.run ? (
@@ -194,7 +214,9 @@ export default function OrchestratorView({
         </div>
         <LedgerPanel
           ledger={ledger}
+          error={ledgerError}
           highlight={orchestratorItem}
+          onApprove={(key) => act(() => approveItem(id, key))}
           projectName={projectName}
           onOpenSession={(sessionId) => void open(sessionId)}
           onDismiss={(key) => act(() => dismissApproval(id, key))}
@@ -281,12 +303,19 @@ function IdleRun({ paused, onSend }: { paused: boolean; onSend: (text: string) =
 /** The ledger beside the chat: needs you, work, notes and recent decisions. */
 export function LedgerPanel({
   ledger,
+  error = null,
   highlight = null,
   projectName,
   onOpenSession,
   onDismiss,
+  onApprove,
 }: {
+  /** Null while it loads, or when it could not be read. */
   ledger: Ledger | null;
+  /** Why the ledger could not be read. */
+  error?: string | null;
+  /** Do what an item asks the user to approve. */
+  onApprove?: (key: string) => void;
   /** The key of the waiting item to pick out, such as one opened from the session list. */
   highlight?: string | null;
   projectName: (key: string) => string;
@@ -296,6 +325,22 @@ export function LedgerPanel({
   const work = ledger?.work.filter((w) => w.stage !== "ended" && w.stage !== "done") ?? [];
   const notes = Object.entries(ledger?.notes ?? {});
   const decisions = [...(ledger?.decisions ?? [])].reverse().slice(0, SHOWN_DECISIONS);
+  if (ledger === null) {
+    return (
+      <aside
+        aria-label="Orchestrator ledger"
+        className="w-[280px] shrink-0 border-l border-border-strong/40 bg-bg-input px-4 py-3 text-[12px]"
+      >
+        {error ? (
+          <p role="alert" className="text-danger">
+            {error}
+          </p>
+        ) : (
+          <p className="text-text-muted">Loading the ledger…</p>
+        )}
+      </aside>
+    );
+  }
   return (
     <aside
       aria-label="Orchestrator ledger"
@@ -315,10 +360,22 @@ export function LedgerPanel({
               className={`flex items-start gap-1.5 rounded ${a.key === highlight ? "ring-1 ring-warning/60 bg-warning/10 -mx-1 px-1" : ""}`}
             >
               <span className="flex-1 min-w-0">
-                <span className="block text-text-base">{a.summary}</span>
+                <span className="block text-text-base">{plainText(a.summary)}</span>
                 {a.detail && <span className="block text-text-muted">{a.detail}</span>}
+                {a.action && <span className="block font-medium text-text-base">{actionText(a.action)}</span>}
                 <span className="block text-[11px] text-text-muted">{whenLabel(a.since)}</span>
               </span>
+              {a.action && onApprove && (
+                <button
+                  type="button"
+                  onClick={() => onApprove(a.key)}
+                  aria-label={actionText(a.action)}
+                  title="Approve"
+                  className="p-0.5 rounded text-text-muted hover:text-success hover:bg-bg-sidebar"
+                >
+                  <Check size={12} />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onDismiss(a.key)}
@@ -369,7 +426,7 @@ export function LedgerPanel({
             <li key={`${d.at}-${i}`}>
               <span className="block text-text-base">{decisionText(d)}</span>
               <span className="block text-[11px] text-text-muted">
-                {d.outcome} · {whenLabel(d.at)}
+                {plainText(d.outcome)} · {whenLabel(d.at)}
               </span>
             </li>
           ))

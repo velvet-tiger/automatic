@@ -45,6 +45,9 @@ const orchestrator = (over: Partial<OrchestratorSummary>): OrchestratorSummary =
     actOnUserSessions: { allow: true },
     workerPermissionMode: "ask",
     merge: { allow: false, targets: ["main"] },
+    handOffTo: [],
+    runChecksWithoutApproval: { allow: false },
+    workersInMainCheckout: { allow: false },
   },
   paused: false,
   createdAt: "2026-12-12T00:00:00Z",
@@ -137,6 +140,39 @@ describe("OrchestratorList", () => {
     expect(container.querySelectorAll("[data-orchestrator-need]")).toHaveLength(1);
     fireEvent.click(item);
     expect(screen.getByTestId("pane").textContent).toBe("orch-1/deploy");
+  });
+
+  it("keeps a paused orchestrator's items in Needs you, marked paused", async () => {
+    const approval = { key: "deploy", summary: "A deploy needs you", detail: null, sessionId: null, since: "t", updatedAt: "t" };
+    renderList([orchestrator({ paused: true, approvals: [approval] })]);
+    expect(await screen.findByText("A deploy needs you")).toBeTruthy();
+    expect(screen.getByText("Question helper · orchestrator, paused", { exact: false })).toBeTruthy();
+  });
+
+  it("closes an orchestrator once it is gone from the list", async () => {
+    let list = [orchestrator({})];
+    mockInvoke({
+      agent_session_list_agents: [ready],
+      get_project_summaries: [{ name: "App", local_key: "key-app", directory: "/work/app" }],
+      agent_session_list: [worker],
+      orchestrator_list: () => list,
+    });
+    function Refresh() {
+      const { refreshOrchestrators } = useAgentSessions();
+      return <button onClick={() => void refreshOrchestrators()}>refresh</button>;
+    }
+    render(
+      <AgentSessionsProvider active>
+        <SessionList />
+        <Pane />
+        <Refresh />
+      </AgentSessionsProvider>,
+    );
+    fireEvent.click(await screen.findByText("Question helper"));
+    expect(screen.getByTestId("pane").textContent).toBe("orch-1");
+    list = [];
+    fireEvent.click(screen.getByText("refresh"));
+    await waitFor(() => expect(screen.getByTestId("pane").textContent).toBe("none"));
   });
 
   it("tells the backend which session is open while the window has focus", async () => {

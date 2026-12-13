@@ -6,7 +6,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { mockInvoke, resetInvokeMock, invokeMock, type InvokeArgs } from "../../../test/tauriMock";
 import { AgentSessionsProvider } from "./AgentSessionsProvider";
-import NewOrchestrator from "./NewOrchestrator";
+import NewOrchestrator, { parseTargets } from "./NewOrchestrator";
 import type { AgentSetup } from "../../../lib/agentSessions";
 import type { OrchestratorPreset } from "../../../lib/orchestrators";
 
@@ -20,6 +20,9 @@ const policy = (custom: boolean) => ({
   actOnUserSessions: { allow: !custom },
   workerPermissionMode: "acceptEdits",
   merge: { allow: false, targets: ["main"] },
+  handOffTo: [] as string[],
+  runChecksWithoutApproval: { allow: false },
+  workersInMainCheckout: { allow: false },
 });
 
 function renderForm() {
@@ -145,6 +148,39 @@ describe("NewOrchestrator", () => {
       checkCommands: { "key-app": "make check" },
       policy: { merge: { allow: true, targets: ["main", "release"] } },
     });
+  });
+
+  it("keeps the typed branch list as typed and reads it on save", async () => {
+    renderForm();
+    await screen.findByLabelText("Playbook instructions");
+    fireEvent.click(screen.getByRole("radio", { name: "Merge queue" }));
+    fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Queue" } });
+    fireEvent.click(screen.getByRole("button", { name: "Project" }));
+    fireEvent.click(await screen.findByRole("option", { name: "App" }));
+    fireEvent.click(screen.getByLabelText("Merge approved work with passing checks, without asking"));
+    const targets = screen.getByLabelText("Branches it may merge into") as HTMLInputElement;
+    fireEvent.change(targets, { target: { value: "main, " } });
+    // A trailing comma survives typing.
+    expect(targets.value).toBe("main, ");
+    fireEvent.change(targets, { target: { value: "main, release main" } });
+    fireEvent.click(screen.getByLabelText("Run checks without asking me first"));
+    fireEvent.click(screen.getByLabelText("Let sessions it starts work in the project's main checkout"));
+    fireEvent.click(screen.getByLabelText("Stop starting sessions when the plan's weekly limit is"));
+    await clickCreate();
+    await waitFor(() => expect(draftSent()).toBeTruthy());
+    expect(draftSent()).toMatchObject({
+      policy: {
+        merge: { targets: ["main", "release"] },
+        runChecksWithoutApproval: { allow: true },
+        workersInMainCheckout: { allow: true },
+        limits: { maxWeeklyPlanPercent: 50 },
+      },
+    });
+  });
+
+  it("reads branch names split by commas or spaces, once each", () => {
+    expect(parseTargets(" main,release  main ,, ")).toEqual(["main", "release"]);
+    expect(parseTargets("")).toEqual([]);
   });
 
   it("loads the Custom playbook and its rules, and works in a group", async () => {

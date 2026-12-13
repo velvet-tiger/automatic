@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { orchestratorNeeds, orchestratorSummaryLine, orchestratorsForView, type OrchestratorSummary } from "./orchestrators";
+import { actionText, orchestratorNeeds, orchestratorSummaryLine, orchestratorsForView, plainText, type OrchestratorSummary } from "./orchestrators";
 
 const base = {
   id: "o",
@@ -18,6 +18,9 @@ const base = {
     actOnUserSessions: { allow: true },
     workerPermissionMode: "ask",
     merge: { allow: false, targets: ["main"] },
+    handOffTo: [],
+    runChecksWithoutApproval: { allow: false },
+    workersInMainCheckout: { allow: false },
   },
   paused: false,
   createdAt: "t",
@@ -59,12 +62,32 @@ describe("orchestratorsForView", () => {
 });
 
 describe("orchestratorNeeds", () => {
-  it("lists each waiting item with its orchestrator, leaving paused ones out", () => {
+  it("lists each waiting item with its orchestrator, paused ones marked", () => {
     const approval = { key: "k", summary: "A deploy needs you", detail: null, sessionId: null, since: "t", updatedAt: "t" };
     const needs = orchestratorNeeds([
       { ...base, approvals: [approval] },
       { ...base, id: "p", paused: true, approvals: [approval] },
     ]);
-    expect(needs).toEqual([{ orchestratorId: "o", orchestratorName: "Helper", approval }]);
+    expect(needs).toEqual([
+      { orchestratorId: "o", orchestratorName: "Helper", paused: false, approval },
+      { orchestratorId: "p", orchestratorName: "Helper", paused: true, approval },
+    ]);
+  });
+});
+
+describe("plainText", () => {
+  it("turns rule paths into words and leaves out hashes and paths", () => {
+    expect(plainText("refused by limits.max_live_workers")).toBe("Refused: too many of its sessions are running");
+    expect(plainText("Refused by policy rule `merge.allow`: This orchestrator may not merge.")).toBe(
+      "Refused (merging is not allowed): This orchestrator may not merge.",
+    );
+    expect(plainText("Merged into main as 3f9c2a1b0d.")).toBe("Merged into main as .");
+    expect(plainText("Could not read /Users/me/.automatic/x.json: denied")).toBe("Could not read denied");
+  });
+});
+
+describe("actionText", () => {
+  it("words an approval from its action", () => {
+    expect(actionText({ kind: "runChecks", sessionId: "s" })).toContain("check command");
   });
 });

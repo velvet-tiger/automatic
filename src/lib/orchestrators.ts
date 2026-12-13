@@ -18,7 +18,8 @@ export type OrchestratorScope = { kind: "project"; key: string } | { kind: "grou
 export type OrchestratorPreset = "triage" | "dispatcher" | "reviewer" | "mergeQueue" | "custom";
 
 export interface OrchestratorPolicy {
-  limits: { maxLiveWorkers: number; maxStartsPerHour: number };
+  /** `maxWeeklyPlanPercent`: starts stop once the plan's weekly limit is this used. Null: no such limit. */
+  limits: { maxLiveWorkers: number; maxStartsPerHour: number; maxWeeklyPlanPercent?: number | null };
   startSession: { allow: boolean; projects: string[] };
   /** Answer questions: in its own sessions, and with `actOnUserSessions` in the user's. */
   answerQuestion: { allow: boolean };
@@ -30,6 +31,12 @@ export interface OrchestratorPolicy {
   workerPermissionMode: PermissionMode;
   /** Merge approved, checked work into these branches. */
   merge: { allow: boolean; targets: string[] };
+  /** Other orchestrators, by id, that may review, check, merge, hold or archive this one's sessions. */
+  handOffTo: string[];
+  /** Run checks without asking the user first. Off by default. */
+  runChecksWithoutApproval: { allow: boolean };
+  /** Let sessions run in the project's main checkout instead of a worktree. Off by default. */
+  workersInMainCheckout: { allow: boolean };
 }
 
 /** What the user chooses when creating or editing an orchestrator. */
@@ -91,6 +98,8 @@ export interface Approval {
   sessionId: string | null;
   since: string;
   updatedAt: string;
+  /** Something the user can approve, such as a check run. */
+  action?: { kind: "runChecks"; sessionId: string } | null;
 }
 
 export interface Decision {
@@ -156,6 +165,11 @@ export async function loadLedger(id: string): Promise<Ledger> {
   return ledger ?? { work: [], approvals: [], decisions: [], notes: {} };
 }
 
+/** Do what a Needs you item asks the user to approve, such as a check run. Returns what happened. */
+export function approveItem(id: string, key: string): Promise<string> {
+  return invoke<string>("orchestrator_approve", { id, key });
+}
+
 /** Remove an item from the orchestrator's Needs you list. */
 export function dismissApproval(id: string, key: string): Promise<void> {
   return invoke<void>("orchestrator_dismiss", { id, key });
@@ -217,14 +231,65 @@ export function setFocusedSession(sessionId: string | null): Promise<void> {
 export interface OrchestratorNeed {
   orchestratorId: string;
   orchestratorName: string;
+  /** The orchestrator is paused. The item still waits, and says so. */
+  paused: boolean;
   approval: Approval;
 }
 
-/** The waiting items of `list`, for the session list's Needs you group. Paused orchestrators are left out. */
+/** The waiting items of `list`, for the session list's Needs you group, paused orchestrators' included. */
 export function orchestratorNeeds(list: OrchestratorSummary[]): OrchestratorNeed[] {
-  return list
-    .filter((o) => !o.paused)
-    .flatMap((o) => (o.approvals ?? []).map((approval) => ({ orchestratorId: o.id, orchestratorName: o.name, approval })));
+  return list.flatMap((o) =>
+    (o.approvals ?? []).map((approval) => ({ orchestratorId: o.id, orchestratorName: o.name, paused: o.paused, approval })),
+  );
+}
+
+/**
+ * What approving an item's action does, in Automatic's words, from the
+ * action itself. The item's own text may come from elsewhere, so the
+ * Approve button never relies on it.
+ */
+export function actionText(action: NonNullable<Approval["action"]>): string {
+  switch (action.kind) {
+    case "runChecks":
+      return "Approve to run the project's check command in this session's worktree.";
+  }
+}
+
+/** Plain words for each policy rule a refusal can name. */
+const RULE_WORDS: Record<string, string> = {
+  "start_session.allow": "it may not start sessions",
+  "start_session.projects": "it may not start sessions in that project",
+  "limits.max_live_workers": "too many of its sessions are running",
+  "limits.max_starts_per_hour": "it started too many sessions this hour",
+  "limits.max_weekly_plan_percent": "the plan's weekly limit is nearly used",
+  "answer_question.allow": "it may not answer questions",
+  "send_message.allow": "it may not send messages",
+  "act_on_user_sessions": "that session is yours",
+  "act_on_user_sessions.allow": "it may not act on your sessions",
+  "session.permission_mode": "that session runs in Allow all",
+  hand_off_to: "another orchestrator owns that session",
+  "merge.allow": "merging is not allowed",
+  "merge.targets": "it may not merge into that branch",
+  "merge.when.review": "the work has no approved review",
+  "merge.when.checks": "checks have not passed",
+  "merge.when.conflicts": "the work conflicts with its target",
+  "workers_in_main_checkout.allow": "sessions must start in a worktree",
+  "ledger.work": "its work list is full",
+};
+
+/**
+ * An outcome or error in plain words: a rule path becomes a phrase, and
+ * commit hashes and file paths are left out.
+ */
+export function plainText(text: string): string {
+  const refused = /^refused by (\S+)$/.exec(text.trim());
+  if (refused) return `Refused: ${RULE_WORDS[refused[1]] ?? "a rule stopped it"}`;
+  return text
+    .replace(/Refused by policy rule `([^`]+)`:/g, (_, rule: string) => `Refused (${RULE_WORDS[rule] ?? "a rule stopped it"}):`)
+    .replace(/\b[0-9a-f]{7,64}\b/g, "")
+    .replace(/(^|\s)(\/[^\s]+)+/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .trim();
 }
 
 /** A project in an orchestrator's scope. */

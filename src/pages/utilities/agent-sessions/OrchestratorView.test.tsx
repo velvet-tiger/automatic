@@ -59,9 +59,52 @@ describe("LedgerPanel", () => {
   });
 
   it("says when each section is empty", () => {
-    render(<LedgerPanel ledger={null} projectName={(k) => k} onOpenSession={vi.fn()} onDismiss={vi.fn()} />);
+    const empty: Ledger = { work: [], approvals: [], decisions: [], notes: {} };
+    render(<LedgerPanel ledger={empty} projectName={(k) => k} onOpenSession={vi.fn()} onDismiss={vi.fn()} />);
     expect(screen.getByText("Nothing waits on you.")).toBeTruthy();
     expect(screen.getByText("No sessions in flight.")).toBeTruthy();
+  });
+
+  it("shows loading and errors instead of empty sections", () => {
+    const { rerender } = render(<LedgerPanel ledger={null} projectName={(k) => k} onOpenSession={vi.fn()} onDismiss={vi.fn()} />);
+    expect(screen.getByText("Loading the ledger…")).toBeTruthy();
+    expect(screen.queryByText("Nothing waits on you.")).toBeNull();
+    rerender(<LedgerPanel ledger={null} error="Could not read the ledger: denied" projectName={(k) => k} onOpenSession={vi.fn()} onDismiss={vi.fn()} />);
+    expect(screen.getByRole("alert").textContent).toContain("denied");
+  });
+
+  it("offers Approve only for items with an action, worded from the action", () => {
+    const onApprove = vi.fn();
+    const withAction: Ledger = {
+      ...ledger,
+      approvals: [
+        ...ledger.approvals,
+        {
+          key: "checks: s1",
+          summary: "Looks harmless",
+          detail: "Runs `make check` in that session's worktree.",
+          sessionId: "s1",
+          since: "2026-12-12T10:00:00Z",
+          updatedAt: "2026-12-12T10:00:00Z",
+          action: { kind: "runChecks", sessionId: "s1" },
+        },
+      ],
+    };
+    render(<LedgerPanel ledger={withAction} projectName={() => "App"} onOpenSession={vi.fn()} onDismiss={vi.fn()} onApprove={onApprove} />);
+    const approve = screen.getAllByRole("button", { name: /^Approve to run/ });
+    expect(approve).toHaveLength(1);
+    fireEvent.click(approve[0]);
+    expect(onApprove).toHaveBeenCalledWith("checks: s1");
+  });
+
+  it("shows decision outcomes in plain words", () => {
+    const refused: Ledger = {
+      ...ledger,
+      decisions: [{ at: "2026-12-12T12:00:00Z", tool: "orch_merge", target: "s1", reason: "queue", outcome: "refused by merge.when.review" }],
+    };
+    render(<LedgerPanel ledger={refused} projectName={() => "App"} onOpenSession={vi.fn()} onDismiss={vi.fn()} />);
+    expect(screen.getByText("Refused: the work has no approved review", { exact: false })).toBeTruthy();
+    expect(screen.queryByText(/merge\.when\.review/)).toBeNull();
   });
 
   it("words unknown tools as they are", () => {
