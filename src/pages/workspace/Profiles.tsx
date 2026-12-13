@@ -792,7 +792,7 @@ export default function Profiles({
                             Used in {referencingGroups.length} {referencingGroups.length === 1 ? "group" : "groups"}
                           </span>
                         </div>
-                        <ul className="space-y-1.5 max-h-[72px] overflow-y-auto custom-scrollbar">
+                        <ul className="space-y-1.5 max-h-[72px] @[1024px]:max-h-none overflow-y-auto custom-scrollbar">
                           {referencingGroups.map((groupName) => (
                             <li key={groupName} className="flex items-center justify-between gap-3 py-1">
                               <button
@@ -816,7 +816,7 @@ export default function Profiles({
                             Used in {referencingProjects.length} {referencingProjects.length === 1 ? "project" : "projects"}
                           </span>
                         </div>
-                        <ul className="space-y-1.5 max-h-[108px] overflow-y-auto custom-scrollbar">
+                        <ul className="space-y-1.5 max-h-[108px] @[1024px]:max-h-none overflow-y-auto custom-scrollbar">
                           {referencingProjects.map((p) => (
                             <li key={refKey(p)} className="flex items-center justify-between gap-3 py-1">
                               <button
