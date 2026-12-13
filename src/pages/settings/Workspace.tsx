@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { GitBranch } from "lucide-react";
 import { setAgentSessionsEnabled, useAgentSessionsEnabled } from "../../lib/agentSessionsSetting";
+import { setOrchestratorsEnabled, useOrchestratorsEnabled } from "../../lib/orchestratorsSetting";
 import { FALLBACK_SESSION_DEFAULTS, type AgentId, type SessionDefaults } from "../../lib/agentSessions";
 import { loadSessionDefaults, saveSessionDefaults, useSessionDefaults } from "../../lib/sessionDefaultsSetting";
 import { FooterSelect } from "../../components/FooterSelect";
@@ -75,10 +76,67 @@ export default function SettingsWorkspace() {
 
       {error && <p className="mt-3 text-[13px] text-danger">{error}</p>}
 
+      {enabled === true && <OrchestratorsToggle />}
       {enabled === true && <SessionNotificationsToggle />}
       {enabled === true && <ArchiveFinishedToggle />}
       {enabled === true && <SessionDefaultsCard />}
     </div>
+  );
+}
+
+/**
+ * The beta switch for orchestrators. Shown only while agents are on, and
+ * orchestrators run only while it is on too. Saves at once, with every other
+ * setting unchanged, and shows its own save error.
+ */
+function OrchestratorsToggle() {
+  const enabled = useOrchestratorsEnabled();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const toggle = async (value: boolean) => {
+    setError(null);
+    setSaving(true);
+    try {
+      await setOrchestratorsEnabled(value);
+    } catch (e: unknown) {
+      setError(`Could not save the setting: ${String(e)}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <>
+      <label className="mt-4 flex items-start gap-3 p-4 rounded-lg border border-border-strong/40 bg-bg-input cursor-pointer">
+        <input
+          type="checkbox"
+          checked={enabled === true}
+          disabled={saving || enabled === null}
+          onChange={(e) => void toggle(e.target.checked)}
+          className="mt-0.5 h-4 w-4 accent-brand cursor-pointer disabled:cursor-not-allowed"
+        />
+        <span className="flex-1 min-w-0">
+          <span className="flex flex-wrap items-center gap-2">
+            <span className="text-[13px] font-medium text-text-base">Enable orchestrators</span>
+            <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-brand/15 text-brand border border-brand/30">
+              Beta
+            </span>
+            <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-warning/15 text-warning border border-warning/30">
+              Experimental
+            </span>
+          </span>
+          <span className="block text-[12px] text-text-muted mt-1 leading-relaxed">
+            Adds Orchestrators to the Sessions area. An orchestrator is an agent that watches your other sessions and
+            answers routine questions for them. This feature is still changing and may not work as expected.
+          </span>
+          <span className="block text-[12px] text-text-muted mt-1 leading-relaxed">
+            Turning it off stops every orchestrator. Your orchestrators are kept.
+          </span>
+        </span>
+      </label>
+      {error && <p className="mt-3 text-[13px] text-danger">{error}</p>}
+    </>
   );
 }
 

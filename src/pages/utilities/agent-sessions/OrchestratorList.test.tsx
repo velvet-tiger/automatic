@@ -4,12 +4,18 @@
  * and only those in scope when a project is open.
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { invokeMock, mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs } from "../../../test/tauriMock";
 import { AgentSessionsProvider, useAgentSessions } from "./AgentSessionsProvider";
 import SessionList from "./SessionList";
 import type { AgentSetup, SessionSummary } from "../../../lib/agentSessions";
 import type { OrchestratorSummary } from "../../../lib/orchestrators";
+import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../../lib/agentSessionsSetting";
+import {
+  loadOrchestratorsEnabled,
+  resetOrchestratorsEnabledForTests,
+  setOrchestratorsEnabled,
+} from "../../../lib/orchestratorsSetting";
 
 const ready: AgentSetup = { agent: "claude", label: "Claude Code", state: "ready", version: "1.0.0", message: null, fix: null };
 
@@ -89,7 +95,63 @@ function renderList(list: OrchestratorSummary[], project: string | null = null) 
 }
 
 describe("OrchestratorList", () => {
-  beforeEach(() => resetInvokeMock());
+  beforeEach(async () => {
+    resetInvokeMock();
+    // Agents and orchestrators are both on. The tests below mock other
+    // commands, so these settings are read once here.
+    mockInvoke({ read_settings: { agent_sessions_enabled: true, orchestrators_enabled: true } });
+    resetAgentSessionsEnabledForTests();
+    resetOrchestratorsEnabledForTests();
+    await act(async () => {
+      await Promise.all([loadAgentSessionsEnabled(), loadOrchestratorsEnabled()]);
+    });
+  });
+
+  it("is not shown, and orchestrators are not read, while orchestrators are off", async () => {
+    mockInvoke({
+      read_settings: { agent_sessions_enabled: true, orchestrators_enabled: false },
+      agent_session_list_agents: [ready],
+      get_project_summaries: [{ name: "App", local_key: "key-app", directory: "/work/app" }],
+      agent_session_list: [worker],
+      orchestrator_list: [orchestrator({})],
+    });
+    await act(() => loadOrchestratorsEnabled());
+    render(
+      <AgentSessionsProvider active>
+        <SessionList />
+      </AgentSessionsProvider>,
+    );
+    expect(await screen.findByText("Fix the build")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Orchestrators" })).toBeNull();
+    expect(invokeMock.mock.calls.some(([cmd]) => cmd === "orchestrator_list")).toBe(false);
+  });
+
+  it("hides the section when orchestrators are turned off, and shows it again when they are turned on", async () => {
+    let stored: Record<string, unknown> = { agent_sessions_enabled: true, orchestrators_enabled: true };
+    mockInvoke({
+      read_settings: () => stored,
+      write_settings: (args: InvokeArgs) => {
+        stored = (args as { settings: Record<string, unknown> }).settings;
+        return null;
+      },
+      agent_session_list_agents: [ready],
+      get_project_summaries: [{ name: "App", local_key: "key-app", directory: "/work/app" }],
+      agent_session_list: [worker],
+      orchestrator_list: [orchestrator({})],
+    });
+    render(
+      <AgentSessionsProvider active>
+        <SessionList />
+      </AgentSessionsProvider>,
+    );
+    expect(await screen.findByRole("region", { name: "Orchestrators" })).toBeTruthy();
+
+    await act(() => setOrchestratorsEnabled(false));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Orchestrators" })).toBeNull());
+
+    await act(() => setOrchestratorsEnabled(true));
+    expect(await screen.findByRole("region", { name: "Orchestrators" })).toBeTruthy();
+  });
 
   it("pins each orchestrator with its summary and what needs the user", async () => {
     renderList([orchestrator({})]);

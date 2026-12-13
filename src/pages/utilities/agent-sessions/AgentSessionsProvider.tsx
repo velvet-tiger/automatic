@@ -29,6 +29,8 @@ import {
   ORCHESTRATOR_CHANGED_EVENT,
   type OrchestratorSummary,
 } from "../../../lib/orchestrators";
+import { useAgentSessionsEnabled } from "../../../lib/agentSessionsSetting";
+import { useOrchestratorsEnabled } from "../../../lib/orchestratorsSetting";
 import { loadProjectSummaries, projectKeyOf } from "../../../lib/projectIdentity";
 import type { ProjectOption } from "./NewSession";
 
@@ -130,6 +132,11 @@ const PROJECT_EVENTS = ["project-added", "project-updated", "project-removed"] a
  * `scope` limits the All sessions view to some projects (a group's
  * members), or is null for every project. Unused while `project` is set.
  * When it changes, an open session of a project outside it closes.
+ *
+ * Orchestrators are read, listened for and reported to only while agents
+ * and orchestrators are both on. Turning them off forgets the open one and
+ * the list. The Sessions area is shown only while agents are on, so
+ * `active` already implies agents.
  */
 export function AgentSessionsProvider({ active, project = null, scope = null, children }: {
   active: boolean;
@@ -151,15 +158,22 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
   const [creatingOrchestrator, setCreatingOrchestrator] = useState(false);
   // The listener reads the open session id without re-subscribing.
   const openId = useRef<string | null>(null);
+  // Both settings are read separately: hooks cannot sit behind a condition.
+  const agentsOn = useAgentSessionsEnabled() === true;
+  const orchestratorSettingOn = useOrchestratorsEnabled() === true;
+  const orchestratorsOn = agentsOn && orchestratorSettingOn;
 
+  // Every caller goes through here, so nothing lists orchestrators while
+  // they are off. The command would refuse anyway.
   const refreshOrchestrators = useCallback(async () => {
+    if (!orchestratorsOn) return;
     try {
       setOrchestrators(await listOrchestrators());
       setOrchestratorsLoaded(true);
     } catch (e: unknown) {
       setError(`Could not list the orchestrators: ${String(e)}`);
     }
-  }, []);
+  }, [orchestratorsOn]);
 
   const refreshSessions = useCallback(async () => {
     try {
@@ -208,9 +222,24 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     setLoaded(true);
     void refreshAgents();
     void refreshSessions();
-    void refreshOrchestrators();
     void sweepSessions();
-  }, [active, loaded, refreshAgents, refreshSessions, refreshOrchestrators, sweepSessions]);
+  }, [active, loaded, refreshAgents, refreshSessions, sweepSessions]);
+
+  // Orchestrators are read each time the Sessions area shows, and again when
+  // they turn on. While they are off, the refresh does nothing.
+  useEffect(() => {
+    if (active) void refreshOrchestrators();
+  }, [active, refreshOrchestrators]);
+
+  // Turning orchestrators off forgets the open one and the list, so turning
+  // them on again starts from a fresh read.
+  useEffect(() => {
+    if (orchestratorsOn) return;
+    setOrchestrators([]);
+    setOrchestratorsLoaded(false);
+    setOrchestratorId(null);
+    setCreatingOrchestrator(false);
+  }, [orchestratorsOn]);
 
   // The backend changed the list without a session event, such as an
   // archive a check made. Read it again.
@@ -330,10 +359,11 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
   }, []);
 
   // Tell the backend which session the user is in while the window has
-  // focus, so an orchestrator leaves that session to the user.
+  // focus, so an orchestrator leaves that session to the user. Only while
+  // orchestrators are on: the command refuses otherwise.
   const viewedSessionId = feed?.sessionId ?? null;
   useEffect(() => {
-    if (!active) return;
+    if (!active || !orchestratorsOn) return;
     const report = () => {
       setFocusedSession(document.hasFocus() ? viewedSessionId : null).catch((e: unknown) =>
         console.warn("[orchestrators] could not report the open session", e),
@@ -347,7 +377,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
       window.removeEventListener("blur", report);
       setFocusedSession(null).catch((e: unknown) => console.warn("[orchestrators] could not clear the open session", e));
     };
-  }, [active, viewedSessionId]);
+  }, [active, orchestratorsOn, viewedSessionId]);
 
   // An open orchestrator shows its live run's conversation. When a run
   // starts or ends, the feed follows. A deleted orchestrator closes.

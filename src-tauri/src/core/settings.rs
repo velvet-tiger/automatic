@@ -135,6 +135,11 @@ pub struct Settings {
     /// default; the user turns it on in Settings.
     #[serde(default)]
     pub agent_sessions_enabled: bool,
+    /// Beta: whether orchestrators are shown and run. They also need agents
+    /// on (see [`Settings::orchestrators_active`]). Off by default; the user
+    /// turns it on in Settings > Workspace.
+    #[serde(default)]
+    pub orchestrators_enabled: bool,
     /// Whether a session whose worktree and branch have both been removed
     /// is archived as soon as Automatic finds that out. Off by default; the
     /// user turns it on in Settings > Workspace.
@@ -369,6 +374,14 @@ fn default_session_notifications_enabled() -> bool {
     true
 }
 
+impl Settings {
+    /// Whether orchestrators run. They need agent sessions on as well, so
+    /// turning agents off also stops every orchestrator.
+    pub fn orchestrators_active(&self) -> bool {
+        self.agent_sessions_enabled && self.orchestrators_enabled
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -393,6 +406,7 @@ impl Default for Settings {
             rules_folder_default: false,
             auto_commit_default: false,
             agent_sessions_enabled: false,
+            orchestrators_enabled: false,
             agent_sessions_auto_archive_complete: false,
             session_notifications_enabled: true,
             agent_session_defaults: SessionDefaults::default(),
@@ -1111,6 +1125,36 @@ mod tests {
         s.agent_sessions_enabled = true;
         write_at(dir.path(), &s).expect("write");
         assert!(read_at(dir.path()).expect("read").agent_sessions_enabled);
+    }
+
+    #[test]
+    fn orchestrators_are_off_until_the_user_turns_them_on() {
+        let dir = tmp();
+        // A settings.json from before the toggle has no such field.
+        let raw = r#"{"sync_mode":"symlink","agent_sessions_enabled":true}"#;
+        fs::write(settings_path(dir.path()), raw).expect("write legacy");
+        assert!(!read_at(dir.path()).expect("read").orchestrators_enabled);
+
+        let mut s = Settings::default();
+        assert!(!s.orchestrators_enabled);
+        s.orchestrators_enabled = true;
+        write_at(dir.path(), &s).expect("write");
+        assert!(read_at(dir.path()).expect("read").orchestrators_enabled);
+    }
+
+    #[test]
+    fn orchestrators_need_agents_and_their_own_setting() {
+        let mut s = Settings::default();
+        assert!(!s.orchestrators_active());
+
+        s.orchestrators_enabled = true;
+        assert!(!s.orchestrators_active(), "agents are still off");
+
+        s.agent_sessions_enabled = true;
+        assert!(s.orchestrators_active());
+
+        s.orchestrators_enabled = false;
+        assert!(!s.orchestrators_active(), "orchestrators are still off");
     }
 
     #[test]

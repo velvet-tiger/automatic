@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mockInvoke, resetInvokeMock, invokeMock, type InvokeArgs, type InvokeRoute } from "../../test/tauriMock";
-import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
+import { act, render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import AgentSessions from "./AgentSessions";
 import { AgentSessionsProvider } from "./agent-sessions/AgentSessionsProvider";
@@ -15,6 +15,8 @@ import type { AgentSetup, FolderTrust, ModelOption, SavedEvent, SessionSummary }
 import type { Approval, OrchestratorSummary } from "../../lib/orchestrators";
 import { saveEffort, saveModel } from "../../lib/agentSessions";
 import { resetSessionDefaultsForTests } from "../../lib/sessionDefaultsSetting";
+import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../lib/agentSessionsSetting";
+import { loadOrchestratorsEnabled, resetOrchestratorsEnabledForTests } from "../../lib/orchestratorsSetting";
 import { agentInPicker, choose, chooseAgent, chooseEffort, chooseModel, openModelPicker, shownChoice, shownText } from "../../test/footerPickers";
 
 const SESSION_ID = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
@@ -903,9 +905,16 @@ describe("AgentSessions attachments", () => {
   const trusted = { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] };
   const running = summary({ running: true, activity: "waiting", activitySince: "2026-12-07T00:00:00Z" });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     resetInvokeMock();
     localStorage.clear();
+    // Agents and orchestrators are both on, so the orchestrator tests show them.
+    mockInvoke({ read_settings: { agent_sessions_enabled: true, orchestrators_enabled: true } });
+    resetAgentSessionsEnabledForTests();
+    resetOrchestratorsEnabledForTests();
+    await act(async () => {
+      await Promise.all([loadAgentSessionsEnabled(), loadOrchestratorsEnabled()]);
+    });
   });
 
   it("sends picked files with a new chat's first message, after checking them", async () => {

@@ -91,18 +91,23 @@ pub fn run() {
             // stay live and resume at the first start with the beta on.
             match core::read_settings() {
                 Ok(settings) if settings.agent_sessions_enabled => {
-                    // Orchestrators start first, so they hear the resumed
-                    // sessions' events, then catch up on what those
-                    // sessions hold once they are back.
                     let handle = app.handle().clone();
                     tauri::async_runtime::spawn(async move {
-                        let orchestrators = commands::start_orchestrators(handle.clone()).await;
-                        if let Err(e) = &orchestrators {
-                            eprintln!("[automatic] could not start orchestrators: {}", e);
-                        }
-                        commands::resume_live_sessions(handle).await;
-                        if let Ok(running) = orchestrators {
-                            running.catch_up();
+                        // Orchestrators start first, so they hear the resumed
+                        // sessions' events, then catch up on what those
+                        // sessions hold once they are back. Only when they
+                        // are on too.
+                        if settings.orchestrators_active() {
+                            let orchestrators = commands::start_orchestrators(handle.clone()).await;
+                            if let Err(e) = &orchestrators {
+                                eprintln!("[automatic] could not start orchestrators: {}", e);
+                            }
+                            commands::resume_live_sessions(handle).await;
+                            if let Ok(running) = orchestrators {
+                                running.catch_up();
+                            }
+                        } else {
+                            commands::resume_live_sessions(handle).await;
                         }
                     });
                 }

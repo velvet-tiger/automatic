@@ -18,6 +18,7 @@ import {
 } from "../../../lib/agentSessions";
 import { useAgentSessions } from "./AgentSessionsProvider";
 import { FooterSelect } from "../../../components/FooterSelect";
+import { useOrchestratorsEnabled } from "../../../lib/orchestratorsSetting";
 import OrchestratorList from "./OrchestratorList";
 import SessionContextMenu from "./SessionContextMenu";
 import SessionStatus from "./SessionStatus";
@@ -114,6 +115,7 @@ export default function SessionList() {
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   /** The session whose title is a text box, or null. */
   const [renaming, setRenaming] = useState<string | null>(null);
+  const orchestratorsOn = useOrchestratorsEnabled() === true;
   const closeMenu = useCallback(() => setMenu(null), []);
   // While an orchestrator is open, the feed is its run's, which is not in this list.
   const selectedId = orchestratorId === null ? (feed?.sessionId ?? null) : null;
@@ -262,7 +264,7 @@ export default function SessionList() {
 
   return (
     <div className="space-y-3">
-      <OrchestratorList />
+      {orchestratorsOn && <OrchestratorList />}
       <ul className="space-y-0.5">
         <li>
           <button
