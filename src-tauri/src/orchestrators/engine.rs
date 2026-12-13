@@ -26,11 +26,12 @@ use crate::agent_sessions::events::TurnStop;
 
 use super::checks::{run_check, CheckRun, CHECK_LIMIT};
 use super::control::{SessionControl, WorkPlace, WorkerInfo};
-use super::ledger::{Decision, LedgerStore, PendingAction, Stage};
+use super::ledger::{Decision, LedgerStore, PendingAction, Stage, Stall};
 use super::policy::{self, MergeFacts, Owner, Refusal};
 use super::record::{Orchestrator, OrchestratorStore};
 use super::repo::{Rebased, Repo};
 use super::untrusted::fence;
+use super::work_list::{work_rows, WorkRow, WorkStatus};
 use super::work::{
     last_reply, parse_verdict, stage_for, Checks, Conflict, Merged, PendingReview, Readiness, Review, Verdict, WorkStore,
     VERDICT_INSTRUCTION,
@@ -287,6 +288,54 @@ impl Engine {
         }
         self.refresh(session_id, &mut outcome)?;
         Ok(outcome)
+    }
+
+    /// Workers `orchestrator` started that stalled as of `now`, and that it
+    /// was not woken about yet. A worker stalls when the Work list shows it
+    /// idle (running, its turn finished, no open question or approval, no
+    /// background task, and no review, merge or merged stage) with no
+    /// activity for `limits.stall_minutes`, and it has no finished work:
+    /// nothing committed and unmerged or merged, or, for a review, no
+    /// verdict yet. Each is remembered in the ledger under its last
+    /// activity time, so a stall wakes the orchestrator once. Blocks on git
+    /// and files.
+    pub fn new_stalls(&self, orchestrator: &Orchestrator, workers: &[WorkerInfo], now: chrono::DateTime<chrono::Utc>) -> Result<Vec<WorkRow>, String> {
+        let ledger = self.ledgers.read(&orchestrator.id)?;
+        let cutoff = now - chrono::Duration::minutes(i64::from(orchestrator.policy.limits.stall_minutes));
+        let mut stalled = Vec::new();
+        for row in work_rows(&orchestrator.id, workers, &ledger) {
+            let idle_too_long = super::ledger::parse_time(&row.since).is_some_and(|since| since <= cutoff);
+            if row.status != WorkStatus::Idle || !idle_too_long || ledger.stall_seen(&row.session_id, &row.since) {
+                continue;
+            }
+            match self.has_finished_work(&row) {
+                Ok(true) => {}
+                Ok(false) => stalled.push(row),
+                Err(e) => eprintln!("[automatic] could not tell whether session {} stalled: {}", row.session_id, e),
+            }
+        }
+        if stalled.is_empty() {
+            return Ok(stalled);
+        }
+        let at = now.to_rfc3339();
+        let fresh = self.ledgers.update(&orchestrator.id, |l| {
+            Ok(stalled
+                .into_iter()
+                .filter(|row| l.remember_stall(Stall { session_id: row.session_id.clone(), since: row.since.clone(), at: at.clone() }))
+                .collect::<Vec<_>>())
+        })?;
+        (self.on_change)(&orchestrator.id);
+        Ok(fresh)
+    }
+
+    /// Whether the worker on `row` has finished work: a branch committed and
+    /// not merged, or merged. For a review, its verdict: finished unless
+    /// the verdict it was started for is still awaited.
+    fn has_finished_work(&self, row: &WorkRow) -> Result<bool, String> {
+        match &row.reviews {
+            Some(author) => Ok(self.work.read(author)?.pending_review.is_none_or(|p| p.reviewer != row.session_id)),
+            None => Ok(!matches!(self.control.work_place(&row.session_id)?.readiness, Readiness::NotReady)),
+        }
     }
 
     /// The review brief for `author`'s work, composed by the engine: the

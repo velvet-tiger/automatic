@@ -25,6 +25,11 @@ export interface OrchestratorPolicy {
     maxWeeklyPlanPercent?: number | null;
     /** Messages it may send other orchestrators in any hour. At least 1. */
     maxMessagesPerHour: number;
+    /**
+     * Minutes a session it started may sit idle with no finished work before
+     * Automatic wakes it about the stall. 1 to {@link STALL_MINUTES_MAX}.
+     */
+    stallMinutes: number;
   };
   startSession: { allow: boolean; projects: string[] };
   /** Answer questions: in its own sessions, and with `actOnUserSessions` in the user's. */
@@ -311,6 +316,9 @@ export function orchestratorsForView(
 
 /** The longest orchestrator name. The backend refuses longer ones. */
 export const ORCHESTRATOR_NAME_MAX = 80;
+
+/** The longest stall limit, in minutes: one day. Mirrors `MAX_STALL_MINUTES`. */
+export const STALL_MINUTES_MAX = 1440;
 
 /** The names of the user's project groups, for the scope picker. */
 export async function listGroupNames(): Promise<string[]> {

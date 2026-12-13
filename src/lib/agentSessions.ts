@@ -414,7 +414,8 @@ export type EngineEventKind =
   | "enteredReview"
   | "enteredMergeQueue"
   | "answer"
-  | "orchestratorMessage";
+  | "orchestratorMessage"
+  | "stalled";
 
 /** One event in an engine message, as the engine recorded it. Mirrors `EngineEventNote`. */
 export interface EngineEventNote {
@@ -2531,6 +2532,8 @@ export function engineEventText(event: EngineEventNote, label: (event: EngineEve
       return `The work of ${label(event)} is ready for review`;
     case "enteredMergeQueue":
       return `The work of ${label(event)} is ready to merge`;
+    case "stalled":
+      return `${label(event)} has stalled`;
     case "schedule":
       return "The schedule came round";
     case "userMessage":

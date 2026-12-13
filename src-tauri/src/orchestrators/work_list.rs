@@ -154,7 +154,7 @@ pub fn work_rows(orchestrator_id: &str, workers: &[WorkerInfo], ledger: &Ledger)
                     .or_else(|| w.title.clone())
                     .unwrap_or_else(|| "Untitled session".to_string()),
                 status: status_of(w, item.map(|i| i.stage)),
-                since: w.updated_at.clone(),
+                since: w.last_activity().to_string(),
                 reviews: w.reviews.clone(),
             }
         })
@@ -265,6 +265,20 @@ mod tests {
         assert_eq!(rows[1].since, "2026-12-14T10:00:00Z");
         assert_eq!(rows[0].title, "Fix the build", "a worker the ledger lost keeps its session title");
         assert_eq!((rows[2].status, rows[2].reviews.as_deref()), (WorkStatus::Working, Some("tracked")));
+    }
+
+    #[test]
+    fn a_rows_since_is_the_later_of_the_last_message_and_the_last_activity() {
+        let mut w = my_worker("w", "p");
+        w.updated_at = "2026-12-14T10:00:00Z".into();
+        w.active_since = Some("2026-12-14T11:30:00+00:00".into());
+        assert_eq!(w.last_activity(), "2026-12-14T11:30:00+00:00", "a turn that ended after the message");
+        w.active_since = Some("2026-12-14T09:00:00+00:00".into());
+        assert_eq!(w.last_activity(), "2026-12-14T10:00:00Z");
+        w.active_since = None;
+        assert_eq!(w.last_activity(), "2026-12-14T10:00:00Z");
+        w.active_since = Some("2026-12-14T12:00:00Z".into());
+        assert_eq!(work_rows(ORCH, &[w], &Ledger::default())[0].since, "2026-12-14T12:00:00Z");
     }
 
     #[test]

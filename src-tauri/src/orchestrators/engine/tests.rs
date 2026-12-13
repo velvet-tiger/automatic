@@ -495,3 +495,87 @@ fn a_rebase_that_changes_the_work_drops_its_approval() {
     assert_ne!(git(&next_wt, &["rev-parse", "HEAD"]), head, "the next item was rebased");
     assert!(engine.work.read(REVIEWER).unwrap().review.is_none(), "its change looks different now, so it needs a new review");
 }
+
+fn at(text: &str) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::parse_from_rfc3339(text).unwrap().with_timezone(&chrono::Utc)
+}
+
+/// A worker of [`ORCH`] whose turn ended at 10:00, with nothing committed.
+fn idle_since_ten(id: &str) -> WorkerInfo {
+    WorkerInfo {
+        updated_at: "2026-12-12T09:00:00Z".into(),
+        active_since: Some("2026-12-12T10:00:00Z".into()),
+        ..my_worker(id, "p")
+    }
+}
+
+fn stalled_ids(engine: &Engine, f: &Fixture, now: &str) -> Vec<String> {
+    let o = f.records.load(ORCH).unwrap();
+    let workers = f.control.workers.lock().unwrap().clone();
+    engine.new_stalls(&o, &workers, at(now)).unwrap().into_iter().map(|r| r.session_id).collect()
+}
+
+#[test]
+fn an_idle_worker_with_nothing_finished_stalls_once_per_activity_time() {
+    let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+    f.control.workers.lock().unwrap().push(idle_since_ten(AUTHOR));
+    f.control.places.lock().unwrap().insert(AUTHOR.into(), fake_place(Readiness::NotReady));
+    let (engine, heard) = engine_heard(&f);
+    assert!(stalled_ids(&engine, &f, "2026-12-12T10:29:00Z").is_empty(), "29 minutes is not a stall yet");
+    assert_eq!(stalled_ids(&engine, &f, "2026-12-12T10:30:00Z"), vec![AUTHOR.to_string()]);
+    let ledger = f.ledgers.read(ORCH).unwrap();
+    assert!(ledger.stall_seen(AUTHOR, "2026-12-12T10:00:00Z"), "keyed by the last activity, not the last message");
+    assert_eq!(heard.lock().unwrap().as_slice(), [ORCH.to_string()]);
+    assert!(stalled_ids(&engine, &f, "2026-12-12T12:00:00Z").is_empty(), "one wake per stall");
+
+    // It worked again and went quiet: a new stall.
+    f.control.workers.lock().unwrap()[0].active_since = Some("2026-12-12T11:00:00Z".into());
+    assert_eq!(stalled_ids(&engine, &f, "2026-12-12T11:31:00Z"), vec![AUTHOR.to_string()]);
+}
+
+#[test]
+fn busy_finished_or_held_workers_do_not_stall() {
+    let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+    let mut stall_limit = f.records.load(ORCH).unwrap();
+    stall_limit.policy.limits.stall_minutes = 5;
+    f.records.save(&stall_limit).unwrap();
+    let busy = |id: &str, activity: SessionActivity| WorkerInfo { activity: Some(activity), ..idle_since_ten(id) };
+    let ids = ["a", "b", "c", "d", "e", "f"];
+    let workers = vec![
+        busy(ids[0], SessionActivity::Working),
+        busy(ids[1], SessionActivity::Question),
+        WorkerInfo { background_tasks: 1, ..idle_since_ten(ids[2]) },
+        WorkerInfo { on_hold: true, running: false, activity: None, ..idle_since_ten(ids[3]) },
+        // Committed work, or work already merged.
+        idle_since_ten(ids[4]),
+        idle_since_ten(ids[5]),
+    ];
+    *f.control.workers.lock().unwrap() = workers;
+    let mut places = f.control.places.lock().unwrap();
+    for id in &ids[..4] {
+        places.insert(id.to_string(), fake_place(Readiness::NotReady));
+    }
+    places.insert(ids[4].into(), fake_place(Readiness::Ready { head: "h1".into() }));
+    places.insert(ids[5].into(), fake_place(Readiness::Merged));
+    drop(places);
+    let engine = engine(&f);
+    assert!(stalled_ids(&engine, &f, "2026-12-12T11:00:00Z").is_empty());
+    assert!(f.ledgers.read(ORCH).unwrap().stalls.is_empty(), "nothing remembered when nothing stalled");
+}
+
+#[test]
+fn a_review_stalls_only_while_its_verdict_is_awaited() {
+    let (f, engine) = review_fixture();
+    for w in f.control.workers.lock().unwrap().iter_mut() {
+        w.updated_at = "2026-12-12T09:00:00Z".into();
+    }
+    // The author's work waits for the review, so only the review can stall.
+    assert_eq!(stalled_ids(&engine, &f, "2026-12-12T10:00:00Z"), vec![REVIEWER.to_string()]);
+
+    let (f, engine) = review_fixture();
+    for w in f.control.workers.lock().unwrap().iter_mut() {
+        w.updated_at = "2026-12-12T09:00:00Z".into();
+    }
+    engine.work.update(AUTHOR, |s| s.pending_review = None).unwrap();
+    assert!(stalled_ids(&engine, &f, "2026-12-12T10:00:00Z").is_empty(), "a review that gave its verdict is finished");
+}

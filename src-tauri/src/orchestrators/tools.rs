@@ -2259,6 +2259,7 @@ pub(crate) mod tests {
             external_ref: None,
             branch: None,
             updated_at: "2026-12-12T10:00:00Z".into(),
+            active_since: None,
             permission_mode: crate::agent_sessions::mode::PermissionMode::Ask,
             reviews: None,
             held_by: None,

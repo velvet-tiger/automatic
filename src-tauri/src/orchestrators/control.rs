@@ -56,8 +56,11 @@ pub struct WorkerInfo {
     pub external_ref: Option<String>,
     /// The branch of the worktree Automatic made for it, if any.
     pub branch: Option<String>,
-    /// RFC 3339.
+    /// RFC 3339: when it was last sent a message.
     pub updated_at: String,
+    /// RFC 3339: when what a running session is doing last changed, such
+    /// as when its turn ended. `None` when it is not running.
+    pub active_since: Option<String>,
     /// The permission mode it runs in now.
     pub permission_mode: PermissionMode,
     /// For a review worker: the session whose work it reviews.
@@ -74,6 +77,17 @@ pub struct WorkerInfo {
 }
 
 impl WorkerInfo {
+    /// RFC 3339: its last activity, the later of the last message it was
+    /// sent and the last change in what it does. A turn that ran for an hour
+    /// after its message ends long after `updated_at`.
+    pub fn last_activity(&self) -> &str {
+        let parse = super::ledger::parse_time;
+        match self.active_since.as_deref() {
+            Some(since) if parse(since).is_some_and(|s| parse(&self.updated_at).is_none_or(|u| s > u)) => since,
+            _ => &self.updated_at,
+        }
+    }
+
     /// Whether it uses one of its orchestrator's `max_live_workers` slots:
     /// it is working, waiting on a question or approval, or waiting on a
     /// background task that will start a turn when it ends. An idle worker,

@@ -536,7 +536,8 @@ impl Hub {
             Arc::clone(&on_change),
             Arc::new(chrono::Utc::now),
         )
-        .with_switch(Arc::clone(&enabled), Arc::new(read_beta_setting));
+        .with_switch(Arc::clone(&enabled), Arc::new(read_beta_setting))
+        .with_engine(Arc::clone(&engine));
         tokio::spawn(router.run(receiver));
         let running = Arc::new(Running {
             records,

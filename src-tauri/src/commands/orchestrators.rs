@@ -198,6 +198,7 @@ impl SessionControl for AppControl {
                     external_ref: r.external_ref,
                     branch: r.worktree_branch,
                     updated_at: r.updated_at,
+                    active_since: live.map(|a| a.since.clone()),
                     permission_mode: r.permission_mode,
                     reviews: r.reviews,
                     held_by: r.held_by,

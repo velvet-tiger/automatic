@@ -72,7 +72,7 @@ function summary(id: string, name: string): OrchestratorSummary {
     model: null,
     effort: null,
     policy: {
-      limits: { maxLiveWorkers: 4, maxMessagesPerHour: 20 },
+      limits: { maxLiveWorkers: 4, maxMessagesPerHour: 20, stallMinutes: 30 },
       startSession: { allow: false, projects: [] },
       answerQuestion: { allow: true },
       sendMessage: { allow: false },

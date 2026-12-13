@@ -81,6 +81,9 @@ pub enum EngineEventKind {
     Answer,
     /// Another orchestrator sent a message with `orch_message`.
     OrchestratorMessage,
+    /// A worker the orchestrator started sat idle with no finished work
+    /// past its stall limit.
+    Stalled,
 }
 
 /// One event in an engine message, as the engine recorded it.

@@ -15,7 +15,7 @@ import { loadOrchestratorsEnabled, resetOrchestratorsEnabledForTests } from "../
 const ready: AgentSetup = { agent: "claude", label: "Claude Code", state: "ready", version: "1.0.0", message: null, fix: null };
 
 const policy = (custom: boolean) => ({
-  limits: { maxLiveWorkers: 4, maxMessagesPerHour: 20 },
+  limits: { maxLiveWorkers: 4, maxMessagesPerHour: 20, stallMinutes: 30 },
   startSession: { allow: custom, projects: [] },
   answerQuestion: { allow: true },
   sendMessage: { allow: custom },
@@ -239,13 +239,18 @@ describe("NewOrchestrator", () => {
     fireEvent.click(await screen.findByRole("option", { name: "Team" }));
     fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Dispatcher" } });
     fireEvent.change(screen.getByLabelText("Sessions working at once, at most"), { target: { value: "2" } });
+    const stall = screen.getByLabelText("Minutes idle before a session counts as stalled") as HTMLInputElement;
+    expect(stall.value).toBe("30");
+    fireEvent.change(stall, { target: { value: "5000" } });
+    expect(stall.value).toBe("1440");
+    fireEvent.change(stall, { target: { value: "45" } });
     await clickCreate();
 
     await waitFor(() => expect(draftSent()).toBeTruthy());
     expect(draftSent()).toMatchObject({
       scope: { kind: "group", name: "Team" },
       preset: "custom",
-      policy: { limits: { maxLiveWorkers: 2 }, startSession: { allow: true } },
+      policy: { limits: { maxLiveWorkers: 2, stallMinutes: 45 }, startSession: { allow: true } },
     });
   });
 

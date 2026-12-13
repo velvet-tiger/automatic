@@ -123,6 +123,7 @@ describe("messages from the orchestrator engine and orchestrators", () => {
         { kind: "ended", sessionId: "w4" },
         { kind: "enteredReview", sessionId: "w5" },
         { kind: "enteredMergeQueue", sessionId: "w6" },
+        { kind: "stalled", sessionId: "w7" },
         { kind: "schedule" },
         { kind: "userMessage", userText: "Use main" },
       ] as const
@@ -134,6 +135,7 @@ describe("messages from the orchestrator engine and orchestrators", () => {
       "Task w4 ended",
       "The work of Task w5 is ready for review",
       "The work of Task w6 is ready to merge",
+      "Task w7 has stalled",
       "The schedule came round",
       null,
     ]);

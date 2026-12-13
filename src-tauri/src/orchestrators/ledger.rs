@@ -15,7 +15,7 @@ use std::fs;
 use serde::{Deserialize, Serialize};
 
 use super::record::{write_atomic, OrchestratorStore};
-use super::work_list::WorkRow;
+use super::work_list::{WorkRow, WorkStatus};
 
 /// Decisions kept. The oldest go first.
 pub const DECISIONS_CAP: usize = 100;
@@ -33,6 +33,8 @@ const RENDERED_DECISIONS: usize = 15;
 pub const NOTES_CAP: usize = 24;
 /// Earlier texts kept for each note. The oldest go first.
 const NOTE_HISTORY_CAP: usize = 5;
+/// Stalls kept, so each wakes the orchestrator once. The oldest go first.
+pub const STALLS_CAP: usize = 200;
 
 /// Where a worker is, as the orchestrator tracks it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,6 +188,19 @@ pub struct NoteVersion {
     pub reason: Option<String>,
 }
 
+/// A stall the engine woke the orchestrator about: worker `session_id`
+/// sat idle with no finished work after its last activity at `since`. A
+/// new activity time is a new stall.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Stall {
+    pub session_id: String,
+    /// RFC 3339: the worker's last activity, as [`WorkRow::since`] has it.
+    pub since: String,
+    /// RFC 3339: when the engine noticed it.
+    pub at: String,
+}
+
 /// An orchestrator's state. Every field defaults, so a ledger from an
 /// older build still loads.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,6 +233,10 @@ pub struct Ledger {
     /// than an hour are dropped as new ones are added.
     #[serde(default)]
     pub message_times: Vec<String>,
+    /// Stalls the engine woke the orchestrator about, oldest first, at
+    /// most [`STALLS_CAP`]. Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stalls: Vec<Stall>,
 }
 
 impl Ledger {
@@ -435,6 +454,24 @@ impl Ledger {
         self.sent_client_ids.drain(..extra);
     }
 
+    /// Whether the engine already woke the orchestrator about worker
+    /// `session_id` stalling after its activity at `since`.
+    pub fn stall_seen(&self, session_id: &str, since: &str) -> bool {
+        self.stalls.iter().any(|s| s.session_id == session_id && s.since == since)
+    }
+
+    /// Remember `stall`, dropping the oldest past [`STALLS_CAP`]. Returns
+    /// false, adding nothing, when it was seen already.
+    pub fn remember_stall(&mut self, stall: Stall) -> bool {
+        if self.stall_seen(&stall.session_id, &stall.since) {
+            return false;
+        }
+        self.stalls.push(stall);
+        let extra = self.stalls.len().saturating_sub(STALLS_CAP);
+        self.stalls.drain(..extra);
+        true
+    }
+
     /// Messages to other orchestrators sent at or after `cutoff` (RFC 3339).
     pub fn messages_since(&self, cutoff: &str) -> usize {
         let Some(cutoff) = parse_time(cutoff) else { return 0 };
@@ -472,6 +509,24 @@ impl Ledger {
                 w.project,
                 row_text(&w.title),
                 w.status.words(),
+                w.since
+            ));
+        }
+        out.push_str("\n### Stalled\n");
+        // Still stalled: idle, with no activity since the engine noticed.
+        let stalled: Vec<&WorkRow> =
+            work.iter().filter(|w| w.status == WorkStatus::Idle && self.stall_seen(&w.session_id, &w.since)).collect();
+        if stalled.is_empty() {
+            out.push_str("None.\n");
+        }
+        for w in stalled {
+            let reference = w.external_ref.as_deref().map(|r| format!(" [{}]", row_text(r))).unwrap_or_default();
+            out.push_str(&format!(
+                "- session {}{} in project {}: {} (idle with no finished work since {})\n",
+                w.session_id,
+                reference,
+                w.project,
+                row_text(&w.title),
                 w.since
             ));
         }
@@ -581,7 +636,6 @@ impl LedgerStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::orchestrators::work_list::WorkStatus;
 
     const ID: &str = "3f0c1e3a-2b4d-4c8e-9a7b-1d2e3f405162";
 
@@ -767,6 +821,47 @@ mod tests {
         assert!(ledger.render("t", "running", &[]).contains("No workers in flight."));
         assert!(text.contains("- style (by an orchestrator run, updated 2026-12-12T11:00:00Z): short answers"), "{}", text);
         assert!(text.contains("- tone (by the user, updated 2026-12-12T11:30:00Z): formal"), "{}", text);
+    }
+
+    fn stall(id: &str, since: &str) -> Stall {
+        Stall { session_id: id.into(), since: since.into(), at: "2026-12-12T12:00:00Z".into() }
+    }
+
+    #[test]
+    fn a_stall_is_remembered_once_per_activity_time_and_capped() {
+        let mut ledger = Ledger::default();
+        assert!(ledger.remember_stall(stall("s1", "t1")));
+        assert!(!ledger.remember_stall(stall("s1", "t1")), "the same stall is seen once");
+        assert!(ledger.remember_stall(stall("s1", "t2")), "new activity, then a new stall");
+        for n in 0..STALLS_CAP {
+            ledger.remember_stall(stall(&format!("x{}", n), "t"));
+        }
+        assert_eq!(ledger.stalls.len(), STALLS_CAP);
+        assert!(!ledger.stall_seen("s1", "t1"), "the oldest went first");
+        let saved = serde_json::to_value(Ledger::default()).unwrap();
+        assert!(saved.get("stalls").is_none(), "an empty list is left out of the file");
+    }
+
+    #[test]
+    fn the_stalled_section_lists_idle_workers_still_at_their_stall_time() {
+        let mut ledger = Ledger::default();
+        ledger.remember_stall(stall("s1", "2026-12-12T10:00:00Z"));
+        ledger.remember_stall(stall("s2", "2026-12-12T09:00:00Z"));
+        ledger.remember_stall(stall("s3", "2026-12-12T10:00:00Z"));
+        let rows = vec![
+            WorkRow { external_ref: Some("VEL-2".into()), ..row("s1", WorkStatus::Idle) },
+            // Active again since the stall was noticed.
+            row("s2", WorkStatus::Idle),
+            // Working now.
+            row("s3", WorkStatus::Working),
+        ];
+        let text = ledger.render("2026-12-12T12:00:00Z", "running", &rows);
+        let section = &text[text.find("### Stalled").unwrap()..text.find("### Waiting on the user").unwrap()];
+        assert_eq!(
+            section,
+            "### Stalled\n- session s1 [VEL-2] in project proj: Fix (idle with no finished work since 2026-12-12T10:00:00Z)\n\n"
+        );
+        assert!(Ledger::default().render("t", "running", &rows).contains("### Stalled\nNone.\n"));
     }
 
     #[test]
