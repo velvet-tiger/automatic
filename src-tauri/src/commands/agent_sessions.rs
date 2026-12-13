@@ -148,6 +148,45 @@ pub async fn agent_session_create_worktree(
     .map_err(|e| format!("could not create the worktree: {}", e))?
 }
 
+/// Create a worktree holding pull request `number` of `owner/repo` at the
+/// head commit `head_oid` the user saw, for an agent to review. The commit
+/// of its base branch `base_ref` is kept at `review_base_ref(number)`. It is made
+/// from `project`'s folder, or from `repository` inside it, on the branch
+/// `review/pr-<number>`. Unlike `agent_session_create_worktree`, the
+/// worktree never inherits the project folder's trust, so the user always
+/// reviews it before a session starts.
+#[tauri::command]
+pub async fn agent_session_create_review_worktree(
+    project: String,
+    repository: Option<String>,
+    owner: String,
+    repo: String,
+    number: u64,
+    head_oid: String,
+    base_ref: String,
+) -> Result<SessionWorktree, String> {
+    let slug = crate::core::github::RepoSlug::new(&owner, &repo)?;
+    let trust = TrustStore::default_location()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let raw = crate::core::read_project(&project)?;
+        let parsed: crate::core::Project =
+            serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", project, e))?;
+        // Trust is keyed by path. Drop any entry for the target folder before
+        // anything is checked out there, so a failure later cannot leave an
+        // earlier review's trust on the new pull request's files.
+        trust.forget(&crate::sync::review_worktree_folder(&parsed, repository.as_deref(), number)?)?;
+        let auth_header = crate::core::github::fetch_auth_header()?;
+        let pull = crate::sync::PullRequestCheckout { repo: &slug, number, head_oid: &head_oid, base_ref: &base_ref };
+        let created = crate::sync::create_review_worktree(&parsed, repository.as_deref(), pull, &auth_header)?;
+        // Never trusted from the project folder: the pull request's files
+        // come from its author, so the user always reviews this folder.
+        let trust = trust.pull_request_worktree_trust(Path::new(&created.folder))?;
+        Ok(SessionWorktree { created, trust })
+    })
+    .await
+    .map_err(|e| format!("could not create the review worktree: {}", e))?
+}
+
 /// Trust a worktree of `project`'s folder for agent sessions on this
 /// machine. `fingerprint` is the one `agent_session_create_worktree`
 /// returned.

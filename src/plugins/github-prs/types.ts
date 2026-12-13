@@ -1,0 +1,172 @@
+/**
+ * Mirrors of the types in `src-tauri/src/core/github/types.rs`, and the
+ * commands that return them.
+ */
+import { invoke } from "@tauri-apps/api/core";
+import type { SessionWorktree } from "../../lib/agentSessions";
+
+export type CredentialSource = "gh" | "token" | "none";
+
+export interface GitHubStatus {
+  source: CredentialSource;
+  login: string | null;
+  ghInstalled: boolean;
+  /** Why the token in use does not work. */
+  problem: string | null;
+}
+
+export type InboxReason = "reviewRequested" | "authored" | "assigned" | "mentioned";
+
+export interface ProjectTag {
+  /** local_key, or the name before a key exists. */
+  key: string;
+  name: string;
+  /** The repository folder inside the project, when the project holds several. */
+  repository: string | null;
+  readOnly: boolean;
+}
+
+export interface Actor {
+  login: string;
+  avatarUrl: string | null;
+}
+
+export interface Label {
+  name: string;
+  color: string;
+}
+
+export type ReviewDecision = "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | "UNKNOWN";
+export type Mergeable = "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+export type ChecksState = "SUCCESS" | "FAILURE" | "ERROR" | "PENDING" | "EXPECTED" | "UNKNOWN";
+export type PullState = "OPEN" | "CLOSED" | "MERGED" | "UNKNOWN";
+export type MergeMethod = "merge" | "squash" | "rebase";
+export type ReviewEvent = "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
+export type CheckOutcome = "success" | "failure" | "pending" | "neutral" | "skipped";
+
+export interface PullSummary {
+  number: number;
+  title: string;
+  url: string;
+  /** owner/name */
+  repo: string;
+  author: Actor | null;
+  isDraft: boolean;
+  createdAt: string;
+  updatedAt: string;
+  reviewDecision: ReviewDecision | null;
+  mergeable: Mergeable;
+  checks: ChecksState | null;
+  additions: number;
+  deletions: number;
+  headRef: string;
+  baseRef: string;
+  labels: Label[];
+  reasons: InboxReason[];
+  projects: ProjectTag[];
+}
+
+export interface Inbox {
+  pulls: PullSummary[];
+  truncated: boolean;
+  projects: ProjectTag[];
+}
+
+export interface CheckItem {
+  name: string;
+  outcome: CheckOutcome;
+  description: string | null;
+  url: string | null;
+}
+
+export interface ReviewItem {
+  author: Actor | null;
+  state: string;
+  body: string;
+  submittedAt: string | null;
+}
+
+export interface PullDetail {
+  number: number;
+  title: string;
+  url: string;
+  repo: string;
+  state: PullState;
+  body: string;
+  author: Actor | null;
+  isDraft: boolean;
+  createdAt: string;
+  updatedAt: string;
+  reviewDecision: ReviewDecision | null;
+  mergeable: Mergeable;
+  checksState: ChecksState | null;
+  checks: CheckItem[];
+  checksTruncated: boolean;
+  reviews: ReviewItem[];
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  headRef: string;
+  baseRef: string;
+  headRefOid: string;
+  labels: Label[];
+  viewerCanUpdate: boolean;
+  viewerDidAuthor: boolean;
+  /** Write access or more, so GitHub lets the viewer merge. */
+  viewerCanMerge: boolean;
+  mergeMethods: MergeMethod[];
+  projects: ProjectTag[];
+}
+
+export interface PullFile {
+  filename: string;
+  previousFilename: string | null;
+  status: string;
+  additions: number;
+  deletions: number;
+  patch: string | null;
+}
+
+export interface PullFiles {
+  files: PullFile[];
+  truncated: boolean;
+}
+
+export interface MergeOutcome {
+  merged: boolean;
+  message: string;
+}
+
+/** `owner` and `repo` from `owner/name`. */
+export function splitRepo(repo: string): { owner: string; repo: string } {
+  const [owner = "", name = ""] = repo.split("/");
+  return { owner, repo: name };
+}
+
+export const getStatus = (recheck = false) => invoke<GitHubStatus>("github_status", { recheck });
+export const saveToken = (token: string) => invoke<GitHubStatus>("github_save_token", { token });
+export const clearToken = () => invoke<GitHubStatus>("github_clear_token");
+export const loadInbox = () => invoke<Inbox>("github_inbox");
+
+export const loadDetail = (repo: string, number: number) =>
+  invoke<PullDetail>("github_pull_detail", { ...splitRepo(repo), number });
+
+export const loadFiles = (repo: string, number: number) =>
+  invoke<PullFiles>("github_pull_files", { ...splitRepo(repo), number });
+
+export const submitReview = (repo: string, number: number, event: ReviewEvent, body: string, headOid: string) =>
+  invoke<void>("github_submit_review", { ...splitRepo(repo), number, event, body, headOid });
+
+export const mergePull = (repo: string, number: number, method: MergeMethod, headOid: string) =>
+  invoke<MergeOutcome>("github_merge_pull", { ...splitRepo(repo), number, method, headOid });
+
+/** A worktree holding the pull request's head, for an agent to review. */
+export const createReviewWorktree = (tag: ProjectTag, pull: PullDetail) =>
+  invoke<SessionWorktree>("agent_session_create_review_worktree", {
+    project: tag.key,
+    repository: tag.repository,
+    ...splitRepo(pull.repo),
+    number: pull.number,
+    headOid: pull.headRefOid,
+    baseRef: pull.baseRef,
+  });

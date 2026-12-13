@@ -308,6 +308,58 @@ pub(crate) fn commit_command(
     dir: &Path,
     config: &RepoConfig,
 ) -> Result<Command, String> {
+    let extra = no_hook_settings(git, config)?;
+    isolated_with(git, dir, config, &extra)
+}
+
+/// The one transport a [`fetch_command`] may use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FetchProtocol {
+    /// HTTPS, for a fetch from a server.
+    Https,
+    /// A local repository path.
+    File,
+}
+
+impl FetchProtocol {
+    fn name(self) -> &'static str {
+        match self {
+            FetchProtocol::Https => "https",
+            FetchProtocol::File => "file",
+        }
+    }
+}
+
+/// [`commit_command`] for `git fetch` over `protocol` only. Hooks, signing
+/// and automatic maintenance are off, as for a commit, and no password
+/// prompt program runs. `settings` are added last, so they beat the
+/// repository's config.
+///
+/// git still reads the repository's other config, and some of it can run a
+/// program or send traffic elsewhere during a fetch. So a fetch that carries
+/// a credential must run in a repository Automatic made itself, never in a
+/// project's repository.
+pub(crate) fn fetch_command(
+    git: &GitInstall,
+    dir: &Path,
+    config: &RepoConfig,
+    protocol: FetchProtocol,
+    settings: &[(String, String)],
+) -> Result<Command, String> {
+    let mut extra = no_hook_settings(git, config)?;
+    extra.extend(settings.iter().cloned());
+    let mut command = isolated_with(git, dir, config, &extra)?;
+    command
+        .env("GIT_ALLOW_PROTOCOL", protocol.name())
+        .env("GIT_ASKPASS", "")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env_remove("SSH_ASKPASS");
+    Ok(command)
+}
+
+/// The settings that turn off every hook, commit signing and automatic
+/// maintenance. See [`commit_command`].
+fn no_hook_settings(git: &GitInstall, config: &RepoConfig) -> Result<Vec<(String, String)>, String> {
     let hooks_path = git.path.to_str().ok_or_else(|| {
         format!(
             "The path of git, {}, is not valid UTF-8, so its hooks cannot be turned off",
@@ -326,7 +378,7 @@ pub(crate) fn commit_command(
     for name in config.hooks.iter().filter(|name| !HOOK_EVENTS.contains(&name.as_str())) {
         extra.push((format!("hook.{name}.enabled"), "false".into()));
     }
-    isolated_with(git, dir, config, &extra)
+    Ok(extra)
 }
 
 /// Every hook event in githooks(5). [`commit_command`] turns each off, so a
