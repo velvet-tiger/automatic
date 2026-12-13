@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Orchestrator view tabs: Notes and Activity mockup</title>
+  <!--
+    Static design mockup for the orchestrator view (2026-12-13, round 2).
+    Builds on main 074f3f3d, which already moved Needs you into the
+    "Waiting on you" strip above the message box and out of the session list.
+    Decisions it shows:
+    - The 280px ledger side panel goes. The orchestrator header gets view
+      tabs: Conversation, Work, Notes, Activity. Each is a full-width page.
+    - Notes: a list of notes (title from the key, age, two-line preview) and
+      a reader that shows the whole note at a readable width. Notes are the
+      orchestrator's memory for later runs, so the reader says so, and shows
+      the activity entries that changed the note.
+    - Activity (was "Recent decisions"): a timeline grouped by run, with
+      filters. Targets show as task refs and session titles, never UUIDs.
+      Refusals are red, escalations amber. Repeats in a row fold into one row.
+    - The Waiting on you strip shows on the Conversation tab only. The tab
+      carries its count.
+    Note and activity text is real Dispatcher ledger content from 2026-12-13.
+    Not loaded by the app. Open it in a browser.
+  -->
+  <style>
+    :root {
+      --brand: #6366f1;
+      --bg-base: #232328;
+      --bg-sidebar: #18181b;
+      --bg-input: #2e2e34;
+      --text: #fafafa;
+      --muted: #a1a1aa;
+      --line: rgba(63,63,70,.5);
+      --warning: #f59e0b;
+      --success: #22c55e;
+      --danger: #ef4444;
+      --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: #0c0c0e; color: var(--text); font-family: var(--font); font-size: 13px; }
+    body { display: flex; flex-direction: column; padding: 24px; gap: 16px; }
+    button { font-family: inherit; }
+
+    .banner { padding: 12px 16px; border-radius: 10px; background: #151518; border: 1px solid #2a2a30; }
+    .banner h1 { margin: 0; font-size: 14px; font-weight: 600; }
+    .banner p { margin: 4px 0 0; font-size: 12px; color: var(--muted); max-width: 860px; }
+
+    .shell { flex: 1; min-height: 780px; display: flex; flex-direction: column; border-radius: 12px; overflow: hidden;
+      border: 1px solid var(--line); background: var(--bg-base); }
+    .topnav { height: 44px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; border-bottom: 1px solid var(--line); }
+    .pill { display: inline-flex; gap: 2px; padding: 3px; border-radius: 8px; background: var(--bg-input); border: 1px solid var(--line); }
+    .pill span { font-size: 12px; padding: 5px 10px; border-radius: 6px; color: var(--muted); }
+    .pill span.on { background: var(--bg-sidebar); color: var(--text); }
+    .body { flex: 1; display: flex; min-height: 0; }
+
+    /* Session list (as on main) */
+    .sessions-col { width: 270px; flex-shrink: 0; background: var(--bg-input); border-right: 1px solid var(--line); padding: 12px; overflow-y: auto; }
+    .label { padding: 10px 10px 4px; font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+    .orch { display: flex; gap: 8px; padding: 7px 10px; border-radius: 8px; }
+    .orch.on { background: var(--bg-sidebar); }
+    .orch .ico { color: var(--brand); }
+    .orch .name { font-weight: 500; }
+    .orch .sub { font-size: 11px; color: var(--muted); }
+    .badge { margin-left: auto; align-self: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
+      background: rgba(245,158,11,.18); color: var(--warning); font-size: 11px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; }
+
+    /* Orchestrator view */
+    .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+    .ohead { display: flex; align-items: center; gap: 10px; padding: 10px 20px 0; }
+    .ohead h2 { margin: 0; font-size: 14px; font-weight: 600; }
+    .ohead .sub { font-size: 11px; color: var(--muted); }
+    .ohead .acts { margin-left: auto; display: flex; gap: 14px; color: var(--muted); font-size: 12px; }
+    .vtabs { display: flex; gap: 18px; padding: 0 20px; border-bottom: 1px solid var(--line); margin-top: 8px; }
+    .vtabs button { border: 0; background: none; color: var(--muted); font-size: 12.5px; padding: 8px 0 9px; cursor: pointer;
+      border-bottom: 2px solid transparent; display: inline-flex; gap: 6px; align-items: center; }
+    .vtabs button.active { color: var(--text); border-bottom-color: var(--brand); }
+    .vtabs .n { font-size: 11px; color: var(--muted); }
+    .vtabs .n.warn { color: var(--warning); font-weight: 600; }
+    .page { flex: 1; min-height: 0; display: none; }
+    .page.on { display: flex; }
+
+    /* Conversation (abridged) */
+    .conv { flex: 1; display: flex; flex-direction: column; }
+    .chat { flex: 1; overflow-y: auto; padding: 18px 0; }
+    .inner { max-width: 780px; margin: 0 auto; padding: 0 24px; line-height: 1.55; }
+    .inner p { margin: 0 0 10px; }
+    .dock { max-width: 828px; width: 100%; margin: 0 auto; padding: 0 24px 16px; }
+    .strip { border: 1px solid rgba(245,158,11,.35); border-radius: 10px; background: #26241f; padding: 8px 12px; margin-bottom: 8px;
+      color: var(--muted); font-size: 12px; }
+    .strip b { color: var(--warning); font-size: 11px; letter-spacing: .05em; text-transform: uppercase; margin-right: 8px; }
+    .composer { border: 1px solid var(--line); border-radius: 10px; background: var(--bg-input); padding: 10px 12px; color: var(--muted); }
+
+    /* Notes */
+    .nlist { width: 320px; flex-shrink: 0; border-right: 1px solid var(--line); overflow-y: auto; }
+    .nsearch { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+    .nsearch div { padding: 6px 10px; border-radius: 6px; background: var(--bg-input); border: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+    .nitem { padding: 10px 14px; border-bottom: 1px solid var(--line); cursor: pointer; }
+    .nitem:hover { background: rgba(255,255,255,.025); }
+    .nitem.on { background: var(--bg-sidebar); box-shadow: inset 2px 0 0 var(--brand); }
+    .nitem .t { font-weight: 500; display: flex; gap: 8px; align-items: baseline; }
+    .nitem .t .age { margin-left: auto; font-size: 11px; color: var(--muted); font-weight: 400; white-space: nowrap; }
+    .nitem .p { margin-top: 3px; font-size: 12px; color: var(--muted); line-height: 1.45;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .new { font-size: 10px; font-weight: 600; color: #a5b4fc; }
+    .reader { flex: 1; overflow-y: auto; padding: 22px 32px; }
+    .reader .wrap { max-width: 68ch; }
+    .reader h3 { margin: 0; font-size: 16px; font-weight: 600; }
+    .reader .rmeta { margin-top: 4px; font-size: 11.5px; color: var(--muted); }
+    .reader .text { margin-top: 16px; line-height: 1.65; font-size: 13.5px; }
+    .reader .text p { margin: 0 0 12px; }
+    .reader .text ol { margin: 0 0 12px; padding-left: 20px; }
+    .reader .text li { margin-bottom: 4px; }
+    .ref { font-size: 11.5px; padding: 1px 6px; border-radius: 4px; background: rgba(99,102,241,.18); color: #c7d2fe; white-space: nowrap; cursor: pointer; }
+    code { font-family: var(--mono); font-size: 12px; background: rgba(255,255,255,.06); padding: 1px 4px; border-radius: 4px; }
+    .hist { margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--line); }
+    .hist h4 { margin: 0 0 8px; font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+    .hist div { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+    .hist div span { color: var(--text); }
+
+    /* Activity */
+    .act { flex: 1; overflow-y: auto; }
+    .afilters { position: sticky; top: 0; z-index: 1; display: flex; gap: 6px; align-items: center; padding: 10px 24px; background: var(--bg-base); border-bottom: 1px solid var(--line); }
+    .fchip { border: 1px solid var(--line); background: transparent; color: var(--muted); font-size: 12px; padding: 4px 10px; border-radius: 14px; cursor: pointer; }
+    .fchip.on { background: var(--bg-sidebar); color: var(--text); border-color: rgba(99,102,241,.5); }
+    .fchip .c { opacity: .6; margin-left: 4px; }
+    .afilters label { margin-left: auto; font-size: 12px; color: var(--muted); display: inline-flex; gap: 6px; align-items: center; }
+    .run { padding: 6px 24px 10px; }
+    .runhead { display: flex; gap: 10px; align-items: baseline; padding: 12px 0 6px; font-size: 11px; color: var(--muted);
+      text-transform: uppercase; letter-spacing: .05em; font-weight: 600; }
+    .runhead .rs { text-transform: none; letter-spacing: 0; font-weight: 400; }
+    .ev { display: grid; grid-template-columns: 56px 22px 1fr auto; gap: 10px; padding: 8px 0; border-bottom: 1px solid rgba(63,63,70,.3); align-items: start; }
+    .ev .time { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; padding-top: 1px; }
+    .ev .ic { width: 20px; height: 20px; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; background: var(--bg-input); color: var(--muted); }
+    .ev .what { font-weight: 500; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    .ev .why { margin-top: 3px; color: var(--muted); font-size: 12.5px; line-height: 1.5; max-width: 90ch; }
+    .ev .times { font-size: 11px; color: var(--muted); }
+    .out { font-size: 11px; font-weight: 500; padding: 2px 8px; border-radius: 10px; white-space: nowrap; }
+    .out.ok { background: rgba(34,197,94,.13); color: #86efac; }
+    .out.no { background: rgba(239,68,68,.13); color: #fca5a5; }
+    .out.esc { background: rgba(245,158,11,.15); color: #fcd34d; }
+    .out.info { background: rgba(255,255,255,.06); color: var(--muted); }
+    .ev.ref-no .ic { background: rgba(239,68,68,.13); color: #fca5a5; }
+    .ev.ref-esc .ic { background: rgba(245,158,11,.15); color: #fcd34d; }
+    .ev.ref-ok .ic { background: rgba(34,197,94,.13); color: #86efac; }
+    .hidden { display: none !important; }
+
+    /* Work */
+    .work { flex: 1; overflow-y: auto; padding: 16px 24px; }
+    .wtable { width: 100%; border-collapse: collapse; }
+    .wtable th { text-align: left; font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+    .wtable td { padding: 9px 10px; border-bottom: 1px solid rgba(63,63,70,.3); vertical-align: top; }
+    .stage { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: rgba(34,197,94,.13); color: #86efac; }
+    .stage.w { background: rgba(99,102,241,.18); color: #c7d2fe; }
+    .muted { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="banner">
+    <h1>Orchestrator view: Notes and Activity as full-width tabs</h1>
+    <p>The side panel goes. Conversation, Work, Notes and Activity become tabs under the orchestrator's name. Notes get a list and a reader, so a 900-character note reads like a document. Activity is a filtered timeline grouped by run. Click the tabs, the notes and the filter chips. The Waiting on you strip is as it is on main, shown here as a stub.</p>
+  </div>
+
+  <div class="shell">
+    <div class="topnav"><div class="pill"><span class="on">Workspace</span><span>Library</span><span>Discover</span><span>Tools</span></div></div>
+    <div class="body">
+      <div class="sessions-col">
+        <div class="label">Orchestrators</div>
+        <div class="orch"><span class="ico">⧉</span><div><div class="name">Merge queue</div><div class="sub">Watching</div></div></div>
+        <div class="orch on"><span class="ico">⧉</span><div><div class="name">Dispatcher</div><div class="sub">Paused, 2 need you</div></div><span class="badge">2</span></div>
+        <div class="orch"><span class="ico">⧉</span><div><div class="name">Aikido checker</div><div class="sub">Paused, 1 needs you</div></div><span class="badge">1</span></div>
+      </div>
+
+      <div class="main">
+        <div class="ohead">
+          <span style="color:var(--brand)">⧉</span>
+          <div><h2>Dispatcher</h2><div class="sub">automatic-app · Paused, 2 need you</div></div>
+          <div class="acts"><span>Resume</span><span>Edit</span><span>Delete</span></div>
+        </div>
+        <div class="vtabs" id="vtabs">
+          <button data-p="conv">Conversation <span class="n warn">2</span></button>
+          <button data-p="work">Work <span class="n">4</span></button>
+          <button data-p="notes" class="active">Notes <span class="n">6</span></button>
+          <button data-p="activity">Activity <span class="n">41</span></button>
+        </div>
+
+        <!-- Conversation -->
+        <div class="page" id="p-conv"><div class="conv">
+          <div class="chat"><div class="inner">
+            <p class="muted">The run's conversation, unchanged from main.</p>
+          </div></div>
+          <div class="dock">
+            <div class="strip"><b>Waiting on you · 2</b>Set a check command for automatic-app. (The strip from main 074f3f3d.)</div>
+            <div class="composer">Send the orchestrator a message</div>
+          </div>
+        </div></div>
+
+        <!-- Work -->
+        <div class="page" id="p-work"><div class="work">
+          <table class="wtable">
+            <thead><tr><th>Task</th><th>Session</th><th>Stage</th><th>Review</th><th>Updated</th></tr></thead>
+            <tbody>
+              <tr><td><span class="ref">VEL-671</span> Lift the TypeScript pin</td><td class="muted">session/20261213-9816</td><td><span class="stage">In review</span></td><td>Approved</td><td class="muted">04:35</td></tr>
+              <tr><td><span class="ref">VEL-676</span> Upgrade rusqlite to 0.43</td><td class="muted">session/20261213-607f</td><td><span class="stage">In review</span></td><td>Approved</td><td class="muted">04:35</td></tr>
+              <tr><td><span class="ref">VEL-659</span> Worktree sync leaves files</td><td class="muted">session/20261213-b0d5</td><td><span class="stage">In review</span></td><td class="muted">Not reviewed</td><td class="muted">04:25</td></tr>
+              <tr><td><span class="ref">VEL-669</span> Upgrade lucide-react</td><td class="muted">session/20261213-30c6</td><td><span class="stage">In review</span></td><td class="muted">Not reviewed</td><td class="muted">04:21</td></tr>
+            </tbody>
+          </table>
+        </div></div>
+
+        <!-- Notes -->
+        <div class="page on" id="p-notes">
+          <div class="nlist" id="nlist">
+            <div class="nsearch"><div>Search notes</div></div>
+          </div>
+          <div class="reader" id="reader"></div>
+        </div>
+
+        <!-- Activity -->
+        <div class="page" id="p-activity"><div class="act" id="act">
+          <div class="afilters" id="afilters">
+            <button class="fchip on" data-f="all">All</button>
+            <button class="fchip" data-f="no">Refused <span class="c">6</span></button>
+            <button class="fchip" data-f="esc">Asked you <span class="c">9</span></button>
+            <button class="fchip" data-f="ok">Started and merged</button>
+            <button class="fchip" data-f="note">Notes <span class="c">12</span></button>
+            <label><input type="checkbox" id="routine" /> Show run starts and stops</label>
+          </div>
+          <div id="runs"></div>
+        </div></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // Notes: real text. The title comes from the key; refs become chips.
+    const NOTES = [
+      { key: "merge-pipeline", title: "Merge pipeline", age: "8 min ago", isNew: true, changes: 3,
+        html: `<p>run-12 is the "Aikido checker" dispatcher, not the merge queue, and it took nothing. No merge queue orchestrator has been found among the local sessions. The four branches are back with the user.</p>
+<p><b>Status:</b> <span class="ref">VEL-671</span> and <span class="ref">VEL-676</span> have approved reviews. <span class="ref">VEL-659</span> and <span class="ref">VEL-669</span> have not been reviewed.</p>
+<p>Merging is blocked until the user sets a check command for automatic-app (asked as "Set a check command for automatic-app"). Once it is set:</p>
+<ol><li>Run <code>orch_run_checks</code>, then <code>orch_merge</code> for 671 and 676.</li><li>Start the reviews for 659 and 669 when <code>max_starts_per_hour</code> (6) allows.</li><li>Archive each author after its merge.</li></ol>
+<p>Do not route merges through other orchestrators to get around the check rule.</p>`,
+        hist: [["04:36", "Rewrote it: the hand-off failed. Records the correct path for later runs."], ["04:36", "Recorded the hand-off for later runs."], ["04:34", "Created it to track the merge pipeline across runs."]] },
+      { key: "worker-limit", title: "Worker limit", age: "10 min ago", changes: 1,
+        html: `<p><code>max_live_workers</code> is now 6 (raised from 4 on 2026-12-13). Review workers count toward it. Finished workers that are waiting and unmerged still count. A slot frees only after a merge or archive.</p>
+<p>Merge needs an approved review on the branch's current head (policy <code>merge.when.review</code>). Start a review worker with <code>orch_start_session reviews=&lt;session&gt;</code>, external ref <code>review:VEL-xxx</code>.</p>
+<p>Follow-up idea from <span class="ref">VEL-671</span>: the flaky SessionSidebar.test.tsx timer test ("lists the subagents still working") should use fake timers. Not filed yet.</p>`,
+        hist: [["04:34", "Created it: the limit changed and the review rule was found. Later runs need both."]] },
+      { key: "merge-permission", title: "Merge permission", age: "11 min ago", changes: 1,
+        html: `<p>The user said "you may merge complete work". The dispatcher may use <code>orch_merge</code> on finished workers whose task is done. Look at the diff first. Merge in an order that limits lockfile conflicts, and archive a worker after its merge to free a slot.</p>`,
+        hist: [["04:33", "Created it to record the user's new permission for later runs."]] },
+      { key: "dispatch-plan", title: "Dispatch plan", age: "18 min ago", changes: 2,
+        html: `<p>Policy: at most 4 live workers. On 2026-12-13, started <span class="ref">VEL-659</span>, <span class="ref">VEL-669</span>, <span class="ref">VEL-671</span> and <span class="ref">VEL-676</span>. All 4 are done and awaiting the user's review and merge.</p>
+<p><b>Queue order when a slot frees:</b></p>
+<ol><li><span class="ref">VEL-658</span>, decided by the user (see the note "VEL-658 decision").</li>
+<li><span class="ref">VEL-687</span> (Codex CLI 0.176.0 hides skill descriptions by default) and <span class="ref">VEL-688</span> (Junie stdio MCP servers lose <code>timeout</code>, docs moved). Both are new on 2026-12-13 04:27. Read them before briefing.</li>
+<li>The held dependency upgrades, at most 1 Rust and 1 to 2 JS in flight: <span class="ref">VEL-674</span> minisign-verify, <span class="ref">VEL-673</span> keyring, <span class="ref">VEL-675</span> reqwest, <span class="ref">VEL-672</span> crypto crates, <span class="ref">VEL-677</span> windows-sys/winreg. <span class="ref">VEL-670</span> (vite 8) only after <span class="ref">VEL-671</span> merges.</li></ol>`,
+        hist: [["04:27", "Updated it: two new Todo tasks appeared, and no slot is free."], ["04:00", "Created it."]] },
+      { key: "vel-658-decision", title: "VEL-658 decision", age: "40 min ago", changes: 1,
+        html: `<p>The user chose option 1 for <span class="ref">VEL-658</span>: a SessionStart hook in the Claude plugin that runs sync-worktree, with a load-order check first and additionalContext to reach the current session.</p>
+<p>The start was refused by the policy <code>limits.max_live_workers</code> (4). VEL-658 is first in line: start it as soon as a slot frees, ahead of the held dependency upgrades.</p>
+<p><b>Brief.</b> Step 1 checks whether CLAUDE.md, .mcp.json and skills load before SessionStart, and stops and reports if the hook can't help. Step 2 builds the hook in <code>HOOKS_JSON</code> (src-tauri/src/core/plugins.rs) using <code>automatic_binary_path()</code> (never $PATH). It exits fast and silently outside unsynced linked worktrees, never blocks the session, returns additionalContext, and leaves <code>sync_worktree_for</code> alone (<span class="ref">VEL-659</span> is changing it).</p>
+<p>Done means tests plus <code>make test</code> and <code>make check</code>. Fallback if the hook can't help: option 3 (document the gap), after confirming with the user.</p>`,
+        hist: [["04:05", "Created it to record the user's answer."]] },
+      { key: "task-manager", title: "Task manager", age: "46 min ago", changes: 1,
+        html: `<p>Linear via the <code>mcp__linear-vt__*</code> tools (workspace velvet-tiger, team VEL). Tasks for automatic-app are in the Linear project "Automatic" (P-VEL-1), with state "Todo".</p>
+<p>Ignore other projects (Kelpie, Picard, Lumen, Automatic Webapp): they are out of scope. Skip issues labelled "Needs Info".</p>
+<p><span class="ref">VEL-668</span> is a parent tracker for dependency upgrades (VEL-669 to 677). Do not start a worker for VEL-668 itself. Rust upgrades also need a port to automatic-cli on 2.0-dev, but automatic-cli is not in scope, so workers only list what the port needs.</p>
+<p><code>make test</code> and <code>make check</code> are the repo's checks. No instruction yet on updating Linear statuses, so do not change Linear.</p>`,
+        hist: [["03:59", "Created it on the first run."]] },
+    ];
+
+    const nlist = document.getElementById("nlist");
+    const reader = document.getElementById("reader");
+    function strip(html) { const d = document.createElement("div"); d.innerHTML = html; return d.textContent.replace(/\s+/g, " "); }
+    function showNote(i) {
+      const n = NOTES[i];
+      document.querySelectorAll(".nitem").forEach((el, j) => el.classList.toggle("on", j === i));
+      reader.innerHTML = `<div class="wrap">
+        <h3>${n.title}</h3>
+        <div class="rmeta">Updated ${n.age} · Changed ${n.changes} time${n.changes === 1 ? "" : "s"} · The orchestrator keeps this for its later runs.</div>
+        <div class="text">${n.html}</div>
+        <div class="hist"><h4>Changes</h4>${n.hist.map(([t, r]) => `<div><span>${t}</span> · ${r}</div>`).join("")}</div>
+      </div>`;
+    }
+    NOTES.forEach((n, i) => {
+      const el = document.createElement("div");
+      el.className = "nitem";
+      el.innerHTML = `<div class="t">${n.title}${n.isNew ? ' <span class="new">CHANGED</span>' : ""}<span class="age">${n.age}</span></div><div class="p">${strip(n.html)}</div>`;
+      el.onclick = () => showNote(i);
+      nlist.appendChild(el);
+    });
+    showNote(0);
+
+    // Activity: real decisions. Kind: ok | no | esc | note | routine. Targets resolved to refs.
+    const RUNS = [
+      { name: "Run 12", when: "04:33 to 04:41", summary: "8 actions, 4 refused, 2 asked you", ev: [
+        ["04:41", "routine", "⏸", "Paused by you", "", "The user paused the orchestrator.", "Held 4 sessions"],
+        ["04:36", "esc", "!", "Asked you", "Set a check command for automatic-app", "The merge hand-off failed, so the decision goes back to the user.", "Waiting on you"],
+        ["04:36", "note", "✎", "Updated a note", "Merge pipeline", "The hand-off failed. Records the correct path for later runs.", "Noted", 2],
+        ["04:35", "no", "▶", "Tried to start a review", "VEL-659, VEL-669", "Merge policy needs an approved review, and a slot is now free.", "Refused: it started too many sessions this hour", 2],
+        ["04:35", "ok", "▣", "Archived the review session", "VEL-671, VEL-676", "The review is done and its verdict is recorded. Archive it to free a slot for the next review.", "Archived", 2],
+        ["04:35", "esc", "!", "Asked you", "Set a check command for automatic-app", "Only the user can set the check command, and merges can't go ahead without it.", "Waiting on you"],
+        ["04:35", "no", "⇥", "Tried to merge", "VEL-671", "The review of VEL-671 found no blockers, only a README nit. The user allowed merging complete work.", "Refused: checks have not passed"],
+        ["04:35", "no", "⇥", "Tried to merge", "VEL-676", "The review of VEL-676 approved it. The user allowed merging complete work.", "Refused: checks have not passed"],
+        ["04:34", "note", "✎", "Updated notes", "Worker limit, Merge pipeline", "The limit changed and the review rule was found. Later runs need both.", "Noted", 2],
+        ["04:34", "no", "▶", "Tried to start a review", "VEL-659, VEL-669", "Merge policy needs an approved review.", "Refused: too many of its sessions are running", 2],
+        ["04:34", "ok", "▶", "Started a review", "VEL-671, VEL-676", "Merge policy needs an approved review before it can merge.", "Started", 2],
+        ["04:33", "no", "⇥", "Tried to merge", "VEL-671", "VEL-671 is complete: a one-line TypeScript pin change plus its lockfile and a README note, with make check passing. The user allowed merging complete work.", "Refused: the work has no approved review"],
+        ["04:33", "note", "✎", "Created a note", "Merge permission", "Records the user's new permission for later runs.", "Noted"],
+        ["04:33", "routine", "○", "Started a run", "", "You sent a message.", "Started"],
+      ]},
+      { name: "Run 11", when: "04:21 to 04:28", summary: "4 actions, 3 asked you", ev: [
+        ["04:28", "routine", "○", "Ended the run", "", "Idle for 15 minutes.", "Ended"],
+        ["04:27", "note", "✎", "Updated a note", "Dispatch plan", "Two new Todo tasks appeared, and no slot is free. Queue them for later runs.", "Noted"],
+        ["04:25", "esc", "!", "Asked you", "VEL-659 ready for review and merge", "The worker finished its task. Merging is the user's call.", "Waiting on you"],
+        ["04:23", "esc", "!", "Asked you", "VEL-676 ready for review and merge", "The worker finished its task with checks passing. Merging is the user's call.", "Waiting on you"],
+        ["04:21", "routine", "○", "Started a run", "", "1 new event.", "Started"],
+      ]},
+    ];
+    const OUT = { ok: "ok", no: "no", esc: "esc", note: "info", routine: "info" };
+    const refs = (t) => t ? t.split(", ").map((x) => `<span class="ref">${x}</span>`).join(" ") : "";
+    document.getElementById("runs").innerHTML = RUNS.map((r) => `
+      <div class="run">
+        <div class="runhead">${r.name} <span class="rs">${r.when} · ${r.summary}</span></div>
+        ${r.ev.map(([t, k, ic, what, target, why, out, times]) => `
+          <div class="ev ref-${k}" data-k="${k}">
+            <span class="time">${t}</span>
+            <span class="ic">${ic}</span>
+            <div><div class="what">${what} ${refs(target)} ${times ? `<span class="times">×${times}</span>` : ""}</div><div class="why">${why}</div></div>
+            <span class="out ${OUT[k]}">${out}</span>
+          </div>`).join("")}
+      </div>`).join("");
+
+    let filter = "all";
+    function applyFilter() {
+      const routine = document.getElementById("routine").checked;
+      document.querySelectorAll(".ev").forEach((el) => {
+        const k = el.dataset.k;
+        const show = (k === "routine" ? routine && filter === "all" : filter === "all" || filter === k);
+        el.classList.toggle("hidden", !show);
+      });
+      document.querySelectorAll(".fchip").forEach((b) => b.classList.toggle("on", b.dataset.f === filter));
+    }
+    document.querySelectorAll(".fchip").forEach((b) => (b.onclick = () => { filter = b.dataset.f; applyFilter(); }));
+    document.getElementById("routine").onchange = applyFilter;
+    applyFilter();
+
+    function setPage(p) {
+      document.querySelectorAll(".page").forEach((el) => el.classList.toggle("on", el.id === "p-" + p));
+      document.querySelectorAll("#vtabs button").forEach((b) => b.classList.toggle("active", b.dataset.p === p));
+    }
+    document.querySelectorAll("#vtabs button").forEach((b) => (b.onclick = () => setPage(b.dataset.p)));
+  </script>
+</body>
+</html>

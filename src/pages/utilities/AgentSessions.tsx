@@ -220,6 +220,7 @@ export default function AgentSessions({
           />
         ) : orchestratorId !== null ? (
           <OrchestratorView
+            key={orchestratorId}
             id={orchestratorId}
             runPanel={(run, aboveComposer) =>
               feed && feed.sessionId === run.id ? panelFor(run, feed, aboveComposer) : null
