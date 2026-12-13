@@ -49,7 +49,7 @@ use ledger::{Decision, LedgerStore};
 use record::{Orchestrator, OrchestratorStore};
 use runs::{Input, Router, RouterConfig};
 use engine::Engine;
-use tools::{StageSink, Toolbox};
+use tools::{MessageSink, StageSink, Toolbox};
 use work::WorkStore;
 
 /// The MCP server name runs see the orchestrator tools under.
@@ -471,6 +471,13 @@ impl Hub {
                 eprintln!("[automatic] the orchestrator router has stopped");
             }
         });
+        let message_inputs = inputs.clone();
+        let message_sink: MessageSink = Arc::new(move |m: tools::PeerMessage| {
+            let input = Input::Orchestrator { from: m.from, from_name: m.from_name, to: m.to, text: m.text, at: m.at };
+            if message_inputs.send(input).is_err() {
+                eprintln!("[automatic] the orchestrator router has stopped");
+            }
+        });
         let toolbox = Arc::new(Toolbox::new(
             Arc::clone(&control),
             records.clone(),
@@ -479,6 +486,7 @@ impl Hub {
             Arc::new(chrono::Utc::now),
             Arc::clone(&on_change),
             Arc::clone(&stage_sink),
+            message_sink,
         ));
         let engine = toolbox.engine();
         let endpoint = Endpoint::start(Arc::clone(&toolbox), Arc::clone(&grants)).await?;

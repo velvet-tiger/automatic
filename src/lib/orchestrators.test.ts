@@ -11,7 +11,7 @@ const base = {
   model: null,
   effort: null,
   policy: {
-    limits: { maxLiveWorkers: 4, maxStartsPerHour: 6 },
+    limits: { maxLiveWorkers: 4, maxStartsPerHour: 6, maxMessagesPerHour: 20 },
     startSession: { allow: false, projects: [] },
     answerQuestion: { allow: true },
     sendMessage: { allow: false },
@@ -19,6 +19,7 @@ const base = {
     workerPermissionMode: "ask",
     merge: { allow: false, targets: ["main"] },
     handOffTo: [],
+    messageOrchestrators: [],
     runChecksWithoutApproval: { allow: false },
     workersInMainCheckout: { allow: false },
   },

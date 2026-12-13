@@ -491,7 +491,11 @@ export type SessionEvent =
   | { type: "worktreeRestored"; branch: string; branchRecreated: boolean; warnings: string[] }
   /** An orchestrator sent the message that follows, or answered a question.
    * `orchestrator` is its name then. */
-  | { type: "orchestratorActed"; orchestrator: string; action: OrchestratorAction; requestId?: string };
+  | { type: "orchestratorActed"; orchestrator: string; action: OrchestratorAction; requestId?: string }
+  /** Another orchestrator sent this orchestrator's run the message that
+   * follows. Recorded by Automatic, never read from the model's text.
+   * `from` is the sender's name then. */
+  | { type: "orchestratorMessage"; from: string; fromId: string; text: string };
 
 /** What an orchestrator did in a session. */
 export type OrchestratorAction = "sent" | "answered" | "held" | "resumed";
@@ -1774,6 +1778,8 @@ export type TranscriptEntry =
   /** The agent's questions and what the user answered. */
   | { kind: "answers"; questions: AnsweredQuestion[]; skipped: boolean }
   | SubagentEntry
+  /** A message from another orchestrator, shown as a "From <name>" card. */
+  | { kind: "orchestratorMessage"; from: string; text: string }
   | { kind: "notice"; tone: "info" | "error"; text: string };
 
 /** A subagent the agent started, as the transcript shows it. */
@@ -2091,6 +2097,8 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       return { ...view, entries: [...view.entries, ...worktreeRestoredNotices(event.branch, event.branchRecreated, event.warnings)] };
     case "orchestratorActed":
       return { ...view, entries: [...view.entries, orchestratorNotice(event.orchestrator, event.action)] };
+    case "orchestratorMessage":
+      return { ...view, entries: [...view.entries, { kind: "orchestratorMessage", from: event.from, text: event.text }] };
     case "exited":
       return {
         ...view,

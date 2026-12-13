@@ -39,7 +39,7 @@ const orchestrator = (over: Partial<OrchestratorSummary>): OrchestratorSummary =
   model: null,
   effort: null,
   policy: {
-    limits: { maxLiveWorkers: 4, maxStartsPerHour: 6 },
+    limits: { maxLiveWorkers: 4, maxStartsPerHour: 6, maxMessagesPerHour: 20 },
     startSession: { allow: false, projects: [] },
     answerQuestion: { allow: true },
     sendMessage: { allow: false },
@@ -47,6 +47,7 @@ const orchestrator = (over: Partial<OrchestratorSummary>): OrchestratorSummary =
     workerPermissionMode: "ask",
     merge: { allow: false, targets: ["main"] },
     handOffTo: [],
+    messageOrchestrators: [],
     runChecksWithoutApproval: { allow: false },
     workersInMainCheckout: { allow: false },
   },

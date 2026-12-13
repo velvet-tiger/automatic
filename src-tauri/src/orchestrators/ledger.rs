@@ -20,6 +20,9 @@ use super::record::{write_atomic, OrchestratorStore};
 pub const DECISIONS_CAP: usize = 100;
 /// Message client ids kept for `orch_send` repeat checks.
 const CLIENT_IDS_CAP: usize = 500;
+/// Send times kept for the `orch_message` hourly limit. Far above any
+/// limit a user can set in the form, so only a runaway list is cut.
+const MESSAGE_TIMES_CAP: usize = 1_000;
 /// Work items kept. Ended ones go first, oldest first.
 const WORK_CAP: usize = 200;
 /// Decisions shown in a rendered ledger.
@@ -173,6 +176,11 @@ pub struct Ledger {
     /// Workers that Pause put on hold, for Resume to release.
     #[serde(default)]
     pub held_by_pause: Vec<String>,
+    /// RFC 3339: when each message to another orchestrator went, oldest
+    /// first, for the `limits.max_messages_per_hour` check. Times older
+    /// than an hour are dropped as new ones are added.
+    #[serde(default)]
+    pub message_times: Vec<String>,
 }
 
 impl Ledger {
@@ -316,6 +324,22 @@ impl Ledger {
         self.sent_client_ids.drain(..extra);
     }
 
+    /// Messages to other orchestrators sent at or after `cutoff` (RFC 3339).
+    pub fn messages_since(&self, cutoff: &str) -> usize {
+        let Some(cutoff) = parse_time(cutoff) else { return 0 };
+        self.message_times.iter().filter(|t| parse_time(t).is_some_and(|t| t >= cutoff)).count()
+    }
+
+    /// Record a message sent at `now`, dropping times before `cutoff`.
+    pub fn remember_message(&mut self, now: &str, cutoff: &str) {
+        if let Some(cutoff) = parse_time(cutoff) {
+            self.message_times.retain(|t| parse_time(t).is_some_and(|t| t >= cutoff));
+        }
+        self.message_times.push(now.to_string());
+        let extra = self.message_times.len().saturating_sub(MESSAGE_TIMES_CAP);
+        self.message_times.drain(..extra);
+    }
+
     /// The ledger as text for the model: work in flight, items waiting on
     /// the user, notes and recent decisions. Ended work is left out.
     pub fn render(&self) -> String {
@@ -444,6 +468,17 @@ mod tests {
         }
         assert_eq!(ledger.decisions.len(), DECISIONS_CAP);
         assert_eq!(ledger.decisions[0].at, "t5");
+    }
+
+    #[test]
+    fn message_times_count_the_last_hour_and_drop_older_ones() {
+        let mut ledger = Ledger::default();
+        ledger.remember_message("2026-12-12T10:00:00Z", "2026-12-12T09:00:00Z");
+        ledger.remember_message("2026-12-12T10:30:00Z", "2026-12-12T09:30:00Z");
+        assert_eq!(ledger.messages_since("2026-12-12T10:15:00Z"), 1);
+        ledger.remember_message("2026-12-12T11:20:00Z", "2026-12-12T10:20:00Z");
+        assert_eq!(ledger.message_times.len(), 2, "the time over an hour old was dropped");
+        assert_eq!(ledger.messages_since("2026-12-12T10:20:00Z"), 2);
     }
 
     #[test]

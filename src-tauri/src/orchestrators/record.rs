@@ -64,6 +64,17 @@ pub struct Limits {
     /// it, is this percent used. `None`: no such limit.
     #[serde(default)]
     pub max_weekly_plan_percent: Option<u8>,
+    /// Messages this orchestrator may send other orchestrators in any 60
+    /// minutes. Records saved before messaging existed get the default.
+    #[serde(default = "default_messages_per_hour")]
+    pub max_messages_per_hour: u32,
+}
+
+/// The default cap on messages to other orchestrators per hour.
+pub const DEFAULT_MESSAGES_PER_HOUR: u32 = 20;
+
+fn default_messages_per_hour() -> u32 {
+    DEFAULT_MESSAGES_PER_HOUR
 }
 
 /// Whether the orchestrator may start workers, and where.
@@ -129,6 +140,12 @@ pub struct Policy {
     /// still applies, and a merge also needs this policy's `merge.allow`.
     #[serde(default)]
     pub hand_off_to: Vec<String>,
+    /// Other orchestrators, by id, this one may send a message to with
+    /// `orch_message`. A message is data for the recipient, never an
+    /// instruction: it grants no control (plan decision D6), and the
+    /// recipient acts only under its own policy. Empty: none.
+    #[serde(default)]
+    pub message_orchestrators: Vec<String>,
     /// Run the project's check command without asking the user first.
     /// Off by default: a check runs commands from files the worker wrote.
     #[serde(default)]
@@ -149,7 +166,12 @@ impl Policy {
         let triage = preset == Preset::Triage;
         let merge_queue = preset == Preset::MergeQueue;
         Self {
-            limits: Limits { max_live_workers: 4, max_starts_per_hour: 6, max_weekly_plan_percent: None },
+            limits: Limits {
+                max_live_workers: 4,
+                max_starts_per_hour: 6,
+                max_weekly_plan_percent: None,
+                max_messages_per_hour: DEFAULT_MESSAGES_PER_HOUR,
+            },
             start_session: StartPolicy { allow: !triage && !merge_queue, projects: Vec::new() },
             answer_question: Rule { allow: true },
             send_message: Rule { allow: !triage },
@@ -157,6 +179,7 @@ impl Policy {
             worker_permission_mode: worker_mode,
             merge: MergePolicy { allow: merge_queue, ..MergePolicy::default() },
             hand_off_to: Vec::new(),
+            message_orchestrators: Vec::new(),
             run_checks_without_approval: Rule::default(),
             workers_in_main_checkout: Rule::default(),
         }
@@ -166,7 +189,7 @@ impl Policy {
     /// like a broken orchestrator, and Allow all for workers, which would
     /// let an orchestrator act with no approvals at all.
     pub fn check(&self) -> Result<(), String> {
-        if self.limits.max_live_workers == 0 || self.limits.max_starts_per_hour == 0 {
+        if self.limits.max_live_workers == 0 || self.limits.max_starts_per_hour == 0 || self.limits.max_messages_per_hour == 0 {
             return Err("Each limit must be at least 1".into());
         }
         if self.worker_permission_mode == PermissionMode::AllowAll {
@@ -181,7 +204,7 @@ impl Policy {
         if self.limits.max_weekly_plan_percent.is_some_and(|p| p == 0 || p > 100) {
             return Err("The weekly plan limit must be 1 to 100 percent".into());
         }
-        for id in &self.hand_off_to {
+        for id in self.hand_off_to.iter().chain(&self.message_orchestrators) {
             uuid::Uuid::parse_str(id).map_err(|_| format!("'{}' is not an orchestrator", id))?;
         }
         Ok(())
@@ -341,6 +364,9 @@ impl Orchestrator {
         draft.policy.check()?;
         if draft.policy.hand_off_to.iter().any(|id| id == &self.id) {
             return Err("An orchestrator cannot hand work off to itself".into());
+        }
+        if draft.policy.message_orchestrators.iter().any(|id| id == &self.id) {
+            return Err("An orchestrator cannot send messages to itself".into());
         }
         let mcp_servers = checked_server_names(draft.mcp_servers.clone())?;
         if let Some(minutes) = draft.schedule_minutes {
@@ -722,6 +748,22 @@ mod tests {
     }
 
     #[test]
+    fn message_lists_name_other_orchestrators_and_the_hourly_limit_is_at_least_one() {
+        let other = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+        let with = |ids: Vec<&str>, per_hour: u32| {
+            let mut policy = Policy::for_preset(Preset::Custom, PermissionMode::Ask);
+            policy.message_orchestrators = ids.into_iter().map(str::to_string).collect();
+            policy.limits.max_messages_per_hour = per_hour;
+            OrchestratorDraft { policy, ..draft() }
+        };
+        assert!(Orchestrator::create(ID, with(vec![other], 20), "t0").is_ok());
+        let err = Orchestrator::create(ID, with(vec![ID], 20), "t0").unwrap_err();
+        assert!(err.contains("itself"), "{}", err);
+        assert!(Orchestrator::create(ID, with(vec!["../x"], 20), "t0").is_err(), "ids must be orchestrator ids");
+        assert!(Orchestrator::create(ID, with(vec![other], 0), "t0").is_err());
+    }
+
+    #[test]
     fn an_edit_keeps_the_id_time_and_pause() {
         let mut o = Orchestrator::create(ID, draft(), "t0").unwrap();
         o.paused = true;
@@ -779,6 +821,8 @@ mod tests {
         assert!(!o.policy.send_message.allow && !o.policy.act_on_user_sessions.allow);
         assert_eq!(o.policy.worker_permission_mode, PermissionMode::Ask);
         assert!(o.mcp_servers.is_empty());
+        assert!(o.policy.message_orchestrators.is_empty(), "an older record messages no one");
+        assert_eq!(o.policy.limits.max_messages_per_hour, DEFAULT_MESSAGES_PER_HOUR);
     }
 
     #[test]

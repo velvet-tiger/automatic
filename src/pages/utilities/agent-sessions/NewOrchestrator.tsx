@@ -20,6 +20,7 @@ import {
 } from "../../../lib/orchestrators";
 import { useAgentSessions } from "./AgentSessionsProvider";
 import ModelPicker, { useAgentModels } from "./ModelPicker";
+import MayMessagePicker from "./MayMessagePicker";
 
 type ScopeKind = "project" | "group";
 
@@ -174,7 +175,13 @@ export default function NewOrchestrator({
       agent,
       model: choice.model,
       effort: choice.effort,
-      policy: { ...policy, merge: { ...policy.merge, targets }, handOffTo: policy.handOffTo.filter((h) => handOffOptions.some((o) => o.id === h)) },
+      policy: {
+        ...policy,
+        merge: { ...policy.merge, targets },
+        handOffTo: policy.handOffTo.filter((h) => handOffOptions.some((o) => o.id === h)),
+        // A deleted orchestrator drops out of the list.
+        messageOrchestrators: policy.messageOrchestrators.filter((m) => messageOptions.some((o) => o.id === m)),
+      },
       mcpServers,
       scheduleMinutes,
       // Only the projects still in scope keep a command.
@@ -196,8 +203,10 @@ export default function NewOrchestrator({
   // one can hand its work to.
   const scopeKeys = new Set(inScope.map((p) => p.key));
   const handOffOptions = orchestrators.filter((o) => o.id !== initial?.id && o.projects.some((p) => scopeKeys.has(p)));
+  // Every other orchestrator, which this one may be allowed to message.
+  const messageOptions = orchestrators.filter((o) => o.id !== initial?.id).map((o) => ({ id: o.id, name: o.name }));
 
-  const setLimit = (key: "maxLiveWorkers" | "maxStartsPerHour", raw: string) => {
+  const setLimit = (key: "maxLiveWorkers" | "maxStartsPerHour" | "maxMessagesPerHour", raw: string) => {
     const value = Math.max(1, Math.min(99, Number.parseInt(raw, 10) || 1));
     setPolicy((p) => (p ? { ...p, limits: { ...p.limits, [key]: value } } : p));
   };
@@ -395,6 +404,28 @@ export default function NewOrchestrator({
                       }
                     />
                   ))}
+                </div>
+              )}
+              {messageOptions.length > 0 && (
+                <div className="space-y-1.5 pt-1">
+                  <p className="text-[12px] text-text-muted">
+                    May message these orchestrators. A message is information for them. They still act only within their own
+                    rules.
+                  </p>
+                  <MayMessagePicker
+                    options={messageOptions}
+                    selected={policy.messageOrchestrators}
+                    onChange={(ids) => setPolicy({ ...policy, messageOrchestrators: ids })}
+                  />
+                  {policy.messageOrchestrators.length > 0 && (
+                    <div className="text-[12px] text-text-muted">
+                      <NumberField
+                        label="Messages to orchestrators per hour, at most"
+                        value={policy.limits.maxMessagesPerHour}
+                        onChange={(v) => setLimit("maxMessagesPerHour", v)}
+                      />
+                    </div>
+                  )}
                 </div>
               )}
               <div className="flex items-center gap-2 text-[12px] text-text-muted">

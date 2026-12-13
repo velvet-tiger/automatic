@@ -253,6 +253,19 @@ pub enum SessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
     },
+    /// Another orchestrator sent this orchestrator's run a message, which
+    /// the message that follows carries. Recorded by the engine in the
+    /// recipient run's transcript, so the GUI shows a "From <name>" card
+    /// without reading the model's text. The CLI never sees it.
+    #[serde(rename_all = "camelCase")]
+    OrchestratorMessage {
+        /// The sender's name, as it was then.
+        from: String,
+        /// The sender's id.
+        from_id: String,
+        /// The message, as the sender wrote it.
+        text: String,
+    },
 }
 
 /// What an orchestrator did in a worker session.

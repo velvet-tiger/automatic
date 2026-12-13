@@ -46,6 +46,8 @@ const DECISION_LABEL: Record<string, string> = {
   orch_hold: "Put a session on hold",
   orch_resume: "Took a session off hold",
   orch_archive: "Archived a session",
+  orch_message: "Sent a message to an orchestrator",
+  message_received: "Got a message",
   engine: "Automatic",
   run: "Run",
   pause: "Paused",

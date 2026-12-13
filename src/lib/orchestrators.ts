@@ -19,7 +19,13 @@ export type OrchestratorPreset = "triage" | "dispatcher" | "reviewer" | "mergeQu
 
 export interface OrchestratorPolicy {
   /** `maxWeeklyPlanPercent`: starts stop once the plan's weekly limit is this used. Null: no such limit. */
-  limits: { maxLiveWorkers: number; maxStartsPerHour: number; maxWeeklyPlanPercent?: number | null };
+  limits: {
+    maxLiveWorkers: number;
+    maxStartsPerHour: number;
+    maxWeeklyPlanPercent?: number | null;
+    /** Messages it may send other orchestrators in any hour. At least 1. */
+    maxMessagesPerHour: number;
+  };
   startSession: { allow: boolean; projects: string[] };
   /** Answer questions: in its own sessions, and with `actOnUserSessions` in the user's. */
   answerQuestion: { allow: boolean };
@@ -33,6 +39,8 @@ export interface OrchestratorPolicy {
   merge: { allow: boolean; targets: string[] };
   /** Other orchestrators, by id, that may review, check, merge, hold or archive this one's sessions. */
   handOffTo: string[];
+  /** Other orchestrators, by id, it may send messages to. A message is data for the recipient and grants it nothing. */
+  messageOrchestrators: string[];
   /** Run checks without asking the user first. Off by default. */
   runChecksWithoutApproval: { allow: boolean };
   /** Let sessions run in the project's main checkout instead of a worktree. Off by default. */
@@ -275,6 +283,10 @@ const RULE_WORDS: Record<string, string> = {
   "merge.when.conflicts": "the work conflicts with its target",
   "workers_in_main_checkout.allow": "sessions must start in a worktree",
   "ledger.work": "its work list is full",
+  message_orchestrators: "it may not message that orchestrator",
+  "recipient.exists": "that orchestrator no longer exists",
+  "recipient.paused": "that orchestrator is paused",
+  "limits.max_messages_per_hour": "it sent too many messages this hour",
 };
 
 /**

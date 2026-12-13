@@ -258,6 +258,50 @@ pub fn check_send(policy: &Policy, target: Target) -> Result<(), Refusal> {
     check_target_mode(target)
 }
 
+/// The orchestrator a message would go to, as the sender's check sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recipient {
+    /// The sender itself.
+    Itself,
+    /// No orchestrator has that id.
+    Missing,
+    /// Another orchestrator, paused or not.
+    Other { paused: bool },
+}
+
+/// Whether the orchestrator may send orchestrator `to` a message, given
+/// what `to` is and the messages it sent in the last 60 minutes. A message
+/// is data for the recipient and never grants it anything (plan decision
+/// D6), so this checks only the sender's own rules and that the recipient
+/// can take it.
+pub fn check_message(policy: &Policy, to: &str, recipient: Recipient, sent_last_hour: usize) -> Result<(), Refusal> {
+    if recipient == Recipient::Itself {
+        return Err(Refusal::new("message_orchestrators", "An orchestrator cannot send a message to itself."));
+    }
+    if !policy.message_orchestrators.iter().any(|id| id == to) {
+        return Err(Refusal::new(
+            "message_orchestrators",
+            "This orchestrator may not send messages to that orchestrator. The user lists the orchestrators it may message.",
+        ));
+    }
+    match recipient {
+        Recipient::Missing => {
+            return Err(Refusal::new("recipient.exists", "That orchestrator no longer exists."));
+        }
+        Recipient::Other { paused: true } => {
+            return Err(Refusal::new("recipient.paused", "That orchestrator is paused, so it takes no messages."));
+        }
+        _ => {}
+    }
+    if sent_last_hour >= policy.limits.max_messages_per_hour as usize {
+        return Err(Refusal::new(
+            "limits.max_messages_per_hour",
+            format!("{} messages were sent to orchestrators in the last hour, the most allowed.", sent_last_hour),
+        ));
+    }
+    Ok(())
+}
+
 /// Whether the orchestrator may change `target`'s state (hold, resume,
 /// archive, merge). Only its own workers, never the user's sessions.
 pub fn check_control(target: Target) -> Result<(), Refusal> {
@@ -392,6 +436,25 @@ mod tests {
         assert!(check_plan_share(&policy, PlanUse::Unknown).is_ok(), "a 100% limit never blocks unknown use");
         policy.limits.max_weekly_plan_percent = Some(25);
         assert_eq!(check_plan_share(&policy, PlanUse::Used(25.0)).unwrap_err().rule, "limits.max_weekly_plan_percent");
+    }
+
+    #[test]
+    fn messages_go_only_to_listed_running_orchestrators_within_the_hourly_limit() {
+        const TO: &str = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+        let mut policy = preset(Preset::Dispatcher);
+        let running = Recipient::Other { paused: false };
+        assert!(policy.message_orchestrators.is_empty(), "presets message no one");
+        assert_eq!(check_message(&policy, TO, running, 0).unwrap_err().rule, "message_orchestrators");
+        policy.message_orchestrators = vec![TO.into()];
+        assert!(check_message(&policy, TO, running, 0).is_ok());
+        assert_eq!(check_message(&policy, TO, Recipient::Itself, 0).unwrap_err().rule, "message_orchestrators");
+        assert_eq!(check_message(&policy, TO, Recipient::Missing, 0).unwrap_err().rule, "recipient.exists");
+        assert_eq!(check_message(&policy, TO, Recipient::Other { paused: true }, 0).unwrap_err().rule, "recipient.paused");
+        assert_eq!(policy.limits.max_messages_per_hour, 20);
+        assert!(check_message(&policy, TO, running, 19).is_ok());
+        let refusal = check_message(&policy, TO, running, 20).unwrap_err();
+        assert_eq!(refusal.rule, "limits.max_messages_per_hour");
+        assert!(refusal.tool_text().contains("orch_escalate"));
     }
 
     #[test]

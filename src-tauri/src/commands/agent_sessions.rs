@@ -594,18 +594,20 @@ pub(crate) async fn launch(
 
 /// Start an orchestrator run: a session in the orchestrator's own folder
 /// with the orchestrator tools on `access` and the library MCP servers
-/// `mcp_servers`. `record.orchestrator_run` must be set.
+/// `mcp_servers`. `record.orchestrator_run` must be set. `notices` are
+/// recorded once the CLI has started, before its first message.
 pub(crate) async fn launch_run(
     app: &AppHandle,
     sessions: &SessionRegistry,
     record: SessionRecord,
     access: RunAccess,
     mcp_servers: Vec<String>,
+    notices: Vec<SessionEvent>,
 ) -> Result<(), String> {
     if record.orchestrator_run.is_none() {
         return Err("Only an orchestrator run gets the orchestrator tools".into());
     }
-    launch_with(app, sessions, record, None, Vec::new(), Some((access, mcp_servers))).await
+    launch_with(app, sessions, record, None, notices, Some((access, mcp_servers))).await
 }
 
 /// [`launch`], with the orchestrator tools when `access` is given.

@@ -54,6 +54,7 @@ import {
 } from "../../../lib/agentSessions";
 import { useSessionStartLayers } from "../../../lib/sessionDefaultsSetting";
 import SessionTitleInput from "./SessionTitleInput";
+import OrchestratorMessageCard from "./OrchestratorMessageCard";
 import ModelPicker, { useAgentModels } from "./ModelPicker";
 import { addAttachments, type ComposerAttachment } from "./attachments";
 import Composer, { DropOverlay, FooterLabel } from "./Composer";
@@ -667,6 +668,8 @@ function Entry({ entry }: { entry: TranscriptEntry }) {
       );
     case "subagent":
       return <SubagentGroup subagents={[entry]} />;
+    case "orchestratorMessage":
+      return <OrchestratorMessageCard from={entry.from} text={entry.text} />;
     case "notice":
       return <p className={`text-[12px] ${entry.tone === "error" ? "text-danger" : "text-text-muted"}`}>{entry.text}</p>;
   }

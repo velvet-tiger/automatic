@@ -13,7 +13,7 @@ import type { OrchestratorPreset } from "../../../lib/orchestrators";
 const ready: AgentSetup = { agent: "claude", label: "Claude Code", state: "ready", version: "1.0.0", message: null, fix: null };
 
 const policy = (custom: boolean) => ({
-  limits: { maxLiveWorkers: 4, maxStartsPerHour: 6 },
+  limits: { maxLiveWorkers: 4, maxStartsPerHour: 6, maxMessagesPerHour: 20 },
   startSession: { allow: custom, projects: [] },
   answerQuestion: { allow: true },
   sendMessage: { allow: custom },
@@ -21,13 +21,15 @@ const policy = (custom: boolean) => ({
   workerPermissionMode: "acceptEdits",
   merge: { allow: false, targets: ["main"] },
   handOffTo: [] as string[],
+  messageOrchestrators: [] as string[],
   runChecksWithoutApproval: { allow: false },
   workersInMainCheckout: { allow: false },
 });
 
-function renderForm() {
+function renderForm(extra: Record<string, unknown> = {}) {
   const onSaved = vi.fn();
   mockInvoke({
+    ...extra,
     agent_session_list_agents: [ready],
     agent_session_models: [],
     get_project_summaries: [{ name: "App", local_key: "key-app", directory: "/work/app" }],
@@ -207,6 +209,48 @@ describe("NewOrchestrator", () => {
       preset: "custom",
       policy: { limits: { maxLiveWorkers: 2, maxStartsPerHour: 6 }, startSession: { allow: true } },
     });
+  });
+
+  it("lets the user pick the orchestrators it may message from Automatic's list, and the hourly limit", async () => {
+    const reviewer = {
+      id: "orch-r",
+      name: "Reviewer",
+      scope: { kind: "project", key: "key-app" },
+      playbook: "Review.",
+      preset: "reviewer",
+      agent: "claude",
+      model: null,
+      effort: null,
+      policy: policy(true),
+      paused: false,
+      createdAt: "t",
+      projects: ["key-app"],
+      scopeName: "App",
+      workers: { working: 0, waiting: 0, question: 0, held: 0 },
+      needsYou: 0,
+      approvals: [],
+      mcpServers: [],
+      scheduleMinutes: null,
+      checkCommands: {},
+      run: null,
+    };
+    renderForm({ orchestrator_list: [reviewer] });
+    await screen.findByLabelText("Playbook instructions");
+    const add = await screen.findByRole("button", { name: "Add an orchestrator" });
+    expect(document.querySelector("select")).toBeNull();
+    expect(screen.queryByLabelText("Messages to orchestrators per hour, at most")).toBeNull();
+    fireEvent.click(add);
+    fireEvent.click(await screen.findByRole("option", { name: "Reviewer" }));
+    expect(screen.getByRole("list", { name: "Orchestrators it may message" }).textContent).toContain("Reviewer");
+    expect((screen.getByRole("button", { name: "Add an orchestrator" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Messages to orchestrators per hour, at most"), { target: { value: "5" } });
+
+    fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Dispatcher" } });
+    fireEvent.click(screen.getByRole("button", { name: "Project" }));
+    fireEvent.click(await screen.findByRole("option", { name: "App" }));
+    await clickCreate();
+    await waitFor(() => expect(draftSent()).toBeTruthy());
+    expect(draftSent()).toMatchObject({ policy: { messageOrchestrators: ["orch-r"], limits: { maxMessagesPerHour: 5 } } });
   });
 
   it("shows why the backend refused", async () => {

@@ -125,6 +125,9 @@ pub struct RunStart {
     pub access: RunAccess,
     /// The playbook, the rendered ledger and the new events.
     pub first_message: String,
+    /// Events to record in the run's transcript before its first message,
+    /// such as the "From <orchestrator>" card of a message it carries.
+    pub notices: Vec<SessionEvent>,
 }
 
 /// What orchestrators may do to sessions. Every method that takes a session

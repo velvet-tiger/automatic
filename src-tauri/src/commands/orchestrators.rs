@@ -347,7 +347,7 @@ impl SessionControl for AppControl {
             );
             record.title = Some(orchestrator.name.clone());
             record.orchestrator_run = Some(orchestrator.id.clone());
-            sessions_cmd::launch_run(&self.app, &self.sessions(), record, start.access, orchestrator.mcp_servers.clone()).await?;
+            sessions_cmd::launch_run(&self.app, &self.sessions(), record, start.access, orchestrator.mcp_servers.clone(), start.notices).await?;
             self.prompt(&start.run_id, start.first_message).await
         })
     }
