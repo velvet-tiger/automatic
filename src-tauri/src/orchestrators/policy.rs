@@ -32,10 +32,10 @@ impl Refusal {
 /// What a start would add to, counted by the caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StartLoad {
-    /// Workers this orchestrator started that are running now.
+    /// Workers this orchestrator started that are working, or waiting on a
+    /// question or approval. An idle worker that waits for the user's next
+    /// message does not count.
     pub live_workers: usize,
-    /// Workers this orchestrator started in the last 60 minutes.
-    pub starts_last_hour: usize,
 }
 
 /// The session an acting tool would act on.
@@ -205,13 +205,7 @@ pub fn check_start(policy: &Policy, project: &str, load: StartLoad) -> Result<()
     if load.live_workers >= policy.limits.max_live_workers as usize {
         return Err(Refusal::new(
             "limits.max_live_workers",
-            format!("{} workers are already running, the most allowed.", load.live_workers),
-        ));
-    }
-    if load.starts_last_hour >= policy.limits.max_starts_per_hour as usize {
-        return Err(Refusal::new(
-            "limits.max_starts_per_hour",
-            format!("{} workers were started in the last hour, the most allowed.", load.starts_last_hour),
+            format!("{} of its sessions are working now, the most allowed.", load.live_workers),
         ));
     }
     Ok(())
@@ -319,7 +313,7 @@ mod tests {
     use super::*;
     use crate::orchestrators::record::Preset;
 
-    const IDLE: StartLoad = StartLoad { live_workers: 0, starts_last_hour: 0 };
+    const IDLE: StartLoad = StartLoad { live_workers: 0 };
     const MINE: Target = Target { started_by_me: true, mode: PermissionMode::Ask };
     const USERS: Target = Target { started_by_me: false, mode: PermissionMode::Ask };
 
@@ -370,11 +364,11 @@ mod tests {
         assert_eq!(check_start(&policy, "p", IDLE).unwrap_err().rule, "start_session.projects");
         assert!(check_start(&policy, "q", IDLE).is_ok());
 
-        let full = StartLoad { live_workers: 4, starts_last_hour: 0 };
-        assert_eq!(check_start(&policy, "q", full).unwrap_err().rule, "limits.max_live_workers");
-        let busy = StartLoad { live_workers: 0, starts_last_hour: 6 };
-        let refusal = check_start(&policy, "q", busy).unwrap_err();
-        assert_eq!(refusal.rule, "limits.max_starts_per_hour");
+        assert!(check_start(&policy, "q", StartLoad { live_workers: 3 }).is_ok());
+        let full = StartLoad { live_workers: 4 };
+        let refusal = check_start(&policy, "q", full).unwrap_err();
+        assert_eq!(refusal.rule, "limits.max_live_workers");
+        assert!(refusal.message.contains("working now"), "{}", refusal.message);
         assert!(refusal.tool_text().contains("orch_escalate"));
     }
 

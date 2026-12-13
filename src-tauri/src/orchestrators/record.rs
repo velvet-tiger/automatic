@@ -56,10 +56,10 @@ pub enum Preset {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Limits {
-    /// Workers this orchestrator started that may run at once.
+    /// Workers this orchestrator started that may work at once. A worker
+    /// counts while it is working, or waiting on a question or approval. An
+    /// idle worker, waiting for the user's next message, does not count.
     pub max_live_workers: u32,
-    /// Workers this orchestrator may start in any 60 minutes.
-    pub max_starts_per_hour: u32,
     /// Starts stop once the plan's weekly limit, as the agent last reported
     /// it, is this percent used. `None`: no such limit.
     #[serde(default)]
@@ -181,7 +181,6 @@ impl Policy {
         Self {
             limits: Limits {
                 max_live_workers: 4,
-                max_starts_per_hour: 6,
                 max_weekly_plan_percent: None,
                 max_messages_per_hour: DEFAULT_MESSAGES_PER_HOUR,
             },
@@ -202,7 +201,7 @@ impl Policy {
     /// like a broken orchestrator, and Allow all for workers, which would
     /// let an orchestrator act with no approvals at all.
     pub fn check(&self) -> Result<(), String> {
-        if self.limits.max_live_workers == 0 || self.limits.max_starts_per_hour == 0 || self.limits.max_messages_per_hour == 0 {
+        if self.limits.max_live_workers == 0 || self.limits.max_messages_per_hour == 0 {
             return Err("Each limit must be at least 1".into());
         }
         if self.worker_permission_mode == PermissionMode::AllowAll {
@@ -878,7 +877,7 @@ mod tests {
     #[test]
     fn a_record_saved_before_the_newer_rules_loads_refusing_them() {
         let json = r#"{"id":"x","name":"n","scope":{"kind":"project","key":"p"},"playbook":"p","preset":"custom",
-            "agent":"claude","policy":{"limits":{"maxLiveWorkers":1,"maxStartsPerHour":1},
+            "agent":"claude","policy":{"limits":{"maxLiveWorkers":1},
             "startSession":{"allow":true},"answerQuestion":{"allow":true}},"createdAt":"t"}"#;
         let o: Orchestrator = serde_json::from_str(json).unwrap();
         assert!(!o.policy.send_message.allow && !o.policy.act_on_user_sessions.allow);
@@ -886,6 +885,17 @@ mod tests {
         assert!(o.mcp_servers.is_empty());
         assert!(o.policy.message_orchestrators.is_empty(), "an older record messages no one");
         assert_eq!(o.policy.limits.max_messages_per_hour, DEFAULT_MESSAGES_PER_HOUR);
+    }
+
+    #[test]
+    fn a_record_with_the_retired_hourly_start_limit_still_loads() {
+        let json = r#"{"id":"x","name":"n","scope":{"kind":"project","key":"p"},"playbook":"p","preset":"custom",
+            "agent":"claude","policy":{"limits":{"maxLiveWorkers":2,"maxStartsPerHour":6},
+            "startSession":{"allow":true},"answerQuestion":{"allow":true}},"createdAt":"t"}"#;
+        let o: Orchestrator = serde_json::from_str(json).unwrap();
+        assert_eq!(o.policy.limits.max_live_workers, 2);
+        let saved = serde_json::to_value(&o).unwrap();
+        assert!(saved["policy"]["limits"].get("maxStartsPerHour").is_none(), "the retired limit is not written back");
     }
 
     #[test]

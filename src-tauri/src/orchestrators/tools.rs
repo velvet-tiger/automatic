@@ -691,13 +691,18 @@ impl Toolbox {
                 return Ok(Planned::Existing(id));
             }
         }
-        let hour_ago = ((self.clock)() - chrono::Duration::hours(1)).to_rfc3339();
+        // An idle worker waits for the user's next message and holds no slot.
         let load = StartLoad {
             live_workers: workers
                 .iter()
-                .filter(|w| w.running && w.orchestrator_id.as_deref() == Some(orchestrator.id.as_str()))
+                .filter(|w| w.orchestrator_id.as_deref() == Some(orchestrator.id.as_str()))
+                .filter(|w| {
+                    matches!(
+                        w.activity,
+                        Some(SessionActivity::Working | SessionActivity::Question | SessionActivity::NeedsApproval)
+                    )
+                })
                 .count(),
-            starts_last_hour: ledger.starts_since(&hour_ago),
         };
         let refuse = StartRefused::Policy;
         policy::check_start(&orchestrator.policy, &project, load).map_err(refuse)?;
@@ -1884,6 +1889,8 @@ pub(crate) mod tests {
             Box::pin(async move {
                 let id = format!("worker-{}", self.started.lock().unwrap().len() + 1);
                 let mut info = worker(&id, &start.project);
+                // A new worker starts on its first turn, so it is working.
+                info.activity = Some(SessionActivity::Working);
                 info.orchestrator_id = Some(start.orchestrator_id.clone());
                 info.external_ref = start.external_ref.clone();
                 self.workers.lock().unwrap().push(info);
@@ -2115,6 +2122,37 @@ pub(crate) mod tests {
         }
         let err = f.toolbox.start_session(&f.grant, start_params(Some("T-9"))).await.unwrap_err();
         assert!(err.contains("limits.max_live_workers"), "{}", err);
+    }
+
+    #[tokio::test]
+    async fn an_idle_worker_does_not_hold_a_start_slot() {
+        let f = fixture(Preset::Custom);
+        for n in 0..4 {
+            let mut idle = my_worker(&format!("idle-{}", n), "p");
+            idle.activity = Some(SessionActivity::Waiting);
+            f.control.workers.lock().unwrap().push(idle);
+        }
+        f.toolbox.start_session(&f.grant, start_params(Some("T-1"))).await.unwrap();
+        assert_eq!(f.control.started.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_worker_waiting_on_a_question_or_approval_holds_a_slot() {
+        let f = fixture(Preset::Custom);
+        let activities = [
+            SessionActivity::Question,
+            SessionActivity::NeedsApproval,
+            SessionActivity::Question,
+            SessionActivity::NeedsApproval,
+        ];
+        for (n, activity) in activities.into_iter().enumerate() {
+            let mut busy = my_worker(&format!("busy-{}", n), "p");
+            busy.activity = Some(activity);
+            f.control.workers.lock().unwrap().push(busy);
+        }
+        let err = f.toolbox.start_session(&f.grant, start_params(Some("T-1"))).await.unwrap_err();
+        assert!(err.contains("limits.max_live_workers"), "{}", err);
+        assert!(f.control.started.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

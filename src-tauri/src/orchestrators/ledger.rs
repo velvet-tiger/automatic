@@ -250,15 +250,6 @@ impl Ledger {
         }
     }
 
-    /// Workers started at or after `cutoff` (RFC 3339).
-    pub fn starts_since(&self, cutoff: &str) -> usize {
-        let Some(cutoff) = parse_time(cutoff) else { return 0 };
-        self.work
-            .iter()
-            .filter(|w| parse_time(&w.started_at).is_some_and(|t| t >= cutoff))
-            .count()
-    }
-
     /// Add an item for the user, or update the one with the same key.
     /// Returns true when the key was new. A repeat replaces the summary,
     /// detail, session and `options`. An item that asks the user to
@@ -627,13 +618,12 @@ mod tests {
     }
 
     #[test]
-    fn starts_are_counted_from_a_cutoff() {
+    fn work_is_keyed_by_session_and_tracks_its_stage() {
         let mut ledger = Ledger::default();
         ledger.upsert_work(work("a", "2026-12-12T10:00:00Z"));
         ledger.upsert_work(work("b", "2026-12-12T11:30:00Z"));
         ledger.upsert_work(work("b", "2026-12-12T11:30:00Z"));
         assert_eq!(ledger.work.len(), 2);
-        assert_eq!(ledger.starts_since("2026-12-12T11:00:00Z"), 1);
         assert!(ledger.set_stage("a", Stage::Ended, "t"));
         assert!(!ledger.set_stage("a", Stage::Ended, "t"));
         assert!(!ledger.set_stage("unknown", Stage::Ended, "t"));
