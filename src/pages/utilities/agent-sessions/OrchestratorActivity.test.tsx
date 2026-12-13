@@ -119,6 +119,20 @@ describe("OrchestratorActivity", () => {
     expect(screen.getByRole("region", { name: /^Between runs/ }).textContent).toContain("Sent a message");
   });
 
+  it("shows a note the user changed as a row outside any run, and the Notes count matches the rows", () => {
+    render_([
+      decisions[0],
+      { at: "2026-12-13T04:01:30Z", tool: "user_note", target: "merge-permission", reason: "The user edited it.", outcome: "noted" },
+    ]);
+    const between = screen.getByRole("region", { name: /^Between runs/ });
+    expect(within(between).getByText("You changed a note")).toBeTruthy();
+    expect(within(between).getByText("Merge permission")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: /^Run / })).toBeNull();
+    expect(screen.getByRole("button", { name: "Notes 1" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Notes 1" }));
+    expect(within(between).getByText("You changed a note")).toBeTruthy();
+  });
+
   it("says when there is nothing, or nothing matches", () => {
     const { unmount } = render_([]);
     expect(screen.getByText(/Nothing yet/)).toBeTruthy();

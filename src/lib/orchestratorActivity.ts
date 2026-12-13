@@ -252,10 +252,10 @@ function summarise(entries: Decision[]): RunSummary {
  * the entries before it into that run. `runLive` says whether the
  * orchestrator has a live run now: only then is the newest open run live.
  */
-export function groupRuns(allDecisions: Decision[], runLive: boolean): RunGroup[] {
-  // A note the user changed by hand is not an action of any run, so it never joins a run's group or count.
-  const decisions = allDecisions.filter((d) => d.tool !== "user_note");
-  type Open = { runId: string | null; start: string; end: string | null; closed: boolean; entries: Decision[] };
+export function groupRuns(decisions: Decision[], runLive: boolean): RunGroup[] {
+  // `standalone` marks a group of a user's note edits. Those sit between runs, so
+  // they never join a run's entries or its action count, and they leave an open run open.
+  type Open = { runId: string | null; start: string; end: string | null; closed: boolean; standalone: boolean; entries: Decision[] };
   const groups: Open[] = [];
   let current: Open | null = null;
   const close = (end: string | null) => {
@@ -266,20 +266,33 @@ export function groupRuns(allDecisions: Decision[], runLive: boolean): RunGroup[
   };
   const add = (d: Decision) => {
     if (current === null) {
-      current = { runId: null, start: d.at, end: d.at, closed: false, entries: [] };
+      current = { runId: null, start: d.at, end: d.at, closed: false, standalone: false, entries: [] };
       groups.push(current);
     }
     current.entries.push(d);
     if (current.runId === null) current.end = d.at;
   };
+  // Joins the group before it when that is also a group of user edits, so
+  // consecutive edits share one "Between runs" group. Otherwise starts one.
+  const addUserEdit = (d: Decision) => {
+    const last = groups[groups.length - 1];
+    if (last !== undefined && last.standalone) {
+      last.entries.push(d);
+      last.end = d.at;
+      return;
+    }
+    groups.push({ runId: null, start: d.at, end: d.at, closed: true, standalone: true, entries: [d] });
+  };
   for (const d of decisions) {
-    if (isRunStart(d)) {
+    if (d.tool === "user_note") {
+      addUserEdit(d);
+    } else if (isRunStart(d)) {
       close(null);
-      current = { runId: d.target, start: d.at, end: null, closed: false, entries: [d] };
+      current = { runId: d.target, start: d.at, end: null, closed: false, standalone: false, entries: [d] };
       groups.push(current);
     } else if (isRunEnd(d)) {
       if (current === null) {
-        current = { runId: d.target, start: d.at, end: null, closed: false, entries: [] };
+        current = { runId: d.target, start: d.at, end: null, closed: false, standalone: false, entries: [] };
         groups.push(current);
       } else if (current.runId === null) {
         current.runId = d.target;
@@ -296,10 +309,11 @@ export function groupRuns(allDecisions: Decision[], runLive: boolean): RunGroup[
       add(d);
     }
   }
-  const newest = groups.length - 1;
+  // Only the newest run can be live. User-edit groups are skipped, so an open run stays live after one.
+  const newestRun = [...groups].reverse().find((g) => !g.standalone);
   return groups
-    .map((g, i) => {
-      const live = i === newest && g.runId !== null && !g.closed && runLive;
+    .map((g) => {
+      const live = g === newestRun && g.runId !== null && !g.closed && runLive;
       return {
         runId: g.runId,
         start: g.start,

@@ -324,9 +324,13 @@ const RULE_WORDS: Record<string, string> = {
  * commit hashes and file paths are left out.
  */
 export function plainText(text: string): string {
-  const refused = /^refused by (\S+)$/.exec(text.trim());
+  // Format characters (bidi overrides, zero-width marks) are dropped, and
+  // line breaks and other control characters become spaces, so stored text
+  // cannot pass for other text or start a line of its own.
+  const shown = text.replace(/\p{Cf}/gu, "").replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ");
+  const refused = /^refused by (\S+)$/.exec(shown.trim());
   if (refused) return `Refused: ${RULE_WORDS[refused[1]] ?? "a rule stopped it"}`;
-  return text
+  return shown
     .replace(/Refused by policy rule `([^`]+)`:/g, (_, rule: string) => `Refused (${RULE_WORDS[rule] ?? "a rule stopped it"}):`)
     .replace(/\b[0-9a-f]{7,64}\b/g, "")
     .replace(/(^|\s)(\/[^\s]+)+/g, "$1")

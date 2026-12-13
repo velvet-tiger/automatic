@@ -230,6 +230,7 @@ describe("OrchestratorNotes", () => {
     expect(invokeMock).not.toHaveBeenCalled();
     expect(screen.getByRole("alert")).toHaveTextContent("The note changed while you were editing");
     expect(editor().value).toBe("My draft");
+    expect(within(screen.getByRole("region", { name: "Newer text" })).getByText("Run's newer text")).toBeTruthy();
     fireEvent.blur(editor());
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith("orchestrator_set_note", { id: ID, key: "merge-pipeline", text: "My draft" }),
@@ -243,6 +244,42 @@ describe("OrchestratorNotes", () => {
     expect(screen.queryByRole("textbox", { name: "Note text" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Merge pipeline/ }));
     expect(screen.queryByRole("textbox", { name: "Note text" })).toBeNull();
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the draft with a notice when a run removes the note being edited, and saves it as the note again", async () => {
+    const { rerender } = renderNotes();
+    startEditingMerge();
+    fireEvent.change(editor(), { target: { value: "My draft" } });
+    const { "merge-pipeline": _removed, ...rest } = notes;
+    rerender(<OrchestratorNotes id={ID} notes={rest} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("This note was removed while you were editing.");
+    expect(editor().value).toBe("My draft");
+    fireEvent.blur(editor());
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("orchestrator_set_note", { id: ID, key: "merge-pipeline", text: "My draft" }),
+    );
+  });
+
+  it("keeps the draft when a run removes the last note", () => {
+    const { rerender } = renderNotes({ "merge-pipeline": notes["merge-pipeline"] });
+    startEditingMerge();
+    fireEvent.change(editor(), { target: { value: "Last draft" } });
+    rerender(<OrchestratorNotes id={ID} notes={{}} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("This note was removed while you were editing.");
+    expect(editor().value).toBe("Last draft");
+  });
+
+  it("closes a draft for a removed note once the user picks another note", () => {
+    const { rerender } = renderNotes();
+    startEditingMerge();
+    const { "merge-pipeline": _removed, ...rest } = notes;
+    rerender(<OrchestratorNotes id={ID} notes={rest} />);
+    expect(screen.getByRole("alert")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Worker limit/ }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Note text" })).toBeNull();
+    expect(screen.getByRole("article", { name: "Worker limit" })).toBeTruthy();
     expect(invokeMock).not.toHaveBeenCalled();
   });
 

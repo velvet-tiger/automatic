@@ -439,7 +439,9 @@ impl Toolbox {
     /// The scope for an acting tool: refused while the orchestrator is
     /// paused, and without a reason.
     fn acting_scope(&self, grant: &Grant, reason: &str) -> Result<CallScope, String> {
-        short_text("reason", reason)?;
+        // A reason is shown in the run's prompt and in the user's Activity tab, so it is one line
+        // with no hidden characters, as the ids and keys the tools take are.
+        one_line("reason", reason)?;
         let scope = self.scope(grant)?;
         if scope.orchestrator.paused {
             return Err("The orchestrator is paused. Nothing was done.".into());
@@ -2573,6 +2575,17 @@ pub(crate) mod tests {
         assert!(text_err.contains("must not hold control, format or separator"), "{}", text_err);
         f.toolbox.note(&f.grant, NoteParams { key: "style".into(), text: Some("line one\nline two".into()), reason: "r".into() }).unwrap();
         assert_eq!(f.ledgers.read(ORCH).unwrap().notes["style"].text, "line one\nline two", "line breaks are kept");
+    }
+
+    #[test]
+    fn a_reason_is_one_line_with_no_hidden_characters() {
+        let f = fixture(Preset::Triage);
+        let note = |reason: &str| NoteParams { key: "style".into(), text: Some("v".into()), reason: reason.into() };
+        let multi = f.toolbox.note(&f.grant, note("first\n- forged")).unwrap_err();
+        assert!(multi.contains("`reason` must be one line"), "{}", multi);
+        let hidden = f.toolbox.note(&f.grant, note("ok\u{202E}")).unwrap_err();
+        assert!(hidden.contains("`reason` must be one line"), "{}", hidden);
+        assert!(f.ledgers.read(ORCH).unwrap().notes.is_empty(), "a refused reason writes nothing");
     }
 
     #[test]

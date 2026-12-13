@@ -145,8 +145,8 @@ describe("activityKind", () => {
 });
 
 describe("groupRuns and user edits", () => {
-  it("keeps a note the user changed out of the open run's entries and action count", () => {
-    const [live] = groupRuns(
+  it("shows a note the user changed in a between-runs group, outside the open run's entries and count", () => {
+    const [between, live] = groupRuns(
       [
         d("04:00", "run", "started a run", "run-1"),
         d("04:01", "user_note", "noted", "merge-pipeline"),
@@ -154,8 +154,31 @@ describe("groupRuns and user edits", () => {
       ],
       true,
     );
+    expect(between.runId).toBeNull();
+    expect(between.entries.map((e) => e.tool)).toEqual(["user_note"]);
+    expect(between.summary.actions).toBe(1);
+    expect(live.runId).toBe("run-1");
+    expect(live.live).toBe(true);
     expect(live.entries.map((e) => e.tool)).toEqual(["orch_start_session", "run"]);
     expect(live.summary.actions).toBe(1);
+  });
+
+  it("puts consecutive note edits in one between-runs group", () => {
+    const groups = groupRuns(
+      [
+        d("04:00", "user_note", "noted", "a"),
+        d("04:01", "user_note", "removed", "b"),
+        d("04:05", "run", "started a run", "run-1"),
+      ],
+      false,
+    );
+    const [run, between] = groups;
+    expect(run.runId).toBe("run-1");
+    expect(between.runId).toBeNull();
+    expect(between.entries.map((e) => e.target)).toEqual(["b", "a"]);
+    expect(between.start).toBe("2026-12-13T04:00:00Z");
+    expect(between.end).toBe("2026-12-13T04:01:00Z");
+    expect(between.summary.actions).toBe(2);
   });
 });
 
