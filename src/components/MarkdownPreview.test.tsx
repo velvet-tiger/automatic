@@ -151,3 +151,88 @@ describe("MarkdownPreview links", () => {
     ]);
   });
 });
+
+describe("MarkdownPreview nesting", () => {
+  // An agent reply with a fenced block and a bullet list indented under a
+  // numbered step. The old line parser showed the fences and dashes as text.
+  const step = [
+    "1. Start the local database and take a backup.",
+    "   ```bash",
+    "   make db-up",
+    "   read -rs PCLI_PROGRAMME_DATABASE_URL; export PCLI_PROGRAMME_DATABASE_URL",
+    "   ```",
+    "   - **Value for `read`:** the database URL",
+    "   - **Expected output:** `{\"action\":\"backup\"}`",
+    "2. Restore it.",
+  ].join("\n");
+
+  it("renders a code block and a sub-list inside a list item", () => {
+    const { container } = render(<MarkdownPreview content={step} />);
+
+    const items = container.querySelectorAll("ol > li");
+    expect(items).toHaveLength(2);
+    expect(items[0]!.querySelector("pre")?.textContent).toContain(
+      "make db-up\nread -rs PCLI_PROGRAMME_DATABASE_URL; export PCLI_PROGRAMME_DATABASE_URL",
+    );
+    expect(Array.from(items[0]!.querySelectorAll("ul > li")).map((li) => li.textContent)).toEqual([
+      "Value for read: the database URL",
+      'Expected output: {"action":"backup"}',
+    ]);
+    expect(container.textContent).not.toContain("```");
+  });
+
+  it("formats code inside bold text", () => {
+    const { container } = render(<MarkdownPreview content={step} />);
+
+    expect(container.querySelector("strong code")?.textContent).toBe("read");
+  });
+
+  it("copies an indented block without its indent", () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    render(<MarkdownPreview content={step} codeBlockActions />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+
+    expect(writeText).toHaveBeenCalledWith(
+      "make db-up\nread -rs PCLI_PROGRAMME_DATABASE_URL; export PCLI_PROGRAMME_DATABASE_URL",
+    );
+  });
+
+  it("keeps the start number of an ordered list", () => {
+    const { container } = render(<MarkdownPreview content={"3. Third\n4. Fourth"} />);
+
+    expect(container.querySelector("ol")?.getAttribute("start")).toBe("3");
+  });
+});
+
+describe("MarkdownPreview inline text", () => {
+  it("keeps underscores inside a word", () => {
+    const { container } = render(<MarkdownPreview content="Set PCLI_PROGRAMME_DATABASE_URL first." />);
+
+    expect(container.querySelector("em")).toBeNull();
+    expect(container.textContent).toBe("Set PCLI_PROGRAMME_DATABASE_URL first.");
+  });
+
+  it("shows HTML-like placeholders as text", () => {
+    const { container } = render(<MarkdownPreview content={"Save it to <folder>/transfer.json.\n\n<b onclick=\"x()\">hi</b>"} />);
+
+    expect(container.querySelector("b")).toBeNull();
+    expect(container.textContent).toContain("Save it to <folder>/transfer.json.");
+    expect(container.textContent).toContain('<b onclick="x()">hi</b>');
+  });
+
+  it("shows an image as a link and never loads it", () => {
+    const { container } = render(<MarkdownPreview content="![diagram](https://example.com/d.png)" />);
+
+    expect(container.querySelector("img")).toBeNull();
+    expect(screen.getByRole("link", { name: "diagram" }).getAttribute("href")).toBe("https://example.com/d.png");
+  });
+
+  it("renders a table", () => {
+    const { container } = render(<MarkdownPreview content={"| A | B |\n|---|---|\n| 1 | 2 |"} />);
+
+    expect(Array.from(container.querySelectorAll("th")).map((th) => th.textContent)).toEqual(["A", "B"]);
+    expect(Array.from(container.querySelectorAll("td")).map((td) => td.textContent)).toEqual(["1", "2"]);
+  });
+});

@@ -4,6 +4,10 @@ All notable changes to Automatic are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Markdown in agent sessions, skills and other previews now renders code blocks and lists nested inside list items. Words with underscores, such as `MY_ENV_VAR`, keep their underscores. Code inside bold text shows as code, and placeholders such as `<path>` show as text. Images show as links and are never loaded.
+
 ## [1.51.0] - 2026-12-12
 
 ### Added
