@@ -14,6 +14,10 @@
 //! The session folder is `CLAUDE_PROJECT_DIR`, then the hook input's `cwd`,
 //! then the current folder: the plugin script checks the same folder first.
 //!
+//! On Windows the plugin script turns a `C:\...` folder into a Unix-style
+//! path with Git Bash's `cygpath`, and does nothing where `cygpath` is
+//! missing. Only a stand-in `cygpath` on Unix has tested that path.
+//!
 //! The plugin is user-level, so the hook runs in every folder. Outside an
 //! unsynced linked worktree of a registered project it prints nothing. It
 //! never fails: the session must start whatever happens here.

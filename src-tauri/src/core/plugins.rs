@@ -174,6 +174,14 @@ INPUT=$(cat)
 # Only a linked worktree has a `.git` file instead of a folder. Anywhere else
 # stop here, without starting the binary. The binary checks the same folder.
 dir="${CLAUDE_PROJECT_DIR:-$PWD}"
+# On Windows, Claude Code gives a path such as C:\Users\me\proj, and dirname
+# does not split it. Git Bash's cygpath turns it into /c/Users/me/proj.
+case "$dir" in
+  [A-Za-z]:*)
+    command -v cygpath >/dev/null 2>&1 || exit 0
+    dir=$(cygpath -u "$dir" 2>/dev/null) || exit 0
+    ;;
+esac
 case "$dir" in /*) ;; *) exit 0 ;; esac
 while [ ! -e "$dir/.git" ]; do
   parent=$(dirname "$dir")
@@ -549,7 +557,22 @@ mod tests {
         }
 
         fn run_hook_with_dev(plugin: &Path, project_dir: &Path, cwd: &Path, dev: bool) -> (i32, String) {
+            run_hook_with_env(plugin, project_dir, cwd, dev, None)
+        }
+
+        /// [`run_hook_with_dev`] with `path_prefix` put before `PATH`.
+        fn run_hook_with_env(
+            plugin: &Path,
+            project_dir: &Path,
+            cwd: &Path,
+            dev: bool,
+            path_prefix: Option<&Path>,
+        ) -> (i32, String) {
             let mut command = Command::new(plugin.join("scripts").join("sync-worktree.sh"));
+            if let Some(prefix) = path_prefix {
+                let path = std::env::var("PATH").unwrap_or_default();
+                command.env("PATH", format!("{}:{}", prefix.display(), path));
+            }
             if dev {
                 command.env("AUTOMATIC_DEV", "1");
             } else {
@@ -626,6 +649,46 @@ mod tests {
             write_automatic_plugin(&relative, "automatic").unwrap();
             assert_eq!(run_hook(&relative, &worktree, &worktree), (0, String::new()));
             assert!(!log.exists(), "a relative binary path ran a file in the session folder");
+        }
+
+        /// A Windows session folder goes through cygpath, as in Git Bash.
+        /// Without cygpath the script stops quietly.
+        #[test]
+        fn the_script_converts_a_windows_folder_with_cygpath() {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = fs::canonicalize(tmp.path()).unwrap();
+            let log = base.join("calls.log");
+            let binary = fake_binary(&base, &log, 0);
+            let plugin = base.join("plugin");
+            write_automatic_plugin(&plugin, binary.to_str().unwrap()).unwrap();
+            let worktree = base.join("wt");
+            fs::create_dir_all(worktree.join("sub")).unwrap();
+            fs::write(worktree.join(".git"), "gitdir: elsewhere\n").unwrap();
+            let windows_dir = Path::new(r"C:\Users\me\wt\sub");
+
+            // No cygpath: nothing runs.
+            assert_eq!(run_hook(&plugin, windows_dir, &base), (0, String::new()));
+            assert!(!log.exists(), "the binary ran without cygpath");
+
+            // A stand-in cygpath that maps the Windows folder to the worktree.
+            let tools = base.join("tools");
+            fs::create_dir_all(&tools).unwrap();
+            let cygpath = tools.join("cygpath");
+            fs::write(
+                &cygpath,
+                format!(
+                    "#!/bin/sh\n[ \"$1\" = -u ] && [ \"$2\" = '{}' ] && echo '{}'\n",
+                    windows_dir.display(),
+                    worktree.join("sub").display()
+                ),
+            )
+            .unwrap();
+            make_executable(&cygpath).unwrap();
+            assert_eq!(
+                run_hook_with_env(&plugin, windows_dir, &base, true, Some(&tools)),
+                (0, "HOOK-OUTPUT".to_string())
+            );
+            assert!(log.exists(), "the binary did not run for the converted folder");
         }
 
         #[test]
