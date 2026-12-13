@@ -24,6 +24,7 @@ use crate::agent_sessions::trust::TrustStore;
 use crate::orchestrators::control::{Pending, RunStart, ScopeProject, SessionControl, WorkPlace, WorkerInfo, WorkerStart};
 use crate::orchestrators::repo::Repo;
 use crate::orchestrators::work::Readiness;
+use crate::orchestrators::work_list::WorkRow;
 use crate::orchestrators::ledger::{Decision, Ledger, NoteAuthor};
 use crate::orchestrators::record::{Orchestrator, OrchestratorDraft, Policy, Preset, Scope, CUSTOM_PLAYBOOK, DISPATCHER_PLAYBOOK, MERGE_QUEUE_PLAYBOOK, REVIEWER_PLAYBOOK, TRIAGE_PLAYBOOK};
 use crate::orchestrators::tools::{one_line, shown_text};
@@ -513,12 +514,13 @@ fn summarise(
     };
     let mut counts = WorkerCounts::default();
     for w in workers.iter().filter(|w| w.orchestrator_id.as_deref() == Some(orchestrator.id.as_str())) {
-        match crate::orchestrators::tools::status_of(w) {
-            "working" => counts.working += 1,
-            "waiting" => counts.waiting += 1,
-            "question" => counts.question += 1,
-            "held" => counts.held += 1,
-            _ => {}
+        use crate::orchestrators::work_list::{status_of, WorkStatus};
+        match status_of(w, None) {
+            WorkStatus::Working => counts.working += 1,
+            WorkStatus::Question | WorkStatus::Approval => counts.question += 1,
+            status if status.held() => counts.held += 1,
+            WorkStatus::Ended => {}
+            _ => counts.waiting += 1,
         }
     }
     let run = runs
@@ -765,6 +767,17 @@ pub async fn orchestrator_ledger(app: AppHandle, id: String) -> Result<Ledger, S
     tauri::async_runtime::spawn_blocking(move || running.ledgers.read(&id))
         .await
         .map_err(|e| format!("could not read the ledger: {}", e))?
+}
+
+/// An orchestrator's Work list, for its Work tab: every worker it started
+/// that is not archived, with what it is doing now. The same list its
+/// rendered ledger and `orch_list_sessions` show.
+#[tauri::command]
+pub async fn orchestrator_work(app: AppHandle, id: String) -> Result<Vec<WorkRow>, String> {
+    let running = running(&app).await?;
+    tauri::async_runtime::spawn_blocking(move || running.work_list(&id))
+        .await
+        .map_err(|e| format!("could not read the work list: {}", e))?
 }
 
 /// Remove an item from an orchestrator's Needs you list, once the user has

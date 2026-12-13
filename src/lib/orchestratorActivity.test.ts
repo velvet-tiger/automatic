@@ -63,6 +63,11 @@ describe("actionLabel", () => {
     expect(actionLabel(d("04:00", "orch_start_session", "refused by limits.max_live_workers"))).toBe("Tried to start a session");
     expect(actionLabel(d("04:00", "orch_send", "failed: gone"))).toBe("Tried to send a message");
     expect(actionLabel(d("04:00", "orch_future", "refused by x"))).toBe("Tried: orch_future");
+    expect(actionLabel(d("04:00", "orch_restart_review", "started"))).toBe("Restarted a review");
+    expect(activityKind(d("04:00", "orch_restart_review", "started"))).toBe("done");
+    const full = "refused by limits.max_live_workers: Its sessions hold 4/4 slots: fc80a149 working. Idle sessions hold none.";
+    expect(actionLabel(d("04:00", "orch_restart_review", full))).toBe("Tried to restart a review");
+    expect(outcomeText(d("04:00", "orch_restart_review", full))).toBe("Refused: too many of its sessions are working");
     expect(actionLabel(d("04:00", "run", "failed to start: no agent"))).toBe("Could not start a run");
   });
 

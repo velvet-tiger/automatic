@@ -69,6 +69,8 @@ export interface OrchestratorDraft {
 export interface Orchestrator extends OrchestratorDraft {
   id: string;
   paused: boolean;
+  /** RFC 3339: when the user paused it. Null while it runs, and missing for a pause saved before the time was kept. */
+  pausedAt?: string | null;
   createdAt: string;
 }
 
@@ -97,6 +99,37 @@ export interface WorkItem {
   stage: WorkStage;
   startedAt: string;
   updatedAt: string;
+}
+
+/**
+ * What a worker is doing now, as the Work list shows it. Mirrors
+ * `WorkStatus` in src-tauri/src/orchestrators/work_list.rs.
+ */
+export type WorkStatus =
+  | "working"
+  | "approval"
+  | "question"
+  | "background"
+  | "heldByPause"
+  | "heldByOrchestrator"
+  | "heldByUser"
+  | "idle"
+  | "review"
+  | "mergeQueue"
+  | "done"
+  | "ended";
+
+/** One worker in the Work list: built from live worker state, with the ledger's title and reference. */
+export interface WorkRow {
+  sessionId: string;
+  project: string;
+  externalRef: string | null;
+  title: string;
+  status: WorkStatus;
+  /** RFC 3339: the worker's last activity. */
+  since: string;
+  /** For a review worker: the session whose work it reviews. */
+  reviews: string | null;
 }
 
 export interface Approval {
@@ -207,6 +240,27 @@ export function answerItem(id: string, key: string, option: string): Promise<voi
 export async function loadLedger(id: string): Promise<Ledger> {
   const ledger = await invoke<Ledger | undefined>("orchestrator_ledger", { id });
   return ledger ?? { work: [], approvals: [], decisions: [], notes: {} };
+}
+
+/**
+ * The orchestrator's Work list: every worker it started that is not
+ * archived, with what it is doing now. An empty list when the backend
+ * returns nothing.
+ */
+export async function loadWork(id: string): Promise<WorkRow[]> {
+  return (await invoke<WorkRow[] | undefined>("orchestrator_work", { id })) ?? [];
+}
+
+/**
+ * The header's line for a paused orchestrator: who paused it and since
+ * when, such as "Paused by you since 14 Dec, 09:00". A pause saved before
+ * the time was kept reads "Paused by you".
+ */
+export function pausedText(pausedAt: string | null | undefined): string {
+  const at = pausedAt ? new Date(pausedAt) : null;
+  if (at === null || Number.isNaN(at.getTime())) return "Paused by you";
+  const when = at.toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  return `Paused by you since ${when}`;
 }
 
 /** Do what a Needs you item asks the user to approve, such as a check run. Returns what happened. */
@@ -329,7 +383,8 @@ export function plainText(text: string): string {
   // line breaks and other control characters become spaces, so stored text
   // cannot pass for other text or start a line of its own.
   const shown = text.replace(/\p{Cf}/gu, "").replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ");
-  const refused = /^refused by (\S+)$/.exec(shown.trim());
+  // The rule alone, or the rule and its full message: "refused by <rule>: <message>".
+  const refused = /^refused by ([^\s:]+)(?::\s.*)?$/.exec(shown.trim());
   if (refused) return `Refused: ${RULE_WORDS[refused[1]] ?? "a rule stopped it"}`;
   return shown
     .replace(/Refused by policy rule `([^`]+)`:/g, (_, rule: string) => `Refused (${RULE_WORDS[rule] ?? "a rule stopped it"}):`)

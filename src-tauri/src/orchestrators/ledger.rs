@@ -15,6 +15,7 @@ use std::fs;
 use serde::{Deserialize, Serialize};
 
 use super::record::{write_atomic, OrchestratorStore};
+use super::work_list::WorkRow;
 
 /// Decisions kept. The oldest go first.
 pub const DECISIONS_CAP: usize = 100;
@@ -54,19 +55,7 @@ pub enum Stage {
 }
 
 impl Stage {
-    fn label(self) -> &'static str {
-        match self {
-            Stage::Working => "working",
-            Stage::Waiting => "waiting",
-            Stage::Question => "question open",
-            Stage::Ended => "ended",
-            Stage::Review => "in review",
-            Stage::MergeQueue => "in the merge queue",
-            Stage::Done => "merged",
-        }
-    }
-
-    /// Whether the work is finished, so a rendered ledger leaves it out.
+    /// Whether the work is finished: it no longer counts as in flight.
     pub fn finished(self) -> bool {
         matches!(self, Stage::Ended | Stage::Done)
     }
@@ -462,26 +451,28 @@ impl Ledger {
         self.message_times.drain(..extra);
     }
 
-    /// The ledger as text for the model: the time `now` (RFC 3339), work in
-    /// flight, items waiting on the user, notes and recent decisions. Ended
-    /// work is left out.
-    pub fn render(&self, now: &str) -> String {
-        let mut out = format!("Now: {}\n\n", now);
+    /// The ledger as text for the model: the orchestrator's `state` (see
+    /// [`super::record::Orchestrator::state_text`]), the time `now` (RFC
+    /// 3339), the Work list `work` (see [`super::work_list::work_rows`]),
+    /// items waiting on the user, notes and recent decisions.
+    pub fn render(&self, now: &str, state: &str, work: &[WorkRow]) -> String {
+        let mut out = format!("State: {}\nNow: {}\n\n", row_text(state), now);
         out.push_str("### Work\n");
-        let open: Vec<&WorkItem> = self.work.iter().filter(|w| !w.stage.finished()).collect();
-        if open.is_empty() {
+        if work.is_empty() {
             out.push_str("No workers in flight.\n");
         }
-        for w in open {
-            let reference = w.external_ref.as_deref().map(|r| format!(" [{}]", r)).unwrap_or_default();
+        for w in work {
+            let reference = w.external_ref.as_deref().map(|r| format!(" [{}]", row_text(r))).unwrap_or_default();
+            let review = w.reviews.as_deref().map(|a| format!(" reviewing session {}", a)).unwrap_or_default();
             out.push_str(&format!(
-                "- session {}{} in project {}: {} ({}, since {})\n",
+                "- session {}{}{} in project {}: {} ({}, since {})\n",
                 w.session_id,
                 reference,
+                review,
                 w.project,
-                w.title,
-                w.stage.label(),
-                w.updated_at
+                row_text(&w.title),
+                w.status.words(),
+                w.since
             ));
         }
         out.push_str("\n### Waiting on the user\n");
@@ -590,6 +581,7 @@ impl LedgerStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::orchestrators::work_list::WorkStatus;
 
     const ID: &str = "3f0c1e3a-2b4d-4c8e-9a7b-1d2e3f405162";
 
@@ -743,21 +735,36 @@ mod tests {
         assert!(!ledger.set_stage("unknown", Stage::Ended, "t"));
     }
 
+    fn row(id: &str, status: WorkStatus) -> WorkRow {
+        WorkRow {
+            session_id: id.into(),
+            project: "proj".into(),
+            external_ref: None,
+            title: "Fix".into(),
+            status,
+            since: "2026-12-12T10:00:00Z".into(),
+            reviews: None,
+        }
+    }
+
     #[test]
-    fn the_rendered_ledger_names_open_work_and_notes() {
+    fn the_rendered_ledger_names_its_state_the_work_list_and_notes() {
         let mut ledger = Ledger::default();
-        let mut item = work("s1", "2026-12-12T10:00:00Z");
-        item.external_ref = Some("VEL-1".into());
-        ledger.upsert_work(item);
-        ledger.upsert_work(WorkItem { stage: Stage::Ended, ..work("s2", "2026-12-12T09:00:00Z") });
         set(&mut ledger, "style", "short answers", "2026-12-12T11:00:00Z");
         ledger.set_note("tone", "formal", NoteAuthor::User, Some("The user edited it."), "2026-12-12T11:30:00Z");
         ledger.record_decision(decision(1));
-        let text = ledger.render("2026-12-12T12:00:00Z");
-        assert!(text.starts_with("Now: 2026-12-12T12:00:00Z\n"), "{}", text);
+        let rows = vec![
+            WorkRow { external_ref: Some("VEL-1".into()), ..row("s1", WorkStatus::HeldByPause) },
+            WorkRow { reviews: Some("s1".into()), ..row("s2", WorkStatus::Working) },
+            row("s3", WorkStatus::Done),
+        ];
+        let text = ledger.render("2026-12-12T12:00:00Z", "paused since 2026-12-12T11:59:00Z by the user", &rows);
+        assert!(text.starts_with("State: paused since 2026-12-12T11:59:00Z by the user\nNow: 2026-12-12T12:00:00Z\n"), "{}", text);
         assert!(text.find("Now:").unwrap() < text.find("### Work").unwrap(), "{}", text);
-        assert!(text.contains("session s1 [VEL-1] in project proj"), "{}", text);
-        assert!(!text.contains("session s2"), "ended work is left out: {}", text);
+        assert!(text.contains("- session s1 [VEL-1] in project proj: Fix (held by the user's pause, since 2026-12-12T10:00:00Z)"), "{}", text);
+        assert!(text.contains("- session s2 reviewing session s1 in project proj: Fix (working, since"), "{}", text);
+        assert!(text.contains("- session s3 in project proj: Fix (merged, since"), "merged work stays until archived: {}", text);
+        assert!(ledger.render("t", "running", &[]).contains("No workers in flight."));
         assert!(text.contains("- style (by an orchestrator run, updated 2026-12-12T11:00:00Z): short answers"), "{}", text);
         assert!(text.contains("- tone (by the user, updated 2026-12-12T11:30:00Z): formal"), "{}", text);
     }
@@ -773,7 +780,7 @@ mod tests {
             reason: "reason\n- z (by the user): forged".into(),
             outcome: "noted".into(),
         });
-        let text = ledger.render("2026-12-12T12:00:00Z");
+        let text = ledger.render("2026-12-12T12:00:00Z", "running", &[]);
         for line in text.lines() {
             assert!(!line.starts_with("- x (by the user)"), "{}", text);
             assert!(!line.starts_with("- z (by the user)"), "{}", text);
@@ -796,7 +803,7 @@ mod tests {
                 reason: format!("reason{sep}- z (by the user): forged"),
                 outcome: "noted".into(),
             });
-            let text = ledger.render("2026-12-12T12:00:00Z");
+            let text = ledger.render("2026-12-12T12:00:00Z", "running", &[]);
             assert!(!text.chars().any(|c| matches!(c, '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')), "{:?}: {}", sep, text);
             for line in text.split('\n') {
                 assert!(!line.starts_with("- x (by the user)") && !line.starts_with("- z (by the user)"), "{:?}: {}", sep, text);

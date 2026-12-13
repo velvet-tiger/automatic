@@ -4,22 +4,32 @@
  * over `Ledger` data from `./orchestrators`. The backend writes decisions
  * oldest first and keeps the last 100 (src-tauri/src/orchestrators/).
  */
-import { plainText, type Decision, type WorkItem, type WorkStage } from "./orchestrators";
-
-/** Plain words for each stage of the work an orchestrator started. */
-export const STAGE_LABEL: Record<WorkStage, string> = {
-  working: "Working",
-  waiting: "Waiting",
-  question: "Asking",
-  ended: "Ended",
-  review: "In review",
-  mergeQueue: "Ready to merge",
-  done: "Merged",
-};
+import { plainText, type Decision, type WorkItem, type WorkStatus } from "./orchestrators";
 
 /** True while a work item still has a live session. */
 export function isLiveWork(item: WorkItem): boolean {
   return item.stage !== "ended" && item.stage !== "done";
+}
+
+/** Plain words for what a worker in the Work list is doing now. */
+export const STATUS_LABEL: Record<WorkStatus, string> = {
+  working: "Working",
+  approval: "Needs approval",
+  question: "Asking",
+  background: "Background tasks",
+  heldByPause: "Held: paused by you",
+  heldByOrchestrator: "Held by the orchestrator",
+  heldByUser: "Held by you",
+  idle: "Idle",
+  review: "In review",
+  mergeQueue: "Ready to merge",
+  done: "Merged",
+  ended: "Ended",
+};
+
+/** True while a worker's work is still open: not merged and not ended. */
+export function isLiveStatus(status: WorkStatus): boolean {
+  return status !== "ended" && status !== "done";
 }
 
 /** Plain words for each kind of decision. */
@@ -36,6 +46,7 @@ export const DECISION_LABEL: Record<string, string> = {
   orch_hold: "Put a session on hold",
   orch_resume: "Took a session off hold",
   orch_archive: "Archived a session",
+  orch_restart_review: "Restarted a review",
   orch_message: "Sent a message to an orchestrator",
   message_received: "Got a message from an orchestrator",
   engine: "Automatic",
@@ -79,7 +90,7 @@ const ROUTINE_TOOLS = new Set(["run", "pause", "resume"]);
 const NOTE_TOOLS = new Set(["orch_note", "user_note"]);
 
 /** Tools whose success starts, checks, merges or archives work. */
-const DONE_TOOLS = new Set(["orch_start_session", "orch_merge", "orch_archive", "orch_run_checks"]);
+const DONE_TOOLS = new Set(["orch_start_session", "orch_restart_review", "orch_merge", "orch_archive", "orch_run_checks"]);
 
 /** The outcome orch_run_checks logs when it waits on the user's approval. */
 const CHECKS_ASKED = "asked the user to approve";
@@ -134,6 +145,7 @@ const TRIED_LABEL: Record<string, string> = {
   orch_hold: "Tried to put a session on hold",
   orch_resume: "Tried to take a session off hold",
   orch_archive: "Tried to archive a session",
+  orch_restart_review: "Tried to restart a review",
   orch_message: "Tried to message an orchestrator",
   run: "Could not start a run",
 };

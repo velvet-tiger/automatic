@@ -296,7 +296,8 @@ a review worker.\n\
 checks without asking.\n\
 \n\
 Automatic reads the review worker's verdict. Approved work with passing checks moves to the merge queue. \
-If changes are requested, Automatic sends the findings to the author. Escalate anything you cannot judge.";
+If changes are requested, Automatic sends the findings to the author. If a review stalls, or the work \
+changed during it, replace it with orch_restart_review. Escalate anything you cannot judge.";
 
 /// The playbook text a Merge queue orchestrator starts with.
 pub const MERGE_QUEUE_PLAYBOOK: &str = "\
@@ -345,6 +346,10 @@ pub struct Orchestrator {
     /// this orchestrator started.
     #[serde(default)]
     pub paused: bool,
+    /// RFC 3339: when the user paused it. `None` while it is not paused,
+    /// and for a pause saved before the time was kept.
+    #[serde(default)]
+    pub paused_at: Option<String>,
     /// RFC 3339.
     pub created_at: String,
 }
@@ -388,6 +393,7 @@ impl Orchestrator {
             schedule_minutes: None,
             check_commands: BTreeMap::new(),
             paused: false,
+            paused_at: None,
             created_at: now.to_string(),
         };
         orchestrator.edited(draft)
@@ -429,6 +435,32 @@ impl Orchestrator {
             policy,
             ..self.clone()
         })
+    }
+
+    /// Its state for the first line of a rendered ledger: "running", or
+    /// "paused since <time> by the user". A pause saved before the time
+    /// was kept reads "paused by the user".
+    pub fn state_text(&self) -> String {
+        match (self.paused, self.paused_at.as_deref()) {
+            (false, _) => "running".into(),
+            (true, Some(at)) => format!("paused since {} by the user", at),
+            (true, None) => "paused by the user".into(),
+        }
+    }
+
+    /// Mark it paused by the user at `at` (RFC 3339). A second pause keeps
+    /// the time of the first.
+    pub fn pause_at(&mut self, at: &str) {
+        if !self.paused || self.paused_at.is_none() {
+            self.paused_at = Some(at.to_string());
+        }
+        self.paused = true;
+    }
+
+    /// Mark it running again.
+    pub fn unpause(&mut self) {
+        self.paused = false;
+        self.paused_at = None;
     }
 
     /// The model and effort each run starts with.
@@ -828,11 +860,29 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_keeps_its_first_time_and_says_who_paused() {
+        let mut o = Orchestrator::create(ID, draft(), "t0").unwrap();
+        assert_eq!(o.state_text(), "running");
+        o.pause_at("2026-12-14T09:00:00Z");
+        o.pause_at("2026-12-14T10:00:00Z");
+        assert_eq!(o.state_text(), "paused since 2026-12-14T09:00:00Z by the user");
+        o.unpause();
+        assert_eq!((o.paused, o.paused_at.as_deref()), (false, None));
+        // A record from before the time was kept loads, and says no time.
+        let mut old = serde_json::to_value(&o).unwrap();
+        old.as_object_mut().unwrap().remove("pausedAt");
+        old["paused"] = true.into();
+        let loaded: Orchestrator = serde_json::from_value(old).unwrap();
+        assert_eq!(loaded.state_text(), "paused by the user");
+    }
+
+    #[test]
     fn an_edit_keeps_the_id_time_and_pause() {
         let mut o = Orchestrator::create(ID, draft(), "t0").unwrap();
-        o.paused = true;
+        o.pause_at("t1");
         let edited = o.edited(OrchestratorDraft { name: "Renamed".into(), ..draft() }).unwrap();
         assert_eq!((edited.id.as_str(), edited.created_at.as_str(), edited.paused), (ID, "t0", true));
+        assert_eq!(edited.paused_at.as_deref(), Some("t1"));
         assert_eq!(edited.name, "Renamed");
     }
 

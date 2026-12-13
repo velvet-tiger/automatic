@@ -357,18 +357,22 @@ describe("applyEvent", () => {
     ]);
   });
 
-  it("says which orchestrator sent a message or answered a question", () => {
+  it("says which orchestrator acted, and when the user's pause or resume held or released the session", () => {
     const view = replay([
       { type: "orchestratorActed", orchestrator: "Question helper", action: "answered", requestId: "r1" },
       { type: "orchestratorActed", orchestrator: "Question helper", action: "sent" },
       { type: "orchestratorActed", orchestrator: "Question helper", action: "held" },
       { type: "orchestratorActed", orchestrator: "Question helper", action: "resumed" },
+      { type: "orchestratorActed", orchestrator: "Question helper", action: "heldByPause" },
+      { type: "orchestratorActed", orchestrator: "Question helper", action: "resumedAfterPause" },
     ]);
     expect(view.entries.map((e) => (e.kind === "notice" ? e.text : e.kind))).toEqual([
       "Answered by Question helper",
       "Sent by Question helper",
       "Held by Question helper",
       "Resumed by Question helper",
+      "Held: Question helper paused by the user",
+      "Resumed: Question helper resumed by the user",
     ]);
   });
 

@@ -905,6 +905,10 @@ impl Router {
             Ok(projects) => projects,
             Err(e) => return self.start_failed(&id, events, &e, now),
         };
+        let workers = match self.control.workers() {
+            Ok(workers) => workers,
+            Err(e) => return self.start_failed(&id, events, &e, now),
+        };
         let run_id = uuid::Uuid::new_v4().to_string();
         let token = self.grants.issue(Grant { orchestrator_id: id.clone(), run_id: run_id.clone() });
         let wall = (self.clock)().to_rfc3339();
@@ -912,7 +916,7 @@ impl Router {
             orchestrator: orchestrator.clone(),
             run_id: run_id.clone(),
             access: RunAccess { url: self.url.clone(), token },
-            first_message: first_message(orchestrator, &projects, &ledger.render(&wall), ledger.cursors.last_event_at.as_deref(), &events),
+            first_message: first_message(orchestrator, &projects, &super::work_list::render(orchestrator, &ledger, &workers, &wall), ledger.cursors.last_event_at.as_deref(), &events),
             first_details: engine_message(EngineMessageKind::Instructions, &events),
         };
         if let Err(e) = self.control.start_run(start).await {

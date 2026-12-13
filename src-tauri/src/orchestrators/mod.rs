@@ -27,6 +27,7 @@ pub mod runs;
 pub mod tools;
 pub mod untrusted;
 pub mod work;
+pub mod work_list;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -369,6 +370,12 @@ impl Running {
         result
     }
 
+    /// Orchestrator `id`'s Work list, from live worker state joined with
+    /// its ledger. See [`work_list::work_rows`]. Blocks.
+    pub fn work_list(&self, id: &str) -> Result<Vec<work_list::WorkRow>, String> {
+        self.toolbox.work_list(id)
+    }
+
     /// Pass one input to the router. A router that has stopped is logged:
     /// it only stops when the app does.
     pub fn send(&self, input: Input) {
@@ -580,6 +587,17 @@ impl Hub {
         }
     }
 
+    /// Work out the stage of worker `session_id` again, after the user
+    /// held, released or archived it, so the ledger does not keep the stage
+    /// it had before. Does nothing while the service is down or off. A
+    /// session no orchestrator started is left alone by the engine.
+    pub fn refresh_work(&self, session_id: &str) {
+        let Some(running) = self.running() else { return };
+        if running.enabled.load(Ordering::SeqCst) {
+            running.engine_step(session_id.to_string(), None);
+        }
+    }
+
     /// Pass `event` from a session to the router, when it means something
     /// to orchestrators, and run the engine's step for a worker an
     /// orchestrator started. Never blocks: it runs on the session's own
@@ -649,7 +667,7 @@ pub async fn pause(running: &Running, id: &str) -> Result<Orchestrator, String> 
     let at = chrono::Utc::now().to_rfc3339();
     let lock = running.pause_lock(id);
     let _held = lock.write().await;
-    let orchestrator = running.records.update(id, |o| o.paused = true)?;
+    let orchestrator = running.records.update(id, |o| o.pause_at(&at))?;
     running.send(Input::Stop { orchestrator_id: id.to_string() });
     let mut held = 0;
     let mut cut_short: Option<String> = None;
@@ -670,9 +688,12 @@ pub async fn pause(running: &Running, id: &str) -> Result<Orchestrator, String> 
             }
         }
         // Recorded first: once held, the session has no live transcript.
-        running.control.notice(&worker.id, acted(&orchestrator.name, OrchestratorAction::Held));
+        running.control.notice(&worker.id, acted(&orchestrator.name, OrchestratorAction::HeldByPause));
         match running.control.hold_worker(worker.id.clone(), id.to_string(), HoldReason::Pause).await {
-            Ok(()) => held += 1,
+            Ok(()) => {
+                held += 1;
+                running.toolbox.refresh_stage(&worker.id).await;
+            }
             Err(e) => eprintln!("[automatic] could not hold worker {} while pausing: {}", worker.id, e),
         }
     }
@@ -693,7 +714,7 @@ pub async fn resume(running: &Running, id: &str) -> Result<Orchestrator, String>
     let at = chrono::Utc::now().to_rfc3339();
     let lock = running.pause_lock(id);
     let _held = lock.write().await;
-    let orchestrator = running.records.update(id, |o| o.paused = false)?;
+    let orchestrator = running.records.update(id, Orchestrator::unpause)?;
     let released = release_pause_holds(running, &orchestrator).await?;
     let outcome = if released.failed == 0 {
         "resumed".to_string()
@@ -721,7 +742,7 @@ async fn release_pause_holds(running: &Running, orchestrator: &Orchestrator) -> 
     let workers = running.control.workers()?;
     let mut done = Released { released: 0, failed: 0, kept_listed: Vec::new() };
     for worker in workers.iter().filter(|w| held_by_pause(w, &orchestrator.id, &listed)) {
-        match running.toolbox.release_held(orchestrator, worker).await {
+        match running.toolbox.release_held(orchestrator, worker, OrchestratorAction::ResumedAfterPause).await {
             Ok(()) => done.released += 1,
             Err(e) => {
                 eprintln!("[automatic] could not release worker {} while resuming: {}", worker.id, e);
@@ -988,12 +1009,12 @@ mod tests {
         assert!(s.ledgers.read(ORCH).unwrap().held_by_pause.is_empty(), "the ledger list is no longer written");
         assert!(send_user_message(running, ORCH, "hi").unwrap_err().contains("Resume"));
         let held_notice = s.control.notices.lock().unwrap()[0].clone();
-        assert!(matches!(held_notice.1, SessionEvent::OrchestratorActed { action: OrchestratorAction::Held, .. }));
+        assert!(matches!(held_notice.1, SessionEvent::OrchestratorActed { action: OrchestratorAction::HeldByPause, .. }));
 
         assert!(!resume(running, ORCH).await.unwrap().paused);
         assert_eq!(*s.control.released.lock().unwrap(), vec!["mine".to_string()]);
         let resumed = s.control.notices.lock().unwrap().last().cloned().unwrap();
-        assert!(matches!(resumed.1, SessionEvent::OrchestratorActed { action: OrchestratorAction::Resumed, .. }));
+        assert!(matches!(resumed.1, SessionEvent::OrchestratorActed { action: OrchestratorAction::ResumedAfterPause, .. }));
         assert!(s.control.sent.lock().unwrap().is_empty(), "an idle worker gets no prompt to carry on");
 
         // A worker the user holds after a pause stays held on resume.

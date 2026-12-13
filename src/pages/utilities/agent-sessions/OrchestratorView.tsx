@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { AlertCircle, Pause, Pencil, Play, Trash2, Workflow } from "lucide-react";
 import type { SessionSummary } from "../../../lib/agentSessions";
-import { activityKind, isLiveWork } from "../../../lib/orchestratorActivity";
+import { activityKind, isLiveStatus } from "../../../lib/orchestratorActivity";
 import {
   answerItem,
   approveItem,
@@ -10,12 +10,15 @@ import {
   dismissApproval,
   plainText,
   loadLedger,
+  loadWork,
   orchestratorSummaryLine,
+  pausedText,
   pauseOrchestrator,
   resumeOrchestrator,
   sendOrchestratorMessage,
   ORCHESTRATOR_CHANGED_EVENT,
   type Ledger,
+  type WorkRow,
 } from "../../../lib/orchestrators";
 import { useAgentSessions } from "./AgentSessionsProvider";
 import NewOrchestrator from "./NewOrchestrator";
@@ -39,9 +42,10 @@ const TABS: { id: OrchestratorTab; label: string }[] = [
  * full-width tabs. Conversation shows the live run's chat, from `runPanel`.
  * With no live run, a message box wakes the orchestrator, which starts a
  * new run. What the orchestrator waits on the user for shows right above
- * the message box (WaitingOnYou), live run or not. Work, Notes and
- * Activity show the ledger: the sessions it started, the notes it keeps
- * for later runs, and what it did, grouped by run. The view opens on
+ * the message box (WaitingOnYou), live run or not. Work shows the
+ * sessions it started and what each is doing now. Notes and Activity show
+ * the ledger: the notes it keeps for later runs, and what it did, grouped
+ * by run. A paused orchestrator's header says since when. The view opens on
  * Conversation. Render it with `key={id}`, so another orchestrator opens
  * fresh, with no frame of the last one's tab or ledger.
  */
@@ -56,6 +60,8 @@ export default function OrchestratorView({
   const { orchestrators, orchestratorsLoaded, refreshOrchestrators, showNew, projectName, open } = useAgentSessions();
   const orchestrator = orchestrators.find((o) => o.id === id) ?? null;
   const [ledger, setLedger] = useState<Ledger | null>(null);
+  // The Work list, from live worker state. Read with the ledger.
+  const [work, setWork] = useState<WorkRow[]>([]);
   const [ledgerError, setLedgerError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -73,7 +79,9 @@ export default function OrchestratorView({
 
   const refreshLedger = useCallback(async () => {
     try {
-      setLedger(await loadLedger(id));
+      const [read, rows] = await Promise.all([loadLedger(id), loadWork(id)]);
+      setLedger(read);
+      setWork(rows);
       setLedgerError(null);
     } catch (e: unknown) {
       setLedgerError(`Could not read the ledger: ${plainText(String(e))}`);
@@ -82,6 +90,7 @@ export default function OrchestratorView({
 
   useEffect(() => {
     setLedger(null);
+    setWork([]);
     setSentAnswers({});
     setEditing(false);
     setConfirmDelete(false);
@@ -169,7 +178,7 @@ export default function OrchestratorView({
         <div className="min-w-0 flex-1">
           <h1 className="text-[14px] font-semibold text-text-base truncate">{orchestrator.name}</h1>
           <p className="text-[11px] text-text-muted truncate">
-            {orchestrator.scopeName} · {orchestratorSummaryLine(orchestrator)}
+            {orchestrator.scopeName} · {orchestrator.paused ? pausedText(orchestrator.pausedAt) : orchestratorSummaryLine(orchestrator)}
           </p>
         </div>
         {switching !== null ? (
@@ -221,7 +230,7 @@ export default function OrchestratorView({
         </div>
       )}
       {notice && <div className="px-5 py-2 text-[12px] text-text-muted border-b border-border-strong/40">{notice}</div>}
-      <OrchestratorTabs tab={tab} onChange={setTab} ledger={ledger} needsYou={orchestrator.needsYou} />
+      <OrchestratorTabs tab={tab} onChange={setTab} ledger={ledger} work={work} needsYou={orchestrator.needsYou} />
       {/* Kept mounted on the other tabs, so the chat keeps its draft and scroll. */}
       <div
         role="tabpanel"
@@ -255,7 +264,7 @@ export default function OrchestratorView({
           {ledger === null ? (
             <LedgerStatus error={ledgerError} />
           ) : tab === "work" ? (
-            <OrchestratorWork work={ledger.work} projectName={projectName} onOpenSession={(sessionId) => void open(sessionId)} />
+            <OrchestratorWork work={work} projectName={projectName} onOpenSession={(sessionId) => void open(sessionId)} />
           ) : tab === "notes" ? (
             <OrchestratorNotes id={id} notes={ledger.notes} />
           ) : (
@@ -275,26 +284,29 @@ export default function OrchestratorView({
 /**
  * The tab bar under the orchestrator's header. Conversation counts what
  * needs the user, as the session list does, in the warning colour while
- * above zero. The others count from the ledger: live work, notes, and
- * decisions that are not run starts, stops, pauses or resumes. Arrow keys,
- * Home and End move between tabs.
+ * above zero. Work counts open work in the Work list. Notes and Activity
+ * count from the ledger: notes, and decisions that are not run starts,
+ * stops, pauses or resumes. Arrow keys, Home and End move between tabs.
  */
 export function OrchestratorTabs({
   tab,
   onChange,
   ledger,
+  work,
   needsYou,
 }: {
   tab: OrchestratorTab;
   onChange: (tab: OrchestratorTab) => void;
   /** Null while it loads: the ledger tabs show no counts. */
   ledger: Ledger | null;
+  /** The Work list, read with the ledger. */
+  work: WorkRow[];
   /** The orchestrator's `needsYou`: items waiting on the user, plus one while its run asks. */
   needsYou: number;
 }) {
   const counts: Record<OrchestratorTab, number | null> = {
     conversation: needsYou,
-    work: ledger && ledger.work.filter(isLiveWork).length,
+    work: ledger && work.filter((w) => isLiveStatus(w.status)).length,
     notes: ledger && Object.keys(ledger.notes).length,
     activity: ledger && ledger.decisions.filter((d) => activityKind(d) !== "routine").length,
   };

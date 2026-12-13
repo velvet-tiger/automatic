@@ -1,30 +1,30 @@
 /**
- * The Work tab: the sessions an orchestrator started, live ones first, by
- * task, project, stage and last update.
+ * The Work tab: the workers an orchestrator started, from live worker
+ * state, open ones first, by task, project, status and last activity.
  */
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import "../../../test/tauriMock";
 import OrchestratorWork from "./OrchestratorWork";
-import type { WorkItem } from "../../../lib/orchestrators";
+import type { WorkRow } from "../../../lib/orchestrators";
 
-const item = (over: Partial<WorkItem>): WorkItem => ({
+const row = (over: Partial<WorkRow>): WorkRow => ({
   sessionId: "s1",
   project: "key-app",
   externalRef: null,
   title: "Task",
-  stage: "working",
-  startedAt: "2026-12-12T09:00:00Z",
-  updatedAt: "2026-12-12T09:00:00Z",
+  status: "working",
+  since: "2026-12-12T09:00:00Z",
+  reviews: null,
   ...over,
 });
 
 describe("OrchestratorWork", () => {
-  it("lists live work first, newest update first, then ended and merged work muted", () => {
+  it("lists open work first, newest activity first, then merged and ended work muted", () => {
     const work = [
-      item({ sessionId: "merged", title: "Merged work", stage: "done", updatedAt: "2026-12-12T12:00:00Z" }),
-      item({ sessionId: "older", title: "Older work", stage: "review", updatedAt: "2026-12-12T09:00:00Z" }),
-      item({ sessionId: "newer", title: "Newer work", externalRef: "VEL-2", stage: "mergeQueue", updatedAt: "2026-12-12T11:00:00Z" }),
+      row({ sessionId: "merged", title: "Merged work", status: "done", since: "2026-12-12T12:00:00Z" }),
+      row({ sessionId: "older", title: "Older work", status: "review", since: "2026-12-12T09:00:00Z" }),
+      row({ sessionId: "newer", title: "Newer work", externalRef: "VEL-2", status: "mergeQueue", since: "2026-12-12T11:00:00Z" }),
     ];
     render(<OrchestratorWork work={work} projectName={() => "App"} onOpenSession={vi.fn()} />);
     const rows = screen.getAllByRole("row").slice(1);
@@ -36,9 +36,23 @@ describe("OrchestratorWork", () => {
     expect(rows[0].className).not.toContain("text-text-muted");
   });
 
+  it("says who holds a held worker and marks a review", () => {
+    const work = [
+      row({ sessionId: "a", title: "Paused work", status: "heldByPause", since: "2026-12-12T12:00:00Z" }),
+      row({ sessionId: "b", title: "Held work", status: "heldByOrchestrator", since: "2026-12-12T11:00:00Z" }),
+      row({ sessionId: "c", title: "Review of the fix", status: "idle", reviews: "a", since: "2026-12-12T10:00:00Z" }),
+    ];
+    render(<OrchestratorWork work={work} projectName={(k) => k} onOpenSession={vi.fn()} />);
+    const rows = screen.getAllByRole("row").slice(1);
+    expect(rows[0].textContent).toContain("Held: paused by you");
+    expect(rows[1].textContent).toContain("Held by the orchestrator");
+    expect(rows[2].querySelector("td")?.textContent).toBe("ReviewReview of the fix");
+    expect(rows[2].textContent).toContain("Idle");
+  });
+
   it("opens a session from anywhere in its row, once", () => {
     const onOpen = vi.fn();
-    render(<OrchestratorWork work={[item({ title: "Fix the build" })]} projectName={(k) => k} onOpenSession={onOpen} />);
+    render(<OrchestratorWork work={[row({ title: "Fix the build" })]} projectName={(k) => k} onOpenSession={onOpen} />);
     fireEvent.click(screen.getByText("Fix the build"));
     fireEvent.click(screen.getByText("key-app"));
     expect(onOpen.mock.calls).toEqual([["s1"], ["s1"]]);

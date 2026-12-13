@@ -133,6 +133,21 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     canonical(a) == canonical(b)
 }
 
+/// A review worker's stage, from what it does alone: its verdict is
+/// recorded on its author's work, not on its own.
+fn review_stage(worker: &WorkerInfo) -> Stage {
+    if worker.archived {
+        return Stage::Ended;
+    }
+    match worker.activity {
+        Some(SessionActivity::Working) => Stage::Working,
+        Some(SessionActivity::Question | SessionActivity::NeedsApproval) => Stage::Question,
+        Some(SessionActivity::Waiting) => Stage::Waiting,
+        None if worker.on_hold => Stage::Waiting,
+        None => Stage::Ended,
+    }
+}
+
 fn mid_turn(worker: &WorkerInfo) -> bool {
     worker.activity == Some(SessionActivity::Working)
 }
@@ -203,26 +218,38 @@ impl Engine {
     /// Work out worker `session_id`'s stage and record it: in its work state
     /// (worked out under the store's lock, from the state held there) and in
     /// every ledger that tracks it. The engine is the one writer of stages.
-    /// The user's own sessions and review workers have no stage.
+    /// The user's own sessions have no stage. A held worker counts as
+    /// waiting, and an archived one as ended, or done once merged. A review
+    /// worker's stage follows what it does, with no git state, and makes no
+    /// stage move: the verdict moves its author's work.
     ///
     /// The whole step, from reading what the worker does to writing the
     /// ledgers, runs under the work store's lock, so two refreshes of one
     /// worker never interleave and a stale one cannot write last.
     pub fn refresh(&self, session_id: &str, outcome: &mut Outcome) -> Result<(), String> {
+        // Checked first, so the user's own sessions get no work state file.
+        if self.worker(session_id)?.orchestrator_id.is_none() {
+            return Ok(());
+        }
         let orchestrators: Vec<String> = self.records.list()?.into_iter().map(|o| o.id).collect();
         let mut written = Vec::new();
         let moved = self.work.try_update(session_id, |s| {
             let worker = self.worker(session_id)?;
-            if worker.orchestrator_id.is_none() || worker.reviews.is_some() {
-                return Ok(None);
-            }
-            // Git is read only when the stage depends on it.
-            let readiness = match worker.activity {
-                Some(SessionActivity::Working | SessionActivity::Question | SessionActivity::NeedsApproval) => Readiness::NotReady,
-                _ => self.control.work_place(session_id)?.readiness,
+            let stage = if worker.reviews.is_some() {
+                review_stage(&worker)
+            } else if worker.archived {
+                if s.merged.is_some() || s.stage == Some(Stage::Done) { Stage::Done } else { Stage::Ended }
+            } else {
+                // A held worker's CLI has ended, but its work still waits.
+                let activity = if worker.on_hold { Some(SessionActivity::Waiting) } else { worker.activity };
+                // Git is read only when the stage depends on it.
+                let readiness = match activity {
+                    Some(SessionActivity::Working | SessionActivity::Question | SessionActivity::NeedsApproval) => Readiness::NotReady,
+                    _ => self.control.work_place(session_id)?.readiness,
+                };
+                stage_for(activity, &readiness, s)
             };
-            let stage = stage_for(worker.activity, &readiness, s);
-            let changed = s.stage != Some(stage);
+            let changed = s.stage != Some(stage) && worker.reviews.is_none();
             s.stage = Some(stage);
             let at = now();
             for id in &orchestrators {

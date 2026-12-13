@@ -41,6 +41,7 @@ use super::engine::{Checked, Engine, Outcome, Refused, StageMove};
 use super::record::{Orchestrator, OrchestratorStore};
 use super::repo::Repo;
 use super::work::WorkStore;
+use super::work_list::{self, WorkStatus};
 use super::untrusted::fence;
 
 /// Transcript blocks `orch_read_session` returns when the call names none.
@@ -117,12 +118,49 @@ fn slot_unit<'a>(orchestrator_id: &str, worker: &'a WorkerInfo, workers: &[Worke
 /// one slot when its author or any of its reviews holds a slot, so an
 /// author and its review never take two.
 fn live_load(orchestrator_id: &str, workers: &[WorkerInfo], unit: Option<&str>) -> StartLoad {
-    let live: std::collections::HashSet<&str> = workers
+    // Each live unit, in the order first seen, with what its members that
+    // hold a slot are doing.
+    let mut units: Vec<(&str, Vec<String>)> = Vec::new();
+    for w in workers.iter().filter(|w| w.orchestrator_id.as_deref() == Some(orchestrator_id) && w.holds_slot()) {
+        let id = slot_unit(orchestrator_id, w, workers);
+        let part = slot_holder(w, id);
+        match units.iter_mut().find(|(u, _)| *u == id) {
+            Some((_, parts)) => parts.push(part),
+            None => units.push((id, vec![part])),
+        }
+    }
+    let holders = units
         .iter()
-        .filter(|w| w.orchestrator_id.as_deref() == Some(orchestrator_id) && w.holds_slot())
-        .map(|w| slot_unit(orchestrator_id, w, workers))
+        .map(|(id, parts)| {
+            let reference = workers
+                .iter()
+                .find(|w| w.id == *id)
+                .and_then(|w| w.external_ref.as_deref())
+                .map(|r| format!(" [{}]", clip(&work_list::plain_line(r), 40)))
+                .unwrap_or_default();
+            format!("{}{} {}", work_list::short_id(id), reference, parts.join(" and "))
+        })
         .collect();
-    StartLoad { live_workers: live.len(), unit_live: unit.is_some_and(|u| live.contains(u)) }
+    StartLoad { live_workers: units.len(), unit_live: unit.is_some_and(|u| units.iter().any(|(id, _)| *id == u)), holders }
+}
+
+/// What `worker`, which holds a slot for unit `unit`, is doing, for a
+/// limit refusal: "working", or "review 1b2c3d4e waiting on a question"
+/// for a review in its author's unit.
+fn slot_holder(worker: &WorkerInfo, unit: &str) -> String {
+    let doing = match worker.activity {
+        Some(SessionActivity::Working) => "working".to_string(),
+        Some(SessionActivity::Question) => "waiting on a question".to_string(),
+        Some(SessionActivity::NeedsApproval) => "waiting on an approval".to_string(),
+        _ => format!("waiting on {} background task(s)", worker.background_tasks),
+    };
+    if worker.id != unit {
+        format!("review {} {}", work_list::short_id(&worker.id), doing)
+    } else if worker.reviews.is_some() {
+        format!("review {}", doing)
+    } else {
+        doing
+    }
 }
 
 /// One lock per orchestrator id. Pause, resume and the release at app
@@ -329,17 +367,20 @@ impl Toolbox {
     }
 
     /// Take `worker` off `orchestrator`'s hold and resume it, record the
-    /// resume in its transcript, and tell it to carry on when its hold cut
+    /// resume in its transcript as `action` ([`OrchestratorAction::Resumed`]
+    /// for `orch_resume`, [`OrchestratorAction::ResumedAfterPause`] for the
+    /// user's resume), and tell it to carry on when its hold cut
     /// something off (see [`continue_prompt`]). The message goes as the
     /// orchestrator's, only where [`why_not_send`] allows and never to a
     /// review. When it may not go or does not arrive, the transcript says
     /// what was cut off instead, and the record keeps it until the agent
     /// takes a message. Call it with `orchestrator`'s pause lock held,
     /// shared or exclusive. It takes the start lock.
-    pub(crate) async fn release_held(&self, orchestrator: &Orchestrator, worker: &WorkerInfo) -> Result<(), String> {
+    pub(crate) async fn release_held(&self, orchestrator: &Orchestrator, worker: &WorkerInfo, action: OrchestratorAction) -> Result<(), String> {
         let name = &orchestrator.name;
         self.control.release_worker(worker.id.clone(), orchestrator.id.clone(), worker.hold_reason).await?;
-        self.control.notice(&worker.id, acted(name, OrchestratorAction::Resumed, None));
+        self.control.notice(&worker.id, acted(name, action, None));
+        self.refresh_stage(&worker.id).await;
         let Some(text) = worker.held_with.as_ref().and_then(continue_prompt) else { return Ok(()) };
         let _slots = self.start_lock.lock().await;
         let workers = match self.control.workers() {
@@ -369,6 +410,29 @@ impl Toolbox {
             self.control.notice(&worker.id, SessionEvent::Error { message });
         }
         Ok(())
+    }
+
+    /// Work worker `session_id`'s stage out again, off the async runtime,
+    /// and pass on any stage move. A hold, release or archive ends or
+    /// starts the worker's CLI without a turn event, so the ledger would
+    /// keep its old stage. A failure is logged: the change it follows was
+    /// made either way. Sends no message, so it is safe under a pause lock.
+    pub(crate) async fn refresh_stage(&self, session_id: &str) {
+        let id = session_id.to_string();
+        let step = self
+            .blocking(move |engine| {
+                let mut outcome = Outcome::default();
+                engine.refresh(&id, &mut outcome).map(|()| outcome)
+            })
+            .await;
+        match step {
+            Ok(Ok(outcome)) => {
+                for moved in outcome.moves {
+                    (self.stage_sink)(moved);
+                }
+            }
+            Ok(Err(e)) | Err(e) => eprintln!("[automatic] could not work out the stage of session {} again: {}", session_id, e),
+        }
     }
 
     /// The engine the tools use, for the router's turn-end steps.
@@ -571,9 +635,13 @@ impl Toolbox {
                 self.control.notice(&id, acted(&name, OrchestratorAction::Held, None));
                 self.control.hold_worker(id.clone(), scope.orchestrator.id.clone(), HoldReason::Orchestrator).await
             }
-            StateChange::Resume => self.release_held(&scope.orchestrator, &worker).await,
+            StateChange::Resume => self.release_held(&scope.orchestrator, &worker, OrchestratorAction::Resumed).await,
             StateChange::Archive => self.control.archive_worker(id.clone()).await,
         };
+        // A release works the stage out itself, in release_held.
+        if result.is_ok() && change != StateChange::Resume {
+            self.refresh_stage(&id).await;
+        }
         let outcome = match &result {
             Ok(()) => change.done().to_string(),
             Err(e) => format!("failed: {}", e),
@@ -600,7 +668,7 @@ impl Toolbox {
         one_line("reason", reason)?;
         let scope = self.scope(grant)?;
         if scope.orchestrator.paused {
-            return Err("The orchestrator is paused. Nothing was done.".into());
+            return Err(paused_refusal(&scope.orchestrator));
         }
         Ok(scope)
     }
@@ -664,7 +732,10 @@ impl Toolbox {
         let key = format!("policy: {}", refusal.rule);
         let now = self.now();
         let summary = format!("The orchestrator could not {}: {}", tool_words(tool), refusal.message);
-        let logged = self.decide(&scope.orchestrator.id, tool, target, reason, &format!("refused by {}", refusal.rule), |l| {
+        // The whole refusal, on one line, so the ledger and the Activity
+        // tab say why, such as which sessions hold the slots.
+        let outcome = format!("refused by {}: {}", refusal.rule, work_list::plain_line(&refusal.message));
+        let logged = self.decide(&scope.orchestrator.id, tool, target, reason, &outcome, |l| {
             l.upsert_approval(&key, &summary, Some(reason), None, &[], &now);
         });
         if let Err(e) = logged {
@@ -675,13 +746,26 @@ impl Toolbox {
 
     // ── Read ───────────────────────────────────────────────────────────
 
-    /// `orch_ledger`: the rendered ledger.
+    /// `orch_ledger`: the rendered ledger, with the orchestrator's state
+    /// and the Work list from live worker state.
     pub fn ledger(&self, grant: &Grant) -> Result<String, String> {
-        Ok(fence("ledger", &self.ledgers.read(&grant.orchestrator_id)?.render(&self.now())))
+        let orchestrator = self.records.load(&grant.orchestrator_id)?;
+        let ledger = self.ledgers.read(&orchestrator.id)?;
+        let workers = self.control.workers()?;
+        Ok(fence("ledger", &work_list::render(&orchestrator, &ledger, &workers, &self.now())))
+    }
+
+    /// Orchestrator `id`'s Work list, as the rendered ledger and
+    /// `orch_list_sessions` see it. For the GUI's Work tab. Blocks.
+    pub fn work_list(&self, id: &str) -> Result<Vec<work_list::WorkRow>, String> {
+        let ledger = self.ledgers.read(id)?;
+        Ok(work_list::work_rows(id, &self.control.workers()?, &ledger))
     }
 
     /// `orch_list_sessions`: workers in scope, filtered. Archived workers
-    /// are left out.
+    /// are left out. Each status comes from the Work list's
+    /// [`work_list::status_of`], with the caller's ledger stage for its own
+    /// workers.
     pub fn list_sessions(&self, grant: &Grant, params: ListSessionsParams) -> Result<String, String> {
         let scope = self.scope(grant)?;
         let project = match params.project.as_deref() {
@@ -690,6 +774,8 @@ impl Toolbox {
             })?),
             None => None,
         };
+        let ledger = self.ledgers.read(&grant.orchestrator_id)?;
+        let stage = |w: &WorkerInfo| ledger.work.iter().find(|i| i.session_id == w.id).map(|i| i.stage);
         let listed: Vec<serde_json::Value> = self
             .control
             .workers()?
@@ -698,8 +784,12 @@ impl Toolbox {
             .filter(|w| project.as_ref().is_none_or(|p| &w.project == p))
             .filter(|w| params.external_ref.as_ref().is_none_or(|r| w.external_ref.as_ref() == Some(r)))
             .filter(|w| !params.mine.unwrap_or(false) || w.orchestrator_id.as_deref() == Some(grant.orchestrator_id.as_str()))
-            .filter(|w| params.status.as_deref().is_none_or(|s| status_matches(w, s)))
-            .map(|w| worker_json(&w, &scope, &grant.orchestrator_id))
+            .map(|w| {
+                let status = work_list::status_of(&w, stage(&w));
+                (w, status)
+            })
+            .filter(|(w, status)| params.status.as_deref().is_none_or(|s| status_matches(w, *status, s)))
+            .map(|(w, status)| worker_json(&w, status, &scope, &grant.orchestrator_id))
             .collect();
         Ok(fence("session list", &serde_json::to_string_pretty(&listed).unwrap_or_else(|_| "[]".into())))
     }
@@ -742,8 +832,9 @@ impl Toolbox {
         } else {
             Vec::new()
         };
+        let stage = self.ledgers.read(&grant.orchestrator_id)?.work.iter().find(|i| i.session_id == worker.id).map(|i| i.stage);
         let detail = json!({
-            "session": worker_json(&worker, &scope, &grant.orchestrator_id),
+            "session": worker_json(&worker, work_list::status_of(&worker, stage), &scope, &grant.orchestrator_id),
             "recent": recent_blocks(&events, blocks),
             "openQuestions": open,
             "nextStep": self.control.next_step(&worker.id),
@@ -775,7 +866,7 @@ impl Toolbox {
         let _held = self.start_lock.lock().await;
         let workers = self.control.workers()?;
         let ledger = self.ledgers.read(&scope.orchestrator.id)?;
-        let plan = match self.plan_start(&scope, &params, prompt, review, &workers, &ledger) {
+        let plan = match self.plan_start(&scope, &params, prompt, review, &workers, &ledger, true) {
             Ok(Planned::Existing(id)) => {
                 self.decide(&scope.orchestrator.id, "orch_start_session", Some(&id), &params.reason, "returned the existing worker", |_| {})?;
                 return Ok(json!({ "sessionId": id, "existing": true }).to_string());
@@ -786,7 +877,89 @@ impl Toolbox {
             }
             Err(StartRefused::Other(text)) => return Err(text),
         };
-        self.apply_start(&scope, *plan, &params.reason).await
+        self.apply_start(&scope, *plan, "orch_start_session", &params.reason).await
+    }
+
+    /// `orch_restart_review`: replace review worker `review_session_id`,
+    /// which this orchestrator started, with a new review of the same
+    /// author at the author's current head, with the same external
+    /// reference. The engine writes the new brief, with the reason as
+    /// context, as `orch_start_session` with `reviews` does. Refused while
+    /// the review is working. The start rules and slot limits apply, with
+    /// the old review's slot counted as free. The old review is archived
+    /// just before the new one starts, so a start that is refused leaves
+    /// it as it was.
+    pub async fn restart_review(&self, grant: &Grant, params: RestartReviewParams) -> Result<String, String> {
+        const TOOL: &str = "orch_restart_review";
+        let lock = self.pause_lock(&grant.orchestrator_id);
+        let _acting = lock.read().await;
+        let scope = self.acting_scope(grant, &params.reason)?;
+        short_text("review_session_id", &params.review_session_id)?;
+        let old = match self.controlled_worker(&scope, &params.review_session_id) {
+            Ok(worker) => worker,
+            Err(refusal) => return Err(self.refuse(&scope, TOOL, Some(&params.review_session_id), &params.reason, refusal)),
+        };
+        let Some(author) = old.reviews.clone() else {
+            return Err("That session is not a review. Start a review with orch_start_session and reviews.".into());
+        };
+        if old.orchestrator_id.as_deref() != Some(scope.orchestrator.id.as_str()) {
+            return Err("Only a review this orchestrator started can be restarted.".into());
+        }
+        if old.archived {
+            return Err("That review is archived. Start a new one with orch_start_session and reviews.".into());
+        }
+        let working = "That review is working now. Wait for its turn to end before you restart it.";
+        if old.activity == Some(SessionActivity::Working) {
+            return Err(working.into());
+        }
+        let context = format!("This review replaces an earlier one. Why: {}", params.reason.trim());
+        let review = match self.review_request(&scope, &author, &context).await? {
+            Ok(review) => review,
+            Err(refusal) => return Err(self.refuse(&scope, TOOL, Some(&author), &params.reason, refusal)),
+        };
+        let _held = self.start_lock.lock().await;
+        let workers = self.control.workers()?;
+        // Read again under the start lock: the review may have started a
+        // turn since.
+        if workers.iter().any(|w| w.id == old.id && w.activity == Some(SessionActivity::Working)) {
+            return Err(working.into());
+        }
+        // The old review is about to go, so it holds no slot in the checks.
+        let others: Vec<WorkerInfo> = workers.into_iter().filter(|w| w.id != old.id).collect();
+        let ledger = self.ledgers.read(&scope.orchestrator.id)?;
+        let start = StartSessionParams {
+            project: old.project.clone(),
+            prompt: context.clone(),
+            agent: Some(old.agent.id().to_string()),
+            model: None,
+            effort: None,
+            external_ref: old.external_ref.clone(),
+            worktree: None,
+            reviews: Some(author.clone()),
+            reason: params.reason.clone(),
+        };
+        // No repeat check: the reference belongs to the work under review,
+        // and the old review is the one being replaced.
+        let plan = match self.plan_start(&scope, &start, context, Some(review), &others, &ledger, false) {
+            Ok(Planned::Start(plan)) => plan,
+            Ok(Planned::Existing(id)) => return Err(format!("Session {} already does this work.", id)),
+            Err(StartRefused::Policy(refusal)) => return Err(self.refuse(&scope, TOOL, Some(&old.id), &params.reason, refusal)),
+            Err(StartRefused::Other(text)) => return Err(text),
+        };
+        if let Err(e) = self.control.archive_worker(old.id.clone()).await {
+            self.decide(&scope.orchestrator.id, TOOL, Some(&old.id), &params.reason, &format!("failed: {}", e), |_| {})?;
+            return Err(format!("Could not archive the old review, so no new one started: {}", e));
+        }
+        self.refresh_stage(&old.id).await;
+        let started = self
+            .apply_start(&scope, *plan, TOOL, &params.reason)
+            .await
+            .map_err(|e| format!("The old review was archived, but the new one did not start. {}", e))?;
+        let new_id = serde_json::from_str::<serde_json::Value>(&started)
+            .ok()
+            .and_then(|v| v["sessionId"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        Ok(json!({ "sessionId": new_id, "replaced": old.id }).to_string())
     }
 
     /// The review brief and head for a review of `author`'s work, after
@@ -806,7 +979,9 @@ impl Toolbox {
     }
 
     /// Check a start request against the scope, the existing work and the
-    /// policy. Changes nothing.
+    /// policy. Changes nothing. With `dedupe`, a worker already doing work
+    /// with the same external reference is returned instead.
+    #[allow(clippy::too_many_arguments)]
     fn plan_start(
         &self,
         scope: &CallScope,
@@ -815,6 +990,7 @@ impl Toolbox {
         review: Option<ReviewRequest>,
         workers: &[WorkerInfo],
         ledger: &super::ledger::Ledger,
+        dedupe: bool,
     ) -> Result<Planned, StartRefused> {
         let other = StartRefused::Other;
         let orchestrator = &scope.orchestrator;
@@ -833,7 +1009,7 @@ impl Toolbox {
         };
         let choice = ModelChoice { model: params.model.clone(), effort: params.effort.clone() };
         choice.check(agent).map_err(other)?;
-        if let Some(reference) = &external_ref {
+        if let Some(reference) = external_ref.as_ref().filter(|_| dedupe) {
             // Any worker for this work that is not archived, or work the
             // ledger still has in flight, means it was started already.
             let existing = workers
@@ -841,10 +1017,13 @@ impl Toolbox {
                 .find(|w| !w.archived && scope.holds(&w.project) && w.external_ref.as_ref() == Some(reference))
                 .map(|w| w.id.clone())
                 .or_else(|| {
+                    // An archived worker's item can lag behind as
+                    // unfinished; its work is not in flight.
+                    let archived = |id: &str| workers.iter().any(|w| w.id == id && w.archived);
                     ledger
                         .work
                         .iter()
-                        .find(|w| !w.stage.finished() && w.external_ref.as_ref() == Some(reference))
+                        .find(|w| !w.stage.finished() && w.external_ref.as_ref() == Some(reference) && !archived(&w.session_id))
                         .map(|w| w.session_id.clone())
                 });
             if let Some(id) = existing {
@@ -882,10 +1061,17 @@ impl Toolbox {
         }
         let title = first_line(&prompt);
         let (prompt, reviews, folder_of, mode) = match review {
-            // A reviewer reads the author's worktree and asks before any edit.
-            Some(r) => (r.brief, Some((r.author.clone(), r.head)), Some(r.author), PermissionMode::Ask),
+            // A reviewer reads the author's worktree, in the same mode as
+            // the orchestrator's other workers (never Allow all). Its brief
+            // says not to edit; a commit it made anyway moves the head, so
+            // its verdict would no longer match and would not count.
+            Some(r) => (r.brief, Some((r.author.clone(), r.head)), Some(r.author), orchestrator.policy.worker_permission_mode),
             None => (prompt, None, None, orchestrator.policy.worker_permission_mode),
         };
+        // A saved policy never holds Allow all; a record edited by hand could.
+        if mode == PermissionMode::AllowAll {
+            return Err(other("The orchestrator's worker mode is Allow all, which orchestrators never start sessions in. Change it in its settings.".into()));
+        }
         let start = WorkerStart {
             project: project.clone(),
             prompt,
@@ -902,13 +1088,13 @@ impl Toolbox {
         Ok(Planned::Start(Box::new(StartPlan { project, external_ref, start, reviews, title })))
     }
 
-    /// Start the planned worker and record it.
-    async fn apply_start(&self, scope: &CallScope, plan: StartPlan, reason: &str) -> Result<String, String> {
+    /// Start the planned worker and record it, logged as `tool`.
+    async fn apply_start(&self, scope: &CallScope, plan: StartPlan, tool: &str, reason: &str) -> Result<String, String> {
         let orchestrator = &scope.orchestrator;
         let session_id = match self.control.start_worker(plan.start).await {
             Ok(id) => id,
             Err(e) => {
-                self.decide(&orchestrator.id, "orch_start_session", Some(&plan.project), reason, &format!("failed: {}", e), |_| {})?;
+                self.decide(&orchestrator.id, tool, Some(&plan.project), reason, &format!("failed: {}", e), |_| {})?;
                 return Err(format!("Could not start the session: {}", e));
             }
         };
@@ -925,7 +1111,7 @@ impl Toolbox {
             started_at: stamp.clone(),
             updated_at: stamp,
         };
-        self.decide(&orchestrator.id, "orch_start_session", Some(&session_id), reason, "started", |l| {
+        self.decide(&orchestrator.id, tool, Some(&session_id), reason, "started", |l| {
             l.upsert_work(item);
         })?;
         Ok(json!({ "sessionId": session_id, "existing": false }).to_string())
@@ -1211,6 +1397,15 @@ impl Toolbox {
     }
 }
 
+/// What an acting tool says when `orchestrator` is paused: who paused it
+/// and since when, so the run does not retry or guess why.
+fn paused_refusal(orchestrator: &Orchestrator) -> String {
+    match orchestrator.paused_at.as_deref() {
+        Some(at) => format!("Refused: orchestrator paused by the user since {}. Nothing was done.", at),
+        None => "Refused: orchestrator paused by the user. Nothing was done.".into(),
+    }
+}
+
 /// A short required text field on one line, trimmed. Errors as
 /// [`short_text`] does, and on any control character (Cc, line breaks
 /// included), format character (Cf: bidi overrides, zero-width and tag
@@ -1357,6 +1552,7 @@ fn tool_words(tool: &str) -> &'static str {
         "orch_hold" => "put a session on hold",
         "orch_resume" => "take a session off hold",
         "orch_archive" => "archive a session",
+        "orch_restart_review" => "restart a review",
         "orch_message" => "send a message to another orchestrator",
         _ => "do that",
     }
@@ -1414,37 +1610,32 @@ fn clip(text: &str, chars: usize) -> String {
     }
 }
 
-/// A worker's status word, for listing and filtering.
-pub fn status_of(worker: &WorkerInfo) -> &'static str {
-    if worker.on_hold {
-        return "held";
-    }
-    match (worker.running, worker.activity) {
-        (false, _) => "ended",
-        (true, Some(SessionActivity::Question | SessionActivity::NeedsApproval)) => "question",
-        (true, Some(SessionActivity::Working)) => "working",
-        (true, _) => "waiting",
-    }
-}
-
-fn status_matches(worker: &WorkerInfo, status: &str) -> bool {
-    match status.trim() {
+/// Whether a worker with `status` matches the `orch_list_sessions` filter
+/// `filter`: a status word ([`WorkStatus::word`]), or one of the groups
+/// "running", "held" and "waiting" (running, with no turn, question or
+/// approval open). The older word "question" also takes in approvals.
+fn status_matches(worker: &WorkerInfo, status: WorkStatus, filter: &str) -> bool {
+    match filter.trim() {
         "running" => worker.running,
-        other => status_of(worker) == other,
+        "held" => status.held(),
+        "question" => matches!(status, WorkStatus::Question | WorkStatus::Approval),
+        "waiting" => worker.running && !matches!(status, WorkStatus::Working | WorkStatus::Question | WorkStatus::Approval),
+        other => status.word() == other,
     }
 }
 
-fn worker_json(worker: &WorkerInfo, scope: &CallScope, me: &str) -> serde_json::Value {
+fn worker_json(worker: &WorkerInfo, status: WorkStatus, scope: &CallScope, me: &str) -> serde_json::Value {
     json!({
         "sessionId": worker.id,
         "project": worker.project,
         "projectName": scope.project_name(&worker.project),
         "title": worker.title,
         "agent": worker.agent.id(),
-        "status": status_of(worker),
+        "status": status.word(),
         "startedByMe": worker.orchestrator_id.as_deref() == Some(me),
         "externalRef": worker.external_ref,
         "branch": worker.branch,
+        "reviews": worker.reviews,
         "updatedAt": worker.updated_at,
     })
 }
@@ -1574,7 +1765,7 @@ pub fn recent_blocks(events: &[SessionEvent], limit: usize) -> Vec<String> {
                 format!("Answer: {}", questions.iter().map(|q| q.answers.join(", ")).collect::<Vec<_>>().join(" / "))
             }),
             SessionEvent::PermissionRequested { title, .. } => Some(format!("Approval needed: {}", clip(title, 200))),
-            SessionEvent::OrchestratorActed { orchestrator, action, .. } => Some(format!("({} by {})", action.label(), orchestrator)),
+            SessionEvent::OrchestratorActed { orchestrator, action, .. } => Some(format!("({})", action.notice(orchestrator))),
             SessionEvent::TurnEnded { stop, message } => Some(format!(
                 "Turn ended: {:?}{}",
                 stop,
@@ -1598,7 +1789,8 @@ pub fn recent_blocks(events: &[SessionEvent], limit: usize) -> Vec<String> {
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ListSessionsParams {
-    /// Only sessions in this state: running, working, waiting, question, held or ended.
+    /// Only sessions in this state: a status word from the list, or
+    /// running, held or waiting.
     #[serde(default)]
     pub status: Option<String>,
     /// Only sessions in this project, by name or key.
@@ -1676,6 +1868,15 @@ pub struct MergeParams {
 pub struct StateParams {
     pub session_id: String,
     /// Why, in one line, for the decision log.
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RestartReviewParams {
+    /// The review worker to replace. One this orchestrator started.
+    pub review_session_id: String,
+    /// Why, in one line, for the decision log. It goes into the new
+    /// review's brief as context.
     pub reason: String,
 }
 
@@ -1815,7 +2016,7 @@ impl OrchestratorMcp {
         blocking(&self.toolbox, move |t| t.ledger(&grant)).await
     }
 
-    #[tool(name = "orch_list_sessions", description = "List worker sessions in this orchestrator's scope, newest first. Filter by status (running, working, waiting, question, held, ended), project, external_ref, or mine=true for the ones this orchestrator started.")]
+    #[tool(name = "orch_list_sessions", description = "List worker sessions in this orchestrator's scope, newest first, with what each is doing now. Status is one of working, approval, question, background (waiting on its background tasks), heldByPause, heldByOrchestrator, heldByUser, idle (turn finished), review, mergeQueue, done or ended. Filter by one of those, or by running, held or waiting; by project; by external_ref; or mine=true for the ones this orchestrator started.")]
     async fn orch_list_sessions(
         &self,
         Extension(parts): Extension<http::request::Parts>,
@@ -1859,6 +2060,16 @@ impl OrchestratorMcp {
     ) -> Result<CallToolResult, McpError> {
         let grant = grant_of(&parts)?;
         reply(self.toolbox.start_session(&grant, params.0).await)
+    }
+
+    #[tool(name = "orch_restart_review", description = "Replace a review worker this orchestrator started, such as one that stalled or reviewed an older head: Automatic archives it and starts a new review of the same work at its current head, with the same external_ref. Automatic writes the new brief, with your reason as context. Refused while the review is working. The start rules and the live worker limit apply, as for orch_start_session.")]
+    async fn orch_restart_review(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+        params: Parameters<RestartReviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let grant = grant_of(&parts)?;
+        reply(self.toolbox.restart_review(&grant, params.0).await)
     }
 
     #[tool(name = "orch_send", description = "Send a message to a running worker, steering it if it is mid-turn. Give each message a unique client_id: a repeat with the same id sends nothing.")]
@@ -2091,6 +2302,8 @@ pub(crate) mod tests {
                 info.activity = Some(SessionActivity::Working);
                 info.orchestrator_id = Some(start.orchestrator_id.clone());
                 info.external_ref = start.external_ref.clone();
+                info.reviews = start.reviews.clone();
+                info.permission_mode = start.mode;
                 self.workers.lock().unwrap().push(info);
                 self.started.lock().unwrap().push(start);
                 Ok(id)
@@ -2841,11 +3054,13 @@ pub(crate) mod tests {
     async fn a_paused_orchestrator_does_nothing() {
         let f = fixture(Preset::Custom);
         let mut o = f.records.load(ORCH).unwrap();
-        o.paused = true;
+        o.pause_at("2026-12-14T09:00:00Z");
         f.records.save(&o).unwrap();
-        assert!(f.toolbox.start_session(&f.grant, start_params(None)).await.unwrap_err().contains("paused"));
-        // Reading still works.
-        assert!(f.toolbox.ledger(&f.grant).is_ok());
+        let err = f.toolbox.start_session(&f.grant, start_params(None)).await.unwrap_err();
+        assert_eq!(err, "Refused: orchestrator paused by the user since 2026-12-14T09:00:00Z. Nothing was done.");
+        // Reading still works, and the ledger says who paused it.
+        let ledger = f.toolbox.ledger(&f.grant).unwrap();
+        assert!(ledger.contains("State: paused since 2026-12-14T09:00:00Z by the user"), "{}", ledger);
     }
 
     #[test]
@@ -3019,17 +3234,23 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn an_ended_worker_or_unfinished_ledger_work_counts_as_started() {
+    async fn an_ended_worker_or_unfinished_ledger_work_counts_as_started_but_archived_work_does_not() {
         let f = fixture(Preset::Custom);
         f.toolbox.start_session(&f.grant, start_params(Some("VEL-9"))).await.unwrap();
         f.control.workers.lock().unwrap()[0].running = false;
         let again = f.toolbox.start_session(&f.grant, start_params(Some("VEL-9"))).await.unwrap();
         assert!(again.contains("\"existing\":true"), "{}", again);
-        // Archived, but the ledger still has the work in flight.
-        f.control.workers.lock().unwrap()[0].archived = true;
+        // Gone from the sessions, but the ledger still has the work in flight.
+        let gone = f.control.workers.lock().unwrap().remove(0);
         let again = f.toolbox.start_session(&f.grant, start_params(Some("VEL-9"))).await.unwrap();
         assert!(again.contains("\"existing\":true"), "{}", again);
         assert_eq!(f.control.started.lock().unwrap().len(), 1);
+        // Archived: its work is no longer in flight, even before the
+        // ledger's stage catches up, so the work can start again.
+        f.control.workers.lock().unwrap().insert(0, WorkerInfo { archived: true, ..gone });
+        let again = f.toolbox.start_session(&f.grant, start_params(Some("VEL-9"))).await.unwrap();
+        assert!(again.contains("\"existing\":false"), "{}", again);
+        assert_eq!(f.control.started.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -3188,7 +3409,7 @@ pub(crate) mod tests {
             busy.activity = Some(SessionActivity::Working);
             f.control.workers.lock().unwrap().push(busy);
         }
-        assert_resumed_without_a_prompt(&f, "working now").await;
+        assert_resumed_without_a_prompt(&f, "Its sessions hold 4/4 slots: busy-0 working, busy-1 working").await;
     }
 
     #[tokio::test]
@@ -3297,7 +3518,7 @@ pub(crate) mod tests {
             in_main_checkout: false,
         };
         let params = StartSessionParams { reviews: Some("busy-0".into()), ..start_params(None) };
-        let planned = f.toolbox.plan_start(&scope, &params, "Review".into(), Some(review("busy-0")), &workers, &ledger);
+        let planned = f.toolbox.plan_start(&scope, &params, "Review".into(), Some(review("busy-0")), &workers, &ledger, true);
         assert!(matches!(planned, Ok(Planned::Start(_))), "the review joins busy-0's slot");
 
         // With one review of busy-0 at work, a second one needs a slot.
@@ -3306,13 +3527,13 @@ pub(crate) mod tests {
         first.activity = Some(SessionActivity::Working);
         first.reviews = Some("busy-0".into());
         with_review.push(first);
-        let second = f.toolbox.plan_start(&scope, &params, "Review".into(), Some(review("busy-0")), &with_review, &ledger);
+        let second = f.toolbox.plan_start(&scope, &params, "Review".into(), Some(review("busy-0")), &with_review, &ledger, true);
         assert!(matches!(second, Err(StartRefused::Policy(r)) if r.rule == "limits.max_live_workers"), "only one review joins a unit");
         // An archived or idle earlier review does not count.
         with_review.last_mut().unwrap().activity = Some(SessionActivity::Waiting);
-        let after_idle = f.toolbox.plan_start(&scope, &params, "Review".into(), Some(review("busy-0")), &with_review, &ledger);
+        let after_idle = f.toolbox.plan_start(&scope, &params, "Review".into(), Some(review("busy-0")), &with_review, &ledger, true);
         assert!(matches!(after_idle, Ok(Planned::Start(_))));
-        let other = f.toolbox.plan_start(&scope, &start_params(None), "New work".into(), None, &workers, &ledger);
+        let other = f.toolbox.plan_start(&scope, &start_params(None), "New work".into(), None, &workers, &ledger, true);
         assert!(matches!(other, Err(StartRefused::Policy(r)) if r.rule == "limits.max_live_workers"), "new work still needs a slot");
     }
 
@@ -3419,7 +3640,7 @@ pub(crate) mod tests {
         assert!(f.control.sent.lock().unwrap().is_empty(), "no slot is free for the idle worker");
         let held = f.ledgers.read(ORCH).unwrap();
         let item = held.approvals.iter().find(|a| a.key == "message: idle").expect("the message waits in Needs you");
-        assert!(item.summary.contains("working now"), "{}", item.summary);
+        assert!(item.summary.contains("Its sessions hold 4/4 slots: busy-0 working"), "{}", item.summary);
 
         // A worker that holds a slot already takes the message.
         f.toolbox.deliver(message("busy-0")).await;
@@ -3438,6 +3659,7 @@ pub(crate) mod tests {
         use crate::orchestrators::repo::tests::{commit, git, repo_with_worktree};
         use crate::orchestrators::work::Readiness;
         let f = fixture(Preset::Reviewer);
+        f.records.update(ORCH, |o| o.policy.worker_permission_mode = PermissionMode::AcceptEdits).unwrap();
         let (_tmp, main, wt) = repo_with_worktree();
         commit(&wt, "b.txt", "work\n");
         let head = git(&wt, &["rev-parse", "HEAD"]);
@@ -3464,7 +3686,7 @@ pub(crate) mod tests {
         assert!(start.prompt.contains("b.txt"), "the diff is in the brief");
         assert!(start.prompt.trim_end().ends_with(crate::orchestrators::work::VERDICT_INSTRUCTION));
         assert_eq!(start.folder_of.as_deref(), Some(AUTHOR_ID), "the reviewer reads the author's worktree");
-        assert_eq!(start.mode, PermissionMode::Ask);
+        assert_eq!(start.mode, PermissionMode::AcceptEdits, "a reviewer starts in the orchestrator's worker mode");
         let pending = f.toolbox.engine().work().read(AUTHOR_ID).unwrap().pending_review.unwrap();
         assert_eq!((pending.reviewer.as_str(), pending.head.as_str()), ("worker-1", head.as_str()));
     }
@@ -3479,5 +3701,166 @@ pub(crate) mod tests {
         let ended = vec![asked("r", false), SessionEvent::Exited { code: None, requested: false }];
         assert_eq!(question_state(&ended, "r"), QuestionState::Closed);
         assert!(open_questions(&ended).is_empty());
+    }
+    /// The author's worktree with one commit to review, at `AUTHOR_ID`'s
+    /// work place. `None` without git.
+    fn author_with_work(f: &Fixture) -> Option<(tempfile::TempDir, String)> {
+        crate::core::git_guard::git_install()?;
+        use crate::orchestrators::repo::tests::{commit, git, repo_with_worktree};
+        use crate::orchestrators::work::Readiness;
+        let (tmp, main, wt) = repo_with_worktree();
+        commit(&wt, "b.txt", "work\n");
+        let head = git(&wt, &["rev-parse", "HEAD"]);
+        f.control.places.lock().unwrap().insert(
+            AUTHOR_ID.into(),
+            crate::orchestrators::control::WorkPlace {
+                worktree: wt,
+                branch: Some("work".into()),
+                main_checkout: main,
+                target: Some("main".into()),
+                readiness: Readiness::Ready { head: head.clone() },
+            },
+        );
+        Some((tmp, head))
+    }
+
+    fn restart(session: &str) -> RestartReviewParams {
+        RestartReviewParams { review_session_id: session.into(), reason: "The review stalled".into() }
+    }
+
+    #[tokio::test]
+    async fn a_review_is_restarted_at_the_authors_head_with_its_reference_and_slot() {
+        let f = fixture(Preset::Reviewer);
+        let Some((_tmp, head)) = author_with_work(&f) else { return };
+        f.records
+            .update(ORCH, |o| {
+                o.policy.limits.max_live_workers = 1;
+                o.policy.worker_permission_mode = PermissionMode::AcceptEdits;
+            })
+            .unwrap();
+        let author = WorkerInfo { external_ref: Some("VEL-674".into()), ..my_worker(AUTHOR_ID, "p") };
+        // The old review waits on a question, so it holds the only slot.
+        let old = WorkerInfo {
+            reviews: Some(AUTHOR_ID.into()),
+            external_ref: Some("VEL-674".into()),
+            activity: Some(SessionActivity::Question),
+            ..my_worker("old-review", "p")
+        };
+        f.control.workers.lock().unwrap().extend([author, old]);
+
+        let reply = f.toolbox.restart_review(&f.grant, restart("old-review")).await.unwrap();
+        assert!(reply.contains("\"replaced\":\"old-review\""), "{}", reply);
+        assert_eq!(*f.control.archived.lock().unwrap(), vec!["old-review".to_string()]);
+        let start = f.control.started.lock().unwrap()[0].clone();
+        assert_eq!(start.reviews.as_deref(), Some(AUTHOR_ID));
+        assert_eq!(start.external_ref.as_deref(), Some("VEL-674"), "the same reference, with no repeat check");
+        assert_eq!(start.mode, PermissionMode::AcceptEdits, "the orchestrator's worker mode");
+        assert!(start.prompt.starts_with(crate::orchestrators::engine::REVIEW_INSTRUCTION), "the engine writes the brief");
+        assert!(start.prompt.contains("The review stalled"), "the reason goes in as context");
+        let pending = f.toolbox.engine().work().read(AUTHOR_ID).unwrap().pending_review.unwrap();
+        assert_eq!((pending.reviewer.as_str(), pending.head.as_str()), ("worker-1", head.as_str()), "only the new review counts");
+        let decision = f.ledgers.read(ORCH).unwrap().decisions.last().cloned().unwrap();
+        assert_eq!((decision.tool.as_str(), decision.outcome.as_str()), ("orch_restart_review", "started"));
+    }
+
+    #[tokio::test]
+    async fn a_restart_is_refused_while_the_review_works_or_for_anything_but_its_own_review() {
+        let f = fixture(Preset::Reviewer);
+        let working = WorkerInfo { reviews: Some(AUTHOR_ID.into()), activity: Some(SessionActivity::Working), ..my_worker("busy-review", "p") };
+        let users_review = WorkerInfo { reviews: Some(AUTHOR_ID.into()), ..worker("users-review", "p") };
+        f.control.workers.lock().unwrap().extend([my_worker(AUTHOR_ID, "p"), working, users_review]);
+        let err = f.toolbox.restart_review(&f.grant, restart("busy-review")).await.unwrap_err();
+        assert!(err.contains("working now"), "{}", err);
+        let err = f.toolbox.restart_review(&f.grant, restart(AUTHOR_ID)).await.unwrap_err();
+        assert!(err.contains("not a review"), "{}", err);
+        let err = f.toolbox.restart_review(&f.grant, restart("users-review")).await.unwrap_err();
+        assert!(err.contains("act_on_user_sessions"), "{}", err);
+        assert!(f.control.archived.lock().unwrap().is_empty() && f.control.started.lock().unwrap().is_empty(), "nothing changed");
+    }
+
+    #[tokio::test]
+    async fn a_restart_the_limit_refuses_leaves_the_old_review_alone() {
+        let f = fixture(Preset::Reviewer);
+        let Some(_repo) = author_with_work(&f) else { return };
+        f.records.update(ORCH, |o| o.policy.limits.max_live_workers = 1).unwrap();
+        let mut other = my_worker("other", "p");
+        other.activity = Some(SessionActivity::Working);
+        let old = WorkerInfo { reviews: Some(AUTHOR_ID.into()), ..my_worker("old-review", "p") };
+        f.control.workers.lock().unwrap().extend([my_worker(AUTHOR_ID, "p"), other, old]);
+        let err = f.toolbox.restart_review(&f.grant, restart("old-review")).await.unwrap_err();
+        assert!(err.contains("limits.max_live_workers") && err.contains("other working"), "{}", err);
+        assert!(f.control.archived.lock().unwrap().is_empty(), "the old review stays");
+    }
+
+    #[tokio::test]
+    async fn a_refusal_logs_the_whole_message_on_one_line() {
+        let f = at_the_worker_limit();
+        f.control.workers.lock().unwrap()[0].external_ref = Some("VEL-1\n- forged".into());
+        assert!(f.toolbox.start_session(&f.grant, start_params(None)).await.is_err());
+        let outcome = f.ledgers.read(ORCH).unwrap().decisions.last().unwrap().outcome.clone();
+        assert_eq!(
+            outcome,
+            "refused by limits.max_live_workers: Its sessions hold 4/4 slots: busy-0 [VEL-1 - forged] working, busy-1 working, \
+             busy-2 working, busy-3 working. Idle sessions hold none."
+        );
+    }
+
+    #[test]
+    fn a_review_shares_its_authors_slot_line() {
+        let mut author = my_worker("author", "p");
+        author.external_ref = Some("VEL-674".into());
+        author.activity = Some(SessionActivity::Working);
+        let review = WorkerInfo { reviews: Some("author".into()), activity: Some(SessionActivity::Question), ..my_worker("review-1", "p") };
+        let load = live_load(ORCH, &[author, review], None);
+        assert_eq!(load.live_workers, 1);
+        assert_eq!(load.holders, vec!["author [VEL-674] working and review review-1 waiting on a question".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn holds_and_archives_move_the_ledger_stage_and_the_work_list_follows_live_state() {
+        use crate::orchestrators::work::Readiness;
+        let f = fixture(Preset::Custom);
+        f.records.update(ORCH, |o| o.policy.send_message.allow = true).unwrap();
+        f.control.workers.lock().unwrap().push(WorkerInfo { activity: Some(SessionActivity::Working), ..my_worker(AUTHOR_ID, "p") });
+        f.control.places.lock().unwrap().insert(
+            AUTHOR_ID.into(),
+            crate::orchestrators::control::WorkPlace {
+                worktree: "/w".into(),
+                branch: None,
+                main_checkout: "/m".into(),
+                target: None,
+                readiness: Readiness::NotReady,
+            },
+        );
+        f.ledgers
+            .update(ORCH, |l| {
+                l.upsert_work(WorkItem {
+                    session_id: AUTHOR_ID.into(),
+                    project: "p".into(),
+                    external_ref: Some("VEL-2".into()),
+                    title: "Fix the login".into(),
+                    stage: Stage::Working,
+                    started_at: "t0".into(),
+                    updated_at: "t0".into(),
+                });
+                Ok(())
+            })
+            .unwrap();
+        let stage = || f.ledgers.read(ORCH).unwrap().work[0].stage;
+
+        f.toolbox.hold(&f.grant, hold_params(AUTHOR_ID, None)).await.unwrap();
+        assert_eq!(stage(), Stage::Waiting, "a held worker waits");
+        let rows = f.toolbox.work_list(ORCH).unwrap();
+        assert_eq!((rows[0].status, rows[0].title.as_str()), (work_list::WorkStatus::HeldByOrchestrator, "Fix the login"));
+        let rendered = f.toolbox.ledger(&f.grant).unwrap();
+        assert!(rendered.contains("[VEL-2] in project p: Fix the login (held by an orchestrator, since"), "{}", rendered);
+        let listed = f.toolbox.list_sessions(&f.grant, ListSessionsParams { status: Some("held".into()), ..Default::default() }).unwrap();
+        assert!(listed.contains("\"status\": \"heldByOrchestrator\""), "{}", listed);
+
+        f.toolbox.set_state(&f.grant, state_params(AUTHOR_ID), StateChange::Resume).await.unwrap();
+        assert_eq!(f.toolbox.work_list(ORCH).unwrap()[0].status, work_list::WorkStatus::Idle);
+        f.toolbox.set_state(&f.grant, state_params(AUTHOR_ID), StateChange::Archive).await.unwrap();
+        assert_eq!(stage(), Stage::Ended, "archived work is no longer in flight");
+        assert!(f.toolbox.work_list(ORCH).unwrap().is_empty(), "archived workers drop out");
     }
 }

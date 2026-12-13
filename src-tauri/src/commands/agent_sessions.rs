@@ -834,14 +834,18 @@ async fn stop_before_change(sessions: &SessionRegistry, session_id: &str) -> Res
 /// Hide a saved session from the list, or show it again. Its transcript is
 /// kept either way. Archiving ends a running session first. Unarchiving a
 /// running one is refused: the live session writes its own copy of the
-/// record back, which would undo the change.
+/// record back, which would undo the change. An orchestrator's worker then
+/// has its work stage worked out again.
 #[tauri::command]
 pub async fn agent_session_set_archived(
     sessions: State<'_, SessionRegistry>,
+    hub: State<'_, Hub>,
     session_id: String,
     archived: bool,
 ) -> Result<(), String> {
-    set_archived(&sessions, &session_id, archived).await
+    set_archived(&sessions, &session_id, archived).await?;
+    hub.refresh_work(&session_id);
+    Ok(())
 }
 
 /// The archive change behind [`agent_session_set_archived`]. Stops a running
@@ -926,15 +930,19 @@ async fn load_saved_record(session_id: &str) -> Result<SessionRecord, String> {
 /// session first, as archiving does, so the live session cannot write its
 /// copy of the record back over the change. Taking a running session off
 /// hold is refused for the same reason. A message or a Resume also takes a
-/// session off hold, in the transcript code.
+/// session off hold, in the transcript code. An orchestrator's worker then
+/// has its work stage worked out again.
 #[tauri::command]
 pub async fn agent_session_set_on_hold(
     sessions: State<'_, SessionRegistry>,
+    hub: State<'_, Hub>,
     session_id: String,
     on_hold: bool,
 ) -> Result<(), String> {
     let change = if on_hold { HoldChange::Hold { by: None, reason: HoldReason::User } } else { HoldChange::Release };
-    set_on_hold(&sessions, session_id, change).await
+    set_on_hold(&sessions, session_id.clone(), change).await?;
+    hub.refresh_work(&session_id);
+    Ok(())
 }
 
 /// A change [`set_on_hold`] makes.
@@ -997,7 +1005,7 @@ pub(crate) async fn release_orchestrator_hold(
 pub(crate) async fn hold_again(session_id: &str, by: String, reason: Option<HoldReason>) -> Result<(), String> {
     update_saved_record(session_id, move |record| {
         (!record.on_hold && !record.live)
-            .then(|| SessionRecord { on_hold: true, live: false, held_by: Some(by), hold_reason: reason, ..record })
+            .then_some(SessionRecord { on_hold: true, live: false, held_by: Some(by), hold_reason: reason, ..record })
     })
     .await
     .map(|_| ())

@@ -8,7 +8,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import OrchestratorView, { IdleRun, OrchestratorTabs } from "./OrchestratorView";
-import type { Ledger, OrchestratorSummary } from "../../../lib/orchestrators";
+import type { Ledger, OrchestratorSummary, WorkRow } from "../../../lib/orchestrators";
 
 const openSession = vi.fn();
 let orchestrators: OrchestratorSummary[] = [];
@@ -55,6 +55,11 @@ const ledger: Ledger = {
   ],
   notes: { db: { text: "Postgres everywhere", at: "2026-12-12T10:00:00Z", by: "orchestrator" } },
 };
+
+const work: WorkRow[] = [
+  { sessionId: "s1", project: "key-app", externalRef: "VEL-1", title: "Fix the build", status: "question", since: "2026-12-12T10:00:00Z", reviews: null },
+  { sessionId: "s2", project: "key-app", externalRef: null, title: "Old work", status: "ended", since: "2026-12-12T09:00:00Z", reviews: null },
+];
 
 function summary(id: string, name: string): OrchestratorSummary {
   return {
@@ -110,7 +115,7 @@ describe("OrchestratorView", () => {
   });
 
   it("shows open work first and ended work after it, and opens a session from its row", async () => {
-    mockInvoke({ orchestrator_ledger: ledger });
+    mockInvoke({ orchestrator_ledger: { ...ledger, work: [] }, orchestrator_work: work });
     render(<OrchestratorView id="o1" runPanel={() => null} />);
     await screen.findByText("A deploy needs you");
     fireEvent.click(screen.getByRole("tab", { name: /Work/ }));
@@ -158,6 +163,15 @@ describe("OrchestratorView", () => {
 });
 
 describe("OrchestratorView pause and resume", () => {
+  it("says in the header that the user paused it, and since when", async () => {
+    orchestrators = [{ ...summary("o1", "Dispatcher"), paused: true, pausedAt: "2026-12-14T09:05:00Z" }];
+    mockInvoke({ orchestrator_ledger: ledger });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    const when = new Date("2026-12-14T09:05:00Z").toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    expect(screen.getByText(`App · Paused by you since ${when}`)).toBeTruthy();
+    await screen.findByText("A deploy needs you");
+  });
+
   it("disables Pause while the pause is in flight, so Resume cannot be clicked before it ends", async () => {
     let finish: (value: unknown) => void = () => {};
     const pause = vi.fn(() => new Promise((resolve) => (finish = resolve)));
@@ -207,7 +221,7 @@ describe("OrchestratorView conversation", () => {
 
 describe("OrchestratorTabs", () => {
   it("counts what needs the user as the session list does, live work, notes and non-routine activity", () => {
-    render(<OrchestratorTabs tab="conversation" onChange={vi.fn()} ledger={ledger} needsYou={2} />);
+    render(<OrchestratorTabs tab="conversation" onChange={vi.fn()} ledger={ledger} work={work} needsYou={2} />);
     const conversation = screen.getByRole("tab", { name: "Conversation 2" });
     expect(conversation.querySelector(".text-warning")).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Work 1" })).toBeTruthy();
@@ -216,16 +230,16 @@ describe("OrchestratorTabs", () => {
   });
 
   it("shows no ledger counts while the ledger loads, and no warning with nothing waiting", () => {
-    const { rerender } = render(<OrchestratorTabs tab="conversation" onChange={vi.fn()} ledger={null} needsYou={1} />);
+    const { rerender } = render(<OrchestratorTabs tab="conversation" onChange={vi.fn()} ledger={null} work={[]} needsYou={1} />);
     expect(screen.getByRole("tab", { name: "Conversation 1" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Work" })).toBeTruthy();
-    rerender(<OrchestratorTabs tab="conversation" onChange={vi.fn()} ledger={ledger} needsYou={0} />);
+    rerender(<OrchestratorTabs tab="conversation" onChange={vi.fn()} ledger={ledger} work={work} needsYou={0} />);
     expect(screen.getByRole("tab", { name: "Conversation 0" }).querySelector(".text-warning")).toBeNull();
   });
 
   it("changes tab on click, with the arrow keys, Home and End", () => {
     const onChange = vi.fn();
-    render(<OrchestratorTabs tab="work" onChange={onChange} ledger={ledger} needsYou={0} />);
+    render(<OrchestratorTabs tab="work" onChange={onChange} ledger={ledger} work={work} needsYou={0} />);
     expect(screen.getByRole("tablist")).toBeTruthy();
     expect(screen.getByRole("tab", { name: /Work/ }).getAttribute("aria-selected")).toBe("true");
     fireEvent.click(screen.getByRole("tab", { name: /Activity/ }));

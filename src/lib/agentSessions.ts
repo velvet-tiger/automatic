@@ -544,8 +544,13 @@ export type SessionEvent =
    * `orchestrator` is its name then. */
   | { type: "orchestratorActed"; orchestrator: string; action: OrchestratorAction; requestId?: string };
 
-/** What an orchestrator did in a session. */
-export type OrchestratorAction = "sent" | "answered" | "held" | "resumed";
+/**
+ * What an orchestrator did in a session. `held` and `resumed` are its own
+ * hold and release; `heldByPause` and `resumedAfterPause` are the user's
+ * pause and resume of the orchestrator. Older transcripts use `held` and
+ * `resumed` for both.
+ */
+export type OrchestratorAction = "sent" | "answered" | "held" | "resumed" | "heldByPause" | "resumedAfterPause";
 
 export interface SessionEventPayload {
   sessionId: string;
@@ -2350,16 +2355,21 @@ export function compactNotice(
  * The transcript lines for a removed worktree made again on resume: what
  * the worktree now holds, then one line per setup step that did not work.
  */
-/** The notice for something an orchestrator did in a session. */
+/**
+ * The notice for something an orchestrator did in a session. Mirrors
+ * `OrchestratorAction::notice` in src-tauri/src/agent_sessions/events.rs.
+ */
 export function orchestratorNotice(orchestrator: string, action: OrchestratorAction): TranscriptEntry {
-  return { kind: "notice", tone: "info", text: `${ORCHESTRATOR_ACTION_LABEL[action]} by ${orchestrator}` };
+  return { kind: "notice", tone: "info", text: ORCHESTRATOR_ACTION_TEXT[action](orchestrator) };
 }
 
-const ORCHESTRATOR_ACTION_LABEL: Record<OrchestratorAction, string> = {
-  sent: "Sent",
-  answered: "Answered",
-  held: "Held",
-  resumed: "Resumed",
+const ORCHESTRATOR_ACTION_TEXT: Record<OrchestratorAction, (name: string) => string> = {
+  sent: (name) => `Sent by ${name}`,
+  answered: (name) => `Answered by ${name}`,
+  held: (name) => `Held by ${name}`,
+  resumed: (name) => `Resumed by ${name}`,
+  heldByPause: (name) => `Held: ${name} paused by the user`,
+  resumedAfterPause: (name) => `Resumed: ${name} resumed by the user`,
 };
 
 export function worktreeRestoredNotices(branch: string, branchRecreated: boolean, warnings: string[]): TranscriptEntry[] {
