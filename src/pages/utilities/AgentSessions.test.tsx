@@ -16,7 +16,7 @@ import type { Approval, OrchestratorSummary } from "../../lib/orchestrators";
 import { saveEffort, saveModel } from "../../lib/agentSessions";
 import { resetSessionDefaultsForTests } from "../../lib/sessionDefaultsSetting";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../lib/agentSessionsSetting";
-import { loadOrchestratorsEnabled, resetOrchestratorsEnabledForTests } from "../../lib/orchestratorsSetting";
+import { loadOrchestratorsEnabled, resetOrchestratorsEnabledForTests, setOrchestratorsEnabled } from "../../lib/orchestratorsSetting";
 import { agentInPicker, choose, chooseAgent, chooseEffort, chooseModel, openModelPicker, shownChoice, shownText } from "../../test/footerPickers";
 
 const SESSION_ID = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
@@ -1228,6 +1228,66 @@ describe("AgentSessions attachments", () => {
     expect(strip.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByText("Sent")).toBeTruthy();
     expect((screen.getByRole("button", { name: "main" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("closes an open orchestrator when orchestrators are turned off", async () => {
+    let stored: Record<string, unknown> = { agent_sessions_enabled: true, orchestrators_enabled: true };
+    const orchestrator: OrchestratorSummary = {
+      id: "orch-1",
+      name: "Dispatcher",
+      scope: { kind: "project", key: "key-app" },
+      playbook: "Dispatch.",
+      preset: "dispatcher",
+      agent: "claude",
+      model: null,
+      effort: null,
+      policy: {
+        limits: { maxLiveWorkers: 4, maxStartsPerHour: 6 },
+        startSession: { allow: true, projects: [] },
+        answerQuestion: { allow: true },
+        sendMessage: { allow: true },
+        actOnUserSessions: { allow: false },
+        workerPermissionMode: "ask",
+        merge: { allow: false, targets: ["main"] },
+        handOffTo: [],
+        runChecksWithoutApproval: { allow: false },
+        workersInMainCheckout: { allow: false },
+      },
+      paused: false,
+      createdAt: "2026-12-12T00:00:00Z",
+      projects: ["key-app"],
+      scopeName: "App",
+      workers: { working: 0, waiting: 0, question: 0, held: 0 },
+      needsYou: 0,
+      approvals: [],
+      mcpServers: [],
+      scheduleMinutes: null,
+      checkCommands: {},
+      run: null,
+    };
+    mockInvoke(
+      routes({
+        read_settings: () => stored,
+        write_settings: (args: InvokeArgs) => {
+          stored = (args as { settings: Record<string, unknown> }).settings;
+          return null;
+        },
+        // The pane mounts the new-session form, which reads each project's default choice.
+        agent_session_default_choice: { model: null, effort: null },
+        orchestrator_list: [orchestrator],
+        orchestrator_ledger: { work: [], approvals: [], decisions: [], notes: {} },
+        agent_session_transcript: [],
+      }),
+    );
+    render(page());
+    fireEvent.click(await screen.findByText("Dispatcher"));
+    await waitFor(() => expect(callsTo("orchestrator_ledger").length).toBeGreaterThan(0));
+
+    await act(() => setOrchestratorsEnabled(false));
+    await waitFor(() => expect(screen.queryByText("Dispatcher")).toBeNull());
+    expect(screen.queryByRole("region", { name: "Orchestrators" })).toBeNull();
+    // The pane falls back to the new-session form.
+    expect(await screen.findByRole("button", { name: "Model" })).toBeTruthy();
   });
 
   it("clears a pending message and says it may still arrive", async () => {

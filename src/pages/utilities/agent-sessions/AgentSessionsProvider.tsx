@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   AGENT_SESSION_EVENT,
@@ -98,6 +98,8 @@ export interface AgentSessionsState {
   orchestrators: OrchestratorSummary[];
   /** True once the orchestrators were read at least once. */
   orchestratorsLoaded: boolean;
+  /** True while agents and orchestrators are both on. The orchestrator views show only then. */
+  orchestratorsOn: boolean;
   refreshOrchestrators: () => Promise<void>;
   /** The open orchestrator's id, or null. While one is open, `feed` is its live run's. */
   orchestratorId: string | null;
@@ -163,17 +165,27 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
   const orchestratorSettingOn = useOrchestratorsEnabled() === true;
   const orchestratorsOn = agentsOn && orchestratorSettingOn;
 
+  // The refresh stays the same function, so the listeners that call it are
+  // not re-subscribed on each toggle. It reads the current setting from a ref.
+  const orchestratorsOnRef = useRef(orchestratorsOn);
+  useLayoutEffect(() => {
+    orchestratorsOnRef.current = orchestratorsOn;
+  }, [orchestratorsOn]);
+
   // Every caller goes through here, so nothing lists orchestrators while
   // they are off. The command would refuse anyway.
   const refreshOrchestrators = useCallback(async () => {
-    if (!orchestratorsOn) return;
+    if (!orchestratorsOnRef.current) return;
     try {
-      setOrchestrators(await listOrchestrators());
+      const list = await listOrchestrators();
+      // A read still in flight when the setting turned off is dropped.
+      if (!orchestratorsOnRef.current) return;
+      setOrchestrators(list);
       setOrchestratorsLoaded(true);
     } catch (e: unknown) {
-      setError(`Could not list the orchestrators: ${String(e)}`);
+      if (orchestratorsOnRef.current) setError(`Could not list the orchestrators: ${String(e)}`);
     }
-  }, [orchestratorsOn]);
+  }, []);
 
   const refreshSessions = useCallback(async () => {
     try {
@@ -225,21 +237,11 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     void sweepSessions();
   }, [active, loaded, refreshAgents, refreshSessions, sweepSessions]);
 
-  // Orchestrators are read each time the Sessions area shows, and again when
-  // they turn on. While they are off, the refresh does nothing.
+  // Orchestrators run while they are on, even with the Sessions area closed,
+  // so the list is read when they turn on. Events keep it current after that.
   useEffect(() => {
-    if (active) void refreshOrchestrators();
-  }, [active, refreshOrchestrators]);
-
-  // Turning orchestrators off forgets the open one and the list, so turning
-  // them on again starts from a fresh read.
-  useEffect(() => {
-    if (orchestratorsOn) return;
-    setOrchestrators([]);
-    setOrchestratorsLoaded(false);
-    setOrchestratorId(null);
-    setCreatingOrchestrator(false);
-  }, [orchestratorsOn]);
+    if (orchestratorsOn) void refreshOrchestrators();
+  }, [orchestratorsOn, refreshOrchestrators]);
 
   // The backend changed the list without a session event, such as an
   // archive a check made. Read it again.
@@ -357,6 +359,18 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     setCreatingOrchestrator(true);
     setSessionError(null);
   }, []);
+
+  // Turning orchestrators off closes an open orchestrator, its form or its
+  // run's conversation, and forgets the list. A plain session stays open.
+  // Runs on a change of the setting only; it reads the state as it is then.
+  useEffect(() => {
+    if (orchestratorsOn) return;
+    const runOpen = openId.current !== null && orchestrators.some((o) => o.run?.id === openId.current);
+    if (orchestratorId !== null || creatingOrchestrator || runOpen) showNew();
+    setOrchestrators([]);
+    setOrchestratorsLoaded(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orchestratorsOn]);
 
   // Tell the backend which session the user is in while the window has
   // focus, so an orchestrator leaves that session to the user. Only while
@@ -533,6 +547,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     scopeFilter: project === null ? scope : null,
     orchestrators,
     orchestratorsLoaded,
+    orchestratorsOn,
     refreshOrchestrators,
     orchestratorId,
     openOrchestrator,

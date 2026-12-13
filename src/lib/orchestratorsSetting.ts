@@ -1,6 +1,6 @@
 /**
- * The beta "Enable orchestrators" setting. Orchestrators run only while
- * this and "Enable agents" are both on.
+ * The beta "Enable orchestrators" setting. The Sessions area shows
+ * orchestrators only while this and "Enable agents" are both on.
  *
  * The value lives in settings.json as `orchestrators_enabled`. A module
  * store shares it, so ticking the box in Settings updates the Sessions area
@@ -55,8 +55,10 @@ export function resetOrchestratorsEnabledForTests(): void {
   notify();
 }
 
-// A settings.json that cannot be read keeps orchestrators off. The next
-// save reports the error.
+// A settings.json that cannot be read shows orchestrators off here. The
+// backend router keeps the value it last read until settings can be read
+// again, so a router that was already running may keep running. Backend
+// commands fail while settings cannot be read.
 void loadOrchestratorsEnabled().catch((e: unknown) => {
   console.warn("[orchestratorsSetting] could not read the setting, so orchestrators stay off:", e);
   enabled = false;

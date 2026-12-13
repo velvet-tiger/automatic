@@ -107,6 +107,12 @@ pub fn run() {
                                 running.catch_up();
                             }
                         } else {
+                            // Starting orchestrators clears the per-run configs a crash
+                            // left behind. With orchestrators off, clear them here.
+                            match orchestrators::record::OrchestratorStore::default_location() {
+                                Ok(store) => store.clear_private_files(),
+                                Err(e) => eprintln!("[automatic] could not clear orchestrator run configs: {}", e),
+                            }
                             commands::resume_live_sessions(handle).await;
                         }
                     });

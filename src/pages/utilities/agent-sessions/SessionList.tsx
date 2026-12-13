@@ -18,7 +18,6 @@ import {
 } from "../../../lib/agentSessions";
 import { useAgentSessions } from "./AgentSessionsProvider";
 import { FooterSelect } from "../../../components/FooterSelect";
-import { useOrchestratorsEnabled } from "../../../lib/orchestratorsSetting";
 import OrchestratorList from "./OrchestratorList";
 import SessionContextMenu from "./SessionContextMenu";
 import SessionStatus from "./SessionStatus";
@@ -108,6 +107,7 @@ export default function SessionList() {
     orchestratorId,
     creatingOrchestrator,
     orchestratorName,
+    orchestratorsOn,
   } = useAgentSessions();
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [archivedShown, setArchivedShown] = useState(false);
@@ -115,7 +115,6 @@ export default function SessionList() {
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   /** The session whose title is a text box, or null. */
   const [renaming, setRenaming] = useState<string | null>(null);
-  const orchestratorsOn = useOrchestratorsEnabled() === true;
   const closeMenu = useCallback(() => setMenu(null), []);
   // While an orchestrator is open, the feed is its run's, which is not in this list.
   const selectedId = orchestratorId === null ? (feed?.sessionId ?? null) : null;

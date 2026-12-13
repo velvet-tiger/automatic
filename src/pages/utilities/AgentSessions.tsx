@@ -24,7 +24,6 @@ import {
   type SessionSummary,
 } from "../../lib/agentSessions";
 import type { ProjectEditorTab } from "../../lib/contextRail";
-import { useOrchestratorsEnabled } from "../../lib/orchestratorsSetting";
 import { useSessionStartLayers } from "../../lib/sessionDefaultsSetting";
 import { useAgentSessions } from "./agent-sessions/AgentSessionsProvider";
 import NewOrchestrator from "./agent-sessions/NewOrchestrator";
@@ -80,8 +79,8 @@ export default function AgentSessions({
     creatingOrchestrator,
     openOrchestrator,
     refreshOrchestrators,
+    orchestratorsOn,
   } = useAgentSessions();
-  const orchestratorsOn = useOrchestratorsEnabled() === true;
 
   const act = (action: () => Promise<void>) => {
     setSessionError(null);

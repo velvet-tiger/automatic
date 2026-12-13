@@ -126,6 +126,29 @@ describe("OrchestratorList", () => {
     expect(invokeMock.mock.calls.some(([cmd]) => cmd === "orchestrator_list")).toBe(false);
   });
 
+  it("reads the orchestrators when they turn on, even while the Sessions area is closed", async () => {
+    let stored: Record<string, unknown> = { agent_sessions_enabled: true, orchestrators_enabled: true };
+    mockInvoke({
+      read_settings: () => stored,
+      write_settings: (args: InvokeArgs) => {
+        stored = (args as { settings: Record<string, unknown> }).settings;
+        return null;
+      },
+      orchestrator_list: [orchestrator({})],
+    });
+    await act(() => setOrchestratorsEnabled(false));
+    render(
+      <AgentSessionsProvider active={false}>
+        <SessionList />
+      </AgentSessionsProvider>,
+    );
+    const listed = () => invokeMock.mock.calls.some(([cmd]) => cmd === "orchestrator_list");
+    expect(listed()).toBe(false);
+
+    await act(() => setOrchestratorsEnabled(true));
+    await waitFor(() => expect(listed()).toBe(true));
+  });
+
   it("hides the section when orchestrators are turned off, and shows it again when they are turned on", async () => {
     let stored: Record<string, unknown> = { agent_sessions_enabled: true, orchestrators_enabled: true };
     mockInvoke({
@@ -146,11 +169,16 @@ describe("OrchestratorList", () => {
     );
     expect(await screen.findByRole("region", { name: "Orchestrators" })).toBeTruthy();
 
+    const listReads = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "orchestrator_list").length;
+
     await act(() => setOrchestratorsEnabled(false));
     await waitFor(() => expect(screen.queryByRole("region", { name: "Orchestrators" })).toBeNull());
+    const readsWhileOff = listReads();
 
+    // Turning them on reads the list again, even though the section was closed.
     await act(() => setOrchestratorsEnabled(true));
     expect(await screen.findByRole("region", { name: "Orchestrators" })).toBeTruthy();
+    expect(listReads()).toBeGreaterThan(readsWhileOff);
   });
 
   it("pins each orchestrator with its summary and what needs the user", async () => {
