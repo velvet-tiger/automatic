@@ -8,11 +8,18 @@
  * automatic-meta/general/plans/harness/exploration.md.
  */
 import { invoke } from "@tauri-apps/api/core";
+import type { NextStepState } from "../pages/utilities/agent-sessions/nextStep";
 
 // ── Backend shapes ───────────────────────────────────────────────────────────
 
 /** The event name every session event arrives on. */
 export const AGENT_SESSION_EVENT = "agent-session-event";
+
+/**
+ * The event that says the saved session list changed without a session event,
+ * such as a session a check archived. The payload is empty.
+ */
+export const SESSIONS_CHANGED_EVENT = "agent-sessions-changed";
 
 /** Session events after which a session list should be read again. */
 export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set([
@@ -22,12 +29,17 @@ export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set([
   "resumedAfterRestart",
   "resumed",
   "renamed",
+  // The list groups by the work state and the complete mark, so a change to either moves a session.
+  "workStateChanged",
+  "completeMarked",
   // These change what a running session is doing, which the list groups by.
   "turnStarted",
   "turnEnded",
   "permissionRequested",
   "questionAsked",
   "permissionResolved",
+  // A Waiting session with open background tasks says so in the list.
+  "backgroundTasksChanged",
 ]);
 
 export type AgentId = "claude" | "codex";
@@ -439,6 +451,13 @@ export type SessionEvent =
   | { type: "agentChanged"; agent: AgentId; model: string | null; effort: string | null }
   /** The user renamed the session. The list shows the new title. */
   | { type: "renamed"; title: string }
+  /** The git work state the Next Step check found. Not shown in the chat. */
+  | { type: "workStateChanged"; state: NextStepState }
+  /** The user marked the session complete or not, or cleared the mark.
+   * Null follows the detected state again. Not shown in the chat. */
+  | { type: "completeMarked"; complete: boolean | null }
+  /** The number of open background tasks that are not subagents changed. */
+  | { type: "backgroundTasksChanged"; count: number }
   /** Plan limits or context use. A null field did not change. */
   | {
       type: "usageUpdated";
@@ -451,6 +470,10 @@ export type SessionEvent =
    * them. `trigger`: the user asked, or the agent did it on its own. */
   | { type: "compacted"; trigger: CompactTrigger; tokensBefore: number | null; tokensAfter: number | null }
   | { type: "turnEnded"; stop: TurnStop; message: string | null }
+  /** A failed turn will be retried after `delayMs`: retry `attempt` of `maxRetries`. */
+  | { type: "retryScheduled"; attempt: number; maxRetries: number; delayMs: number }
+  /** A waiting retry was dropped: the user acted, or the agent started a turn. */
+  | { type: "retryCancelled" }
   | { type: "authRequired"; hint: string }
   | { type: "error"; message: string }
   /** `requested`: Automatic asked the CLI to stop. Absent in transcripts
@@ -515,6 +538,9 @@ export interface SessionSummary {
   activity: SessionActivity | null;
   /** When `activity` last changed. Null when it is not running. */
   activitySince: string | null;
+  /** Open background tasks that are not subagents, such as shell commands.
+   * The agent starts a turn by itself when one ends. 0 when not running. */
+  backgroundTasks: number;
   /** The user archived the session. Missing in records saved before archiving existed. */
   archived?: boolean;
   /** The user put the session On hold. Missing in records saved before holds existed. */
@@ -523,6 +549,10 @@ export interface SessionSummary {
   orchestratorId?: string | null;
   /** The orchestrator's reference for the work, such as a task id. */
   externalRef?: string | null;
+  /** The git work state the last Next Step check found. Null or missing until a check has run. */
+  workState?: NextStepState | null;
+  /** The user's complete mark: true, or false for not complete. Null or missing follows the work state. */
+  completeOverride?: boolean | null;
 }
 
 /** What a running session is doing. Mirrors `SessionActivity` in `activity.rs`. */
@@ -538,7 +568,9 @@ export interface SessionGroups {
   waiting: SessionSummary[];
   /** Held by the user, whether or not it is running. */
   onHold: SessionSummary[];
-  /** Not running and not held. */
+  /** Not running, not held, and complete. */
+  complete: SessionSummary[];
+  /** Not running, not held and not complete. */
   earlier: SessionSummary[];
 }
 
@@ -554,19 +586,32 @@ export function sessionState(session: SessionSummary): SessionState | null {
 }
 
 /**
+ * Whether a session counts as complete: the user's mark when there is one,
+ * else a detected work state of merged or finished. Mirrors
+ * `SessionRecord::is_complete` in the backend.
+ */
+export function isCompleteSession(session: SessionSummary): boolean {
+  if (typeof session.completeOverride === "boolean") return session.completeOverride;
+  return session.workState === "merged" || session.workState === "finished";
+}
+
+/**
  * Sort sessions into groups. A held session goes to On hold whatever it is
- * doing, because the user put it there. Each group keeps the order it was given.
+ * doing, because the user put it there. A session that is not running and
+ * is complete goes to Complete, and the rest that are not running go to
+ * Earlier. Each group keeps the order it was given.
  */
 export function groupSessions(sessions: SessionSummary[]): SessionGroups {
-  const groups: SessionGroups = { needsYou: [], working: [], waiting: [], onHold: [], earlier: [] };
+  const groups: SessionGroups = { needsYou: [], working: [], waiting: [], onHold: [], complete: [], earlier: [] };
   for (const session of sessions) {
     if (session.onHold === true) {
       groups.onHold.push(session);
       continue;
     }
     const state = sessionState(session);
-    if (state === null) groups.earlier.push(session);
-    else groups[state].push(session);
+    if (state !== null) groups[state].push(session);
+    else if (isCompleteSession(session)) groups.complete.push(session);
+    else groups.earlier.push(session);
   }
   return groups;
 }
@@ -647,6 +692,7 @@ export const SESSION_GROUPS: readonly { key: keyof SessionGroups; title: string 
   { key: "waiting", title: "Waiting" },
   { key: "working", title: "Working" },
   { key: "onHold", title: "On hold" },
+  { key: "complete", title: "Complete" },
   { key: "earlier", title: "Earlier" },
 ];
 
@@ -752,6 +798,19 @@ export function attentionLabel(activity: SessionActivity | null): string | null 
   if (activity === "question") return "Question";
   if (activity === "needsApproval") return "Approval needed";
   return null;
+}
+
+/**
+ * What a Waiting session waits on, when it is not only the user: "Waiting
+ * on background task" while a shell or other background task it started
+ * still runs. The agent goes on by itself when the task ends. Null
+ * otherwise.
+ */
+export function backgroundTasksLabel(session: SessionSummary): string | null {
+  if (!session.running || session.activity !== "waiting" || session.backgroundTasks < 1) return null;
+  return session.backgroundTasks === 1
+    ? "Waiting on background task"
+    : `Waiting on ${session.backgroundTasks} background tasks`;
 }
 
 /** Mirrors `ModelOption` in `agent_sessions/choice.rs`. */
@@ -1394,6 +1453,58 @@ export function saveDetailsSidebarOpen(open: boolean): void {
   }
 }
 
+const DETAILS_SIDEBAR_WIDTH_KEY = "automatic.agentSessions.detailsSidebarWidth";
+
+/** Width of the session's right sidebar, in px, before the user resizes it. */
+export const DETAILS_SIDEBAR_DEFAULT_WIDTH = 300;
+/** Narrowest the session's right sidebar may get, in px. */
+export const DETAILS_SIDEBAR_MIN = 260;
+/** Widest the session's right sidebar may get, in px, wide enough to read a diff. */
+export const DETAILS_SIDEBAR_MAX = 1100;
+/** Narrowest the conversation may get beside the sidebar, in px. */
+export const SESSION_CONVERSATION_MIN = 420;
+
+/**
+ * The nearest sidebar width the layout allows. It stops at
+ * DETAILS_SIDEBAR_MAX and leaves the conversation SESSION_CONVERSATION_MIN
+ * of `available`.
+ *
+ * @param width proposed width in px
+ * @param available the width the conversation and sidebar share, in px. Pass Infinity to ignore it.
+ * @returns the allowed width in px
+ */
+export function clampDetailsSidebarWidth(width: number, available: number): number {
+  const max = Math.max(DETAILS_SIDEBAR_MIN, Math.min(DETAILS_SIDEBAR_MAX, available - SESSION_CONVERSATION_MIN));
+  return Math.min(Math.max(width, DETAILS_SIDEBAR_MIN), max);
+}
+
+/** The saved sidebar width, clamped to the limits. The default when none is saved or it is unreadable. */
+export function savedDetailsSidebarWidth(): number {
+  try {
+    const raw = localStorage.getItem(DETAILS_SIDEBAR_WIDTH_KEY);
+    if (raw === null) return DETAILS_SIDEBAR_DEFAULT_WIDTH;
+    const width = Number(raw);
+    if (!Number.isFinite(width)) {
+      console.warn("[agent-sessions] ignored an unreadable saved sidebar width", raw);
+      return DETAILS_SIDEBAR_DEFAULT_WIDTH;
+    }
+    return clampDetailsSidebarWidth(width, Infinity);
+  } catch (e: unknown) {
+    // Storage can be unavailable. The default width loses nothing.
+    console.warn("[agent-sessions] could not read the saved sidebar width", e);
+    return DETAILS_SIDEBAR_DEFAULT_WIDTH;
+  }
+}
+
+/** Remember the session's right sidebar width, for every session. */
+export function saveDetailsSidebarWidth(width: number): void {
+  try {
+    localStorage.setItem(DETAILS_SIDEBAR_WIDTH_KEY, String(Math.round(width)));
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not save the sidebar width", e);
+  }
+}
+
 const CONTEXT_RESEND_CONFIRM_KEY ="automatic.agentSessions.contextResendConfirmOff";
 
 /**
@@ -1627,6 +1738,22 @@ export const SESSION_TITLE_MAX = 80;
 /** Give a saved session a name. A running session keeps running. */
 export function renameSession(sessionId: string, title: string): Promise<void> {
   return invoke<void>("agent_session_rename", { sessionId, title });
+}
+
+/**
+ * Mark a saved session complete (true) or not complete (false), or clear the
+ * mark (null) so it follows its detected state again.
+ */
+export function setSessionComplete(sessionId: string, complete: boolean | null): Promise<void> {
+  return invoke<void>("agent_session_set_complete", { sessionId, complete });
+}
+
+/**
+ * Check the saved sessions whose worktree and branch may be gone, and record
+ * what their git state now says. Read the list again after it resolves.
+ */
+export function sweepCompleteSessions(): Promise<void> {
+  return invoke<void>("agent_session_sweep_complete");
 }
 
 /** Delete a saved session: its record, transcript and attachment copies. Refused while it runs. */
@@ -1888,7 +2015,11 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       };
     }
     case "renamed":
-      // The title lives in the session list, not in the conversation.
+    case "backgroundTasksChanged":
+    case "workStateChanged":
+    case "completeMarked":
+      // The title, the background tasks, the work state and the complete
+      // mark live in the session list, not in the conversation.
       return view;
     case "usageUpdated": {
       const before = view.usage ?? { plan: null, limits: [], context: null };
@@ -1909,6 +2040,20 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         turnActive: false,
         entries: event.stop === "completed" ? view.entries : [...view.entries, turnEndNotice(event.stop, event.message)],
       };
+    case "retryScheduled":
+      return {
+        ...view,
+        entries: [
+          ...view.entries,
+          {
+            kind: "notice",
+            tone: "info",
+            text: `Retrying in ${retryWait(event.delayMs)} (retry ${event.attempt} of ${event.maxRetries}).`,
+          },
+        ],
+      };
+    case "retryCancelled":
+      return { ...view, entries: [...view.entries, { kind: "notice", tone: "info", text: "Retry cancelled." }] };
     case "authRequired":
       return { ...view, entries: [...view.entries, { kind: "notice", tone: "error", text: event.hint }] };
     case "error":
@@ -2167,6 +2312,12 @@ export function worktreeRestoredNotices(branch: string, branchRecreated: boolean
     { kind: "notice", tone: "info", text },
     ...warnings.map((warning): TranscriptEntry => ({ kind: "notice", tone: "error", text: warning })),
   ];
+}
+
+/** A retry wait as the user reads it: "10 s", or "60 min" from a minute up. */
+function retryWait(delayMs: number): string {
+  if (delayMs < 60_000) return `${Math.round(delayMs / 1000)} s`;
+  return `${Math.round(delayMs / 60_000)} min`;
 }
 
 function turnEndNotice(stop: "cancelled" | "failed", message: string | null): TranscriptEntry {

@@ -10,6 +10,7 @@ import { ask, message } from "@tauri-apps/plugin-dialog";
 import AgentSessions from "./AgentSessions";
 import { AgentSessionsProvider } from "./agent-sessions/AgentSessionsProvider";
 import SessionList from "./agent-sessions/SessionList";
+import { railRoutes } from "./agent-sessions/rail/railFixtures";
 import type { AgentSetup, FolderTrust, ModelOption, SavedEvent, SessionSummary } from "../../lib/agentSessions";
 import { saveEffort, saveModel } from "../../lib/agentSessions";
 import { resetSessionDefaultsForTests } from "../../lib/sessionDefaultsSetting";
@@ -38,6 +39,7 @@ const summary = (over: Partial<SessionSummary> = {}): SessionSummary => ({
   running: false,
   activity: null,
   activitySince: null,
+  backgroundTasks: 0,
   ...over,
 });
 
@@ -1034,6 +1036,23 @@ describe("AgentSessions attachments", () => {
     render(page());
     fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Compact now" }));
+    await waitFor(() => expect(callsTo("agent_session_compact")).toHaveLength(1));
+  });
+
+  it("compacts from the Usage chip in the Context Rail", async () => {
+    mockInvoke(
+      routes({
+        ...railRoutes(),
+        agent_session_list: [running],
+        agent_session_transcript: [],
+        agent_session_compact: "sent",
+      }),
+    );
+    render(page());
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    const nav = await screen.findByRole("navigation", { name: "Project context" });
+    fireEvent.click(within(nav).getByRole("button", { name: /^Usage/ }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Usage" })).getByRole("button", { name: "Compact now" }));
     await waitFor(() => expect(callsTo("agent_session_compact")).toHaveLength(1));
   });
 

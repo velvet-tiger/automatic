@@ -81,11 +81,14 @@ function provider(turnActive: boolean, directory: string | null, running = true,
       worktree={null}
       turnActive={turnActive}
       running={running}
+      usage={null}
+      selectedModel={null}
       insert={noop}
       attach={noop}
       openProject={noop}
       openSkills={noop}
       onPinned={noop}
+      onShowChanges={noop}
     >
       {children}
     </RailProvider>

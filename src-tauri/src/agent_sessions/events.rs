@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::mode::PermissionMode;
+use super::next_step::NextStepState;
 use super::usage::{ContextUsage, UsageLimit};
 use super::AgentKind;
 
@@ -84,6 +85,11 @@ pub enum SessionEvent {
         /// subagent ran.
         at_ms: u64,
     },
+    /// The number of background tasks that are not subagents, such as
+    /// shell commands, changed. They can run on after a turn has ended,
+    /// and the agent starts a turn by itself when one ends. Only true
+    /// while the session runs: the tasks end with the CLI.
+    BackgroundTasksChanged { count: usize },
     /// The agent needs the user's permission before it goes on.
     #[serde(rename_all = "camelCase")]
     PermissionRequested {
@@ -181,6 +187,13 @@ pub enum SessionEvent {
     /// The turn is over.
     #[serde(rename_all = "camelCase")]
     TurnEnded { stop: TurnStop, message: Option<String> },
+    /// A failed turn is retried. Automatic waits `delay_ms`, then sends the
+    /// agent a message to carry on. This is retry `attempt` of `max_retries`.
+    #[serde(rename_all = "camelCase")]
+    RetryScheduled { attempt: usize, max_retries: usize, delay_ms: u64 },
+    /// A waiting retry was dropped: the user sent a message, compacted or
+    /// stopped the session, or the agent started a turn of its own.
+    RetryCancelled,
     /// The CLI is not signed in. `hint` says how to sign in.
     AuthRequired { hint: String },
     /// Something went wrong that the user should see. The session may go on.
@@ -208,6 +221,14 @@ pub enum SessionEvent {
     /// The user resumed a session that had ended. The CLI may not report
     /// its start until the first message, so this marks the new run.
     Resumed,
+    /// The session's git work state, as the Next Step check last found it.
+    /// Automatic makes this event itself, so the CLI never sees it. The
+    /// running session holds the record, so the change goes through it.
+    WorkStateChanged { state: NextStepState },
+    /// The user marked the session complete (`Some(true)`) or not complete
+    /// (`Some(false)`), or cleared the mark (`None`), so it follows the
+    /// detected state again. Automatic makes this event itself.
+    CompleteMarked { complete: Option<bool> },
     /// The session's worktree had been removed, and Automatic made it again
     /// at the same path so the session could resume. `branch_recreated`:
     /// the branch was gone too, so it was made again from the main
@@ -534,6 +555,10 @@ mod tests {
                 json!({ "type": "renamed", "title": "Fix the build" }),
             ),
             (
+                SessionEvent::BackgroundTasksChanged { count: 2 },
+                json!({ "type": "backgroundTasksChanged", "count": 2 }),
+            ),
+            (
                 SessionEvent::ChoiceChanged { model: Some("opus".into()), effort: None, next_turn: false },
                 json!({ "type": "choiceChanged", "model": "opus", "effort": null, "nextTurn": false }),
             ),
@@ -615,6 +640,14 @@ mod tests {
                 },
                 json!({ "type": "worktreeRestored", "branch": "session/x",
                         "branchRecreated": true, "warnings": ["w"] }),
+            ),
+            (
+                SessionEvent::WorkStateChanged { state: NextStepState::Finished },
+                json!({ "type": "workStateChanged", "state": "finished" }),
+            ),
+            (
+                SessionEvent::CompleteMarked { complete: None },
+                json!({ "type": "completeMarked", "complete": null }),
             ),
         ];
         for (event, expected) in cases {

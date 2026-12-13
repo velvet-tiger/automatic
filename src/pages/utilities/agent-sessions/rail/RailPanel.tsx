@@ -58,7 +58,7 @@ export function RailPopover({ id, left, onClose }: { id: RailChipId; left: numbe
 }
 
 /**
- * The pinned panels, as sidebar sections below Usage. A panel whose chip
+ * The pinned panels, as sidebar sections below the running subagents. A panel whose chip
  * does not apply now (for example Feature with the Build plugin off) is
  * not shown, but stays pinned.
  */

@@ -9,6 +9,7 @@ import { MemoryPanel } from "./MemoryPanel";
 import { NotesPanel } from "./NotesPanel";
 import { ServersPanel } from "./ServersPanel";
 import { SyncPanel } from "./SyncPanel";
+import { UsagePanel } from "./UsagePanel";
 
 /** One rail panel: its heading, body, footer line, and the project tab its link opens. */
 export interface PanelSpec {
@@ -32,6 +33,11 @@ export const PANELS: Record<RailChipId, PanelSpec> = {
     footer: (rail) =>
       rail.project.checkedAt ? `Checked at ${rail.project.checkedAt.toLocaleTimeString()}` : "Not checked yet",
     tab: "summary",
+  },
+  usage: {
+    title: "Usage",
+    Body: UsagePanel,
+    footer: (rail) => (rail.running ? "This session" : "The session has ended"),
   },
   feature: {
     title: "Feature",

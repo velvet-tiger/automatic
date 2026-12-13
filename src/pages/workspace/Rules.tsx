@@ -815,8 +815,8 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                           </button>
                         )}
                       </div>
-                      {/* Max 3 rows visible; scrollable if more */}
-                      <ul className="space-y-1.5 max-h-[108px] overflow-y-auto custom-scrollbar">
+                      {/* Under the content, cap at about 3 rows and scroll. In the side column, fill the height. */}
+                      <ul className="space-y-1.5 max-h-[108px] @[1024px]:max-h-none overflow-y-auto custom-scrollbar">
                         {referencingProjects.map(({ key: projectKey, name: projectName }) => {
                           const state = projectSyncState[projectKey] ?? "needs-sync";
                           const label = projectLabelFor(labels, projectKey, projectName);

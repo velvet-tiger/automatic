@@ -11,7 +11,11 @@ import { resetSessionDefaultsForTests } from "../../lib/sessionDefaultsSetting";
 import type { ModelOption } from "../../lib/agentSessions";
 
 function writes() {
-  return invokeMock.mock.calls.filter(([cmd]) => cmd === "write_settings");
+  return calls("write_settings");
+}
+
+function calls(command: string) {
+  return invokeMock.mock.calls.filter(([cmd]) => cmd === command);
 }
 
 describe("SettingsWorkspace", () => {
@@ -104,6 +108,86 @@ describe("SettingsWorkspace", () => {
     await waitFor(() => expect(writes()).toHaveLength(1));
     expect(stored).toEqual({ sync_mode: "copy", agent_sessions_enabled: true, session_notifications_enabled: false });
     await waitFor(() => expect(box.checked).toBe(false));
+  });
+
+  it("warns when macOS blocks notifications, and opens the settings pane", async () => {
+    mockInvoke({
+      read_settings: { agent_sessions_enabled: true },
+      agent_session_models: [],
+      agent_session_notification_permission: "denied",
+    });
+    await act(() => loadAgentSessionsEnabled());
+    render(<SettingsWorkspace />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/macOS does not let Automatic show notifications/);
+    fireEvent.click(within(alert).getByRole("button", { name: "Open Notification settings" }));
+    await waitFor(() => expect(calls("agent_session_open_notification_settings")).toHaveLength(1));
+  });
+
+  it("shows no warning when macOS allows notifications", async () => {
+    mockInvoke({
+      read_settings: { agent_sessions_enabled: true },
+      agent_session_models: [],
+      agent_session_notification_permission: "allowed",
+    });
+    await act(() => loadAgentSessionsEnabled());
+    render(<SettingsWorkspace />);
+
+    await screen.findByRole("checkbox", { name: /Notify me/ });
+    await waitFor(() => expect(calls("agent_session_notification_permission")).toHaveLength(1));
+    await act(async () => {});
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps an error from opening System Settings when the window regains focus", async () => {
+    mockInvoke({
+      read_settings: { agent_sessions_enabled: true },
+      agent_session_models: [],
+      agent_session_notification_permission: "denied",
+      agent_session_open_notification_settings: () => {
+        throw new Error("no pane");
+      },
+    });
+    await act(() => loadAgentSessionsEnabled());
+    render(<SettingsWorkspace />);
+
+    const alert = await screen.findByRole("alert");
+    fireEvent.click(within(alert).getByRole("button", { name: "Open Notification settings" }));
+    expect(await screen.findByText(/Could not open System Settings/)).toBeTruthy();
+
+    fireEvent.focus(window);
+    await waitFor(() => expect(calls("agent_session_notification_permission")).toHaveLength(2));
+    await act(async () => {});
+    expect(screen.getByText(/Could not open System Settings/)).toBeTruthy();
+  });
+
+  it("turns on archiving of finished sessions, off until the user does, and keeps every other setting", async () => {
+    let stored: Record<string, unknown> = { sync_mode: "copy", agent_sessions_enabled: true };
+    mockInvoke({
+      read_settings: () => stored,
+      write_settings: (args: InvokeArgs) => {
+        stored = (args as { settings: Record<string, unknown> }).settings;
+        return null;
+      },
+      agent_session_models: [],
+      agent_session_notification_permission: "allowed",
+    });
+    await act(() => loadAgentSessionsEnabled());
+    render(<SettingsWorkspace />);
+
+    const box = (await screen.findByRole("checkbox", { name: /Archive finished sessions/ })) as HTMLInputElement;
+    await waitFor(() => expect(box.disabled).toBe(false));
+    expect(box.checked).toBe(false);
+    expect(screen.getByText(/worktree and branch have both been removed/)).toBeTruthy();
+    fireEvent.click(box);
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    expect(stored).toEqual({
+      sync_mode: "copy",
+      agent_sessions_enabled: true,
+      agent_sessions_auto_archive_complete: true,
+    });
+    await waitFor(() => expect(box.checked).toBe(true));
   });
 
   it("stays off until the setting is read", () => {

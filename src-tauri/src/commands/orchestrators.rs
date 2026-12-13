@@ -85,7 +85,7 @@ impl AppControl {
     /// End a worker that started but did not take its brief, and archive
     /// it, so a briefless worker is never left running or counted.
     async fn abandon(&self, id: &str) {
-        if let Err(e) = sessions_cmd::set_archived(&self.sessions(), id.to_string(), true).await {
+        if let Err(e) = sessions_cmd::set_archived(&self.sessions(), id, true).await {
             eprintln!("[automatic] could not archive the briefless worker {}: {}", id, e);
         }
     }
@@ -307,7 +307,7 @@ impl SessionControl for AppControl {
     }
 
     fn archive_worker(&self, session_id: String) -> Pending<'_, ()> {
-        Box::pin(async move { sessions_cmd::set_archived(&self.sessions(), session_id, true).await })
+        Box::pin(async move { sessions_cmd::set_archived(&self.sessions(), &session_id, true).await })
     }
 
     fn plan_use(&self, agent: crate::agent_sessions::AgentKind) -> crate::orchestrators::policy::PlanUse {
@@ -797,8 +797,8 @@ mod tests {
             "t",
         );
         record.orchestrator_run = Some("o".into());
-        let asking = crate::agent_sessions::registry::LiveActivity { state: SessionActivity::NeedsApproval, since: "t".into() };
-        let working = crate::agent_sessions::registry::LiveActivity { state: SessionActivity::Working, since: "t".into() };
+        let asking = crate::agent_sessions::registry::LiveActivity { state: SessionActivity::NeedsApproval, since: "t".into(), background_tasks: 0 };
+        let working = crate::agent_sessions::registry::LiveActivity { state: SessionActivity::Working, since: "t".into(), background_tasks: 0 };
         assert!(run_needs_user(&[(record.clone(), Some(asking))], "o"));
         assert!(!run_needs_user(&[(record.clone(), Some(working))], "o"));
         assert!(!run_needs_user(&[(record, None)], "o"));

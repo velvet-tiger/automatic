@@ -34,6 +34,9 @@ import {
   runningSubagents,
   saveLastDefaultModel,
   savedDetailsSidebarOpen,
+  savedDetailsSidebarWidth,
+  saveDetailsSidebarWidth,
+  clampDetailsSidebarWidth,
   saveDetailsSidebarOpen,
   savedVerbosity,
   saveVerbosity,
@@ -57,7 +60,6 @@ import Composer, { DropOverlay, FooterLabel } from "./Composer";
 import { confirmContextResend } from "./confirmContextResend";
 import ModeSelect from "./ModeSelect";
 import SessionSidebar from "./SessionSidebar";
-import { skillInvocation } from "./skills";
 import SkillsModal from "./SkillsModal";
 import SubagentGroup, { revealSubagent } from "./SubagentGroup";
 import UsageBars from "./UsageBars";
@@ -67,6 +69,8 @@ import { useFollowLatest } from "./useFollowLatest";
 import NextStepBar, { useNextStep } from "./NextStepBar";
 import { nextStepActions, REWORK_PREFIX, type NextStepAction } from "./nextStep";
 import { appendToMessage, quoteText, type ProjectEditorTab } from "../../../lib/contextRail";
+import ChangesSection from "./changes/ChangesSection";
+import ColumnResizeHandle from "../../../components/ColumnResizeHandle";
 import ContextRail from "./rail/ContextRail";
 import { RailProvider, useOptionalRail } from "./rail/RailContext";
 import { PinnedPanels } from "./rail/RailPanel";
@@ -150,10 +154,14 @@ export default function SessionPanel({
   const [renaming, setRenaming] = useState(false);
   const [verbosity, setVerbosity] = useState<Verbosity>(savedVerbosity);
   const [sidebarOpen, setSidebarOpen] = useState(savedDetailsSidebarOpen);
+  const [sidebarWidth, setSidebarWidth] = useState(savedDetailsSidebarWidth);
+  // The row the conversation and sidebar share, measured to clamp the sidebar.
+  const layoutRef = useRef<HTMLDivElement>(null);
+  const resizing = useRef(false);
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [memoryText, setMemoryText] = useState<string | null>(null);
   const conversationRef = useRef<HTMLDivElement>(null);
-  const { following, onScroll, follow, jumpToLatest } = useFollowLatest(conversationRef);
+  const { following, onScroll, onWheel, onKeyDown, follow, jumpToLatest } = useFollowLatest(conversationRef);
   const running = session.running && !view.exited;
   const attach = (paths: string[]) => setAttachments((current) => addAttachments(current, paths));
   const dragOver = useFileDrop(dropZone, attach, running);
@@ -222,8 +230,9 @@ export default function SessionPanel({
   /** Send `message`, the text typed so far unless given. */
   const send = (message: string = input) => {
     const text = message.trim();
-    if (!text) return;
     const files = attachments.map((a) => a.path);
+    // Attached files alone make a message.
+    if (!text && files.length === 0) return;
     setInput("");
     // The user wants to see the reply to what they sent.
     jumpToLatest();
@@ -243,14 +252,32 @@ export default function SessionPanel({
   const canSend = canStartTurn || canSteer;
 
   // The Next Step bar: read from git each time a turn ends with nothing
-  // waiting on the user. Closing it hides it until the next turn.
+  // waiting on the user. Closing it hides it until the next turn. A
+  // background subagent is still changing the work, so the bar waits for it:
+  // its buttons could delete the subagent's worktree or archive the chat.
   const [focusRequest, setFocusRequest] = useState(0);
   const [nextStepHidden, setNextStepHidden] = useState(false);
+  const subagentsRunning = runningSubagents(view.entries);
   const nextStepWanted =
-    canStartTurn && !loading && view.permissions.length === 0 && view.questions.length === 0 && hasConversation(view);
+    canStartTurn &&
+    !loading &&
+    view.permissions.length === 0 &&
+    view.questions.length === 0 &&
+    subagentsRunning.length === 0 &&
+    hasConversation(view);
   useEffect(() => {
     if (turnRunning) setNextStepHidden(false);
   }, [turnRunning]);
+
+  // The sidebar lists running subagents, so a session opened while one runs
+  // shows it. The panel mounts per session, so this checks once per switch,
+  // after the transcript loads. It leaves the saved preference alone.
+  const checkedSubagents = useRef(false);
+  useEffect(() => {
+    if (loading || checkedSubagents.current) return;
+    checkedSubagents.current = true;
+    if (subagentsRunning.length > 0) setSidebarOpen(true);
+  }, [loading, subagentsRunning.length]);
   const nextStep = useNextStep(session.id, nextStepWanted);
   const nextActions = nextStep && nextStepWanted && !nextStepHidden ? nextStepActions(nextStep) : null;
 
@@ -276,9 +303,9 @@ export default function SessionPanel({
         return;
     }
   };
-  const runSkill = (skill: string) => {
+  const runSkill = (message: string) => {
     setSkillsOpen(false);
-    send(skillInvocation(agent, skill, input));
+    send(message);
   };
 
   const last = view.entries[view.entries.length - 1];
@@ -287,7 +314,7 @@ export default function SessionPanel({
     turnRunning && view.permissions.length === 0 && view.questions.length === 0 && last?.kind !== "assistant";
 
   const panel = (
-    <div className="flex-1 flex min-w-0">
+    <div ref={layoutRef} className="flex-1 flex min-w-0">
       <div ref={dropZone} className="relative flex-1 flex flex-col min-w-0">
         <DropOverlay active={dragOver} />
         {/* ── Title line ── */}
@@ -343,7 +370,12 @@ export default function SessionPanel({
         {/* ── Conversation ── */}
         {/* The app body is select-none, so the conversation opts back in. */}
         <div className="relative flex-1 min-h-0 flex flex-col">
-          <div ref={conversationRef} onScroll={onScroll} className="flex-1 overflow-y-auto custom-scrollbar select-text">
+          <div
+            ref={conversationRef}
+            onScroll={onScroll}
+            onWheel={onWheel}
+            onKeyDown={onKeyDown}
+            className="flex-1 overflow-y-auto custom-scrollbar select-text">
             <div className="max-w-[760px] mx-auto px-6 py-4 space-y-4">
               {loading && (
                 <p className="flex items-center gap-2 text-[12px] text-text-muted">
@@ -488,16 +520,32 @@ export default function SessionPanel({
         />
       </div>
       {sidebarOpen && (
+        <ColumnResizeHandle
+          label="Resize the session details"
+          width={sidebarWidth}
+          grows="left"
+          clamp={(width) => clampDetailsSidebarWidth(width, layoutRef.current?.clientWidth ?? Infinity)}
+          onChange={(width) => {
+            setSidebarWidth(width);
+            // A drag saves once, when it ends. A key press saves at once.
+            if (!resizing.current) saveDetailsSidebarWidth(width);
+          }}
+          onDragChange={(dragging) => {
+            resizing.current = dragging;
+            if (!dragging) saveDetailsSidebarWidth(sidebarWidth);
+          }}
+        />
+      )}
+      {sidebarOpen && (
         <SessionSidebar
-          usage={view.usage}
-          selectedModel={selectedModel}
-          running={running}
-          onCompact={canStartTurn ? onCompact : undefined}
-          subagents={runningSubagents(view.entries)}
+          width={sidebarWidth}
+          usage={{ usage: view.usage, selectedModel, running, onCompact: canStartTurn ? onCompact : undefined }}
+          subagents={subagentsRunning}
           onShowSubagent={(id) => {
             if (conversationRef.current) revealSubagent(conversationRef.current, id);
           }}
         >
+          <ChangesSection sessionId={session.id} turnActive={turnRunning} />
           <PinnedPanels />
         </SessionSidebar>
       )}
@@ -529,11 +577,15 @@ export default function SessionPanel({
       worktree={session.worktreeBranch ? { branch: session.worktreeBranch, folder: session.folder } : null}
       turnActive={turnRunning}
       running={running}
+      usage={view.usage}
+      selectedModel={selectedModel}
+      compact={canStartTurn ? onCompact : undefined}
       insert={insert}
       attach={attach}
       openProject={onOpenProject}
       openSkills={() => setSkillsOpen(true)}
       onPinned={openSidebar}
+      onShowChanges={openSidebar}
     >
       {panel}
     </RailProvider>
@@ -561,9 +613,11 @@ function Entry({ entry }: { entry: TranscriptEntry }) {
     case "user":
       return (
         <div className="flex flex-col items-end gap-1">
-          <div className="max-w-[80%] rounded-2xl px-4 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words bg-bg-input border border-border-strong text-text-base">
-            {entry.text}
-          </div>
+          {entry.text.trim() !== "" && (
+            <div className="max-w-[80%] rounded-2xl px-4 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words bg-bg-input border border-border-strong text-text-base">
+              {entry.text}
+            </div>
+          )}
           {entry.attachments.length > 0 && (
             <ul aria-label="Attached files" className="flex flex-wrap justify-end gap-1.5 max-w-[80%]">
               {entry.attachments.map((name, i) => (

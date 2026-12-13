@@ -6,12 +6,19 @@ import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../
 import { resetSessionColumnWidthsForTests } from "../../../lib/useSessionColumnWidths";
 import type { SessionSummary } from "../../../lib/agentSessions";
 
-// The editor and the session pane have their own tests. Here they only show which area is in front.
+// The editor and the session pane have their own tests. Here the editor keeps its top bar
+// and swaps its body for `areaContent`, as the real one does.
 vi.mock("./editor/ProjectEditor", () => ({
-  ProjectEditor: ({ topBarAccessory }: { topBarAccessory?: ReactNode }) => (
-    <div data-testid="settings-area">
-      <h1>Editor</h1>
-      {topBarAccessory}
+  ProjectEditor: ({ topBarAccessory, areaContent }: { topBarAccessory?: ReactNode; areaContent?: ReactNode }) => (
+    <div>
+      <div data-testid="editor-top-bar">
+        {topBarAccessory}
+        <button type="button">Rebuild</button>
+      </div>
+      <div data-testid="settings-area" hidden={areaContent !== undefined}>
+        <h1>Editor</h1>
+      </div>
+      {areaContent}
     </div>
   ),
 }));
@@ -36,6 +43,7 @@ const running = (over: Partial<SessionSummary>): SessionSummary => ({
   running: true,
   activity: "working",
   activitySince: null,
+  backgroundTasks: 0,
   ...over,
 });
 
@@ -83,13 +91,19 @@ describe("ProjectAreas", () => {
     expect(onOpenArea).toHaveBeenCalledWith("sessions");
   });
 
-  it("shows the Sessions area with the title and switcher, and keeps the editor mounted", async () => {
+  it("shows the Sessions area with a hidden title and switcher, and keeps the editor mounted", async () => {
     await setAgents(true);
     const onOpenArea = renderAreas({ area: "sessions" });
     expect(await screen.findByTestId("sessions-pane")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 1, name: "alpha" })).toBeInTheDocument();
+    const heading = screen.getByRole("heading", { level: 1, name: "alpha" });
+    expect(heading).toBeInTheDocument();
+    expect(heading).toHaveClass("sr-only");
     expect(screen.getByTestId("settings-area")).not.toBeVisible();
-    const switcher = screen.getAllByRole("group", { name: "Project area" }).find((g) => g.closest("[data-testid]") === null)!;
+    const switcher = screen.getByRole("group", { name: "Project area" });
+    // The editor's top bar, with the project's actions, stays above Sessions.
+    const bar = screen.getByTestId("editor-top-bar");
+    expect(bar.contains(switcher)).toBe(true);
+    expect(within(bar).getByRole("button", { name: "Rebuild" })).toBeVisible();
     // The session list sits under the switcher's bar, so the bar spans it.
     const list = screen.getByTestId("session-list-column");
     expect(within(list).getByTestId("session-list")).toBeInTheDocument();

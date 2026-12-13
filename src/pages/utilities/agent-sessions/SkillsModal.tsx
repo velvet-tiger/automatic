@@ -1,13 +1,27 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { AlertCircle, Loader2, Play, Search, Sparkles, X } from "lucide-react";
 import { providerLabel, type AgentId } from "../../../lib/agentSessions";
-import { loadSessionSkills, skillInvocation, type SessionSkill } from "./skills";
+import {
+  loadSessionSkills,
+  skillInvocation,
+  skillMessage,
+  type SessionSkill,
+  type SessionSkillLists,
+  type SkillScope,
+} from "./skills";
+
+const TABS: { scope: SkillScope; label: string }[] = [
+  { scope: "project", label: "Project Skills" },
+  { scope: "library", label: "Library Skills" },
+];
 
 /**
- * The project's skills, each with a Run button. Run sends the skill to
- * the session as a message, with the text typed in the message box as its
- * input, then closes the list. `canRun` false keeps the list readable but
- * turns Run off, and `blockedReason` says why.
+ * The skills a session can run, on two tabs, each skill with a Run button.
+ * Project Skills are synced into the project, and Run sends the skill's
+ * name. Library Skills are the rest of Automatic's skills, and Run sends
+ * the skill's text. Either way the text typed in the message box goes as
+ * the skill's input. `canRun` false keeps the list readable but turns Run
+ * off, and `blockedReason` says why.
  */
 export default function SkillsModal({
   project,
@@ -28,22 +42,35 @@ export default function SkillsModal({
   canRun: boolean;
   /** Shown when `canRun` is false. */
   blockedReason: string;
-  /** Called with the skill's name. */
-  onRun: (skill: string) => void;
+  /** Called with the message that runs the chosen skill. */
+  onRun: (message: string) => void;
   onClose: () => void;
 }) {
   const titleId = useId();
-  const [skills, setSkills] = useState<SessionSkill[] | null>(null);
+  const [lists, setLists] = useState<SessionSkillLists | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [tab, setTab] = useState<SkillScope>("project");
+  /** The library skill being read before it is sent. */
+  const [preparing, setPreparing] = useState<string | null>(null);
+  const [runError, setRunError] = useState<string | null>(null);
+  // A library skill is read before it is sent. If the list closes first,
+  // the user has changed their mind, so nothing is sent.
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let current = true;
-    setSkills(null);
+    setLists(null);
     setError(null);
     loadSessionSkills(project)
-      .then((list) => {
-        if (current) setSkills(list);
+      .then((loaded) => {
+        if (current) setLists(loaded);
       })
       .catch((e: unknown) => {
         if (current) setError(String(e));
@@ -61,10 +88,30 @@ export default function SkillsModal({
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [onClose]);
 
+  const skills: SessionSkill[] | null = lists === null ? null : lists[tab];
   const needle = query.trim().toLowerCase();
   const shown = (skills ?? []).filter(
     (s) => needle === "" || s.name.toLowerCase().includes(needle) || s.description?.toLowerCase().includes(needle),
   );
+
+  const run = (skill: SessionSkill) => {
+    setRunError(null);
+    if (tab === "project") {
+      onRun(skillInvocation(agent, skill.name, args));
+      return;
+    }
+    setPreparing(skill.name);
+    skillMessage(agent, { name: skill.name, scope: "library" }, args)
+      .then((message) => {
+        if (open.current) onRun(message);
+      })
+      .catch((e: unknown) => {
+        if (open.current) setRunError(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        if (open.current) setPreparing(null);
+      });
+  };
 
   return (
     <div
@@ -95,6 +142,36 @@ export default function SkillsModal({
           </button>
         </div>
 
+        {lists !== null && (
+          <div role="tablist" aria-label="Skill sources" className="flex gap-1 px-4 pt-3 shrink-0">
+            {TABS.map(({ scope, label }) => {
+              const selected = scope === tab;
+              return (
+                <button
+                  key={scope}
+                  type="button"
+                  role="tab"
+                  id={`${titleId}-${scope}`}
+                  aria-selected={selected}
+                  aria-controls={`${titleId}-panel`}
+                  onClick={() => {
+                    setTab(scope);
+                    setRunError(null);
+                  }}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] transition-colors ${
+                    selected
+                      ? "bg-bg-input text-text-base border border-border-strong/40"
+                      : "text-text-muted hover:text-text-base border border-transparent"
+                  }`}
+                >
+                  {label}
+                  <span className="text-[11px] text-text-muted">{lists[scope].length}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {skills !== null && skills.length > 0 && (
           <label className="flex items-center gap-2 mx-4 mt-3 px-3 py-1.5 rounded-md border border-border-strong/40 bg-bg-input text-[12px] shrink-0">
             <Search size={13} className="shrink-0 text-text-muted" />
@@ -110,7 +187,18 @@ export default function SkillsModal({
           </label>
         )}
 
-        <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar px-4 py-3">
+        <div
+          id={`${titleId}-panel`}
+          role={lists !== null ? "tabpanel" : undefined}
+          aria-labelledby={lists !== null ? `${titleId}-${tab}` : undefined}
+          className="flex-1 min-h-0 overflow-y-auto custom-scrollbar px-4 py-3"
+        >
+          {runError !== null && (
+            <div className="flex items-start gap-2 mb-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
+              <AlertCircle size={14} className="mt-0.5 shrink-0" />
+              <span className="break-words whitespace-pre-wrap">Could not run the skill: {runError}</span>
+            </div>
+          )}
           {error !== null ? (
             <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
               <AlertCircle size={14} className="mt-0.5 shrink-0" />
@@ -123,7 +211,9 @@ export default function SkillsModal({
             </p>
           ) : skills.length === 0 ? (
             <p className="text-[12px] text-text-muted">
-              This project has no skills. Add skills to it in the project's Settings.
+              {tab === "project"
+                ? "This project has no skills. Add skills to it in the project's Settings, or run one from Library Skills."
+                : "The project already has every skill in the library."}
             </p>
           ) : shown.length === 0 ? (
             <p className="text-[12px] text-text-muted">No skills match your search.</p>
@@ -146,13 +236,19 @@ export default function SkillsModal({
                   </div>
                   <button
                     type="button"
-                    onClick={() => onRun(skill.name)}
-                    disabled={!canRun}
-                    title={canRun ? `Send ${skillInvocation(agent, skill.name, args)}` : blockedReason}
+                    onClick={() => run(skill)}
+                    disabled={!canRun || preparing !== null}
+                    title={
+                      !canRun
+                        ? blockedReason
+                        : tab === "project"
+                          ? `Send ${skillInvocation(agent, skill.name, args)}`
+                          : `Send the text of ${skill.name}`
+                    }
                     aria-label={`Run ${skill.name}`}
                     className="flex items-center gap-1.5 shrink-0 px-2.5 py-1 rounded-md text-[12px] bg-brand hover:bg-brand-hover text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                   >
-                    <Play size={11} />
+                    {preparing === skill.name ? <Loader2 size={11} className="animate-spin" /> : <Play size={11} />}
                     Run
                   </button>
                 </li>
@@ -162,13 +258,21 @@ export default function SkillsModal({
         </div>
 
         <div className="px-5 py-2.5 border-t border-border-strong/40 text-[11px] text-text-muted shrink-0">
-          {!canRun
-            ? blockedReason
-            : args.trim() === ""
-              ? `Run sends the skill to ${providerLabel(agent)}. Type in the message box first to give it input.`
-              : `Run sends the skill to ${providerLabel(agent)} with the text in the message box as its input.`}
+          {footerText(tab, canRun, blockedReason, providerLabel(agent), args.trim() !== "")}
         </div>
       </div>
     </div>
   );
+}
+
+/** The note under the list: why Run is off, or what Run sends. */
+function footerText(tab: SkillScope, canRun: boolean, blockedReason: string, agent: string, hasInput: boolean): string {
+  if (!canRun) return blockedReason;
+  const sends =
+    tab === "project"
+      ? `Run sends the skill to ${agent}.`
+      : `Run sends the skill's text to ${agent}, so the project does not need the skill installed.`;
+  return hasInput
+    ? `${sends} The text in the message box goes as its input.`
+    : `${sends} Type in the message box first to give it input.`;
 }

@@ -69,6 +69,18 @@ describe("ColumnResizeHandle", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  it("grows to the left for a column docked on the right", () => {
+    const onChange = vi.fn();
+    render(<ColumnResizeHandle label="Resize the details" width={200} grows="left" clamp={(w) => w} onChange={onChange} />);
+    const handle = screen.getByRole("separator", { name: "Resize the details" });
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 500 });
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 440 });
+    expect(onChange).toHaveBeenLastCalledWith(260);
+    fireEvent.pointerUp(handle, { pointerId: 1, clientX: 440 });
+    fireEvent.keyDown(handle, { key: "ArrowLeft" });
+    expect(onChange).toHaveBeenLastCalledWith(200 + KEYBOARD_STEP);
+  });
+
   it("does not start a drag from a button other than the main one", () => {
     const { handle, onDragChange } = renderHandle();
     fireEvent.pointerDown(handle, { button: 2, pointerId: 1, clientX: 100 });

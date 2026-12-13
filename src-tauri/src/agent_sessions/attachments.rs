@@ -455,7 +455,7 @@ pub fn remove_copies(attachments: &[Attachment]) {
 
 /// `text` followed by the path of each attachment's copy, so the agent
 /// can open files it cannot take as image input. `text` alone when there
-/// are none.
+/// are none, and the list alone when `text` is blank.
 pub fn text_with_paths(text: &str, attachments: &[Attachment]) -> String {
     if attachments.is_empty() {
         return text.to_string();
@@ -465,6 +465,9 @@ pub fn text_with_paths(text: &str, attachments: &[Attachment]) -> String {
         .map(|a| format!("- {}", a.path.display()))
         .collect::<Vec<_>>()
         .join("\n");
+    if text.trim().is_empty() {
+        return format!("The user attached these files:\n{}", list);
+    }
     format!("{}\n\nThe user attached these files:\n{}", text, list)
 }
 
@@ -803,6 +806,10 @@ mod tests {
         assert_eq!(
             text_with_paths("hi", &attachments),
             "hi\n\nThe user attached these files:\n- /x/1-a.txt\n- /x/2-b.png"
+        );
+        assert_eq!(
+            text_with_paths("  ", &attachments),
+            "The user attached these files:\n- /x/1-a.txt\n- /x/2-b.png"
         );
     }
 

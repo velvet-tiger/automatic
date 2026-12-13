@@ -4,6 +4,7 @@ import type { MemoryRecord } from "../../../../components/MemoryBrowser";
 import type { McpConnectionStatus } from "../../../../components/McpConnectionBadge";
 import type { DevServerStatus } from "../../../../plugins/dev-servers/types";
 import type { Feature } from "../../../../plugins/build/Features";
+import type { SessionUsage } from "../../../../lib/agentSessions";
 import { usePlugin } from "../../../../plugins/usePlugin";
 import {
   pickFeature,
@@ -60,6 +61,14 @@ export interface RailValue {
   reloadServers: () => Promise<void>;
   /** The worktree's git state for a worktree session, else the project folder's. */
   git: ProjectGitState;
+  /** The session's plan and context reading, or null before the agent reports it. */
+  usage: SessionUsage | null;
+  /** The model the session uses now. Limits for other models are not shown. */
+  selectedModel: string | null;
+  /** The session's agent process is running. */
+  running: boolean;
+  /** Compact the conversation. Absent while it cannot be compacted, such as during a turn. */
+  compact?: () => void;
   /** Read the project, its docs, memories, features and git state again. */
   refresh: () => void;
   /**
@@ -86,6 +95,8 @@ export interface RailValue {
   pinned: RailChipId[];
   pin: (id: RailChipId) => void;
   unpin: (id: RailChipId) => void;
+  /** Open the session's sidebar, which lists the files the session changed. */
+  showChanges: () => void;
   /** Whether the Git chip is in the rail row now, not turned off or moved into the menu. */
   gitInRail: boolean;
   setGitInRail: (shown: boolean) => void;
@@ -103,12 +114,19 @@ export interface RailProviderProps {
   turnActive: boolean;
   /** The session's agent process is running. A sync applies when it starts again. */
   running: boolean;
+  /** The session's plan and context reading, for the Usage panel. */
+  usage: SessionUsage | null;
+  selectedModel: string | null;
+  /** Compact the conversation. Absent while it cannot be compacted. */
+  compact?: () => void;
   insert: (text: string) => void;
   attach: (paths: string[]) => void;
   openProject: (tab?: ProjectEditorTab) => void;
   openSkills: () => void;
   /** A panel was pinned. The session opens its sidebar to show it. */
   onPinned: () => void;
+  /** Show the Changes section in the session's sidebar. */
+  onShowChanges: () => void;
   children: ReactNode;
 }
 
@@ -230,6 +248,10 @@ export function RailProvider(props: RailProviderProps) {
           servers,
           reloadServers,
           git: inWorktree ? worktreeGit : projectGit,
+          usage: props.usage,
+          selectedModel: props.selectedModel,
+          running: props.running,
+          compact: props.compact,
           refresh,
           syncPending,
           markSynced,
@@ -245,6 +267,7 @@ export function RailProvider(props: RailProviderProps) {
             onPinned();
           },
           unpin: (id) => changePinned(id, false),
+          showChanges: props.onShowChanges,
           gitInRail,
           setGitInRail,
         };

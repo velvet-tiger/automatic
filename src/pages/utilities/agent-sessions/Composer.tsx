@@ -37,7 +37,7 @@ export default function Composer({
   placeholder: string;
   /** Turns off typing, for a session that has ended. */
   disabled?: boolean;
-  /** Whether a message can be sent now. The text must also be non-blank. */
+  /** Whether a message can be sent now. It also needs non-blank text or a file. */
   canSend: boolean;
   /** Shows a spinner on the send button while a start is in progress. */
   busy?: boolean;
@@ -60,7 +60,8 @@ export default function Composer({
   focusRequest?: number;
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
-  const sendable = canSend && !busy && value.trim() !== "";
+  // Attached files alone make a message.
+  const sendable = canSend && !busy && (value.trim() !== "" || attachments.length > 0);
 
   // Grow with the text, up to MAX_INPUT_HEIGHT.
   useLayoutEffect(() => {

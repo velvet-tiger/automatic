@@ -29,6 +29,7 @@ pub mod bootstrap;
 pub mod cli;
 pub mod context;
 pub mod core;
+pub mod desktop_notifications;
 pub mod doc_notes;
 pub mod languages;
 pub mod mcp;
@@ -243,6 +244,7 @@ pub fn run() {
             list_skill_directories,
             read_skill,
             get_skill_scan_state,
+            get_skill_run_brief,
             save_skill,
             delete_skill,
             sync_skill,
@@ -527,6 +529,14 @@ pub fn run() {
             start_maildev,
             stop_maildev,
             get_maildev_status,
+            github_status,
+            github_save_token,
+            github_clear_token,
+            github_inbox,
+            github_pull_detail,
+            github_pull_files,
+            github_submit_review,
+            github_merge_pull,
             agent_session_list_agents,
             agent_session_models,
             agent_session_default_choice,
@@ -534,6 +544,7 @@ pub fn run() {
             agent_session_folder_trust,
             agent_session_trust_folder,
             agent_session_create_worktree,
+            agent_session_create_review_worktree,
             agent_session_worktree_repositories,
             agent_session_trust_worktree,
             agent_session_prompt,
@@ -543,6 +554,8 @@ pub fn run() {
             agent_session_offer_project_doc,
             agent_session_worktree_git_activity,
             agent_session_next_step,
+            agent_session_changes,
+            agent_session_file_diff,
             agent_session_cancel,
             agent_session_compact,
             agent_session_respond_permission,
@@ -554,6 +567,8 @@ pub fn run() {
             agent_session_list,
             agent_session_transcript,
             agent_session_set_archived,
+            agent_session_set_complete,
+            agent_session_sweep_complete,
             agent_session_set_on_hold,
             agent_session_rename,
             agent_session_delete,
@@ -571,6 +586,8 @@ pub fn run() {
             orchestrator_scope_mcp_servers,
             orchestrator_scope_projects,
             orchestrator_set_focused_session,
+            agent_session_notification_permission,
+            agent_session_open_notification_settings,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

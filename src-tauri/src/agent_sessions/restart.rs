@@ -5,48 +5,85 @@
 //! the agent to carry on. Nothing here restarts a turn by itself: the user
 //! chooses to, so a turn that brought the app down cannot loop.
 
-use super::events::{AttachedFile, SessionEvent};
+use super::events::{AttachedFile, SessionEvent, TurnStop};
 use super::transcript::SavedEvent;
 
 /// The start of every restart message. A restart of a restart sends the
 /// same message again rather than quoting it inside a new one.
 const RESTART_LEAD: &str = "Automatic restarted while you were working on my last message, so that turn stopped.";
 
-/// The user's message whose turn was still open when the transcript ends:
-/// no `TurnEnded` or `Exited` follows it. Use it on the events saved
-/// before a resume, to learn whether the app quit mid-turn. `None` when
-/// the last turn ended, or the CLI ended by itself after it.
-pub fn open_prompt(events: &[SavedEvent]) -> Option<(&str, &[AttachedFile])> {
-    for saved in events.iter().rev() {
-        match &saved.event {
-            SessionEvent::TurnEnded { .. } | SessionEvent::Exited { .. } => return None,
-            SessionEvent::UserPrompt { text, attachments } => return Some((text, attachments)),
-            _ => {}
-        }
-    }
-    None
+/// What the saved events say about the session's last turn.
+struct TurnState<'a> {
+    /// The user's last message.
+    prompt: Option<(&'a str, &'a [AttachedFile])>,
+    /// That message's turn is still running, or a retry of it is.
+    open: bool,
+    /// A resume found the turn open and cut it off. Nothing has moved on since.
+    resumed_open: bool,
 }
 
-/// The message to restart: the user's last message, when a resume after a
-/// restart that found its turn open came after it, and nothing has ended
-/// that turn or started another since. `None` when there is no turn to
-/// restart, or the user already moved on.
-pub fn restartable_prompt(events: &[SavedEvent]) -> Option<(&str, &[AttachedFile])> {
-    let mut resumed_open = false;
-    for saved in events.iter().rev() {
+/// Reads the events in order. A failed turn closes its turn, and the
+/// `TurnStarted` of its retry opens it again. A backward scan would stop
+/// at the failed turn and miss the retry.
+fn read_turns(events: &[SavedEvent]) -> TurnState<'_> {
+    let mut state = TurnState { prompt: None, open: false, resumed_open: false };
+    for saved in events {
         match &saved.event {
-            SessionEvent::TurnEnded { .. } | SessionEvent::Exited { .. } => return None,
-            // A turn that started after the resume is a new one. The
-            // stopped turn's own start comes before the resume.
-            SessionEvent::TurnStarted if !resumed_open => return None,
-            SessionEvent::ResumedAfterRestart { interrupted_turn: true } => resumed_open = true,
             SessionEvent::UserPrompt { text, attachments } => {
-                return resumed_open.then_some((text.as_str(), attachments.as_slice()));
+                state.prompt = Some((text.as_str(), attachments.as_slice()));
+                state.open = true;
+                state.resumed_open = false;
+            }
+            // A turn that starts after a resume is a new one, so it cannot be restarted.
+            SessionEvent::TurnStarted => {
+                state.open = true;
+                state.resumed_open = false;
+            }
+            SessionEvent::TurnEnded { stop: TurnStop::Failed, .. } => {
+                state.open = false;
+                state.resumed_open = false;
+            }
+            SessionEvent::TurnEnded { .. } | SessionEvent::Exited { .. } => {
+                state.prompt = None;
+                state.open = false;
+                state.resumed_open = false;
+            }
+            SessionEvent::ResumedAfterRestart { interrupted_turn: true } => {
+                state.resumed_open = state.open;
             }
             _ => {}
         }
     }
-    None
+    state
+}
+
+/// The user's message whose turn was still open when the transcript ends.
+/// Use it on the events saved before a resume, to learn whether the app
+/// quit mid-turn. A failed turn with a retry still to run counts as open
+/// only once the retry has started. `None` when the last turn ended for
+/// good, when the CLI ended by itself after it, or when a retry was
+/// waiting at the quit.
+pub fn open_prompt(events: &[SavedEvent]) -> Option<(&str, &[AttachedFile])> {
+    let state = read_turns(events);
+    if state.open {
+        state.prompt
+    } else {
+        None
+    }
+}
+
+/// The message to restart: the user's last message, when a resume after a
+/// restart that found its turn open came after it, and nothing has ended
+/// that turn or started another since. For a retry, that message is the
+/// request the retries were serving. `None` when there is no turn to
+/// restart, or the user already moved on.
+pub fn restartable_prompt(events: &[SavedEvent]) -> Option<(&str, &[AttachedFile])> {
+    let state = read_turns(events);
+    if state.resumed_open {
+        state.prompt
+    } else {
+        None
+    }
 }
 
 /// What to send the agent to restart the turn for `text`. It quotes the
@@ -58,9 +95,13 @@ pub fn restart_text(text: &str, attachments: &[AttachedFile]) -> String {
     }
     let mut message = format!(
         "{} Check what you had already done, then carry on from where you stopped. \
-         Do not repeat work that is already done. My last message was:\n\n{}",
-        RESTART_LEAD, text
+         Do not repeat work that is already done.",
+        RESTART_LEAD
     );
+    // A message of files alone has no text to quote.
+    if !text.trim().is_empty() {
+        message.push_str(&format!(" My last message was:\n\n{}", text));
+    }
     if !attachments.is_empty() {
         message.push_str("\n\nThe files attached to it are at these paths:");
         for file in attachments {
@@ -73,7 +114,6 @@ pub fn restart_text(text: &str, attachments: &[AttachedFile]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_sessions::events::TurnStop;
 
     fn saved(events: Vec<SessionEvent>) -> Vec<SavedEvent> {
         events
@@ -155,6 +195,59 @@ mod tests {
         assert!(text.starts_with(RESTART_LEAD));
         assert!(text.contains("My last message was:\n\nfix the bug"));
         assert!(text.ends_with("\n- /tmp/s/a.png"));
+    }
+
+    #[test]
+    fn the_restart_text_for_files_alone_quotes_no_message() {
+        let files = vec![AttachedFile { name: "a.png".into(), path: "/tmp/s/a.png".into() }];
+        let text = restart_text("", &files);
+        assert!(!text.contains("My last message was"));
+        assert!(text.ends_with("already done.\n\nThe files attached to it are at these paths:\n- /tmp/s/a.png"));
+    }
+
+    fn failed() -> SessionEvent {
+        SessionEvent::TurnEnded { stop: TurnStop::Failed, message: Some("API Error: 503".into()) }
+    }
+
+    fn retry_scheduled() -> SessionEvent {
+        SessionEvent::RetryScheduled { attempt: 1, max_retries: 6, delay_ms: 10_000 }
+    }
+
+    #[test]
+    fn a_retry_running_at_the_quit_is_open_with_the_users_message() {
+        let events = saved(vec![
+            prompt("two"),
+            SessionEvent::TurnStarted,
+            failed(),
+            retry_scheduled(),
+            SessionEvent::TurnStarted,
+        ]);
+        assert_eq!(open_prompt(&events).map(|(t, _)| t), Some("two"));
+    }
+
+    #[test]
+    fn a_retry_cut_off_by_a_restart_can_restart_with_the_users_message() {
+        let events = saved(vec![
+            prompt("two"),
+            SessionEvent::TurnStarted,
+            failed(),
+            retry_scheduled(),
+            SessionEvent::TurnStarted,
+            restarted(true),
+        ]);
+        assert_eq!(restartable_prompt(&events).map(|(t, _)| t), Some("two"));
+    }
+
+    #[test]
+    fn a_failed_turn_waiting_for_its_retry_at_the_quit_is_not_open() {
+        let events = saved(vec![prompt("two"), SessionEvent::TurnStarted, failed(), retry_scheduled()]);
+        assert_eq!(open_prompt(&events), None);
+    }
+
+    #[test]
+    fn a_failed_turn_with_no_retry_is_not_open() {
+        let events = saved(vec![prompt("two"), SessionEvent::TurnStarted, failed()]);
+        assert_eq!(open_prompt(&events), None);
     }
 
     #[test]

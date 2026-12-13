@@ -1,0 +1,549 @@
+import { useEffect, useState } from "react";
+import {
+  AlertCircle,
+  Bot,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Circle,
+  ExternalLink,
+  GitMerge,
+  Loader2,
+  MessageSquare,
+  MinusCircle,
+  XCircle,
+} from "lucide-react";
+import { MarkdownPreview } from "../../components/MarkdownPreview";
+import { FooterSelect } from "../../components/FooterSelect";
+import { openExternalUrl } from "../../lib/externalLinks";
+import { TrustReview } from "../../pages/utilities/agent-sessions/NewSession";
+import { MERGE_LABELS, mergeQuestion, patchLineKind, type PatchLineKind } from "./logic";
+import {
+  loadDetail,
+  loadFiles,
+  mergePull,
+  submitReview,
+  type CheckOutcome,
+  type MergeMethod,
+  type PullDetail,
+  type PullFile,
+  type PullFiles,
+  type ReviewEvent,
+} from "./types";
+import { useReviewWithAgent } from "./useReviewWithAgent";
+
+type Tab = "overview" | "files";
+
+const OUTCOME_ICON: Record<CheckOutcome, { icon: typeof Circle; className: string; label: string }> = {
+  success: { icon: CheckCircle2, className: "text-success", label: "Passed" },
+  failure: { icon: XCircle, className: "text-danger", label: "Failed" },
+  pending: { icon: Circle, className: "text-warning", label: "Running" },
+  neutral: { icon: MinusCircle, className: "text-text-muted", label: "Neutral" },
+  skipped: { icon: MinusCircle, className: "text-text-muted", label: "Skipped" },
+};
+
+const REVIEW_STATE_LABEL: Record<string, string> = {
+  APPROVED: "Approved",
+  CHANGES_REQUESTED: "Requested changes",
+  COMMENTED: "Commented",
+  DISMISSED: "Dismissed",
+  PENDING: "Pending",
+};
+
+const LINE_CLASS: Record<PatchLineKind, string> = {
+  hunk: "text-text-muted bg-bg-sidebar",
+  added: "bg-green-500/10 text-text-base",
+  removed: "bg-red-500/10 text-text-base",
+  context: "text-text-base",
+};
+
+const sectionLabel = "text-[11px] font-semibold uppercase tracking-wide text-text-muted";
+const panel = "bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden";
+const button =
+  "flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] border border-border-strong/40 text-text-base hover:bg-surface-hover disabled:opacity-40";
+const primary =
+  "flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] bg-brand hover:bg-brand-hover text-white disabled:opacity-40";
+
+/**
+ * The detail of one pull request: Overview (description, checks, reviews)
+ * and Files (each file's diff, collapsible), with Review, Merge, Open on
+ * GitHub and Review with agent. `agentsEnabled` shows Review with agent,
+ * for a repository that belongs to a project. `onChanged` runs after a
+ * review or merge, so the list refreshes.
+ *
+ * Mount one per pull request (key it by `repo#number`), so a review, merge
+ * or agent run still going when the user picks another pull request can
+ * never report on, or act for, the new one.
+ */
+export default function PullDetailPane({
+  repo,
+  number,
+  agentsEnabled,
+  onChanged,
+  onOpenSession,
+}: {
+  repo: string;
+  number: number;
+  agentsEnabled: boolean;
+  onChanged: () => void;
+  onOpenSession: (projectKey: string) => void;
+}) {
+  const [detail, setDetail] = useState<PullDetail | null>(null);
+  const [files, setFiles] = useState<PullFiles | null>(null);
+  const [tab, setTab] = useState<Tab>("overview");
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [filesError, setFilesError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const agent = useReviewWithAgent(onOpenSession);
+
+  useEffect(() => {
+    let current = true;
+    setDetail(null);
+    setFiles(null);
+    setError(null);
+    setFilesError(null);
+    loadDetail(repo, number)
+      .then((d) => current && setDetail(d))
+      .catch((e: unknown) => current && setError(String(e)));
+    loadFiles(repo, number)
+      .then((f) => current && setFiles(f))
+      .catch((e: unknown) => current && setFilesError(String(e)));
+    return () => {
+      current = false;
+    };
+  }, [repo, number, reloadKey]);
+
+  const afterChange = (message: string) => {
+    setNotice(message);
+    setReloadKey((k) => k + 1);
+    onChanged();
+  };
+
+  if (error) {
+    return (
+      <div className="flex-1 p-6">
+        <ErrorLine text={error} />
+      </div>
+    );
+  }
+  if (!detail) {
+    return (
+      <div className="flex-1 flex items-center justify-center text-[12px] text-text-muted">
+        <Loader2 size={14} className="animate-spin mr-2" />
+        Loading the pull request…
+      </div>
+    );
+  }
+
+  const agentProject = detail.projects.find((p) => !p.readOnly) ?? null;
+  const open = detail.state === "OPEN";
+
+  return (
+    <div className="flex-1 flex flex-col min-w-0 min-h-0">
+      <div className="px-6 pt-5 pb-3 border-b border-border-strong/40 space-y-2">
+        <div className="text-[12px] text-text-muted">
+          {detail.repo} #{detail.number} · {detail.headRef} → {detail.baseRef}
+          {detail.isDraft && <span className="ml-2 px-1.5 rounded bg-bg-sidebar">Draft</span>}
+          {!open && <span className="ml-2 px-1.5 rounded bg-bg-sidebar">{detail.state === "MERGED" ? "Merged" : "Closed"}</span>}
+        </div>
+        <h2 className="text-[16px] font-semibold text-text-base">{detail.title}</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <button className={button} onClick={() => void openExternalUrl(detail.url)}>
+            <ExternalLink size={12} />
+            Open on GitHub
+          </button>
+          {agentsEnabled && agentProject && open && (
+            <button
+              className={button}
+              disabled={agent.busy}
+              onClick={() => void agent.reviewWithAgent(detail, agentProject)}
+              title={`Starts an agent session in ${agentProject.name}, in a new worktree`}
+            >
+              {agent.busy ? <Loader2 size={12} className="animate-spin" /> : <Bot size={12} />}
+              Review with agent
+            </button>
+          )}
+        </div>
+        {notice && <p className="text-[12px] text-success">{notice}</p>}
+        {agent.error && <ErrorLine text={agent.error} />}
+        {agent.notice && <p className="text-[12px] text-warning whitespace-pre-line">{agent.notice}</p>}
+        {agent.review && (
+          <TrustReview
+            trust={agent.review}
+            busy={agent.busy}
+            onTrust={() => void agent.trustAndStart()}
+            onCancel={agent.cancelTrust}
+          />
+        )}
+        <div className="flex gap-1 pt-1" role="tablist">
+          {(["overview", "files"] as Tab[]).map((t) => (
+            <button
+              key={t}
+              role="tab"
+              aria-selected={tab === t}
+              onClick={() => setTab(t)}
+              className={`px-3 py-1 rounded-md text-[12px] ${
+                tab === t ? "bg-bg-sidebar text-text-base" : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
+              }`}
+            >
+              {t === "overview" ? "Overview" : `Files (${detail.changedFiles})`}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto custom-scrollbar px-6 py-4 space-y-5">
+        {tab === "overview" ? (
+          <>
+            <Overview detail={detail} />
+            {open && (
+              <ReviewForm
+                detail={detail}
+                onSubmitted={(event) =>
+                  afterChange(event === "APPROVE" ? "Approved." : event === "COMMENT" ? "Comment posted." : "Changes requested.")
+                }
+              />
+            )}
+            {open && detail.viewerCanMerge && detail.mergeMethods.length > 0 && (
+              <MergeSection
+                detail={detail}
+                onMerged={(message) => afterChange(message)}
+                onStale={() => setReloadKey((k) => k + 1)}
+              />
+            )}
+          </>
+        ) : (
+          <FilesView files={files} error={filesError} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ErrorLine({ text }: { text: string }) {
+  return (
+    <div className="flex items-start gap-2 text-[12px] text-danger">
+      <AlertCircle size={13} className="mt-0.5 shrink-0" />
+      <span className="break-words whitespace-pre-line">{text}</span>
+    </div>
+  );
+}
+
+function Overview({ detail }: { detail: PullDetail }) {
+  return (
+    <>
+      <section className="space-y-2">
+        <div className={sectionLabel}>Description</div>
+        <div className={`${panel} p-4`}>
+          {detail.body.trim() ? (
+            <MarkdownPreview content={detail.body} />
+          ) : (
+            <p className="text-[12px] text-text-muted">No description.</p>
+          )}
+        </div>
+      </section>
+
+      <section className="space-y-2">
+        <div className={sectionLabel}>Checks</div>
+        <div className={panel}>
+          {detail.checks.length === 0 ? (
+            <p className="px-4 py-3 text-[12px] text-text-muted">No checks ran on this commit.</p>
+          ) : (
+            <ul className="divide-y divide-border-strong/40">
+              {detail.checks.map((check, i) => {
+                const { icon: Icon, className, label } = OUTCOME_ICON[check.outcome];
+                return (
+                  <li key={i} className="flex items-center gap-2 px-4 py-2 text-[12px]">
+                    <Icon size={13} className={`shrink-0 ${className}`} aria-label={label} />
+                    <span className="text-text-base truncate">{check.name}</span>
+                    {check.description && <span className="text-text-muted truncate">{check.description}</span>}
+                    {check.url && (
+                      <button
+                        className="ml-auto shrink-0 text-text-muted hover:text-text-base"
+                        onClick={() => void openExternalUrl(check.url!)}
+                        aria-label={`Open ${check.name}`}
+                      >
+                        <ExternalLink size={11} />
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {detail.checksTruncated && (
+            <p className="px-4 py-2 text-[11px] text-text-muted border-t border-border-strong/40">
+              Some checks are not shown. Open the pull request on GitHub to see them all.
+            </p>
+          )}
+        </div>
+      </section>
+
+      <section className="space-y-2">
+        <div className={sectionLabel}>Reviews</div>
+        <div className={panel}>
+          {detail.reviews.length === 0 ? (
+            <p className="px-4 py-3 text-[12px] text-text-muted">No reviews yet.</p>
+          ) : (
+            <ul className="divide-y divide-border-strong/40">
+              {detail.reviews.map((review, i) => (
+                <li key={i} className="px-4 py-2 space-y-1">
+                  <div className="flex items-center gap-2 text-[12px]">
+                    {review.author?.avatarUrl && (
+                      <img src={review.author.avatarUrl} alt="" className="w-4 h-4 rounded-full" />
+                    )}
+                    <span className="text-text-base">{review.author?.login ?? "Someone"}</span>
+                    <span className="text-text-muted">{REVIEW_STATE_LABEL[review.state] ?? review.state}</span>
+                  </div>
+                  {review.body.trim() && <MarkdownPreview content={review.body} className="text-[12px]" />}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </section>
+    </>
+  );
+}
+
+const REVIEW_OPTIONS: { value: ReviewEvent; label: string }[] = [
+  { value: "COMMENT", label: "Comment" },
+  { value: "APPROVE", label: "Approve" },
+  { value: "REQUEST_CHANGES", label: "Request changes" },
+];
+
+function ReviewForm({ detail, onSubmitted }: { detail: PullDetail; onSubmitted: (event: ReviewEvent) => void }) {
+  const [event, setEvent] = useState<ReviewEvent>("COMMENT");
+  const [body, setBody] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // GitHub does not let authors approve or request changes on their own pull request.
+  const options = detail.viewerDidAuthor ? REVIEW_OPTIONS.filter((o) => o.value === "COMMENT") : REVIEW_OPTIONS;
+  const needsBody = event !== "APPROVE";
+
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await submitReview(detail.repo, detail.number, event, body, detail.headRefOid);
+      setBody("");
+      onSubmitted(event);
+    } catch (e: unknown) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="space-y-2">
+      <div className={sectionLabel}>Review</div>
+      <div className={`${panel} p-3 space-y-2`}>
+        <textarea
+          aria-label="Review comment"
+          value={body}
+          onChange={(e) => setBody(e.target.value)}
+          placeholder={needsBody ? "Write your review" : "Add a comment (optional)"}
+          rows={4}
+          className="w-full rounded-md bg-bg-base border border-border-strong/40 px-3 py-2 text-[12px] text-text-base resize-y focus:outline-none"
+        />
+        {error && <ErrorLine text={error} />}
+        <div className="flex items-center justify-end gap-2">
+          <FooterSelect
+            label="Review type"
+            value={event}
+            options={options}
+            onChange={setEvent}
+            align="end"
+            className="text-[12px] text-text-muted"
+          />
+          <button
+            className={primary}
+            disabled={busy || (needsBody && body.trim() === "")}
+            onClick={() => void submit()}
+          >
+            {busy ? <Loader2 size={12} className="animate-spin" /> : <MessageSquare size={12} />}
+            Submit review
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/** GitHub's refusal when the head moved since the pull request was opened. */
+const CHANGED_SINCE_OPENED = "changed after you opened it";
+
+function MergeSection({
+  detail,
+  onMerged,
+  onStale,
+}: {
+  detail: PullDetail;
+  onMerged: (message: string) => void;
+  /** The pull request moved on: reload it, so a merge uses the new head. */
+  onStale: () => void;
+}) {
+  const [method, setMethod] = useState<MergeMethod>(detail.mergeMethods[0]!);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const merge = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const outcome = await mergePull(detail.repo, detail.number, method, detail.headRefOid);
+      setConfirming(false);
+      if (outcome.merged) onMerged("Merged.");
+      else setError(outcome.message || "GitHub did not merge the pull request.");
+    } catch (e: unknown) {
+      // Confirming again would only repeat the same refusal.
+      setConfirming(false);
+      const message = String(e);
+      setError(message);
+      if (message.includes(CHANGED_SINCE_OPENED)) onStale();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="space-y-2">
+      <div className={sectionLabel}>Merge</div>
+      <div className={`${panel} p-3 space-y-2`}>
+        {detail.mergeable === "CONFLICTING" && (
+          <p className="text-[12px] text-warning">This branch has conflicts with {detail.baseRef}. GitHub will refuse to merge it.</p>
+        )}
+        {detail.isDraft && <p className="text-[12px] text-warning">This is a draft. GitHub will refuse to merge it.</p>}
+        {error && <ErrorLine text={error} />}
+        {confirming ? (
+          <MergeConfirm
+            repo={detail.repo}
+            number={detail.number}
+            method={method}
+            busy={busy}
+            onConfirm={() => void merge()}
+            onCancel={() => setConfirming(false)}
+          />
+        ) : (
+          <div className="flex items-center justify-end gap-2">
+            <FooterSelect
+              label="Merge method"
+              value={method}
+              options={detail.mergeMethods.map((m) => ({ value: m, label: MERGE_LABELS[m] }))}
+              onChange={setMethod}
+              align="end"
+              className="text-[12px] text-text-muted"
+            />
+            <button className={primary} onClick={() => setConfirming(true)}>
+              <GitMerge size={12} />
+              Merge
+            </button>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** Asks the user to confirm a merge, naming the repository, number and method. */
+export function MergeConfirm({
+  repo,
+  number,
+  method,
+  busy,
+  onConfirm,
+  onCancel,
+}: {
+  repo: string;
+  number: number;
+  method: MergeMethod;
+  busy: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div role="alertdialog" aria-label="Confirm merge" className="space-y-2">
+      <p className="text-[12px] text-text-base">{mergeQuestion(repo, number, method)}</p>
+      <p className="text-[11px] text-text-muted">GitHub refuses the merge if the pull request changed since you opened it.</p>
+      <div className="flex justify-end gap-2">
+        <button className={button} disabled={busy} onClick={onCancel}>
+          Cancel
+        </button>
+        <button className={primary} disabled={busy} onClick={onConfirm}>
+          {busy && <Loader2 size={12} className="animate-spin" />}
+          Confirm merge
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function FilesView({ files, error }: { files: PullFiles | null; error: string | null }) {
+  if (error) return <ErrorLine text={error} />;
+  if (!files) {
+    return (
+      <div className="flex items-center text-[12px] text-text-muted">
+        <Loader2 size={14} className="animate-spin mr-2" />
+        Loading files…
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-3">
+      {files.truncated && (
+        <p className="text-[12px] text-warning">
+          Some files or diffs are not shown, because they are binary or too large. Open the pull request on GitHub to see
+          them.
+        </p>
+      )}
+      {files.files.map((file) => (
+        <FileDiff key={file.filename} file={file} fileCount={files.files.length} />
+      ))}
+    </div>
+  );
+}
+
+/** Diffs larger than this start collapsed, so a big pull request opens quickly. */
+const OPEN_PATCH_LIMIT = 20_000;
+/** Past this many files, every diff starts collapsed. */
+const OPEN_FILE_LIMIT = 30;
+
+/** Whether a file's diff starts open. Pure, for tests. */
+export function startsOpen(file: PullFile, fileCount: number): boolean {
+  return fileCount <= OPEN_FILE_LIMIT && (file.patch?.length ?? 0) <= OPEN_PATCH_LIMIT;
+}
+
+function FileDiff({ file, fileCount }: { file: PullFile; fileCount: number }) {
+  const [open, setOpen] = useState(() => startsOpen(file, fileCount));
+  return (
+    <div className={panel}>
+      <button
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="w-full flex items-center gap-2 px-3 py-2 text-[12px] text-left hover:bg-surface-hover"
+      >
+        {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        <span className="font-mono text-text-base truncate">
+          {file.previousFilename ? `${file.previousFilename} → ${file.filename}` : file.filename}
+        </span>
+        <span className="ml-auto shrink-0 text-success">+{file.additions}</span>
+        <span className="shrink-0 text-danger">−{file.deletions}</span>
+      </button>
+      {open &&
+        (file.patch === null ? (
+          <p className="px-3 py-2 text-[11px] text-text-muted border-t border-border-strong/40">No diff to show for this file.</p>
+        ) : (
+          <pre className="border-t border-border-strong/40 overflow-x-auto custom-scrollbar text-[11px] font-mono leading-[1.5]">
+            {file.patch.split("\n").map((line, i) => (
+              <div key={i} className={`px-3 whitespace-pre ${LINE_CLASS[patchLineKind(line)]}`}>
+                {line || " "}
+              </div>
+            ))}
+          </pre>
+        ))}
+    </div>
+  );
+}

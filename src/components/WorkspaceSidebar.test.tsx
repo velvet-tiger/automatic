@@ -17,6 +17,7 @@ const running = (id: string, project: string, activity: SessionSummary["activity
   running: true,
   activity,
   activitySince: null,
+  backgroundTasks: 0,
 });
 
 const SESSIONS = [
@@ -95,7 +96,11 @@ describe("WorkspaceSidebar scopes in the Sessions view", () => {
     });
   });
 
-  function renderOn(activeTab: string, activeGroupFilter: string | null) {
+  function renderOn(
+    activeTab: string,
+    activeGroupFilter: string | null,
+    open: { projectKey: string; sessionsShown: boolean } | null = null,
+  ) {
     const onTabClick = vi.fn();
     const onFilterByGroup = vi.fn();
     render(
@@ -105,8 +110,9 @@ describe("WorkspaceSidebar scopes in the Sessions view", () => {
         onNavigateToProject={() => {}}
         activeGroupFilter={activeGroupFilter}
         onFilterByGroup={onFilterByGroup}
-        activeProjectKey={null}
+        activeProjectKey={open?.projectKey ?? null}
         sessions={[]}
+        projectSessionsShown={open?.sessionsShown ?? false}
       />,
     );
     return { onTabClick, onFilterByGroup };
@@ -122,6 +128,26 @@ describe("WorkspaceSidebar scopes in the Sessions view", () => {
   it("opens a scope's front page from the front page", async () => {
     const { onTabClick } = renderOn("projects", null);
     fireEvent.click(await screen.findByText("Core"));
+    expect(onTabClick).toHaveBeenLastCalledWith("projects");
+  });
+
+  it("opens All sessions when View All is clicked in a project's Sessions area", async () => {
+    const { onTabClick, onFilterByGroup } = renderOn("projects", null, { projectKey: "key-app", sessionsShown: true });
+    fireEvent.click(await screen.findByText("View All"));
+    expect(onFilterByGroup).toHaveBeenLastCalledWith(null);
+    expect(onTabClick).toHaveBeenLastCalledWith(ALL_SESSIONS_TAB);
+  });
+
+  it("opens the group's Sessions view when a group is picked in a project's Sessions area", async () => {
+    const { onTabClick, onFilterByGroup } = renderOn("projects", null, { projectKey: "key-app", sessionsShown: true });
+    fireEvent.click(await screen.findByText("Core"));
+    expect(onFilterByGroup).toHaveBeenLastCalledWith("Core");
+    expect(onTabClick).toHaveBeenLastCalledWith(ALL_SESSIONS_TAB);
+  });
+
+  it("opens the front page when View All is clicked in a project's Settings", async () => {
+    const { onTabClick } = renderOn("projects", null, { projectKey: "key-app", sessionsShown: false });
+    fireEvent.click(await screen.findByText("View All"));
     expect(onTabClick).toHaveBeenLastCalledWith("projects");
   });
 

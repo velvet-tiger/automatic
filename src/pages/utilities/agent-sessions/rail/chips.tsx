@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { AlertTriangle, BookMarked, Brain, GitBranch, NotebookPen, RotateCw, Settings2 } from "lucide-react";
+import { AlertTriangle, BookMarked, Brain, Gauge, GitBranch, NotebookPen, RotateCw, Settings2 } from "lucide-react";
 import {
   attachedContexts,
   attentionNotices,
@@ -8,6 +8,7 @@ import {
   serversDot,
   type RailChipId,
 } from "../../../../lib/contextRail";
+import { contextPercent, severityOf } from "../../../../lib/agentSessions";
 import type { RailValue } from "./RailContext";
 import { Dot } from "./ui";
 
@@ -44,9 +45,19 @@ export function chipTone(id: RailChipId, rail: RailValue): "plain" | "warn" | "b
     if (items.length === 0) return "plain";
     return items.some((n) => n.severity === "problem") ? "bad" : "warn";
   }
+  if (id === "usage") {
+    const percent = usageContextPercent(rail);
+    const severity = percent === null ? "normal" : severityOf(percent);
+    return severity === "danger" ? "bad" : severity === "warning" ? "warn" : "plain";
+  }
   if (id === "feature" && rail.feature) return "strong";
   if (id === "servers" && rail.servers.status !== "loading" && rail.servers.error !== null) return "bad";
   return "plain";
+}
+
+/** How full the session's context is, 0 to 100, or null when the session has no current reading. */
+function usageContextPercent(rail: RailValue): number | null {
+  return rail.running && rail.usage?.context ? contextPercent(rail.usage.context) : null;
 }
 
 function Count({ children }: { children: ReactNode }) {
@@ -72,6 +83,16 @@ export function ChipContent({ id, rail }: { id: RailChipId; rail: RailValue }) {
           <AlertTriangle size={12} aria-hidden="true" />
           {drift ? "Out of sync" : "Needs attention"}
           {items.length > 1 && <Count>{items.length}</Count>}
+        </>
+      );
+    }
+    case "usage": {
+      const percent = usageContextPercent(rail);
+      return (
+        <>
+          <Gauge size={12} aria-hidden="true" />
+          Usage
+          {percent !== null && <Count>{Math.round(percent)}%</Count>}
         </>
       );
     }

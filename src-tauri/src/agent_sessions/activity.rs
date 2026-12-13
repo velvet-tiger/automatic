@@ -22,7 +22,8 @@ pub enum SessionActivity {
     /// running after the turn ended.
     Working,
     /// No turn or subagent is running. The agent waits for the user's next
-    /// message.
+    /// message, or for a background task such as a shell command to end.
+    /// See [`Activity::background_tasks`].
     Waiting,
 }
 
@@ -71,6 +72,10 @@ pub struct Activity {
     /// Claude and Codex let a subagent run on after the turn that started
     /// it has ended, so the session is still at work.
     subagents: HashSet<String>,
+    /// Open background tasks that are not subagents, such as shell
+    /// commands. They do not change the state: one can run for hours, such
+    /// as a dev server, and the session would never call for the user.
+    background_tasks: usize,
     approvals: HashSet<String>,
     questions: HashSet<String>,
     /// When [`Activity::state`] last changed, as RFC 3339.
@@ -83,6 +88,7 @@ impl Activity {
         Self {
             turn_active: false,
             subagents: HashSet::new(),
+            background_tasks: 0,
             approvals: HashSet::new(),
             questions: HashSet::new(),
             since: now.to_string(),
@@ -107,6 +113,13 @@ impl Activity {
         &self.since
     }
 
+    /// How many background tasks that are not subagents are open. The
+    /// agent starts a turn by itself when one ends, so a Waiting session
+    /// with open tasks is not only waiting for the user.
+    pub fn background_tasks(&self) -> usize {
+        self.background_tasks
+    }
+
     /// Take one event the session emitted at `now`. Returns what the user
     /// should hear about, if the event left the session waiting for them.
     pub fn apply(&mut self, event: &SessionEvent, now: &str) -> Option<Attention> {
@@ -120,6 +133,7 @@ impl Activity {
                     self.subagents.remove(subagent_id);
                 }
             }
+            SessionEvent::BackgroundTasksChanged { count } => self.background_tasks = *count,
             SessionEvent::PermissionRequested { request_id, .. } => {
                 self.approvals.insert(request_id.clone());
             }
@@ -139,10 +153,11 @@ impl Activity {
                 self.turn_active = false;
                 self.approvals.clear();
             }
-            // The CLI's subagents end with it.
+            // The CLI's subagents and background tasks end with it.
             SessionEvent::Exited { .. } => {
                 self.turn_active = false;
                 self.subagents.clear();
+                self.background_tasks = 0;
                 self.approvals.clear();
                 self.questions.clear();
             }
@@ -333,6 +348,33 @@ mod tests {
         assert_eq!(activity.state(), SessionActivity::NeedsApproval);
         activity.apply(&SessionEvent::Exited { code: Some(0), requested: true }, "t4");
         assert_eq!(activity.state(), SessionActivity::Waiting);
+    }
+
+    #[test]
+    fn background_tasks_are_counted_without_changing_the_state() {
+        let mut activity = Activity::new("t0");
+        activity.apply(&SessionEvent::TurnStarted, "t1");
+        activity.apply(&SessionEvent::BackgroundTasksChanged { count: 2 }, "t2");
+        assert_eq!(activity.state(), SessionActivity::Working);
+        assert_eq!(
+            activity.apply(&ended(TurnStop::Completed), "t3"),
+            Some(Attention::TurnFinished),
+            "a background shell can run for hours, so the turn's end still calls for the user"
+        );
+        assert_eq!(activity.state(), SessionActivity::Waiting);
+        assert_eq!(activity.background_tasks(), 2);
+
+        activity.apply(&SessionEvent::BackgroundTasksChanged { count: 0 }, "t4");
+        assert_eq!(activity.background_tasks(), 0);
+        assert_eq!(activity.since(), "t3", "the state did not change");
+    }
+
+    #[test]
+    fn an_exit_clears_the_background_tasks() {
+        let mut activity = Activity::new("t0");
+        activity.apply(&SessionEvent::BackgroundTasksChanged { count: 1 }, "t1");
+        activity.apply(&SessionEvent::Exited { code: Some(0), requested: false }, "t2");
+        assert_eq!(activity.background_tasks(), 0);
     }
 
     #[test]

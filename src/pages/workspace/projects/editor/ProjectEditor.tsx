@@ -233,6 +233,11 @@ interface ProjectEditorProps {
   onShowAgentSessions?: () => void;
   /** Shown at the left of the top bar, such as the Sessions | Settings switcher. */
   topBarAccessory?: ReactNode;
+  /**
+   * Shown in place of the editor body, under the top bar, such as the
+   * Sessions area. The top bar's actions stay. Undefined shows the editor.
+   */
+  areaContent?: ReactNode;
 }
 
 export function ProjectEditor({
@@ -260,6 +265,7 @@ export function ProjectEditor({
   onNavigateToContexts,
   onShowAgentSessions,
   topBarAccessory,
+  areaContent,
 }: ProjectEditorProps) {
   const { userId } = useCurrentUser();
   const { log, update } = useTaskLog();
@@ -3670,6 +3676,8 @@ export function ProjectEditor({
               </div>
             )}
 
+            {/* The editor body stays mounted under `areaContent`, so unsaved edits and the open tab are kept. */}
+            <div className={areaContent === undefined ? "flex flex-1 min-h-0 flex-col" : "hidden"}>
             {/* ── Project title ───────────────────────────────────── */}
             {!isCreating && (
               <div className="flex flex-shrink-0 items-start justify-between gap-4 border-b border-border-strong/35 px-6 pt-4 pb-3">
@@ -4873,6 +4881,8 @@ export function ProjectEditor({
                 ))}
               </div>
             )}
+            </div>
+            {areaContent !== undefined && <div className="flex-1 min-h-0">{areaContent}</div>}
           </div>
         ) : (
           // Loading: SEAM 1 (selectProject) or SEAM 2 (startCreate) will

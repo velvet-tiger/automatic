@@ -23,6 +23,7 @@ const session: SessionSummary = {
   running: true,
   activity: null,
   activitySince: null,
+  backgroundTasks: 0,
 };
 
 const ended: SessionView = {
@@ -105,7 +106,7 @@ describe("Next Step bar", () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
-  it("shows an untouched worktree as a quiet note with a Delete link", async () => {
+  it("shows an untouched worktree as a quiet note with a Delete button", async () => {
     mockInvoke({ agent_session_models: [], agent_session_next_step: { ...unmerged, state: "untouched", aheadOfMain: 0 } });
     const onSend = vi.fn(() => Promise.resolve(true));
     renderPanel(ended, { onSend });

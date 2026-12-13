@@ -946,7 +946,7 @@ export default function Subagents() {
                           Used in {referencingProjects.length} {referencingProjects.length === 1 ? "project" : "projects"}
                         </span>
                       </div>
-                      <ul className="space-y-1.5 max-h-[108px] overflow-y-auto custom-scrollbar">
+                      <ul className="space-y-1.5 max-h-[108px] @[1024px]:max-h-none overflow-y-auto custom-scrollbar">
                         {referencingProjects.map(project => (
                           <li key={project.local_key || project.name} className="flex items-center justify-between gap-3 py-1">
                             <ProjectNameLabel

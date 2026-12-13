@@ -1,13 +1,14 @@
 /**
  * The session's right sidebar: closed by default, opened and closed from
- * the title line, remembered across sessions, and showing the same usage
- * reading as the popover above the message box.
+ * the title line, and remembered across sessions. Usage is a Context Rail
+ * panel. The sidebar shows it only when the session has no rail.
  */
 import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SessionPanel from "./SessionPanel";
 import SessionSidebar from "./SessionSidebar";
+import { mockRail, renderInRail } from "./rail/railFixtures";
 import {
   EMPTY_SESSION,
   type SessionSummary,
@@ -42,21 +43,26 @@ const session: SessionSummary = {
   running: true,
   activity: null,
   activitySince: null,
+  backgroundTasks: 0,
 };
 
 const view: SessionView = { ...EMPTY_SESSION, usage };
 
-function renderPanel() {
+function renderPanel(panelView: SessionView = view, loading = false) {
   const noop = () => {};
-  return render(
+  return render(panelElement(panelView, loading, noop));
+}
+
+function panelElement(panelView: SessionView, loading: boolean, noop: () => void) {
+  return (
     <SessionPanel
       session={session}
       agents={[]}
       projectName="demo"
       projectDirectory={null}
       onOpenProject={noop}
-      view={view}
-      loading={false}
+      view={panelView}
+      loading={loading}
       error={null}
       onSend={() => Promise.resolve(true)}
       onCancel={noop}
@@ -70,7 +76,7 @@ function renderPanel() {
       onRestartTurn={() => undefined}
       onArchive={() => undefined}
       onRename={() => undefined}
-    />,
+    />
   );
 }
 
@@ -104,11 +110,50 @@ describe("SessionPanel right sidebar", () => {
     expect(screen.queryByRole("complementary", { name: "Session details" })).not.toBeInTheDocument();
     expect(localStorage.getItem("automatic.agentSessions.detailsSidebarOpen")).toBe("false");
   });
+
+  const subagent = (status: SubagentEntry["status"]): SubagentEntry => ({
+    kind: "subagent",
+    subagentId: "a1",
+    toolCallId: null,
+    title: "Build plugin core",
+    agentType: "general-purpose",
+    activity: null,
+    report: "",
+    status,
+    startedAtMs: Date.now(),
+    runStartedAtMs: Date.now(),
+    finishedRunsMs: 0,
+    endedAtMs: status === "running" ? null : Date.now(),
+  });
+
+  it("opens for a session with a running subagent once it loads, without saving", () => {
+    const withSubagent: SessionView = { ...view, entries: [subagent("running")] };
+    const noop = () => {};
+    const { rerender } = render(panelElement({ ...view, entries: [] }, true, noop));
+    expect(screen.queryByRole("complementary", { name: "Session details" })).not.toBeInTheDocument();
+
+    rerender(panelElement(withSubagent, false, noop));
+    expect(screen.getByRole("complementary", { name: "Session details" })).toBeInTheDocument();
+    expect(localStorage.getItem("automatic.agentSessions.detailsSidebarOpen")).toBeNull();
+  });
+
+  it("stays closed when no subagent is running", () => {
+    renderPanel({ ...view, entries: [subagent("completed")] });
+    expect(screen.queryByRole("complementary", { name: "Session details" })).not.toBeInTheDocument();
+  });
+
+  it("does not reopen after the user closes it while a subagent runs", () => {
+    const noop = () => {};
+    const { rerender } = render(panelElement({ ...view, entries: [subagent("running")] }, false, noop));
+    fireEvent.click(screen.getByRole("button", { name: "Hide session details" }));
+    rerender(panelElement({ ...view, entries: [subagent("running"), { ...subagent("running"), subagentId: "a2" }] }, false, noop));
+    expect(screen.queryByRole("complementary", { name: "Session details" })).not.toBeInTheDocument();
+  });
 });
 
-describe("SessionSidebar", () => {
+describe("SessionSidebar usage without a rail", () => {
   it("shows the plan, the limits for the selected model, and the context breakdown", () => {
-    render(<SessionSidebar usage={usage} selectedModel="opus" running />);
+    render(<SessionSidebar usage={{ usage, selectedModel: "opus", running: true }} />);
     const sidebar = screen.getByRole("complementary", { name: "Session details" });
     expect(sidebar).toHaveTextContent("Max plan");
     expect(sidebar).toHaveTextContent("Weekly13% used");
@@ -118,32 +163,48 @@ describe("SessionSidebar", () => {
   });
 
   it("says when the agent has not reported usage", () => {
-    render(<SessionSidebar usage={null} selectedModel={null} running />);
+    render(<SessionSidebar usage={{ usage: null, selectedModel: null, running: true }} />);
     expect(screen.getByText("The agent has not reported usage yet.")).toBeInTheDocument();
   });
 
   it("shows no numbers for an ended session", () => {
-    render(<SessionSidebar usage={usage} selectedModel={null} running={false} />);
+    render(<SessionSidebar usage={{ usage, selectedModel: null, running: false }} />);
     expect(screen.getByText("Usage shows while the session runs.")).toBeInTheDocument();
     expect(screen.queryByText("Max plan")).not.toBeInTheDocument();
+  });
+});
+
+describe("SessionSidebar usage with a rail", () => {
+  it("leaves usage to the rail", async () => {
+    await mockRail();
+    renderInRail(<SessionSidebar usage={{ usage, selectedModel: null, running: true }} />);
+    expect(await screen.findByRole("complementary", { name: "Session details" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Usage" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Max plan")).not.toBeInTheDocument();
+  });
+
+  it("shows usage itself when the project cannot be read", async () => {
+    await mockRail({ read_project: () => Promise.reject("no such project") });
+    renderInRail(<SessionSidebar usage={{ usage, selectedModel: null, running: true }} />);
+    expect(await screen.findByRole("region", { name: "Usage" })).toHaveTextContent("Max plan");
   });
 });
 
 describe("SessionSidebar Compact now", () => {
   it("compacts when the session can take it", () => {
     const onCompact = vi.fn();
-    render(<SessionSidebar usage={usage} selectedModel={null} running onCompact={onCompact} />);
+    render(<SessionSidebar usage={{ usage, selectedModel: null, running: true, onCompact }} />);
     fireEvent.click(screen.getByRole("button", { name: "Compact now" }));
     expect(onCompact).toHaveBeenCalledOnce();
   });
 
   it("is disabled without a handler, as during a turn", () => {
-    render(<SessionSidebar usage={usage} selectedModel={null} running />);
+    render(<SessionSidebar usage={{ usage, selectedModel: null, running: true }} />);
     expect(screen.getByRole("button", { name: "Compact now" })).toBeDisabled();
   });
 
   it("is hidden for an ended session", () => {
-    render(<SessionSidebar usage={usage} selectedModel={null} running={false} onCompact={() => {}} />);
+    render(<SessionSidebar usage={{ usage, selectedModel: null, running: false, onCompact: () => {} }} />);
     expect(screen.queryByRole("button", { name: "Compact now" })).not.toBeInTheDocument();
   });
 });
@@ -165,7 +226,7 @@ describe("SessionSidebar subagents", () => {
   };
 
   it("lists the subagents still working, with what each does now", () => {
-    render(<SessionSidebar usage={usage} selectedModel={null} running subagents={[running]} />);
+    render(<SessionSidebar usage={{ usage, selectedModel: null, running: true }} subagents={[running]} />);
     const section = screen.getByRole("region", { name: "Running subagents" });
     expect(section).toHaveTextContent("1 working");
     expect(section).toHaveTextContent("Build plugin core");
@@ -175,13 +236,13 @@ describe("SessionSidebar subagents", () => {
   });
 
   it("hides the section when no subagent works", () => {
-    render(<SessionSidebar usage={usage} selectedModel={null} running subagents={[]} />);
+    render(<SessionSidebar usage={{ usage, selectedModel: null, running: true }} subagents={[]} />);
     expect(screen.queryByRole("region", { name: "Running subagents" })).not.toBeInTheDocument();
   });
 
   it("shows a subagent in the conversation when its row is clicked", () => {
     const onShow = vi.fn();
-    render(<SessionSidebar usage={usage} selectedModel={null} running subagents={[running]} onShowSubagent={onShow} />);
+    render(<SessionSidebar usage={{ usage, selectedModel: null, running: true }} subagents={[running]} onShowSubagent={onShow} />);
     fireEvent.click(screen.getByRole("button", { name: /Build plugin core/ }));
     expect(onShow).toHaveBeenCalledWith("a1");
   });

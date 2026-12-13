@@ -25,6 +25,7 @@ const worker: SessionSummary = {
   running: true,
   activity: "working",
   activitySince: "2026-12-07T00:00:00Z",
+  backgroundTasks: 0,
   orchestratorId: "orch-1",
 };
 

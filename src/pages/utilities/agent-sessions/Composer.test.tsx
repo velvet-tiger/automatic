@@ -1,12 +1,13 @@
 /**
- * The footer pickers of the message box: the Automatic list they open, and
- * the keyboard behaviour that a native select used to provide.
+ * The message box's send rules, and its footer pickers: the Automatic list
+ * they open, and the keyboard behaviour that a native select used to provide.
  */
 import { describe, it, expect, vi } from "vitest";
 import { useState } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { FooterSelect, nextOptionIndex } from "../../../components/FooterSelect";
+import Composer from "./Composer";
 
 type Mode = "ask" | "auto" | "plan";
 
@@ -171,5 +172,29 @@ describe("nextOptionIndex", () => {
   it("returns null for keys that do not move focus, and for an empty list", () => {
     expect(nextOptionIndex("Enter", 0, 3)).toBeNull();
     expect(nextOptionIndex("ArrowDown", 0, 0)).toBeNull();
+  });
+});
+
+describe("Composer", () => {
+  const shot = { path: "/tmp/shot.png", name: "shot.png" };
+
+  it("sends attached files with no text", () => {
+    const onSubmit = vi.fn();
+    render(<Composer value="  " placeholder="Message" onChange={() => {}} onSubmit={onSubmit} canSend attachments={[shot]} />);
+
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(send).toBeEnabled();
+    fireEvent.click(send);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not send with no text and no files", () => {
+    const onSubmit = vi.fn();
+    render(<Composer value="  " placeholder="Message" onChange={() => {}} onSubmit={onSubmit} canSend />);
+
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(send).toBeDisabled();
+    fireEvent.click(send);
+    expect(onSubmit).not.toHaveBeenCalled();
   });
 });

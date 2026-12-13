@@ -7,7 +7,7 @@ import { useAgentSessions } from "../utilities/agent-sessions/AgentSessionsProvi
 import SessionListLayout from "../utilities/agent-sessions/SessionListLayout";
 import AreaSwitcher from "./projects/AreaSwitcher";
 
-/** The heading of the view for `scope`. */
+/** The heading of the view for `scope`. It is for screen readers; the page shows no visible title. */
 function scopeTitle(scope: SessionScope): string {
   if (scope === null) return "All sessions";
   if (scope === UNGROUPED_SCOPE) return "Other Projects sessions";
@@ -52,9 +52,8 @@ export default function AllSessions({ scope, onOpenScopeSettings, onOpenSettings
       </div>
       <div className="flex-1 min-h-0">
         <SessionListLayout>
-          <div className="flex flex-shrink-0 items-center gap-3 border-b border-border-strong/35 px-6 pt-4 pb-3">
-            <h1 className="min-w-0 truncate text-[16px] font-semibold leading-snug text-text-base">{scopeTitle(scope)}</h1>
-          </div>
+          {/* Screen readers only. The page shows no title row. */}
+          <h1 className="sr-only">{scopeTitle(scope)}</h1>
           <div className="flex-1 min-h-0">
             <AgentSessions onOpenSettings={(project, tab) => onOpenSettings(sessionProjectKey(project, projects), tab)} />
           </div>
