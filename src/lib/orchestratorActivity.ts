@@ -252,7 +252,9 @@ function summarise(entries: Decision[]): RunSummary {
  * the entries before it into that run. `runLive` says whether the
  * orchestrator has a live run now: only then is the newest open run live.
  */
-export function groupRuns(decisions: Decision[], runLive: boolean): RunGroup[] {
+export function groupRuns(allDecisions: Decision[], runLive: boolean): RunGroup[] {
+  // A note the user changed by hand is not an action of any run, so it never joins a run's group or count.
+  const decisions = allDecisions.filter((d) => d.tool !== "user_note");
   type Open = { runId: string | null; start: string; end: string | null; closed: boolean; entries: Decision[] };
   const groups: Open[] = [];
   let current: Open | null = null;

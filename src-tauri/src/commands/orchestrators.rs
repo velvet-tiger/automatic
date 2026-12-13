@@ -25,7 +25,7 @@ use crate::orchestrators::repo::Repo;
 use crate::orchestrators::work::Readiness;
 use crate::orchestrators::ledger::{Decision, Ledger, NoteAuthor};
 use crate::orchestrators::record::{Orchestrator, OrchestratorDraft, Policy, Preset, Scope, CUSTOM_PLAYBOOK, DISPATCHER_PLAYBOOK, MERGE_QUEUE_PLAYBOOK, REVIEWER_PLAYBOOK, TRIAGE_PLAYBOOK};
-use crate::orchestrators::tools::{message_text, short_text};
+use crate::orchestrators::tools::{one_line, shown_text};
 use crate::orchestrators::{self, ChangeSink, Hub, Running};
 
 use super::agent_sessions::{self as sessions_cmd, PromptStatus, SessionSummary};
@@ -764,13 +764,26 @@ pub async fn orchestrator_set_note(app: AppHandle, id: String, key: String, text
     let text = user_note_text(&text)?;
     let running = running(&app).await?;
     let now = chrono::Utc::now().to_rfc3339();
-    running.ledgers.update(&id, |l| {
-        l.check_note_write(&key, NoteAuthor::User, true)?;
-        l.set_note(&key, &text, NoteAuthor::User, Some("The user edited it."), &now);
-        l.record_decision(user_note_decision(&key, "The user edited the note.", "noted", &now));
-        Ok(())
-    })?;
+    running.ledgers.update(&id, |l| apply_user_note(l, &key, &text, &now))?;
     notify_changed(&app, &id);
+    Ok(())
+}
+
+/// Set note `key` in `ledger` to `text`, as the user. The key and text must
+/// already be checked. The text it replaces stays in the note's history.
+pub(crate) fn apply_user_note(ledger: &mut Ledger, key: &str, text: &str, now: &str) -> Result<(), String> {
+    ledger.check_note_write(key, NoteAuthor::User, true)?;
+    ledger.set_note(key, text, NoteAuthor::User, Some("The user edited it."), now);
+    ledger.record_decision(user_note_decision(key, "The user edited the note.", "noted", now));
+    Ok(())
+}
+
+/// Remove note `key` from `ledger`, as the user. Errors when there is no such note.
+pub(crate) fn remove_user_note(ledger: &mut Ledger, key: &str, now: &str) -> Result<(), String> {
+    if !ledger.remove_note(key) {
+        return Err(format!("There is no note '{}' to remove. It may have been removed already.", key));
+    }
+    ledger.record_decision(user_note_decision(key, "The user removed the note.", "removed", now));
     Ok(())
 }
 
@@ -780,13 +793,7 @@ pub async fn orchestrator_remove_note(app: AppHandle, id: String, key: String) -
     let key = user_note_key(&key)?;
     let running = running(&app).await?;
     let now = chrono::Utc::now().to_rfc3339();
-    running.ledgers.update(&id, |l| {
-        if !l.remove_note(&key) {
-            return Err(format!("There is no note '{}' to remove. It may have been removed already.", key));
-        }
-        l.record_decision(user_note_decision(&key, "The user removed the note.", "removed", &now));
-        Ok(())
-    })?;
+    running.ledgers.update(&id, |l| remove_user_note(l, &key, &now))?;
     notify_changed(&app, &id);
     Ok(())
 }
@@ -799,15 +806,15 @@ fn notify_changed(app: &AppHandle, id: &str) {
 }
 
 /// A note key from the user, checked as the orchestrator's tools check
-/// theirs: short, and not blank.
+/// theirs: short, on one line, with no hidden characters.
 fn user_note_key(key: &str) -> Result<String, String> {
-    short_text("key", key).map(str::to_string)
+    one_line("key", key).map(str::to_string)
 }
 
 /// Note text from the user, checked as the orchestrator's tools check it:
-/// trimmed, not blank, and within the message limit.
+/// trimmed, not blank, within the message limit, and with no hidden characters.
 fn user_note_text(text: &str) -> Result<String, String> {
-    message_text("text", text).map(str::to_string)
+    shown_text("text", text).map(str::to_string)
 }
 
 /// The decision log entry for a note the user changed.
@@ -838,11 +845,33 @@ mod tests {
     fn a_users_note_is_checked_like_the_orchestrators_note() {
         assert_eq!(user_note_key("  repo  ").unwrap(), "repo");
         assert!(user_note_key("   ").unwrap_err().contains("`key` is required"));
+        assert!(user_note_key("St\u{200B}yle").unwrap_err().contains("must be one line"));
         assert_eq!(user_note_text("  uses pnpm \n").unwrap(), "uses pnpm");
         assert!(user_note_text(" \n ").unwrap_err().contains("`text` is required"));
         assert!(user_note_text(&"x".repeat(50_001)).is_err());
+        assert!(user_note_text("\u{202E}tpircs").unwrap_err().contains("must not hold control, format or separator"));
         let decision = user_note_decision("repo", "The user removed the note.", "removed", "t");
         assert_eq!((decision.tool.as_str(), decision.outcome.as_str()), ("user_note", "removed"));
+    }
+
+    #[test]
+    fn a_users_edit_refuses_a_look_alike_key_and_keeps_the_exact_one() {
+        let mut ledger = Ledger::default();
+        apply_user_note(&mut ledger, "merge-pipeline", "first", "t0").unwrap();
+        let refused = apply_user_note(&mut ledger, "Merge Pipeline", "second", "t1").unwrap_err();
+        assert!(refused.contains("similar key already exists: 'merge-pipeline'"), "{}", refused);
+        apply_user_note(&mut ledger, "merge-pipeline", "third", "t2").unwrap();
+        assert_eq!(ledger.notes.len(), 1);
+        assert_eq!(ledger.notes["merge-pipeline"].text, "third");
+        assert_eq!(ledger.notes["merge-pipeline"].history[0].text, "first");
+    }
+
+    #[test]
+    fn a_users_remove_of_a_missing_note_is_an_error_and_logs_nothing() {
+        let mut ledger = Ledger::default();
+        let err = remove_user_note(&mut ledger, "gone", "t0").unwrap_err();
+        assert!(err.contains("There is no note 'gone'"), "{}", err);
+        assert!(ledger.decisions.is_empty());
     }
 
     fn git(dir: &std::path::Path, args: &[&str]) {

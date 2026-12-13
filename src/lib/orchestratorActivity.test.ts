@@ -144,6 +144,21 @@ describe("activityKind", () => {
   });
 });
 
+describe("groupRuns and user edits", () => {
+  it("keeps a note the user changed out of the open run's entries and action count", () => {
+    const [live] = groupRuns(
+      [
+        d("04:00", "run", "started a run", "run-1"),
+        d("04:01", "user_note", "noted", "merge-pipeline"),
+        d("04:02", "orch_start_session", "started", "s2"),
+      ],
+      true,
+    );
+    expect(live.entries.map((e) => e.tool)).toEqual(["orch_start_session", "run"]);
+    expect(live.summary.actions).toBe(1);
+  });
+});
+
 describe("targetLabel", () => {
   it("names sessions by task ref and title, never by id", () => {
     expect(targetLabel(d("04:00", "orch_merge", "merged", "11111111-aaaa"), work, projectName)).toBe(

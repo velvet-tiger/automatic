@@ -946,9 +946,9 @@ impl Toolbox {
     /// nothing and logs no decision.
     pub fn note(&self, grant: &Grant, params: NoteParams) -> Result<String, String> {
         let scope = self.acting_scope(grant, &params.reason)?;
-        let key = short_text("key", &params.key)?.to_string();
+        let key = one_line("key", &params.key)?.to_string();
         let text = match params.text.as_deref().map(str::trim) {
-            Some(text) if !text.is_empty() => Some(message_text("text", text)?.to_string()),
+            Some(text) if !text.is_empty() => Some(shown_text("text", text)?.to_string()),
             _ => None,
         };
         let now = self.now();
@@ -1029,7 +1029,7 @@ impl Toolbox {
 /// characters) or line or paragraph separator (Zl, Zp): the text goes into
 /// the run's own messages and the user's view, where such a character could
 /// pass as another line or hide what the text says.
-fn one_line<'a>(what: &str, value: &'a str) -> Result<&'a str, String> {
+pub(crate) fn one_line<'a>(what: &str, value: &'a str) -> Result<&'a str, String> {
     let value = short_text(what, value)?;
     if value.chars().any(|c| c.is_control() || is_format_or_separator(c)) {
         return Err(format!("`{}` must be one line, with no control, format or separator characters", what));
@@ -1042,7 +1042,7 @@ fn one_line<'a>(what: &str, value: &'a str) -> Result<&'a str, String> {
 /// any control character other than a line break or tab, and on the
 /// characters [`one_line`] refuses as hidden: the text shows in the
 /// recipient's chat, where such a character could hide what it says.
-fn shown_text<'a>(what: &str, value: &'a str) -> Result<&'a str, String> {
+pub(crate) fn shown_text<'a>(what: &str, value: &'a str) -> Result<&'a str, String> {
     let value = message_text(what, value)?;
     let hidden = |c: char| (c.is_control() && c != '\n' && c != '\t') || is_format_or_separator(c);
     if value.chars().any(hidden) {
@@ -2519,7 +2519,7 @@ pub(crate) mod tests {
         assert!(ledger.decisions.iter().all(|d| d.tool != "orch_note"), "a refused write logs no decision");
         let listed = f.toolbox.ledger(&f.grant).unwrap();
         assert!(listed.contains("Now: 2026-12-12T12:00:00+00:00"), "{}", listed);
-        assert!(listed.contains("- style (by the user): short answers"), "{}", listed);
+        assert!(listed.contains("- style (by the user, updated t0): short answers"), "{}", listed);
     }
 
     #[test]
@@ -2543,6 +2543,44 @@ pub(crate) mod tests {
         assert_eq!(note.history[0].by, NoteAuthor::Orchestrator);
         assert_eq!(ledger.notes.len(), NOTES_CAP);
         assert_eq!(ledger.decisions.last().unwrap().reason, "second");
+    }
+
+    #[test]
+    fn a_look_alike_key_is_refused_and_the_exact_key_still_updates() {
+        let f = fixture(Preset::Triage);
+        let write = |key: &str, text: &str| NoteParams { key: key.into(), text: Some(text.into()), reason: "r".into() };
+        f.toolbox.note(&f.grant, write("merge-pipeline", "first")).unwrap();
+        let refused = f.toolbox.note(&f.grant, write("Merge Pipeline", "second")).unwrap_err();
+        assert!(refused.contains("similar key already exists: 'merge-pipeline'"), "{}", refused);
+        f.toolbox.note(&f.grant, write("merge-pipeline", "third")).unwrap();
+        let ledger = f.ledgers.read(ORCH).unwrap();
+        assert_eq!(ledger.notes.len(), 1);
+        assert_eq!(ledger.notes["merge-pipeline"].text, "third");
+    }
+
+    #[test]
+    fn a_key_or_text_with_hidden_characters_is_refused() {
+        let f = fixture(Preset::Triage);
+        let key_err = f
+            .toolbox
+            .note(&f.grant, NoteParams { key: "St\u{200B}yle".into(), text: Some("v".into()), reason: "r".into() })
+            .unwrap_err();
+        assert!(key_err.contains("must be one line"), "{}", key_err);
+        let text_err = f
+            .toolbox
+            .note(&f.grant, NoteParams { key: "style".into(), text: Some("\u{202E}tpircs".into()), reason: "r".into() })
+            .unwrap_err();
+        assert!(text_err.contains("must not hold control, format or separator"), "{}", text_err);
+        f.toolbox.note(&f.grant, NoteParams { key: "style".into(), text: Some("line one\nline two".into()), reason: "r".into() }).unwrap();
+        assert_eq!(f.ledgers.read(ORCH).unwrap().notes["style"].text, "line one\nline two", "line breaks are kept");
+    }
+
+    #[test]
+    fn the_note_tool_description_tracks_the_cap() {
+        let router = OrchestratorMcp::tool_router();
+        let tool = router.get("orch_note").expect("orch_note is registered");
+        let description = tool.description.as_deref().unwrap_or_default();
+        assert!(description.contains(&NOTES_CAP.to_string()), "{}", description);
     }
 
     #[tokio::test]
