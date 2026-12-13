@@ -1013,4 +1013,81 @@ mod tests {
         );
         assert!(existing.is_err(), "different kind should not match");
     }
+
+    /// An `activity.db` written before the `metadata` column existed must
+    /// still open through the real store code, gain the column, and keep its
+    /// rows. The file is shared with the activity log, so this also checks
+    /// that existing activity rows and the AI-run timestamp stay readable.
+    /// This guards the stores across rusqlite and SQLite upgrades.
+    #[test]
+    fn database_without_metadata_column_opens_and_migrates() {
+        let _home = crate::core::temp_test_home();
+        std::fs::create_dir_all(crate::core::get_automatic_dir().unwrap()).unwrap();
+        {
+            let old = Connection::open(get_db_path().unwrap()).unwrap();
+            old.execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 CREATE TABLE activity (
+                    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project   TEXT    NOT NULL,
+                    event     TEXT    NOT NULL,
+                    label     TEXT    NOT NULL,
+                    detail    TEXT    NOT NULL DEFAULT '',
+                    timestamp TEXT    NOT NULL
+                 );
+                 CREATE INDEX activity_project_ts ON activity (project, timestamp DESC);
+                 CREATE TABLE recommendations (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project     TEXT    NOT NULL,
+                    kind        TEXT    NOT NULL,
+                    title       TEXT    NOT NULL,
+                    body        TEXT    NOT NULL DEFAULT '',
+                    priority    TEXT    NOT NULL DEFAULT 'normal',
+                    status      TEXT    NOT NULL DEFAULT 'pending',
+                    source      TEXT    NOT NULL DEFAULT '',
+                    created_at  TEXT    NOT NULL,
+                    updated_at  TEXT    NOT NULL
+                 );
+                 CREATE TABLE recommendation_meta (
+                    project     TEXT PRIMARY KEY,
+                    last_ai_run TEXT NOT NULL
+                 );
+                 INSERT INTO activity (project, event, label, detail, timestamp)
+                    VALUES ('proj', 'memory_stored', 'Memory stored: k', 'k', '2026-01-01T00:00:00Z');
+                 INSERT INTO recommendations (project, kind, title, created_at, updated_at)
+                    VALUES ('proj', 'skill', 'Old recommendation', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                 INSERT INTO recommendation_meta (project, last_ai_run)
+                    VALUES ('proj', '2026-01-01T00:00:00Z');",
+            )
+            .unwrap();
+        }
+
+        let recs = list_recommendations("proj", ListRecommendationsFilter::default())
+            .expect("old database should open");
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].title, "Old recommendation");
+        assert_eq!(recs[0].metadata, "");
+
+        // The column now exists, so this open takes the "already migrated"
+        // path and the new row can carry metadata.
+        let id = add_recommendation(AddRecommendationParams {
+            project: "proj".into(),
+            kind: "rule".into(),
+            title: "New recommendation".into(),
+            body: String::new(),
+            priority: RecommendationPriority::default(),
+            source: String::new(),
+            metadata: "{\"k\":1}".into(),
+        })
+        .unwrap();
+        assert_eq!(get_recommendation(id).unwrap().metadata, "{\"k\":1}");
+
+        assert_eq!(
+            get_ai_recommendations_timestamp("proj").unwrap().as_deref(),
+            Some("2026-01-01T00:00:00Z")
+        );
+        let activity = crate::activity::get_project_activity("proj", 10).unwrap();
+        assert_eq!(activity.len(), 1);
+        assert_eq!(activity[0].label, "Memory stored: k");
+    }
 }
