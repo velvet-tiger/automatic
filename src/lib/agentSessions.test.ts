@@ -13,6 +13,7 @@ import {
   hasConversation,
   stopConfirmingContextResend,
   applyEvent,
+  engineEventText,
   compactInstructionsRefusal,
   isCompactCommand,
   attentionLabel,
@@ -91,6 +92,51 @@ import {
 function replay(events: SessionEvent[], start: SessionView = EMPTY_SESSION): SessionView {
   return events.reduce(applyEvent, start);
 }
+
+describe("messages from the orchestrator engine and orchestrators", () => {
+  it("keeps Automatic's and an orchestrator's prompts apart from the user's own, and counts them as conversation", () => {
+    const message = { kind: "events" as const, events: [{ kind: "schedule" as const }] };
+    const view = replay([
+      { type: "userPrompt", text: "## New events\n", origin: { kind: "engine", message } },
+      { type: "userPrompt", text: "old", origin: { kind: "engine" } },
+      { type: "userPrompt", text: "Fix the build", origin: { kind: "orchestrator", name: "Dispatcher" } },
+      { type: "userPrompt", text: "Status?" },
+    ]);
+    expect(view.entries).toEqual([
+      { kind: "engine", text: "## New events\n", message },
+      { kind: "engine", text: "old", message: null },
+      { kind: "orchestrator", text: "Fix the build", name: "Dispatcher" },
+      { kind: "user", text: "Status?", attachments: [] },
+    ]);
+    expect(hasConversation(replay([{ type: "userPrompt", text: "go", origin: { kind: "engine" } }]))).toBe(true);
+  });
+
+  it("words each recorded event, and leaves the user's own messages to show as theirs", () => {
+    const label = (e: { sessionId?: string }) => `Task ${e.sessionId}`;
+    const words = (
+      [
+        { kind: "question", sessionId: "w1" },
+        { kind: "approval", sessionId: "w2" },
+        { kind: "turnEnded", sessionId: "w3" },
+        { kind: "ended", sessionId: "w4" },
+        { kind: "enteredReview", sessionId: "w5" },
+        { kind: "enteredMergeQueue", sessionId: "w6" },
+        { kind: "schedule" },
+        { kind: "userMessage", userText: "Use main" },
+      ] as const
+    ).map((e) => engineEventText(e, label));
+    expect(words).toEqual([
+      "Task w1 asked a question",
+      "Task w2 is waiting for you to approve an action",
+      "Task w3 finished a turn",
+      "Task w4 ended",
+      "The work of Task w5 is ready for review",
+      "The work of Task w6 is ready to merge",
+      "The schedule came round",
+      null,
+    ]);
+  });
+});
 
 describe("retry notices", () => {
   it.each([

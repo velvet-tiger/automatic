@@ -18,9 +18,7 @@ import {
 } from "../../../lib/agentSessions";
 import { useAgentSessions } from "./AgentSessionsProvider";
 import { FooterSelect } from "../../../components/FooterSelect";
-import { orchestratorNeeds, orchestratorsForView, plainText, type OrchestratorNeed } from "../../../lib/orchestrators";
 import OrchestratorList from "./OrchestratorList";
-import SessionDot from "./SessionDot";
 import SessionContextMenu from "./SessionContextMenu";
 import SessionStatus from "./SessionStatus";
 import SessionTitleInput from "./SessionTitleInput";
@@ -86,8 +84,10 @@ const CONFIRM_LABEL: Record<SessionAction, string> = {
  * Grouped by status, each heading takes the colour of its rows' dot.
  * The choice is remembered.
  *
- * Orchestrators in view are pinned above the list (OrchestratorList). A
- * session an orchestrator started shows "via <name>" after its agent.
+ * Orchestrators in view are pinned above the list (OrchestratorList). An
+ * orchestrator that waits on the user shows that on its own pinned row, the
+ * one way in: its items never get rows of their own here. A session an
+ * orchestrator started shows "via <name>" after its agent.
  */
 export default function SessionList() {
   const {
@@ -107,9 +107,6 @@ export default function SessionList() {
     orchestratorId,
     creatingOrchestrator,
     orchestratorName,
-    orchestrators,
-    openOrchestrator,
-    orchestratorItem,
   } = useAgentSessions();
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [archivedShown, setArchivedShown] = useState(false);
@@ -133,9 +130,6 @@ export default function SessionList() {
   const listed = visible.filter((s) => !isArchivedSession(s));
   const archived = visible.filter(isArchivedSession);
   const groups = groupSessions(listed);
-  // What orchestrators wait on the user for joins the Needs you group, so
-  // there is one inbox.
-  const needs = orchestratorNeeds(orchestratorsForView(orchestrators, projectFilter, scopeFilter));
 
   const chooseGrouping = (next: SessionGrouping) => {
     setGrouping(next);
@@ -264,29 +258,6 @@ export default function SessionList() {
     </li>
   );
 
-  /** A row for something an orchestrator waits on the user for. It opens the orchestrator on the item. */
-  const needRow = (need: OrchestratorNeed) => {
-    const selected = orchestratorId === need.orchestratorId && orchestratorItem === need.approval.key;
-    return (
-      <li key={`${need.orchestratorId}:${need.approval.key}`} data-orchestrator-need>
-        <button
-          onClick={() => openOrchestrator(need.orchestratorId, need.approval.key)}
-          className={`w-full text-left px-3 py-1.5 rounded-md transition-colors ${
-            selected ? "bg-bg-sidebar" : "hover:bg-bg-sidebar"
-          }`}
-        >
-          <div className="text-[13px] font-medium text-text-base truncate">{plainText(need.approval.summary)}</div>
-          <div className="text-[11px] text-text-muted truncate">
-            <span className="mr-1">
-              <SessionDot state="needsYou" />
-            </span>
-            {need.orchestratorName} · {need.paused ? "orchestrator, paused" : "orchestrator"}
-          </div>
-        </button>
-      </li>
-    );
-  };
-
   const menuSession = menu ? sessions.find((s) => s.id === menu.sessionId) : undefined;
 
   return (
@@ -312,12 +283,6 @@ export default function SessionList() {
           <FooterSelect label="Group by" value={grouping} options={[...SESSION_GROUPINGS]} onChange={chooseGrouping} />
         </div>
       )}
-      {byProject && needs.length > 0 && (
-        <div>
-          <p className={`px-3 mb-1 text-[10px] font-semibold uppercase tracking-wider ${HEADING_TONE.needsYou}`}>Needs you</p>
-          <ul className="space-y-0.5">{needs.map(needRow)}</ul>
-        </div>
-      )}
       {byProject
         ? groupSessionsByProject(listed, projectName).map((group) => (
             <div key={group.project}>
@@ -329,9 +294,8 @@ export default function SessionList() {
           ))
         : SESSION_GROUPS.map(({ key, title }) => {
             const members = groups[key];
-            const extra = key === "needsYou" ? needs : [];
             return (
-              members.length + extra.length > 0 && (
+              members.length > 0 && (
                 <div key={key}>
                   <p
                     className={`px-3 mb-1 text-[10px] font-semibold uppercase tracking-wider ${HEADING_TONE[key]}`}
@@ -339,7 +303,6 @@ export default function SessionList() {
                     {title}
                   </p>
                   <ul className="space-y-0.5">
-                    {extra.map(needRow)}
                     {members.map((s) => row(s, allProjects))}
                   </ul>
                 </div>

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { AlertCircle, BookOpen, Check, Inbox, ListChecks, Pause, Pencil, Play, ScrollText, Trash2, Workflow, X } from "lucide-react";
+import { AlertCircle, BookOpen, ListChecks, Pause, Pencil, Play, ScrollText, Trash2, Workflow } from "lucide-react";
 import { whenLabel, type SessionSummary } from "../../../lib/agentSessions";
 import {
-  actionText,
+  answerItem,
   approveItem,
   deleteOrchestrator,
   dismissApproval,
@@ -20,6 +20,7 @@ import {
 } from "../../../lib/orchestrators";
 import { useAgentSessions } from "./AgentSessionsProvider";
 import NewOrchestrator from "./NewOrchestrator";
+import WaitingOnYou, { itemVersion } from "./WaitingOnYou";
 
 /** Decisions the ledger panel shows, newest first. */
 const SHOWN_DECISIONS = 10;
@@ -41,6 +42,7 @@ const DECISION_LABEL: Record<string, string> = {
   orch_answer: "Answered a question",
   orch_note: "Kept a note",
   orch_escalate: "Asked for you",
+  orch_resolve: "Cleared a question",
   orch_run_checks: "Ran checks",
   orch_merge: "Merged",
   orch_hold: "Put a session on hold",
@@ -62,19 +64,19 @@ export function decisionText(d: Decision): string {
  * One orchestrator: a header with Pause or Resume, Edit and Delete; the
  * live run's conversation, from `runPanel`; and the ledger beside it.
  * With no live run, a message box wakes the orchestrator, which starts a
- * new run. The ledger shows what needs the user (each item can be
- * dismissed), the work it started, its notes and its recent decisions.
+ * new run. What the orchestrator waits on the user for shows right above
+ * the message box (WaitingOnYou), live run or not. The ledger shows the
+ * work it started, its notes and its recent decisions.
  */
 export default function OrchestratorView({
   id,
   runPanel,
 }: {
   id: string;
-  /** The chat pane for the live run, or null while its feed loads. */
-  runPanel: (run: SessionSummary) => ReactNode;
+  /** The chat pane for the live run, or null while its feed loads. `aboveComposer` shows right above its message box. */
+  runPanel: (run: SessionSummary, aboveComposer: ReactNode) => ReactNode;
 }) {
-  const { orchestrators, orchestratorsLoaded, refreshOrchestrators, showNew, projectName, open, orchestratorItem } =
-    useAgentSessions();
+  const { orchestrators, orchestratorsLoaded, refreshOrchestrators, showNew, projectName, open } = useAgentSessions();
   const orchestrator = orchestrators.find((o) => o.id === id) ?? null;
   const [ledger, setLedger] = useState<Ledger | null>(null);
   const [ledgerError, setLedgerError] = useState<string | null>(null);
@@ -82,6 +84,10 @@ export default function OrchestratorView({
   const [notice, setNotice] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // The option picked for each waiting item, by item version. Kept here, not
+  // in the strip, so it lasts while the chat pane moves between the idle
+  // box and a live run, and across ledger reads.
+  const [sentAnswers, setSentAnswers] = useState<Record<string, string>>({});
 
   const refreshLedger = useCallback(async () => {
     try {
@@ -94,6 +100,7 @@ export default function OrchestratorView({
 
   useEffect(() => {
     setLedger(null);
+    setSentAnswers({});
     setEditing(false);
     setConfirmDelete(false);
     void refreshLedger();
@@ -148,6 +155,21 @@ export default function OrchestratorView({
       />
     );
   }
+
+  const waiting = (
+    <WaitingOnYou
+      approvals={ledger?.approvals ?? []}
+      paused={orchestrator.paused}
+      sent={sentAnswers}
+      onChoose={async (approval, option) => {
+        await answerItem(id, approval.key, option);
+        setSentAnswers((current) => ({ ...current, [itemVersion(approval)]: option }));
+      }}
+      onApprove={(key) => act(() => approveItem(id, key))}
+      onDismiss={(key) => act(() => dismissApproval(id, key))}
+      onOpenSession={(sessionId) => void open(sessionId)}
+    />
+  );
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
@@ -207,19 +229,25 @@ export default function OrchestratorView({
       <div className="flex-1 flex min-h-0">
         <div className="flex-1 flex min-w-0">
           {orchestrator.run ? (
-            (runPanel(orchestrator.run) ?? <p className="m-auto text-[13px] text-text-muted">Loading the conversation…</p>)
+            (runPanel(orchestrator.run, waiting) ?? (
+              <div className="m-auto w-full max-w-lg px-6 space-y-3">
+                <p className="text-[13px] text-text-muted">Loading the conversation…</p>
+                {waiting}
+              </div>
+            ))
           ) : (
-            <IdleRun paused={orchestrator.paused} onSend={(text) => sendOrchestratorMessage(id, text)} />
+            <IdleRun
+              paused={orchestrator.paused}
+              aboveComposer={waiting}
+              onSend={(text) => sendOrchestratorMessage(id, text)}
+            />
           )}
         </div>
         <LedgerPanel
           ledger={ledger}
           error={ledgerError}
-          highlight={orchestratorItem}
-          onApprove={(key) => act(() => approveItem(id, key))}
           projectName={projectName}
           onOpenSession={(sessionId) => void open(sessionId)}
-          onDismiss={(key) => act(() => dismissApproval(id, key))}
         />
       </div>
     </div>
@@ -248,8 +276,19 @@ function HeaderButton({ label, danger = false, onClick, children }: {
   );
 }
 
-/** The chat pane while no run is live: a message box that wakes the orchestrator. */
-function IdleRun({ paused, onSend }: { paused: boolean; onSend: (text: string) => Promise<void> }) {
+/**
+ * The chat pane while no run is live: a message box that wakes the
+ * orchestrator, with `aboveComposer` right above it.
+ */
+export function IdleRun({
+  paused,
+  aboveComposer = null,
+  onSend,
+}: {
+  paused: boolean;
+  aboveComposer?: ReactNode;
+  onSend: (text: string) => Promise<void>;
+}) {
   const [text, setText] = useState("");
   const [sent, setSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -275,6 +314,7 @@ function IdleRun({ paused, onSend }: { paused: boolean; onSend: (text: string) =
             ? "Starting a run…"
             : "The orchestrator is watching and wakes when something needs it. Send it a message to wake it now."}
       </p>
+      {aboveComposer}
       {!paused && (
         <>
           <textarea
@@ -300,27 +340,19 @@ function IdleRun({ paused, onSend }: { paused: boolean; onSend: (text: string) =
   );
 }
 
-/** The ledger beside the chat: needs you, work, notes and recent decisions. */
+/** The ledger beside the chat: work, notes and recent decisions. */
 export function LedgerPanel({
   ledger,
   error = null,
-  highlight = null,
   projectName,
   onOpenSession,
-  onDismiss,
-  onApprove,
 }: {
   /** Null while it loads, or when it could not be read. */
   ledger: Ledger | null;
   /** Why the ledger could not be read. */
   error?: string | null;
-  /** Do what an item asks the user to approve. */
-  onApprove?: (key: string) => void;
-  /** The key of the waiting item to pick out, such as one opened from the session list. */
-  highlight?: string | null;
   projectName: (key: string) => string;
   onOpenSession: (sessionId: string) => void;
-  onDismiss: (key: string) => void;
 }) {
   const work = ledger?.work.filter((w) => w.stage !== "ended" && w.stage !== "done") ?? [];
   const notes = Object.entries(ledger?.notes ?? {});
@@ -346,49 +378,6 @@ export function LedgerPanel({
       aria-label="Orchestrator ledger"
       className="w-[280px] shrink-0 border-l border-border-strong/40 bg-bg-input overflow-y-auto custom-scrollbar text-[12px]"
     >
-      <LedgerSection icon={<Inbox size={12} />} title="Needs you" tone="text-warning">
-        {(ledger?.approvals ?? []).length === 0 ? (
-          <Empty>Nothing waits on you.</Empty>
-        ) : (
-          ledger?.approvals.map((a) => (
-            <li
-              key={a.key}
-              data-highlighted={a.key === highlight ? "true" : undefined}
-              ref={(el) => {
-                if (el && a.key === highlight) el.scrollIntoView?.({ block: "nearest" });
-              }}
-              className={`flex items-start gap-1.5 rounded ${a.key === highlight ? "ring-1 ring-warning/60 bg-warning/10 -mx-1 px-1" : ""}`}
-            >
-              <span className="flex-1 min-w-0">
-                <span className="block text-text-base">{plainText(a.summary)}</span>
-                {a.detail && <span className="block text-text-muted">{a.detail}</span>}
-                {a.action && <span className="block font-medium text-text-base">{actionText(a.action)}</span>}
-                <span className="block text-[11px] text-text-muted">{whenLabel(a.since)}</span>
-              </span>
-              {a.action && onApprove && (
-                <button
-                  type="button"
-                  onClick={() => onApprove(a.key)}
-                  aria-label={actionText(a.action)}
-                  title="Approve"
-                  className="p-0.5 rounded text-text-muted hover:text-success hover:bg-bg-sidebar"
-                >
-                  <Check size={12} />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => onDismiss(a.key)}
-                aria-label={`Dismiss: ${a.summary}`}
-                title="Dismiss"
-                className="p-0.5 rounded text-text-muted hover:text-text-base hover:bg-bg-sidebar"
-              >
-                <X size={12} />
-              </button>
-            </li>
-          ))
-        )}
-      </LedgerSection>
       <LedgerSection icon={<ListChecks size={12} />} title="Work">
         {work.length === 0 ? (
           <Empty>No sessions in flight.</Empty>
@@ -436,15 +425,10 @@ export function LedgerPanel({
   );
 }
 
-function LedgerSection({ icon, title, tone = "text-text-muted", children }: {
-  icon: ReactNode;
-  title: string;
-  tone?: string;
-  children: ReactNode;
-}) {
+function LedgerSection({ icon, title, children }: { icon: ReactNode; title: string; children: ReactNode }) {
   return (
     <section aria-label={title} className="px-4 py-3 border-b border-border-strong/30">
-      <h2 className={`flex items-center gap-1.5 mb-2 text-[10px] font-semibold uppercase tracking-wider ${tone}`}>
+      <h2 className="flex items-center gap-1.5 mb-2 text-[10px] font-semibold uppercase tracking-wider text-text-muted">
         <span aria-hidden="true">{icon}</span>
         {title}
       </h2>

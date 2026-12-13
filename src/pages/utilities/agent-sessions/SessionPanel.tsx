@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AlertCircle,
   ArrowDown,
@@ -7,7 +7,6 @@ import {
   CircleHelp,
   CircleSlash,
   CircleX,
-  FileText,
   Folder,
   GitBranch,
   Loader2,
@@ -54,6 +53,8 @@ import {
 } from "../../../lib/agentSessions";
 import { useSessionStartLayers } from "../../../lib/sessionDefaultsSetting";
 import SessionTitleInput from "./SessionTitleInput";
+import EngineMessageCard, { OrchestratorMessageCard, type EngineLinks } from "./EngineMessageCard";
+import UserBubble from "./UserBubble";
 import ModelPicker, { useAgentModels } from "./ModelPicker";
 import { addAttachments, type ComposerAttachment } from "./attachments";
 import Composer, { DropOverlay, FooterLabel } from "./Composer";
@@ -86,6 +87,10 @@ import { ASSISTANT_REPLY_ATTR, SelectionMenu } from "./rail/SelectionMenu";
  * session in a known project shows the Context Rail under its title, and
  * text selected in a reply can be saved as a memory or quoted.
  * Double-clicking the title renames the session.
+ *
+ * An orchestrator's run passes `aboveComposer`, which shows right above the
+ * message box, and `engineLinks`, which name and open the workers that
+ * Automatic's messages to the run are about.
  */
 export default function SessionPanel({
   session,
@@ -108,6 +113,8 @@ export default function SessionPanel({
   onRestartTurn,
   onArchive,
   onRename,
+  aboveComposer = null,
+  engineLinks,
 }: {
   session: SessionSummary;
   /** Every agent CLI and whether it can start, for the agent picker. */
@@ -145,6 +152,10 @@ export default function SessionPanel({
   onArchive: () => void;
   /** Give this session a new name. */
   onRename: (title: string) => void;
+  /** Shown right above the message box, such as what an orchestrator waits on the user for. */
+  aboveComposer?: ReactNode;
+  /** Names and opens the worker sessions that Automatic's messages to a run are about. */
+  engineLinks?: EngineLinks;
 }) {
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
@@ -394,7 +405,7 @@ export default function SessionPanel({
                 item.kind === "subagents" ? (
                   <SubagentGroup key={item.key} subagents={item.subagents} />
                 ) : (
-                  <Entry key={item.key} entry={item.entry} />
+                  <Entry key={item.key} entry={item.entry} engineLinks={engineLinks} />
                 ),
               )}
               {view.permissions.map((permission) => (
@@ -449,6 +460,7 @@ export default function SessionPanel({
         {/* ── Message box ── */}
         <div className="px-6 pb-5 pt-1 shrink-0">
           <div className="max-w-[760px] mx-auto">
+            {aboveComposer}
             {running && view.interruptedTurn && !view.turnActive && (
               <div className="mb-2 flex items-center gap-3 rounded-md border border-border-strong/40 bg-bg-input px-3 py-2 text-[12px] text-text-muted">
                 <span className="flex-1">The agent's last turn stopped when Automatic restarted.</span>
@@ -606,28 +618,14 @@ function WorktreeLabel({ branch, folder }: { branch: string; folder: string }) {
   );
 }
 
-function Entry({ entry }: { entry: TranscriptEntry }) {
+function Entry({ entry, engineLinks }: { entry: TranscriptEntry; engineLinks?: EngineLinks }) {
   switch (entry.kind) {
     case "user":
-      return (
-        <div className="flex flex-col items-end gap-1">
-          {entry.text.trim() !== "" && (
-            <div className="max-w-[80%] rounded-2xl px-4 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words bg-bg-input border border-border-strong text-text-base">
-              {entry.text}
-            </div>
-          )}
-          {entry.attachments.length > 0 && (
-            <ul aria-label="Attached files" className="flex flex-wrap justify-end gap-1.5 max-w-[80%]">
-              {entry.attachments.map((name, i) => (
-                <li key={i} className="flex items-center gap-1 min-w-0 text-[12px] text-text-muted">
-                  <FileText size={12} className="shrink-0" />
-                  <span className="truncate">{name}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      );
+      return <UserBubble text={entry.text} attachments={entry.attachments} />;
+    case "engine":
+      return <EngineMessageCard text={entry.text} message={entry.message} links={engineLinks} />;
+    case "orchestrator":
+      return <OrchestratorMessageCard text={entry.text} name={entry.name} />;
     case "answers":
       return <AnswersEntry entry={entry} />;
     case "assistant":

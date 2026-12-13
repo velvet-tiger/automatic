@@ -66,9 +66,8 @@ const orchestrator = (over: Partial<OrchestratorSummary>): OrchestratorSummary =
 
 /** Shows which pane the provider would show, so a test can see a click land. */
 function Pane() {
-  const { creatingOrchestrator, orchestratorId, orchestratorItem } = useAgentSessions();
-  const shown = creatingOrchestrator ? "new" : (orchestratorId ?? "none");
-  return <p data-testid="pane">{orchestratorItem ? `${shown}/${orchestratorItem}` : shown}</p>;
+  const { creatingOrchestrator, orchestratorId } = useAgentSessions();
+  return <p data-testid="pane">{creatingOrchestrator ? "new" : (orchestratorId ?? "none")}</p>;
 }
 
 function renderList(list: OrchestratorSummary[], project: string | null = null) {
@@ -109,10 +108,12 @@ describe("OrchestratorList", () => {
     await waitFor(() => expect(container.querySelector("[data-via-orchestrator]")?.textContent).toContain("via Question helper"));
   });
 
-  it("says when an orchestrator is paused, and shows no badge then", async () => {
+  it("says when an orchestrator is paused, and still shows what waits on the user, muted", async () => {
     renderList([orchestrator({ paused: true })]);
     expect(await screen.findByText("Paused")).toBeTruthy();
-    expect(screen.queryByLabelText("1 need you")).toBeNull();
+    const badge = screen.getByLabelText("1 need you");
+    expect(badge.className).toContain("text-text-muted");
+    expect(badge.getAttribute("title")).toContain("Resume the orchestrator");
   });
 
   it("opens an orchestrator, or the form for a new one", async () => {
@@ -132,22 +133,28 @@ describe("OrchestratorList", () => {
     expect(screen.queryByText("Question helper")).toBeNull();
   });
 
-  it("puts what an orchestrator waits on in the Needs you group, and opens it there", async () => {
-    const approval = { key: "deploy", summary: "A deploy needs you", detail: null, sessionId: null, since: "t", updatedAt: "t" };
-    const { container } = renderList([orchestrator({ approvals: [approval] })]);
-    const item = await screen.findByText("A deploy needs you");
-    const group = item.closest("div")?.parentElement?.closest("div");
-    expect(group?.querySelector("p")?.textContent).toBe("Needs you");
-    expect(container.querySelectorAll("[data-orchestrator-need]")).toHaveLength(1);
-    fireEvent.click(item);
-    expect(screen.getByTestId("pane").textContent).toBe("orch-1/deploy");
+  it("shows what an orchestrator waits on only on its own row, with no Needs you rows of its own", async () => {
+    const approval = (key: string) => ({ key, summary: `${key} needs you`, detail: null, sessionId: null, since: "t", updatedAt: "t" });
+    const { container } = renderList([orchestrator({ needsYou: 2, approvals: [approval("deploy"), approval("rename")] })]);
+    expect(await screen.findByLabelText("2 need you")).toBeTruthy();
+    expect(screen.queryByText("deploy needs you")).toBeNull();
+    expect(screen.queryByText("rename needs you")).toBeNull();
+    // The worker is working, so the list's only group is Working: the
+    // orchestrator's items add no Needs you group and no rows.
+    const headings = [...container.querySelectorAll("p")]
+      .map((p) => p.textContent)
+      .filter((t) => ["Needs you", "Working", "Waiting", "On hold", "Complete", "Earlier"].includes(t ?? ""));
+    expect(headings).toEqual(["Working"]);
+    fireEvent.click(screen.getByText("Question helper"));
+    expect(screen.getByTestId("pane").textContent).toBe("orch-1");
   });
 
-  it("keeps a paused orchestrator's items in Needs you, marked paused", async () => {
+  it("keeps a paused orchestrator's items out of the session list, counted on its own row", async () => {
     const approval = { key: "deploy", summary: "A deploy needs you", detail: null, sessionId: null, since: "t", updatedAt: "t" };
     renderList([orchestrator({ paused: true, approvals: [approval] })]);
-    expect(await screen.findByText("A deploy needs you")).toBeTruthy();
-    expect(screen.getByText("Question helper · orchestrator, paused", { exact: false })).toBeTruthy();
+    expect(await screen.findByText("Paused")).toBeTruthy();
+    expect(screen.queryByText("A deploy needs you")).toBeNull();
+    expect(screen.getByLabelText("1 need you")).toBeTruthy();
   });
 
   it("closes an orchestrator once it is gone from the list", async () => {

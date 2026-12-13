@@ -99,10 +99,8 @@ export interface AgentSessionsState {
   refreshOrchestrators: () => Promise<void>;
   /** The open orchestrator's id, or null. While one is open, `feed` is its live run's. */
   orchestratorId: string | null;
-  /** Open an orchestrator's view, with the waiting item `itemKey` picked out when given. */
-  openOrchestrator: (id: string, itemKey?: string) => void;
-  /** The waiting item the open orchestrator's view picks out, or null. */
-  orchestratorItem: string | null;
+  /** Open an orchestrator's view. */
+  openOrchestrator: (id: string) => void;
   /** True while the form for a new orchestrator shows. */
   creatingOrchestrator: boolean;
   /** Show the form for a new orchestrator. */
@@ -151,7 +149,6 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
   const [orchestratorsLoaded, setOrchestratorsLoaded] = useState(false);
   const [orchestratorId, setOrchestratorId] = useState<string | null>(null);
   const [creatingOrchestrator, setCreatingOrchestrator] = useState(false);
-  const [orchestratorItem, setOrchestratorItem] = useState<string | null>(null);
   // The listener reads the open session id without re-subscribing.
   const openId = useRef<string | null>(null);
 
@@ -318,9 +315,8 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     setCreatingOrchestrator(false);
   }, []);
 
-  const openOrchestrator = useCallback((id: string, itemKey?: string) => {
+  const openOrchestrator = useCallback((id: string) => {
     setOrchestratorId(id);
-    setOrchestratorItem(itemKey ?? null);
     setCreatingOrchestrator(false);
     setSessionError(null);
   }, []);
@@ -510,7 +506,6 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     refreshOrchestrators,
     orchestratorId,
     openOrchestrator,
-    orchestratorItem,
     creatingOrchestrator,
     showNewOrchestrator,
     orchestratorName: (id) => orchestrators.find((o) => o.id === id)?.name ?? null,

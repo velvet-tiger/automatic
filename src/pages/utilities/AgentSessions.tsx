@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { AlertCircle } from "lucide-react";
 import {
   cancelTurn,
@@ -29,6 +30,7 @@ import NewOrchestrator from "./agent-sessions/NewOrchestrator";
 import NewSession from "./agent-sessions/NewSession";
 import OrchestratorView from "./agent-sessions/OrchestratorView";
 import SessionPanel from "./agent-sessions/SessionPanel";
+import type { EngineLinks } from "./agent-sessions/EngineMessageCard";
 
 /**
  * Agent sessions: chat with the user's own Claude Code or Codex CLI in a
@@ -96,11 +98,19 @@ export default function AgentSessions({
 
   const startLayers = useSessionStartLayers();
 
-  /** The chat pane for `openSession`, whose live feed is `feed`. */
-  const panelFor = (openSession: SessionSummary, feed: SessionFeed) => (
+  // Automatic's messages to an orchestrator run name workers by id; the chat names them by title.
+  const engineLinks: EngineLinks = {
+    title: (id) => sessions.find((s) => s.id === id)?.title ?? null,
+    open: (id) => void open(id),
+  };
+
+  /** The chat pane for `openSession`, whose live feed is `feed`. `aboveComposer` shows right above its message box. */
+  const panelFor = (openSession: SessionSummary, feed: SessionFeed, aboveComposer: ReactNode = null) => (
     <SessionPanel
       key={openSession.id}
       session={openSession}
+      aboveComposer={aboveComposer}
+      engineLinks={engineLinks}
       agents={agents}
       projectName={projectName(openSession.project)}
       projectDirectory={projectDirectory(openSession.project)}
@@ -211,7 +221,9 @@ export default function AgentSessions({
         ) : orchestratorId !== null ? (
           <OrchestratorView
             id={orchestratorId}
-            runPanel={(run) => (feed && feed.sessionId === run.id ? panelFor(run, feed) : null)}
+            runPanel={(run, aboveComposer) =>
+              feed && feed.sessionId === run.id ? panelFor(run, feed, aboveComposer) : null
+            }
           />
         ) : feed && openSession ? (
           panelFor(openSession, feed)

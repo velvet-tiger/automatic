@@ -20,6 +20,86 @@ pub struct AttachedFile {
     pub path: String,
 }
 
+/// Who sent a message the transcript shows as a prompt, when it was not
+/// the user. A prompt with no origin is the user's own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PromptOrigin {
+    /// Automatic's orchestrator engine wrote it to an orchestrator run: the
+    /// run's instructions, or the events it wakes the run with. `message`
+    /// says what it holds, written by the engine itself, so the chat never
+    /// reads the text, which can hold worker data. A restarted turn keeps
+    /// the record of the message it restarts, since it delivers the same
+    /// events. `None` only for a message saved without a record.
+    Engine {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<EngineMessage>,
+    },
+    /// An orchestrator wrote it to a worker: its brief, or a message.
+    #[serde(rename_all = "camelCase")]
+    Orchestrator { name: String },
+}
+
+/// What a message from the orchestrator engine to a run holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineMessage {
+    pub kind: EngineMessageKind,
+    /// The new events it delivers, in order.
+    #[serde(default)]
+    pub events: Vec<EngineEventNote>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EngineMessageKind {
+    /// A run's first message: playbook, ledger and events.
+    Instructions,
+    /// The events that woke a live run.
+    Events,
+}
+
+/// What kind of event an orchestrator hears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EngineEventKind {
+    Question,
+    Approval,
+    TurnEnded,
+    Ended,
+    UserMessage,
+    /// The orchestrator's schedule came round.
+    Schedule,
+    /// A worker's committed work is ready for review.
+    EnteredReview,
+    /// A worker's work is approved and checked, ready to merge.
+    EnteredMergeQueue,
+    /// The user picked one of the options of a waiting item.
+    Answer,
+}
+
+/// One event in an engine message, as the engine recorded it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineEventNote {
+    pub kind: EngineEventKind,
+    /// The worker it is about, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// A short label for that worker's place, such as its project's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// What the user typed in Automatic, for a user message only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_text: Option<String>,
+    /// For an answer: the waiting item's key, and the option the user
+    /// picked, which Automatic checked was one of the item's options.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option: Option<String>,
+}
+
 /// Something that happened in a session, sent to the frontend as the
 /// `event` field of an `agent-session-event`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,11 +113,14 @@ pub enum SessionEvent {
     },
     /// The user sent a message, which the agent took, with the files
     /// attached to it. Transcripts saved before attachments existed have
-    /// none.
+    /// none. `origin` names who sent it when it was not the user; it is
+    /// left out for the user's own messages and in older transcripts.
     UserPrompt {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<AttachedFile>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<PromptOrigin>,
     },
     /// The agent is working on a turn.
     TurnStarted,
@@ -512,15 +595,57 @@ mod tests {
             ),
             (SessionEvent::TurnStarted, json!({ "type": "turnStarted" })),
             (
-                SessionEvent::UserPrompt { text: "hi".into(), attachments: vec![] },
+                SessionEvent::UserPrompt { text: "hi".into(), attachments: vec![], origin: None },
                 json!({ "type": "userPrompt", "text": "hi" }),
             ),
             (
                 SessionEvent::UserPrompt {
                     text: "hi".into(),
                     attachments: vec![AttachedFile { name: "a.png".into(), path: "/x/1-a.png".into() }],
+                    origin: None,
                 },
                 json!({ "type": "userPrompt", "text": "hi", "attachments": [{ "name": "a.png", "path": "/x/1-a.png" }] }),
+            ),
+            (
+                SessionEvent::UserPrompt {
+                    text: "go".into(),
+                    attachments: vec![],
+                    origin: Some(PromptOrigin::Engine {
+                        message: Some(EngineMessage {
+                            kind: EngineMessageKind::Events,
+                            events: vec![
+                                EngineEventNote {
+                                    kind: EngineEventKind::Question,
+                                    session_id: Some("w1".into()),
+                                    label: Some("App".into()),
+                                    user_text: None,
+                                    item_key: None,
+                                    option: None,
+                                },
+                                EngineEventNote {
+                                    kind: EngineEventKind::UserMessage,
+                                    session_id: None,
+                                    label: None,
+                                    user_text: Some("Use main".into()),
+                                    item_key: None,
+                                    option: None,
+                                },
+                            ],
+                        }),
+                    }),
+                },
+                json!({ "type": "userPrompt", "text": "go", "origin": { "kind": "engine", "message": { "kind": "events", "events": [
+                    { "kind": "question", "sessionId": "w1", "label": "App" },
+                    { "kind": "userMessage", "userText": "Use main" },
+                ] } } }),
+            ),
+            (
+                SessionEvent::UserPrompt {
+                    text: "brief".into(),
+                    attachments: vec![],
+                    origin: Some(PromptOrigin::Orchestrator { name: "Dispatcher".into() }),
+                },
+                json!({ "type": "userPrompt", "text": "brief", "origin": { "kind": "orchestrator", "name": "Dispatcher" } }),
             ),
             (
                 SessionEvent::ToolCallUpdate { tool_call_id: "t".into(), status: ToolStatus::Declined, output: "".into() },
@@ -653,9 +778,13 @@ mod tests {
         for (event, expected) in cases {
             assert_eq!(serde_json::to_value(&event).unwrap(), expected);
         }
-        // A prompt saved before attachments existed still loads.
+        // A prompt saved before attachments or origins existed still loads, as the user's.
         let old: SessionEvent = serde_json::from_value(json!({ "type": "userPrompt", "text": "hi" })).unwrap();
-        assert_eq!(old, SessionEvent::UserPrompt { text: "hi".into(), attachments: vec![] });
+        assert_eq!(old, SessionEvent::UserPrompt { text: "hi".into(), attachments: vec![], origin: None });
+        // An engine prompt with no recorded message still loads.
+        let engine: SessionEvent =
+            serde_json::from_value(json!({ "type": "userPrompt", "text": "go", "origin": { "kind": "engine" } })).unwrap();
+        assert_eq!(engine, SessionEvent::UserPrompt { text: "go".into(), attachments: vec![], origin: Some(PromptOrigin::Engine { message: None }) });
         // A restart notice saved before the interrupted turn was kept still loads.
         let old: SessionEvent = serde_json::from_value(json!({ "type": "resumedAfterRestart" })).unwrap();
         assert_eq!(old, SessionEvent::ResumedAfterRestart { interrupted_turn: false });

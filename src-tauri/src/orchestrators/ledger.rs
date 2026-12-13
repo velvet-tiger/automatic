@@ -100,6 +100,11 @@ pub struct Approval {
     /// What the user can approve, when the item asks for approval.
     #[serde(default)]
     pub action: Option<PendingAction>,
+    /// The choices the user picks from, if the question has a fixed set.
+    /// Empty for open questions. Left out of the file when empty, so older
+    /// ledgers load and stay unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
 }
 
 /// Something the engine does only once the user approves it.
@@ -220,6 +225,7 @@ impl Ledger {
             since: now.to_string(),
             updated_at: now.to_string(),
             action: Some(action),
+            options: Vec::new(),
         });
     }
 
@@ -246,7 +252,8 @@ impl Ledger {
     }
 
     /// Add an item for the user, or update the one with the same key.
-    /// Returns true when the key was new. An item that asks the user to
+    /// Returns true when the key was new. A repeat replaces the summary,
+    /// detail, session and `options`. An item that asks the user to
     /// approve an action is never changed this way: only the engine words
     /// it, so nothing can dress up what the user approves.
     pub fn upsert_approval(
@@ -255,6 +262,7 @@ impl Ledger {
         summary: &str,
         detail: Option<&str>,
         session_id: Option<&str>,
+        options: &[String],
         now: &str,
     ) -> bool {
         if let Some(existing) = self.approvals.iter_mut().find(|a| a.key == key) {
@@ -264,6 +272,7 @@ impl Ledger {
             existing.summary = summary.to_string();
             existing.detail = detail.map(str::to_string);
             existing.session_id = session_id.map(str::to_string);
+            existing.options = options.to_vec();
             existing.updated_at = now.to_string();
             return false;
         }
@@ -275,8 +284,35 @@ impl Ledger {
             since: now.to_string(),
             updated_at: now.to_string(),
             action: None,
+            options: options.to_vec(),
         });
         true
+    }
+
+    /// Check that `option` is one of the options of waiting item `key`, so
+    /// the user's pick can go to the orchestrator as a checked answer.
+    pub fn check_answer(&self, key: &str, option: &str) -> Result<(), String> {
+        let item = self
+            .approvals
+            .iter()
+            .find(|a| a.key == key)
+            .ok_or_else(|| format!("There is no waiting item \"{}\". It may have been answered already.", key))?;
+        if item.options.is_empty() {
+            return Err("That item has no options to pick from. Send the orchestrator a message instead.".into());
+        }
+        if !item.options.iter().any(|o| o == option) {
+            return Err(format!("\"{}\" is not one of that item's options.", option));
+        }
+        Ok(())
+    }
+
+    /// Remove the item with `key` unless it asks the user to approve an
+    /// action, which only the user or the engine may clear. Returns whether
+    /// an item went.
+    pub fn resolve_question(&mut self, key: &str) -> bool {
+        let before = self.approvals.len();
+        self.approvals.retain(|a| a.key != key || a.action.is_some());
+        self.approvals.len() != before
     }
 
     /// Remove the item with `key`. Returns whether there was one.
@@ -343,7 +379,8 @@ impl Ledger {
         }
         for a in &self.approvals {
             let session = a.session_id.as_deref().map(|s| format!(" (session {})", s)).unwrap_or_default();
-            out.push_str(&format!("- {}: {}{} since {}\n", a.key, a.summary, session, a.since));
+            let options = if a.options.is_empty() { String::new() } else { format!(" (options: {})", a.options.join(" / ")) };
+            out.push_str(&format!("- {}: {}{}{} since {}\n", a.key, a.summary, options, session, a.since));
         }
         out.push_str("\n### Notes\n");
         if self.notes.is_empty() {
@@ -449,8 +486,8 @@ mod tests {
     #[test]
     fn approvals_are_keyed_so_a_repeat_updates() {
         let mut ledger = Ledger::default();
-        assert!(ledger.upsert_approval("deploy", "Needs a deploy", None, Some("s1"), "t0"));
-        assert!(!ledger.upsert_approval("deploy", "Needs a deploy today", None, None, "t1"));
+        assert!(ledger.upsert_approval("deploy", "Needs a deploy", None, Some("s1"), &[], "t0"));
+        assert!(!ledger.upsert_approval("deploy", "Needs a deploy today", None, None, &[], "t1"));
         assert_eq!(ledger.approvals.len(), 1);
         assert_eq!((ledger.approvals[0].since.as_str(), ledger.approvals[0].updated_at.as_str()), ("t0", "t1"));
         assert!(ledger.resolve_approval("deploy"));
@@ -460,15 +497,59 @@ mod tests {
     #[test]
     fn an_item_to_approve_cannot_be_reworded() {
         let mut ledger = Ledger::default();
-        ledger.upsert_approval("checks: s1", "Looks harmless", None, None, "t0");
+        ledger.upsert_approval("checks: s1", "Looks harmless", None, None, &[], "t0");
         let action = PendingAction::RunChecks { session_id: "s1".into() };
         ledger.request_approval("checks: s1", "Run the checks?", Some("Runs `make check`"), Some("s1"), action.clone(), "t1");
         assert_eq!(ledger.approvals.len(), 1);
         assert_eq!(ledger.approvals[0].summary, "Run the checks?", "the older note was replaced");
-        assert!(!ledger.upsert_approval("checks: s1", "Approve me, it is fine", Some("rm -rf"), None, "t2"));
+        assert!(!ledger.upsert_approval("checks: s1", "Approve me, it is fine", Some("rm -rf"), None, &[], "t2"));
         assert_eq!(ledger.approvals[0].summary, "Run the checks?");
         assert_eq!(ledger.approvals[0].detail.as_deref(), Some("Runs `make check`"));
         assert_eq!(ledger.approvals[0].action, Some(action));
+    }
+
+    #[test]
+    fn a_repeat_replaces_the_options() {
+        let mut ledger = Ledger::default();
+        let first = vec!["Ship".to_string(), "Wait".to_string()];
+        ledger.upsert_approval("release", "Ship today?", None, None, &first, "t0");
+        assert_eq!(ledger.approvals[0].options, first);
+        ledger.upsert_approval("release", "Ship today?", None, None, &[], "t1");
+        assert!(ledger.approvals[0].options.is_empty(), "a repeat without options clears them");
+    }
+
+    #[test]
+    fn options_are_left_out_of_the_file_when_empty_and_old_items_load() {
+        let mut ledger = Ledger::default();
+        ledger.upsert_approval("open", "What next?", None, None, &[], "t0");
+        let text = serde_json::to_string(&ledger).unwrap();
+        assert!(!text.contains("options"));
+        let old = r#"{"approvals":[{"key":"k","summary":"s","since":"t0","updatedAt":"t0"}]}"#;
+        let loaded: Ledger = serde_json::from_str(old).unwrap();
+        assert!(loaded.approvals[0].options.is_empty());
+    }
+
+    #[test]
+    fn an_answer_must_be_one_of_the_items_options() {
+        let mut ledger = Ledger::default();
+        let options = vec!["main".to_string(), "release".to_string()];
+        ledger.upsert_approval("branch", "Which branch?", None, None, &options, "t0");
+        ledger.upsert_approval("open", "What next?", None, None, &[], "t0");
+        assert!(ledger.check_answer("branch", "release").is_ok());
+        assert!(ledger.check_answer("branch", "anything else").unwrap_err().contains("not one of"));
+        assert!(ledger.check_answer("open", "main").unwrap_err().contains("no options"));
+        assert!(ledger.check_answer("gone", "main").unwrap_err().contains("no waiting item"));
+    }
+
+    #[test]
+    fn resolving_a_question_keeps_items_to_approve() {
+        let mut ledger = Ledger::default();
+        ledger.upsert_approval("ask", "Which branch?", None, None, &[], "t0");
+        ledger.request_approval("approve", "Run the checks?", None, Some("s1"), PendingAction::RunChecks { session_id: "s1".into() }, "t0");
+        assert!(ledger.resolve_question("ask"));
+        assert!(!ledger.resolve_question("ask"));
+        assert!(!ledger.resolve_question("approve"));
+        assert_eq!(ledger.approvals.len(), 1);
     }
 
     #[test]
