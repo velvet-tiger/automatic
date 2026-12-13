@@ -2,52 +2,61 @@ import { useState } from "react";
 import { Inbox, X } from "lucide-react";
 import { actionText, plainText, type Approval } from "../../../lib/orchestrators";
 
-/** The message a picked option sends the orchestrator. */
+/**
+ * The message a picked option sends the orchestrator. It is built from the
+ * item's subject and the option only, never from the summary the model
+ * wrote, so it carries nothing the user did not pick. The orchestrator
+ * finds the item by its subject.
+ */
 export function choiceMessage(approval: Approval, option: string): string {
-  return `Re: ${approval.summary.trim()}: ${option}`;
+  return `Answer to "${approval.key}": ${option}`;
 }
 
-/** Identifies one version of an item, so a re-asked question offers its options again. */
-function versionOf(approval: Approval): string {
+/** One version of an item: a re-asked question offers its options again. */
+export function itemVersion(approval: Approval): string {
   return `${approval.key}\u0000${approval.updatedAt}`;
 }
 
 /**
  * What an orchestrator waits on the user for, shown right above the chat's
  * message box. Each item shows its question, with its detail folded away.
- * An item with options offers one button per option: a click sends the
- * orchestrator "Re: <summary>: <option>", and the buttons then show Sent.
- * The orchestrator removes the item once it has acted on the answer. An
- * item with an action, which Automatic words, keeps its Approve button.
- * Dismiss removes an item by hand.
+ * An item with options offers one button per option, and says the exact
+ * message a pick sends. Once sent, the options lock and the sent message
+ * shows. `sent` (item version to sent message) is kept by the caller, so it
+ * lasts while the chat pane changes. The orchestrator removes the item once
+ * it has acted. An item with an action, which Automatic words, keeps its
+ * Approve button. Dismiss removes an item by hand. A paused orchestrator
+ * cannot take an answer, so its options are off.
  */
 export default function WaitingOnYou({
   approvals,
+  paused,
+  sent,
   onChoose,
   onApprove,
   onDismiss,
   onOpenSession,
 }: {
   approvals: Approval[];
-  /** Send the orchestrator `message`. Rejects when it could not be sent. */
-  onChoose: (message: string) => Promise<void>;
+  paused: boolean;
+  /** The message sent for each item version. */
+  sent: Record<string, string>;
+  /** Send `option` for `approval`. Rejects when it could not be sent. */
+  onChoose: (approval: Approval, option: string) => Promise<void>;
   onApprove: (key: string) => void;
   onDismiss: (key: string) => void;
   onOpenSession?: (sessionId: string) => void;
 }) {
-  // The option sent for each item version, and the error of a failed send.
-  const [sent, setSent] = useState<Record<string, string>>({});
   const [sending, setSending] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   if (approvals.length === 0) return null;
 
   const choose = async (approval: Approval, option: string) => {
-    const version = versionOf(approval);
+    const version = itemVersion(approval);
     setSending(version);
     setErrors((current) => ({ ...current, [version]: "" }));
     try {
-      await onChoose(choiceMessage(approval, option));
-      setSent((current) => ({ ...current, [version]: option }));
+      await onChoose(approval, option);
     } catch (e: unknown) {
       setErrors((current) => ({ ...current, [version]: plainText(String(e)) }));
     } finally {
@@ -66,8 +75,8 @@ export default function WaitingOnYou({
       </h2>
       <ul className="max-h-56 overflow-y-auto custom-scrollbar divide-y divide-border-strong/30">
         {approvals.map((a) => {
-          const version = versionOf(a);
-          const picked = sent[version] ?? null;
+          const version = itemVersion(a);
+          const sentMessage = sent[version] ?? null;
           const options = a.options ?? [];
           const sessionId = a.sessionId;
           return (
@@ -112,25 +121,37 @@ export default function WaitingOnYou({
                 </details>
               )}
               {options.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {options.map((option) => (
-                    <button
-                      key={option}
-                      type="button"
-                      onClick={() => void choose(a, option)}
-                      disabled={picked !== null || sending === version}
-                      aria-pressed={picked === option}
-                      className={`px-2.5 py-1 rounded-md border text-[12px] transition-colors disabled:cursor-not-allowed ${
-                        picked === option
-                          ? "border-brand bg-brand/10 text-text-base"
-                          : "border-border-strong/40 bg-bg-input text-text-base hover:bg-bg-sidebar disabled:opacity-50"
-                      }`}
-                    >
-                      {option}
-                    </button>
-                  ))}
-                  {picked !== null && <span className="text-text-muted">Sent</span>}
-                </div>
+                <>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {options.map((option) => {
+                      const message = choiceMessage(a, option);
+                      return (
+                        <button
+                          key={option}
+                          type="button"
+                          onClick={() => void choose(a, option)}
+                          disabled={paused || sentMessage !== null || sending === version}
+                          aria-pressed={sentMessage === message}
+                          title={`Sends: ${message}`}
+                          className={`px-2.5 py-1 rounded-md border text-[12px] transition-colors disabled:cursor-not-allowed ${
+                            sentMessage === message
+                              ? "border-brand bg-brand/10 text-text-base"
+                              : "border-border-strong/40 bg-bg-input text-text-base hover:bg-bg-sidebar disabled:opacity-50"
+                          }`}
+                        >
+                          {option}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[11px] text-text-muted break-words">
+                    {sentMessage !== null
+                      ? `Sent: ${sentMessage}`
+                      : paused
+                        ? "Resume the orchestrator to answer."
+                        : `A pick sends: Answer to "${a.key}": <your pick>`}
+                  </p>
+                </>
               )}
               {errors[version] && (
                 <p role="alert" className="text-danger">

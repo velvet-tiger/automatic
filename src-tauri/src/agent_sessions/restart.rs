@@ -5,7 +5,7 @@
 //! the agent to carry on. Nothing here restarts a turn by itself: the user
 //! chooses to, so a turn that brought the app down cannot loop.
 
-use super::events::{AttachedFile, SessionEvent, TurnStop};
+use super::events::{AttachedFile, PromptOrigin, SessionEvent, TurnStop};
 use super::transcript::SavedEvent;
 
 /// The start of every restart message. A restart of a restart sends the
@@ -16,6 +16,8 @@ const RESTART_LEAD: &str = "Automatic restarted while you were working on my las
 struct TurnState<'a> {
     /// The user's last message.
     prompt: Option<(&'a str, &'a [AttachedFile])>,
+    /// Who sent that message, when it was not the user.
+    origin: Option<&'a PromptOrigin>,
     /// That message's turn is still running, or a retry of it is.
     open: bool,
     /// A resume found the turn open and cut it off. Nothing has moved on since.
@@ -26,11 +28,12 @@ struct TurnState<'a> {
 /// `TurnStarted` of its retry opens it again. A backward scan would stop
 /// at the failed turn and miss the retry.
 fn read_turns(events: &[SavedEvent]) -> TurnState<'_> {
-    let mut state = TurnState { prompt: None, open: false, resumed_open: false };
+    let mut state = TurnState { prompt: None, origin: None, open: false, resumed_open: false };
     for saved in events {
         match &saved.event {
-            SessionEvent::UserPrompt { text, attachments, .. } => {
+            SessionEvent::UserPrompt { text, attachments, origin } => {
                 state.prompt = Some((text.as_str(), attachments.as_slice()));
+                state.origin = origin.as_ref();
                 state.open = true;
                 state.resumed_open = false;
             }
@@ -81,6 +84,18 @@ pub fn restartable_prompt(events: &[SavedEvent]) -> Option<(&str, &[AttachedFile
     let state = read_turns(events);
     if state.resumed_open {
         state.prompt
+    } else {
+        None
+    }
+}
+
+/// Who sent the message [`restartable_prompt`] returns, when it was not
+/// the user, so its restart is shown as theirs too. `None` for the user's
+/// own message, or when there is no turn to restart.
+pub fn restartable_origin(events: &[SavedEvent]) -> Option<PromptOrigin> {
+    let state = read_turns(events);
+    if state.resumed_open && state.prompt.is_some() {
+        state.origin.cloned()
     } else {
         None
     }
@@ -162,6 +177,15 @@ mod tests {
     fn a_turn_cut_off_by_a_restart_can_restart() {
         let events = saved(vec![prompt("two"), SessionEvent::TurnStarted, restarted(true)]);
         assert_eq!(restartable_prompt(&events).map(|(t, _)| t), Some("two"));
+    }
+
+    #[test]
+    fn a_restart_keeps_the_origin_of_the_message_it_restarts() {
+        let origin = PromptOrigin::Orchestrator { name: "Dispatcher".into() };
+        let brief = SessionEvent::UserPrompt { text: "Fix it".into(), attachments: vec![], origin: Some(origin.clone()) };
+        assert_eq!(restartable_origin(&saved(vec![brief, restarted(true)])), Some(origin));
+        assert_eq!(restartable_origin(&saved(vec![prompt("two"), restarted(true)])), None);
+        assert_eq!(restartable_origin(&saved(vec![prompt("two"), ended(), restarted(false)])), None);
     }
 
     #[test]

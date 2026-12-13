@@ -1104,12 +1104,14 @@ pub async fn agent_session_restart_turn(
     }
     let store = TranscriptStore::default_location()?;
     let id = session_id.clone();
-    let (text, handover) = tauri::async_runtime::spawn_blocking(move || {
+    let (text, origin, handover) = tauri::async_runtime::spawn_blocking(move || {
         let events = store.read_events(&id)?;
         let text = restart::restartable_prompt(&events)
             .map(|(text, files)| restart::restart_text(text, files))
             .ok_or_else(|| "There is no stopped turn to restart in this session".to_string())?;
-        Ok::<_, String>((text, pending_handover(&store, &id)?))
+        // A restart of a message from Automatic or an orchestrator is shown as theirs.
+        let origin = restart::restartable_origin(&events);
+        Ok::<_, String>((text, origin, pending_handover(&store, &id)?))
     })
     .await
     .map_err(|e| format!("could not read the session: {}", e))??;
@@ -1117,7 +1119,7 @@ pub async fn agent_session_restart_turn(
     let (reply, taken) = tokio::sync::oneshot::channel();
     let command = match handover {
         Some(context) => SessionCommand::PromptWithContext { text, context, attachments: Vec::new(), reply: Some(reply) },
-        None => SessionCommand::Prompt { text, attachments: Vec::new(), reply: Some(reply), origin: None },
+        None => SessionCommand::Prompt { text, attachments: Vec::new(), reply: Some(reply), origin },
     };
     send_prompt(&sessions, &session_id, command, taken, &[]).await
 }

@@ -108,10 +108,12 @@ describe("OrchestratorList", () => {
     await waitFor(() => expect(container.querySelector("[data-via-orchestrator]")?.textContent).toContain("via Question helper"));
   });
 
-  it("says when an orchestrator is paused, and shows no badge then", async () => {
+  it("says when an orchestrator is paused, and still shows what waits on the user, muted", async () => {
     renderList([orchestrator({ paused: true })]);
     expect(await screen.findByText("Paused")).toBeTruthy();
-    expect(screen.queryByLabelText("1 need you")).toBeNull();
+    const badge = screen.getByLabelText("1 need you");
+    expect(badge.className).toContain("text-text-muted");
+    expect(badge.getAttribute("title")).toContain("Resume the orchestrator");
   });
 
   it("opens an orchestrator, or the form for a new one", async () => {
@@ -137,17 +139,22 @@ describe("OrchestratorList", () => {
     expect(await screen.findByLabelText("2 need you")).toBeTruthy();
     expect(screen.queryByText("deploy needs you")).toBeNull();
     expect(screen.queryByText("rename needs you")).toBeNull();
-    expect(container.querySelectorAll("[data-orchestrator-need]")).toHaveLength(0);
-    expect(screen.queryByText("Needs you")).toBeNull();
+    // The worker is working, so the list's only group is Working: the
+    // orchestrator's items add no Needs you group and no rows.
+    const headings = [...container.querySelectorAll("p")]
+      .map((p) => p.textContent)
+      .filter((t) => ["Needs you", "Working", "Waiting", "On hold", "Complete", "Earlier"].includes(t ?? ""));
+    expect(headings).toEqual(["Working"]);
     fireEvent.click(screen.getByText("Question helper"));
     expect(screen.getByTestId("pane").textContent).toBe("orch-1");
   });
 
-  it("keeps a paused orchestrator's items out of the session list", async () => {
+  it("keeps a paused orchestrator's items out of the session list, counted on its own row", async () => {
     const approval = { key: "deploy", summary: "A deploy needs you", detail: null, sessionId: null, since: "t", updatedAt: "t" };
     renderList([orchestrator({ paused: true, approvals: [approval] })]);
     expect(await screen.findByText("Paused")).toBeTruthy();
     expect(screen.queryByText("A deploy needs you")).toBeNull();
+    expect(screen.getByLabelText("1 need you")).toBeTruthy();
   });
 
   it("closes an orchestrator once it is gone from the list", async () => {

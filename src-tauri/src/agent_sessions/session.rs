@@ -429,11 +429,9 @@ mod tests {
     #[test]
     fn a_taken_prompt_is_recorded_with_its_origin() {
         let step = || Ok(Step { events: Vec::new(), send: Vec::new() });
-        let engine = finish_prompt(step(), "go".into(), &[], None, Some(PromptOrigin::Engine)).unwrap();
-        assert_eq!(
-            engine.events[0],
-            SessionEvent::UserPrompt { text: "go".into(), attachments: vec![], origin: Some(PromptOrigin::Engine) }
-        );
+        let origin = PromptOrigin::Orchestrator { name: "Dispatcher".into() };
+        let engine = finish_prompt(step(), "go".into(), &[], None, Some(origin.clone())).unwrap();
+        assert_eq!(engine.events[0], SessionEvent::UserPrompt { text: "go".into(), attachments: vec![], origin: Some(origin) });
         let user = finish_prompt(step(), "hi".into(), &[], None, None).unwrap();
         assert_eq!(user.events[0], SessionEvent::UserPrompt { text: "hi".into(), attachments: vec![], origin: None });
     }

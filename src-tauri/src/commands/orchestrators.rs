@@ -13,7 +13,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::agent_sessions::activity::SessionActivity;
-use crate::agent_sessions::events::{Answers, OrchestratorAction, PromptOrigin, SessionEvent};
+use crate::agent_sessions::events::{Answers, EngineMessage, OrchestratorAction, PromptOrigin, SessionEvent};
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::registry::SessionRegistry;
 use crate::agent_sessions::session::SessionCommand;
@@ -244,12 +244,12 @@ impl SessionControl for AppControl {
             self.hub().notice(
                 &id,
                 SessionEvent::OrchestratorActed {
-                    orchestrator: start.orchestrator_name,
+                    orchestrator: start.orchestrator_name.clone(),
                     action: OrchestratorAction::Sent,
                     request_id: None,
                 },
             );
-            if let Err(e) = self.prompt(&id, start.prompt, prompt_origin(Recipient::Worker)).await {
+            if let Err(e) = self.prompt(&id, start.prompt, Some(worker_origin(start.orchestrator_name))).await {
                 self.abandon(&id).await;
                 return Err(format!("The session started but did not take its brief, so it was archived: {}", e));
             }
@@ -257,8 +257,8 @@ impl SessionControl for AppControl {
         })
     }
 
-    fn send(&self, session_id: String, text: String) -> Pending<'_, ()> {
-        Box::pin(async move { self.prompt(&session_id, text, prompt_origin(Recipient::Worker)).await })
+    fn send(&self, session_id: String, text: String, from: String) -> Pending<'_, ()> {
+        Box::pin(async move { self.prompt(&session_id, text, Some(worker_origin(from))).await })
     }
 
     fn answer(&self, session_id: &str, request_id: &str, answers: Answers) -> Result<(), String> {
@@ -349,12 +349,12 @@ impl SessionControl for AppControl {
             record.title = Some(orchestrator.name.clone());
             record.orchestrator_run = Some(orchestrator.id.clone());
             sessions_cmd::launch_run(&self.app, &self.sessions(), record, start.access, orchestrator.mcp_servers.clone()).await?;
-            self.prompt(&start.run_id, start.first_message, prompt_origin(Recipient::Run)).await
+            self.prompt(&start.run_id, start.first_message, Some(run_origin(start.first_details))).await
         })
     }
 
-    fn send_to_run(&self, run_id: String, text: String) -> Pending<'_, ()> {
-        Box::pin(async move { self.prompt(&run_id, text, prompt_origin(Recipient::Run)).await })
+    fn send_to_run(&self, run_id: String, text: String, details: EngineMessage) -> Pending<'_, ()> {
+        Box::pin(async move { self.prompt(&run_id, text, Some(run_origin(details))).await })
     }
 
     fn stop_run(&self, run_id: String) -> Pending<'_, ()> {
@@ -362,27 +362,20 @@ impl SessionControl for AppControl {
     }
 }
 
-/// Who a message from the orchestrator engine goes to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Recipient {
-    /// A worker session: the message is the orchestrator's brief or reply,
-    /// which the worker reads as its user's.
-    Worker,
-    /// An orchestrator run: the message is Automatic's own, the run's
-    /// instructions or the events that wake it. The user's typed messages
-    /// reach a run inside those events, or straight from the chat's own
-    /// message box, which records them as the user's.
-    Run,
+/// The origin of a message an orchestrator sends a worker session: its brief
+/// or a message. The worker's chat shows it as the orchestrator's, not the
+/// user's.
+fn worker_origin(orchestrator_name: String) -> PromptOrigin {
+    PromptOrigin::Orchestrator { name: orchestrator_name }
 }
 
-/// The origin the transcript records for a message to `recipient`. Only a
-/// run's messages are marked, so the chat shows them as Automatic's rather
-/// than as the user's.
-fn prompt_origin(recipient: Recipient) -> Option<PromptOrigin> {
-    match recipient {
-        Recipient::Worker => None,
-        Recipient::Run => Some(PromptOrigin::Engine),
-    }
+/// The origin of a message the engine sends an orchestrator run, with what
+/// the engine recorded about it. The chat draws it from `details`, never
+/// from the text, which can hold worker data. The user's own messages reach
+/// a run inside these messages as user events, or straight from the chat's
+/// message box, which records them as the user's.
+fn run_origin(details: EngineMessage) -> PromptOrigin {
+    PromptOrigin::Engine { message: Some(details) }
 }
 
 /// The main checkout of `worktree`, for project folder `project_dir`: the
@@ -755,9 +748,11 @@ mod tests {
     use crate::agent_sessions::choice::ModelChoice;
 
     #[test]
-    fn only_a_runs_messages_are_marked_as_automatics() {
-        assert_eq!(prompt_origin(Recipient::Run), Some(PromptOrigin::Engine));
-        assert_eq!(prompt_origin(Recipient::Worker), None);
+    fn run_and_worker_messages_carry_their_sender() {
+        use crate::agent_sessions::events::EngineMessageKind;
+        let details = EngineMessage { kind: EngineMessageKind::Events, events: vec![] };
+        assert_eq!(run_origin(details.clone()), PromptOrigin::Engine { message: Some(details) });
+        assert_eq!(worker_origin("Dispatcher".into()), PromptOrigin::Orchestrator { name: "Dispatcher".into() });
     }
 
     fn git(dir: &std::path::Path, args: &[&str]) {

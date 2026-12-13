@@ -391,16 +391,49 @@ export function limitBarClass(limit: UsageLimit, now: Date = new Date()): string
   return pace.gap >= 0 ? "bg-success" : "bg-warning";
 }
 
-/** Who sent a prompt that was not the user's. Mirrors `PromptOrigin` in `agent_sessions/events.rs`. */
-export type PromptOrigin = "engine";
+/**
+ * Who sent a prompt that was not the user's. Mirrors `PromptOrigin` in
+ * `agent_sessions/events.rs`. "engine": Automatic's orchestrator engine
+ * wrote it to a run, with what it holds in `message` (missing when not
+ * recorded). "orchestrator": an orchestrator wrote it to a worker.
+ */
+export type PromptOrigin = { kind: "engine"; message?: EngineMessage } | { kind: "orchestrator"; name: string };
+
+/** What kind of event an orchestrator hears. Mirrors `EngineEventKind`. */
+export type EngineEventKind =
+  | "question"
+  | "approval"
+  | "turnEnded"
+  | "ended"
+  | "userMessage"
+  | "schedule"
+  | "enteredReview"
+  | "enteredMergeQueue";
+
+/** One event in an engine message, as the engine recorded it. Mirrors `EngineEventNote`. */
+export interface EngineEventNote {
+  kind: EngineEventKind;
+  /** The worker it is about. */
+  sessionId?: string;
+  /** The worker's project name. */
+  label?: string;
+  /** What the user typed in Automatic, for a user message only. */
+  userText?: string;
+}
+
+/** What a message from the engine to a run holds. Mirrors `EngineMessage`. */
+export interface EngineMessage {
+  /** "instructions": a run's first message. "events": the events that woke a live run. */
+  kind: "instructions" | "events";
+  events: EngineEventNote[];
+}
 
 export type SessionEvent =
   | { type: "started"; agentSessionId: string; model: string | null }
   | { type: "turnStarted" }
   /** `attachments`: the files attached to the message, with the path of
-   * the copy the agent read. Missing when there are none. `origin`:
-   * "engine" when Automatic's orchestrator engine wrote it to a run;
-   * missing for the user's own messages. */
+   * the copy the agent read. Missing when there are none. `origin`: who
+   * sent it, when it was not the user. Missing for the user's own. */
   | { type: "userPrompt"; text: string; attachments?: { name: string; path: string }[]; origin?: PromptOrigin }
   | { type: "messageChunk"; text: string }
   | { type: "thoughtChunk"; text: string }
@@ -1608,7 +1641,7 @@ export function saveDraft(project: string, draft: Draft): void {
 
 /** True once the session has a message, so a new model must read it all. */
 export function hasConversation(view: SessionView): boolean {
-  return view.entries.some((e) => e.kind === "user" || e.kind === "engine");
+  return view.entries.some((e) => e.kind === "user" || e.kind === "engine" || e.kind === "orchestrator");
 }
 
 /**
@@ -1774,8 +1807,12 @@ export type ToolEntryStatus = ToolStatus | "running";
 export type TranscriptEntry =
   | { kind: "user"; text: string; attachments: string[] }
   /** A message Automatic's orchestrator engine sent to a run: its
-   * instructions, or the events that woke it. See `parseEngineMessage`. */
-  | { kind: "engine"; text: string }
+   * instructions, or the events that woke it. `message` is what the engine
+   * recorded about it; null for a message it recorded nothing for. The
+   * chat draws it from `message` only, never from `text`. */
+  | { kind: "engine"; text: string; message: EngineMessage | null }
+  /** A message an orchestrator sent to a worker: its brief, or a message. */
+  | { kind: "orchestrator"; text: string; name: string }
   | { kind: "assistant"; text: string }
   | { kind: "thought"; text: string }
   | { kind: "tool"; toolCallId: string; name: string; title: string; status: ToolEntryStatus; output: string }
@@ -1920,9 +1957,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         interruptedTurn: false,
         entries: [
           ...view.entries,
-          event.origin === "engine"
-            ? { kind: "engine", text: event.text }
-            : { kind: "user", text: event.text, attachments: (event.attachments ?? []).map((a) => a.name) },
+          promptEntry(event),
         ],
       };
     case "turnStarted":
@@ -2439,107 +2474,40 @@ export function whenLabel(iso: string, now: Date = new Date()): string {
 
 // ── Messages from the orchestrator engine ────────────────────────────────────
 
-/**
- * One event in a message the orchestrator engine sent to a run, read from
- * the line `runs.rs` writes for it. `sessionId` names the worker it is
- * about, when it is about one.
- */
-export type EngineEvent =
-  | { kind: "userMessage"; text: string }
-  | { kind: "question" | "approval" | "turnEnded" | "ended" | "review" | "mergeQueue"; sessionId: string }
-  | { kind: "schedule" }
-  | { kind: "other"; text: string };
-
-/** A message the orchestrator engine sent to a run, as the chat shows it. */
-export interface EngineMessage {
-  /** "instructions": a run's first message, with the playbook and ledger.
-   * "events": the events that woke a live run. */
-  kind: "instructions" | "events";
-  /** The message's new events, in order. */
-  events: EngineEvent[];
-}
-
-/** The heading `runs.rs` puts before a message's events. */
-const EVENTS_HEADING = "## New events\n";
-
-/** The start of one event line: "- <RFC 3339 time>: ". */
-const EVENT_START = /^- (\d{4}-\d{2}-\d{2}T[^\s]+): /m;
-
-/** The worker event lines `runs.rs` writes, by kind. */
-const WORKER_EVENTS: [RegExp, "question" | "approval" | "turnEnded" | "ended"][] = [
-  [/^session (\S+) in .+? asked question \S+:/, "question"],
-  [/^session (\S+) in .+? waits for the user to approve an action/, "approval"],
-  [/^session (\S+) in .+? ended a turn\b/, "turnEnded"],
-  [/^session (\S+) in .+? ended$/, "ended"],
-];
-
-/** One event's text, as `render_events` in `runs.rs` writes it after the time. */
-function readEngineEvent(text: string): EngineEvent {
-  const userMessage = /^The user wrote: ([\s\S]*)$/.exec(text);
-  if (userMessage) return { kind: "userMessage", text: userMessage[1] };
-  if (text.trim() === "The schedule came round.") return { kind: "schedule" };
-  const firstLine = text.split("\n", 1)[0].trimEnd();
-  for (const [pattern, kind] of WORKER_EVENTS) {
-    const match = pattern.exec(firstLine);
-    if (match) return { kind, sessionId: match[1] };
+/** The transcript entry for a prompt: the user's own, or one from Automatic or an orchestrator. */
+function promptEntry(event: Extract<SessionEvent, { type: "userPrompt" }>): TranscriptEntry {
+  switch (event.origin?.kind) {
+    case "engine":
+      return { kind: "engine", text: event.text, message: event.origin.message ?? null };
+    case "orchestrator":
+      return { kind: "orchestrator", text: event.text, name: event.origin.name };
+    case undefined:
+      return { kind: "user", text: event.text, attachments: (event.attachments ?? []).map((a) => a.name) };
   }
-  const stage = /^the work of session (\S+) in .+? (is ready for review|is approved and checked, ready to merge)$/.exec(firstLine);
-  if (stage) return { kind: stage[2] === "is ready for review" ? "review" : "mergeQueue", sessionId: stage[1] };
-  return { kind: "other", text };
-}
-
-/** The events listed after the events heading at `at` in `text`. "No new events." gives none. */
-function readEngineEvents(text: string, at: number): EngineEvent[] {
-  if (at < 0) return [];
-  const body = text.slice(at + EVENTS_HEADING.length);
-  const events: EngineEvent[] = [];
-  let rest = body;
-  let start = EVENT_START.exec(rest);
-  while (start) {
-    rest = rest.slice(start.index + start[0].length);
-    const next = EVENT_START.exec(rest);
-    const eventText = (next ? rest.slice(0, next.index) : rest).replace(/\n+$/, "");
-    events.push(readEngineEvent(eventText));
-    start = next;
-  }
-  return events;
 }
 
 /**
- * Read a message the orchestrator engine sent to a run. Pure. A message
- * that starts with the events heading woke a live run; any other is a
- * run's first message, whose events section comes last. Lines it cannot
- * read come back as "other" events with their text.
+ * One recorded event in plain words, such as "Fix the build asked a
+ * question". `label` names its worker. Null for the user's own messages,
+ * which show as theirs.
  */
-export function parseEngineMessage(text: string): EngineMessage {
-  const woke = text.startsWith(EVENTS_HEADING);
-  const at = woke ? 0 : text.lastIndexOf(`\n${EVENTS_HEADING}`) + 1;
-  return { kind: woke ? "events" : "instructions", events: readEngineEvents(text, woke ? 0 : at === 0 ? -1 : at) };
-}
-
-/**
- * One event in plain words, such as "Fix the build asked a question".
- * `label` names a worker session from its id. Null for the user's own
- * messages and for lines that could not be read.
- */
-export function engineEventText(event: EngineEvent, label: (sessionId: string) => string): string | null {
+export function engineEventText(event: EngineEventNote, label: (event: EngineEventNote) => string): string | null {
   switch (event.kind) {
     case "question":
-      return `${label(event.sessionId)} asked a question`;
+      return `${label(event)} asked a question`;
     case "approval":
-      return `${label(event.sessionId)} is waiting for you to approve an action`;
+      return `${label(event)} is waiting for you to approve an action`;
     case "turnEnded":
-      return `${label(event.sessionId)} finished a turn`;
+      return `${label(event)} finished a turn`;
     case "ended":
-      return `${label(event.sessionId)} ended`;
-    case "review":
-      return `The work of ${label(event.sessionId)} is ready for review`;
-    case "mergeQueue":
-      return `The work of ${label(event.sessionId)} is ready to merge`;
+      return `${label(event)} ended`;
+    case "enteredReview":
+      return `The work of ${label(event)} is ready for review`;
+    case "enteredMergeQueue":
+      return `The work of ${label(event)} is ready to merge`;
     case "schedule":
       return "The schedule came round";
     case "userMessage":
-    case "other":
       return null;
   }
 }

@@ -30,7 +30,7 @@ import NewOrchestrator from "./agent-sessions/NewOrchestrator";
 import NewSession from "./agent-sessions/NewSession";
 import OrchestratorView from "./agent-sessions/OrchestratorView";
 import SessionPanel from "./agent-sessions/SessionPanel";
-import { shortSessionId, type EngineLinks } from "./agent-sessions/EngineMessageCard";
+import type { EngineLinks } from "./agent-sessions/EngineMessageCard";
 
 /**
  * Agent sessions: chat with the user's own Claude Code or Codex CLI in a
@@ -100,7 +100,7 @@ export default function AgentSessions({
 
   // Automatic's messages to an orchestrator run name workers by id; the chat names them by title.
   const engineLinks: EngineLinks = {
-    label: (id) => sessions.find((s) => s.id === id)?.title ?? shortSessionId(id),
+    title: (id) => sessions.find((s) => s.id === id)?.title ?? null,
     open: (id) => void open(id),
   };
 

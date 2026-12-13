@@ -19,7 +19,7 @@ import {
 } from "../../../lib/orchestrators";
 import { useAgentSessions } from "./AgentSessionsProvider";
 import NewOrchestrator from "./NewOrchestrator";
-import WaitingOnYou from "./WaitingOnYou";
+import WaitingOnYou, { choiceMessage, itemVersion } from "./WaitingOnYou";
 
 /** Decisions the ledger panel shows, newest first. */
 const SHOWN_DECISIONS = 10;
@@ -83,6 +83,10 @@ export default function OrchestratorView({
   const [notice, setNotice] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // The answer sent for each waiting item, by item version. Kept here, not
+  // in the strip, so it lasts while the chat pane moves between the idle
+  // box and a live run, and across ledger reads.
+  const [sentAnswers, setSentAnswers] = useState<Record<string, string>>({});
 
   const refreshLedger = useCallback(async () => {
     try {
@@ -95,6 +99,7 @@ export default function OrchestratorView({
 
   useEffect(() => {
     setLedger(null);
+    setSentAnswers({});
     setEditing(false);
     setConfirmDelete(false);
     void refreshLedger();
@@ -153,7 +158,13 @@ export default function OrchestratorView({
   const waiting = (
     <WaitingOnYou
       approvals={ledger?.approvals ?? []}
-      onChoose={(message) => sendOrchestratorMessage(id, message)}
+      paused={orchestrator.paused}
+      sent={sentAnswers}
+      onChoose={async (approval, option) => {
+        const message = choiceMessage(approval, option);
+        await sendOrchestratorMessage(id, message);
+        setSentAnswers((current) => ({ ...current, [itemVersion(approval)]: message }));
+      }}
       onApprove={(key) => act(() => approveItem(id, key))}
       onDismiss={(key) => act(() => dismissApproval(id, key))}
       onOpenSession={(sessionId) => void open(sessionId)}
@@ -219,7 +230,10 @@ export default function OrchestratorView({
         <div className="flex-1 flex min-w-0">
           {orchestrator.run ? (
             (runPanel(orchestrator.run, waiting) ?? (
-              <p className="m-auto text-[13px] text-text-muted">Loading the conversation…</p>
+              <div className="m-auto w-full max-w-lg px-6 space-y-3">
+                <p className="text-[13px] text-text-muted">Loading the conversation…</p>
+                {waiting}
+              </div>
             ))
           ) : (
             <IdleRun

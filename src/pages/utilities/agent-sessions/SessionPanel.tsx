@@ -53,7 +53,7 @@ import {
 } from "../../../lib/agentSessions";
 import { useSessionStartLayers } from "../../../lib/sessionDefaultsSetting";
 import SessionTitleInput from "./SessionTitleInput";
-import EngineMessageCard, { type EngineLinks } from "./EngineMessageCard";
+import EngineMessageCard, { OrchestratorMessageCard, type EngineLinks } from "./EngineMessageCard";
 import UserBubble from "./UserBubble";
 import ModelPicker, { useAgentModels } from "./ModelPicker";
 import { addAttachments, type ComposerAttachment } from "./attachments";
@@ -623,7 +623,9 @@ function Entry({ entry, engineLinks }: { entry: TranscriptEntry; engineLinks?: E
     case "user":
       return <UserBubble text={entry.text} attachments={entry.attachments} />;
     case "engine":
-      return <EngineMessageCard text={entry.text} links={engineLinks} />;
+      return <EngineMessageCard text={entry.text} message={entry.message} links={engineLinks} />;
+    case "orchestrator":
+      return <OrchestratorMessageCard text={entry.text} name={entry.name} />;
     case "answers":
       return <AnswersEntry entry={entry} />;
     case "assistant":

@@ -196,12 +196,7 @@ When a question arrives:\n\
 1. Read the worker with orch_read_session to see what it is doing and what it asked.\n\
 2. If the answer follows from the task, the code or an earlier decision, answer it with orch_answer.\n\
 3. If the question needs the user's judgement (scope, product choices, anything risky or destructive), \
-call orch_escalate. Do not guess.\n\
-\n\
-When you call orch_escalate, write the summary as the question the user must answer. \
-If the answer is one of a fixed set of choices, pass them as options. \
-Once you have acted on the user's answer, call orch_resolve with the same subject. \
-Never escalate again to mark something resolved.\n\
+call orch_escalate with a short summary. Do not guess.\n\
 \n\
 Keep facts you will need later with orch_note. Give every action a short reason.";
 
@@ -221,11 +216,6 @@ reaches the main checkout only through review and merge. Tell it to commit its w
 instructions say so.\n\
 5. If a task is unclear, or a limit stops you, call orch_escalate. Do not guess.\n\
 \n\
-When you call orch_escalate, write the summary as the question the user must answer. \
-If the answer is one of a fixed set of choices, pass them as options. \
-Once you have acted on the user's answer, call orch_resolve with the same subject. \
-Never escalate again to mark something resolved.\n\
-\n\
 Keep what you learn about the task manager with orch_note. Give every action a short reason.";
 
 /// The playbook text a Reviewer orchestrator starts with.
@@ -242,13 +232,7 @@ a review worker.\n\
 checks without asking.\n\
 \n\
 Automatic reads the review worker's verdict. Approved work with passing checks moves to the merge queue. \
-If changes are requested, Automatic sends the findings to the author. Escalate anything you cannot judge \
-with orch_escalate.\n\
-\n\
-When you call orch_escalate, write the summary as the question the user must answer. \
-If the answer is one of a fixed set of choices, pass them as options. \
-Once you have acted on the user's answer, call orch_resolve with the same subject. \
-Never escalate again to mark something resolved.";
+If changes are requested, Automatic sends the findings to the author. Escalate anything you cannot judge.";
 
 /// The playbook text a Merge queue orchestrator starts with.
 pub const MERGE_QUEUE_PLAYBOOK: &str = "\
