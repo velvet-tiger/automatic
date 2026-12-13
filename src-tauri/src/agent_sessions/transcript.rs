@@ -144,9 +144,7 @@ impl TranscriptStore {
         let path = self.file(&record.id, "json")?;
         fs::create_dir_all(&self.dir).map_err(|e| format!("Could not create {}: {}", self.dir.display(), e))?;
         let text = serde_json::to_string_pretty(record).map_err(|e| format!("Could not encode the record: {}", e))?;
-        let tmp = crate::core::unique_temp_path(&path);
-        fs::write(&tmp, text).map_err(|e| format!("Could not write {}: {}", tmp.display(), e))?;
-        fs::rename(&tmp, &path).map_err(|e| format!("Could not save {}: {}", path.display(), e))
+        crate::core::replace_via_temp(&path, &text)
     }
 
     pub fn load_record(&self, id: &str) -> Result<SessionRecord, String> {

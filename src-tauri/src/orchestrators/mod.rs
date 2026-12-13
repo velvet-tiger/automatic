@@ -91,8 +91,11 @@ pub fn run_launch_spec(
     // Made only inside an orchestrator folder that exists, so a run never
     // brings back a deleted orchestrator.
     record::ensure_child_folder(folder)?;
-    if !folder.is_dir() {
-        std::fs::create_dir(folder).map_err(|e| format!("Could not create {}: {}", folder.display(), e))?;
+    // Two runs can reach this at once. The folder the other one made is fine.
+    match std::fs::create_dir(folder) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && folder.is_dir() => {}
+        Err(e) => return Err(format!("Could not create {}: {}", folder.display(), e)),
     }
     let settings = crate::agent_sessions::trust::scan_repo_settings(folder);
     if !settings.is_empty() {

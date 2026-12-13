@@ -596,6 +596,17 @@ pub struct TrustStore {
     path: PathBuf,
 }
 
+/// Held across every load, change and save of a trusted folder list, so two
+/// changes at once cannot each save a list without the other's entry. One
+/// lock for every list: changes are rare, and the app keeps one list.
+static CHANGES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_changes() -> std::sync::MutexGuard<'static, ()> {
+    // A panic while holding it left no half-written file (saves go through a
+    // temp file), so the lock is still safe to use.
+    CHANGES.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 impl TrustStore {
     pub fn at(path: PathBuf) -> Self {
         Self { path }
@@ -628,9 +639,7 @@ impl TrustStore {
             .ok_or_else(|| format!("{} has no parent folder", self.path.display()))?;
         fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {}", parent.display(), e))?;
         let text = serde_json::to_string_pretty(folders).map_err(|e| format!("Could not encode the list: {}", e))?;
-        let tmp = crate::core::unique_temp_path(&self.path);
-        fs::write(&tmp, text).map_err(|e| format!("Could not write {}: {}", tmp.display(), e))?;
-        fs::rename(&tmp, &self.path).map_err(|e| format!("Could not save {}: {}", self.path.display(), e))
+        crate::core::replace_via_temp(&self.path, &text)
     }
 
     /// Trust `folder`, if its settings still match `fingerprint`, the
@@ -641,6 +650,7 @@ impl TrustStore {
         if settings_fingerprint(&folder) != fingerprint {
             return Err("The folder's agent settings changed while you were reviewing them. Review them again.".into());
         }
+        let _changing = lock_changes();
         let current = self.load()?;
         if current.contains(&folder) {
             return Ok(());
@@ -656,6 +666,7 @@ impl TrustStore {
     pub fn trust_matching_worktree(&self, parent: &Path, worktree: &Path) -> Result<bool, String> {
         let parent = canonical(parent)?;
         let worktree = canonical(worktree)?;
+        let _changing = lock_changes();
         let current = self.load()?;
         if current.contains(&worktree) {
             return Ok(true);
@@ -826,6 +837,23 @@ mod tests {
 
         let other = tempfile::tempdir().unwrap();
         assert!(!store.is_trusted(other.path()).unwrap());
+    }
+
+    #[test]
+    fn trusting_many_folders_at_once_keeps_every_one() {
+        let data = tempfile::tempdir().unwrap();
+        let store = TrustStore::at(data.path().join("trusted-folders.json"));
+        let projects: Vec<_> = (0..16).map(|_| tempfile::tempdir().unwrap()).collect();
+        std::thread::scope(|scope| {
+            for project in &projects {
+                let store = &store;
+                scope.spawn(move || store.trust(project.path(), &settings_fingerprint(project.path())).unwrap());
+            }
+        });
+        for project in &projects {
+            assert!(store.is_trusted(project.path()).unwrap());
+        }
+        assert_eq!(store.load().unwrap().folders.len(), projects.len());
     }
 
     #[test]

@@ -22,6 +22,23 @@ pub fn unique_temp_path(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{}.{}.tmp", name, uuid::Uuid::new_v4().simple()))
 }
 
+/// Replace `path` with `text` through a [`unique_temp_path`] and a rename,
+/// so a reader sees the old file or the new one, never a part. The folder
+/// must already exist. On failure the temp file is removed, so a failed
+/// write leaves nothing behind.
+pub fn replace_via_temp(path: &Path, text: &str) -> Result<(), String> {
+    let tmp = unique_temp_path(path);
+    let written = fs::write(&tmp, text)
+        .map_err(|e| format!("Could not write {}: {}", tmp.display(), e))
+        .and_then(|()| fs::rename(&tmp, path).map_err(|e| format!("Could not save {}: {}", path.display(), e)));
+    if written.is_err() {
+        // The temp file may not exist (the write itself failed). Either way
+        // the original error is the one to report.
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
 /// The canonical path of the running Automatic binary. Unlike
 /// [`super::automatic_binary_path`], it never swaps in a CLI symlink, which
 /// can point at another, older install: a child that must run this very
@@ -43,6 +60,28 @@ mod write_helper_tests {
         assert_ne!(a, b);
         assert_eq!(a.parent(), path.parent());
         assert!(a.file_name().unwrap().to_string_lossy().starts_with(".record.json."));
+    }
+
+    #[test]
+    fn a_replace_writes_the_file_and_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("record.json");
+        replace_via_temp(&path, "one").unwrap();
+        replace_via_temp(&path, "two").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "two");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "only the file itself");
+    }
+
+    #[test]
+    fn a_failed_replace_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // A non-empty folder in the way makes the rename fail after the temp file is written.
+        let path = dir.path().join("record.json");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("inside"), "x").unwrap();
+        assert!(replace_via_temp(&path, "text").is_err());
+        let names: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("record.json")]);
     }
 
     #[test]
