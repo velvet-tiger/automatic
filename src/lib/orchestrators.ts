@@ -120,13 +120,38 @@ export interface Decision {
   outcome: string;
 }
 
+/** Who wrote a note: a run of the orchestrator, or the user. */
+export type NoteAuthor = "orchestrator" | "user";
+
+/** An earlier text of a note, kept so the reader can see how it changed. */
+export interface NoteVersion {
+  text: string;
+  /** RFC 3339: when this text was set. */
+  at: string;
+  by: NoteAuthor;
+  reason?: string | null;
+}
+
+/** A fact kept in the ledger under a key. */
+export interface Note {
+  text: string;
+  /** RFC 3339: when the text was set. */
+  at: string;
+  by: NoteAuthor;
+  /** Why the text was set, when the writer gave a reason. */
+  reason?: string | null;
+  /** Earlier texts, newest first. Missing when the note never changed. */
+  history?: NoteVersion[];
+}
+
 /** An orchestrator's state, written by Automatic. */
 export interface Ledger {
   work: WorkItem[];
   approvals: Approval[];
   /** Oldest first. */
   decisions: Decision[];
-  notes: Record<string, { text: string; at: string }>;
+  /** By key. */
+  notes: Record<string, Note>;
 }
 
 export interface PresetDefaults {
@@ -192,6 +217,16 @@ export function approveItem(id: string, key: string): Promise<string> {
 /** Remove an item from the orchestrator's Needs you list. */
 export function dismissApproval(id: string, key: string): Promise<void> {
   return invoke<void>("orchestrator_dismiss", { id, key });
+}
+
+/** Set note `key` to `text`, as the user. The text it replaces stays in the note's history. */
+export function setOrchestratorNote(id: string, key: string, text: string): Promise<void> {
+  return invoke<void>("orchestrator_set_note", { id, key, text });
+}
+
+/** Remove note `key`, as the user. */
+export function removeOrchestratorNote(id: string, key: string): Promise<void> {
+  return invoke<void>("orchestrator_remove_note", { id, key });
 }
 
 /** The pinned row's one line, such as "3 working, 1 needs you". */
@@ -289,9 +324,13 @@ const RULE_WORDS: Record<string, string> = {
  * commit hashes and file paths are left out.
  */
 export function plainText(text: string): string {
-  const refused = /^refused by (\S+)$/.exec(text.trim());
+  // Format characters (bidi overrides, zero-width marks) are dropped, and
+  // line breaks and other control characters become spaces, so stored text
+  // cannot pass for other text or start a line of its own.
+  const shown = text.replace(/\p{Cf}/gu, "").replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ");
+  const refused = /^refused by (\S+)$/.exec(shown.trim());
   if (refused) return `Refused: ${RULE_WORDS[refused[1]] ?? "a rule stopped it"}`;
-  return text
+  return shown
     .replace(/Refused by policy rule `([^`]+)`:/g, (_, rule: string) => `Refused (${RULE_WORDS[rule] ?? "a rule stopped it"}):`)
     .replace(/\b[0-9a-f]{7,64}\b/g, "")
     .replace(/(^|\s)(\/[^\s]+)+/g, "$1")

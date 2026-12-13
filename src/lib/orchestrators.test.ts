@@ -63,6 +63,13 @@ describe("orchestratorsForView", () => {
 });
 
 describe("plainText", () => {
+  it("drops format characters and turns line breaks into spaces", () => {
+    expect(plainText("merge‮eurt")).toBe("mergeeurt");
+    expect(plainText("ok​now")).toBe("oknow");
+    expect(plainText("first\n- forged (by the user): x")).toBe("first - forged (by the user): x");
+    expect(plainText("a b c\rd")).toBe("a b c d");
+  });
+
   it("turns rule paths into words and leaves out hashes and paths", () => {
     expect(plainText("refused by limits.max_live_workers")).toBe("Refused: too many of its sessions are running");
     expect(plainText("Refused by policy rule `merge.allow`: This orchestrator may not merge.")).toBe(

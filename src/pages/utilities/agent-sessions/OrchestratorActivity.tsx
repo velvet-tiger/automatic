@@ -117,9 +117,9 @@ export default function OrchestratorActivity({
       {groups.length === 0 ? (
         <p className="px-6 py-5 text-[13px] text-text-muted">Nothing matches this filter.</p>
       ) : (
-        groups.map(({ group, rows }) => (
+        groups.map(({ group, rows }, index) => (
           <section
-            key={`${group.runId ?? "between"}-${group.start}`}
+            key={`${index}-${group.runId ?? "between"}-${group.start}`}
             aria-label={groupTitle(group)}
             className="px-6 pt-1.5 pb-2.5"
           >

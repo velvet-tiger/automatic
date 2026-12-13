@@ -53,7 +53,7 @@ const ledger: Ledger = {
     { at: "2026-12-12T10:00:00Z", tool: "orch_note", target: "db", reason: "first", outcome: "noted" },
     { at: "2026-12-12T11:00:00Z", tool: "orch_answer", target: "s1 r1", reason: "the repo uses Postgres", outcome: "answered" },
   ],
-  notes: { db: { text: "Postgres everywhere", at: "2026-12-12T10:00:00Z" } },
+  notes: { db: { text: "Postgres everywhere", at: "2026-12-12T10:00:00Z", by: "orchestrator" } },
 };
 
 function summary(id: string, name: string): OrchestratorSummary {

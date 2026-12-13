@@ -1,6 +1,5 @@
 import { describe, it, expect } from "vitest";
 import {
-  DECISIONS_CAP,
   actionLabel,
   activityKind,
   clockLabel,
@@ -8,8 +7,6 @@ import {
   foldRepeats,
   groupRuns,
   isLiveWork,
-  noteChangeText,
-  noteChanges,
   noteMatches,
   outcomeText,
   noteTitle,
@@ -93,14 +90,6 @@ describe("outcomeText", () => {
   });
 });
 
-describe("noteChangeText", () => {
-  it("counts changes, and says when older ones may be gone", () => {
-    expect(noteChangeText(0, 10)).toBeNull();
-    expect(noteChangeText(1, 10)).toBe("Changed 1 time");
-    expect(noteChangeText(3, DECISIONS_CAP)).toBe("Changed 3 times in the last 100 actions");
-  });
-});
-
 describe("noteMatches", () => {
   it("matches the title or the text, ignoring case", () => {
     expect(noteMatches("vel-658-decision", "text", "VEL-658")).toBe(true);
@@ -123,19 +112,6 @@ describe("noteTitle", () => {
   });
 });
 
-describe("noteChanges", () => {
-  it("lists the note's own changes, newest first", () => {
-    const decisions = [
-      d("04:00", "orch_note", "noted", "plan", "first"),
-      d("04:01", "orch_note", "noted", "other", "elsewhere"),
-      d("04:02", "orch_merge", "merged", "plan"),
-      d("04:03", "orch_note", "removed", "plan", "second"),
-    ];
-    expect(noteChanges(decisions, "plan").map((c) => c.reason)).toEqual(["second", "first"]);
-    expect(noteChanges(decisions, "missing")).toEqual([]);
-  });
-});
-
 describe("activityKind", () => {
   it("sorts decisions by what they mean to the user", () => {
     expect(activityKind(d("04:00", "orch_merge", "refused by merge.when.checks"))).toBe("refused");
@@ -150,6 +126,8 @@ describe("activityKind", () => {
     expect(activityKind(d("04:00", "orch_run_checks", "failed: no command"))).toBe("failed");
     expect(activityKind(d("04:00", "orch_start_session", "failed: no worktree"))).toBe("failed");
     expect(activityKind(d("04:00", "orch_note", "noted"))).toBe("note");
+    expect(activityKind(d("04:00", "user_note", "noted"))).toBe("note");
+    expect(activityKind(d("04:00", "user_note", "removed"))).toBe("note");
     expect(activityKind(d("04:00", "orch_send", "sent"))).toBe("other");
     expect(activityKind(d("04:00", "run", "started a run", "run-1"))).toBe("routine");
     expect(activityKind(d("04:00", "run", "ended the run; the next event starts a fresh one", "run-1"))).toBe("routine");
@@ -163,6 +141,62 @@ describe("activityKind", () => {
     expect(activityKind(d("04:00", "engine", "set aside: the work changed during the review", "s1"))).toBe("asked");
     expect(activityKind(d("04:00", "engine", "not recorded: the work is no longer ready", "s1"))).toBe("asked");
     expect(activityKind(d("04:00", "engine", "ignored: Automatic did not start this review for that work", "s1"))).toBe("other");
+  });
+});
+
+describe("groupRuns and user edits", () => {
+  it("shows a note the user changed in a between-runs group, outside the open run's entries and count", () => {
+    const [between, live] = groupRuns(
+      [
+        d("04:00", "run", "started a run", "run-1"),
+        d("04:01", "user_note", "noted", "merge-pipeline"),
+        d("04:02", "orch_start_session", "started", "s2"),
+      ],
+      true,
+    );
+    expect(between.runId).toBeNull();
+    expect(between.entries.map((e) => e.tool)).toEqual(["user_note"]);
+    expect(between.summary.actions).toBe(1);
+    expect(live.runId).toBe("run-1");
+    expect(live.live).toBe(true);
+    expect(live.entries.map((e) => e.tool)).toEqual(["orch_start_session", "run"]);
+    expect(live.summary.actions).toBe(1);
+  });
+
+  it("puts consecutive note edits in one between-runs group", () => {
+    const groups = groupRuns(
+      [
+        d("04:00", "user_note", "noted", "a"),
+        d("04:01", "user_note", "removed", "b"),
+        d("04:05", "run", "started a run", "run-1"),
+      ],
+      false,
+    );
+    const [run, between] = groups;
+    expect(run.runId).toBe("run-1");
+    expect(between.runId).toBeNull();
+    expect(between.entries.map((e) => e.target)).toEqual(["b", "a"]);
+    expect(between.start).toBe("2026-12-13T04:00:00Z");
+    expect(between.end).toBe("2026-12-13T04:01:00Z");
+    expect(between.summary.actions).toBe(2);
+  });
+
+  it("starts a new between-runs group when a run action comes between two edits", () => {
+    const groups = groupRuns(
+      [
+        d("04:00", "run", "started a run", "run-1"),
+        d("04:01", "user_note", "noted", "a"),
+        d("04:02", "orch_start_session", "started", "s2"),
+        d("04:09", "user_note", "noted", "b"),
+      ],
+      true,
+    );
+    const between = groups.filter((g) => g.runId === null);
+    expect(between.map((g) => g.entries.map((e) => e.target))).toEqual([["b"], ["a"]]);
+    expect(between.map((g) => g.end)).toEqual(["2026-12-13T04:09:00Z", "2026-12-13T04:01:00Z"]);
+    const run = groups.find((g) => g.runId === "run-1");
+    expect(run?.live).toBe(true);
+    expect(run?.summary.actions).toBe(1);
   });
 });
 
@@ -182,6 +216,8 @@ describe("targetLabel", () => {
       "automatic-app",
     );
     expect(targetLabel(d("04:00", "orch_note", "noted", "merge-pipeline"), work, projectName)).toBe("Merge pipeline");
+    expect(targetLabel(d("04:00", "user_note", "noted", "merge-pipeline"), work, projectName)).toBe("Merge pipeline");
+    expect(decisionLabel(d("04:00", "user_note", "noted", "merge-pipeline"))).toBe("You changed a note");
     expect(targetLabel(d("04:00", "orch_escalate", "escalated", "Set a check command"), work, projectName)).toBe(
       "Set a check command",
     );
