@@ -58,6 +58,7 @@ pub mod notice;
 mod live_tests;
 pub mod registry;
 pub mod restart;
+pub mod retry;
 pub mod session;
 pub mod setup;
 pub mod transcript;

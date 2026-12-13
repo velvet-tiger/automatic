@@ -5,15 +5,19 @@
 //! writes the protocol's replies, and applies commands from the GUI. It is
 //! generic over the streams so tests can drive it with in-memory pipes.
 
+use std::time::Duration;
+
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 
 use super::attachments::{self, Attachment};
 use super::choice::ModelChoice;
 use super::events::{Answers, AttachedFile, SessionEvent};
 use super::jsonl::{json_line, write_line, JsonLineReader, Line};
 use super::mode::PermissionMode;
+use super::retry::{RetryTimer, CARRY_ON, RETRY_DELAYS};
 
 /// What a protocol wants done after handling an input: events for the GUI
 /// and messages for the CLI, in order.
@@ -205,12 +209,13 @@ pub enum SessionEnd {
 }
 
 /// Drive `protocol` until the CLI's output ends or the GUI stops the
-/// session. `emit` receives every event in order.
+/// session. `emit` receives every event in order. A turn that fails on a
+/// fault that may pass is retried on [`RETRY_DELAYS`].
 pub async fn run_session<P, R, W, E>(
-    mut protocol: P,
+    protocol: P,
     output: R,
-    mut input: W,
-    mut commands: mpsc::Receiver<SessionCommand>,
+    input: W,
+    commands: mpsc::Receiver<SessionCommand>,
     emit: E,
 ) -> SessionEnd
 where
@@ -219,7 +224,27 @@ where
     W: AsyncWrite + Unpin,
     E: Fn(SessionEvent),
 {
+    run_session_with_retries(protocol, output, input, commands, emit, RETRY_DELAYS).await
+}
+
+/// [`run_session`] with the retry waits given, so a test does not wait an
+/// hour for the real ones.
+pub async fn run_session_with_retries<P, R, W, E>(
+    mut protocol: P,
+    output: R,
+    mut input: W,
+    mut commands: mpsc::Receiver<SessionCommand>,
+    emit: E,
+    delays: &'static [Duration],
+) -> SessionEnd
+where
+    P: AgentProtocol,
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+    E: Fn(SessionEvent),
+{
     let mut reader = JsonLineReader::new(output);
+    let mut retries = RetryTimer::new(delays);
 
     // A CLI can stop reading its input for a while. Claude Code does so
     // until its startup, MCP servers included, is done, which can take
@@ -239,18 +264,30 @@ where
     };
     tokio::pin!(writer);
 
-    if let Err(end) = apply(protocol.start(), &outbox, &emit) {
+    if let Err(end) = apply(protocol.start(), &mut retries, &outbox, &emit) {
         return end;
     }
 
     loop {
+        // Only a waiting retry arms the timer. Without one, its branch is off.
+        let wake = retries.due().unwrap_or_else(Instant::now);
         tokio::select! {
+            _ = tokio::time::sleep_until(wake), if retries.due().is_some() => {
+                retries.fired();
+                let step = match protocol.prompt(CARRY_ON, &[]) {
+                    Ok(step) => step,
+                    Err(message) => Step::event(SessionEvent::Error { message }),
+                };
+                if let Err(end) = apply(step, &mut retries, &outbox, &emit) {
+                    return end;
+                }
+            }
             error = &mut writer => {
                 return SessionEnd::Failed(format!("could not write to the agent: {}", error));
             }
             line = reader.next() => match line {
                 Ok(Some(Line::Json(message))) => {
-                    if let Err(end) = apply(protocol.on_message(&message), &outbox, &emit) {
+                    if let Err(end) = apply(protocol.on_message(&message), &mut retries, &outbox, &emit) {
                         return end;
                     }
                     if let Some(reason) = protocol.take_fatal() {
@@ -266,6 +303,19 @@ where
                 Err(e) => return SessionEnd::Failed(format!("could not read the agent's output: {}", e)),
             },
             command = commands.recv() => {
+                // A message, a compaction or a stop is the user acting. It
+                // drops a waiting retry and starts the count again.
+                if matches!(
+                    command,
+                    Some(SessionCommand::Prompt { .. }
+                        | SessionCommand::PromptWithContext { .. }
+                        | SessionCommand::Compact { .. }
+                        | SessionCommand::Cancel)
+                ) {
+                    for event in retries.user_acted() {
+                        emit(event);
+                    }
+                }
                 let step = match command {
                     // The prompt is an event too, so the transcript and a
                     // page that reattaches both see it.
@@ -296,7 +346,7 @@ where
                     Some(SessionCommand::Stop) | None => return SessionEnd::Stopped,
                 };
                 let step = step.unwrap_or_else(|message| Step::event(SessionEvent::Error { message }));
-                if let Err(end) = apply(step, &outbox, &emit) {
+                if let Err(end) = apply(step, &mut retries, &outbox, &emit) {
                     return end;
                 }
             }
@@ -306,11 +356,22 @@ where
 
 /// Emit `step`'s events, then queue its messages for the CLI. Returns how
 /// the session ends when a message cannot be queued.
-fn apply<E>(step: Step, outbox: &mpsc::UnboundedSender<Vec<u8>>, emit: &E) -> Result<(), SessionEnd>
+fn apply<E>(
+    step: Step,
+    retries: &mut RetryTimer,
+    outbox: &mpsc::UnboundedSender<Vec<u8>>,
+    emit: &E,
+) -> Result<(), SessionEnd>
 where
     E: Fn(SessionEvent),
 {
+    // Observed before the events move: a turn's end can schedule a retry,
+    // and the change is emitted after the turn's own events.
+    let changes = retries.observe(&step.events, Instant::now());
     for event in step.events {
+        emit(event);
+    }
+    for event in changes {
         emit(event);
     }
     for message in &step.send {
@@ -464,6 +525,173 @@ mod tests {
         let end = run_session(ClaudeProtocol::new(), read, write, receiver, |_| {}).await;
         // Writing `initialize` to a closed pipe fails first.
         assert!(matches!(end, SessionEnd::Failed(_) | SessionEnd::OutputClosed));
+    }
+
+    /// A retry wait short enough for a test. The real waits are
+    /// [`RETRY_DELAYS`].
+    const QUICK_RETRY: &[Duration] = &[Duration::from_millis(20)];
+
+    /// A scripted Claude whose first `failing` turns end with a dropped
+    /// connection, and whose later turns complete. Returns the text of
+    /// every user message it received.
+    async fn fake_claude_failing(stream: tokio::io::DuplexStream, failing: usize) -> Vec<String> {
+        let (read, mut write) = split(stream);
+        let mut lines = JsonLineReader::new(read);
+        assert_eq!(next_json(&mut lines).await["request"]["subtype"], "initialize");
+        write_json(&mut write, &json!({ "type": "system", "subtype": "init", "session_id": "s1", "model": "m" }))
+            .await
+            .unwrap();
+        let mut sent = Vec::new();
+        while let Some(Line::Json(message)) = lines.next().await.unwrap() {
+            if message["type"] != "user" {
+                continue;
+            }
+            sent.push(message.to_string());
+            let result = if sent.len() <= failing {
+                json!({ "type": "result", "subtype": "error_during_execution", "is_error": true,
+                        "terminal_reason": "error",
+                        "result": "API Error: Can't reach the API server (ENOTFOUND)" })
+            } else {
+                json!({ "type": "result", "subtype": "success", "is_error": false, "terminal_reason": "completed" })
+            };
+            write_json(&mut write, &result).await.unwrap();
+        }
+        sent
+    }
+
+    /// Waits until the events seen so far satisfy `done`. Fails the test
+    /// after ten seconds rather than hanging.
+    async fn wait_until(gui: &Arc<Mutex<Vec<SessionEvent>>>, done: impl Fn(&[SessionEvent]) -> bool) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let finished = done(gui.lock().unwrap().as_slice());
+                if finished {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the session did not reach the expected state");
+    }
+
+    fn failed_turns(events: &[SessionEvent]) -> usize {
+        events.iter().filter(|e| matches!(e, SessionEvent::TurnEnded { stop: TurnStop::Failed, .. })).count()
+    }
+
+    #[tokio::test]
+    async fn a_failed_turn_is_retried_with_the_carry_on_message() {
+        let (ours, theirs) = duplex(64 * 1024);
+        let cli = tokio::spawn(fake_claude_failing(theirs, 1));
+        let (read, write) = split(ours);
+        let (commands, receiver) = mpsc::channel(8);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&events);
+        let gui = Arc::clone(&events);
+
+        let driver = tokio::spawn(async move {
+            commands.send(SessionCommand::text("hi".into())).await.unwrap();
+            wait_until(&gui, |events| {
+                events.iter().any(|e| matches!(e, SessionEvent::TurnEnded { stop: TurnStop::Completed, .. }))
+            })
+            .await;
+            commands.send(SessionCommand::Stop).await.unwrap();
+        });
+
+        let end = run_session_with_retries(
+            ClaudeProtocol::new(),
+            read,
+            write,
+            receiver,
+            move |e| seen.lock().unwrap().push(e),
+            QUICK_RETRY,
+        )
+        .await;
+        driver.await.unwrap();
+        let sent = cli.await.unwrap();
+
+        assert_eq!(end, SessionEnd::Stopped);
+        assert_eq!(sent.len(), 2, "one message and one retry: {:?}", sent);
+        assert!(sent[1].contains(CARRY_ON), "the retry carries on: {}", sent[1]);
+        let events = events.lock().unwrap();
+        let failed = events.iter().position(|e| matches!(e, SessionEvent::TurnEnded { stop: TurnStop::Failed, .. }));
+        let scheduled = events.iter().position(|e| {
+            *e == SessionEvent::RetryScheduled { attempt: 1, max_retries: 1, delay_ms: 20 }
+        });
+        let completed = events.iter().position(|e| matches!(e, SessionEvent::TurnEnded { stop: TurnStop::Completed, .. }));
+        assert!(failed < scheduled && scheduled < completed, "events: {:?}", events);
+    }
+
+    #[tokio::test]
+    async fn stop_drops_a_waiting_retry() {
+        const AN_HOUR: &[Duration] = &[Duration::from_secs(3600)];
+        let (ours, theirs) = duplex(64 * 1024);
+        let cli = tokio::spawn(fake_claude_failing(theirs, 1));
+        let (read, write) = split(ours);
+        let (commands, receiver) = mpsc::channel(8);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&events);
+        let gui = Arc::clone(&events);
+
+        let driver = tokio::spawn(async move {
+            commands.send(SessionCommand::text("hi".into())).await.unwrap();
+            wait_until(&gui, |events| events.iter().any(|e| matches!(e, SessionEvent::RetryScheduled { .. }))).await;
+            commands.send(SessionCommand::Cancel).await.unwrap();
+            wait_until(&gui, |events| events.iter().any(|e| matches!(e, SessionEvent::RetryCancelled))).await;
+            commands.send(SessionCommand::Stop).await.unwrap();
+        });
+
+        let end = run_session_with_retries(
+            ClaudeProtocol::new(),
+            read,
+            write,
+            receiver,
+            move |e| seen.lock().unwrap().push(e),
+            AN_HOUR,
+        )
+        .await;
+        driver.await.unwrap();
+        let sent = cli.await.unwrap();
+
+        assert_eq!(end, SessionEnd::Stopped);
+        assert_eq!(sent.len(), 1, "no retry was sent: {:?}", sent);
+    }
+
+    #[tokio::test]
+    async fn a_retry_that_fails_too_is_the_last_one() {
+        let (ours, theirs) = duplex(64 * 1024);
+        let cli = tokio::spawn(fake_claude_failing(theirs, usize::MAX));
+        let (read, write) = split(ours);
+        let (commands, receiver) = mpsc::channel(8);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&events);
+        let gui = Arc::clone(&events);
+
+        let driver = tokio::spawn(async move {
+            commands.send(SessionCommand::text("hi".into())).await.unwrap();
+            wait_until(&gui, |events| failed_turns(events) == 2).await;
+            // Give a third retry, if one wrongly came, time to show.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            commands.send(SessionCommand::Stop).await.unwrap();
+        });
+
+        let end = run_session_with_retries(
+            ClaudeProtocol::new(),
+            read,
+            write,
+            receiver,
+            move |e| seen.lock().unwrap().push(e),
+            QUICK_RETRY,
+        )
+        .await;
+        driver.await.unwrap();
+        let sent = cli.await.unwrap();
+
+        assert_eq!(end, SessionEnd::Stopped);
+        assert_eq!(sent.len(), 2, "one message and one retry, then the last failure stays: {:?}", sent);
+        let events = events.lock().unwrap();
+        let scheduled = events.iter().filter(|e| matches!(e, SessionEvent::RetryScheduled { .. })).count();
+        assert_eq!(scheduled, 1, "events: {:?}", events);
     }
 
     /// A Claude prompt for "look" carrying a `len`-byte base64 image.

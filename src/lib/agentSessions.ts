@@ -455,6 +455,10 @@ export type SessionEvent =
    * them. `trigger`: the user asked, or the agent did it on its own. */
   | { type: "compacted"; trigger: CompactTrigger; tokensBefore: number | null; tokensAfter: number | null }
   | { type: "turnEnded"; stop: TurnStop; message: string | null }
+  /** A failed turn will be retried after `delayMs`: retry `attempt` of `maxRetries`. */
+  | { type: "retryScheduled"; attempt: number; maxRetries: number; delayMs: number }
+  /** A waiting retry was dropped: the user acted, or the agent started a turn. */
+  | { type: "retryCancelled" }
   | { type: "authRequired"; hint: string }
   | { type: "error"; message: string }
   /** `requested`: Automatic asked the CLI to stop. Absent in transcripts
@@ -1973,6 +1977,20 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         turnActive: false,
         entries: event.stop === "completed" ? view.entries : [...view.entries, turnEndNotice(event.stop, event.message)],
       };
+    case "retryScheduled":
+      return {
+        ...view,
+        entries: [
+          ...view.entries,
+          {
+            kind: "notice",
+            tone: "info",
+            text: `Retrying in ${retryWait(event.delayMs)} (retry ${event.attempt} of ${event.maxRetries}).`,
+          },
+        ],
+      };
+    case "retryCancelled":
+      return { ...view, entries: [...view.entries, { kind: "notice", tone: "info", text: "Retry cancelled." }] };
     case "authRequired":
       return { ...view, entries: [...view.entries, { kind: "notice", tone: "error", text: event.hint }] };
     case "error":
@@ -2217,6 +2235,12 @@ export function worktreeRestoredNotices(branch: string, branchRecreated: boolean
     { kind: "notice", tone: "info", text },
     ...warnings.map((warning): TranscriptEntry => ({ kind: "notice", tone: "error", text: warning })),
   ];
+}
+
+/** A retry wait as the user reads it: "10 s", or "60 min" from a minute up. */
+function retryWait(delayMs: number): string {
+  if (delayMs < 60_000) return `${Math.round(delayMs / 1000)} s`;
+  return `${Math.round(delayMs / 60_000)} min`;
 }
 
 function turnEndNotice(stop: "cancelled" | "failed", message: string | null): TranscriptEntry {

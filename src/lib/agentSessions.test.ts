@@ -91,6 +91,48 @@ function replay(events: SessionEvent[], start: SessionView = EMPTY_SESSION): Ses
   return events.reduce(applyEvent, start);
 }
 
+describe("retry notices", () => {
+  it.each([
+    [10_000, "10 s"],
+    [30_000, "30 s"],
+    [60_000, "1 min"],
+    [300_000, "5 min"],
+    [600_000, "10 min"],
+    [3_600_000, "60 min"],
+  ])("says a %i ms wait as %s", (delayMs, wait) => {
+    const view = replay([
+      { type: "turnEnded", stop: "failed", message: "API Error: 503" },
+      { type: "retryScheduled", attempt: 1, maxRetries: 6, delayMs },
+    ]);
+    expect(view.entries.slice(-1)).toEqual([
+      { kind: "notice", tone: "info", text: `Retrying in ${wait} (retry 1 of 6).` },
+    ]);
+    expect(view.turnActive).toBe(false);
+  });
+
+  it("numbers each retry and keeps the failed turn's error above it", () => {
+    const view = replay([
+      { type: "turnEnded", stop: "failed", message: "API Error: Can't reach the API server (ENOTFOUND)" },
+      { type: "retryScheduled", attempt: 1, maxRetries: 6, delayMs: 10_000 },
+      { type: "retryScheduled", attempt: 2, maxRetries: 6, delayMs: 30_000 },
+    ]);
+    expect(view.entries).toEqual([
+      { kind: "notice", tone: "error", text: "API Error: Can't reach the API server (ENOTFOUND)" },
+      { kind: "notice", tone: "info", text: "Retrying in 10 s (retry 1 of 6)." },
+      { kind: "notice", tone: "info", text: "Retrying in 30 s (retry 2 of 6)." },
+    ]);
+  });
+
+  it("says a dropped retry was cancelled", () => {
+    const view = replay([
+      { type: "turnEnded", stop: "failed", message: "API Error: 503" },
+      { type: "retryScheduled", attempt: 1, maxRetries: 6, delayMs: 600_000 },
+      { type: "retryCancelled" },
+    ]);
+    expect(view.entries.slice(-1)).toEqual([{ kind: "notice", tone: "info", text: "Retry cancelled." }]);
+  });
+});
+
 describe("applyEvent", () => {
   it("joins streamed chunks into one reply and keeps thoughts apart", () => {
     const view = replay(
