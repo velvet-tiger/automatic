@@ -991,10 +991,13 @@ pub(crate) async fn release_orchestrator_hold(
 
 /// Put session `session_id` back on orchestrator `by`'s hold for `reason`
 /// after a release whose relaunch failed, so the next resume or app start
-/// tries again. Left alone if someone held it since.
+/// tries again. Left alone if someone held it since, or if its record is
+/// live: the user resumed it meanwhile, and a running session must never
+/// be marked held.
 pub(crate) async fn hold_again(session_id: &str, by: String, reason: Option<HoldReason>) -> Result<(), String> {
     update_saved_record(session_id, move |record| {
-        (!record.on_hold).then(|| SessionRecord { on_hold: true, live: false, held_by: Some(by), hold_reason: reason, ..record })
+        (!record.on_hold && !record.live)
+            .then(|| SessionRecord { on_hold: true, live: false, held_by: Some(by), hold_reason: reason, ..record })
     })
     .await
     .map(|_| ())
@@ -1585,6 +1588,12 @@ mod tests {
         let released = release_orchestrator_hold(&registry, &id, "orch".into(), Some(HoldReason::Pause)).await.unwrap();
         assert!(!released.on_hold && released.held_with.is_some());
         // A relaunch that failed puts the hold back.
+        // Not while the user has resumed it meanwhile: its record is live.
+        store.save_record(&SessionRecord { live: true, ..released.clone() }).unwrap();
+        hold_again(&id, "orch".into(), Some(HoldReason::Pause)).await.unwrap();
+        let resumed = store.load_record(&id).unwrap();
+        assert!(!resumed.on_hold && resumed.live, "a running session is never marked held");
+        store.save_record(&released).unwrap();
         hold_again(&id, "orch".into(), Some(HoldReason::Pause)).await.unwrap();
         let again = store.load_record(&id).unwrap();
         assert!(again.on_hold && again.held_by.as_deref() == Some("orch") && again.hold_reason == Some(HoldReason::Pause));

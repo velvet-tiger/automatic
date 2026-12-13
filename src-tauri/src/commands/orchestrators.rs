@@ -334,6 +334,13 @@ impl SessionControl for AppControl {
             }
             let launched = sessions_cmd::launch(&self.app, &self.sessions(), record, Some(resume), vec![SessionEvent::Resumed]).await;
             if let Err(e) = launched {
+                // A session that runs now was resumed by the user between
+                // the release and this launch ("already running"). It is
+                // theirs, so it is not held again.
+                if self.sessions().is_running(&session_id) {
+                    eprintln!("[automatic] session {} was resumed meanwhile, so it was not put back on hold: {}", session_id, e);
+                    return Err(e);
+                }
                 // Held again, so the next resume or app start tries it.
                 if let Err(held) = sessions_cmd::hold_again(&session_id, by, reason).await {
                     eprintln!("[automatic] could not put session {} back on hold after it failed to resume: {}", session_id, held);
