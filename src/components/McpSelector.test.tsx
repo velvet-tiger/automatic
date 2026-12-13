@@ -38,4 +38,20 @@ describe("McpSelector", () => {
     expect(menu.className).not.toContain("top-full");
     expect(screen.getByText("github")).toBeInTheDocument();
   });
+
+  // The orchestrator editor renders this selector inside a <form>. An untyped
+  // trigger submits that form, which saves and closes the editor.
+  it("opens the library picker without submitting an enclosing form", () => {
+    const onSubmit = vi.fn();
+    render(
+      <form onSubmit={(e) => { e.preventDefault(); onSubmit(); }}>
+        <McpSelector servers={[]} availableServers={["github", "linear"]} onAdd={() => {}} onRemove={() => {}} />
+      </form>,
+    );
+
+    fireEvent.click(screen.getByText("Add from Library"));
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByPlaceholderText("Search MCP servers...")).toBeInTheDocument();
+  });
 });
