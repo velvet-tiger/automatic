@@ -6,8 +6,9 @@ import { useAgentSessions } from "./AgentSessionsProvider";
  * The orchestrators pinned above the session list. Each row shows the
  * orchestrator's name and one line about its work, such as
  * "3 working, 1 needs you". A count of items that need the user shows as
- * an amber badge. Selecting a row opens the orchestrator's view. The plus
- * button opens the form for a new one.
+ * an amber badge, muted while the orchestrator is paused. Selecting a row
+ * opens the orchestrator's view. The plus button opens the form for a new
+ * one.
  *
  * In a project's Sessions area only orchestrators whose scope holds the
  * project show; in a group view, those that share a project with it.
@@ -58,10 +59,13 @@ export default function OrchestratorList() {
                   <span className="block text-[13px] font-medium text-text-base truncate">{o.name}</span>
                   <span className="block text-[11px] text-text-muted truncate">{orchestratorSummaryLine(o)}</span>
                 </span>
-                {o.needsYou > 0 && !o.paused && (
+                {o.needsYou > 0 && (
                   <span
                     aria-label={`${o.needsYou} need you`}
-                    className="mt-0.5 shrink-0 min-w-[18px] px-1 rounded-full bg-warning/15 text-warning text-[10px] font-semibold leading-[18px] text-center"
+                    title={o.paused ? "Waiting on you. Resume the orchestrator to answer." : "Waiting on you"}
+                    className={`mt-0.5 shrink-0 min-w-[18px] px-1 rounded-full text-[10px] font-semibold leading-[18px] text-center ${
+                      o.paused ? "bg-bg-sidebar text-text-muted" : "bg-warning/15 text-warning"
+                    }`}
                   >
                     {o.needsYou}
                   </span>

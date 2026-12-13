@@ -177,7 +177,7 @@ impl Engine {
         let at = now();
         let result = self.ledgers.update(id, |l| {
             if let Some((key, summary)) = need {
-                l.upsert_approval(key, summary, None, Some(target), &at);
+                l.upsert_approval(key, summary, None, Some(target), &[], &at);
             }
             l.record_decision(Decision {
                 at: at.clone(),
@@ -357,7 +357,7 @@ impl Engine {
             Ok(())
         })?;
         (self.on_change)(&orchestrator.id);
-        Ok("The user must approve this check run. It waits in their Needs you list.".into())
+        Ok("The user must approve this check run. It waits in their Waiting on you list.".into())
     }
 
     fn check_command(&self, orchestrator: &Orchestrator, worker: &WorkerInfo) -> Result<String, String> {

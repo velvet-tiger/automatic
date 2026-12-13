@@ -52,7 +52,7 @@ fn blocks(events: &[SavedEvent]) -> Vec<Block> {
     let mut tools: HashMap<&str, usize> = HashMap::new();
     for saved in events {
         match &saved.event {
-            SessionEvent::UserPrompt { text, attachments } => blocks.push(Block::User(
+            SessionEvent::UserPrompt { text, attachments, .. } => blocks.push(Block::User(
                 text.clone(),
                 attachments.iter().map(|a| a.path.clone()).collect(),
             )),
@@ -124,7 +124,7 @@ mod tests {
     #[test]
     fn lists_messages_replies_and_tool_results_in_order() {
         let events = saved(vec![
-            SessionEvent::UserPrompt { text: "Fix the build".into(), attachments: vec![] },
+            SessionEvent::UserPrompt { text: "Fix the build".into(), attachments: vec![], origin: None },
             SessionEvent::TurnStarted,
             SessionEvent::ThoughtChunk { text: "hmm".into() },
             SessionEvent::MessageChunk { text: "Looking ".into() },
@@ -184,6 +184,7 @@ mod tests {
                 AttachedFile { name: "a.png".into(), path: "/x/1-a.png".into() },
                 AttachedFile { name: "notes.txt".into(), path: "/x/2-notes.txt".into() },
             ],
+            origin: None,
         }]);
         let text = handover_text(&events, HANDOVER_LIMIT).unwrap();
         assert!(text.contains("User: Look at these\n[Attached files: /x/1-a.png, /x/2-notes.txt]"), "{}", text);
@@ -197,8 +198,8 @@ mod tests {
     #[test]
     fn a_long_conversation_keeps_its_most_recent_part() {
         let events = saved(vec![
-            SessionEvent::UserPrompt { text: "first ".repeat(50), attachments: vec![] },
-            SessionEvent::UserPrompt { text: "last é".into(), attachments: vec![] },
+            SessionEvent::UserPrompt { text: "first ".repeat(50), attachments: vec![], origin: None },
+            SessionEvent::UserPrompt { text: "last é".into(), attachments: vec![], origin: None },
         ]);
         let text = handover_text(&events, 20).unwrap();
         assert!(text.contains(CUT));

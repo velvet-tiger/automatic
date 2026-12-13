@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::agent_sessions::activity::SessionActivity;
 use crate::agent_sessions::choice::ModelChoice;
-use crate::agent_sessions::events::{Answers, SessionEvent};
+use crate::agent_sessions::events::{Answers, EngineMessage, SessionEvent};
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::AgentKind;
 
@@ -125,9 +125,8 @@ pub struct RunStart {
     pub access: RunAccess,
     /// The playbook, the rendered ledger and the new events.
     pub first_message: String,
-    /// Events to record in the run's transcript before its first message,
-    /// such as the "From <orchestrator>" card of a message it carries.
-    pub notices: Vec<SessionEvent>,
+    /// What the engine records beside the first message, for the chat.
+    pub first_details: EngineMessage,
 }
 
 /// What orchestrators may do to sessions. Every method that takes a session
@@ -145,8 +144,9 @@ pub trait SessionControl: Send + Sync {
     /// Start a worker, send it `prompt`, and return its session id. Refused
     /// in a folder the user has not trusted.
     fn start_worker(&self, start: WorkerStart) -> Pending<'_, String>;
-    /// Send a running worker a message, steering it if it is mid-turn.
-    fn send(&self, session_id: String, text: String) -> Pending<'_, ()>;
+    /// Send a running worker a message from orchestrator `from` (its name),
+    /// steering the worker if it is mid-turn.
+    fn send(&self, session_id: String, text: String, from: String) -> Pending<'_, ()>;
     /// Answer an open question in a running worker.
     fn answer(&self, session_id: &str, request_id: &str, answers: Answers) -> Result<(), String>;
     /// Where worker `session_id`'s work is in git. Blocks on git.
@@ -167,8 +167,8 @@ pub trait SessionControl: Send + Sync {
     fn plan_use(&self, agent: AgentKind) -> super::policy::PlanUse;
     /// Start a run with the orchestrator tools and send its first message.
     fn start_run(&self, start: RunStart) -> Pending<'_, ()>;
-    /// Send a message to a live run.
-    fn send_to_run(&self, run_id: String, text: String) -> Pending<'_, ()>;
+    /// Send a message to a live run, with what the engine records beside it.
+    fn send_to_run(&self, run_id: String, text: String, details: EngineMessage) -> Pending<'_, ()>;
     /// End a run and wait for it to stop.
     fn stop_run(&self, run_id: String) -> Pending<'_, ()>;
 }

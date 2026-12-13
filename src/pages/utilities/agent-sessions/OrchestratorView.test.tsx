@@ -1,12 +1,28 @@
 /**
- * The orchestrator's ledger panel: what needs the user, the work it
- * started, its notes and its recent decisions, in plain words.
+ * The orchestrator view: Conversation, Work, Notes and Activity tabs under
+ * its header. Conversation holds the run's chat and what waits on the user
+ * (WaitingOnYou). The other tabs show the ledger, with its loading and
+ * error states.
  */
-import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
-import "../../../test/tauriMock";
-import { LedgerPanel, decisionText } from "./OrchestratorView";
-import type { Ledger } from "../../../lib/orchestrators";
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
+import OrchestratorView, { IdleRun, OrchestratorTabs } from "./OrchestratorView";
+import type { Ledger, OrchestratorSummary } from "../../../lib/orchestrators";
+
+const openSession = vi.fn();
+let orchestrators: OrchestratorSummary[] = [];
+
+vi.mock("./AgentSessionsProvider", () => ({
+  useAgentSessions: () => ({
+    orchestrators,
+    orchestratorsLoaded: true,
+    refreshOrchestrators: vi.fn().mockResolvedValue(undefined),
+    showNew: vi.fn(),
+    projectName: (key: string) => (key === "key-app" ? "App" : key),
+    open: openSession,
+  }),
+}));
 
 const ledger: Ledger = {
   work: [
@@ -33,81 +49,168 @@ const ledger: Ledger = {
     { key: "deploy", summary: "A deploy needs you", detail: null, sessionId: null, since: "2026-12-12T10:00:00Z", updatedAt: "2026-12-12T10:00:00Z" },
   ],
   decisions: [
+    { at: "2026-12-12T09:59:00Z", tool: "run", target: "run-1", reason: "you sent a message", outcome: "started a run" },
     { at: "2026-12-12T10:00:00Z", tool: "orch_note", target: "db", reason: "first", outcome: "noted" },
     { at: "2026-12-12T11:00:00Z", tool: "orch_answer", target: "s1 r1", reason: "the repo uses Postgres", outcome: "answered" },
   ],
   notes: { db: { text: "Postgres everywhere", at: "2026-12-12T10:00:00Z" } },
 };
 
-describe("LedgerPanel", () => {
-  it("lists what needs the user, open work, notes and the newest decision first", () => {
-    const onDismiss = vi.fn();
-    const onOpen = vi.fn();
-    render(<LedgerPanel ledger={ledger} projectName={() => "App"} onOpenSession={onOpen} onDismiss={onDismiss} />);
-    expect(screen.getByText("A deploy needs you")).toBeTruthy();
-    expect(screen.getByText("Fix the build")).toBeTruthy();
-    expect(screen.getByText("App · Asking · VEL-1")).toBeTruthy();
-    expect(screen.queryByText("Old work")).toBeNull();
-    expect(screen.getByText("Postgres everywhere", { exact: false })).toBeTruthy();
-    const decisions = screen.getByRole("region", { name: "Recent decisions" }).querySelectorAll("li");
-    expect(decisions[0].textContent).toContain("Answered a question: the repo uses Postgres");
+function summary(id: string, name: string): OrchestratorSummary {
+  return {
+    id,
+    name,
+    scope: { kind: "project", key: "key-app" },
+    playbook: "p",
+    preset: "triage",
+    agent: "claude",
+    model: null,
+    effort: null,
+    policy: {
+      limits: { maxLiveWorkers: 4, maxStartsPerHour: 6, maxMessagesPerHour: 20 },
+      startSession: { allow: false, projects: [] },
+      answerQuestion: { allow: true },
+      sendMessage: { allow: false },
+      actOnUserSessions: { allow: true },
+      workerPermissionMode: "ask",
+      merge: { allow: false, targets: ["main"] },
+      handOffTo: [],
+      messageOrchestrators: [],
+      runChecksWithoutApproval: { allow: false },
+      workersInMainCheckout: { allow: false },
+    },
+    mcpServers: [],
+    scheduleMinutes: null,
+    checkCommands: {},
+    paused: false,
+    createdAt: "t",
+    projects: ["key-app"],
+    scopeName: "App",
+    workers: { working: 0, waiting: 0, question: 0, held: 0 },
+    needsYou: 0,
+    approvals: [],
+    run: null,
+  };
+}
 
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss: A deploy needs you" }));
-    expect(onDismiss).toHaveBeenCalledWith("deploy");
-    fireEvent.click(screen.getByText("Fix the build"));
-    expect(onOpen).toHaveBeenCalledWith("s1");
+beforeEach(() => {
+  resetInvokeMock();
+  openSession.mockReset();
+  orchestrators = [summary("o1", "Dispatcher"), summary("o2", "Merge queue")];
+});
+
+describe("OrchestratorView", () => {
+  it("opens on Conversation, with what waits on the user above the message box", async () => {
+    mockInvoke({ orchestrator_ledger: ledger });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    expect(screen.getByRole("tab", { name: /Conversation/ }).getAttribute("aria-selected")).toBe("true");
+    await screen.findByText("A deploy needs you");
+    expect(screen.getByLabelText("Message to the orchestrator")).toBeTruthy();
+    expect(screen.queryByText("Fix the build")).toBeNull();
   });
 
-  it("says when each section is empty", () => {
-    const empty: Ledger = { work: [], approvals: [], decisions: [], notes: {} };
-    render(<LedgerPanel ledger={empty} projectName={(k) => k} onOpenSession={vi.fn()} onDismiss={vi.fn()} />);
-    expect(screen.getByText("Nothing waits on you.")).toBeTruthy();
-    expect(screen.getByText("No sessions in flight.")).toBeTruthy();
+  it("shows open work first and ended work after it, and opens a session from its row", async () => {
+    mockInvoke({ orchestrator_ledger: ledger });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    await screen.findByText("A deploy needs you");
+    fireEvent.click(screen.getByRole("tab", { name: /Work/ }));
+    const panel = screen.getByRole("tabpanel", { name: /Work/ });
+    const rows = within(panel).getAllByRole("row").slice(1);
+    expect(rows[0].textContent).toContain("Fix the build");
+    expect(rows[0].textContent).toContain("Asking");
+    expect(rows[1].textContent).toContain("Old work");
+    expect(rows[1].textContent).toContain("Ended");
+    fireEvent.click(within(panel).getByText("Fix the build"));
+    expect(openSession).toHaveBeenCalledWith("s1");
   });
 
-  it("shows loading and errors instead of empty sections", () => {
-    const { rerender } = render(<LedgerPanel ledger={null} projectName={(k) => k} onOpenSession={vi.fn()} onDismiss={vi.fn()} />);
+  it("shows loading and errors in the ledger tabs", async () => {
+    let fail = false;
+    mockInvoke({
+      orchestrator_ledger: () => (fail ? Promise.reject(new Error("denied")) : new Promise(() => {})),
+    });
+    const { unmount } = render(<OrchestratorView id="o1" runPanel={() => null} />);
+    fireEvent.click(screen.getByRole("tab", { name: /Notes/ }));
     expect(screen.getByText("Loading the ledger…")).toBeTruthy();
-    expect(screen.queryByText("Nothing waits on you.")).toBeNull();
-    rerender(<LedgerPanel ledger={null} error="Could not read the ledger: denied" projectName={(k) => k} onOpenSession={vi.fn()} onDismiss={vi.fn()} />);
-    expect(screen.getByRole("alert").textContent).toContain("denied");
+    expect(screen.queryByText(/No notes yet/)).toBeNull();
+    unmount();
+
+    fail = true;
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    fireEvent.click(screen.getByRole("tab", { name: /Activity/ }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("denied"));
   });
 
-  it("offers Approve only for items with an action, worded from the action", () => {
-    const onApprove = vi.fn();
-    const withAction: Ledger = {
-      ...ledger,
-      approvals: [
-        ...ledger.approvals,
-        {
-          key: "checks: s1",
-          summary: "Looks harmless",
-          detail: "Runs `make check` in that session's worktree.",
-          sessionId: "s1",
-          since: "2026-12-12T10:00:00Z",
-          updatedAt: "2026-12-12T10:00:00Z",
-          action: { kind: "runChecks", sessionId: "s1" },
-        },
-      ],
-    };
-    render(<LedgerPanel ledger={withAction} projectName={() => "App"} onOpenSession={vi.fn()} onDismiss={vi.fn()} onApprove={onApprove} />);
-    const approve = screen.getAllByRole("button", { name: /^Approve to run/ });
-    expect(approve).toHaveLength(1);
-    fireEvent.click(approve[0]);
-    expect(onApprove).toHaveBeenCalledWith("checks: s1");
+  it("goes back to Conversation when another orchestrator opens", async () => {
+    mockInvoke({ orchestrator_ledger: ledger });
+    // AgentSessions renders the view keyed by its id.
+    const { rerender } = render(<OrchestratorView key="o1" id="o1" runPanel={() => null} />);
+    await screen.findByText("A deploy needs you");
+    fireEvent.click(screen.getByRole("tab", { name: /Notes/ }));
+    expect(screen.getByRole("tab", { name: /Notes/ }).getAttribute("aria-selected")).toBe("true");
+    rerender(<OrchestratorView key="o2" id="o2" runPanel={() => null} />);
+    expect(screen.getByRole("tab", { name: /Conversation/ }).getAttribute("aria-selected")).toBe("true");
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: /Conversation/ }).getAttribute("aria-selected")).toBe("true"),
+    );
+    expect(screen.getByText("Merge queue")).toBeTruthy();
+  });
+});
+
+describe("OrchestratorView conversation", () => {
+  it("keeps the run's chat and its draft while another tab is open", async () => {
+    mockInvoke({ orchestrator_ledger: ledger });
+    orchestrators = [{ ...summary("o1", "Dispatcher"), run: { id: "run-session" } as OrchestratorSummary["run"] }];
+    render(<OrchestratorView id="o1" runPanel={() => <textarea aria-label="Draft" defaultValue="" />} />);
+    fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "half a message" } });
+    fireEvent.click(screen.getByRole("tab", { name: /Activity/ }));
+    await screen.findByRole("region", { name: /^Run / });
+    fireEvent.click(screen.getByRole("tab", { name: /Conversation/ }));
+    expect((screen.getByLabelText("Draft") as HTMLTextAreaElement).value).toBe("half a message");
+  });
+});
+
+describe("OrchestratorTabs", () => {
+  it("counts what needs the user as the session list does, live work, notes and non-routine activity", () => {
+    render(<OrchestratorTabs tab="conversation" onChange={vi.fn()} ledger={ledger} needsYou={2} />);
+    const conversation = screen.getByRole("tab", { name: "Conversation 2" });
+    expect(conversation.querySelector(".text-warning")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Work 1" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Notes 1" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Activity 2" })).toBeTruthy();
   });
 
-  it("shows decision outcomes in plain words", () => {
-    const refused: Ledger = {
-      ...ledger,
-      decisions: [{ at: "2026-12-12T12:00:00Z", tool: "orch_merge", target: "s1", reason: "queue", outcome: "refused by merge.when.review" }],
-    };
-    render(<LedgerPanel ledger={refused} projectName={() => "App"} onOpenSession={vi.fn()} onDismiss={vi.fn()} />);
-    expect(screen.getByText("Refused: the work has no approved review", { exact: false })).toBeTruthy();
-    expect(screen.queryByText(/merge\.when\.review/)).toBeNull();
+  it("shows no ledger counts while the ledger loads, and no warning with nothing waiting", () => {
+    const { rerender } = render(<OrchestratorTabs tab="conversation" onChange={vi.fn()} ledger={null} needsYou={1} />);
+    expect(screen.getByRole("tab", { name: "Conversation 1" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Work" })).toBeTruthy();
+    rerender(<OrchestratorTabs tab="conversation" onChange={vi.fn()} ledger={ledger} needsYou={0} />);
+    expect(screen.getByRole("tab", { name: "Conversation 0" }).querySelector(".text-warning")).toBeNull();
   });
 
-  it("words unknown tools as they are", () => {
-    expect(decisionText({ at: "t", tool: "orch_future", target: null, reason: "r", outcome: "o" })).toBe("orch_future: r");
+  it("changes tab on click, with the arrow keys, Home and End", () => {
+    const onChange = vi.fn();
+    render(<OrchestratorTabs tab="work" onChange={onChange} ledger={ledger} needsYou={0} />);
+    expect(screen.getByRole("tablist")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /Work/ }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(screen.getByRole("tab", { name: /Activity/ }));
+    expect(onChange).toHaveBeenLastCalledWith("activity");
+    fireEvent.keyDown(screen.getByRole("tab", { name: /Work/ }), { key: "ArrowRight" });
+    expect(onChange).toHaveBeenLastCalledWith("notes");
+    fireEvent.keyDown(screen.getByRole("tab", { name: /Work/ }), { key: "ArrowLeft" });
+    expect(onChange).toHaveBeenLastCalledWith("conversation");
+    fireEvent.keyDown(screen.getByRole("tab", { name: /Work/ }), { key: "End" });
+    expect(onChange).toHaveBeenLastCalledWith("activity");
+    fireEvent.keyDown(screen.getByRole("tab", { name: /Work/ }), { key: "Home" });
+    expect(onChange).toHaveBeenLastCalledWith("conversation");
+  });
+});
+
+describe("IdleRun", () => {
+  it("shows what waits on the user right above its message box", () => {
+    render(<IdleRun paused={false} aboveComposer={<p>Waiting strip</p>} onSend={vi.fn()} />);
+    const strip = screen.getByText("Waiting strip");
+    const box = screen.getByLabelText("Message to the orchestrator");
+    expect(strip.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

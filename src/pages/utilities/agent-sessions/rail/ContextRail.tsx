@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 import { AlertCircle } from "lucide-react";
-import { moreLabel, savedHiddenChips, saveHiddenChips, toggleId, type RailChipId } from "../../../../lib/contextRail";
+import {
+  moreLabel,
+  railChipLabel,
+  savedHiddenChips,
+  saveHiddenChips,
+  savedShowLabels,
+  saveShowLabels,
+  toggleId,
+  type RailChipId,
+} from "../../../../lib/contextRail";
 import { availableChips, ChipContent, chipTone } from "./chips";
 import { MoreMenu } from "./MoreMenu";
 import { useRail } from "./RailContext";
@@ -26,11 +35,12 @@ const MORE_CLASS = "flex items-center h-6 px-2 shrink-0 rounded-md text-[12px] t
  * The Context Rail: one row of chips under the session title. Each chip
  * opens a panel anchored under it, and opening one reads the project again.
  * Chips that do not fit move into the "more" menu, which also turns chips
- * on and off for every session.
+ * on and off and shows or hides their labels, for every session.
  */
 export default function ContextRail() {
   const rail = useRail();
   const [hidden, setHidden] = useState<RailChipId[]>(savedHiddenChips);
+  const [showLabels, setShowLabels] = useState<boolean>(savedShowLabels);
   const [open, setOpen] = useState<Open>(null);
   const [fit, refs] = useChipOverflow();
   const close = useCallback(() => setOpen(null), []);
@@ -68,6 +78,11 @@ export default function ContextRail() {
     saveHiddenChips(next);
   };
 
+  const toggleLabels = (show: boolean) => {
+    setShowLabels(show);
+    saveShowLabels(show);
+  };
+
   if (rail.project.projectError) {
     return (
       <div className="flex items-center gap-2 px-5 h-[34px] shrink-0 border-y border-border-strong/30 bg-bg-sidebar/50 text-[12px] text-danger">
@@ -98,9 +113,10 @@ export default function ContextRail() {
               data-chip={id}
               aria-expanded={open?.id === id}
               onClick={(e) => toggleOpen(id, e.currentTarget)}
+              title={showLabels ? undefined : railChipLabel(id)}
               className={chipClass(id)}
             >
-              <ChipContent id={id} rail={rail} />
+              <ChipContent id={id} rail={rail} showLabel={showLabels} />
             </button>
           ))}
         </div>
@@ -136,7 +152,7 @@ export default function ContextRail() {
         <div ref={refs.measure} className="absolute left-0 top-0 flex w-max gap-1">
           {chips.map((id) => (
             <span key={id} data-measure={id} className={chipClass(id)}>
-              <ChipContent id={id} rail={rail} />
+              <ChipContent id={id} rail={rail} showLabel={showLabels} />
             </span>
           ))}
           <span data-measure-more="bare" className={MORE_CLASS}>{moreLabel(0)}</span>
@@ -149,11 +165,13 @@ export default function ContextRail() {
           left={open.left}
           overflowed={overflowed}
           hidden={hidden}
+          showLabels={showLabels}
           onOpen={(id) => {
             rail.refresh();
             setOpen({ id, left: open.left });
           }}
           onToggle={toggleChip}
+          onToggleLabels={toggleLabels}
         />
       )}
     </div>

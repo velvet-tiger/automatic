@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { actionText, orchestratorNeeds, orchestratorSummaryLine, orchestratorsForView, plainText, type OrchestratorSummary } from "./orchestrators";
+import { actionText, orchestratorSummaryLine, orchestratorsForView, plainText, type OrchestratorSummary } from "./orchestrators";
 
 const base = {
   id: "o",
@@ -59,20 +59,6 @@ describe("orchestratorsForView", () => {
     expect(orchestratorsForView(list, "b", null).map((o) => o.id)).toEqual(["g"]);
     expect(orchestratorsForView(list, null, new Set(["c"])).map((o) => o.id)).toEqual(["c"]);
     expect(orchestratorsForView(list, null, null)).toHaveLength(3);
-  });
-});
-
-describe("orchestratorNeeds", () => {
-  it("lists each waiting item with its orchestrator, paused ones marked", () => {
-    const approval = { key: "k", summary: "A deploy needs you", detail: null, sessionId: null, since: "t", updatedAt: "t" };
-    const needs = orchestratorNeeds([
-      { ...base, approvals: [approval] },
-      { ...base, id: "p", paused: true, approvals: [approval] },
-    ]);
-    expect(needs).toEqual([
-      { orchestratorId: "o", orchestratorName: "Helper", paused: false, approval },
-      { orchestratorId: "p", orchestratorName: "Helper", paused: true, approval },
-    ]);
   });
 });
 

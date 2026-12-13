@@ -677,6 +677,24 @@ pub fn send_user_message(running: &Running, id: &str, text: &str) -> Result<(), 
     Ok(())
 }
 
+/// Pass the user's pick of `option` for waiting item `key` to orchestrator
+/// `id`, as a checked answer rather than as text the user typed. Refused
+/// unless the item is in the ledger and `option` is one of its options. It
+/// wakes the orchestrator at once, as [`send_user_message`] does.
+pub fn answer_item(running: &Running, id: &str, key: &str, option: &str) -> Result<(), String> {
+    if running.records.load(id)?.paused {
+        return Err("Resume the orchestrator before you answer it".into());
+    }
+    running.ledgers.read(id)?.check_answer(key, option)?;
+    running.send(Input::Answer {
+        orchestrator_id: id.to_string(),
+        key: key.to_string(),
+        option: option.to_string(),
+        at: chrono::Utc::now().to_rfc3339(),
+    });
+    Ok(())
+}
+
 /// Tell the router to end orchestrator `id`'s run, revoke its tokens and
 /// drop its waiting events. The first step of a delete: the caller then
 /// waits for the run's session to stop before [`delete`].

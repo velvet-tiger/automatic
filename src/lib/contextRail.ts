@@ -53,6 +53,7 @@ export type ProjectEditorTab = "summary" | "contexts" | "memory" | "activity" | 
 const HIDDEN_CHIPS_KEY = "automatic.agentSessions.rail.hiddenChips";
 const PINNED_PANELS_KEY = "automatic.agentSessions.rail.pinnedPanels";
 const FEATURE_KEY_PREFIX = "automatic.agentSessions.rail.feature.";
+const SHOW_LABELS_KEY = "automatic.agentSessions.rail.showLabels";
 
 /** Read a stored list of chip ids. Unknown ids are dropped with a warning. */
 function readChipList(key: string, what: string): RailChipId[] {
@@ -101,6 +102,32 @@ export function savedPinnedPanels(): RailChipId[] {
 /** Remember the pinned panels, in pin order, for every session. */
 export function savePinnedPanels(ids: readonly RailChipId[]): void {
   writeChipList(PINNED_PANELS_KEY, ids, "pinned panels");
+}
+
+/** Whether rail chips show their text labels. Off unless the user turned it on. */
+export function savedShowLabels(): boolean {
+  try {
+    const raw = localStorage.getItem(SHOW_LABELS_KEY);
+    if (raw === null) return false;
+    if (raw !== "true" && raw !== "false") {
+      console.warn("[context-rail] ignored a saved label setting that is not true or false", raw);
+      return false;
+    }
+    return raw === "true";
+  } catch (e: unknown) {
+    // Without the setting the rail shows icons only, the default.
+    console.warn("[context-rail] could not read the label setting", e);
+    return false;
+  }
+}
+
+/** Remember whether rail chips show their text labels, for every session. */
+export function saveShowLabels(show: boolean): void {
+  try {
+    localStorage.setItem(SHOW_LABELS_KEY, String(show));
+  } catch (e: unknown) {
+    console.warn("[context-rail] could not save the label setting", e);
+  }
 }
 
 /** `ids` with `id` added at the end, or removed when `on` is false. */

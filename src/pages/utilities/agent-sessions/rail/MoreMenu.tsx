@@ -6,23 +6,30 @@ import { Sub } from "./ui";
 
 /**
  * The "more" menu: the chips that did not fit, each opening its panel, and
- * a switch per chip to show it in the rail. Sync health cannot be turned
- * off, because it only shows when something needs the user.
+ * a switch per chip to show it in the rail, and a switch for the chips'
+ * text labels. Sync health cannot be turned off, because it only shows
+ * when something needs the user. Chips listed here always show their
+ * labels, because the menu has room for them.
  */
 export function MoreMenu({
   left,
   overflowed,
   hidden,
+  showLabels,
   onOpen,
   onToggle,
+  onToggleLabels,
 }: {
   left: number;
   /** Chips moved here because the rail is too narrow. */
   overflowed: RailChipId[];
   /** Chips the user turned off. */
   hidden: RailChipId[];
+  /** Whether the rail's chips show their text labels. */
+  showLabels: boolean;
   onOpen: (id: RailChipId) => void;
   onToggle: (id: RailChipId, shown: boolean) => void;
+  onToggleLabels: (shown: boolean) => void;
 }) {
   const rail = useRail();
   return (
@@ -74,6 +81,17 @@ export function MoreMenu({
             </li>
           ))}
         </ul>
+        <div className="mt-1 pt-1 border-t border-border-strong/40">
+          <label className="flex items-center gap-2 px-2 py-1.5 rounded-md cursor-pointer hover:bg-bg-input text-text-base">
+            <input
+              type="checkbox"
+              checked={showLabels}
+              onChange={(e) => onToggleLabels(e.target.checked)}
+              className="accent-brand"
+            />
+            Show labels
+          </label>
+        </div>
       </div>
       <p className="px-3.5 py-2 border-t border-border-strong/40 text-[11px] text-text-muted">Saved for every session</p>
     </div>

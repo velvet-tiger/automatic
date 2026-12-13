@@ -13,7 +13,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::agent_sessions::activity::SessionActivity;
-use crate::agent_sessions::events::{Answers, OrchestratorAction, SessionEvent};
+use crate::agent_sessions::events::{Answers, EngineMessage, OrchestratorAction, PromptOrigin, SessionEvent};
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::registry::SessionRegistry;
 use crate::agent_sessions::session::SessionCommand;
@@ -72,10 +72,11 @@ impl AppControl {
 
     /// Send `text` to running session `id` and wait for it to take it. A
     /// message the session has not taken in time is an error: it may never
-    /// arrive, and the caller must not count it as sent.
-    async fn prompt(&self, id: &str, text: String) -> Result<(), String> {
+    /// arrive, and the caller must not count it as sent. `origin` is what
+    /// the transcript records as the message's sender; see [`prompt_origin`].
+    async fn prompt(&self, id: &str, text: String, origin: Option<PromptOrigin>) -> Result<(), String> {
         let (reply, taken) = tokio::sync::oneshot::channel();
-        let command = SessionCommand::Prompt { text, attachments: Vec::new(), reply: Some(reply) };
+        let command = SessionCommand::Prompt { text, attachments: Vec::new(), reply: Some(reply), origin };
         match sessions_cmd::send_prompt(&self.sessions(), id, command, taken, &[]).await? {
             PromptStatus::Sent => Ok(()),
             PromptStatus::Pending => Err("The session did not take the message in time".into()),
@@ -243,12 +244,12 @@ impl SessionControl for AppControl {
             self.hub().notice(
                 &id,
                 SessionEvent::OrchestratorActed {
-                    orchestrator: start.orchestrator_name,
+                    orchestrator: start.orchestrator_name.clone(),
                     action: OrchestratorAction::Sent,
                     request_id: None,
                 },
             );
-            if let Err(e) = self.prompt(&id, start.prompt).await {
+            if let Err(e) = self.prompt(&id, start.prompt, Some(worker_origin(start.orchestrator_name))).await {
                 self.abandon(&id).await;
                 return Err(format!("The session started but did not take its brief, so it was archived: {}", e));
             }
@@ -256,8 +257,8 @@ impl SessionControl for AppControl {
         })
     }
 
-    fn send(&self, session_id: String, text: String) -> Pending<'_, ()> {
-        Box::pin(async move { self.prompt(&session_id, text).await })
+    fn send(&self, session_id: String, text: String, from: String) -> Pending<'_, ()> {
+        Box::pin(async move { self.prompt(&session_id, text, Some(worker_origin(from))).await })
     }
 
     fn answer(&self, session_id: &str, request_id: &str, answers: Answers) -> Result<(), String> {
@@ -347,18 +348,34 @@ impl SessionControl for AppControl {
             );
             record.title = Some(orchestrator.name.clone());
             record.orchestrator_run = Some(orchestrator.id.clone());
-            sessions_cmd::launch_run(&self.app, &self.sessions(), record, start.access, orchestrator.mcp_servers.clone(), start.notices).await?;
-            self.prompt(&start.run_id, start.first_message).await
+            sessions_cmd::launch_run(&self.app, &self.sessions(), record, start.access, orchestrator.mcp_servers.clone()).await?;
+            self.prompt(&start.run_id, start.first_message, Some(run_origin(start.first_details))).await
         })
     }
 
-    fn send_to_run(&self, run_id: String, text: String) -> Pending<'_, ()> {
-        Box::pin(async move { self.prompt(&run_id, text).await })
+    fn send_to_run(&self, run_id: String, text: String, details: EngineMessage) -> Pending<'_, ()> {
+        Box::pin(async move { self.prompt(&run_id, text, Some(run_origin(details))).await })
     }
 
     fn stop_run(&self, run_id: String) -> Pending<'_, ()> {
         Box::pin(async move { self.sessions().stop_and_wait(&run_id, RUN_STOP_LIMIT).await })
     }
+}
+
+/// The origin of a message an orchestrator sends a worker session: its brief
+/// or a message. The worker's chat shows it as the orchestrator's, not the
+/// user's.
+fn worker_origin(orchestrator_name: String) -> PromptOrigin {
+    PromptOrigin::Orchestrator { name: orchestrator_name }
+}
+
+/// The origin of a message the engine sends an orchestrator run, with what
+/// the engine recorded about it. The chat draws it from `details`, never
+/// from the text, which can hold worker data. The user's own messages reach
+/// a run inside these messages as user events, or straight from the chat's
+/// message box, which records them as the user's.
+fn run_origin(details: EngineMessage) -> PromptOrigin {
+    PromptOrigin::Engine { message: Some(details) }
 }
 
 /// The main checkout of `worktree`, for project folder `project_dir`: the
@@ -450,7 +467,7 @@ pub struct OrchestratorSummary {
     workers: WorkerCounts,
     /// Items waiting on the user, plus one when the live run asks the user.
     needs_you: usize,
-    /// The items waiting on the user, for the session list's Needs you group.
+    /// The items waiting on the user, for the orchestrator's Waiting on you strip and its badge count.
     approvals: Vec<crate::orchestrators::ledger::Approval>,
     /// The live run, if any.
     run: Option<SessionSummary>,
@@ -704,6 +721,16 @@ pub async fn orchestrator_send_message(app: AppHandle, id: String, text: String)
     orchestrators::send_user_message(&running, &id, &text)
 }
 
+/// Answer a waiting item with one of its options. The engine checks the
+/// pick and passes it to the orchestrator as an answer, not as typed text.
+#[tauri::command]
+pub async fn orchestrator_answer_item(app: AppHandle, id: String, key: String, option: String) -> Result<(), String> {
+    let running = running(&app).await?;
+    tauri::async_runtime::spawn_blocking(move || orchestrators::answer_item(&running, &id, &key, &option))
+        .await
+        .map_err(|e| format!("could not send the answer: {}", e))?
+}
+
 /// An orchestrator's ledger, for its view.
 #[tauri::command]
 pub async fn orchestrator_ledger(app: AppHandle, id: String) -> Result<Ledger, String> {
@@ -729,6 +756,14 @@ pub async fn orchestrator_dismiss(app: AppHandle, id: String, key: String) -> Re
 mod tests {
     use super::*;
     use crate::agent_sessions::choice::ModelChoice;
+
+    #[test]
+    fn run_and_worker_messages_carry_their_sender() {
+        use crate::agent_sessions::events::EngineMessageKind;
+        let details = EngineMessage { kind: EngineMessageKind::Events, events: vec![] };
+        assert_eq!(run_origin(details.clone()), PromptOrigin::Engine { message: Some(details) });
+        assert_eq!(worker_origin("Dispatcher".into()), PromptOrigin::Orchestrator { name: "Dispatcher".into() });
+    }
 
     fn git(dir: &std::path::Path, args: &[&str]) {
         let output = std::process::Command::new("git")

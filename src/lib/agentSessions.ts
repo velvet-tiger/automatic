@@ -391,12 +391,59 @@ export function limitBarClass(limit: UsageLimit, now: Date = new Date()): string
   return pace.gap >= 0 ? "bg-success" : "bg-warning";
 }
 
+/**
+ * Who sent a prompt that was not the user's. Mirrors `PromptOrigin` in
+ * `agent_sessions/events.rs`. "engine": Automatic's orchestrator engine
+ * wrote it to a run, with what it holds in `message` (missing when not
+ * recorded). "orchestrator": an orchestrator wrote it to a worker.
+ */
+export type PromptOrigin = { kind: "engine"; message?: EngineMessage } | { kind: "orchestrator"; name: string };
+
+/** What kind of event an orchestrator hears. Mirrors `EngineEventKind`. */
+export type EngineEventKind =
+  | "question"
+  | "approval"
+  | "turnEnded"
+  | "ended"
+  | "userMessage"
+  | "schedule"
+  | "enteredReview"
+  | "enteredMergeQueue"
+  | "answer"
+  | "orchestratorMessage";
+
+/** One event in an engine message, as the engine recorded it. Mirrors `EngineEventNote`. */
+export interface EngineEventNote {
+  kind: EngineEventKind;
+  /** The worker it is about. */
+  sessionId?: string;
+  /** The worker's project name. */
+  label?: string;
+  /** What the user typed in Automatic, for a user message only. */
+  userText?: string;
+  /** For an answer: the waiting item's key, and the option the user picked. */
+  itemKey?: string;
+  option?: string;
+  /** For a message from another orchestrator: its id and name, and the message as it wrote it. */
+  fromId?: string;
+  fromName?: string;
+  messageText?: string;
+}
+
+/** What a message from the engine to a run holds. Mirrors `EngineMessage`. */
+export interface EngineMessage {
+  /** "instructions": a run's first message. "events": the events that woke a live run. */
+  kind: "instructions" | "events";
+  events: EngineEventNote[];
+}
+
 export type SessionEvent =
   | { type: "started"; agentSessionId: string; model: string | null }
   | { type: "turnStarted" }
   /** `attachments`: the files attached to the message, with the path of
-   * the copy the agent read. Missing when there are none. */
-  | { type: "userPrompt"; text: string; attachments?: { name: string; path: string }[] }
+   * the copy the agent read. Missing when there are none. `origin`: who
+   * sent it, when it was not the user. Missing for the user's own. */
+  | { type: "userPrompt"; text: string; attachments?: { name: string; path: string }[]; origin?: PromptOrigin }
   | { type: "messageChunk"; text: string }
   | { type: "thoughtChunk"; text: string }
   | { type: "toolCall"; toolCallId: string; name: string; title: string }
@@ -491,11 +538,7 @@ export type SessionEvent =
   | { type: "worktreeRestored"; branch: string; branchRecreated: boolean; warnings: string[] }
   /** An orchestrator sent the message that follows, or answered a question.
    * `orchestrator` is its name then. */
-  | { type: "orchestratorActed"; orchestrator: string; action: OrchestratorAction; requestId?: string }
-  /** Another orchestrator sent this orchestrator's run the message that
-   * follows. Recorded by Automatic, never read from the model's text.
-   * `from` is the sender's name then. */
-  | { type: "orchestratorMessage"; from: string; fromId: string; text: string };
+  | { type: "orchestratorActed"; orchestrator: string; action: OrchestratorAction; requestId?: string };
 
 /** What an orchestrator did in a session. */
 export type OrchestratorAction = "sent" | "answered" | "held" | "resumed";
@@ -1607,7 +1650,7 @@ export function saveDraft(project: string, draft: Draft): void {
 
 /** True once the session has a message, so a new model must read it all. */
 export function hasConversation(view: SessionView): boolean {
-  return view.entries.some((e) => e.kind === "user");
+  return view.entries.some((e) => e.kind === "user" || e.kind === "engine" || e.kind === "orchestrator");
 }
 
 /**
@@ -1772,14 +1815,19 @@ export type ToolEntryStatus = ToolStatus | "running";
 
 export type TranscriptEntry =
   | { kind: "user"; text: string; attachments: string[] }
+  /** A message Automatic's orchestrator engine sent to a run: its
+   * instructions, or the events that woke it. `message` is what the engine
+   * recorded about it; null for a message it recorded nothing for. The
+   * chat draws it from `message` only, never from `text`. */
+  | { kind: "engine"; text: string; message: EngineMessage | null }
+  /** A message an orchestrator sent to a worker: its brief, or a message. */
+  | { kind: "orchestrator"; text: string; name: string }
   | { kind: "assistant"; text: string }
   | { kind: "thought"; text: string }
   | { kind: "tool"; toolCallId: string; name: string; title: string; status: ToolEntryStatus; output: string }
   /** The agent's questions and what the user answered. */
   | { kind: "answers"; questions: AnsweredQuestion[]; skipped: boolean }
   | SubagentEntry
-  /** A message from another orchestrator, shown as a "From <name>" card. */
-  | { kind: "orchestratorMessage"; from: string; text: string }
   | { kind: "notice"; tone: "info" | "error"; text: string };
 
 /** A subagent the agent started, as the transcript shows it. */
@@ -1918,7 +1966,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         interruptedTurn: false,
         entries: [
           ...view.entries,
-          { kind: "user", text: event.text, attachments: (event.attachments ?? []).map((a) => a.name) },
+          promptEntry(event),
         ],
       };
     case "turnStarted":
@@ -2097,8 +2145,6 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       return { ...view, entries: [...view.entries, ...worktreeRestoredNotices(event.branch, event.branchRecreated, event.warnings)] };
     case "orchestratorActed":
       return { ...view, entries: [...view.entries, orchestratorNotice(event.orchestrator, event.action)] };
-    case "orchestratorMessage":
-      return { ...view, entries: [...view.entries, { kind: "orchestratorMessage", from: event.from, text: event.text }] };
     case "exited":
       return {
         ...view,
@@ -2433,4 +2479,46 @@ export function whenLabel(iso: string, now: Date = new Date()): string {
   if (hours < 24) return `${hours} h ago`;
   if (hours < 48) return "yesterday";
   return then.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+// ── Messages from the orchestrator engine ────────────────────────────────────
+
+/** The transcript entry for a prompt: the user's own, or one from Automatic or an orchestrator. */
+function promptEntry(event: Extract<SessionEvent, { type: "userPrompt" }>): TranscriptEntry {
+  switch (event.origin?.kind) {
+    case "engine":
+      return { kind: "engine", text: event.text, message: event.origin.message ?? null };
+    case "orchestrator":
+      return { kind: "orchestrator", text: event.text, name: event.origin.name };
+    case undefined:
+      return { kind: "user", text: event.text, attachments: (event.attachments ?? []).map((a) => a.name) };
+  }
+}
+
+/**
+ * One recorded event in plain words, such as "Fix the build asked a
+ * question". `label` names its worker. Null for the user's own messages
+ * and answers, which show as theirs.
+ */
+export function engineEventText(event: EngineEventNote, label: (event: EngineEventNote) => string): string | null {
+  switch (event.kind) {
+    case "question":
+      return `${label(event)} asked a question`;
+    case "approval":
+      return `${label(event)} is waiting for you to approve an action`;
+    case "turnEnded":
+      return `${label(event)} finished a turn`;
+    case "ended":
+      return `${label(event)} ended`;
+    case "enteredReview":
+      return `The work of ${label(event)} is ready for review`;
+    case "enteredMergeQueue":
+      return `The work of ${label(event)} is ready to merge`;
+    case "schedule":
+      return "The schedule came round";
+    case "userMessage":
+    case "answer":
+    case "orchestratorMessage":
+      return null;
+  }
 }

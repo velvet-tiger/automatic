@@ -108,6 +108,8 @@ export interface Approval {
   updatedAt: string;
   /** Something the user can approve, such as a check run. */
   action?: { kind: "runChecks"; sessionId: string } | null;
+  /** The choices the user picks from, when the question has a fixed set. Missing for open questions. */
+  options?: string[];
 }
 
 export interface Decision {
@@ -166,6 +168,15 @@ export function resumeOrchestrator(id: string): Promise<Orchestrator> {
 /** Send the orchestrator a message. It wakes at once. */
 export function sendOrchestratorMessage(id: string, text: string): Promise<void> {
   return invoke<void>("orchestrator_send_message", { id, text });
+}
+
+/**
+ * Answer a waiting item with one of its options. The backend checks that the
+ * item waits and the option is one of its own, then passes the pick to the
+ * orchestrator as an answer. It wakes at once.
+ */
+export function answerItem(id: string, key: string, option: string): Promise<void> {
+  return invoke<void>("orchestrator_answer_item", { id, key, option });
 }
 
 export async function loadLedger(id: string): Promise<Ledger> {
@@ -233,22 +244,6 @@ export async function listLibraryMcpServers(): Promise<string[]> {
  */
 export function setFocusedSession(sessionId: string | null): Promise<void> {
   return invoke<void>("orchestrator_set_focused_session", { sessionId });
-}
-
-/** One item waiting on the user, from an orchestrator, for the Needs you group. */
-export interface OrchestratorNeed {
-  orchestratorId: string;
-  orchestratorName: string;
-  /** The orchestrator is paused. The item still waits, and says so. */
-  paused: boolean;
-  approval: Approval;
-}
-
-/** The waiting items of `list`, for the session list's Needs you group, paused orchestrators' included. */
-export function orchestratorNeeds(list: OrchestratorSummary[]): OrchestratorNeed[] {
-  return list.flatMap((o) =>
-    (o.approvals ?? []).map((approval) => ({ orchestratorId: o.id, orchestratorName: o.name, paused: o.paused, approval })),
-  );
 }
 
 /**

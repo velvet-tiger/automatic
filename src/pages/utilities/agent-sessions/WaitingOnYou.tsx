@@ -1,0 +1,151 @@
+import { useState } from "react";
+import { Inbox, X } from "lucide-react";
+import { actionText, plainText, type Approval } from "../../../lib/orchestrators";
+
+/** One version of an item: a re-asked question offers its options again. */
+export function itemVersion(approval: Approval): string {
+  return `${approval.key}\u0000${approval.updatedAt}`;
+}
+
+/**
+ * What an orchestrator waits on the user for, shown right above the chat's
+ * message box. Each item shows its question, with its detail folded away.
+ * An item with options offers one button per option. A pick goes to the
+ * orchestrator as a checked answer (the item and the option), not as typed
+ * text. Once sent, the options lock and the picked one stays marked.
+ * `sent` (item version to picked option) is kept by the caller, so it lasts
+ * while the chat pane changes. The orchestrator removes the item once
+ * it has acted. An item with an action, which Automatic words, keeps its
+ * Approve button. Dismiss removes an item by hand. A paused orchestrator
+ * cannot take an answer, so its options are off.
+ */
+export default function WaitingOnYou({
+  approvals,
+  paused,
+  sent,
+  onChoose,
+  onApprove,
+  onDismiss,
+  onOpenSession,
+}: {
+  approvals: Approval[];
+  paused: boolean;
+  /** The option picked for each item version. */
+  sent: Record<string, string>;
+  /** Send `option` for `approval`. Rejects when it could not be sent. */
+  onChoose: (approval: Approval, option: string) => Promise<void>;
+  onApprove: (key: string) => void;
+  onDismiss: (key: string) => void;
+  onOpenSession?: (sessionId: string) => void;
+}) {
+  const [sending, setSending] = useState<string | null>(null);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  if (approvals.length === 0) return null;
+
+  const choose = async (approval: Approval, option: string) => {
+    const version = itemVersion(approval);
+    setSending(version);
+    setErrors((current) => ({ ...current, [version]: "" }));
+    try {
+      await onChoose(approval, option);
+    } catch (e: unknown) {
+      setErrors((current) => ({ ...current, [version]: plainText(String(e)) }));
+    } finally {
+      setSending(null);
+    }
+  };
+
+  return (
+    <section
+      aria-label="Waiting on you"
+      className="mb-2 rounded-md border border-warning/40 bg-warning/5 text-[12px] overflow-hidden"
+    >
+      <h2 className="flex items-center gap-1.5 px-3 pt-2 text-[10px] font-semibold uppercase tracking-wider text-warning">
+        <Inbox size={11} aria-hidden="true" />
+        Waiting on you
+      </h2>
+      <ul className="max-h-56 overflow-y-auto custom-scrollbar divide-y divide-border-strong/30">
+        {approvals.map((a) => {
+          const version = itemVersion(a);
+          const picked = sent[version] ?? null;
+          const options = a.options ?? [];
+          const sessionId = a.sessionId;
+          return (
+            <li key={a.key} className="px-3 py-2 space-y-1.5">
+              <div className="flex items-start gap-2">
+                <span className="flex-1 min-w-0 text-text-base break-words">{plainText(a.summary)}</span>
+                {sessionId && onOpenSession && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenSession(sessionId)}
+                    className="shrink-0 text-[11px] text-brand hover:underline"
+                  >
+                    Open session
+                  </button>
+                )}
+                {a.action && (
+                  <button
+                    type="button"
+                    onClick={() => onApprove(a.key)}
+                    aria-label={actionText(a.action)}
+                    title={actionText(a.action)}
+                    className="shrink-0 px-2 py-0.5 rounded-md text-[11px] font-medium bg-brand hover:bg-brand-hover text-white transition-colors"
+                  >
+                    Approve
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onDismiss(a.key)}
+                  aria-label={`Dismiss: ${a.summary}`}
+                  title="Dismiss"
+                  className="shrink-0 p-0.5 rounded text-text-muted hover:text-text-base hover:bg-bg-sidebar"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+              {a.action && <p className="text-text-muted">{actionText(a.action)}</p>}
+              {a.detail && (
+                <details className="text-text-muted">
+                  <summary className="cursor-pointer select-none hover:text-text-base">Details</summary>
+                  <p className="mt-1 whitespace-pre-wrap break-words">{a.detail}</p>
+                </details>
+              )}
+              {options.length > 0 && (
+                <>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {options.map((option) => (
+                      <button
+                        key={option}
+                        type="button"
+                        onClick={() => void choose(a, option)}
+                        disabled={paused || picked !== null || sending === version}
+                        aria-pressed={picked === option}
+                        className={`px-2.5 py-1 rounded-md border text-[12px] transition-colors disabled:cursor-not-allowed ${
+                          picked === option
+                            ? "border-brand bg-brand/10 text-text-base"
+                            : "border-border-strong/40 bg-bg-input text-text-base hover:bg-bg-sidebar disabled:opacity-50"
+                        }`}
+                      >
+                        {option}
+                      </button>
+                    ))}
+                    {picked !== null && <span className="text-text-muted">Sent</span>}
+                  </div>
+                  {paused && picked === null && (
+                    <p className="text-[11px] text-text-muted">Resume the orchestrator to answer.</p>
+                  )}
+                </>
+              )}
+              {errors[version] && (
+                <p role="alert" className="text-danger">
+                  {errors[version]}
+                </p>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}

@@ -514,7 +514,7 @@ impl CodexProtocol {
         if !self.turn_active {
             // `prompt` closes every message question, this one included.
             let mut step = self.prompt(&text, &[])?;
-            step.events.insert(0, SessionEvent::UserPrompt { text, attachments: Vec::new() });
+            step.events.insert(0, SessionEvent::UserPrompt { text, attachments: Vec::new(), origin: None });
             return Ok(step);
         }
         let steer = self.steer(&text, &[])?;
@@ -524,7 +524,7 @@ impl CodexProtocol {
                 SessionEvent::PermissionResolved {
                     request_id: request_id.to_string(),
                 },
-                SessionEvent::UserPrompt { text, attachments: Vec::new() },
+                SessionEvent::UserPrompt { text, attachments: Vec::new(), origin: None },
             ],
             send: vec![steer],
         })
@@ -2063,7 +2063,7 @@ mod tests {
             step.events,
             vec![
                 SessionEvent::PermissionResolved { request_id: "call_1".into() },
-                SessionEvent::UserPrompt { text: "Colour preference: Blue".into(), attachments: vec![] },
+                SessionEvent::UserPrompt { text: "Colour preference: Blue".into(), attachments: vec![], origin: None },
             ]
         );
         assert_eq!(methods(&step.send), vec!["turn/steer"]);
@@ -2084,7 +2084,7 @@ mod tests {
             step.events
         );
         let step = protocol.answer_question("call_1", Some(answers(&[("0", &["Blue"])]))).unwrap();
-        assert_eq!(step.events[0], SessionEvent::UserPrompt { text: "Colour preference: Blue".into(), attachments: vec![] });
+        assert_eq!(step.events[0], SessionEvent::UserPrompt { text: "Colour preference: Blue".into(), attachments: vec![], origin: None });
         assert!(step.events.contains(&SessionEvent::PermissionResolved { request_id: "call_1".into() }));
         assert!(step.events.contains(&SessionEvent::TurnStarted));
         assert_eq!(methods(&step.send), vec!["turn/start"]);

@@ -14,7 +14,7 @@ use tokio::time::Instant;
 
 use super::attachments::{self, Attachment};
 use super::choice::ModelChoice;
-use super::events::{Answers, AttachedFile, SessionEvent};
+use super::events::{Answers, AttachedFile, PromptOrigin, SessionEvent};
 use super::jsonl::{json_line, write_line, JsonLineReader, Line};
 use super::mode::PermissionMode;
 use super::next_step::NextStepState;
@@ -83,11 +83,13 @@ pub trait AgentProtocol: Send {
 pub enum SessionCommand {
     /// A message, with the files attached to it. With `reply` set, the
     /// result goes back on it, and a refused message is not an error
-    /// event.
+    /// event. `origin` is `None` for the user's own message; the recorded
+    /// prompt carries it.
     Prompt {
         text: String,
         attachments: Vec<Attachment>,
         reply: Option<PromptReply>,
+        origin: Option<PromptOrigin>,
     },
     Cancel,
     RespondPermission { request_id: String, option_id: String },
@@ -133,23 +135,25 @@ impl SessionCommand {
             text,
             attachments: Vec::new(),
             reply: None,
+            origin: None,
         }
     }
 }
 
 /// Finish a message the protocol took or refused. A taken message is
-/// recorded as a [`SessionEvent::UserPrompt`]. A refused one deletes its
-/// attachment copies, and its error goes to `reply` when there is one,
-/// else it becomes an error event.
+/// recorded as a [`SessionEvent::UserPrompt`] with its `origin`. A refused
+/// one deletes its attachment copies, and its error goes to `reply` when
+/// there is one, else it becomes an error event.
 fn finish_prompt(
     result: Result<Step, String>,
     text: String,
     attachments: &[Attachment],
     reply: Option<PromptReply>,
+    origin: Option<PromptOrigin>,
 ) -> Result<Step, String> {
     match result {
         Ok(mut step) => {
-            step.events.insert(0, SessionEvent::UserPrompt { text, attachments: attached_files(attachments) });
+            step.events.insert(0, SessionEvent::UserPrompt { text, attachments: attached_files(attachments), origin });
             if let Some(reply) = reply {
                 // The caller may have stopped waiting; the message is sent anyway.
                 let _ = reply.send(Ok(()));
@@ -327,13 +331,13 @@ where
                 let step = match command {
                     // The prompt is an event too, so the transcript and a
                     // page that reattaches both see it.
-                    Some(SessionCommand::Prompt { text, attachments, reply }) => {
+                    Some(SessionCommand::Prompt { text, attachments, reply, origin }) => {
                         let result = protocol.prompt(&text, &attachments);
-                        finish_prompt(result, text, &attachments, reply)
+                        finish_prompt(result, text, &attachments, reply, origin)
                     }
                     Some(SessionCommand::PromptWithContext { text, context, attachments, reply }) => {
                         let result = protocol.prompt(&format!("{}\n\n{}", context, text), &attachments);
-                        finish_prompt(result, text, &attachments, reply)
+                        finish_prompt(result, text, &attachments, reply, None)
                     }
                     Some(SessionCommand::Cancel) => Ok(protocol.cancel()),
                     Some(SessionCommand::RespondPermission { request_id, option_id }) => {
@@ -418,14 +422,24 @@ mod tests {
     fn a_refusal_after_the_caller_stopped_waiting_shows_in_the_session() {
         let (reply, answer) = oneshot::channel();
         drop(answer);
-        let step = finish_prompt(Err("Refused".into()), "hi".into(), &[], Some(reply)).unwrap();
+        let step = finish_prompt(Err("Refused".into()), "hi".into(), &[], Some(reply), None).unwrap();
         assert_eq!(step.events, vec![SessionEvent::Error { message: "Refused".into() }]);
+    }
+
+    #[test]
+    fn a_taken_prompt_is_recorded_with_its_origin() {
+        let step = || Ok(Step { events: Vec::new(), send: Vec::new() });
+        let origin = PromptOrigin::Orchestrator { name: "Dispatcher".into() };
+        let engine = finish_prompt(step(), "go".into(), &[], None, Some(origin.clone())).unwrap();
+        assert_eq!(engine.events[0], SessionEvent::UserPrompt { text: "go".into(), attachments: vec![], origin: Some(origin) });
+        let user = finish_prompt(step(), "hi".into(), &[], None, None).unwrap();
+        assert_eq!(user.events[0], SessionEvent::UserPrompt { text: "hi".into(), attachments: vec![], origin: None });
     }
 
     #[test]
     fn a_refusal_goes_to_a_waiting_caller_only() {
         let (reply, mut answer) = oneshot::channel();
-        let step = finish_prompt(Err("Refused".into()), "hi".into(), &[], Some(reply)).unwrap();
+        let step = finish_prompt(Err("Refused".into()), "hi".into(), &[], Some(reply), None).unwrap();
         assert!(step.events.is_empty());
         assert_eq!(answer.try_recv().unwrap(), Err("Refused".to_string()));
     }
@@ -719,7 +733,7 @@ mod tests {
             path: "/a/shot.png".into(),
             image: Some(attachments::Image { media_type: "image/png", data: "A".repeat(len) }),
         };
-        SessionCommand::Prompt { text: "look".into(), attachments: vec![image], reply: None }
+        SessionCommand::Prompt { text: "look".into(), attachments: vec![image], reply: None, origin: None }
     }
 
     /// Guards a test against a session loop that blocks for good.
@@ -832,7 +846,7 @@ mod tests {
         let message = cli.await.unwrap();
 
         assert_eq!(message["message"]["content"][0]["text"], "Earlier: X\n\nCarry on");
-        assert_eq!(events.lock().unwrap()[0], SessionEvent::UserPrompt { text: "Carry on".into(), attachments: vec![] });
+        assert_eq!(events.lock().unwrap()[0], SessionEvent::UserPrompt { text: "Carry on".into(), attachments: vec![], origin: None });
     }
 
     /// Send one prompt with a reply over a session no CLI answers, then
@@ -847,7 +861,7 @@ mod tests {
         let (commands, receiver) = mpsc::channel(4);
         let (reply, answer) = oneshot::channel();
         commands
-            .send(SessionCommand::Prompt { text: text.into(), attachments, reply: Some(reply) })
+            .send(SessionCommand::Prompt { text: text.into(), attachments, reply: Some(reply), origin: None })
             .await
             .unwrap();
         commands.send(SessionCommand::Stop).await.unwrap();
@@ -887,6 +901,7 @@ mod tests {
             SessionEvent::UserPrompt {
                 text: "hi".into(),
                 attachments: vec![AttachedFile { name: "a.txt".into(), path: copy.path.display().to_string() }],
+                origin: None,
             }
         );
     }
