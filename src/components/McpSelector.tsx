@@ -380,7 +380,9 @@ export function McpSelector({
         {!disableAdd && (
           <div className="relative flex items-center gap-4">
             {headerActions}
+            {/* type="button": this control can sit inside a <form>, where an untyped button would submit it. */}
             <button
+              type="button"
               onClick={(e) => { e.stopPropagation(); setAdding(!adding); }}
               className="flex items-center gap-1 text-[12px] text-brand hover:text-brand-hover transition-colors font-medium"
             >
