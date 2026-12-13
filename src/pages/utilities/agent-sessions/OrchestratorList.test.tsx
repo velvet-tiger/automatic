@@ -66,9 +66,8 @@ const orchestrator = (over: Partial<OrchestratorSummary>): OrchestratorSummary =
 
 /** Shows which pane the provider would show, so a test can see a click land. */
 function Pane() {
-  const { creatingOrchestrator, orchestratorId, orchestratorItem } = useAgentSessions();
-  const shown = creatingOrchestrator ? "new" : (orchestratorId ?? "none");
-  return <p data-testid="pane">{orchestratorItem ? `${shown}/${orchestratorItem}` : shown}</p>;
+  const { creatingOrchestrator, orchestratorId } = useAgentSessions();
+  return <p data-testid="pane">{creatingOrchestrator ? "new" : (orchestratorId ?? "none")}</p>;
 }
 
 function renderList(list: OrchestratorSummary[], project: string | null = null) {
@@ -132,22 +131,23 @@ describe("OrchestratorList", () => {
     expect(screen.queryByText("Question helper")).toBeNull();
   });
 
-  it("puts what an orchestrator waits on in the Needs you group, and opens it there", async () => {
-    const approval = { key: "deploy", summary: "A deploy needs you", detail: null, sessionId: null, since: "t", updatedAt: "t" };
-    const { container } = renderList([orchestrator({ approvals: [approval] })]);
-    const item = await screen.findByText("A deploy needs you");
-    const group = item.closest("div")?.parentElement?.closest("div");
-    expect(group?.querySelector("p")?.textContent).toBe("Needs you");
-    expect(container.querySelectorAll("[data-orchestrator-need]")).toHaveLength(1);
-    fireEvent.click(item);
-    expect(screen.getByTestId("pane").textContent).toBe("orch-1/deploy");
+  it("shows what an orchestrator waits on only on its own row, with no Needs you rows of its own", async () => {
+    const approval = (key: string) => ({ key, summary: `${key} needs you`, detail: null, sessionId: null, since: "t", updatedAt: "t" });
+    const { container } = renderList([orchestrator({ needsYou: 2, approvals: [approval("deploy"), approval("rename")] })]);
+    expect(await screen.findByLabelText("2 need you")).toBeTruthy();
+    expect(screen.queryByText("deploy needs you")).toBeNull();
+    expect(screen.queryByText("rename needs you")).toBeNull();
+    expect(container.querySelectorAll("[data-orchestrator-need]")).toHaveLength(0);
+    expect(screen.queryByText("Needs you")).toBeNull();
+    fireEvent.click(screen.getByText("Question helper"));
+    expect(screen.getByTestId("pane").textContent).toBe("orch-1");
   });
 
-  it("keeps a paused orchestrator's items in Needs you, marked paused", async () => {
+  it("keeps a paused orchestrator's items out of the session list", async () => {
     const approval = { key: "deploy", summary: "A deploy needs you", detail: null, sessionId: null, since: "t", updatedAt: "t" };
     renderList([orchestrator({ paused: true, approvals: [approval] })]);
-    expect(await screen.findByText("A deploy needs you")).toBeTruthy();
-    expect(screen.getByText("Question helper · orchestrator, paused", { exact: false })).toBeTruthy();
+    expect(await screen.findByText("Paused")).toBeTruthy();
+    expect(screen.queryByText("A deploy needs you")).toBeNull();
   });
 
   it("closes an orchestrator once it is gone from the list", async () => {

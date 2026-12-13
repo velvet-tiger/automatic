@@ -1057,6 +1057,7 @@ pub async fn agent_session_prompt(
             text,
             attachments: attachments.clone(),
             reply: Some(reply),
+            origin: None,
         },
     };
     send_prompt(&sessions, &session_id, command, taken, &attachments).await
@@ -1116,7 +1117,7 @@ pub async fn agent_session_restart_turn(
     let (reply, taken) = tokio::sync::oneshot::channel();
     let command = match handover {
         Some(context) => SessionCommand::PromptWithContext { text, context, attachments: Vec::new(), reply: Some(reply) },
-        None => SessionCommand::Prompt { text, attachments: Vec::new(), reply: Some(reply) },
+        None => SessionCommand::Prompt { text, attachments: Vec::new(), reply: Some(reply), origin: None },
     };
     send_prompt(&sessions, &session_id, command, taken, &[]).await
 }
@@ -1476,7 +1477,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = TranscriptStore::at(dir.path().to_path_buf());
         let recorder = Recorder::new(store.clone(), claude_record(), 0);
-        recorder.record(&SessionEvent::UserPrompt { text: "The codeword is HERON".into(), attachments: vec![] });
+        recorder.record(&SessionEvent::UserPrompt { text: "The codeword is HERON".into(), attachments: vec![], origin: None });
         assert_eq!(pending_handover(&store, ID).unwrap(), None);
 
         let switched = switched_record(&store.load_record(ID).unwrap(), AgentKind::Codex, &ModelChoice::default());

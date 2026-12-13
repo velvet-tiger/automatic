@@ -13,7 +13,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::agent_sessions::activity::SessionActivity;
-use crate::agent_sessions::events::{Answers, OrchestratorAction, SessionEvent};
+use crate::agent_sessions::events::{Answers, OrchestratorAction, PromptOrigin, SessionEvent};
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::registry::SessionRegistry;
 use crate::agent_sessions::session::SessionCommand;
@@ -72,10 +72,11 @@ impl AppControl {
 
     /// Send `text` to running session `id` and wait for it to take it. A
     /// message the session has not taken in time is an error: it may never
-    /// arrive, and the caller must not count it as sent.
-    async fn prompt(&self, id: &str, text: String) -> Result<(), String> {
+    /// arrive, and the caller must not count it as sent. `origin` is what
+    /// the transcript records as the message's sender; see [`prompt_origin`].
+    async fn prompt(&self, id: &str, text: String, origin: Option<PromptOrigin>) -> Result<(), String> {
         let (reply, taken) = tokio::sync::oneshot::channel();
-        let command = SessionCommand::Prompt { text, attachments: Vec::new(), reply: Some(reply) };
+        let command = SessionCommand::Prompt { text, attachments: Vec::new(), reply: Some(reply), origin };
         match sessions_cmd::send_prompt(&self.sessions(), id, command, taken, &[]).await? {
             PromptStatus::Sent => Ok(()),
             PromptStatus::Pending => Err("The session did not take the message in time".into()),
@@ -248,7 +249,7 @@ impl SessionControl for AppControl {
                     request_id: None,
                 },
             );
-            if let Err(e) = self.prompt(&id, start.prompt).await {
+            if let Err(e) = self.prompt(&id, start.prompt, prompt_origin(Recipient::Worker)).await {
                 self.abandon(&id).await;
                 return Err(format!("The session started but did not take its brief, so it was archived: {}", e));
             }
@@ -257,7 +258,7 @@ impl SessionControl for AppControl {
     }
 
     fn send(&self, session_id: String, text: String) -> Pending<'_, ()> {
-        Box::pin(async move { self.prompt(&session_id, text).await })
+        Box::pin(async move { self.prompt(&session_id, text, prompt_origin(Recipient::Worker)).await })
     }
 
     fn answer(&self, session_id: &str, request_id: &str, answers: Answers) -> Result<(), String> {
@@ -348,16 +349,39 @@ impl SessionControl for AppControl {
             record.title = Some(orchestrator.name.clone());
             record.orchestrator_run = Some(orchestrator.id.clone());
             sessions_cmd::launch_run(&self.app, &self.sessions(), record, start.access, orchestrator.mcp_servers.clone()).await?;
-            self.prompt(&start.run_id, start.first_message).await
+            self.prompt(&start.run_id, start.first_message, prompt_origin(Recipient::Run)).await
         })
     }
 
     fn send_to_run(&self, run_id: String, text: String) -> Pending<'_, ()> {
-        Box::pin(async move { self.prompt(&run_id, text).await })
+        Box::pin(async move { self.prompt(&run_id, text, prompt_origin(Recipient::Run)).await })
     }
 
     fn stop_run(&self, run_id: String) -> Pending<'_, ()> {
         Box::pin(async move { self.sessions().stop_and_wait(&run_id, RUN_STOP_LIMIT).await })
+    }
+}
+
+/// Who a message from the orchestrator engine goes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Recipient {
+    /// A worker session: the message is the orchestrator's brief or reply,
+    /// which the worker reads as its user's.
+    Worker,
+    /// An orchestrator run: the message is Automatic's own, the run's
+    /// instructions or the events that wake it. The user's typed messages
+    /// reach a run inside those events, or straight from the chat's own
+    /// message box, which records them as the user's.
+    Run,
+}
+
+/// The origin the transcript records for a message to `recipient`. Only a
+/// run's messages are marked, so the chat shows them as Automatic's rather
+/// than as the user's.
+fn prompt_origin(recipient: Recipient) -> Option<PromptOrigin> {
+    match recipient {
+        Recipient::Worker => None,
+        Recipient::Run => Some(PromptOrigin::Engine),
     }
 }
 
@@ -729,6 +753,12 @@ pub async fn orchestrator_dismiss(app: AppHandle, id: String, key: String) -> Re
 mod tests {
     use super::*;
     use crate::agent_sessions::choice::ModelChoice;
+
+    #[test]
+    fn only_a_runs_messages_are_marked_as_automatics() {
+        assert_eq!(prompt_origin(Recipient::Run), Some(PromptOrigin::Engine));
+        assert_eq!(prompt_origin(Recipient::Worker), None);
+    }
 
     fn git(dir: &std::path::Path, args: &[&str]) {
         let output = std::process::Command::new("git")

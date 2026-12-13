@@ -1070,6 +1070,37 @@ describe("AgentSessions attachments", () => {
     expect(await screen.findByText("log.txt")).toBeTruthy();
   });
 
+  it("shows Automatic's messages to a run as From Automatic cards, and the user's own as bubbles", async () => {
+    const events =
+      "## New events\n" +
+      `- 2026-12-13T10:00:00+00:00: session ${SESSION_ID} in App asked question r1:\n\`\`\`worker-data\nWhich branch?\n\`\`\`\n` +
+      "- 2026-12-13T10:01:00+00:00: The user wrote: Use main\n";
+    mockInvoke(
+      routes({
+        agent_session_list: [summary()],
+        agent_session_transcript: [
+          { seq: 1, event: { type: "userPrompt", text: "You are a dispatcher.\n\n## New events\nNo new events.\n", origin: "engine" } },
+          { seq: 2, event: { type: "userPrompt", text: events, origin: "engine" } },
+          { seq: 3, event: { type: "userPrompt", text: "Status?" } },
+        ],
+      }),
+    );
+    const { container } = render(page());
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    expect(await screen.findByText("Fix the build asked a question")).toBeTruthy();
+    expect(container.querySelectorAll("[data-engine-message]")).toHaveLength(2);
+    expect(screen.getByText("Run instructions")).toBeTruthy();
+    // The instructions stay folded away, not drawn as the user's message.
+    const instructions = screen.getByText("You are a dispatcher.", { exact: false });
+    expect(instructions.closest("details")?.open).toBe(false);
+    // What the user typed still shows as theirs.
+    expect(screen.getByText("Use main")).toBeTruthy();
+    expect(screen.getByText("Status?")).toBeTruthy();
+    expect(screen.getByText("Status?").closest("[data-engine-message]")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open session" }));
+    await waitFor(() => expect(callsTo("agent_session_transcript").length).toBeGreaterThan(1));
+  });
+
   it("clears a pending message and says it may still arrive", async () => {
     mockInvoke(
       routes({

@@ -641,7 +641,7 @@ mod tests {
     #[test]
     fn the_next_message_clears_a_pending_handover() {
         let pending = SessionRecord { handover_pending: true, ..record() };
-        let after = updated_record(&pending, &SessionEvent::UserPrompt { text: "go".into(), attachments: vec![] }, "now").unwrap();
+        let after = updated_record(&pending, &SessionEvent::UserPrompt { text: "go".into(), attachments: vec![], origin: None }, "now").unwrap();
         assert!(!after.handover_pending);
         // Older records have no such field and load as not pending.
         let mut json = serde_json::to_value(record()).unwrap();
@@ -665,7 +665,7 @@ mod tests {
         store.save_record(&record()).unwrap();
         let recorder = Recorder::new(store.clone(), record(), 0);
         recorder.record(&SessionEvent::Started { agent_session_id: "cli-1".into(), model: None });
-        recorder.record(&SessionEvent::UserPrompt { text: "Fix the build\nplease".into(), attachments: vec![] });
+        recorder.record(&SessionEvent::UserPrompt { text: "Fix the build\nplease".into(), attachments: vec![], origin: None });
         let third = recorder.record(&SessionEvent::TurnStarted);
         assert_eq!(third.seq, 3);
         assert!(third.save_error.is_none());
@@ -687,7 +687,7 @@ mod tests {
         let mut first = record();
         first.title = Some("First".into());
         let recorder = Recorder::new(store.clone(), first, 7);
-        assert_eq!(recorder.record(&SessionEvent::UserPrompt { text: "Second".into(), attachments: vec![] }).seq, 8);
+        assert_eq!(recorder.record(&SessionEvent::UserPrompt { text: "Second".into(), attachments: vec![], origin: None }).seq, 8);
         assert_eq!(store.load_record(ID).unwrap().title.as_deref(), Some("First"));
     }
 
@@ -818,7 +818,7 @@ mod tests {
     #[test]
     fn a_message_or_a_resume_takes_a_session_off_hold_and_other_events_do_not() {
         let held = SessionRecord { on_hold: true, ..record() };
-        let prompt = SessionEvent::UserPrompt { text: "carry on".into(), attachments: vec![] };
+        let prompt = SessionEvent::UserPrompt { text: "carry on".into(), attachments: vec![], origin: None };
         assert!(!updated_record(&held, &prompt, "t").unwrap().on_hold);
         assert!(!updated_record(&held, &SessionEvent::Resumed, "t").unwrap().on_hold);
         assert!(updated_record(&held, &SessionEvent::TurnStarted, "t").is_none());
@@ -923,7 +923,7 @@ mod tests {
         let renamed = updated_record(&record(), &SessionEvent::Renamed { title: "Mine".into() }, "now").unwrap();
         assert_eq!(renamed.title.as_deref(), Some("Mine"));
         let prompted =
-            updated_record(&renamed, &SessionEvent::UserPrompt { text: "go".into(), attachments: vec![] }, "now").unwrap();
+            updated_record(&renamed, &SessionEvent::UserPrompt { text: "go".into(), attachments: vec![], origin: None }, "now").unwrap();
         assert_eq!(prompted.title.as_deref(), Some("Mine"));
         assert_eq!(updated_record(&renamed, &SessionEvent::Renamed { title: "Mine".into() }, "now"), None);
     }

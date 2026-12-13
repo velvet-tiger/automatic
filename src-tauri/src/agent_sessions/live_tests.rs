@@ -797,6 +797,7 @@ async fn run_attachments(kind: AgentKind) {
         text: "Read the attached text file and reply with only the secret word in it.".into(),
         attachments,
         reply: None,
+        origin: None,
     });
     let ended = live.until("the turn to end", turn_ended).await;
     assert_eq!(ended, SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None });
@@ -852,6 +853,7 @@ async fn live_claude_large_image() {
         text: "Reply with only the word SEEN if you can see the attached image.".into(),
         attachments,
         reply: None,
+        origin: None,
     });
     let ended = live.until("the turn to end", turn_ended).await;
     assert_eq!(ended, SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None });

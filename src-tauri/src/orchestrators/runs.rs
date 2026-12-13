@@ -771,7 +771,7 @@ impl Router {
         run.escalated = true;
         let at = chrono::Utc::now().to_rfc3339();
         let summary = "The orchestrator's run is waiting for you to answer it or approve an action";
-        if let Err(e) = self.ledgers.update(id, |l| Ok(l.upsert_approval(RUN_WAITING_KEY, summary, None, None, &at))) {
+        if let Err(e) = self.ledgers.update(id, |l| Ok(l.upsert_approval(RUN_WAITING_KEY, summary, None, None, &[], &at))) {
             eprintln!("[automatic] could not update the ledger of orchestrator {}: {}", id, e);
         }
         (self.on_change)(id);
@@ -821,7 +821,7 @@ impl Router {
         state.retry_at = Some(now + self.config.retry);
         let at = chrono::Utc::now().to_rfc3339();
         let summary = format!("The orchestrator could not start a run: {}", error);
-        if let Err(e) = self.ledgers.update(id, |l| Ok(l.upsert_approval(RUN_FAILED_KEY, &summary, None, None, &at))) {
+        if let Err(e) = self.ledgers.update(id, |l| Ok(l.upsert_approval(RUN_FAILED_KEY, &summary, None, None, &[], &at))) {
             eprintln!("[automatic] could not update the ledger of orchestrator {}: {}", id, e);
         }
         self.log(id, "run", None, "events were waiting", &format!("failed to start: {}", error));

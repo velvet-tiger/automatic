@@ -177,7 +177,7 @@ impl Engine {
         let at = now();
         let result = self.ledgers.update(id, |l| {
             if let Some((key, summary)) = need {
-                l.upsert_approval(key, summary, None, Some(target), &at);
+                l.upsert_approval(key, summary, None, Some(target), &[], &at);
             }
             l.record_decision(Decision {
                 at: at.clone(),

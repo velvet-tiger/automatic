@@ -29,7 +29,7 @@ fn read_turns(events: &[SavedEvent]) -> TurnState<'_> {
     let mut state = TurnState { prompt: None, open: false, resumed_open: false };
     for saved in events {
         match &saved.event {
-            SessionEvent::UserPrompt { text, attachments } => {
+            SessionEvent::UserPrompt { text, attachments, .. } => {
                 state.prompt = Some((text.as_str(), attachments.as_slice()));
                 state.open = true;
                 state.resumed_open = false;
@@ -124,7 +124,7 @@ mod tests {
     }
 
     fn prompt(text: &str) -> SessionEvent {
-        SessionEvent::UserPrompt { text: text.into(), attachments: vec![] }
+        SessionEvent::UserPrompt { text: text.into(), attachments: vec![], origin: None }
     }
 
     fn ended() -> SessionEvent {

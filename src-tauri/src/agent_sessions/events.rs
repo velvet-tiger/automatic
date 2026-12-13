@@ -20,6 +20,16 @@ pub struct AttachedFile {
     pub path: String,
 }
 
+/// Who sent a message the transcript shows as a prompt, when it was not
+/// the user. A prompt with no origin is the user's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PromptOrigin {
+    /// Automatic's orchestrator engine wrote it to an orchestrator run: the
+    /// run's instructions, or the events it wakes the run with.
+    Engine,
+}
+
 /// Something that happened in a session, sent to the frontend as the
 /// `event` field of an `agent-session-event`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,11 +43,14 @@ pub enum SessionEvent {
     },
     /// The user sent a message, which the agent took, with the files
     /// attached to it. Transcripts saved before attachments existed have
-    /// none.
+    /// none. `origin` names who sent it when it was not the user; it is
+    /// left out for the user's own messages and in older transcripts.
     UserPrompt {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<AttachedFile>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<PromptOrigin>,
     },
     /// The agent is working on a turn.
     TurnStarted,
@@ -512,15 +525,20 @@ mod tests {
             ),
             (SessionEvent::TurnStarted, json!({ "type": "turnStarted" })),
             (
-                SessionEvent::UserPrompt { text: "hi".into(), attachments: vec![] },
+                SessionEvent::UserPrompt { text: "hi".into(), attachments: vec![], origin: None },
                 json!({ "type": "userPrompt", "text": "hi" }),
             ),
             (
                 SessionEvent::UserPrompt {
                     text: "hi".into(),
                     attachments: vec![AttachedFile { name: "a.png".into(), path: "/x/1-a.png".into() }],
+                    origin: None,
                 },
                 json!({ "type": "userPrompt", "text": "hi", "attachments": [{ "name": "a.png", "path": "/x/1-a.png" }] }),
+            ),
+            (
+                SessionEvent::UserPrompt { text: "go".into(), attachments: vec![], origin: Some(PromptOrigin::Engine) },
+                json!({ "type": "userPrompt", "text": "go", "origin": "engine" }),
             ),
             (
                 SessionEvent::ToolCallUpdate { tool_call_id: "t".into(), status: ToolStatus::Declined, output: "".into() },
@@ -653,9 +671,12 @@ mod tests {
         for (event, expected) in cases {
             assert_eq!(serde_json::to_value(&event).unwrap(), expected);
         }
-        // A prompt saved before attachments existed still loads.
+        // A prompt saved before attachments or origins existed still loads, as the user's.
         let old: SessionEvent = serde_json::from_value(json!({ "type": "userPrompt", "text": "hi" })).unwrap();
-        assert_eq!(old, SessionEvent::UserPrompt { text: "hi".into(), attachments: vec![] });
+        assert_eq!(old, SessionEvent::UserPrompt { text: "hi".into(), attachments: vec![], origin: None });
+        let engine: SessionEvent =
+            serde_json::from_value(json!({ "type": "userPrompt", "text": "go", "origin": "engine" })).unwrap();
+        assert_eq!(engine, SessionEvent::UserPrompt { text: "go".into(), attachments: vec![], origin: Some(PromptOrigin::Engine) });
         // A restart notice saved before the interrupted turn was kept still loads.
         let old: SessionEvent = serde_json::from_value(json!({ "type": "resumedAfterRestart" })).unwrap();
         assert_eq!(old, SessionEvent::ResumedAfterRestart { interrupted_turn: false });

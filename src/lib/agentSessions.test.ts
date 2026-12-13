@@ -13,6 +13,8 @@ import {
   hasConversation,
   stopConfirmingContextResend,
   applyEvent,
+  engineEventText,
+  parseEngineMessage,
   compactInstructionsRefusal,
   isCompactCommand,
   attentionLabel,
@@ -91,6 +93,67 @@ import {
 function replay(events: SessionEvent[], start: SessionView = EMPTY_SESSION): SessionView {
   return events.reduce(applyEvent, start);
 }
+
+describe("messages from the orchestrator engine", () => {
+  it("keeps an engine prompt apart from the user's own, and counts it as conversation", () => {
+    const view = replay([
+      { type: "userPrompt", text: "## New events\nNo new events.\n", origin: "engine" },
+      { type: "userPrompt", text: "Status?" },
+    ]);
+    expect(view.entries).toEqual([
+      { kind: "engine", text: "## New events\nNo new events.\n" },
+      { kind: "user", text: "Status?", attachments: [] },
+    ]);
+    expect(hasConversation(replay([{ type: "userPrompt", text: "go", origin: "engine" }]))).toBe(true);
+  });
+
+  it("reads each event line, and keeps lines it cannot read", () => {
+    const text =
+      "## New events\n" +
+      "- 2026-12-13T10:00:00.5+00:00: session w1 in App asked question r1:\n```worker-data\nWhich?\n```\n" +
+      "- 2026-12-13T10:00:01+00:00: session w2 in App waits for the user to approve an action:\n```action\nrm\n```\n" +
+      "- 2026-12-13T10:00:02+00:00: session w3 in App ended a turn (EndTurn)\n" +
+      "- 2026-12-13T10:00:03+00:00: session w4 in My App ended\n" +
+      "- 2026-12-13T10:00:04+00:00: the work of session w5 in App is ready for review\n" +
+      "- 2026-12-13T10:00:05+00:00: the work of session w6 in App is approved and checked, ready to merge\n" +
+      "- 2026-12-13T10:00:06+00:00: The schedule came round.\n" +
+      "- 2026-12-13T10:00:07+00:00: The user wrote: Use main\nand be quick\n" +
+      "- 2026-12-13T10:00:08+00:00: something new\n";
+    const message = parseEngineMessage(text);
+    expect(message.kind).toBe("events");
+    expect(message.events).toEqual([
+      { kind: "question", sessionId: "w1" },
+      { kind: "approval", sessionId: "w2" },
+      { kind: "turnEnded", sessionId: "w3" },
+      { kind: "ended", sessionId: "w4" },
+      { kind: "review", sessionId: "w5" },
+      { kind: "mergeQueue", sessionId: "w6" },
+      { kind: "schedule" },
+      { kind: "userMessage", text: "Use main\nand be quick" },
+      { kind: "other", text: "something new" },
+    ]);
+    const label = (id: string) => `Task ${id}`;
+    expect(message.events.map((e) => engineEventText(e, label))).toEqual([
+      "Task w1 asked a question",
+      "Task w2 is waiting for you to approve an action",
+      "Task w3 finished a turn",
+      "Task w4 ended",
+      "The work of Task w5 is ready for review",
+      "The work of Task w6 is ready to merge",
+      "The schedule came round",
+      null,
+      null,
+    ]);
+  });
+
+  it("reads a run's first message as instructions, with the events after its last heading", () => {
+    const first =
+      "You are a dispatcher.\n\n## Ledger\n```ledger\nnone\n```\n\n## New events\n" +
+      "- 2026-12-13T10:00:00+00:00: The user wrote: hello\n";
+    expect(parseEngineMessage(first)).toEqual({ kind: "instructions", events: [{ kind: "userMessage", text: "hello" }] });
+    expect(parseEngineMessage("You are a dispatcher.")).toEqual({ kind: "instructions", events: [] });
+  });
+});
 
 describe("retry notices", () => {
   it.each([
