@@ -3,12 +3,14 @@
  * that starts from a preset and stays editable, the agent, and the rules.
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { mockInvoke, resetInvokeMock, invokeMock, type InvokeArgs } from "../../../test/tauriMock";
 import { AgentSessionsProvider } from "./AgentSessionsProvider";
 import NewOrchestrator, { parseTargets } from "./NewOrchestrator";
 import type { AgentSetup } from "../../../lib/agentSessions";
 import type { OrchestratorPreset } from "../../../lib/orchestrators";
+import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../../lib/agentSessionsSetting";
+import { loadOrchestratorsEnabled, resetOrchestratorsEnabledForTests } from "../../../lib/orchestratorsSetting";
 
 const ready: AgentSetup = { agent: "claude", label: "Claude Code", state: "ready", version: "1.0.0", message: null, fix: null };
 
@@ -92,7 +94,17 @@ function draftSent(): Record<string, unknown> {
 }
 
 describe("NewOrchestrator", () => {
-  beforeEach(() => resetInvokeMock());
+  beforeEach(async () => {
+    resetInvokeMock();
+    // Agents and orchestrators are both on, so the provider lists the other
+    // orchestrators this one may hand off to or message.
+    mockInvoke({ read_settings: { agent_sessions_enabled: true, orchestrators_enabled: true } });
+    resetAgentSessionsEnabledForTests();
+    resetOrchestratorsEnabledForTests();
+    await act(async () => {
+      await Promise.all([loadAgentSessionsEnabled(), loadOrchestratorsEnabled()]);
+    });
+  });
 
   it("starts from the Triage playbook and creates an orchestrator for a project", async () => {
     const onSaved = renderForm();

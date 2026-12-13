@@ -1246,7 +1246,7 @@ describe("AgentSessions attachments", () => {
       model: null,
       effort: null,
       policy: {
-        limits: { maxLiveWorkers: 4, maxStartsPerHour: 6 },
+        limits: { maxLiveWorkers: 4, maxStartsPerHour: 6, maxMessagesPerHour: 20 },
         startSession: { allow: true, projects: [] },
         answerQuestion: { allow: true },
         sendMessage: { allow: true },
@@ -1254,6 +1254,7 @@ describe("AgentSessions attachments", () => {
         workerPermissionMode: "ask",
         merge: { allow: false, targets: ["main"] },
         handOffTo: [],
+        messageOrchestrators: [],
         runChecksWithoutApproval: { allow: false },
         workersInMainCheckout: { allow: false },
       },
