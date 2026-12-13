@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { X, Download, Github, Loader2, CheckCircle2, FolderOpen, FileText, Package, Server, AlertTriangle } from "lucide-react";
+import { X, Download, Loader2, CheckCircle2, FolderOpen, FileText, Package, Server, AlertTriangle } from "lucide-react";
+import { GithubMark } from "./GithubMark";
 
 interface ImportedSkill {
   name: string;
@@ -342,7 +343,7 @@ export default function SkillImportDialog({ isOpen, onClose, onImport }: SkillIm
                   : "text-text-muted hover:text-text-base"
               }`}
             >
-              <Github size={14} />
+              <GithubMark size={14} />
               Repository URL
             </button>
           </div>
@@ -488,7 +489,7 @@ export default function SkillImportDialog({ isOpen, onClose, onImport }: SkillIm
                   </>
                 ) : (
                   <>
-                    <Github size={16} />
+                    <GithubMark size={16} />
                     Import from Repository
                   </>
                 )}

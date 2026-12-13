@@ -13,11 +13,11 @@ import {
   Code,
   Server,
   LayoutTemplate,
-  Github,
   Package,
   Layers,
   X,
 } from "lucide-react";
+import { GithubMark } from "../../components/GithubMark";
 import {
   formatAssetScanResult,
   scanAssetContent,
@@ -81,7 +81,7 @@ function SourceBadge({ repo }: { repo: string }) {
       className="inline-flex max-w-full items-center gap-1 px-2 py-0.5 rounded-full bg-bg-sidebar border border-border-strong/40 text-[10px] font-medium text-text-muted"
       title={`Installed by the source ${repo}`}
     >
-      <Github size={10} className="flex-shrink-0" />
+      <GithubMark size={10} className="flex-shrink-0" />
       <span className="truncate">From {repo}</span>
     </span>
   );
@@ -653,7 +653,7 @@ function CollectionDetail({
                     onClick={handleExternalLinkClick(`https://github.com/${(collection.author as any).repo}`)}
                     className="flex items-center gap-1.5 text-[12px] text-icon-skill hover:text-icon-skill-light transition-colors"
                   >
-                    <Github size={12} className="flex-shrink-0" />
+                    <GithubMark size={12} className="flex-shrink-0" />
                     <span className="truncate">{(collection.author as any).repo}</span>
                   </a>
                 </div>

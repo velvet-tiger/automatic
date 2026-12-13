@@ -20,7 +20,6 @@ import {
   FileText,
   Check,
   Globe,
-  Github,
   Search,
   FolderOpen,
   LayoutTemplate,
@@ -31,6 +30,7 @@ import {
   Puzzle,
   Compass,
 } from "lucide-react";
+import { GithubMark } from "../../components/GithubMark";
 import { ICONS } from "../../lib/icons";
 import { SkillAvatar } from "../../components/SkillAvatar";
 import { TokenPill } from "../../components/TokenPill";
@@ -1473,7 +1473,7 @@ export default function Skills({ initialSkill = null, onInitialSkillConsumed, on
                         onClick={handleExternalLinkClick(`https://github.com/${selectedEntry.source.source}`)}
                         className="flex items-center gap-1 text-[11px] text-text-muted hover:text-text-base transition-colors truncate"
                       >
-                        <Github size={11} />
+                        <GithubMark size={11} />
                         {selectedEntry.source.source}
                       </a>
                     </>

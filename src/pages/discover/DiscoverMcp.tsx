@@ -15,7 +15,6 @@ import {
   ArrowLeft,
   ArrowRight,
   ExternalLink,
-  Github,
   Copy,
   Check,
   Globe,
@@ -31,6 +30,7 @@ import {
   Loader2,
   BookOpen,
 } from "lucide-react";
+import { GithubMark } from "../../components/GithubMark";
 // ── Types ──────────────────────────────────────────────────────────────────
 
 interface EnvVar {
@@ -678,7 +678,7 @@ export default function DiscoverMcp({
                   className="flex items-center gap-1.5 text-[12px] hover:text-text-base transition-colors"
                   style={{ color: ACCENT }}
                 >
-                  <Github size={12} />
+                  <GithubMark size={12} />
                   Repository
                   <ExternalLink size={10} />
                 </a>

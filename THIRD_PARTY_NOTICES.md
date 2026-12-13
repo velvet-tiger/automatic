@@ -61,6 +61,16 @@ The app carries these third-party skills and installs a copy of each `SKILL.md` 
 
 The MIT and Apache-2.0 texts are at the end of this file.
 
+## GitHub mark
+
+- Source: `icons/mark-github-24.svg` in GitHub's Primer Octicons, <https://github.com/primer/octicons>, commit `ea8e6bb` (2026-03-18)
+- Used in: `src/components/GithubMark.tsx`
+- Owner: GitHub, Inc.
+
+The GitHub mark (the Invertocat) is a trademark of GitHub, Inc. Automatic is not made by or endorsed by GitHub. The app shows the mark only next to links and labels that point to GitHub repositories.
+
+The Octicons MIT licence does not cover the GitHub logos. The Octicons README says that use of the logos must follow GitHub's logo guidelines, at <https://github.com/logos>. The shape is copied unchanged. The app scales it to the size of the text beside it and draws it in that text's colour.
+
 ## C libraries built into the app
 
 Some Rust crates compile a C library from source they carry and link it into the app.
