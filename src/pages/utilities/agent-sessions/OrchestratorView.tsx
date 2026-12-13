@@ -42,7 +42,8 @@ const TABS: { id: OrchestratorTab; label: string }[] = [
  * the message box (WaitingOnYou), live run or not. Work, Notes and
  * Activity show the ledger: the sessions it started, the notes it keeps
  * for later runs, and what it did, grouped by run. The view opens on
- * Conversation, and goes back to it when `id` changes.
+ * Conversation. Render it with `key={id}`, so another orchestrator opens
+ * fresh, with no frame of the last one's tab or ledger.
  */
 export default function OrchestratorView({
   id,
@@ -80,7 +81,6 @@ export default function OrchestratorView({
     setSentAnswers({});
     setEditing(false);
     setConfirmDelete(false);
-    setTab("conversation");
     void refreshLedger();
   }, [refreshLedger]);
 
@@ -204,7 +204,7 @@ export default function OrchestratorView({
         </div>
       )}
       {notice && <div className="px-5 py-2 text-[12px] text-text-muted border-b border-border-strong/40">{notice}</div>}
-      <OrchestratorTabs tab={tab} onChange={setTab} ledger={ledger} />
+      <OrchestratorTabs tab={tab} onChange={setTab} ledger={ledger} needsYou={orchestrator.needsYou} />
       {/* Kept mounted on the other tabs, so the chat keeps its draft and scroll. */}
       <div
         role="tabpanel"
@@ -242,7 +242,12 @@ export default function OrchestratorView({
           ) : tab === "notes" ? (
             <OrchestratorNotes notes={ledger.notes} decisions={ledger.decisions} />
           ) : (
-            <OrchestratorActivity decisions={ledger.decisions} work={ledger.work} projectName={projectName} />
+            <OrchestratorActivity
+              decisions={ledger.decisions}
+              work={ledger.work}
+              projectName={projectName}
+              runLive={orchestrator.run !== null}
+            />
           )}
         </div>
       )}
@@ -251,32 +256,36 @@ export default function OrchestratorView({
 }
 
 /**
- * The tab bar under the orchestrator's header. Each tab carries a count
- * from the ledger: items waiting on the user, live work, notes, and
- * decisions that are not run starts, stops or pauses. The Conversation
- * count shows in the warning colour while something waits on the user.
+ * The tab bar under the orchestrator's header. Conversation counts what
+ * needs the user, as the session list does, in the warning colour while
+ * above zero. The others count from the ledger: live work, notes, and
+ * decisions that are not run starts, stops, pauses or resumes. Arrow keys,
+ * Home and End move between tabs.
  */
 export function OrchestratorTabs({
   tab,
   onChange,
   ledger,
+  needsYou,
 }: {
   tab: OrchestratorTab;
   onChange: (tab: OrchestratorTab) => void;
-  /** Null while it loads: the tabs show no counts. */
+  /** Null while it loads: the ledger tabs show no counts. */
   ledger: Ledger | null;
+  /** The orchestrator's `needsYou`: items waiting on the user, plus one while its run asks. */
+  needsYou: number;
 }) {
-  const counts: Record<OrchestratorTab, number> | null = ledger && {
-    conversation: ledger.approvals.length,
-    work: ledger.work.filter(isLiveWork).length,
-    notes: Object.keys(ledger.notes).length,
-    activity: ledger.decisions.filter((d) => activityKind(d) !== "routine").length,
+  const counts: Record<OrchestratorTab, number | null> = {
+    conversation: needsYou,
+    work: ledger && ledger.work.filter(isLiveWork).length,
+    notes: ledger && Object.keys(ledger.notes).length,
+    activity: ledger && ledger.decisions.filter((d) => activityKind(d) !== "routine").length,
   };
   return (
     <div role="tablist" aria-label="Orchestrator views" className="flex gap-5 px-5 border-b border-border-strong/40">
       {TABS.map((t) => {
         const selected = t.id === tab;
-        const count = counts?.[t.id] ?? null;
+        const count = counts[t.id];
         const warn = t.id === "conversation" && count !== null && count > 0;
         return (
           <button
@@ -289,10 +298,9 @@ export function OrchestratorTabs({
             tabIndex={selected ? 0 : -1}
             onClick={() => onChange(t.id)}
             onKeyDown={(e) => {
-              const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
-              if (step === 0) return;
+              const next = nextTab(tab, e.key);
+              if (next === null) return;
               e.preventDefault();
-              const next = TABS[(TABS.findIndex((x) => x.id === tab) + step + TABS.length) % TABS.length];
               onChange(next.id);
               document.getElementById(`orchestrator-tab-${next.id}`)?.focus();
             }}
@@ -309,6 +317,23 @@ export function OrchestratorTabs({
       })}
     </div>
   );
+}
+
+/** The tab a key moves to from `tab`, or null for a key the tab bar does not use. */
+function nextTab(tab: OrchestratorTab, key: string): (typeof TABS)[number] | null {
+  const at = TABS.findIndex((x) => x.id === tab);
+  switch (key) {
+    case "ArrowRight":
+      return TABS[(at + 1) % TABS.length];
+    case "ArrowLeft":
+      return TABS[(at - 1 + TABS.length) % TABS.length];
+    case "Home":
+      return TABS[0];
+    case "End":
+      return TABS[TABS.length - 1];
+    default:
+      return null;
+  }
 }
 
 /** What the Work, Notes and Activity tabs show while the ledger loads or could not be read. */

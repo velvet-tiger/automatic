@@ -1,12 +1,17 @@
 import { describe, it, expect } from "vitest";
 import {
+  DECISIONS_CAP,
+  actionLabel,
   activityKind,
   clockLabel,
-  decisionText,
+  decisionLabel,
   foldRepeats,
   groupRuns,
   isLiveWork,
+  noteChangeText,
   noteChanges,
+  noteMatches,
+  outcomeText,
   noteTitle,
   summaryText,
   targetLabel,
@@ -39,18 +44,60 @@ const work: WorkItem[] = [
 ];
 const projectName = (key: string) => (key === "key-app" ? "automatic-app" : key);
 
-describe("decisionText", () => {
+describe("decisionLabel", () => {
   it("words unknown tools as they are, and names orch_resolve", () => {
-    expect(decisionText({ at: "t", tool: "orch_future", target: null, reason: "r", outcome: "o" })).toBe("orch_future: r");
-    expect(decisionText({ at: "t", tool: "orch_resolve", target: "deploy", reason: "done", outcome: "resolved" })).toBe(
-      "Cleared a question: done",
-    );
+    expect(decisionLabel(d("04:00", "orch_future", "o"))).toBe("orch_future");
+    expect(decisionLabel(d("04:00", "orch_resolve", "resolved"))).toBe("Cleared a question");
+  });
+});
+
+describe("actionLabel", () => {
+  it("says what a refused or failed decision tried to do", () => {
+    expect(actionLabel(d("04:00", "orch_merge", "refused by merge.when.checks"))).toBe("Tried to merge");
+    expect(actionLabel(d("04:00", "orch_start_session", "refused by limits.max_live_workers"))).toBe("Tried to start a session");
+    expect(actionLabel(d("04:00", "orch_send", "failed: gone"))).toBe("Tried to send a message");
+    expect(actionLabel(d("04:00", "orch_future", "refused by x"))).toBe("Tried: orch_future");
+    expect(actionLabel(d("04:00", "run", "failed to start: no agent"))).toBe("Could not start a run");
   });
 
-  it("leaves hashes and paths out of the reason", () => {
-    expect(decisionText(d("04:00", "orch_answer", "answered", "s1", "merged abc1234 in /tmp/x"))).toBe(
-      "Answered a question: merged in",
-    );
+  it("names what succeeded, and run starts and ends", () => {
+    expect(actionLabel(d("04:00", "orch_merge", "Merged into main"))).toBe("Merged");
+    expect(actionLabel(d("04:00", "run", "started a run", "run-1"))).toBe("Started a run");
+    expect(actionLabel(d("04:00", "run", "ended the run; the next event starts a fresh one", "run-1"))).toBe("Ended the run");
+    expect(actionLabel(d("04:00", "orch_run_checks", "asked the user to approve"))).toBe("Asked to run checks");
+  });
+});
+
+describe("outcomeText", () => {
+  it("puts outcomes in plain words", () => {
+    expect(outcomeText(d("04:00", "orch_merge", "refused by merge.when.checks"))).toBe("Refused: checks have not passed");
+    expect(outcomeText(d("04:00", "orch_escalate", "escalated"))).toBe("Asked you");
+    expect(outcomeText(d("04:00", "orch_note", "noted"))).toBe("Noted");
+    expect(outcomeText(d("04:00", "orch_run_checks", "asked the user to approve"))).toBe("Waiting on you");
+    expect(outcomeText(d("04:00", "pause", "paused; held 2 worker(s)"))).toBe("Paused, held 2");
+    expect(outcomeText(d("04:00", "pause", "paused; held 0 worker(s)"))).toBe("Paused");
+    expect(outcomeText(d("04:00", "run", "ended the run; the next event starts a fresh one"))).toBe("Ended");
+    expect(outcomeText(d("04:00", "run", "failed to start: no agent"))).toBe("Could not start");
+    expect(outcomeText(d("04:00", "engine", "set aside: the work changed during the review"))).toBe("Waiting on you");
+    expect(outcomeText(d("04:00", "orch_hold", "Put on hold."))).toBe("Put on hold.");
+    expect(outcomeText(d("04:00", "orch_merge", "refused: conflicts"))).toBe("Refused: conflicts");
+  });
+});
+
+describe("noteChangeText", () => {
+  it("counts changes, and says when older ones may be gone", () => {
+    expect(noteChangeText(0, 10)).toBeNull();
+    expect(noteChangeText(1, 10)).toBe("Changed 1 time");
+    expect(noteChangeText(3, DECISIONS_CAP)).toBe("Changed 3 times in the last 100 actions");
+  });
+});
+
+describe("noteMatches", () => {
+  it("matches the title or the text, ignoring case", () => {
+    expect(noteMatches("vel-658-decision", "text", "VEL-658")).toBe(true);
+    expect(noteMatches("plan", "Merge after review", "merge")).toBe(true);
+    expect(noteMatches("plan", "text", "nothing")).toBe(false);
+    expect(noteMatches("plan", "text", "  ")).toBe(true);
   });
 });
 
@@ -91,12 +138,22 @@ describe("activityKind", () => {
     expect(activityKind(d("04:00", "orch_archive", "archived"))).toBe("done");
     expect(activityKind(d("04:00", "orch_run_checks", "passed"))).toBe("done");
     expect(activityKind(d("04:00", "orch_run_checks", "failed"))).toBe("other");
-    expect(activityKind(d("04:00", "orch_start_session", "failed: no worktree"))).toBe("other");
+    expect(activityKind(d("04:00", "orch_run_checks", "failed: no command"))).toBe("failed");
+    expect(activityKind(d("04:00", "orch_start_session", "failed: no worktree"))).toBe("failed");
     expect(activityKind(d("04:00", "orch_note", "noted"))).toBe("note");
     expect(activityKind(d("04:00", "orch_send", "sent"))).toBe("other");
-    for (const tool of ["run", "pause", "resume", "engine"]) {
-      expect(activityKind(d("04:00", tool, "started a run"))).toBe("routine");
-    }
+    expect(activityKind(d("04:00", "run", "started a run", "run-1"))).toBe("routine");
+    expect(activityKind(d("04:00", "run", "ended the run; the next event starts a fresh one", "run-1"))).toBe("routine");
+    expect(activityKind(d("04:00", "pause", "paused; held 0 worker(s)"))).toBe("routine");
+    expect(activityKind(d("04:00", "resume", "resumed"))).toBe("routine");
+    expect(activityKind(d("04:00", "run", "failed to start: no agent"))).toBe("failed");
+  });
+
+  it("shows engine notes that wait on the user as asked", () => {
+    expect(activityKind(d("04:00", "engine", "no verdict line", "s1"))).toBe("asked");
+    expect(activityKind(d("04:00", "engine", "set aside: the work changed during the review", "s1"))).toBe("asked");
+    expect(activityKind(d("04:00", "engine", "not recorded: the work is no longer ready", "s1"))).toBe("asked");
+    expect(activityKind(d("04:00", "engine", "ignored: Automatic did not start this review for that work", "s1"))).toBe("other");
   });
 });
 
@@ -138,20 +195,20 @@ describe("groupRuns", () => {
       d("04:20", "pause", "paused; held 2 worker(s)"),
       d("04:30", "run", "started a run", "run-2"),
       d("04:31", "orch_start_session", "started", "s2"),
-    ]);
+    ], true);
     expect(groups.map((g) => g.runId)).toEqual(["run-2", null, "run-1", null]);
     const [live, between, ended, first] = groups;
     expect(live.live).toBe(true);
     expect(live.end).toBeNull();
     expect(live.entries.map((e) => e.tool)).toEqual(["orch_start_session", "run"]);
-    expect(live.summary).toEqual({ actions: 1, refused: 0, asked: 0 });
+    expect(live.summary).toEqual({ actions: 1, refused: 0, failed: 0, asked: 0 });
     expect(between.entries.map((e) => e.tool)).toEqual(["pause"]);
     expect(between.live).toBe(false);
     expect(ended.start).toBe("2026-12-13T04:00:00Z");
     expect(ended.end).toBe("2026-12-13T04:10:00Z");
     expect(ended.live).toBe(false);
     expect(ended.entries.map((e) => e.tool)).toEqual(["run", "orch_escalate", "orch_merge", "run"]);
-    expect(ended.summary).toEqual({ actions: 2, refused: 1, asked: 1 });
+    expect(ended.summary).toEqual({ actions: 2, refused: 1, failed: 0, asked: 1 });
     expect(first.entries.map((e) => e.tool)).toEqual(["orch_note"]);
   });
 
@@ -159,7 +216,7 @@ describe("groupRuns", () => {
     const groups = groupRuns([
       d("04:01", "orch_send", "sent", "s1"),
       d("04:10", "run", "ended the run", "run-1"),
-    ]);
+    ], false);
     expect(groups).toHaveLength(1);
     expect(groups[0].runId).toBe("run-1");
     expect(groups[0].end).toBe("2026-12-13T04:10:00Z");
@@ -170,15 +227,51 @@ describe("groupRuns", () => {
     const groups = groupRuns([
       d("04:00", "run", "started a run", "run-1"),
       d("04:05", "run", "started a run", "run-2"),
-    ]);
+    ], true);
     expect(groups.map((g) => [g.runId, g.live])).toEqual([
       ["run-2", true],
       ["run-1", false],
     ]);
+    expect(groups[1].end).toBe("2026-12-13T04:00:00Z");
+  });
+
+  it("closes a run at a pause, which logs no run end", () => {
+    const groups = groupRuns([
+      d("04:00", "run", "started a run", "run-12"),
+      d("04:01", "orch_merge", "refused by merge.when.checks", "s1"),
+      d("04:02", "pause", "paused; held 1 worker(s)"),
+      d("04:05", "resume", "resumed"),
+      d("04:06", "run", "failed to start: no agent"),
+    ], false);
+    expect(groups.map((g) => g.runId)).toEqual([null, "run-12"]);
+    const [between, run] = groups;
+    expect(run.live).toBe(false);
+    expect(run.end).toBe("2026-12-13T04:02:00Z");
+    expect(run.entries.map((e) => e.tool)).toEqual(["pause", "orch_merge", "run"]);
+    expect(between.entries.map((e) => e.outcome)).toEqual(["failed to start: no agent", "resumed"]);
+    expect(between.summary.failed).toBe(1);
+  });
+
+  it("closes an open run at a failed start", () => {
+    const groups = groupRuns([
+      d("04:00", "run", "started a run", "run-1"),
+      d("04:01", "orch_send", "sent", "s1"),
+      d("04:30", "run", "failed to start: no agent"),
+    ], false);
+    expect(groups.map((g) => [g.runId, g.end])).toEqual([
+      [null, "2026-12-13T04:30:00Z"],
+      ["run-1", "2026-12-13T04:01:00Z"],
+    ]);
+  });
+
+  it("calls the newest open run live only while the orchestrator's run is live", () => {
+    const decisions = [d("04:00", "run", "started a run", "run-1"), d("04:01", "orch_send", "sent", "s1")];
+    expect(groupRuns(decisions, true)[0]).toMatchObject({ live: true, end: null });
+    expect(groupRuns(decisions, false)[0]).toMatchObject({ live: false, end: "2026-12-13T04:01:00Z" });
   });
 
   it("returns nothing for no decisions", () => {
-    expect(groupRuns([])).toEqual([]);
+    expect(groupRuns([], false)).toEqual([]);
   });
 });
 
@@ -214,8 +307,8 @@ describe("clockLabel", () => {
 
 describe("summaryText", () => {
   it("counts actions and leaves out zero counts", () => {
-    expect(summaryText({ actions: 8, refused: 4, asked: 2 })).toBe("8 actions, 4 refused, 2 asked you");
-    expect(summaryText({ actions: 1, refused: 0, asked: 0 })).toBe("1 action");
+    expect(summaryText({ actions: 8, refused: 4, failed: 1, asked: 2 })).toBe("8 actions, 4 refused, 1 failed, 2 asked you");
+    expect(summaryText({ actions: 1, refused: 0, failed: 0, asked: 0 })).toBe("1 action");
   });
 });
 

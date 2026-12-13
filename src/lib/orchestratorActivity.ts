@@ -46,11 +46,6 @@ export function decisionLabel(d: Decision): string {
   return DECISION_LABEL[d.tool] ?? d.tool;
 }
 
-/** The words for one decision: what it did and why. */
-export function decisionText(d: Decision): string {
-  return `${decisionLabel(d)}: ${plainText(d.reason)}`;
-}
-
 /**
  * A note key as a title: dashes become spaces, the first letter is upper
  * case, and a task ref prefix such as "vel-658" stays a ref ("VEL-658").
@@ -70,11 +65,31 @@ export function noteChanges(decisions: Decision[], key: string): Decision[] {
   return decisions.filter((d) => d.tool === "orch_note" && d.target === key).reverse();
 }
 
+/** The backend keeps this many decisions, dropping the oldest (`DECISIONS_CAP` in src-tauri/src/orchestrators/ledger.rs). */
+export const DECISIONS_CAP = 100;
+
+/**
+ * How often a note changed, for the reader's meta line, or null when the
+ * kept decisions hold none of its changes. Once the ledger is at its cap,
+ * older changes may be gone, so the count says it covers recent ones.
+ */
+export function noteChangeText(changes: number, decisions: number): string | null {
+  if (changes === 0) return null;
+  const times = `${changes} ${changes === 1 ? "time" : "times"}`;
+  return decisions >= DECISIONS_CAP ? `Changed ${times} in the last ${DECISIONS_CAP} actions` : `Changed ${times}`;
+}
+
+/** True when the note's title or text holds `query`, ignoring case. An empty query matches every note. */
+export function noteMatches(key: string, text: string, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  return q === "" || noteTitle(key).toLowerCase().includes(q) || text.toLowerCase().includes(q);
+}
+
 /** How the Activity tab colours and filters a decision. */
-export type ActivityKind = "refused" | "asked" | "done" | "note" | "routine" | "other";
+export type ActivityKind = "refused" | "failed" | "asked" | "done" | "note" | "routine" | "other";
 
 /** Tools that log the orchestrator's own lifecycle, not its work. */
-const ROUTINE_TOOLS = new Set(["run", "pause", "resume", "engine"]);
+const ROUTINE_TOOLS = new Set(["run", "pause", "resume"]);
 
 /** Tools whose success starts, checks, merges or archives work. */
 const DONE_TOOLS = new Set(["orch_start_session", "orch_merge", "orch_archive", "orch_run_checks"]);
@@ -82,17 +97,108 @@ const DONE_TOOLS = new Set(["orch_start_session", "orch_merge", "orch_archive", 
 /** The outcome orch_run_checks logs when it waits on the user's approval. */
 const CHECKS_ASKED = "asked the user to approve";
 
+/**
+ * Engine outcomes that also put an item in the Needs you list
+ * (`Engine::note` in src-tauri/src/orchestrators/engine.rs).
+ */
+const ENGINE_ASKED = ["no verdict line", "set aside:", "not recorded:"];
+
+/** True for a decision that starts a run. */
+function isRunStart(d: Decision): boolean {
+  return d.tool === "run" && d.outcome === "started a run";
+}
+
+/** True for a decision that ends a run. */
+function isRunEnd(d: Decision): boolean {
+  return d.tool === "run" && d.outcome.startsWith("ended the run");
+}
+
+/** True for a run that could not start. The backend logs it with no target. */
+function isRunFailure(d: Decision): boolean {
+  return d.tool === "run" && d.outcome.startsWith("failed to start");
+}
+
 /** The kind of a decision, from its tool and outcome. */
 export function activityKind(d: Decision): ActivityKind {
   const outcome = d.outcome.trim().toLowerCase();
+  if (isRunFailure(d)) return "failed";
   if (ROUTINE_TOOLS.has(d.tool)) return "routine";
+  if (d.tool === "engine") return ENGINE_ASKED.some((p) => outcome.startsWith(p)) ? "asked" : "other";
   if (outcome.startsWith("refused")) return "refused";
+  // orch_run_checks logs a failed check run as "failed", and an error as "failed: …".
+  if (outcome.startsWith("failed:")) return "failed";
   if (d.tool === "orch_escalate" || outcome === CHECKS_ASKED) return "asked";
   if (d.tool === "orch_note") return "note";
   if (!DONE_TOOLS.has(d.tool)) return "other";
-  // Checks that failed or went unrecorded are a result, not work done.
   if (d.tool === "orch_run_checks") return outcome === "passed" ? "done" : "other";
-  return outcome.startsWith("failed") ? "other" : "done";
+  return "done";
+}
+
+/** What a tool tried to do, for a decision that was refused or failed. */
+const TRIED_LABEL: Record<string, string> = {
+  orch_start_session: "Tried to start a session",
+  orch_send: "Tried to send a message",
+  orch_answer: "Tried to answer a question",
+  orch_note: "Tried to keep a note",
+  orch_escalate: "Tried to ask for you",
+  orch_resolve: "Tried to clear a question",
+  orch_run_checks: "Tried to run checks",
+  orch_merge: "Tried to merge",
+  orch_hold: "Tried to put a session on hold",
+  orch_resume: "Tried to take a session off hold",
+  orch_archive: "Tried to archive a session",
+  run: "Could not start a run",
+};
+
+/**
+ * A row's headline: what the decision did, or what it tried to do when it
+ * was refused or failed.
+ */
+export function actionLabel(d: Decision): string {
+  const kind = activityKind(d);
+  if (kind === "refused" || kind === "failed") return TRIED_LABEL[d.tool] ?? `Tried: ${decisionLabel(d)}`;
+  if (isRunStart(d)) return "Started a run";
+  if (isRunEnd(d)) return "Ended the run";
+  if (d.tool === "orch_run_checks" && d.outcome === CHECKS_ASKED) return "Asked to run checks";
+  return decisionLabel(d);
+}
+
+/** Plain words for outcomes the backend logs as fixed strings. */
+const OUTCOME_WORDS: Record<string, string> = {
+  escalated: "Asked you",
+  noted: "Noted",
+  removed: "Removed",
+  started: "Started",
+  "started a run": "Started",
+  "returned the existing worker": "Already running",
+  sent: "Sent",
+  answered: "Answered",
+  resolved: "Cleared",
+  "nothing to resolve": "Nothing to clear",
+  passed: "Checks passed",
+  failed: "Checks failed",
+  [CHECKS_ASKED]: "Waiting on you",
+  resumed: "Resumed",
+  "no verdict line": "Waiting on you",
+};
+
+/**
+ * A decision's outcome in plain words for its pill. Known outcomes map to
+ * short words, rule ids to phrases (plainText), and the rest show as they
+ * are, with the first letter upper case.
+ */
+export function outcomeText(d: Decision): string {
+  const outcome = d.outcome.trim();
+  const known = OUTCOME_WORDS[outcome];
+  if (known) return known;
+  if (isRunEnd(d)) return "Ended";
+  if (isRunFailure(d)) return "Could not start";
+  const paused = /^paused; held (\d+) worker\(s\)$/.exec(outcome);
+  if (paused) return paused[1] === "0" ? "Paused" : `Paused, held ${paused[1]}`;
+  if (/^resumed; /.test(outcome)) return "Resumed, some still held";
+  if (/^set aside: |^not recorded: /.test(outcome)) return "Waiting on you";
+  const text = plainText(outcome);
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /**
@@ -114,20 +220,11 @@ export function targetLabel(d: Decision, work: WorkItem[], projectName: (key: st
   return target;
 }
 
-/** True for a decision that starts a run. */
-function isRunStart(d: Decision): boolean {
-  return d.tool === "run" && d.outcome === "started a run";
-}
-
-/** True for a decision that ends a run. */
-function isRunEnd(d: Decision): boolean {
-  return d.tool === "run" && d.outcome.startsWith("ended the run");
-}
-
 /** Counts for a run group's header. Routine entries are not actions. */
 export interface RunSummary {
   actions: number;
   refused: number;
+  failed: number;
   asked: number;
 }
 
@@ -137,9 +234,9 @@ export interface RunGroup {
   runId: string | null;
   /** When the group starts. */
   start: string;
-  /** When the run ended, or the last entry's time between runs. Null while it has no recorded end. */
+  /** When the run ended, or else its last entry's time. Null only for the newest run while it has no end. */
   end: string | null;
-  /** True for the newest run when it has not ended. */
+  /** True for the newest run while the orchestrator's run is live. */
   live: boolean;
   /** Newest first, run start and end included. */
   entries: Decision[];
@@ -151,56 +248,77 @@ function summarise(entries: Decision[]): RunSummary {
   return {
     actions: kinds.filter((k) => k !== "routine").length,
     refused: kinds.filter((k) => k === "refused").length,
+    failed: kinds.filter((k) => k === "failed").length,
     asked: kinds.filter((k) => k === "asked").length,
   };
 }
 
 /**
- * Group oldest-first decisions by run, newest group first. Entries between a
- * run's start and its end belong to that run. Entries outside any run form a
- * group with a null run id. A run end with no start in the list (the backend
- * dropped it at the cap) turns the entries before it into that run.
+ * Group oldest-first decisions by run, newest group first. A run starts at
+ * its "started a run" entry. It closes at its "ended the run" entry, at a
+ * pause, at a run that failed to start, or at the next run's start. The
+ * backend logs no end when a pause or an exit stops a run, so those close
+ * it here. Entries outside any run form a group with a null run id. A run
+ * end with no start in the list (the backend dropped it at the cap) turns
+ * the entries before it into that run. `runLive` says whether the
+ * orchestrator has a live run now: only then is the newest open run live.
  */
-export function groupRuns(decisions: Decision[]): RunGroup[] {
-  type Open = { runId: string | null; start: string; end: string | null; ended: boolean; entries: Decision[] };
+export function groupRuns(decisions: Decision[], runLive: boolean): RunGroup[] {
+  type Open = { runId: string | null; start: string; end: string | null; closed: boolean; entries: Decision[] };
   const groups: Open[] = [];
   let current: Open | null = null;
+  const close = (end: string | null) => {
+    if (current === null) return;
+    current.end = end ?? current.entries[current.entries.length - 1]?.at ?? current.start;
+    current.closed = true;
+    current = null;
+  };
+  const add = (d: Decision) => {
+    if (current === null) {
+      current = { runId: null, start: d.at, end: d.at, closed: false, entries: [] };
+      groups.push(current);
+    }
+    current.entries.push(d);
+    if (current.runId === null) current.end = d.at;
+  };
   for (const d of decisions) {
     if (isRunStart(d)) {
-      current = { runId: d.target, start: d.at, end: null, ended: false, entries: [d] };
+      close(null);
+      current = { runId: d.target, start: d.at, end: null, closed: false, entries: [d] };
       groups.push(current);
-      continue;
-    }
-    if (isRunEnd(d)) {
+    } else if (isRunEnd(d)) {
       if (current === null) {
-        current = { runId: d.target, start: d.at, end: null, ended: false, entries: [] };
+        current = { runId: d.target, start: d.at, end: null, closed: false, entries: [] };
         groups.push(current);
       } else if (current.runId === null) {
         current.runId = d.target;
       }
       current.entries.push(d);
-      current.end = d.at;
-      current.ended = true;
-      current = null;
-      continue;
+      close(d.at);
+    } else if (d.tool === "pause" && current?.runId != null) {
+      current.entries.push(d);
+      close(d.at);
+    } else if (isRunFailure(d)) {
+      if (current?.runId != null) close(null);
+      add(d);
+    } else {
+      add(d);
     }
-    if (current === null) {
-      current = { runId: null, start: d.at, end: null, ended: false, entries: [] };
-      groups.push(current);
-    }
-    current.entries.push(d);
-    if (current.runId === null) current.end = d.at;
   }
   const newest = groups.length - 1;
   return groups
-    .map((g, i) => ({
-      runId: g.runId,
-      start: g.start,
-      end: g.end,
-      live: i === newest && g.runId !== null && !g.ended,
-      entries: [...g.entries].reverse(),
-      summary: summarise(g.entries),
-    }))
+    .map((g, i) => {
+      const live = i === newest && g.runId !== null && !g.closed && runLive;
+      return {
+        runId: g.runId,
+        start: g.start,
+        // An open run that is not live ended without a log entry: its last entry stands in.
+        end: live ? null : (g.end ?? g.entries[g.entries.length - 1].at),
+        live,
+        entries: [...g.entries].reverse(),
+        summary: summarise(g.entries),
+      };
+    })
     .reverse();
 }
 
@@ -208,6 +326,7 @@ export function groupRuns(decisions: Decision[]): RunGroup[] {
 export function summaryText(summary: RunSummary): string {
   const parts = [`${summary.actions} ${summary.actions === 1 ? "action" : "actions"}`];
   if (summary.refused > 0) parts.push(`${summary.refused} refused`);
+  if (summary.failed > 0) parts.push(`${summary.failed} failed`);
   if (summary.asked > 0) parts.push(`${summary.asked} asked you`);
   return parts.join(", ");
 }

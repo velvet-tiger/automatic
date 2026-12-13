@@ -56,6 +56,21 @@ describe("OrchestratorNotes", () => {
     expect(screen.getByRole("article", { name: "Merge pipeline" })).toBeTruthy();
   });
 
+  it("filters the list by title and text", () => {
+    render(<OrchestratorNotes notes={notes} decisions={decisions} />);
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter notes" }), { target: { value: "limit" } });
+    const list = screen.getByRole("list", { name: "Notes" });
+    expect(within(list).getAllByRole("button").map((b) => b.textContent)).toEqual([expect.stringContaining("Worker limit")]);
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter notes" }), { target: { value: "nothing like it" } });
+    expect(screen.getByText("No notes match.")).toBeTruthy();
+  });
+
+  it("leaves out the change count when the kept decisions hold none", () => {
+    render(<OrchestratorNotes notes={notes} decisions={[]} />);
+    expect(screen.queryByText(/Changed/)).toBeNull();
+    expect(screen.queryByRole("region", { name: "Changes" })).toBeNull();
+  });
+
   it("says when there are no notes", () => {
     render(<OrchestratorNotes notes={{}} decisions={[]} />);
     expect(screen.getByText(/No notes yet/)).toBeTruthy();

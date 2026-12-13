@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+import { AlertTriangle, Ban, CircleCheck, CircleDot, Dot, MessageCircleQuestionMark, NotebookPen } from "lucide-react";
 import {
+  actionLabel,
   activityKind,
   clockLabel,
-  decisionLabel,
   foldRepeats,
   groupRuns,
+  outcomeText,
   summaryText,
   targetLabel,
   type ActivityKind,
@@ -23,8 +25,17 @@ const FILTERS: { id: Filter; label: string }[] = [
   { id: "note", label: "Notes" },
 ];
 
+/** The kinds each filter chip shows. Refused also holds what failed. */
+const FILTER_KINDS: Record<Exclude<Filter, "all">, ActivityKind[]> = {
+  refused: ["refused", "failed"],
+  asked: ["asked"],
+  done: ["done"],
+  note: ["note"],
+};
+
 const OUTCOME_STYLE: Record<ActivityKind, string> = {
   refused: "bg-danger/10 text-danger",
+  failed: "bg-danger/10 text-danger",
   asked: "bg-warning/15 text-warning",
   done: "bg-success/10 text-success",
   note: "bg-bg-input text-text-muted",
@@ -32,22 +43,36 @@ const OUTCOME_STYLE: Record<ActivityKind, string> = {
   other: "bg-bg-input text-text-muted",
 };
 
+/** The icon at the start of each row, coloured like its outcome. */
+const KIND_ICON: Record<ActivityKind, ReactNode> = {
+  refused: <Ban size={12} />,
+  failed: <AlertTriangle size={12} />,
+  asked: <MessageCircleQuestionMark size={12} />,
+  done: <CircleCheck size={12} />,
+  note: <NotebookPen size={12} />,
+  routine: <CircleDot size={12} />,
+  other: <Dot size={12} />,
+};
+
 /**
  * The Activity tab: what the orchestrator did, newest run first. Each row
  * shows the time, the action, what it acted on, the full reason and the
  * outcome, coloured by kind. Repeats in a row fold into one row that opens
  * to list each one. Filter chips narrow the list by kind. Run starts and
- * stops, pauses and engine notices stay hidden until the user asks.
+ * stops, pauses and resumes stay hidden until the user asks.
  */
 export default function OrchestratorActivity({
   decisions,
   work,
   projectName,
+  runLive,
 }: {
   /** Oldest first, as the ledger keeps them. */
   decisions: Decision[];
   work: WorkItem[];
   projectName: (key: string) => string;
+  /** True while the orchestrator has a live run. */
+  runLive: boolean;
 }) {
   const [filter, setFilter] = useState<Filter>("all");
   const [showRoutine, setShowRoutine] = useState(false);
@@ -55,13 +80,14 @@ export default function OrchestratorActivity({
     return <p className="px-6 py-5 text-[13px] text-text-muted">Nothing yet. What the orchestrator does shows here.</p>;
   }
   const kinds = decisions.map(activityKind);
-  const count = (f: Filter) => (f === "all" ? kinds.filter((k) => k !== "routine").length : kinds.filter((k) => k === f).length);
+  const inFilter = (f: Filter, kind: ActivityKind) => (f === "all" ? kind !== "routine" : FILTER_KINDS[f].includes(kind));
+  const count = (f: Filter) => kinds.filter((k) => inFilter(f, k)).length;
   const shown = (d: Decision) => {
     const kind = activityKind(d);
     if (kind === "routine") return showRoutine && filter === "all";
-    return filter === "all" || filter === kind;
+    return inFilter(filter, kind);
   };
-  const groups = groupRuns(decisions)
+  const groups = groupRuns(decisions, runLive)
     .map((g) => ({ group: g, rows: foldRepeats(g.entries.filter(shown)) }))
     .filter(({ rows }) => rows.length > 0);
   return (
@@ -85,7 +111,7 @@ export default function OrchestratorActivity({
         ))}
         <label className="ml-auto inline-flex items-center gap-1.5 text-[12px] text-text-muted">
           <input type="checkbox" checked={showRoutine} onChange={(e) => setShowRoutine(e.target.checked)} />
-          Show run starts and stops
+          Show run starts, stops and pauses
         </label>
       </div>
       {groups.length === 0 ? (
@@ -106,7 +132,7 @@ export default function OrchestratorActivity({
             <ul>
               {rows.map((row) => (
                 <ActivityRow
-                  key={`${row.entries[0].at}-${row.entries[0].tool}-${row.entries[0].target ?? ""}`}
+                  key={rowKey(row)}
                   row={row}
                   work={work}
                   projectName={projectName}
@@ -132,8 +158,10 @@ function groupSpan(group: RunGroup): string {
   return `${start} to ${clockLabel(group.end)}`;
 }
 
-function sentenceCase(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
+/** Keyed by the oldest entry, so a new repeat joining the row keeps it open. */
+function rowKey(row: FoldedRow): string {
+  const oldest = row.entries[row.entries.length - 1];
+  return `${oldest.at}-${oldest.tool}-${oldest.target ?? ""}`;
 }
 
 function ActivityRow({
@@ -153,9 +181,12 @@ function ActivityRow({
   const body = (
     <>
       <span className="text-[11px] text-text-muted tabular-nums pt-px">{clockLabel(first.at)}</span>
+      <span aria-hidden="true" className={`inline-flex items-center justify-center w-5 h-5 rounded ${OUTCOME_STYLE[kind]}`}>
+        {KIND_ICON[kind]}
+      </span>
       <span className="min-w-0">
         <span className="flex flex-wrap items-center gap-1.5 font-medium text-text-base">
-          {decisionLabel(first)}
+          {actionLabel(first)}
           {targets.map((t) => (
             <span key={t} className="px-1.5 py-px rounded bg-brand/15 text-[11px] font-normal">
               {t}
@@ -166,11 +197,11 @@ function ActivityRow({
         {!open && <span className="block mt-0.5 text-[12px] text-text-muted break-words">{plainText(first.reason)}</span>}
       </span>
       <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium whitespace-nowrap ${OUTCOME_STYLE[kind]}`}>
-        {sentenceCase(plainText(first.outcome))}
+        {outcomeText(first)}
       </span>
     </>
   );
-  const grid = "grid grid-cols-[64px_1fr_auto] gap-2.5 items-start";
+  const grid = "grid grid-cols-[64px_20px_1fr_auto] gap-2.5 items-start";
   return (
     <li className="py-2 border-b border-border-strong/30 text-[13px]">
       {folded ? (
@@ -181,7 +212,7 @@ function ActivityRow({
         <div className={grid}>{body}</div>
       )}
       {open && (
-        <ul className="mt-1.5 ml-[74px] space-y-1 text-[12px] text-text-muted">
+        <ul className="mt-1.5 ml-[104px] space-y-1 text-[12px] text-text-muted">
           {row.entries.map((d, i) => {
             const target = targetLabel(d, work, projectName);
             return (

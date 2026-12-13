@@ -142,11 +142,13 @@ describe("OrchestratorView", () => {
 
   it("goes back to Conversation when another orchestrator opens", async () => {
     mockInvoke({ orchestrator_ledger: ledger });
-    const { rerender } = render(<OrchestratorView id="o1" runPanel={() => null} />);
+    // AgentSessions renders the view keyed by its id.
+    const { rerender } = render(<OrchestratorView key="o1" id="o1" runPanel={() => null} />);
     await screen.findByText("A deploy needs you");
     fireEvent.click(screen.getByRole("tab", { name: /Notes/ }));
     expect(screen.getByRole("tab", { name: /Notes/ }).getAttribute("aria-selected")).toBe("true");
-    rerender(<OrchestratorView id="o2" runPanel={() => null} />);
+    rerender(<OrchestratorView key="o2" id="o2" runPanel={() => null} />);
+    expect(screen.getByRole("tab", { name: /Conversation/ }).getAttribute("aria-selected")).toBe("true");
     await waitFor(() =>
       expect(screen.getByRole("tab", { name: /Conversation/ }).getAttribute("aria-selected")).toBe("true"),
     );
@@ -154,26 +156,40 @@ describe("OrchestratorView", () => {
   });
 });
 
+describe("OrchestratorView conversation", () => {
+  it("keeps the run's chat and its draft while another tab is open", async () => {
+    mockInvoke({ orchestrator_ledger: ledger });
+    orchestrators = [{ ...summary("o1", "Dispatcher"), run: { id: "run-session" } as OrchestratorSummary["run"] }];
+    render(<OrchestratorView id="o1" runPanel={() => <textarea aria-label="Draft" defaultValue="" />} />);
+    fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "half a message" } });
+    fireEvent.click(screen.getByRole("tab", { name: /Activity/ }));
+    await screen.findByRole("region", { name: /^Run / });
+    fireEvent.click(screen.getByRole("tab", { name: /Conversation/ }));
+    expect((screen.getByLabelText("Draft") as HTMLTextAreaElement).value).toBe("half a message");
+  });
+});
+
 describe("OrchestratorTabs", () => {
-  it("counts what waits on the user, live work, notes and non-routine activity", () => {
-    render(<OrchestratorTabs tab="conversation" onChange={vi.fn()} ledger={ledger} />);
-    const conversation = screen.getByRole("tab", { name: "Conversation 1" });
+  it("counts what needs the user as the session list does, live work, notes and non-routine activity", () => {
+    render(<OrchestratorTabs tab="conversation" onChange={vi.fn()} ledger={ledger} needsYou={2} />);
+    const conversation = screen.getByRole("tab", { name: "Conversation 2" });
     expect(conversation.querySelector(".text-warning")).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Work 1" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Notes 1" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Activity 2" })).toBeTruthy();
   });
 
-  it("shows no counts while the ledger loads, and no warning with nothing waiting", () => {
-    const { rerender } = render(<OrchestratorTabs tab="conversation" onChange={vi.fn()} ledger={null} />);
-    expect(screen.getByRole("tab", { name: "Conversation" })).toBeTruthy();
-    rerender(<OrchestratorTabs tab="conversation" onChange={vi.fn()} ledger={{ ...ledger, approvals: [] }} />);
+  it("shows no ledger counts while the ledger loads, and no warning with nothing waiting", () => {
+    const { rerender } = render(<OrchestratorTabs tab="conversation" onChange={vi.fn()} ledger={null} needsYou={1} />);
+    expect(screen.getByRole("tab", { name: "Conversation 1" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Work" })).toBeTruthy();
+    rerender(<OrchestratorTabs tab="conversation" onChange={vi.fn()} ledger={ledger} needsYou={0} />);
     expect(screen.getByRole("tab", { name: "Conversation 0" }).querySelector(".text-warning")).toBeNull();
   });
 
-  it("changes tab on click and with the arrow keys", () => {
+  it("changes tab on click, with the arrow keys, Home and End", () => {
     const onChange = vi.fn();
-    render(<OrchestratorTabs tab="work" onChange={onChange} ledger={ledger} />);
+    render(<OrchestratorTabs tab="work" onChange={onChange} ledger={ledger} needsYou={0} />);
     expect(screen.getByRole("tablist")).toBeTruthy();
     expect(screen.getByRole("tab", { name: /Work/ }).getAttribute("aria-selected")).toBe("true");
     fireEvent.click(screen.getByRole("tab", { name: /Activity/ }));
@@ -181,6 +197,10 @@ describe("OrchestratorTabs", () => {
     fireEvent.keyDown(screen.getByRole("tab", { name: /Work/ }), { key: "ArrowRight" });
     expect(onChange).toHaveBeenLastCalledWith("notes");
     fireEvent.keyDown(screen.getByRole("tab", { name: /Work/ }), { key: "ArrowLeft" });
+    expect(onChange).toHaveBeenLastCalledWith("conversation");
+    fireEvent.keyDown(screen.getByRole("tab", { name: /Work/ }), { key: "End" });
+    expect(onChange).toHaveBeenLastCalledWith("activity");
+    fireEvent.keyDown(screen.getByRole("tab", { name: /Work/ }), { key: "Home" });
     expect(onChange).toHaveBeenLastCalledWith("conversation");
   });
 });

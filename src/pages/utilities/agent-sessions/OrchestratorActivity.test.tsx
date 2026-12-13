@@ -30,8 +30,8 @@ const decisions: Decision[] = [
   { at: "2026-12-13T04:10:00Z", tool: "run", target: "run-1", reason: "idle", outcome: "ended the run; the next event starts a fresh one" },
 ];
 
-const render_ = (list: Decision[] = decisions) =>
-  render(<OrchestratorActivity decisions={list} work={work} projectName={(k) => k} />);
+const render_ = (list: Decision[] = decisions, runLive = false) =>
+  render(<OrchestratorActivity decisions={list} work={work} projectName={(k) => k} runLive={runLive} />);
 
 describe("OrchestratorActivity", () => {
   it("groups by run, names targets by task, and words outcomes", () => {
@@ -43,9 +43,40 @@ describe("OrchestratorActivity", () => {
     expect(within(run).getByText("Merge permission")).toBeTruthy();
     const refused = within(run).getByText("Refused: checks have not passed");
     expect(refused.className).toContain("text-danger");
-    expect(within(run).getByText("Escalated").className).toContain("text-warning");
+    expect(within(run).getAllByText("Asked you").find((e) => e.tagName === "SPAN")?.className).toContain("text-warning");
     expect(within(run).getByText("Started").className).toContain("text-success");
     expect(screen.queryByText(/merge\.when\.checks/)).toBeNull();
+  });
+
+  it("says what a refused action tried to do, with an icon for its kind", () => {
+    render_();
+    const folded = screen.getByRole("button", { expanded: false });
+    expect(folded.textContent).toContain("Tried to merge");
+    expect(folded.textContent).not.toMatch(/^.*\bMerged\b/);
+    expect(folded.querySelector("svg.lucide-ban")).toBeTruthy();
+  });
+
+  it("keeps a fold open when a new repeat joins it", () => {
+    const { rerender } = render_();
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    const more = [
+      ...decisions.slice(0, 4),
+      { at: "2026-12-13T04:02:40Z", tool: "orch_merge", target: "0e3f5a52-6d7a", reason: "third try", outcome: "refused by merge.when.checks" },
+      ...decisions.slice(4),
+    ];
+    rerender(<OrchestratorActivity decisions={more} work={work} projectName={(k) => k} runLive={false} />);
+    const fold = screen.getByRole("button", { expanded: true });
+    expect(fold.textContent).toContain("×3");
+    expect(screen.getByText(/third try/)).toBeTruthy();
+  });
+
+  it("shows a run as running to now only while the orchestrator's run is live", () => {
+    const open = decisions.slice(0, 3);
+    const { unmount } = render_(open, true);
+    expect(screen.getByRole("region", { name: /to now$/ })).toBeTruthy();
+    unmount();
+    render_(open, false);
+    expect(screen.queryByRole("region", { name: /to now$/ })).toBeNull();
   });
 
   it("folds repeats into one row that opens to each reason", () => {
@@ -63,7 +94,7 @@ describe("OrchestratorActivity", () => {
   it("hides run starts and stops until asked", () => {
     render_();
     expect(screen.queryByText("you sent a message")).toBeNull();
-    fireEvent.click(screen.getByRole("checkbox", { name: "Show run starts and stops" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Show run starts, stops and pauses" }));
     expect(screen.getByText("you sent a message")).toBeTruthy();
     expect(screen.getByText("idle")).toBeTruthy();
   });
