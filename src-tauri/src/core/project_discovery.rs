@@ -161,7 +161,7 @@ fn strip_verbatim_drive_prefix(path: PathBuf) -> PathBuf {
 
 /// The plain drive path inside a verbatim one (`\\?\C:\x` -> `C:\x`), or
 /// `None` for any other spelling, verbatim UNC paths included.
-fn verbatim_drive_rest(text: &str) -> Option<&str> {
+pub(crate) fn verbatim_drive_rest(text: &str) -> Option<&str> {
     let rest = text.strip_prefix(r"\\?\")?;
     (rest.as_bytes().get(1) == Some(&b':')).then_some(rest)
 }

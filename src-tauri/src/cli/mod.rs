@@ -97,6 +97,12 @@ pub enum ProjectsAction {
         /// The worktree folder. Defaults to the current directory.
         dir: Option<std::path::PathBuf>,
     },
+    /// Run by the SessionStart hook of Automatic's Claude Code plugin. Reads
+    /// the hook input on stdin, syncs the session folder when it is a linked
+    /// worktree no sync has reached, and prints the hook output. Prints
+    /// nothing elsewhere, and always exits 0. Not for people to run.
+    #[command(hide = true)]
+    SessionStartHook,
 }
 
 #[derive(Debug, Subcommand)]
@@ -196,6 +202,15 @@ pub fn run(argv: Vec<String>) -> i32 {
     }
 }
 
+/// True when `args` (the full argv) run the plugin's SessionStart hook
+/// action. An agent starts it at the start of every session, with nobody
+/// there to answer a keyring prompt and with the user's PATH already set, so
+/// `main.rs` skips the login-shell PATH probe and keyring prompts for it.
+pub fn is_session_start_hook(args: &[String]) -> bool {
+    args.get(1).map(String::as_str) == Some("projects")
+        && args.get(2).map(String::as_str) == Some("session-start-hook")
+}
+
 /// Returns true when `verb` is a CLI subcommand or a clap meta-flag that
 /// should be handled by the CLI rather than launching the GUI.
 ///
@@ -248,6 +263,7 @@ mod mcp;
 mod memory;
 mod projects;
 mod rules;
+mod session_start_hook;
 mod skills;
 
 #[cfg(test)]
@@ -298,6 +314,22 @@ mod tests {
                 action: ProjectsAction::List
             }
         ));
+    }
+
+    #[test]
+    fn parses_the_session_start_hook_action() {
+        let cli = Cli::try_parse_from(["automatic", "projects", "session-start-hook"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Projects {
+                action: ProjectsAction::SessionStartHook
+            }
+        ));
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(is_session_start_hook(&args(&["automatic", "projects", "session-start-hook"])));
+        assert!(!is_session_start_hook(&args(&["automatic", "projects", "sync-worktree"])));
+        assert!(!is_session_start_hook(&args(&["automatic", "session-start-hook"])));
+        assert!(!is_session_start_hook(&args(&["automatic"])));
     }
 
     #[test]

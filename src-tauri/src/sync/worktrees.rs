@@ -12,9 +12,18 @@
 //! They belong to that project, not to the repository (see
 //! `core::is_nested_session_worktree`).
 //!
-//! Two things start that copy: [`sync_linked_worktree`], which
-//! `automatic projects sync-worktree` calls from inside a worktree, and
-//! [`sync_project_worktrees`], which runs after every sync of the parent.
+//! These start that copy:
+//! - [`sync_linked_worktree`], which `automatic projects sync-worktree` and
+//!   the SessionStart hook of Automatic's Claude Code plugin call (see
+//!   `cli::session_start_hook`);
+//! - [`sync_project_worktrees`], which runs after every sync of the parent;
+//! - [`WorktreeWatch`], the app's poll for new worktrees;
+//! - [`create_session_worktree`] and [`create_review_worktree`], for the
+//!   worktrees Automatic makes.
+//!
+//! Each successful copy writes a marker into the worktree's own git folder
+//! (see [`SYNCED_MARKER_FILE`]), so the hook can skip worktrees that already
+//! hold their config.
 //!
 //! The copy uses the parent's config, not the `.automatic.json` committed on
 //! the worktree's branch. The worktree's MCP server also resolves to the
@@ -105,6 +114,8 @@ impl WorktreeSync {
 /// when neither its main checkout nor a project folder keeping it as a
 /// session worktree is a registered project, when the worktree is
 /// registered as a project of its own, and when the parent is read-only.
+/// A successful sync writes the [`SYNCED_MARKER_FILE`]; a marker that cannot
+/// be written is reported in the result's warnings.
 pub fn sync_linked_worktree(worktree: &Path) -> Result<WorktreeSync, String> {
     let worktree = fs::canonicalize(worktree)
         .map_err(|e| format!("Cannot resolve {}: {}", worktree.display(), e))?;
@@ -123,7 +134,111 @@ pub fn sync_linked_worktree(worktree: &Path) -> Result<WorktreeSync, String> {
     let project: Project = serde_json::from_str(&raw)
         .map_err(|e| format!("Invalid project data for '{}': {}", parent.name, e))?;
     core::ensure_project_writable(&project)?;
-    sync_worktree_for(&project, &worktree, git_guard::git_install())
+    let mut result = sync_worktree_for(&project, &worktree, git_guard::git_install())?;
+    if let Err(e) = mark_synced(&worktree) {
+        result.warnings.push(e);
+    }
+    Ok(result)
+}
+
+/// The file, in a linked worktree's own git folder, whose presence means
+/// Automatic has synced the worktree once. git removes that folder with the
+/// worktree, and never shows or commits it. The SessionStart hook of
+/// Automatic's Claude Code plugin reads it to skip worktrees that already
+/// hold their config (see [`unsynced_linked_worktree`]).
+const SYNCED_MARKER_FILE: &str = "automatic-synced";
+
+/// Record that `worktree` has been synced. Called after every successful
+/// worktree sync, whoever started it.
+fn mark_synced(worktree: &Path) -> Result<(), String> {
+    let dir = worktree_git_dir(worktree)
+        .ok_or_else(|| format!("{} has no git folder of its own", worktree.display()))?;
+    let file = dir.join(SYNCED_MARKER_FILE);
+    if is_regular_file(&file) {
+        return Ok(());
+    }
+    // A sync in another process may have made the marker in the meantime.
+    write_git_dir_file(&file, "").or_else(|e| {
+        if is_regular_file(&file) {
+            return Ok(());
+        }
+        Err(format!(
+            "Could not record that the worktree was synced, so the next agent session in it \
+             syncs it again. {e}"
+        ))
+    })
+}
+
+/// Whether `path` is a regular file, not following a link.
+fn is_regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file())
+}
+
+/// Write `content` to `file`, a file Automatic keeps in a worktree's own git
+/// folder. The repository may be an untrusted download, so its git folder
+/// can hold a link or a FIFO at that name. Anything but a regular file is
+/// refused, and the new file is made with `create_new`, which never follows
+/// a link.
+fn write_git_dir_file(file: &Path, content: &str) -> Result<(), String> {
+    match fs::symlink_metadata(file) {
+        Ok(meta) if meta.file_type().is_file() => fs::remove_file(file)
+            .map_err(|e| format!("Cannot replace {}: {}", file.display(), e))?,
+        Ok(_) => {
+            return Err(format!(
+                "{} is not a regular file, so Automatic does not write it",
+                file.display()
+            ))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Cannot read {}: {}", file.display(), e)),
+    }
+    let mut out = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(file)
+        .map_err(|e| format!("Cannot write {}: {}", file.display(), e))?;
+    std::io::Write::write_all(&mut out, content.as_bytes())
+        .map_err(|e| format!("Cannot write {}: {}", file.display(), e))
+}
+
+/// [`mark_synced`] for callers that only log: a missing marker costs one
+/// more sync at the next session start, nothing else.
+fn mark_synced_or_log(worktree: &Path) {
+    if let Err(e) = mark_synced(worktree) {
+        eprintln!("[automatic] worktree sync: {}: {}", worktree.display(), e);
+    }
+}
+
+/// The root of the linked worktree that holds `dir`, when that worktree
+/// belongs to a registered, writable project, is not registered itself and
+/// has no [`SYNCED_MARKER_FILE`]. `None` in every other case, including any
+/// error, because the caller is a session-start hook that must stay silent
+/// outside the worktrees it can help.
+///
+/// Reads only. `dir` may be a folder inside the worktree.
+pub fn unsynced_linked_worktree(dir: &Path) -> Option<PathBuf> {
+    let dir = fs::canonicalize(dir).ok()?;
+    // The nearest `.git` decides: a folder (main checkout) or nothing means
+    // there is no linked worktree here.
+    let root = dir.ancestors().find(|d| d.join(".git").exists())?;
+    if !root.join(".git").is_file() {
+        return None;
+    }
+    let git_dir = worktree_git_dir(root)?;
+    if is_regular_file(&git_dir.join(SYNCED_MARKER_FILE)) {
+        return None;
+    }
+    // Refuses submodules, bare repositories and separate git folders.
+    let main = main_checkout_of(root).ok()?;
+    let summaries = core::get_project_summaries().ok()?;
+    if registered_at(root, &summaries).is_some() {
+        return None;
+    }
+    let parent = parent_summary(&main, root, &summaries).ok()?;
+    let project: Project =
+        serde_json::from_str(&core::read_project(core::checkout_ident(parent)).ok()?).ok()?;
+    core::ensure_project_writable(&project).ok()?;
+    Some(root.to_path_buf())
 }
 
 /// The `info/exclude` line that hides session worktrees from the main
@@ -888,6 +1003,9 @@ fn finish_session_worktree_with_files(
         Ok(result) => {
             warnings.extend(result.problems());
             written = result.written;
+            if let Err(e) = mark_synced(&folder) {
+                warnings.push(e);
+            }
         }
         Err(e) => warnings.push(format!(
             "The project's agent config was not copied into the worktree: {}",
@@ -924,7 +1042,7 @@ fn record_written(folder: &Path, written: &[String]) -> Result<(), String> {
         })
         .collect();
     let file = dir.join(REVIEW_WRITTEN_FILE);
-    fs::write(&file, lines.join("\n")).map_err(|e| format!("Cannot write {}: {}", file.display(), e))
+    write_git_dir_file(&file, &lines.join("\n"))
 }
 
 /// The paths [`record_written`] kept for `folder`. None recorded is empty.
@@ -1080,6 +1198,7 @@ pub(crate) fn sync_project_worktrees(project: &Project) {
         }
         match sync_worktree_for(project, &worktree, git_guard::git_install()) {
             Ok(result) => {
+                mark_synced_or_log(&worktree);
                 for problem in result.problems() {
                     eprintln!(
                         "[automatic] worktree sync: {}: {}",
@@ -1181,6 +1300,7 @@ fn sync_found_worktree(summary: &ProjectSummary, worktree: &Path) {
     }
     match sync_worktree_for(&project, worktree, git_guard::git_install()) {
         Ok(result) => {
+            mark_synced_or_log(worktree);
             eprintln!(
                 "[automatic] worktree watch: synced {} from '{}' ({} files)",
                 worktree.display(),
@@ -2062,6 +2182,87 @@ mod tests {
     }
 
     #[test]
+    fn an_unsynced_worktree_is_found_until_a_sync_marks_it() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-unsynced");
+        let inside = f.worktree.join("sub");
+        fs::create_dir(&inside).unwrap();
+
+        assert_eq!(unsynced_linked_worktree(&f.worktree), Some(f.worktree.clone()));
+        // A folder inside the worktree finds the worktree root.
+        assert_eq!(unsynced_linked_worktree(&inside), Some(f.worktree.clone()));
+
+        sync_linked_worktree(&f.worktree).expect("sync worktree");
+        assert_eq!(unsynced_linked_worktree(&f.worktree), None);
+        assert_eq!(unsynced_linked_worktree(&inside), None);
+    }
+
+    #[test]
+    fn every_worktree_sync_marks_the_worktree() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-marked");
+        WorktreeWatch::default().poll();
+        assert_eq!(unsynced_linked_worktree(&f.worktree), None, "the poll did not mark it");
+
+        let g = fixture("wt-marked-parent");
+        let raw = core::read_project("wt-marked-parent").unwrap();
+        let mut project: Project = serde_json::from_str(&raw).unwrap();
+        super::super::sync_project_without_autodetect(&mut project).expect("parent sync");
+        assert_eq!(unsynced_linked_worktree(&g.worktree), None, "the parent sync did not mark it");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_marker_never_writes_through_a_link_in_the_git_folder() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-marker-link");
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("victim");
+        fs::write(&target, "keep").unwrap();
+        let git_dir = worktree_git_dir(&f.worktree).expect("worktree git folder");
+        let marker = git_dir.join(SYNCED_MARKER_FILE);
+        std::os::unix::fs::symlink(&target, &marker).unwrap();
+
+        // A link is not a marker, and the sync does not write through it.
+        assert_eq!(unsynced_linked_worktree(&f.worktree), Some(f.worktree.clone()));
+        let result = sync_linked_worktree(&f.worktree).expect("sync worktree");
+        assert_eq!(read(&target), "keep");
+        assert!(
+            result.warnings.iter().any(|w| w.contains("not a regular file")),
+            "{result:?}"
+        );
+
+        // A dangling link is not followed to create a file either.
+        fs::remove_file(&target).unwrap();
+        assert!(mark_synced(&f.worktree).is_err());
+        assert!(!target.exists(), "the marker was written through the link");
+    }
+
+    #[test]
+    fn folders_that_are_not_unsynced_worktrees_of_a_project_are_not_found() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-not-found");
+        let plain = tempfile::tempdir().unwrap();
+        // The main checkout, and a folder outside any repository.
+        assert_eq!(unsynced_linked_worktree(&f.main), None);
+        assert_eq!(unsynced_linked_worktree(plain.path()), None);
+        // A folder that does not exist.
+        assert_eq!(unsynced_linked_worktree(&plain.path().join("gone")), None);
+
+        // A read-only parent is not synced, so there is nothing to find.
+        core::set_project_read_only("wt-not-found", true).expect("read-only");
+        assert_eq!(unsynced_linked_worktree(&f.worktree), None);
+    }
+
+    #[test]
+    fn a_worktree_of_an_unregistered_repository_is_not_found() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-unregistered");
+        core::delete_project("wt-unregistered").expect("unregister");
+        assert_eq!(unsynced_linked_worktree(&f.worktree), None);
+    }
+
+    #[test]
     fn uncommitted_edits_to_tracked_files_survive_the_sync() {
         let _home = core::temp_test_home();
         let f = fixture("wt-edits");
@@ -2110,6 +2311,11 @@ mod tests {
             "the broken worktree was written"
         );
         assert!(sync_linked_worktree(&f.worktree).is_err());
+        assert_eq!(
+            unsynced_linked_worktree(&f.worktree),
+            Some(f.worktree.clone()),
+            "a failed sync marked the worktree"
+        );
     }
 
     #[test]
@@ -2152,6 +2358,7 @@ mod tests {
 
         let err = sync_linked_worktree(&f.worktree).unwrap_err();
         assert!(err.contains("registered as the project 'wt-own'"), "{err}");
+        assert_eq!(unsynced_linked_worktree(&f.worktree), None);
 
         let raw = core::read_project("wt-parent").unwrap();
         let mut parent: Project = serde_json::from_str(&raw).unwrap();
@@ -2950,6 +3157,7 @@ mod tests {
         assert_eq!(main_checkout_of(&expected).unwrap(), f.main);
         assert!(expected.join(".mcp.json").is_file(), "the config was not copied");
         assert_eq!(read(&expected.join("CLAUDE.md")), BRANCH_CLAUDE_MD);
+        assert_eq!(unsynced_linked_worktree(&expected), None, "the worktree was not marked synced");
         assert!(
             !status(&f.main).contains(".automatic/worktrees"),
             "the main checkout lists the worktree: {}",
@@ -3049,9 +3257,16 @@ mod tests {
         assert_eq!(read(&expected.join("CLAUDE.md")), BRANCH_CLAUDE_MD);
         assert!(status(&root.join("crm")).is_empty(), "{}", status(&root.join("crm")));
 
+        // Creating it marked it. Without the marker the hook finds it.
+        assert_eq!(unsynced_linked_worktree(&expected), None);
+        let marker = worktree_git_dir(&expected).unwrap().join(SYNCED_MARKER_FILE);
+        fs::remove_file(&marker).unwrap();
+        assert_eq!(unsynced_linked_worktree(&expected), Some(expected.clone()));
+
         // The worktree's own sync finds the project, not the repository.
         let synced = sync_linked_worktree(&expected).expect("sync worktree");
         assert_eq!(synced.project, "wt-suite");
+        assert_eq!(unsynced_linked_worktree(&expected), None);
 
         // A project sync reaches the session worktree, and only that one.
         fs::remove_file(expected.join(".mcp.json")).unwrap();

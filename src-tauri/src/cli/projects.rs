@@ -18,6 +18,10 @@ pub fn dispatch(action: ProjectsAction, opts: OutputOptions) -> Result<(), CliEr
             sync_project(&core::canonical_project_ident(&name).map_err(CliError::from)?, opts)
         }
         ProjectsAction::SyncWorktree { dir } => sync_worktree(dir, opts),
+        ProjectsAction::SessionStartHook => {
+            super::session_start_hook::run();
+            Ok(())
+        }
     }
 }
 
