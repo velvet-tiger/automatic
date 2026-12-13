@@ -96,13 +96,12 @@ impl Agent for ClaudeCode {
             return Ok(None);
         }
 
+        // Runs even with no rules, so managed files for emptied or removed rules are pruned.
         let mut touched = Vec::new();
-        if !rule_names.is_empty() {
-            touched.extend(crate::core::sync_rules_to_dot_claude_rules(
-                &project.directory,
-                rule_names,
-            )?);
-        }
+        touched.extend(crate::core::sync_rules_to_dot_claude_rules(
+            &project.directory,
+            rule_names,
+        )?);
 
         if crate::core::inject_rules_into_project_file_with_custom(
             &project.directory,

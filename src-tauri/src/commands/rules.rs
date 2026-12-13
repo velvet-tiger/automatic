@@ -67,8 +67,8 @@ pub struct RuleProjectStatus {
     /// The project's `local_key`; `None` while it has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local_key: Option<String>,
-    /// `true` if the on-disk instruction file(s) already contain the current
-    /// rule content; `false` if a re-sync is needed.
+    /// `true` if this rule's on-disk files already match what sync would
+    /// write; `false` if a re-sync is needed.
     pub synced: bool,
     /// `true` when the project is read-only on this machine, so it cannot
     /// be updated whatever `synced` says.
@@ -90,11 +90,11 @@ fn project_uses_rule(project: &core::Project, rule_name: &str) -> bool {
 }
 
 /// Return all projects that use `rule_name` together with whether their
-/// on-disk rules already match what sync would write.
+/// on-disk files for that rule already match what sync would write.
 ///
-/// `synced` covers all of the project's rules, not only this one.  The
-/// Update button runs a full project sync, so a row stays orange until every
-/// rule is in place.
+/// `synced` covers only `rule_name`.  A stale copy of another rule does not
+/// change it.  The Update button runs a full project sync, which also brings
+/// the other rules up to date.
 #[tauri::command(async)]
 pub fn get_projects_referencing_rule(rule_name: &str) -> Result<Vec<RuleProjectStatus>, String> {
     let mut referencing: Vec<RuleProjectStatus> = Vec::new();
@@ -105,7 +105,7 @@ pub fn get_projects_referencing_rule(rule_name: &str) -> Result<Vec<RuleProjectS
         referencing.push(RuleProjectStatus {
             name: project.name.clone(),
             local_key: core::local_key_of(project),
-            synced: crate::sync::project_rules_current(project),
+            synced: crate::sync::project_rule_current(project, rule_name),
             read_only: project.is_read_only_here(),
         });
     });
