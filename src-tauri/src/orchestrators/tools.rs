@@ -110,11 +110,12 @@ fn live_load(orchestrator_id: &str, workers: &[WorkerInfo]) -> StartLoad {
 }
 
 /// Send the engine's messages to workers and pass its stage moves on.
+/// Call it through [`Toolbox::deliver`], which holds the start lock.
 ///
 /// Each message goes as the worker's own orchestrator, under that
 /// orchestrator's send rule, and never to a session in Allow all. A message
-/// that may not go, or whose worker is not running or open in front of the
-/// user, waits in that orchestrator's Needs you list instead. The "Sent by"
+/// that may not go, whose worker is not running or open in front of the
+/// user, or that would wake an idle worker past `max_live_workers`, waits in that orchestrator's Needs you list instead. The "Sent by"
 /// notice is recorded before the message, so it reads in order; if the
 /// message then fails, a notice says so.
 pub async fn deliver(
@@ -125,11 +126,6 @@ pub async fn deliver(
     stage_sink: &StageSink,
     on_change: &(dyn Fn(&str) + Send + Sync),
 ) {
-    // The engine's messages skip `max_live_workers`. Each answers an event
-    // the engine saw, such as a review's verdict going to its author, so
-    // the model cannot multiply them, and the review that sent the verdict
-    // has stopped working. Holding one back would only park routine work
-    // with the user.
     for message in outcome.messages {
         let worker = control.workers().ok().and_then(|ws| ws.into_iter().find(|w| w.id == message.session_id));
         let why_not = match (&worker, records.load(&message.orchestrator_id)) {
@@ -144,6 +140,15 @@ pub async fn deliver(
                     Err(refusal) => Some(refusal.message),
                     Ok(()) if !worker.running => Some("the session is not running".into()),
                     Ok(()) if control.user_is_viewing(&worker.id) => Some("the user has the session open".into()),
+                    // A message wakes an idle worker, so it needs a free
+                    // slot, as `orch_send` does. A review's verdict usually
+                    // finds one, freed by the review as it finished.
+                    Ok(()) if !worker.holds_slot() => control
+                        .workers()
+                        .and_then(|ws| {
+                            policy::check_live_workers(&sender.policy, live_load(&sender.id, &ws)).map_err(|r| r.message)
+                        })
+                        .err(),
                     Ok(()) => None,
                 }
             }
@@ -258,7 +263,11 @@ impl Toolbox {
         Arc::clone(&self.engine)
     }
 
-    async fn deliver(&self, outcome: Outcome) {
+    /// Send the engine's messages and stage moves, as [`deliver`] does,
+    /// holding the start lock so a message that wakes a worker and a start
+    /// cannot both take the last slot.
+    pub(crate) async fn deliver(&self, outcome: Outcome) {
+        let _held = self.start_lock.lock().await;
         deliver(self.control.as_ref(), &self.records, &self.ledgers, outcome, &self.stage_sink, self.on_change.as_ref()).await;
     }
 
@@ -2864,6 +2873,33 @@ pub(crate) mod tests {
         f.control.workers.lock().unwrap()[0].permission_mode = PermissionMode::Ask;
         deliver(f.control.as_ref(), &f.records, &f.ledgers, message(), &sink, &on_change).await;
         assert_eq!(f.control.sent.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_engine_message_that_would_wake_an_idle_worker_past_the_limit_waits_for_the_user() {
+        let f = at_the_worker_limit();
+        let message = |to: &str| Outcome {
+            messages: vec![crate::orchestrators::engine::Message {
+                session_id: to.into(),
+                text: "Rebase on main".into(),
+                orchestrator_id: ORCH.into(),
+                from: "Custom".into(),
+            }],
+            moves: vec![],
+        };
+        f.toolbox.deliver(message("idle")).await;
+        assert!(f.control.sent.lock().unwrap().is_empty(), "no slot is free for the idle worker");
+        let held = f.ledgers.read(ORCH).unwrap();
+        let item = held.approvals.iter().find(|a| a.key == "message: idle").expect("the message waits in Needs you");
+        assert!(item.summary.contains("working now"), "{}", item.summary);
+
+        // A worker that holds a slot already takes the message.
+        f.toolbox.deliver(message("busy-0")).await;
+        assert_eq!(f.control.sent.lock().unwrap().len(), 1);
+        // Once a slot frees, the idle worker takes it too.
+        f.control.workers.lock().unwrap().retain(|w| w.id != "busy-1");
+        f.toolbox.deliver(message("idle")).await;
+        assert_eq!(f.control.sent.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]

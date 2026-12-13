@@ -287,7 +287,6 @@ pub struct Running {
     inputs: mpsc::UnboundedSender<Input>,
     on_change: ChangeSink,
     engine: Arc<Engine>,
-    stage_sink: StageSink,
     toolbox: Arc<Toolbox>,
     /// The beta setting as the router last read it. While it is off, no
     /// event reaches the router and no engine step runs.
@@ -311,11 +310,7 @@ impl Running {
                 }
             });
             match step.await {
-                Ok(Ok(outcome)) => {
-                    let on_change = Arc::clone(&running.on_change);
-                    tools::deliver(running.control.as_ref(), &running.records, &running.ledgers, outcome, &running.stage_sink, on_change.as_ref())
-                        .await
-                }
+                Ok(Ok(outcome)) => running.toolbox.deliver(outcome).await,
                 Ok(Err(e)) => eprintln!("[automatic] could not move the work of session {} on: {}", session_id, e),
                 Err(e) => eprintln!("[automatic] the work step for session {} stopped: {}", session_id, e),
             }
@@ -504,7 +499,7 @@ impl Hub {
         )
         .with_switch(Arc::clone(&enabled), Arc::new(read_beta_setting));
         tokio::spawn(router.run(receiver));
-        let running = Arc::new(Running { records, ledgers, control, endpoint, inputs, on_change, engine, stage_sink, toolbox, enabled });
+        let running = Arc::new(Running { records, ledgers, control, endpoint, inputs, on_change, engine, toolbox, enabled });
         *self.running.lock().unwrap() = Some(Arc::clone(&running));
         running.catch_up();
         Ok(running)
@@ -838,7 +833,6 @@ mod tests {
             inputs,
             on_change: Arc::new(|_: &str| {}),
             engine,
-            stage_sink: Arc::new(|_| {}),
             toolbox,
             enabled: Arc::new(AtomicBool::new(true)),
         };
