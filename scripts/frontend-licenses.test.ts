@@ -150,6 +150,34 @@ describe("collectLicences", () => {
     );
   });
 
+  it("adds Rolldown with its third-party licence file when its runtime is used", () => {
+    const used = addPackage("used", "MIT", { LICENSE: "used licence" });
+    addPackage("rolldown", "MIT", { LICENSE: "Rolldown MIT text", "THIRD-PARTY-LICENSE": "Rollup and esbuild text" });
+    const text = collectLicences(root, [chunk({ [`${used}/index.js`]: 1, "\0rolldown/runtime.js": 1 })]);
+    expect(text).toMatch(/rolldown 1\.0\.0 \(MIT\)[\s\S]*--- LICENSE ---\n\nRolldown MIT text[\s\S]*--- THIRD-PARTY-LICENSE ---\n\nRollup and esbuild text/);
+  });
+
+  it("fails when Rolldown's third-party licence file is missing", () => {
+    const used = addPackage("used", "MIT", { LICENSE: "used licence" });
+    addPackage("rolldown", "MIT", { LICENSE: "Rolldown MIT text" });
+    expect(() => collectLicences(root, [chunk({ [`${used}/index.js`]: 1, "\0rolldown/runtime.js": 1 })])).toThrow(
+      /EXTRA_LICENCE_FILES/,
+    );
+  });
+
+  it("fails on a virtual module with code that belongs to no known package", () => {
+    const used = addPackage("used", "MIT", { LICENSE: "used licence" });
+    expect(() => collectLicences(root, [chunk({ [`${used}/index.js`]: 1, "\0some-tool/helper.js": 1 })])).toThrow(
+      /VIRTUAL_MODULE_PACKAGES/,
+    );
+  });
+
+  it("ignores an unknown virtual module that renders no code", () => {
+    const used = addPackage("used", "MIT", { LICENSE: "used licence" });
+    const text = collectLicences(root, [chunk({ [`${used}/index.js`]: 1, "\0some-tool/helper.js": 0 })]);
+    expect(text).toContain("used 1.0.0 (MIT)");
+  });
+
   it("borrows the licence text of @tauri-apps/api for the Tauri plugin packages", () => {
     addPackage("@tauri-apps/api", "Apache-2.0 OR MIT", { LICENSE_MIT: "Tauri Apps Contributors MIT" });
     const plugin = addPackage("@tauri-apps/plugin-opener", "MIT OR Apache-2.0", { "LICENSE.spdx": "spdx only" });
