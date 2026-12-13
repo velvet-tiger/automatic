@@ -20,6 +20,7 @@ import { loadOrchestratorsEnabled, resetOrchestratorsEnabledForTests, setOrchest
 import { agentInPicker, choose, chooseAgent, chooseEffort, chooseModel, openModelPicker, shownChoice, shownText } from "../../test/footerPickers";
 
 const SESSION_ID = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+const RUN_ID = "7c1d2e3f-0a1b-4c5d-8e9f-a0b1c2d3e4f5";
 
 const ready = (agent: "claude" | "codex", label: string): AgentSetup => ({
   agent,
@@ -1230,7 +1231,7 @@ describe("AgentSessions attachments", () => {
     expect((screen.getByRole("button", { name: "main" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("closes an open orchestrator when orchestrators are turned off", async () => {
+  it("closes an open orchestrator and its run when orchestrators are turned off", async () => {
     let stored: Record<string, unknown> = { agent_sessions_enabled: true, orchestrators_enabled: true };
     const orchestrator: OrchestratorSummary = {
       id: "orch-1",
@@ -1263,7 +1264,7 @@ describe("AgentSessions attachments", () => {
       mcpServers: [],
       scheduleMinutes: null,
       checkCommands: {},
-      run: null,
+      run: summary({ id: RUN_ID, title: "Dispatcher run", running: true }),
     };
     mockInvoke(
       routes({
@@ -1276,16 +1277,27 @@ describe("AgentSessions attachments", () => {
         agent_session_default_choice: { model: null, effort: null },
         orchestrator_list: [orchestrator],
         orchestrator_ledger: { work: [], approvals: [], decisions: [], notes: {} },
-        agent_session_transcript: [],
+        agent_session_transcript: [{ seq: 1, event: { type: "messageChunk", text: "Watching the workers." } }],
       }),
     );
     render(page());
     fireEvent.click(await screen.findByText("Dispatcher"));
     await waitFor(() => expect(callsTo("orchestrator_ledger").length).toBeGreaterThan(0));
+    // The open orchestrator shows its live run's conversation.
+    expect(await screen.findByText("Watching the workers.")).toBeTruthy();
+    const focusCallsBefore = callsTo("orchestrator_set_focused_session").length;
 
     await act(() => setOrchestratorsEnabled(false));
     await waitFor(() => expect(screen.queryByText("Dispatcher")).toBeNull());
     expect(screen.queryByRole("region", { name: "Orchestrators" })).toBeNull();
+    // The run's conversation closes with it, so New session is the selected row again.
+    expect(screen.queryByText("Watching the workers.")).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /New session/ }).classList.contains("text-text-base")).toBe(true),
+    );
+    // The backend hears that no session has focus any more.
+    const focusCalls = callsTo("orchestrator_set_focused_session").slice(focusCallsBefore);
+    expect(focusCalls[focusCalls.length - 1]?.[1]).toEqual({ sessionId: null });
     // The pane falls back to the new-session form.
     expect(await screen.findByRole("button", { name: "Model" })).toBeTruthy();
   });
