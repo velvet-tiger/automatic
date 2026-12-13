@@ -3,7 +3,7 @@
 // The release workflow ships the file inside each app bundle, and the app
 // shows it under Settings > Support.
 //
-// The list comes from the modules Rollup actually rendered into the output
+// The list comes from the modules Rolldown actually rendered into the output
 // chunks, not from package.json, so a dependency that is tree-shaken away is
 // not listed and code pulled in by a dependency is.
 //
@@ -31,14 +31,21 @@ const ACCEPTED_LICENCES = new Set([
   "OFL-1.1",
 ]);
 
-// Code that is emitted into the bundle without being a module Rollup can see.
+// Code that is emitted into the bundle without being a module Rolldown can see.
 // Tailwind writes its preflight and utility CSS from inside the compiler that
 // @tailwindcss/vite runs, so no module id points into its package.
 const EMITTED_WITHOUT_MODULE = ["tailwindcss"];
 
-// Vite's own helpers (module preload polyfill, dynamic import preloading) are
-// virtual modules with ids like "\0vite/preload-helper.js".
-const VITE_VIRTUAL_PREFIX = "\0vite/";
+// Helpers that the build tools write into the bundle as virtual modules, by id
+// prefix, with the package their code comes from. Vite adds its module preload
+// polyfill and dynamic import preloading ("\0vite/preload-helper.js").
+// Rolldown adds its runtime helpers for CommonJS interop and namespace objects
+// ("\0rolldown/runtime.js"). Any other virtual module with rendered code stops
+// the build, so a new helper is listed by a decision, not left out silently.
+const VIRTUAL_MODULE_PACKAGES: Record<string, string> = {
+  "\0vite/": "vite",
+  "\0rolldown/": "rolldown",
+};
 
 // The Tauri plugin packages ship only LICENSE.spdx, which names the licences
 // and the copyright holder but holds no licence text. They come from the same
@@ -60,6 +67,14 @@ const LICENCE_FILE_CUT_AT: Record<string, string> = {
 
 const LICENCE_FILE_PATTERN = /^(licen[cs]e|copying|notice)/i;
 
+// Licence files that LICENCE_FILE_PATTERN does not match but that must ship.
+// Rolldown's LICENSE says the code it derives from other projects (its runtime
+// helpers come from Rollup and esbuild) is licensed as listed in this file.
+// The build fails if a listed file is missing.
+const EXTRA_LICENCE_FILES: Record<string, string[]> = {
+  rolldown: ["THIRD-PARTY-LICENSE"],
+};
+
 const SEPARATOR = "=".repeat(80);
 
 interface PackageManifest {
@@ -73,7 +88,7 @@ interface LicensedPackage extends PackageManifest {
 }
 
 /**
- * Returns the directory of the npm package that holds a Rollup module, or
+ * Returns the directory of the npm package that holds a bundled module, or
  * null when the module is not inside node_modules (the app's own source, or
  * a virtual module). Query strings and the "\0" prefix of virtual ids are
  * removed first.
@@ -124,9 +139,17 @@ function readManifest(root: string): PackageManifest {
 
 function readLicenceFiles(root: string, packageName: string): { name: string; text: string }[] {
   const cutAt = LICENCE_FILE_CUT_AT[packageName];
-  return readdirSync(root)
+  const extra = EXTRA_LICENCE_FILES[packageName] ?? [];
+  const entries = readdirSync(root);
+  const missing = extra.filter((name) => !entries.includes(name));
+  if (missing.length > 0) {
+    throw new Error(
+      `${packageName}: ${missing.join(", ")} not found. Check where its licence text moved and update EXTRA_LICENCE_FILES in scripts/frontend-licenses.ts.`,
+    );
+  }
+  return entries
     .filter((entry) => {
-      if (!LICENCE_FILE_PATTERN.test(entry)) return false;
+      if (!LICENCE_FILE_PATTERN.test(entry) && !extra.includes(entry)) return false;
       const stats = lstatSync(path.join(root, entry));
       // The file ships in the app. A symlink could pull in a file from
       // outside the package, so it stops the build instead of being followed.
@@ -206,20 +229,32 @@ export function renderLicences(packages: LicensedPackage[]): string {
 // length, because its text goes to a CSS asset instead.
 const STYLE_MODULE_PATTERN = /\.(css|scss|sass|less|styl|stylus)(\?|$)/;
 
-/** The parts of a Rollup output entry that the licence list reads. */
+/** The parts of a Rolldown output entry that the licence list reads. */
 export type BundleEntry =
   | { type: "chunk"; modules: Record<string, { renderedLength: number }> }
   | { type: "asset"; originalFileNames: readonly string[] };
 
 /**
+ * Returns the package whose helper code a virtual module id holds, or null
+ * when the id is not a known build-tool helper.
+ */
+export function virtualModulePackage(id: string): string | null {
+  for (const [prefix, name] of Object.entries(VIRTUAL_MODULE_PACKAGES)) {
+    if (id.startsWith(prefix)) return name;
+  }
+  return null;
+}
+
+/**
  * Writes the notices text for a build: every npm package with code in the
  * output chunks, CSS or other assets taken from a package, Tailwind's
- * generated CSS, and Vite when its helpers are in the bundle. Throws when a
- * package fails the licence checks or when no package is found at all.
+ * generated CSS, and Vite or Rolldown when their helpers are in the bundle.
+ * Throws when a package fails the licence checks, when a virtual module with
+ * code comes from no known package, or when no package is found at all.
  */
 export function collectLicences(projectRoot: string, bundle: Iterable<BundleEntry>): string {
   const roots = new Set<string>();
-  let usesViteHelpers = false;
+  const helperPackages = new Set<string>();
   for (const output of bundle) {
     if (output.type === "asset") {
       // Vite gives asset names relative to the project root
@@ -232,19 +267,27 @@ export function collectLicences(projectRoot: string, bundle: Iterable<BundleEntr
     }
     for (const [id, info] of Object.entries(output.modules)) {
       if (info.renderedLength === 0 && !STYLE_MODULE_PATTERN.test(id)) continue;
-      if (id.startsWith(VITE_VIRTUAL_PREFIX)) {
-        usesViteHelpers = true;
+      const helperPackage = virtualModulePackage(id);
+      if (helperPackage !== null) {
+        helperPackages.add(helperPackage);
         continue;
       }
       const root = packageRootFromModuleId(id);
-      if (root !== null) roots.add(root);
+      if (root !== null) {
+        roots.add(root);
+      } else if (id.startsWith("\0")) {
+        throw new Error(
+          `The bundle holds code from the virtual module "${id.slice(1)}", which belongs to no known package. Find which package writes it and add its id prefix to VIRTUAL_MODULE_PACKAGES in scripts/frontend-licenses.ts.`,
+        );
+      }
     }
   }
   if (roots.size === 0) {
     throw new Error("No npm packages were found in the bundle. The licence list would be empty.");
   }
-  const extra = usesViteHelpers ? [...EMITTED_WITHOUT_MODULE, "vite"] : EMITTED_WITHOUT_MODULE;
-  for (const name of extra) roots.add(resolvePackageRoot(projectRoot, name));
+  for (const name of [...EMITTED_WITHOUT_MODULE, ...helperPackages]) {
+    roots.add(resolvePackageRoot(projectRoot, name));
+  }
 
   const byKey = new Map<string, LicensedPackage>();
   for (const root of roots) {
