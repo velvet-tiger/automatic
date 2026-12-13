@@ -157,11 +157,15 @@ fn mark_synced(worktree: &Path) -> Result<(), String> {
     if is_regular_file(&file) {
         return Ok(());
     }
-    write_git_dir_file(&file, "").map_err(|e| {
-        format!(
+    // A sync in another process may have made the marker in the meantime.
+    write_git_dir_file(&file, "").or_else(|e| {
+        if is_regular_file(&file) {
+            return Ok(());
+        }
+        Err(format!(
             "Could not record that the worktree was synced, so the next agent session in it \
              syncs it again. {e}"
-        )
+        ))
     })
 }
 

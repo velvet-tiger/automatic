@@ -156,7 +156,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn session_dir_prefers_the_hook_cwd() {
+    fn session_dir_prefers_claude_project_dir() {
         let current = Path::new("/current");
         let input = r#"{"cwd":"/repo/wt","session_id":"x"}"#;
         assert_eq!(

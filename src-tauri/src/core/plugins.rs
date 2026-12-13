@@ -214,7 +214,13 @@ const DEV_GUARD: &str = r#"[ "${AUTOMATIC_DEV:-0}" = "1" ] || exit 0  # debug bu
 
 /// [`SYNC_WORKTREE_SH`] with `binary` as the Automatic binary to run.
 /// `debug_build` adds [`DEV_GUARD`].
+///
+/// On Windows `automatic_binary_path` returns a verbatim path
+/// (`\\?\C:\...`), which the script's absolute-path check refuses, so a
+/// drive path loses the prefix here. A verbatim UNC path is kept, and the
+/// script then skips the hook.
 fn sync_worktree_script(binary: &str, debug_build: bool) -> String {
+    let binary = super::project_discovery::verbatim_drive_rest(binary).unwrap_or(binary);
     SYNC_WORKTREE_SH
         .replacen(BINARY_PLACEHOLDER, &shell_quote(binary), 1)
         .replacen(DEV_GUARD_PLACEHOLDER, if debug_build { DEV_GUARD } else { "" }, 1)
@@ -520,6 +526,15 @@ mod tests {
         assert!(!script.contains(BINARY_PLACEHOLDER));
         assert!(!script.contains(DEV_GUARD_PLACEHOLDER));
         assert!(!script.contains("AUTOMATIC_DEV"));
+        // A Windows verbatim drive path loses its prefix, so the script's
+        // `[A-Za-z]:*` check accepts it.
+        let script = sync_worktree_script(r"\\?\C:\Program Files\Automatic\automatic.exe", false);
+        assert!(
+            script.contains(r"AUTOMATIC_BIN='C:\Program Files\Automatic\automatic.exe'"),
+            "{script}"
+        );
+        let unc = sync_worktree_script(r"\\?\UNC\server\share\automatic.exe", false);
+        assert!(unc.contains(r"AUTOMATIC_BIN='\\?\UNC\server\share\automatic.exe'"), "{unc}");
         // A debug build's hook runs only with AUTOMATIC_DEV=1.
         assert!(sync_worktree_script("/a", true).contains(DEV_GUARD));
         // The binary is never looked up on PATH.
