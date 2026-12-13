@@ -2,14 +2,17 @@
 //!
 //! A hold ends the session's CLI. A turn that was running stops, open
 //! approvals and questions are withdrawn, and background tasks such as
-//! shell commands end with it. The session record keeps what was cut off
-//! ([`HeldWith`]), so a release can tell the agent to pick it up again
-//! ([`continue_prompt`]).
+//! shell commands end with it. For an orchestrator's hold or a pause, the
+//! session record keeps what was cut off ([`HeldWith`]) until the agent
+//! takes its next message, so the orchestrator's release, or the user's
+//! next resume, can tell the agent to pick it up again
+//! ([`continue_prompt`]). The user's own hold keeps nothing: the user
+//! stopped the work and picks it up themselves.
 
 use serde::{Deserialize, Serialize};
 
 use super::activity::SessionActivity;
-use super::events::SessionEvent;
+use super::events::{is_format_or_separator, SessionEvent};
 
 /// Who put a session on hold, and how.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,9 +95,13 @@ fn open_requests(events: &[SessionEvent]) -> Vec<String> {
     open.into_iter().take(MAX_REQUESTS).map(|(_, _, text)| text).collect()
 }
 
-/// `text` on one line, cut to [`REQUEST_CHARS`].
+/// `text` on one line, cut to [`REQUEST_CHARS`]. The worker wrote it, and
+/// it goes into a message shown as Automatic's or an orchestrator's, so
+/// control, format and separator characters, which could hide what it
+/// says, are dropped.
 fn clip(text: &str) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let shown: String = text.chars().filter(|&c| c.is_whitespace() || !(c.is_control() || is_format_or_separator(c))).collect();
+    let line = shown.split_whitespace().collect::<Vec<_>>().join(" ");
     match line.char_indices().nth(REQUEST_CHARS) {
         Some((cut, _)) => format!("{}…", &line[..cut]),
         None => line,
@@ -209,6 +216,13 @@ mod tests {
         let held = held_with(Some(SessionActivity::Waiting), 1, &[]);
         assert!(!held.mid_turn);
         assert!(continue_prompt(&held).unwrap().contains("- 1 background task,"));
+    }
+
+    #[test]
+    fn hidden_characters_in_worker_text_are_dropped() {
+        let sneaky = "Run\u{202E}evil\u{200B} tests\u{0007}\u{2028}now";
+        let held = held_with(Some(SessionActivity::NeedsApproval), 0, &[approval("a", sneaky)]);
+        assert_eq!(held.open_requests, vec!["an approval for Runevil tests now"]);
     }
 
     #[test]

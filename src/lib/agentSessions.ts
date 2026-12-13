@@ -396,8 +396,12 @@ export function limitBarClass(limit: UsageLimit, now: Date = new Date()): string
  * `agent_sessions/events.rs`. "engine": Automatic's orchestrator engine
  * wrote it to a run, with what it holds in `message` (missing when not
  * recorded). "orchestrator": an orchestrator wrote it to a worker.
+ * "automatic": Automatic told a session the user resumed what a hold cut off.
  */
-export type PromptOrigin = { kind: "engine"; message?: EngineMessage } | { kind: "orchestrator"; name: string };
+export type PromptOrigin =
+  | { kind: "engine"; message?: EngineMessage }
+  | { kind: "orchestrator"; name: string }
+  | { kind: "automatic" };
 
 /** What kind of event an orchestrator hears. Mirrors `EngineEventKind`. */
 export type EngineEventKind =
@@ -2490,6 +2494,9 @@ function promptEntry(event: Extract<SessionEvent, { type: "userPrompt" }>): Tran
       return { kind: "engine", text: event.text, message: event.origin.message ?? null };
     case "orchestrator":
       return { kind: "orchestrator", text: event.text, name: event.origin.name };
+    // Shown as a card from Automatic, never as the user's own message.
+    case "automatic":
+      return { kind: "orchestrator", text: event.text, name: "Automatic" };
     case undefined:
       return { kind: "user", text: event.text, attachments: (event.attachments ?? []).map((a) => a.name) };
   }

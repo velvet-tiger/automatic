@@ -117,8 +117,11 @@ pub struct SessionRecord {
     /// records saved before reasons existed.
     #[serde(default)]
     pub hold_reason: Option<HoldReason>,
-    /// What the hold cut off, so a release can tell the agent to carry on.
-    /// `None` when it is not held, and in records saved before it existed.
+    /// What an orchestrator's hold or a pause cut off, which the agent has
+    /// not been told yet. It outlives the release, so the message that
+    /// tells the agent can still go when the session next starts. Cleared
+    /// once the agent takes a message. `None` for the user's own holds,
+    /// and in records saved before it existed.
     #[serde(default)]
     pub held_with: Option<HeldWith>,
     /// The commit HEAD pointed at in the session folder when the session
@@ -370,6 +373,33 @@ impl SessionRecord {
             .unwrap_or(matches!(self.work_state, Some(NextStepState::Merged | NextStepState::Finished)))
     }
 
+    /// The record taken off hold: no longer held, by no one, for no
+    /// reason. What the hold cut off is kept until the agent takes a
+    /// message.
+    pub fn released(&self) -> SessionRecord {
+        SessionRecord { on_hold: false, held_by: None, hold_reason: None, ..self.clone() }
+    }
+
+    /// The record put on hold by orchestrator `by`, or by the user when
+    /// `by` is `None`, for `reason`, with what the hold cut off. Never
+    /// left live, so it does not start again at the next app start. An
+    /// orchestrator's hold does not replace a hold already in place, which
+    /// may be the user's: `None` then. The user's hold always applies.
+    pub fn held(&self, by: Option<String>, reason: HoldReason, cut_off: Option<HeldWith>) -> Option<SessionRecord> {
+        if by.is_some() && self.on_hold {
+            return None;
+        }
+        Some(SessionRecord { on_hold: true, live: false, held_by: by, hold_reason: Some(reason), held_with: cut_off, ..self.clone() })
+    }
+
+    /// The record taken off orchestrator `by`'s hold, only while `by`
+    /// still holds it for `reason`. `None` when the hold changed since,
+    /// for example because the user took it over.
+    pub fn released_by(&self, by: &str, reason: Option<HoldReason>) -> Option<SessionRecord> {
+        let still = self.on_hold && self.held_by.as_deref() == Some(by) && self.hold_reason == reason;
+        still.then(|| self.released())
+    }
+
     ///The model and effort to start the CLI with.
     pub fn choice(&self) -> ModelChoice {
         ModelChoice {
@@ -402,14 +432,9 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
             held_with: None,
             ..record.clone()
         }),
-        // Resume is the other way the user picks a held session up.
-        SessionEvent::Resumed if record.on_hold => Some(SessionRecord {
-            on_hold: false,
-            held_by: None,
-            hold_reason: None,
-            held_with: None,
-            ..record.clone()
-        }),
+        // Resume is the other way the user picks a held session up. What
+        // the hold cut off stays until the agent is told.
+        SessionEvent::Resumed if record.on_hold => Some(record.released()),
         SessionEvent::Renamed { title } if record.title.as_deref() != Some(title) => Some(SessionRecord {
             title: Some(title.clone()),
             ..record.clone()
@@ -856,6 +881,24 @@ mod tests {
     }
 
     #[test]
+    fn an_orchestrator_neither_replaces_a_hold_nor_releases_one_it_does_not_hold() {
+        let cut = HeldWith { mid_turn: true, ..HeldWith::default() };
+        let held = record().held(Some("orch".into()), HoldReason::Pause, Some(cut.clone())).unwrap();
+        assert!(held.on_hold && !held.live);
+        assert_eq!((held.held_by.as_deref(), held.hold_reason, held.held_with.clone()), (Some("orch"), Some(HoldReason::Pause), Some(cut)));
+        let users = record().held(None, HoldReason::User, None).unwrap();
+        assert!(users.held(Some("orch".into()), HoldReason::Pause, None).is_none(), "the user's hold stays");
+        assert!(held.held(None, HoldReason::User, None).is_some(), "the user's hold always applies");
+
+        assert!(held.released_by("orch", Some(HoldReason::Pause)).is_some());
+        assert!(held.released_by("orch", Some(HoldReason::Orchestrator)).is_none(), "another kind of hold");
+        assert!(held.released_by("other", Some(HoldReason::Pause)).is_none(), "another orchestrator's");
+        assert!(users.released_by("orch", Some(HoldReason::Pause)).is_none(), "the user took it over");
+        let released = held.released_by("orch", Some(HoldReason::Pause)).unwrap();
+        assert!(!released.on_hold && released.held_with.is_some(), "what was cut off stays until the agent is told");
+    }
+
+    #[test]
     fn a_message_or_a_resume_takes_a_session_off_hold_and_other_events_do_not() {
         let held = SessionRecord {
             on_hold: true,
@@ -864,11 +907,13 @@ mod tests {
             ..record()
         };
         let prompt = SessionEvent::UserPrompt { text: "carry on".into(), attachments: vec![], origin: None };
-        for event in [prompt, SessionEvent::Resumed] {
-            let released = updated_record(&held, &event, "t").unwrap();
-            assert!(!released.on_hold);
-            assert_eq!((released.hold_reason, released.held_with), (None, None), "a release clears why and what was cut off");
-        }
+        let released = updated_record(&held, &SessionEvent::Resumed, "t").unwrap();
+        assert!(!released.on_hold);
+        assert_eq!(released.hold_reason, None);
+        assert!(released.held_with.is_some(), "a resume keeps what was cut off until the agent is told");
+        let told = updated_record(&released, &prompt, "t").unwrap();
+        assert_eq!(told.held_with, None, "a message the agent took clears it");
+        assert!(!updated_record(&held, &prompt, "t").unwrap().on_hold);
         assert!(updated_record(&held, &SessionEvent::TurnStarted, "t").is_none());
     }
 

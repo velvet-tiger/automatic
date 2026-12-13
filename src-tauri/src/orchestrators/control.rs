@@ -68,8 +68,8 @@ pub struct WorkerInfo {
     /// Why it is on hold. `None` when it is not held, or for a hold placed
     /// before reasons were recorded.
     pub hold_reason: Option<HoldReason>,
-    /// What its hold cut off. `None` when it is not held, or for a hold
-    /// placed before this was recorded.
+    /// What an orchestrator's hold cut off that it has not been told yet.
+    /// Kept after a release until it takes a message.
     pub held_with: Option<HeldWith>,
 }
 
@@ -183,9 +183,12 @@ pub trait SessionControl: Send + Sync {
     /// End a worker if it runs and put it on hold for orchestrator `by`,
     /// recording `reason` and what the hold cut off on its record.
     fn hold_worker(&self, session_id: String, by: String, reason: HoldReason) -> Pending<'_, ()>;
-    /// Take a worker off hold, and resume it if it can resume. Sends
-    /// nothing: [`super::tools::release_held`] tells it to carry on.
-    fn release_worker(&self, session_id: String) -> Pending<'_, ()>;
+    /// Take a worker off orchestrator `by`'s hold, and resume it if it can
+    /// resume. Refused, changing nothing, unless `by` still holds it for
+    /// `reason`. A failed resume leaves it held, so it can be tried again.
+    /// What the hold cut off stays on the record. Sends nothing:
+    /// [`super::tools::Toolbox::release_held`] tells it to carry on.
+    fn release_worker(&self, session_id: String, by: String, reason: Option<HoldReason>) -> Pending<'_, ()>;
     /// End a worker if it runs and archive it.
     fn archive_worker(&self, session_id: String) -> Pending<'_, ()>;
     /// What `agent` last reported about its plan's weekly use, kept across

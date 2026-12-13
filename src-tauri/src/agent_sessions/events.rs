@@ -38,6 +38,9 @@ pub enum PromptOrigin {
     /// An orchestrator wrote it to a worker: its brief, or a message.
     #[serde(rename_all = "camelCase")]
     Orchestrator { name: String },
+    /// Automatic wrote it to a session the user resumed after a hold, to
+    /// tell the agent what the hold cut off.
+    Automatic,
 }
 
 /// What a message from the orchestrator engine to a run holds.
@@ -373,6 +376,41 @@ impl OrchestratorAction {
             OrchestratorAction::Resumed => "Resumed",
         }
     }
+}
+
+/// Whether `c` is in Unicode general category Cf (format), Zl (line
+/// separator) or Zp (paragraph separator), as of Unicode 16, or a variation
+/// selector. Written out
+/// because std has no category lookup.
+pub fn is_format_or_separator(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x00AD
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x2028..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+            // Variation selectors (category Mn) draw as nothing and can
+            // carry hidden bytes in a label the user clicks.
+            | 0xFE00..=0xFE0F
+            | 0xE0100..=0xE01EF
+    )
 }
 
 /// The most a permission card carries of one action. Far more than any

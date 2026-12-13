@@ -100,12 +100,14 @@ describe("messages from the orchestrator engine and orchestrators", () => {
       { type: "userPrompt", text: "## New events\n", origin: { kind: "engine", message } },
       { type: "userPrompt", text: "old", origin: { kind: "engine" } },
       { type: "userPrompt", text: "Fix the build", origin: { kind: "orchestrator", name: "Dispatcher" } },
+      { type: "userPrompt", text: "You were held and resumed.", origin: { kind: "automatic" } },
       { type: "userPrompt", text: "Status?" },
     ]);
     expect(view.entries).toEqual([
       { kind: "engine", text: "## New events\n", message },
       { kind: "engine", text: "old", message: null },
       { kind: "orchestrator", text: "Fix the build", name: "Dispatcher" },
+      { kind: "orchestrator", text: "You were held and resumed.", name: "Automatic" },
       { kind: "user", text: "Status?", attachments: [] },
     ]);
     expect(hasConversation(replay([{ type: "userPrompt", text: "go", origin: { kind: "engine" } }]))).toBe(true);

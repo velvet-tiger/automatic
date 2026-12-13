@@ -325,16 +325,22 @@ impl SessionControl for AppControl {
         self.hub().weekly_use(agent)
     }
 
-    fn release_worker(&self, session_id: String) -> Pending<'_, ()> {
+    fn release_worker(&self, session_id: String, by: String, reason: Option<HoldReason>) -> Pending<'_, ()> {
         Box::pin(async move {
-            sessions_cmd::set_on_hold(&self.sessions(), session_id.clone(), sessions_cmd::HoldChange::Release).await?;
-            let store = transcripts()?;
-            let record = store.load_record(&session_id)?;
+            let record = sessions_cmd::release_orchestrator_hold(&self.sessions(), &session_id, by.clone(), reason).await?;
             let Some(resume) = record.agent_session_id.clone() else { return Ok(()) };
-            if record.archived || self.sessions().is_running(&session_id) {
+            if record.archived {
                 return Ok(());
             }
-            sessions_cmd::launch(&self.app, &self.sessions(), record, Some(resume), vec![SessionEvent::Resumed]).await
+            let launched = sessions_cmd::launch(&self.app, &self.sessions(), record, Some(resume), vec![SessionEvent::Resumed]).await;
+            if let Err(e) = launched {
+                // Held again, so the next resume or app start tries it.
+                if let Err(held) = sessions_cmd::hold_again(&session_id, by, reason).await {
+                    eprintln!("[automatic] could not put session {} back on hold after it failed to resume: {}", session_id, held);
+                }
+                return Err(e);
+            }
+            Ok(())
         })
     }
 

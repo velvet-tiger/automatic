@@ -292,10 +292,6 @@ pub struct Running {
     /// The beta setting as the router last read it. While it is off, no
     /// event reaches the router and no engine step runs.
     enabled: Arc<AtomicBool>,
-    /// One lock per orchestrator id, held through a pause, a resume and
-    /// the release at start, so they never run at once. Without it a
-    /// resume could read no holds while a pause was still placing them.
-    pause_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl Running {
@@ -389,9 +385,11 @@ impl Running {
         (self.on_change)(id);
     }
 
-    /// Orchestrator `id`'s pause lock. See [`Running::pause_locks`].
-    fn pause_lock(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        Arc::clone(self.pause_locks.lock().unwrap().entry(id.to_string()).or_default())
+    /// Orchestrator `id`'s pause lock, which pause, resume and the release
+    /// at start take exclusively. Without it a resume could read no holds
+    /// while a pause was still placing them. See [`tools::PauseLocks`].
+    fn pause_lock(&self, id: &str) -> Arc<tokio::sync::RwLock<()>> {
+        self.toolbox.pause_lock(id)
     }
 
     /// Release the workers that each unpaused orchestrator's pause still
@@ -543,7 +541,6 @@ impl Hub {
             engine,
             toolbox,
             enabled,
-            pause_locks: Mutex::default(),
         });
         *self.running.lock().unwrap() = Some(Arc::clone(&running));
         running.catch_up();
@@ -651,16 +648,26 @@ pub async fn pause(running: &Running, id: &str) -> Result<Orchestrator, String> 
     // keeps the order the user acted in.
     let at = chrono::Utc::now().to_rfc3339();
     let lock = running.pause_lock(id);
-    let _held = lock.lock().await;
+    let _held = lock.write().await;
     let orchestrator = running.records.update(id, |o| o.paused = true)?;
     running.send(Input::Stop { orchestrator_id: id.to_string() });
     let mut held = 0;
-    let mut cut_short = false;
+    let mut cut_short: Option<String> = None;
     let workers = running.control.workers()?;
     for worker in workers.into_iter().filter(|w| w.running && w.orchestrator_id.as_deref() == Some(id)) {
-        if !running.records.load(id)?.paused {
-            cut_short = true;
-            break;
+        // Read again before each hold. An unreadable record stops the
+        // holding too, so the decision below still records what was held.
+        match running.records.load(id) {
+            Ok(now) if now.paused => {}
+            Ok(_) => {
+                cut_short = Some("it was resumed".to_string());
+                break;
+            }
+            Err(e) => {
+                eprintln!("[automatic] could not read orchestrator {} while pausing: {}", id, e);
+                cut_short = Some(format!("its record could not be read: {}", e));
+                break;
+            }
         }
         // Recorded first: once held, the session has no live transcript.
         running.control.notice(&worker.id, acted(&orchestrator.name, OrchestratorAction::Held));
@@ -669,10 +676,9 @@ pub async fn pause(running: &Running, id: &str) -> Result<Orchestrator, String> 
             Err(e) => eprintln!("[automatic] could not hold worker {} while pausing: {}", worker.id, e),
         }
     }
-    let outcome = if cut_short {
-        format!("paused; held {} worker(s), then stopped because it was resumed", held)
-    } else {
-        format!("paused; held {} worker(s)", held)
+    let outcome = match cut_short {
+        Some(why) => format!("paused; held {} worker(s), then stopped because {}", held, why.replace(|c: char| c.is_control(), " ")),
+        None => format!("paused; held {} worker(s)", held),
     };
     running.log(id, &at, "pause", "The user paused the orchestrator", &outcome, |_| {})?;
     running.changed(id);
@@ -686,7 +692,7 @@ pub async fn pause(running: &Running, id: &str) -> Result<Orchestrator, String> 
 pub async fn resume(running: &Running, id: &str) -> Result<Orchestrator, String> {
     let at = chrono::Utc::now().to_rfc3339();
     let lock = running.pause_lock(id);
-    let _held = lock.lock().await;
+    let _held = lock.write().await;
     let orchestrator = running.records.update(id, |o| o.paused = false)?;
     let released = release_pause_holds(running, &orchestrator).await?;
     let outcome = if released.failed == 0 {
@@ -715,7 +721,7 @@ async fn release_pause_holds(running: &Running, orchestrator: &Orchestrator) -> 
     let workers = running.control.workers()?;
     let mut done = Released { released: 0, failed: 0, kept_listed: Vec::new() };
     for worker in workers.iter().filter(|w| held_by_pause(w, &orchestrator.id, &listed)) {
-        match tools::release_held(running.control.as_ref(), worker, &orchestrator.name).await {
+        match running.toolbox.release_held(orchestrator, worker).await {
             Ok(()) => done.released += 1,
             Err(e) => {
                 eprintln!("[automatic] could not release worker {} while resuming: {}", worker.id, e);
@@ -750,7 +756,7 @@ fn held_by_pause(worker: &WorkerInfo, id: &str, listed: &[String]) -> bool {
 async fn release_leftover(running: &Running, id: &str) -> Result<(), String> {
     let at = chrono::Utc::now().to_rfc3339();
     let lock = running.pause_lock(id);
-    let _held = lock.lock().await;
+    let _held = lock.write().await;
     let orchestrator = running.records.load(id)?;
     if orchestrator.paused {
         return Ok(());
@@ -929,6 +935,7 @@ mod tests {
         assert_eq!(weekly_percent(&[limit(90.0, 300)]), None);
     }
     use crate::orchestrators::record::Preset;
+    use crate::orchestrators::endpoint::Grant;
     use crate::orchestrators::tools::tests::{fixture_with, my_worker, FakeControl, ORCH};
 
     /// A started service over `control`, with the fixture's stores, and
@@ -958,7 +965,6 @@ mod tests {
             engine,
             toolbox,
             enabled: Arc::new(AtomicBool::new(true)),
-            pause_locks: Mutex::default(),
         });
         Started { running, control: f.control, records: f.records, ledgers: f.ledgers, heard, _dir: f._dir }
     }
@@ -1161,5 +1167,165 @@ mod tests {
         // Nothing left: no decision is logged.
         release_leftover(&s.running, ORCH).await.unwrap();
         assert_eq!(s.ledgers.read(ORCH).unwrap().decisions.len(), 1);
+    }
+
+    fn grant() -> Grant {
+        Grant { orchestrator_id: ORCH.into(), run_id: "run-1".into() }
+    }
+
+    /// Every notice in `id`'s transcript that is an error, in order.
+    fn error_notices(control: &FakeControl, id: &str) -> Vec<String> {
+        control
+            .notices
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(sid, e)| match e {
+                SessionEvent::Error { message } if sid == id => Some(message.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn after_a_resume_no_prompt_goes_to_a_worker_now_in_allow_all_or_to_a_review() {
+        use crate::agent_sessions::activity::SessionActivity;
+        use crate::agent_sessions::mode::PermissionMode;
+        let control = FakeControl::with_projects(&["p"]);
+        for id in ["switched", "review"] {
+            let mut w = my_worker(id, "p");
+            w.activity = Some(SessionActivity::Working);
+            control.workers.lock().unwrap().push(w);
+        }
+        control.workers.lock().unwrap()[1].reviews = Some("switched".into());
+        let s = started(control).await;
+        pause(&s.running, ORCH).await.unwrap();
+        // The user moves one worker to Allow all while the orchestrator is paused.
+        s.control.workers.lock().unwrap()[0].permission_mode = PermissionMode::AllowAll;
+        resume(&s.running, ORCH).await.unwrap();
+
+        assert!(s.control.sent.lock().unwrap().is_empty(), "no orchestrator prompt into Allow all or a review");
+        assert!(error_notices(&s.control, "switched")[0].contains("Allow all"));
+        assert!(error_notices(&s.control, "review")[0].contains("it is a review"));
+        assert!(worker_of(&s.control, "switched").held_with.is_some(), "kept for the user's next resume");
+    }
+
+    #[tokio::test]
+    async fn a_hold_the_user_places_while_a_pause_runs_stays_the_users() {
+        let control = FakeControl::with_projects(&["p"]);
+        for id in ["w1", "w2"] {
+            control.workers.lock().unwrap().push(my_worker(id, "p"));
+        }
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *control.hold_gate.lock().unwrap() = Some(Arc::clone(&gate));
+        let s = started(control).await;
+        let pausing = {
+            let running = Arc::clone(&s.running);
+            tokio::spawn(async move { pause(&running, ORCH).await })
+        };
+        while s.control.notices.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        // The pause read its workers already. The user holds w2 now.
+        {
+            let mut workers = s.control.workers.lock().unwrap();
+            let w2 = workers.iter_mut().find(|w| w.id == "w2").unwrap();
+            w2.on_hold = true;
+            w2.running = false;
+            w2.hold_reason = Some(HoldReason::User);
+        }
+        gate.add_permits(2);
+        pausing.await.unwrap().unwrap();
+        let w2 = worker_of(&s.control, "w2");
+        assert_eq!((w2.held_by, w2.hold_reason), (None, Some(HoldReason::User)), "the pause did not take it over");
+        resume(&s.running, ORCH).await.unwrap();
+        assert!(worker_of(&s.control, "w2").on_hold, "the resume leaves the user's hold");
+        assert_eq!(*s.control.released.lock().unwrap(), vec!["w1".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_tool_in_flight_finishes_before_a_pause_and_none_acts_once_it_began() {
+        let control = FakeControl::with_projects(&["p"]);
+        for id in ["w1", "w2"] {
+            control.workers.lock().unwrap().push(my_worker(id, "p"));
+        }
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *control.hold_gate.lock().unwrap() = Some(Arc::clone(&gate));
+        let s = started(control).await;
+        s.records.update(ORCH, |o| o.policy.send_message.allow = true).unwrap();
+
+        // orch_hold is in flight, waiting inside its hold.
+        let holding = {
+            let running = Arc::clone(&s.running);
+            tokio::spawn(async move {
+                let params = tools::HoldParams { session_id: "w1".into(), reason: "r".into(), force: None };
+                running.toolbox.hold(&grant(), params).await
+            })
+        };
+        while s.control.notices.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let pausing = {
+            let running = Arc::clone(&s.running);
+            tokio::spawn(async move { pause(&running, ORCH).await })
+        };
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!s.records.load(ORCH).unwrap().paused, "the pause waits for the tool in flight");
+        // An answer cannot wait off the runtime, so it is refused while the
+        // pause waits for the lock.
+        let answer = tools::AnswerParams { session_id: "w2".into(), request_id: "q".into(), answers: HashMap::new(), reason: "r".into() };
+        assert!(s.running.toolbox.answer(&grant(), answer).unwrap_err().contains("being paused or resumed"));
+        gate.add_permits(2);
+        holding.await.unwrap().unwrap();
+        pausing.await.unwrap().unwrap();
+        assert_eq!(worker_of(&s.control, "w1").hold_reason, Some(HoldReason::Orchestrator), "the tool's hold came first");
+        assert_eq!(worker_of(&s.control, "w2").hold_reason, Some(HoldReason::Pause));
+
+        // A tool that starts after the pause began acts on nothing.
+        let send = tools::SendParams { session_id: "w2".into(), text: "hi".into(), client_id: "c1".into(), reason: "r".into() };
+        assert!(s.running.toolbox.send(&grant(), send).await.unwrap_err().contains("paused"));
+    }
+
+    #[tokio::test]
+    async fn an_answer_is_refused_while_a_pause_holds_the_lock() {
+        let s = started(FakeControl::with_projects(&["p"])).await;
+        let lock = s.running.pause_lock(ORCH);
+        let _pausing = lock.write().await;
+        let answer = tools::AnswerParams { session_id: "w1".into(), request_id: "q".into(), answers: HashMap::new(), reason: "r".into() };
+        let err = s.running.toolbox.answer(&grant(), answer).unwrap_err();
+        assert!(err.contains("being paused or resumed"), "{}", err);
+    }
+
+    #[tokio::test]
+    async fn a_pause_that_cannot_read_its_record_stops_holding_and_still_logs() {
+        let control = FakeControl::with_projects(&["p"]);
+        for id in ["w1", "w2"] {
+            control.workers.lock().unwrap().push(my_worker(id, "p"));
+        }
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *control.hold_gate.lock().unwrap() = Some(Arc::clone(&gate));
+        let changes = Arc::new(Mutex::new(0));
+        let mut s = started(control).await;
+        let heard = Arc::clone(&changes);
+        Arc::get_mut(&mut s.running).unwrap().on_change = Arc::new(move |_: &str| *heard.lock().unwrap() += 1);
+        let pausing = {
+            let running = Arc::clone(&s.running);
+            tokio::spawn(async move { pause(&running, ORCH).await })
+        };
+        while s.control.notices.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let file = s.records.folder(ORCH).unwrap().join("orchestrator.json");
+        let saved = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, "not json").unwrap();
+        gate.add_permits(2);
+        pausing.await.unwrap().unwrap();
+        std::fs::write(&file, saved).unwrap();
+        assert_eq!(s.control.held.lock().unwrap().len(), 1, "holding stopped at the unreadable record");
+        let decision = s.ledgers.read(ORCH).unwrap().decisions[0].clone();
+        assert!(decision.outcome.contains("could not be read"), "{}", decision.outcome);
+        assert_eq!(*changes.lock().unwrap(), 1, "the GUI hears the change");
     }
 }
