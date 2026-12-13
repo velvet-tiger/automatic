@@ -87,6 +87,9 @@ pub struct WorkerStart {
     pub mode: PermissionMode,
     /// Start in a new worktree of the project instead of its folder.
     pub worktree: bool,
+    /// Start in this worker's folder instead, for a review worker reading
+    /// the author's work. Wins over `worktree`.
+    pub folder_of: Option<String>,
     pub orchestrator_id: String,
     /// Shown in the worker's transcript as "Sent by <name>".
     pub orchestrator_name: String,
@@ -151,6 +154,11 @@ pub trait SessionControl: Send + Sync {
     fn hold_worker(&self, session_id: String) -> Pending<'_, ()>;
     /// Take a worker off hold, and resume it if it can resume.
     fn release_worker(&self, session_id: String) -> Pending<'_, ()>;
+    /// End a worker if it runs and archive it.
+    fn archive_worker(&self, session_id: String) -> Pending<'_, ()>;
+    /// How much of the plan's weekly limit `agent` last reported used, 0 to
+    /// 100. `None` when no session has reported it since the app started.
+    fn weekly_plan_percent(&self, agent: AgentKind) -> Option<f64>;
     /// Start a run with the orchestrator tools and send its first message.
     fn start_run(&self, start: RunStart) -> Pending<'_, ()>;
     /// Send a message to a live run.

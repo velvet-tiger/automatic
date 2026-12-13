@@ -1,0 +1,414 @@
+use super::*;
+use crate::agent_sessions::events::SessionEvent;
+use crate::agent_sessions::mode::PermissionMode;
+use crate::orchestrators::control::WorkPlace;
+use crate::orchestrators::record::{OrchestratorDraft, Policy, Preset, Scope};
+use crate::orchestrators::repo::tests::{commit, git, repo_with_worktree};
+use crate::orchestrators::tools::tests::{fixture_with, my_worker, worker, FakeControl, Fixture, ORCH};
+
+const AUTHOR: &str = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+const REVIEWER: &str = "7b1c0f2e-9a4d-4c3e-8f21-5d6e7a8b9c0d";
+const OTHER_ORCH: &str = "5a5a5a5a-1111-4222-8333-444455556666";
+
+fn git_missing() -> bool {
+    crate::core::git_guard::git_install().is_none()
+}
+
+fn engine(f: &Fixture) -> Engine {
+    Engine::new(f.control.clone(), f.records.clone(), f.ledgers.clone(), WorkStore::at(f._dir.path().join("work")))
+}
+
+fn place(main: &Path, wt: &Path, readiness: Readiness) -> WorkPlace {
+    WorkPlace { worktree: wt.to_path_buf(), branch: Some("work".into()), main_checkout: main.to_path_buf(), target: Some("main".into()), readiness }
+}
+
+fn fake_place(readiness: Readiness) -> WorkPlace {
+    place(Path::new("/m"), Path::new("/w"), readiness)
+}
+
+fn reply(text: &str) -> Vec<SessionEvent> {
+    vec![SessionEvent::TurnStarted, SessionEvent::MessageChunk { text: text.into() }]
+}
+
+fn approved(head: &str) -> Review {
+    Review { verdict: Verdict::Approved, head: head.into(), reviewer: REVIEWER.into(), at: "t".into() }
+}
+
+fn passed(head: &str) -> Checks {
+    Checks { passed: true, head: head.into(), summary: "".into(), at: "t".into() }
+}
+
+/// An author worker and a review worker the engine started for it at `h1`.
+fn review_fixture() -> (Fixture, Engine) {
+    let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Reviewer);
+    f.control.workers.lock().unwrap().push(my_worker(AUTHOR, "p"));
+    let mut reviewer = my_worker(REVIEWER, "p");
+    reviewer.reviews = Some(AUTHOR.into());
+    f.control.workers.lock().unwrap().push(reviewer);
+    f.control.places.lock().unwrap().insert(AUTHOR.into(), fake_place(Readiness::Ready { head: "h1".into() }));
+    let engine = engine(&f);
+    engine.expect_review(AUTHOR, REVIEWER, "h1").unwrap();
+    (f, engine)
+}
+
+#[test]
+fn a_verdict_counts_only_from_the_reviewer_started_for_that_head() {
+    let (f, engine) = review_fixture();
+    let moved = engine.after_turn(AUTHOR, TurnStop::Completed).unwrap();
+    assert_eq!(moved.moves[0].stage, Stage::Review, "a turn ended with the branch ready");
+    assert!(engine.after_turn(AUTHOR, TurnStop::Completed).unwrap().moves.is_empty(), "no move when nothing changed");
+
+    f.control.transcripts.lock().unwrap().insert(REVIEWER.into(), reply("Add a test.\nVERDICT: changes_requested"));
+    let outcome = engine.after_turn(REVIEWER, TurnStop::Completed).unwrap();
+    assert_eq!(outcome.moves[0].stage, Stage::Waiting);
+    assert_eq!(outcome.messages[0].session_id, AUTHOR);
+    assert_eq!(outcome.messages[0].orchestrator_id, ORCH, "sent as the author's own orchestrator");
+    assert!(outcome.messages[0].text.contains("Add a test."));
+    assert!(engine.work.read(AUTHOR).unwrap().pending_review.is_none(), "one verdict per review");
+
+    // A second verdict from the same reviewer, with no review pending, is ignored.
+    f.control.transcripts.lock().unwrap().insert(REVIEWER.into(), reply("VERDICT: approved"));
+    engine.after_turn(REVIEWER, TurnStop::Completed).unwrap();
+    assert_eq!(engine.work.read(AUTHOR).unwrap().review.unwrap().verdict, Verdict::ChangesRequested);
+}
+
+#[test]
+fn a_verdict_for_code_that_moved_is_set_aside_and_a_new_review_asked_for() {
+    let (f, engine) = review_fixture();
+    f.control.places.lock().unwrap().insert(AUTHOR.into(), fake_place(Readiness::Ready { head: "h2".into() }));
+    f.control.transcripts.lock().unwrap().insert(REVIEWER.into(), reply("VERDICT: approved"));
+    let outcome = engine.after_turn(REVIEWER, TurnStop::Completed).unwrap();
+    assert!(engine.work.read(AUTHOR).unwrap().review.is_none());
+    assert!(outcome.moves.iter().any(|m| m.session_id == AUTHOR && m.stage == Stage::Review), "the reviewer is woken again");
+    assert!(f.ledgers.read(ORCH).unwrap().approvals.iter().any(|a| a.summary.contains("changed during its review")));
+}
+
+#[test]
+fn a_verdict_for_work_no_longer_ready_is_kept_in_needs_you() {
+    let (f, engine) = review_fixture();
+    f.control.places.lock().unwrap().insert(AUTHOR.into(), fake_place(Readiness::NotReady));
+    f.control.transcripts.lock().unwrap().insert(REVIEWER.into(), reply("VERDICT: approved"));
+    engine.after_turn(REVIEWER, TurnStop::Completed).unwrap();
+    let ledger = f.ledgers.read(ORCH).unwrap();
+    assert!(ledger.approvals.iter().any(|a| a.summary.contains("no longer ready")));
+    assert!(ledger.decisions.iter().any(|d| d.outcome.contains("not recorded")));
+}
+
+#[test]
+fn a_cancelled_or_failed_review_turn_records_no_verdict() {
+    let (f, engine) = review_fixture();
+    f.control.transcripts.lock().unwrap().insert(REVIEWER.into(), reply("VERDICT: approved"));
+    for stop in [TurnStop::Cancelled, TurnStop::Failed] {
+        engine.after_turn(REVIEWER, stop).unwrap();
+        assert!(engine.work.read(AUTHOR).unwrap().review.is_none());
+    }
+    engine.after_turn(REVIEWER, TurnStop::Completed).unwrap();
+    assert!(engine.work.read(AUTHOR).unwrap().approved("h1"));
+}
+
+#[test]
+fn the_engine_writes_every_stage_into_the_ledger() {
+    let (f, engine) = review_fixture();
+    f.ledgers
+        .update(ORCH, |l| {
+            l.upsert_work(crate::orchestrators::ledger::WorkItem {
+                session_id: AUTHOR.into(),
+                project: "p".into(),
+                external_ref: None,
+                title: "x".into(),
+                stage: Stage::Working,
+                started_at: "t".into(),
+                updated_at: "t".into(),
+            });
+            Ok(())
+        })
+        .unwrap();
+    engine.refresh(AUTHOR, &mut Outcome::default()).unwrap();
+    assert_eq!(f.ledgers.read(ORCH).unwrap().work[0].stage, Stage::Review);
+    f.control.workers.lock().unwrap()[0].activity = Some(SessionActivity::Question);
+    engine.refresh(AUTHOR, &mut Outcome::default()).unwrap();
+    assert_eq!(f.ledgers.read(ORCH).unwrap().work[0].stage, Stage::Question);
+    f.control.workers.lock().unwrap()[0].activity = None;
+    f.control.workers.lock().unwrap()[0].running = false;
+    f.control.places.lock().unwrap().insert(AUTHOR.into(), fake_place(Readiness::NotReady));
+    engine.refresh(AUTHOR, &mut Outcome::default()).unwrap();
+    assert_eq!(f.ledgers.read(ORCH).unwrap().work[0].stage, Stage::Ended);
+}
+
+#[test]
+fn refresh_works_the_stage_out_from_the_state_under_the_lock() {
+    let (_f, engine) = review_fixture();
+    // A state written between reads is the one refresh uses.
+    engine.work.update(AUTHOR, |s| {
+        s.review = Some(approved("h1"));
+        s.checks = Some(passed("h1"));
+    })
+    .unwrap();
+    let mut outcome = Outcome::default();
+    engine.refresh(AUTHOR, &mut outcome).unwrap();
+    assert_eq!(outcome.moves[0].stage, Stage::MergeQueue);
+    assert_eq!(engine.work.read(AUTHOR).unwrap().stage, Some(Stage::MergeQueue));
+}
+
+#[test]
+fn repositories_get_one_lock_each() {
+    let a = repo_lock(Path::new("/tmp/one"));
+    let b = repo_lock(Path::new("/tmp/one"));
+    let c = repo_lock(Path::new("/tmp/two"));
+    assert!(Arc::ptr_eq(&a, &b));
+    assert!(!Arc::ptr_eq(&a, &c));
+}
+
+/// A merge queue over a real repository: the author worker is on branch
+/// `work` in a worktree beside the main checkout, approved and checked.
+fn queue_with_repo() -> (Fixture, Engine, tempfile::TempDir, PathBuf, PathBuf) {
+    let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::MergeQueue);
+    let mut o = f.records.load(ORCH).unwrap();
+    o.check_commands.insert("p".into(), "true".into());
+    f.records.save(&o).unwrap();
+    let (tmp, main, wt) = repo_with_worktree();
+    commit(&wt, "b.txt", "work\n");
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    f.control.workers.lock().unwrap().push(my_worker(AUTHOR, "p"));
+    f.control.places.lock().unwrap().insert(AUTHOR.into(), place(&main, &wt, Readiness::Ready { head: head.clone() }));
+    let engine = engine(&f);
+    engine
+        .work
+        .update(AUTHOR, |s| {
+            s.review = Some(approved(&head));
+            s.checks = Some(passed(&head));
+        })
+        .unwrap();
+    (f, engine, tmp, main, wt)
+}
+
+fn the_worker(f: &Fixture, id: &str) -> WorkerInfo {
+    f.control.workers.lock().unwrap().iter().find(|w| w.id == id).cloned().unwrap()
+}
+
+#[test]
+fn a_merge_lands_once_and_a_repeat_says_already_merged() {
+    if git_missing() {
+        return;
+    }
+    let (f, engine, _tmp, main, wt) = queue_with_repo();
+    let o = f.records.load(ORCH).unwrap();
+    let (result, outcome) = engine.merge(&o, &the_worker(&f, AUTHOR));
+    assert_eq!(result.unwrap(), "Merged work into main.");
+    assert_eq!(outcome.moves.last().unwrap().stage, Stage::Done);
+    assert!(git(&main, &["log", "--oneline", "-1"]).contains("Merge work"));
+    f.control.places.lock().unwrap().insert(AUTHOR.into(), place(&main, &wt, Readiness::Merged));
+    let (again, _) = engine.merge(&o, &the_worker(&f, AUTHOR));
+    assert_eq!(again.unwrap(), "Already merged into main.");
+}
+
+#[test]
+fn already_merged_is_never_recorded_without_the_right_to_merge() {
+    if git_missing() {
+        return;
+    }
+    let (f, engine, _tmp, main, wt) = queue_with_repo();
+    f.control.places.lock().unwrap().insert(AUTHOR.into(), place(&main, &wt, Readiness::Merged));
+    let mut o = f.records.load(ORCH).unwrap();
+    o.policy.merge.allow = false;
+    let (result, _) = engine.merge(&o, &the_worker(&f, AUTHOR));
+    assert!(matches!(result, Err(Refused::Policy(r)) if r.rule == "merge.allow"));
+    assert!(engine.work.read(AUTHOR).unwrap().merged.is_none());
+}
+
+#[test]
+fn a_worker_on_the_target_or_with_nothing_committed_is_never_merged() {
+    if git_missing() {
+        return;
+    }
+    let (f, engine, _tmp, main, wt) = queue_with_repo();
+    let o = f.records.load(ORCH).unwrap();
+    let on_main = WorkPlace { branch: Some("main".into()), ..place(&main, &main, Readiness::Merged) };
+    f.control.places.lock().unwrap().insert(AUTHOR.into(), on_main);
+    let (result, _) = engine.merge(&o, &the_worker(&f, AUTHOR));
+    assert!(matches!(result, Err(Refused::Other(t)) if t.contains("no branch to merge")));
+    f.control.places.lock().unwrap().insert(AUTHOR.into(), place(&main, &wt, Readiness::NotReady));
+    let (result, _) = engine.merge(&o, &the_worker(&f, AUTHOR));
+    assert!(matches!(result, Err(Refused::Other(t)) if t.contains("no committed change")));
+    assert!(engine.work.read(AUTHOR).unwrap().merged.is_none());
+}
+
+#[test]
+fn a_dirty_main_checkout_or_a_missing_approval_is_refused() {
+    if git_missing() {
+        return;
+    }
+    let (f, engine, _tmp, main, _wt) = queue_with_repo();
+    let o = f.records.load(ORCH).unwrap();
+    std::fs::write(main.join("a.txt"), "edited by the user\n").unwrap();
+    let (result, _) = engine.merge(&o, &the_worker(&f, AUTHOR));
+    assert_eq!(result.unwrap_err(), Refused::Other("The main checkout has uncommitted changes, so nothing was merged.".into()));
+    assert_eq!(std::fs::read_to_string(main.join("a.txt")).unwrap(), "edited by the user\n", "the user's change is untouched");
+
+    engine.work.update(AUTHOR, |s| s.review = None).unwrap();
+    let (result, _) = engine.merge(&o, &the_worker(&f, AUTHOR));
+    assert!(matches!(result, Err(Refused::Policy(r)) if r.rule == "merge.when.review"));
+
+    let users = worker(AUTHOR, "p");
+    let (result, _) = engine.merge(&o, &users);
+    assert!(matches!(result, Err(Refused::Policy(r)) if r.rule == "act_on_user_sessions"));
+}
+
+#[test]
+fn another_orchestrators_work_merges_only_when_handed_off_and_its_author_allows_merging() {
+    if git_missing() {
+        return;
+    }
+    let (f, engine, _tmp, _main, _wt) = queue_with_repo();
+    let draft = OrchestratorDraft {
+        name: "Dispatcher".into(),
+        scope: Scope::Project { key: "p".into() },
+        playbook: "p".into(),
+        preset: Preset::Dispatcher,
+        agent: crate::agent_sessions::AgentKind::Claude,
+        model: None,
+        effort: None,
+        policy: Policy::for_preset(Preset::Dispatcher, PermissionMode::Ask),
+        mcp_servers: vec![],
+        schedule_minutes: None,
+        check_commands: Default::default(),
+    };
+    let mut author = Orchestrator::create(OTHER_ORCH, draft, "t").unwrap();
+    f.records.save(&author).unwrap();
+    f.control.workers.lock().unwrap()[0].orchestrator_id = Some(OTHER_ORCH.into());
+    let queue = f.records.load(ORCH).unwrap();
+    let (result, _) = engine.merge(&queue, &the_worker(&f, AUTHOR));
+    assert!(matches!(result, Err(Refused::Policy(r)) if r.rule == "hand_off_to"));
+
+    author.policy.hand_off_to = vec![ORCH.into()];
+    f.records.save(&author).unwrap();
+    let (result, _) = engine.merge(&queue, &the_worker(&f, AUTHOR));
+    assert!(matches!(result, Err(Refused::Policy(r)) if r.rule == "merge.allow"), "the author does not allow merges");
+
+    author.policy.merge.allow = true;
+    f.records.save(&author).unwrap();
+    let (result, _) = engine.merge(&queue, &the_worker(&f, AUTHOR));
+    assert!(result.is_ok(), "{:?}", result);
+}
+
+#[test]
+fn a_conflict_is_refused_recorded_and_sent_back_to_the_author() {
+    if git_missing() {
+        return;
+    }
+    let (f, engine, _tmp, main, wt) = queue_with_repo();
+    commit(&main, "b.txt", "main\n");
+    let o = f.records.load(ORCH).unwrap();
+    let (result, outcome) = engine.merge(&o, &the_worker(&f, AUTHOR));
+    assert!(matches!(result, Err(Refused::Policy(r)) if r.rule == "merge.when.conflicts"));
+    assert_eq!(outcome.messages[0].session_id, AUTHOR);
+    assert!(outcome.messages[0].text.contains("b.txt"), "{}", outcome.messages[0].text);
+    assert_eq!(outcome.moves.last().unwrap().stage, Stage::Waiting, "back with the author");
+    assert!(engine.work.read(AUTHOR).unwrap().conflict.is_some());
+    assert_eq!(git(&wt, &["status", "--porcelain"]), "", "nothing was resolved for the author");
+}
+
+#[test]
+fn checks_refuse_a_busy_or_dirty_worktree_and_record_a_clean_run() {
+    if git_missing() {
+        return;
+    }
+    let (f, engine, _tmp, _main, wt) = queue_with_repo();
+    let o = f.records.load(ORCH).unwrap();
+    engine.work.update(AUTHOR, |s| s.checks = None).unwrap();
+    f.control.workers.lock().unwrap()[0].activity = Some(SessionActivity::Working);
+    assert!(engine.run_checks(&o, &the_worker(&f, AUTHOR)).unwrap_err().contains("mid-turn"));
+    f.control.workers.lock().unwrap()[0].activity = Some(SessionActivity::Waiting);
+    std::fs::write(wt.join("b.txt"), "uncommitted\n").unwrap();
+    assert!(engine.run_checks(&o, &the_worker(&f, AUTHOR)).unwrap_err().contains("uncommitted"));
+    git(&wt, &["checkout", "--", "b.txt"]);
+    let (run, _) = engine.run_checks(&o, &the_worker(&f, AUTHOR)).unwrap();
+    assert!(run.passed);
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    assert!(engine.work.read(AUTHOR).unwrap().checks_passed(&head));
+}
+
+#[test]
+fn checks_that_change_the_worktree_are_not_recorded() {
+    if git_missing() {
+        return;
+    }
+    let (f, engine, _tmp, _main, _wt) = queue_with_repo();
+    let mut o = f.records.load(ORCH).unwrap();
+    o.check_commands.insert("p".into(), "echo changed > b.txt".into());
+    engine.work.update(AUTHOR, |s| s.checks = None).unwrap();
+    let err = engine.run_checks(&o, &the_worker(&f, AUTHOR)).unwrap_err();
+    assert!(err.contains("changed while the checks ran"), "{}", err);
+    assert!(engine.work.read(AUTHOR).unwrap().checks.is_none());
+}
+
+/// Adds an approved second worker on branch `next` and returns its worktree.
+fn add_next(f: &Fixture, engine: &Engine, tmp: &tempfile::TempDir, main: &Path) -> (PathBuf, String) {
+    let root = tmp.path().canonicalize().unwrap();
+    git(main, &["worktree", "add", "-q", "-b", "next", "../next"]);
+    let next_wt = root.join("next");
+    commit(&next_wt, "c.txt", "next\n");
+    let old_head = git(&next_wt, &["rev-parse", "HEAD"]);
+    let mut next = my_worker(REVIEWER, "p");
+    next.updated_at = "2026-12-12T11:00:00Z".into();
+    f.control.workers.lock().unwrap().push(next);
+    let next_place = WorkPlace { branch: Some("next".into()), ..place(main, &next_wt, Readiness::Ready { head: old_head.clone() }) };
+    f.control.places.lock().unwrap().insert(REVIEWER.into(), next_place);
+    engine.work.update(REVIEWER, |s| s.review = Some(approved(&old_head))).unwrap();
+    (next_wt, old_head)
+}
+
+#[test]
+fn after_a_merge_the_next_item_is_rebased_and_its_checks_wait_for_the_user() {
+    if git_missing() {
+        return;
+    }
+    let (f, engine, tmp, main, _wt) = queue_with_repo();
+    let (next_wt, old_head) = add_next(&f, &engine, &tmp, &main);
+    let o = f.records.load(ORCH).unwrap();
+    engine.merge(&o, &the_worker(&f, AUTHOR)).0.unwrap();
+    let new_head = git(&next_wt, &["rev-parse", "HEAD"]);
+    assert_ne!(new_head, old_head, "the next item was rebased");
+    let state = engine.work.read(REVIEWER).unwrap();
+    assert_eq!(state.review.unwrap().head, new_head, "a rebase that changed no line keeps the approval");
+    assert!(state.checks.is_none(), "checks did not run without the user");
+    let ledger = f.ledgers.read(ORCH).unwrap();
+    let ask = ledger.approvals.iter().find(|a| a.key == format!("checks: {}", REVIEWER)).expect("an approval request");
+    assert_eq!(ask.action, Some(PendingAction::RunChecks { session_id: REVIEWER.into() }));
+}
+
+#[test]
+fn with_approval_waived_the_next_item_is_checked_at_once() {
+    if git_missing() {
+        return;
+    }
+    let (f, engine, tmp, main, _wt) = queue_with_repo();
+    add_next(&f, &engine, &tmp, &main);
+    let mut o = f.records.load(ORCH).unwrap();
+    o.policy.run_checks_without_approval.allow = true;
+    f.records.save(&o).unwrap();
+    engine.merge(&o, &the_worker(&f, AUTHOR)).0.unwrap();
+    assert!(engine.work.read(REVIEWER).unwrap().checks.unwrap().passed);
+}
+
+#[test]
+fn a_rebase_that_changes_the_work_drops_its_approval() {
+    if git_missing() {
+        return;
+    }
+    let (f, engine, tmp, main, _wt) = queue_with_repo();
+    commit(&main, "d.txt", "1\n2\n3\n4\n5\n6\n");
+    let (next_wt, _) = add_next(&f, &engine, &tmp, &main);
+    // The next item edits line 5; the target then edits line 3. The rebase
+    // is clean, but the lines around the next item's change are different.
+    commit(&next_wt, "d.txt", "1\n2\n3\n4\nfive\n6\n");
+    let head = git(&next_wt, &["rev-parse", "HEAD"]);
+    let next_place = WorkPlace { branch: Some("next".into()), ..place(&main, &next_wt, Readiness::Ready { head: head.clone() }) };
+    f.control.places.lock().unwrap().insert(REVIEWER.into(), next_place);
+    engine.work.update(REVIEWER, |s| s.review = Some(approved(&head))).unwrap();
+    commit(&main, "d.txt", "1\n2\nthree\n4\n5\n6\n");
+    let o = f.records.load(ORCH).unwrap();
+    engine.merge(&o, &the_worker(&f, AUTHOR)).0.unwrap();
+    assert_ne!(git(&next_wt, &["rev-parse", "HEAD"]), head, "the next item was rebased");
+    assert!(engine.work.read(REVIEWER).unwrap().review.is_none(), "its change looks different now, so it needs a new review");
+}

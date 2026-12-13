@@ -60,6 +60,10 @@ pub struct Limits {
     pub max_live_workers: u32,
     /// Workers this orchestrator may start in any 60 minutes.
     pub max_starts_per_hour: u32,
+    /// Starts stop once the plan's weekly limit, as the agent last reported
+    /// it, is this percent used. `None`: no such limit.
+    #[serde(default)]
+    pub max_weekly_plan_percent: Option<u8>,
 }
 
 /// Whether the orchestrator may start workers, and where.
@@ -120,6 +124,20 @@ pub struct Policy {
     pub worker_permission_mode: PermissionMode,
     #[serde(default)]
     pub merge: MergePolicy,
+    /// Other orchestrators, by id, that may review, check, merge, hold,
+    /// resume or archive this orchestrator's workers. Their own policy
+    /// still applies, and a merge also needs this policy's `merge.allow`.
+    #[serde(default)]
+    pub hand_off_to: Vec<String>,
+    /// Run the project's check command without asking the user first.
+    /// Off by default: a check runs commands from files the worker wrote.
+    #[serde(default)]
+    pub run_checks_without_approval: Rule,
+    /// Let workers run in the project's main checkout. Off by default:
+    /// workers start in a worktree of their own, so their edits reach the
+    /// main checkout only through review and merge.
+    #[serde(default)]
+    pub workers_in_main_checkout: Rule,
 }
 
 impl Policy {
@@ -131,13 +149,16 @@ impl Policy {
         let triage = preset == Preset::Triage;
         let merge_queue = preset == Preset::MergeQueue;
         Self {
-            limits: Limits { max_live_workers: 4, max_starts_per_hour: 6 },
+            limits: Limits { max_live_workers: 4, max_starts_per_hour: 6, max_weekly_plan_percent: None },
             start_session: StartPolicy { allow: !triage && !merge_queue, projects: Vec::new() },
             answer_question: Rule { allow: true },
             send_message: Rule { allow: !triage },
             act_on_user_sessions: Rule { allow: triage },
             worker_permission_mode: worker_mode,
             merge: MergePolicy { allow: merge_queue, ..MergePolicy::default() },
+            hand_off_to: Vec::new(),
+            run_checks_without_approval: Rule::default(),
+            workers_in_main_checkout: Rule::default(),
         }
     }
 
@@ -156,6 +177,12 @@ impl Policy {
         }
         for target in &self.merge.targets {
             super::repo::check_branch(target)?;
+        }
+        if self.limits.max_weekly_plan_percent.is_some_and(|p| p == 0 || p > 100) {
+            return Err("The weekly plan limit must be 1 to 100 percent".into());
+        }
+        for id in &self.hand_off_to {
+            uuid::Uuid::parse_str(id).map_err(|_| format!("'{}' is not an orchestrator", id))?;
         }
         Ok(())
     }
@@ -183,7 +210,8 @@ Each time you wake:\n\
 issues in a Todo state assigned to this team). Use only the task manager's own tools for this.\n\
 3. For each ready task that has no worker yet, write a complete brief: the goal, the relevant files or \
 links, what done means, and how to check it. Start a worker with orch_start_session, passing the task's \
-id as external_ref so it is never started twice.\n\
+id as external_ref so it is never started twice. Each worker gets a git worktree of its own, so its work \
+reaches the main checkout only through review and merge. Tell it to commit its work on its branch.\n\
 4. When a worker finishes, read it with orch_read_session. Update the task in the task manager if your \
 instructions say so.\n\
 5. If a task is unclear, or a limit stops you, call orch_escalate. Do not guess.\n\
@@ -196,10 +224,12 @@ You are a reviewer. Work enters review when a worker's branch is committed and r
 \n\
 When work enters review:\n\
 1. Read it with orch_read_session and orch_session_diff.\n\
-2. Start a review worker with orch_start_session, passing reviews = the work's session id. Brief it on \
-what the work was meant to do and what to look for: correctness, tests, security, and fit with the code \
-around it. Automatic asks it to end with a verdict line.\n\
-3. Run the project's checks with orch_run_checks.\n\
+2. Start a review worker with orch_start_session, passing reviews = the work's session id. Automatic \
+writes the review brief itself, with the change to review, and asks for a verdict line. Your prompt goes \
+in as context: say what the work was meant to do and what to look for. You cannot message or answer for \
+a review worker.\n\
+3. Ask for the project's checks with orch_run_checks. The user approves each run unless they allowed \
+checks without asking.\n\
 \n\
 Automatic reads the review worker's verdict. Approved work with passing checks moves to the merge queue. \
 If changes are requested, Automatic sends the findings to the author. Escalate anything you cannot judge.";
@@ -308,6 +338,9 @@ impl Orchestrator {
         let choice = ModelChoice { model: draft.model.clone(), effort: draft.effort.clone() };
         choice.check(draft.agent)?;
         draft.policy.check()?;
+        if draft.policy.hand_off_to.iter().any(|id| id == &self.id) {
+            return Err("An orchestrator cannot hand work off to itself".into());
+        }
         let mcp_servers = checked_server_names(draft.mcp_servers.clone())?;
         if let Some(minutes) = draft.schedule_minutes {
             if !(MIN_SCHEDULE..=MAX_SCHEDULE).contains(&minutes) {
@@ -445,6 +478,51 @@ impl OrchestratorStore {
         write_atomic(&folder.join("orchestrator.json"), &text)
     }
 
+    /// Change orchestrator `id`'s record with `change` and save it, under
+    /// one lock, so two changes never lose each other.
+    pub fn update(&self, id: &str, change: impl FnOnce(&mut Orchestrator)) -> Result<Orchestrator, String> {
+        self.try_update(id, |o| {
+            change(o);
+            Ok(())
+        })
+    }
+
+    /// [`OrchestratorStore::update`] with a change that can fail. Nothing
+    /// is saved when it does.
+    pub fn try_update(&self, id: &str, change: impl FnOnce(&mut Orchestrator) -> Result<(), String>) -> Result<Orchestrator, String> {
+        let _held = RECORD_LOCK.lock().unwrap();
+        let mut orchestrator = self.load(id)?;
+        change(&mut orchestrator)?;
+        self.save(&orchestrator)?;
+        Ok(orchestrator)
+    }
+
+    /// Whether orchestrator `id` still has a record. A deleted one does not.
+    pub fn exists(&self, id: &str) -> bool {
+        self.folder(id).is_ok_and(|f| f.join("orchestrator.json").is_file())
+    }
+
+    /// The per-run MCP config file of run `run_id`, in a private folder
+    /// outside the run folder. It holds secrets in plain text, so only the
+    /// user can read it, and it is removed when the run ends.
+    pub fn private_file(&self, id: &str, run_id: &str) -> Result<PathBuf, String> {
+        uuid::Uuid::parse_str(run_id).map_err(|_| format!("'{}' is not a run id", run_id))?;
+        Ok(self.folder(id)?.join("private").join(format!("{}.json", run_id)))
+    }
+
+    /// Remove every per-run MCP config file. For startup, after a crash.
+    pub fn clear_private_files(&self) {
+        let Ok(entries) = fs::read_dir(&self.dir) else { return };
+        for entry in entries.filter_map(Result::ok) {
+            let private = entry.path().join("private");
+            if private.is_dir() {
+                if let Err(e) = fs::remove_dir_all(&private) {
+                    eprintln!("[automatic] could not remove {}: {}", private.display(), e);
+                }
+            }
+        }
+    }
+
     pub fn load(&self, id: &str) -> Result<Orchestrator, String> {
         let path = self.folder(id)?.join("orchestrator.json");
         let text = fs::read_to_string(&path).map_err(|e| format!("Could not read the orchestrator {}: {}", id, e))?;
@@ -462,7 +540,8 @@ impl OrchestratorStore {
         let mut found = Vec::new();
         for entry in entries.filter_map(Result::ok) {
             let Some(id) = entry.file_name().to_str().map(str::to_string) else { continue };
-            if uuid::Uuid::parse_str(&id).is_err() {
+            // A folder with no record is one being deleted, or a stray.
+            if uuid::Uuid::parse_str(&id).is_err() || !self.exists(&id) {
                 continue;
             }
             match self.load(&id) {
@@ -483,6 +562,43 @@ impl OrchestratorStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(format!("Could not delete {}: {}", folder.display(), e)),
         }
+    }
+}
+
+/// Held across a record's read, change and write.
+static RECORD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Write `text` to `path` so only the user can read it: the folder is 0700
+/// and the file 0600 on Unix. For files that hold secrets.
+pub fn write_private(path: &Path, text: &str) -> Result<(), String> {
+    let folder = path.parent().ok_or_else(|| format!("{} has no folder", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(folder)
+            .map_err(|e| format!("Could not create {}: {}", folder.display(), e))?;
+        // A folder that existed keeps its mode, so set it.
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("Could not protect {}: {}", folder.display(), e))?;
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|e| format!("Could not create {}: {}", path.display(), e))?;
+        file.write_all(text.as_bytes()).map_err(|e| format!("Could not write {}: {}", path.display(), e))
+    }
+    #[cfg(not(unix))]
+    {
+        // TODO(orchestrators): restrict the file with an ACL on Windows.
+        // Agent sessions run on macOS and Linux only today.
+        fs::create_dir_all(folder).map_err(|e| format!("Could not create {}: {}", folder.display(), e))?;
+        fs::write(path, text).map_err(|e| format!("Could not write {}: {}", path.display(), e))
     }
 }
 

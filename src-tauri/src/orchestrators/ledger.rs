@@ -98,6 +98,18 @@ pub struct Approval {
     pub since: String,
     /// RFC 3339: when it last changed.
     pub updated_at: String,
+    /// What the user can approve, when the item asks for approval.
+    #[serde(default)]
+    pub action: Option<PendingAction>,
+}
+
+/// Something the engine does only once the user approves it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PendingAction {
+    /// Run the project's check command in this worker's worktree.
+    #[serde(rename_all = "camelCase")]
+    RunChecks { session_id: String },
 }
 
 /// One action, by a tool or the engine.
@@ -172,15 +184,32 @@ impl Ledger {
         self.decisions.drain(..extra);
     }
 
-    /// Add a worker, or replace the item with the same session id.
-    pub fn upsert_work(&mut self, item: WorkItem) {
-        match self.work.iter_mut().find(|w| w.session_id == item.session_id) {
-            Some(existing) => *existing = item,
-            None => self.work.push(item),
+    /// Add a worker, or replace the item with the same session id. Past
+    /// [`WORK_CAP`] the oldest finished item goes. Returns false, and adds
+    /// nothing, when the list is full of work still in flight.
+    pub fn upsert_work(&mut self, item: WorkItem) -> bool {
+        if let Some(existing) = self.work.iter_mut().find(|w| w.session_id == item.session_id) {
+            *existing = item;
+            return true;
         }
-        while self.work.len() > WORK_CAP {
-            let drop = self.work.iter().position(|w| w.stage.finished()).unwrap_or(0);
+        if self.work.len() >= WORK_CAP {
+            let Some(drop) = self.work.iter().position(|w| w.stage.finished()) else { return false };
             self.work.remove(drop);
+        }
+        self.work.push(item);
+        true
+    }
+
+    /// Whether the list is full of work still in flight, so nothing new fits.
+    pub fn work_full(&self) -> bool {
+        self.work.len() >= WORK_CAP && !self.work.iter().any(|w| w.stage.finished())
+    }
+
+    /// Ask the user to approve `action`, keyed so a repeat updates the item.
+    pub fn request_approval(&mut self, key: &str, summary: &str, detail: Option<&str>, session_id: Option<&str>, action: PendingAction, now: &str) {
+        self.upsert_approval(key, summary, detail, session_id, now);
+        if let Some(item) = self.approvals.iter_mut().find(|a| a.key == key) {
+            item.action = Some(action);
         }
     }
 
@@ -230,6 +259,7 @@ impl Ledger {
             session_id: session_id.map(str::to_string),
             since: now.to_string(),
             updated_at: now.to_string(),
+            action: None,
         });
         true
     }
@@ -254,6 +284,11 @@ impl Ledger {
     /// Whether `client_id` was already sent.
     pub fn client_id_seen(&self, client_id: &str) -> bool {
         self.sent_client_ids.iter().any(|id| id == client_id)
+    }
+
+    /// Forget `client_id`, after a message that did not go.
+    pub fn forget_client_id(&mut self, client_id: &str) {
+        self.sent_client_ids.retain(|id| id != client_id);
     }
 
     /// Remember a sent `client_id`, dropping the oldest past the cap.
@@ -350,9 +385,13 @@ impl LedgerStore {
     }
 
     /// Change orchestrator `id`'s ledger with `change` and save it. Returns
-    /// what `change` returned. Nothing is saved when it fails.
+    /// what `change` returned. Nothing is saved when it fails, or when the
+    /// orchestrator was deleted: a late write must not bring its folder back.
     pub fn update<T>(&self, id: &str, change: impl FnOnce(&mut Ledger) -> Result<T, String>) -> Result<T, String> {
         let _held = self.lock.lock().unwrap();
+        if !self.records.exists(id) {
+            return Err(format!("The orchestrator {} no longer exists", id));
+        }
         let mut ledger = self.read_unlocked(id)?;
         let result = change(&mut ledger)?;
         let text = serde_json::to_string_pretty(&ledger).map_err(|e| format!("Could not encode the ledger: {}", e))?;
@@ -448,10 +487,66 @@ mod tests {
         assert!(text.contains("orch_note"), "{}", text);
     }
 
+    fn save_record(records: &OrchestratorStore) {
+        use crate::orchestrators::record::{Orchestrator, OrchestratorDraft, Policy, Preset, Scope};
+        let draft = OrchestratorDraft {
+            name: "o".into(),
+            scope: Scope::Project { key: "p".into() },
+            playbook: "p".into(),
+            preset: Preset::Triage,
+            agent: crate::agent_sessions::AgentKind::Claude,
+            model: None,
+            effort: None,
+            policy: Policy::for_preset(Preset::Triage, crate::agent_sessions::mode::PermissionMode::Ask),
+            mcp_servers: vec![],
+            schedule_minutes: None,
+            check_commands: Default::default(),
+        };
+        records.save(&Orchestrator::create(ID, draft, "t").unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_deleted_orchestrator_takes_no_late_ledger_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = OrchestratorStore::at(dir.path().to_path_buf());
+        let store = LedgerStore::new(records.clone());
+        save_record(&records);
+        store
+            .update(ID, |l| {
+                l.set_note("k", "v", "t");
+                Ok(())
+            })
+            .unwrap();
+        records.delete(ID).unwrap();
+        let late = store.update(ID, |l| {
+            l.set_note("k", "late", "t");
+            Ok(())
+        });
+        assert!(late.is_err());
+        assert!(!dir.path().join(ID).exists(), "the folder does not come back");
+        assert!(records.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_work_list_never_drops_work_in_flight() {
+        let mut ledger = Ledger::default();
+        for n in 0..WORK_CAP {
+            assert!(ledger.upsert_work(work(&format!("s{}", n), "t")));
+        }
+        assert!(ledger.work_full());
+        assert!(!ledger.upsert_work(work("one-more", "t")), "nothing in flight is dropped");
+        assert_eq!(ledger.work.len(), WORK_CAP);
+        ledger.set_stage("s3", Stage::Done, "t");
+        assert!(ledger.upsert_work(work("one-more", "t")), "a finished item makes room");
+        assert!(!ledger.work.iter().any(|w| w.session_id == "s3"));
+    }
+
     #[test]
     fn the_store_writes_atomically_and_reads_old_files() {
         let dir = tempfile::tempdir().unwrap();
-        let store = LedgerStore::new(OrchestratorStore::at(dir.path().to_path_buf()));
+        let records = OrchestratorStore::at(dir.path().to_path_buf());
+        let store = LedgerStore::new(records.clone());
+        save_record(&records);
         assert_eq!(store.read(ID).unwrap(), Ledger::default());
         store.update(ID, |l| {
             l.set_note("k", "v", "t");

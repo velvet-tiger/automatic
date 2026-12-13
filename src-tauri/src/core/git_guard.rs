@@ -114,6 +114,11 @@ pub(crate) struct RepoConfig {
     /// True when a hook has a name that is not valid UTF-8, which cannot be
     /// turned off on every platform.
     non_utf8_hook: bool,
+    /// Custom merge drivers, `merge.<name>.driver`, from any scope. Only
+    /// [`merge_command`] uses them: it turns each into a failing command.
+    merge_drivers: Vec<String>,
+    /// True when a merge driver has a name that is not valid UTF-8.
+    non_utf8_merge_driver: bool,
 }
 
 /// The `git config` arguments that list every setting [`parse_repo_config`]
@@ -126,7 +131,7 @@ pub(crate) const REPO_CONFIG_ARGS: [&str; 5] = [
     "--show-scope",
     "-z",
     "--get-regexp",
-    r"^(filter\..*|hook\..*|extensions\.partialclone|remote\..*\.promisor)$",
+    r"^(filter\..*|hook\..*|merge\..*\.driver|extensions\.partialclone|remote\..*\.promisor)$",
 ];
 
 // ── Parsing ───────────────────────────────────────────────────────────────────
@@ -162,6 +167,15 @@ pub(crate) fn parse_repo_config(output: &[u8]) -> RepoConfig {
                 }
                 Err(_) => config.non_utf8_hook = true,
             }
+        } else if let Some(name) = merge_driver_name(key) {
+            match std::str::from_utf8(name) {
+                Ok(name) => {
+                    if !config.merge_drivers.iter().any(|n| n == name) {
+                        config.merge_drivers.push(name.to_string());
+                    }
+                }
+                Err(_) => config.non_utf8_merge_driver = true,
+            }
         } else if repo_scope && is_partial_clone_key(key) {
             // Any such key counts, whatever its value. A bare key is a
             // boolean true to git, and guessing wrong here would let a fetch
@@ -188,6 +202,12 @@ fn hook_name(key: &[u8]) -> Option<&[u8]> {
     let rest = key.strip_prefix(b"hook.")?;
     let dot = rest.iter().rposition(|b| *b == b'.')?;
     Some(&rest[..dot])
+}
+
+/// The driver name in `merge.<name>.driver`. Keys such as `merge.ff` name
+/// no driver.
+fn merge_driver_name(key: &[u8]) -> Option<&[u8]> {
+    key.strip_prefix(b"merge.")?.strip_suffix(b".driver")
 }
 
 fn is_partial_clone_key(key: &[u8]) -> bool {
@@ -308,6 +328,16 @@ pub(crate) fn commit_command(
     dir: &Path,
     config: &RepoConfig,
 ) -> Result<Command, String> {
+    commit_command_with(git, dir, config, Vec::new())
+}
+
+/// [`commit_command`] with `more` settings after its own.
+fn commit_command_with(
+    git: &GitInstall,
+    dir: &Path,
+    config: &RepoConfig,
+    more: Vec<(String, String)>,
+) -> Result<Command, String> {
     let hooks_path = git.path.to_str().ok_or_else(|| {
         format!(
             "The path of git, {}, is not valid UTF-8, so its hooks cannot be turned off",
@@ -326,7 +356,53 @@ pub(crate) fn commit_command(
     for name in config.hooks.iter().filter(|name| !HOOK_EVENTS.contains(&name.as_str())) {
         extra.push((format!("hook.{name}.enabled"), "false".into()));
     }
+    extra.extend(more);
     isolated_with(git, dir, config, &extra)
+}
+
+/// [`commit_command`] for `git merge`, `git rebase` and `git merge-tree`,
+/// which can run programs that commits alone do not:
+///
+/// - Every custom merge driver (`merge.<name>.driver`, picked by a
+///   `merge=` attribute that a worker can write) becomes `false`. An empty
+///   value would not do: git runs it as an empty shell command, which
+///   succeeds and silently keeps one side. `false` fails, so git reports a
+///   conflict and the merge stops.
+/// - Signature checks are off, and every signing program is `false`, so
+///   `gpg.program` and its siblings from the repository never run.
+///
+/// Check the git first with [`check_git_merges`].
+pub(crate) fn merge_command(
+    git: &GitInstall,
+    dir: &Path,
+    config: &RepoConfig,
+) -> Result<Command, String> {
+    let mut extra: Vec<(String, String)> = vec![("merge.verifySignatures".into(), "false".into())];
+    for program in ["gpg.program", "gpg.openpgp.program", "gpg.x509.program", "gpg.ssh.program", "gpg.ssh.defaultKeyCommand"] {
+        extra.push((program.into(), "false".into()));
+    }
+    for name in &config.merge_drivers {
+        extra.push((format!("merge.{name}.driver"), "false".into()));
+    }
+    commit_command_with(git, dir, config, extra)
+}
+
+/// Refuse a git or repository [`merge_command`] cannot protect: everything
+/// [`check_git_commits`] refuses, and a merge driver whose name is not
+/// valid UTF-8.
+pub(crate) fn check_git_merges(
+    config: &RepoConfig,
+    version: GitVersion,
+    purpose: &str,
+) -> Result<(), String> {
+    check_git_commits(config, version, purpose)?;
+    if config.non_utf8_merge_driver {
+        return Err(format!(
+            "A git merge driver has a name that is not valid UTF-8, so Automatic cannot turn it \
+             off. Rename that driver, in your git config or in this repository's, to {purpose}."
+        ));
+    }
+    Ok(())
 }
 
 /// Every hook event in githooks(5). [`commit_command`] turns each off, so a

@@ -1,18 +1,23 @@
 //! MCP servers added to one launch, outside any config file.
 //!
 //! Orchestrator runs get the orchestrator tools and the library MCP servers
-//! their orchestrator lists. Nothing is written to disk: the servers go on
-//! the command line, and every value that may be a secret (an `env` value,
-//! a header) goes in the CLI's environment and is named on the command line
-//! by its variable only.
+//! their orchestrator lists. No secret (an `env` value, a header, the run's
+//! token) is put on the command line, and each secret reaches only the
+//! server that needs it, never the agent's shell.
 //!
-//! - Claude Code: one `--mcp-config` JSON. Claude expands `${VAR}` in
-//!   headers and `env` (checked with 2.1.332). Secrets get generated names,
-//!   `AUTOMATIC_MCP_<n>`.
+//! - Claude Code: a `--mcp-config` file with the values written in. The
+//!   caller writes it where only the user can read it, and removes it when
+//!   the run ends. Claude's environment gets no secrets, so its Bash tool
+//!   and other stdio servers cannot read them.
 //! - Codex: `-c mcp_servers.<name>.*` overrides (checked with 0.172.0). A
 //!   bearer header uses `bearer_token_env_var`, other headers
-//!   `env_http_headers`. A stdio server's `env` uses `env_vars`, which
-//!   forwards variables by their own names, so those keep their names.
+//!   `env_http_headers`, under generated names `AUTOMATIC_MCP_<n>`. A stdio
+//!   server's `env` uses `env_vars`, which forwards variables by their own
+//!   names. Every variable set this way is excluded from Codex's shell with
+//!   `shell_environment_policy.exclude`. Codex starts a stdio server with
+//!   its own short list of variables plus `env_vars`, so the run's token
+//!   does not reach a library server (Codex 0.172.0's documented
+//!   behaviour; not checked here).
 //!
 //! [`render`] is pure.
 
@@ -69,11 +74,21 @@ impl ExtraServer {
     }
 }
 
-/// What a launch adds: arguments, and variables for the CLI's environment.
-#[derive(Debug, Default, PartialEq, Eq)]
+/// What a launch adds: arguments, variables for the CLI's environment, and
+/// for Claude the text of the config file to pass with `--mcp-config`.
+#[derive(Default, PartialEq, Eq)]
 pub struct Rendered {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+    /// Claude only. Holds secrets: write it where only the user can read.
+    pub config_file: Option<String>,
+}
+
+impl std::fmt::Debug for Rendered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.env.iter().map(|(k, _)| k.as_str()).collect();
+        f.debug_struct("Rendered").field("args", &self.args).field("env", &names).finish()
+    }
 }
 
 fn plain_name(name: &str) -> bool {
@@ -124,47 +139,35 @@ pub fn render(kind: AgentKind, servers: &[ExtraServer], removed_env: &[&str]) ->
 }
 
 fn render_claude(servers: &[ExtraServer]) -> Rendered {
-    let mut env = Vec::new();
-    let mut secret = |value: &str| {
-        let var = format!("AUTOMATIC_MCP_{}", env.len());
-        env.push((var.clone(), value.to_string()));
-        format!("${{{}}}", var)
-    };
     let mut config = Map::new();
     let mut approved = Vec::new();
     for server in servers {
         let entry = match server {
             ExtraServer::Http { name, url, sse, headers, auto_approve } => {
                 let headers: Map<String, Value> =
-                    headers.iter().map(|h| (h.name.clone(), json!(format!("{}{}", h.prefix, secret(&h.value))))).collect();
+                    headers.iter().map(|h| (h.name.clone(), json!(format!("{}{}", h.prefix, h.value)))).collect();
                 if *auto_approve {
                     approved.push(format!("mcp__{}", name));
                 }
                 json!({ "type": if *sse { "sse" } else { "http" }, "url": url, "headers": headers })
             }
+            // An inherited variable is left out: Claude passes its own
+            // environment to stdio servers.
             ExtraServer::Stdio { command, args, env: vars, .. } => {
-                let vars: Map<String, Value> = vars
-                    .iter()
-                    .map(|(key, value)| {
-                        let reference = match value {
-                            Some(v) => secret(v),
-                            None => format!("${{{}}}", key),
-                        };
-                        (key.clone(), json!(reference))
-                    })
-                    .collect();
+                let vars: Map<String, Value> =
+                    vars.iter().filter_map(|(key, value)| value.as_ref().map(|v| (key.clone(), json!(v)))).collect();
                 json!({ "type": "stdio", "command": command, "args": args, "env": vars })
             }
         };
         config.insert(server.name().to_string(), entry);
     }
-    let mut args = vec!["--mcp-config".to_string(), json!({ "mcpServers": config }).to_string()];
+    let mut args = Vec::new();
     if !approved.is_empty() {
         // A server-wide rule: every tool of the server runs without asking.
         args.push("--allowedTools".into());
         args.push(approved.join(","));
     }
-    Rendered { args, env }
+    Rendered { args, env: Vec::new(), config_file: Some(json!({ "mcpServers": config }).to_string()) }
 }
 
 fn render_codex(servers: &[ExtraServer], removed_env: &[&str]) -> Result<Rendered, String> {
@@ -226,6 +229,11 @@ fn render_codex(servers: &[ExtraServer], removed_env: &[&str]) -> Result<Rendere
                 set(&mut rendered.args, format!("{}.env_vars", base), toml_strings(&names));
             }
         }
+    }
+    // Keep every value set here out of the commands Codex runs.
+    let names: Vec<String> = rendered.env.iter().map(|(k, _)| k.clone()).collect();
+    if !names.is_empty() {
+        set(&mut rendered.args, "shell_environment_policy.exclude".into(), toml_strings(&names));
     }
     Ok(rendered)
 }
@@ -311,30 +319,26 @@ mod tests {
     }
 
     #[test]
-    fn claude_names_every_secret_by_a_variable() {
+    fn claude_gets_its_secrets_in_a_file_and_none_in_argv_or_its_environment() {
         let r = render(AgentKind::Claude, &[tools(), linear(), remote()], &[]).unwrap();
         no_secret_in_args(&r);
-        let config: Value = serde_json::from_str(&r.args[1]).unwrap();
+        assert!(r.env.is_empty(), "no secret in Claude's environment, so its shell cannot read one");
+        assert_eq!(r.args, ["--allowedTools".to_string(), "mcp__automatic_orchestrator".to_string()]);
+        let config: Value = serde_json::from_str(r.config_file.as_deref().unwrap()).unwrap();
         let servers = &config["mcpServers"];
-        assert_eq!(servers["automatic_orchestrator"]["headers"]["Authorization"], "Bearer ${AUTOMATIC_MCP_0}");
-        assert_eq!(servers["linear"]["env"]["LINEAR_API_KEY"], "${AUTOMATIC_MCP_1}");
-        assert_eq!(servers["linear"]["env"]["HOME"], "${HOME}", "an inherited variable is passed through");
-        assert_eq!(servers["docs"]["headers"]["X-Api-Key"], "${AUTOMATIC_MCP_2}");
-        assert_eq!(r.args[2..], ["--allowedTools".to_string(), "mcp__automatic_orchestrator".to_string()]);
-        assert_eq!(
-            r.env,
-            vec![
-                ("AUTOMATIC_MCP_0".to_string(), "secret-token".to_string()),
-                ("AUTOMATIC_MCP_1".into(), "lin-secret".into()),
-                ("AUTOMATIC_MCP_2".into(), "docs-secret".into()),
-            ]
-        );
+        assert_eq!(servers["automatic_orchestrator"]["headers"]["Authorization"], "Bearer secret-token");
+        assert_eq!(servers["linear"]["env"]["LINEAR_API_KEY"], "lin-secret");
+        assert!(servers["linear"]["env"].get("HOME").is_none(), "an inherited variable is left to Claude");
+        assert!(servers["linear"].to_string().find("secret-token").is_none(), "the run's token reaches only the tools server");
+        assert_eq!(servers["docs"]["headers"]["X-Api-Key"], "docs-secret");
+        assert!(!format!("{:?}", r).contains("secret"), "Debug hides the values");
     }
 
     #[test]
     fn codex_gets_overrides_and_variable_names_only() {
         let r = render(AgentKind::Codex, &[tools(), linear(), remote()], &[]).unwrap();
         no_secret_in_args(&r);
+        assert!(r.config_file.is_none());
         let settings: Vec<&String> = r.args.iter().skip(1).step_by(2).collect();
         assert!(r.args.iter().step_by(2).all(|a| a == "-c"));
         assert_eq!(
@@ -348,6 +352,7 @@ mod tests {
                 "mcp_servers.linear.env_vars=[\"LINEAR_API_KEY\", \"HOME\"]",
                 "mcp_servers.docs.url=\"https://docs.example.com/mcp\"",
                 "mcp_servers.docs.env_http_headers.X-Api-Key=\"AUTOMATIC_MCP_1\"",
+                "shell_environment_policy.exclude=[\"AUTOMATIC_MCP_0\", \"LINEAR_API_KEY\", \"AUTOMATIC_MCP_1\"]",
             ]
         );
         assert!(r.env.contains(&("LINEAR_API_KEY".to_string(), "lin-secret".to_string())));

@@ -12,7 +12,7 @@
 //! app's Tauri layer adds commands and UI only.
 //!
 //! Shown only when the beta `agent_sessions_enabled` setting is on. The
-//! endpoint and router start only then.
+//! endpoint and router start only then, and stop acting when it turns off.
 
 pub mod checks;
 pub mod control;
@@ -29,12 +29,13 @@ pub mod work;
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::mpsc;
 
 use crate::agent_sessions::choice::ModelChoice;
-use crate::agent_sessions::events::{OrchestratorAction, SessionEvent};
+use crate::agent_sessions::events::{OrchestratorAction, SessionEvent, TurnStop};
 use crate::agent_sessions::extra_mcp::{self, ExtraServer, SecretHeader};
 use crate::agent_sessions::launch::{self, LaunchSpec};
 use crate::agent_sessions::mode::PermissionMode;
@@ -64,15 +65,18 @@ pub const TOOLS_SERVER: &str = "automatic_orchestrator";
 /// orchestrator tools.
 ///
 /// The run also gets the library MCP servers named in `mcp_servers`, as a
-/// project sync would write them (OAuth servers become `mcp-proxy` stubs),
-/// with every secret in the run's environment, never on its command line
-/// and never in a file.
+/// project sync would write them (OAuth servers become `mcp-proxy` stubs).
+/// No secret goes on its command line. For Claude they go in a config file
+/// only the user can read, in a private folder outside the run folder,
+/// removed when run `run_id` ends; for Codex in variables its shell cannot
+/// see. See [`extra_mcp`].
 pub fn run_launch_spec(
     kind: AgentKind,
     folder: &Path,
     choice: &ModelChoice,
     access: &control::RunAccess,
     mcp_servers: &[String],
+    run_id: &str,
 ) -> Result<LaunchSpec, String> {
     let root = OrchestratorStore::default_location()?;
     let id = folder
@@ -94,7 +98,32 @@ pub fn run_launch_spec(
     let mut servers = vec![tools_server(access)];
     servers.extend(library_servers(mcp_servers)?);
     let program = crate::agent_sessions::setup::ready_program(kind)?;
-    launch::launch_spec(kind, program, folder, None, choice, PermissionMode::Ask)?.with_extra_servers(kind, &servers)
+    let private = root.private_file(id, run_id)?;
+    launch::launch_spec(kind, program, folder, None, choice, PermissionMode::Ask)?.with_extra_servers(kind, &servers, |text| {
+        record::write_private(&private, text)?;
+        Ok(private.clone())
+    })
+}
+
+/// Remove run `run_id`'s private MCP config, if it has one.
+pub fn remove_private_file(records: &OrchestratorStore, id: &str, run_id: &str) {
+    let Ok(path) = records.private_file(id, run_id) else { return };
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => eprintln!("[automatic] could not remove {}: {}", path.display(), e),
+    }
+}
+
+/// The highest weekly plan use in `limits`, 0 to 100, or `None` when the
+/// agent reported no weekly limit.
+pub fn weekly_percent(limits: &[crate::agent_sessions::usage::UsageLimit]) -> Option<f64> {
+    const WEEK_MINUTES: u64 = 7 * 24 * 60;
+    limits
+        .iter()
+        .filter(|l| l.window_minutes == Some(WEEK_MINUTES))
+        .map(|l| l.percent)
+        .fold(None, |max: Option<f64>, p| Some(max.map_or(p, |m| m.max(p))))
 }
 
 /// The orchestrator tools on `access`, allowed without asking.
@@ -142,22 +171,87 @@ pub struct Running {
     on_change: ChangeSink,
     engine: Arc<Engine>,
     stage_sink: StageSink,
+    toolbox: Arc<Toolbox>,
+    /// The beta setting as the router last read it. While it is off, no
+    /// event reaches the router and no engine step runs.
+    enabled: Arc<AtomicBool>,
 }
 
 impl Running {
-    /// Run the engine's turn-end steps for worker `session_id` off the
-    /// async runtime, then send its messages and stage moves.
-    fn after_turn(self: &Arc<Self>, session_id: String) {
+    /// Run an engine step for worker `session_id` off the async runtime,
+    /// then send its messages and stage moves. A turn that ended runs the
+    /// turn-end steps; anything else works the stage out again.
+    fn engine_step(self: &Arc<Self>, session_id: String, ended: Option<TurnStop>) {
         let running = Arc::clone(self);
         tokio::spawn(async move {
             let engine = Arc::clone(&running.engine);
             let id = session_id.clone();
-            match tokio::task::spawn_blocking(move || engine.after_turn(&id)).await {
-                Ok(Ok(outcome)) => tools::deliver(running.control.as_ref(), &running.ledgers, outcome, &running.stage_sink).await,
+            let step = tokio::task::spawn_blocking(move || match ended {
+                Some(stop) => engine.after_turn(&id, stop),
+                None => {
+                    let mut outcome = engine::Outcome::default();
+                    engine.refresh(&id, &mut outcome).map(|()| outcome)
+                }
+            });
+            match step.await {
+                Ok(Ok(outcome)) => {
+                    tools::deliver(running.control.as_ref(), &running.records, &running.ledgers, outcome, &running.stage_sink).await
+                }
                 Ok(Err(e)) => eprintln!("[automatic] could not move the work of session {} on: {}", session_id, e),
                 Err(e) => eprintln!("[automatic] the work step for session {} stopped: {}", session_id, e),
             }
         });
+    }
+
+    /// Catch up after the service starts, or after the app resumed its
+    /// sessions: every open question of a running worker reaches the
+    /// router, and the stage of every worker an orchestrator started is
+    /// worked out again. Events that happened while the service was down
+    /// are not kept anywhere else.
+    pub fn catch_up(self: &Arc<Self>) {
+        let running = Arc::clone(self);
+        tokio::spawn(async move {
+            let control = Arc::clone(&running.control);
+            let found = tokio::task::spawn_blocking(move || -> Result<(Vec<Input>, Vec<String>), String> {
+                let workers = control.workers()?;
+                let mut inputs = Vec::new();
+                for worker in workers.iter().filter(|w| w.running && w.reviews.is_none()) {
+                    for (request_id, questions) in tools::open_questions(&control.transcript(&worker.id)?) {
+                        let summary = questions.iter().map(|q| q.question.as_str()).collect::<Vec<_>>().join(" / ");
+                        inputs.push(Input::Worker {
+                            session_id: worker.id.clone(),
+                            project: worker.project.clone(),
+                            started_by: worker.orchestrator_id.clone(),
+                            signal: runs::WorkerSignal::QuestionAsked { request_id, summary },
+                            at: chrono::Utc::now().to_rfc3339(),
+                        });
+                    }
+                }
+                let staged = workers.iter().filter(|w| w.orchestrator_id.is_some() && !w.archived).map(|w| w.id.clone()).collect();
+                Ok((inputs, staged))
+            })
+            .await;
+            match found {
+                Ok(Ok((inputs, staged))) => {
+                    for input in inputs {
+                        running.send(input);
+                    }
+                    for id in staged {
+                        running.engine_step(id, None);
+                    }
+                }
+                Ok(Err(e)) => eprintln!("[automatic] orchestrators could not catch up: {}", e),
+                Err(e) => eprintln!("[automatic] orchestrators could not catch up: {}", e),
+            }
+        });
+    }
+
+    /// Do what the user approved in orchestrator `id`'s Needs you item
+    /// `key`.
+    pub async fn approve(&self, id: &str, key: &str) -> Result<String, String> {
+        let result = self.toolbox.approve(id, key).await;
+        self.changed(id);
+        result
     }
 
     /// Pass one input to the router. A router that has stopped is logged:
@@ -201,6 +295,8 @@ pub struct SessionOrigin {
     pub run_of: Option<String>,
     /// The orchestrator that started this worker, if one did.
     pub started_by: Option<String>,
+    /// The agent the session runs, for its plan use.
+    pub agent: AgentKind,
 }
 
 /// The orchestrator service in the app. Held in app state from the start;
@@ -214,6 +310,8 @@ pub struct Hub {
     sinks: Mutex<HashMap<String, EventSink>>,
     /// The session the user has open, as the GUI last reported it.
     focused: Mutex<Option<String>>,
+    /// The weekly plan use each agent last reported, 0 to 100.
+    weekly_use: Mutex<HashMap<AgentKind, f64>>,
 }
 
 impl Hub {
@@ -230,6 +328,8 @@ impl Hub {
             return Ok(running);
         }
         let records = OrchestratorStore::default_location()?;
+        // A crash can leave a run's private config behind.
+        records.clear_private_files();
         let ledgers = LedgerStore::new(records.clone());
         let grants = Arc::new(Grants::default());
         let (inputs, receiver) = mpsc::unbounded_channel();
@@ -249,7 +349,8 @@ impl Hub {
             Arc::clone(&stage_sink),
         ));
         let engine = toolbox.engine();
-        let endpoint = Endpoint::start(toolbox, Arc::clone(&grants)).await?;
+        let endpoint = Endpoint::start(Arc::clone(&toolbox), Arc::clone(&grants)).await?;
+        let enabled = Arc::new(AtomicBool::new(true));
         let router = Router::new(
             Arc::clone(&control),
             records.clone(),
@@ -259,11 +360,18 @@ impl Hub {
             RouterConfig::default(),
             Arc::clone(&on_change),
             Arc::new(chrono::Utc::now),
-        );
+        )
+        .with_switch(Arc::clone(&enabled), Arc::new(read_beta_setting));
         tokio::spawn(router.run(receiver));
-        let running = Arc::new(Running { records, ledgers, control, endpoint, inputs, on_change, engine, stage_sink });
+        let running = Arc::new(Running { records, ledgers, control, endpoint, inputs, on_change, engine, stage_sink, toolbox, enabled });
         *self.running.lock().unwrap() = Some(Arc::clone(&running));
+        running.catch_up();
         Ok(running)
+    }
+
+    /// The weekly plan use `agent` last reported, 0 to 100.
+    pub fn weekly_use(&self, agent: AgentKind) -> Option<f64> {
+        self.weekly_use.lock().unwrap().get(&agent).copied()
     }
 
     /// Remember the session the user has open, or none.
@@ -293,12 +401,22 @@ impl Hub {
     }
 
     /// Pass `event` from a session to the router, when it means something
-    /// to orchestrators. Never blocks: it runs on the session's own task.
+    /// to orchestrators, and run the engine's step for a worker an
+    /// orchestrator started. Never blocks: it runs on the session's own
+    /// task.
     pub fn observe(&self, origin: &SessionOrigin, event: &SessionEvent) {
         if matches!(event, SessionEvent::Exited { .. }) {
             self.sinks.lock().unwrap().remove(&origin.session_id);
         }
+        if let SessionEvent::UsageUpdated { limits: Some(limits), .. } = event {
+            if let Some(percent) = weekly_percent(limits) {
+                self.weekly_use.lock().unwrap().insert(origin.agent, percent);
+            }
+        }
         let Some(running) = self.running() else { return };
+        if !running.enabled.load(Ordering::SeqCst) {
+            return;
+        }
         let input = match &origin.run_of {
             Some(_) => runs::run_signal(event).map(|signal| Input::Run { run_id: origin.session_id.clone(), signal }),
             None => runs::worker_signal(event).map(|signal| Input::Worker {
@@ -309,10 +427,14 @@ impl Hub {
                 at: chrono::Utc::now().to_rfc3339(),
             }),
         };
-        // A turn of a worker an orchestrator started may move its work on.
-        let turn_ended = matches!(event, SessionEvent::TurnEnded { .. });
-        if turn_ended && origin.run_of.is_none() && origin.started_by.is_some() {
-            running.after_turn(origin.session_id.clone());
+        // The engine alone works out the stage of a worker an orchestrator
+        // started, on every event that can change it.
+        if origin.run_of.is_none() && origin.started_by.is_some() {
+            if let SessionEvent::TurnEnded { stop, .. } = event {
+                running.engine_step(origin.session_id.clone(), Some(*stop));
+            } else if runs::worker_signal(event).is_some() {
+                running.engine_step(origin.session_id.clone(), None);
+            }
         }
         if let Some(input) = input {
             running.send(input);
@@ -325,8 +447,7 @@ impl Hub {
 /// ledger, so [`resume`] can release them. A worker that cannot be held is
 /// logged and the rest go on.
 pub async fn pause(running: &Running, id: &str) -> Result<Orchestrator, String> {
-    let orchestrator = Orchestrator { paused: true, ..running.records.load(id)? };
-    running.records.save(&orchestrator)?;
+    let orchestrator = running.records.update(id, |o| o.paused = true)?;
     running.send(Input::Stop { orchestrator_id: id.to_string() });
     let mut held = Vec::new();
     let workers = running.control.workers()?;
@@ -354,8 +475,7 @@ pub async fn pause(running: &Running, id: &str) -> Result<Orchestrator, String> 
 /// [`pause`] held. A worker that cannot be released stays listed for the
 /// next resume.
 pub async fn resume(running: &Running, id: &str) -> Result<Orchestrator, String> {
-    let orchestrator = Orchestrator { paused: false, ..running.records.load(id)? };
-    running.records.save(&orchestrator)?;
+    let orchestrator = running.records.update(id, |o| o.paused = false)?;
     let held = running.ledgers.read(id)?.held_by_pause;
     let mut kept = Vec::new();
     for session in held {
@@ -395,13 +515,32 @@ pub fn send_user_message(running: &Running, id: &str, text: &str) -> Result<(), 
     Ok(())
 }
 
-/// Delete orchestrator `id`: end its run, then remove its record and
-/// ledger. Its workers stay, as ordinary sessions.
-pub fn delete(running: &Running, id: &str) -> Result<(), String> {
+/// Tell the router to end orchestrator `id`'s run, revoke its tokens and
+/// drop its waiting events. The first step of a delete: the caller then
+/// waits for the run's session to stop before [`delete`].
+pub fn stop(running: &Running, id: &str) {
     running.send(Input::Stop { orchestrator_id: id.to_string() });
+}
+
+/// Remove orchestrator `id`'s record, ledger and files, after [`stop`] and
+/// once its runs have stopped. Its workers stay, as ordinary sessions. A
+/// late write to the ledger is refused once the record is gone.
+pub fn delete(running: &Running, id: &str) -> Result<(), String> {
     running.records.delete(id)?;
     running.changed(id);
     Ok(())
+}
+
+/// Read the beta setting for the router. `None` when settings cannot be
+/// read, so the router keeps its last value rather than guess.
+fn read_beta_setting() -> Option<bool> {
+    match crate::core::read_settings() {
+        Ok(settings) => Some(settings.agent_sessions_enabled),
+        Err(e) => {
+            eprintln!("[automatic] could not read settings for orchestrators: {}", e);
+            None
+        }
+    }
 }
 
 #[cfg(test)]
@@ -417,7 +556,8 @@ mod tests {
         control.workers.lock().unwrap().push(tools::tests::worker("users", "p"));
         let f = fixture_with(control, Preset::Dispatcher);
         let engine = f.toolbox.engine();
-        let endpoint = Endpoint::start(Arc::new(f.toolbox), Arc::new(Grants::default())).await.unwrap();
+        let toolbox = Arc::new(f.toolbox);
+        let endpoint = Endpoint::start(Arc::clone(&toolbox), Arc::new(Grants::default())).await.unwrap();
         let (inputs, mut heard) = mpsc::unbounded_channel();
         let running = Running {
             records: f.records.clone(),
@@ -428,6 +568,8 @@ mod tests {
             on_change: Arc::new(|_: &str| {}),
             engine,
             stage_sink: Arc::new(|_| {}),
+            toolbox,
+            enabled: Arc::new(AtomicBool::new(true)),
         };
 
         assert!(pause(&running, ORCH).await.unwrap().paused);

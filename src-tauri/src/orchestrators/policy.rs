@@ -47,12 +47,52 @@ pub struct Target {
     pub mode: PermissionMode,
 }
 
+/// Who a worker belongs to, from the point of view of an orchestrator
+/// that wants to act on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner {
+    /// The calling orchestrator started it.
+    Me,
+    /// Another orchestrator started it and lists the caller in its
+    /// `hand_off_to`.
+    HandedOff,
+    /// Another orchestrator started it and does not hand it off.
+    Other,
+    /// The user started it.
+    User,
+}
+
+/// The owner of a worker started by `worker_orchestrator` (`None` for the
+/// user), for `caller`. `hand_off_to` is the starting orchestrator's list.
+pub fn owner(caller: &str, worker_orchestrator: Option<&str>, hand_off_to: &[String]) -> Owner {
+    match worker_orchestrator {
+        None => Owner::User,
+        Some(id) if id == caller => Owner::Me,
+        Some(_) if hand_off_to.iter().any(|h| h == caller) => Owner::HandedOff,
+        Some(_) => Owner::Other,
+    }
+}
+
+/// Whether the caller may review, check, merge, hold, resume or archive a
+/// worker it does not own outright: only one handed off to it.
+pub fn check_owner(owner: Owner) -> Result<(), Refusal> {
+    match owner {
+        Owner::Me | Owner::HandedOff => Ok(()),
+        Owner::Other => Err(Refusal::new(
+            "hand_off_to",
+            "Another orchestrator started that session and has not handed its work to this one.",
+        )),
+        Owner::User => Err(Refusal::new("act_on_user_sessions", "An orchestrator never changes a session the user started.")),
+    }
+}
+
 /// What the engine knows when an orchestrator asks to merge a worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeFacts {
-    /// Some orchestrator started the worker. The user's own sessions are
-    /// never merged by an orchestrator.
-    pub started_by_an_orchestrator: bool,
+    pub owner: Owner,
+    /// The `merge.allow` of the orchestrator that started the worker. The
+    /// caller's own `merge.allow` is checked too.
+    pub author_allows_merge: bool,
     pub mode: PermissionMode,
     pub target: String,
     /// The review approved the branch's current head.
@@ -63,18 +103,30 @@ pub struct MergeFacts {
     pub conflicts: Vec<String>,
 }
 
-/// Whether the orchestrator may merge, given `facts` the engine read.
-pub fn check_merge(policy: &Policy, facts: &MergeFacts) -> Result<(), Refusal> {
+/// Whether the orchestrator may merge this worker at all: its rules, the
+/// owner, the author's rules, the session's mode and the target. Checked
+/// before anything is recorded, even "already merged".
+pub fn check_merge_authority(policy: &Policy, facts: &MergeFacts) -> Result<(), Refusal> {
     if !policy.merge.allow {
         return Err(Refusal::new("merge.allow", "This orchestrator may not merge."));
     }
-    if !facts.started_by_an_orchestrator {
-        return Err(Refusal::new("act_on_user_sessions", "An orchestrator never merges a session the user started."));
+    check_owner(facts.owner)?;
+    if !facts.author_allows_merge {
+        return Err(Refusal::new(
+            "merge.allow",
+            "The orchestrator that started this session does not allow its work to be merged.",
+        ));
     }
     check_target_mode(Target { started_by_me: true, mode: facts.mode })?;
     if !policy.merge.targets.iter().any(|t| t == &facts.target) {
         return Err(Refusal::new("merge.targets", format!("This orchestrator may not merge into {}.", facts.target)));
     }
+    Ok(())
+}
+
+/// Whether the work is ready to merge: an approved review and passing
+/// checks on its current head, and no conflicts.
+pub fn check_merge_conditions(facts: &MergeFacts) -> Result<(), Refusal> {
     if !facts.approved {
         return Err(Refusal::new("merge.when.review", "The branch's current head has no approved review."));
     }
@@ -88,6 +140,37 @@ pub fn check_merge(policy: &Policy, facts: &MergeFacts) -> Result<(), Refusal> {
         ));
     }
     Ok(())
+}
+
+/// Both merge checks.
+pub fn check_merge(policy: &Policy, facts: &MergeFacts) -> Result<(), Refusal> {
+    check_merge_authority(policy, facts)?;
+    check_merge_conditions(facts)
+}
+
+/// Whether a worker may run in the project's main checkout rather than a
+/// worktree of its own.
+pub fn check_main_checkout(policy: &Policy) -> Result<(), Refusal> {
+    if !policy.workers_in_main_checkout.allow {
+        return Err(Refusal::new(
+            "workers_in_main_checkout.allow",
+            "Workers start in a worktree of their own. This orchestrator may not start one in the main checkout.",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether the plan's weekly use, `used` percent as the agent last
+/// reported it, leaves room for another start. Unknown use passes: no
+/// session has reported it yet, and refusing would stop every start.
+pub fn check_plan_share(policy: &Policy, used: Option<f64>) -> Result<(), Refusal> {
+    match (policy.limits.max_weekly_plan_percent, used) {
+        (Some(max), Some(used)) if used >= f64::from(max) => Err(Refusal::new(
+            "limits.max_weekly_plan_percent",
+            format!("The plan's weekly limit is {:.0}% used, at or over the {}% allowed.", used, max),
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Whether the orchestrator may start a worker in `project` (a key already
@@ -237,7 +320,8 @@ mod tests {
 
     fn clean_facts() -> MergeFacts {
         MergeFacts {
-            started_by_an_orchestrator: true,
+            owner: Owner::Me,
+            author_allows_merge: true,
             mode: PermissionMode::Ask,
             target: "main".into(),
             approved: true,
@@ -250,8 +334,11 @@ mod tests {
     fn merges_need_every_condition() {
         let policy = preset(Preset::MergeQueue);
         assert!(check_merge(&policy, &clean_facts()).is_ok());
-        let cases: [(MergeFacts, &str); 6] = [
-            (MergeFacts { started_by_an_orchestrator: false, ..clean_facts() }, "act_on_user_sessions"),
+        assert!(check_merge(&policy, &MergeFacts { owner: Owner::HandedOff, ..clean_facts() }).is_ok());
+        let cases: [(MergeFacts, &str); 8] = [
+            (MergeFacts { owner: Owner::User, ..clean_facts() }, "act_on_user_sessions"),
+            (MergeFacts { owner: Owner::Other, ..clean_facts() }, "hand_off_to"),
+            (MergeFacts { author_allows_merge: false, ..clean_facts() }, "merge.allow"),
             (MergeFacts { mode: PermissionMode::AllowAll, ..clean_facts() }, "session.permission_mode"),
             (MergeFacts { target: "release".into(), ..clean_facts() }, "merge.targets"),
             (MergeFacts { approved: false, ..clean_facts() }, "merge.when.review"),
@@ -262,6 +349,29 @@ mod tests {
             assert_eq!(check_merge(&policy, &facts).unwrap_err().rule, rule);
         }
         assert_eq!(check_merge(&preset(Preset::Dispatcher), &clean_facts()).unwrap_err().rule, "merge.allow");
+    }
+
+    #[test]
+    fn owners_follow_who_started_the_worker_and_hand_offs() {
+        let handed = vec!["b".to_string()];
+        assert_eq!(owner("a", Some("a"), &[]), Owner::Me);
+        assert_eq!(owner("b", Some("a"), &handed), Owner::HandedOff);
+        assert_eq!(owner("c", Some("a"), &handed), Owner::Other);
+        assert_eq!(owner("a", None, &handed), Owner::User);
+        assert!(check_owner(Owner::Other).is_err() && check_owner(Owner::User).is_err());
+    }
+
+    #[test]
+    fn main_checkout_workers_and_plan_use_are_limited() {
+        let mut policy = preset(Preset::Dispatcher);
+        assert_eq!(check_main_checkout(&policy).unwrap_err().rule, "workers_in_main_checkout.allow");
+        policy.workers_in_main_checkout.allow = true;
+        assert!(check_main_checkout(&policy).is_ok());
+        assert!(check_plan_share(&policy, Some(99.0)).is_ok(), "no limit set");
+        policy.limits.max_weekly_plan_percent = Some(25);
+        assert!(check_plan_share(&policy, Some(10.0)).is_ok());
+        assert!(check_plan_share(&policy, None).is_ok(), "unknown use does not block");
+        assert_eq!(check_plan_share(&policy, Some(25.0)).unwrap_err().rule, "limits.max_weekly_plan_percent");
     }
 
     #[test]

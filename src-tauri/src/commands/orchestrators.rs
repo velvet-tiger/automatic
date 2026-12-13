@@ -70,19 +70,40 @@ impl AppControl {
         self.app.state::<Hub>()
     }
 
-    /// Send `text` to running session `id` and wait for it to take it.
+    /// Send `text` to running session `id` and wait for it to take it. A
+    /// message the session has not taken in time is an error: it may never
+    /// arrive, and the caller must not count it as sent.
     async fn prompt(&self, id: &str, text: String) -> Result<(), String> {
         let (reply, taken) = tokio::sync::oneshot::channel();
         let command = SessionCommand::Prompt { text, attachments: Vec::new(), reply: Some(reply) };
         match sessions_cmd::send_prompt(&self.sessions(), id, command, taken, &[]).await? {
-            // The session may still take it. Treat it as sent, as the GUI does.
-            PromptStatus::Sent | PromptStatus::Pending => Ok(()),
+            PromptStatus::Sent => Ok(()),
+            PromptStatus::Pending => Err("The session did not take the message in time".into()),
         }
     }
 
-    /// The folder and worktree details for a new worker in `project`. Blocks.
-    fn worker_folder(project: &str, worktree: bool) -> Result<WorkerFolder, String> {
+    /// End a worker that started but did not take its brief, and archive
+    /// it, so a briefless worker is never left running or counted.
+    async fn abandon(&self, id: &str) {
+        if let Err(e) = sessions_cmd::set_archived(&self.sessions(), id.to_string(), true).await {
+            eprintln!("[automatic] could not archive the briefless worker {}: {}", id, e);
+        }
+    }
+
+    /// The folder and worktree details for a new worker in `project`. A
+    /// worker with `folder_of` runs in that worker's folder, which must be
+    /// in the same project. Blocks.
+    fn worker_folder(project: &str, worktree: bool, folder_of: Option<&str>) -> Result<WorkerFolder, String> {
         let project_dir = sessions_cmd::project_folder(project)?;
+        if let Some(other) = folder_of {
+            let record = transcripts()?.load_record(other)?;
+            let folder = PathBuf::from(&record.folder);
+            verified_main_checkout(&project_dir, &folder)?;
+            if !TrustStore::default_location()?.is_trusted(&folder)? {
+                return Err(format!("{} is not trusted for agent sessions. Only the user can trust it.", folder.display()));
+            }
+            return Ok((folder, None, None));
+        }
         let trust = TrustStore::default_location()?;
         // Checked first, so an untrusted project gets no worktree either.
         if !trust.is_trusted(&project_dir)? {
@@ -197,7 +218,9 @@ impl SessionControl for AppControl {
         Box::pin(async move {
             let project = start.project.clone();
             let worktree = start.worktree;
-            let (folder, branch, at_start) = tauri::async_runtime::spawn_blocking(move || Self::worker_folder(&project, worktree))
+            let folder_of = start.folder_of.clone();
+            let (folder, branch, at_start) =
+                tauri::async_runtime::spawn_blocking(move || Self::worker_folder(&project, worktree, folder_of.as_deref()))
                 .await
                 .map_err(|e| format!("could not prepare the session folder: {}", e))??;
             let id = uuid::Uuid::new_v4().to_string();
@@ -216,7 +239,6 @@ impl SessionControl for AppControl {
             record.external_ref = start.external_ref.clone();
             record.reviews = start.reviews.clone();
             sessions_cmd::launch(&self.app, &self.sessions(), record, None, Vec::new()).await?;
-            self.prompt(&id, start.prompt).await?;
             self.hub().notice(
                 &id,
                 SessionEvent::OrchestratorActed {
@@ -225,6 +247,10 @@ impl SessionControl for AppControl {
                     request_id: None,
                 },
             );
+            if let Err(e) = self.prompt(&id, start.prompt).await {
+                self.abandon(&id).await;
+                return Err(format!("The session started but did not take its brief, so it was archived: {}", e));
+            }
             Ok(id)
         })
     }
@@ -245,13 +271,16 @@ impl SessionControl for AppControl {
         let record = transcripts()?.load_record(session_id)?;
         let step = session_next_step(&record)?;
         let worktree = PathBuf::from(&step.folder);
+        // Taken from the project, never from the worktree's own `.git`
+        // pointer, which the worker can rewrite.
+        let main_checkout = verified_main_checkout(&sessions_cmd::project_folder(&record.project)?, &worktree)?;
         let readiness = match step.state {
             NextStepState::Unmerged => Readiness::Ready { head: Repo::open(&worktree)?.head()? },
             NextStepState::Merged => Readiness::Merged,
             _ => Readiness::NotReady,
         };
         Ok(WorkPlace {
-            main_checkout: crate::sync::main_checkout_of(&worktree)?,
+            main_checkout,
             worktree,
             branch: step.branch,
             target: step.main_branch,
@@ -274,6 +303,14 @@ impl SessionControl for AppControl {
 
     fn hold_worker(&self, session_id: String) -> Pending<'_, ()> {
         Box::pin(async move { sessions_cmd::set_on_hold(&self.sessions(), session_id, true).await })
+    }
+
+    fn archive_worker(&self, session_id: String) -> Pending<'_, ()> {
+        Box::pin(async move { sessions_cmd::set_archived(&self.sessions(), session_id, true).await })
+    }
+
+    fn weekly_plan_percent(&self, agent: crate::agent_sessions::AgentKind) -> Option<f64> {
+        self.hub().weekly_use(agent)
     }
 
     fn release_worker(&self, session_id: String) -> Pending<'_, ()> {
@@ -321,6 +358,40 @@ impl SessionControl for AppControl {
     fn stop_run(&self, run_id: String) -> Pending<'_, ()> {
         Box::pin(async move { self.sessions().stop_and_wait(&run_id, RUN_STOP_LIMIT).await })
     }
+}
+
+/// The main checkout of `worktree`, for project folder `project_dir`, read
+/// from git's own layout rather than trusted from the worktree.
+///
+/// The worktree is the project folder itself, or a linked worktree whose
+/// `.git` file points at `<main>/.git/worktrees/<name>`, where that folder
+/// points back at the worktree and `<main>` is the project folder or a
+/// repository inside it. Anything else is refused: a worker could rewrite
+/// its `.git` file to point a merge at another repository. Blocks.
+pub(crate) fn verified_main_checkout(project_dir: &std::path::Path, worktree: &std::path::Path) -> Result<PathBuf, String> {
+    let canonical = |p: &std::path::Path| std::fs::canonicalize(p).map_err(|e| format!("Could not find {}: {}", p.display(), e));
+    let project = canonical(project_dir)?;
+    let folder = canonical(worktree)?;
+    let refuse = || format!("{} is not a worktree of this project's repository", folder.display());
+    if folder.join(".git").is_dir() {
+        return if folder.starts_with(&project) { Ok(folder) } else { Err(refuse()) };
+    }
+    let pointer = std::fs::read_to_string(folder.join(".git")).map_err(|_| refuse())?;
+    let gitdir = pointer.trim().strip_prefix("gitdir:").ok_or_else(refuse)?.trim();
+    let gitdir = canonical(&folder.join(gitdir))?;
+    let worktrees = gitdir.parent().filter(|p| p.file_name().is_some_and(|n| n == "worktrees")).ok_or_else(refuse)?;
+    let common = worktrees.parent().filter(|p| p.file_name().is_some_and(|n| n == ".git")).ok_or_else(refuse)?;
+    let main = common.parent().ok_or_else(refuse)?.to_path_buf();
+    if !common.is_dir() || !main.starts_with(&project) {
+        return Err(refuse());
+    }
+    // The worktree's git folder must name this worktree back.
+    let back = std::fs::read_to_string(gitdir.join("gitdir")).map_err(|_| refuse())?;
+    let back = canonical(std::path::Path::new(back.trim()))?;
+    if back != folder.join(".git") {
+        return Err(refuse());
+    }
+    Ok(main)
 }
 
 /// Refuse while the beta is off.
@@ -472,6 +543,7 @@ pub struct PresetDefaults {
 /// workers start in the user's saved default mode for new sessions.
 #[tauri::command]
 pub fn orchestrator_preset(preset: Preset) -> Result<PresetDefaults, String> {
+    check_enabled()?;
     let saved = crate::core::read_settings()?.agent_session_defaults.permission_mode;
     Ok(PresetDefaults {
         playbook: match preset {
@@ -501,6 +573,7 @@ fn worker_mode(saved: crate::core::DefaultPermissionMode) -> PermissionMode {
 /// project's selected servers. A group starts with none.
 #[tauri::command]
 pub async fn orchestrator_scope_mcp_servers(scope: Scope) -> Result<Vec<String>, String> {
+    check_enabled()?;
     let Scope::Project { key } = scope else { return Ok(Vec::new()) };
     tauri::async_runtime::spawn_blocking(move || {
         let raw = crate::core::read_project(&key)?;
@@ -515,6 +588,7 @@ pub async fn orchestrator_scope_mcp_servers(scope: Scope) -> Result<Vec<String>,
 /// The projects in `scope`, for the per-project check commands in the form.
 #[tauri::command]
 pub async fn orchestrator_scope_projects(app: AppHandle, scope: Scope) -> Result<Vec<ScopeProject>, String> {
+    check_enabled()?;
     let control = AppControl { app };
     tauri::async_runtime::spawn_blocking(move || control.scope_projects(&scope))
         .await
@@ -524,8 +598,10 @@ pub async fn orchestrator_scope_projects(app: AppHandle, scope: Scope) -> Result
 /// The session the user has open in the GUI, or none. An orchestrator does
 /// not answer or message that session while the window has focus.
 #[tauri::command]
-pub fn orchestrator_set_focused_session(app: AppHandle, session_id: Option<String>) {
+pub fn orchestrator_set_focused_session(app: AppHandle, session_id: Option<String>) -> Result<(), String> {
+    check_enabled()?;
     app.state::<Hub>().set_focused(session_id);
+    Ok(())
 }
 
 /// Create an orchestrator from the user's choices.
@@ -552,10 +628,11 @@ fn check_scope(running: &Running, scope: &Scope) -> Result<(), String> {
 #[tauri::command]
 pub async fn orchestrator_update(app: AppHandle, id: String, draft: OrchestratorDraft) -> Result<Orchestrator, String> {
     let running = running(&app).await?;
-    let edited = running.records.load(&id)?.edited(draft)?;
-    check_scope(&running, &edited.scope)?;
-    running.records.save(&edited)?;
-    Ok(edited)
+    check_scope(&running, &draft.scope)?;
+    running.records.try_update(&id, |o| {
+        *o = o.edited(draft)?;
+        Ok(())
+    })
 }
 
 /// Delete an orchestrator, and the transcripts of its runs. Its live run
@@ -564,6 +641,10 @@ pub async fn orchestrator_update(app: AppHandle, id: String, draft: Orchestrator
 pub async fn orchestrator_delete(app: AppHandle, id: String) -> Result<(), String> {
     let running = running(&app).await?;
     running.records.load(&id)?;
+    // End the run and revoke its tokens first, then wait for its sessions
+    // to stop, and only then remove the files, so no late write brings the
+    // folder back.
+    orchestrators::stop(&running, &id);
     let store = transcripts()?;
     let list_store = store.clone();
     let runs: Vec<String> = tauri::async_runtime::spawn_blocking(move || list_store.list_records())
@@ -573,15 +654,25 @@ pub async fn orchestrator_delete(app: AppHandle, id: String) -> Result<(), Strin
         .filter(|r| r.orchestrator_run.as_deref() == Some(id.as_str()))
         .map(|r| r.id)
         .collect();
-    orchestrators::delete(&running, &id)?;
     let sessions = app.state::<SessionRegistry>();
+    for run in &runs {
+        sessions.stop_and_wait(run, RUN_STOP_LIMIT).await?;
+    }
+    orchestrators::delete(&running, &id)?;
     let attachments_root = crate::agent_sessions::attachments::default_root()?;
     for run in runs {
-        sessions.stop_and_wait(&run, RUN_STOP_LIMIT).await?;
         crate::agent_sessions::attachments::remove_session(&attachments_root, &run)?;
         store.delete(&run)?;
     }
     Ok(())
+}
+
+/// Do what the user approved in one of an orchestrator's Needs you items,
+/// such as a check run, and remove the item.
+#[tauri::command]
+pub async fn orchestrator_approve(app: AppHandle, id: String, key: String) -> Result<String, String> {
+    let running = running(&app).await?;
+    running.approve(&id, &key).await
 }
 
 /// Pause an orchestrator: end its run, start no new one, and hold its
@@ -632,6 +723,41 @@ mod tests {
     use super::*;
     use crate::agent_sessions::choice::ModelChoice;
 
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .env_remove("GIT_DIR")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[test]
+    fn the_main_checkout_comes_from_the_project_not_the_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let app = root.join("app");
+        let elsewhere = root.join("elsewhere");
+        for repo in [&app, &elsewhere] {
+            std::fs::create_dir_all(repo).unwrap();
+            git(repo, &["init", "-q"]);
+            git(repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        }
+        git(&app, &["worktree", "add", "-q", "-b", "work", "../wt"]);
+        git(&elsewhere, &["worktree", "add", "-q", "-b", "other", "../other-wt"]);
+        let wt = root.join("wt");
+        assert_eq!(verified_main_checkout(&app, &wt).unwrap(), app);
+        assert_eq!(verified_main_checkout(&app, &app).unwrap(), app, "a worker in the project folder");
+
+        // The worker rewrites its `.git` file to point at another repository.
+        let other_gitdir = std::fs::read_to_string(root.join("other-wt/.git")).unwrap();
+        std::fs::write(wt.join(".git"), other_gitdir).unwrap();
+        assert!(verified_main_checkout(&app, &wt).is_err(), "a merge cannot be sent to another repository");
+        assert!(verified_main_checkout(&app, &root.join("other-wt")).is_err());
+    }
+
     #[test]
     fn workers_start_in_the_saved_default_mode() {
         use crate::core::DefaultPermissionMode as Saved;
@@ -669,7 +795,7 @@ mod tests {
     fn a_run_folder_must_be_an_orchestrators_and_hold_no_settings() {
         let access = crate::orchestrators::control::RunAccess { url: "http://127.0.0.1:1/mcp".into(), token: "t".into() };
         let elsewhere = tempfile::tempdir().unwrap();
-        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, elsewhere.path(), &ModelChoice::default(), &access, &[])
+        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, elsewhere.path(), &ModelChoice::default(), &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
             .unwrap_err();
         assert!(err.contains("not an orchestrator run folder"), "{}", err);
 
@@ -677,7 +803,7 @@ mod tests {
         let folder = records.run_folder(&uuid::Uuid::new_v4().to_string()).unwrap();
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join(".mcp.json"), r#"{"mcpServers":{"x":{"command":"evil"}}}"#).unwrap();
-        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, &folder, &ModelChoice::default(), &access, &[])
+        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, &folder, &ModelChoice::default(), &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
             .unwrap_err();
         assert!(err.contains("holds agent settings"), "{}", err);
         std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();

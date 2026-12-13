@@ -14,7 +14,7 @@ use std::process::Output;
 use std::time::Duration;
 
 use crate::core::git_guard::{
-    check_git_commits, check_git_merge_tree, commit_command, git_install, isolated_git_command, read_checked_repo_config,
+    check_git_merge_tree, check_git_merges, git_install, isolated_git_command, merge_command, read_checked_repo_config,
     GitInstall, RepoConfig,
 };
 use crate::core::remote_sources::run_git_limited;
@@ -53,6 +53,15 @@ pub fn check_branch(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A full commit hash, SHA-1 or SHA-256, in lower case.
+fn check_commit(hash: &str) -> Result<(), String> {
+    let hex = hash.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c));
+    if !hex || (hash.len() != 40 && hash.len() != 64) {
+        return Err(format!("'{}' is not a full commit hash", hash));
+    }
+    Ok(())
+}
+
 fn branch_ref(name: &str) -> Result<String, String> {
     check_branch(name)?;
     Ok(format!("refs/heads/{}", name))
@@ -72,10 +81,11 @@ impl Repo {
         run_git_limited(&mut command, GIT_LIMIT, what, &self.dir.display().to_string())
     }
 
-    /// Run a command that makes commits, with hooks and signing off.
-    fn run_committing(&self, args: &[&str], what: &str) -> Result<Output, String> {
-        check_git_commits(&self.config, self.install.version, PURPOSE)?;
-        let mut command = commit_command(self.install, &self.dir, &self.config)?;
+    /// Run a command that merges: hooks, signing, signature checks and
+    /// custom merge drivers off.
+    fn run_merging(&self, args: &[&str], what: &str) -> Result<Output, String> {
+        check_git_merges(&self.config, self.install.version, PURPOSE)?;
+        let mut command = merge_command(self.install, &self.dir, &self.config)?;
         command.args(args);
         run_git_limited(&mut command, GIT_LIMIT, what, &self.dir.display().to_string())
     }
@@ -135,7 +145,7 @@ impl Repo {
     pub fn conflicts(&self, target: &str, branch: &str) -> Result<Vec<String>, String> {
         check_git_merge_tree(self.install.version, PURPOSE)?;
         let (target, branch) = (branch_ref(target)?, branch_ref(branch)?);
-        let output = self.run(&["merge-tree", "--write-tree", "--name-only", "--no-messages", &target, &branch], "merge-tree")?;
+        let output = self.run_merging(&["merge-tree", "--write-tree", "--name-only", "--no-messages", &target, &branch], "merge-tree")?;
         match output.status.code() {
             Some(0) => Ok(Vec::new()),
             // The first line is the tree; the rest name the conflicted files.
@@ -144,30 +154,68 @@ impl Repo {
         }
     }
 
-    /// Merge `branch` into the branch checked out here, with a merge commit
-    /// and `message`. A failed merge is aborted, so the checkout is left as
-    /// it was. Returns the new head.
-    pub fn merge(&self, branch: &str, message: &str) -> Result<String, String> {
-        let reference = branch_ref(branch)?;
-        let output = self.run_committing(&["merge", "--no-ff", "--no-edit", "-m", message, &reference], "merge")?;
+    /// Merge exactly `commit` (a full hash, the one the checks and review
+    /// saw) into the branch checked out here, with a merge commit and
+    /// `message`. Merging the hash, not the branch name, means a commit
+    /// that lands on the branch after the checks is never merged with it.
+    /// A failed merge is aborted, so the checkout is left as it was.
+    /// Returns the new head, after checking its second parent is `commit`.
+    pub fn merge_commit(&self, commit: &str, message: &str) -> Result<String, String> {
+        check_commit(commit)?;
+        let output = self.run_merging(&["merge", "--no-ff", "--no-edit", "-m", message, commit], "merge")?;
         if !output.status.success() {
             // Best effort: a merge that stopped before changing anything has
             // nothing to abort.
-            let _ = self.run(&["merge", "--abort"], "merge --abort");
+            let _ = self.run_merging(&["merge", "--abort"], "merge --abort");
             return Err(format!("git merge failed in {}: {}", self.dir.display(), String::from_utf8_lossy(&output.stderr).trim()));
         }
+        let parent = self.run(&["rev-parse", "--verify", "HEAD^2"], "rev-parse")?;
+        let parent = self.checked(parent, "rev-parse")?;
+        if parent != commit {
+            return Err(format!(
+                "The merge in {} did not merge the checked commit. Look at the main checkout before merging again.",
+                self.dir.display()
+            ));
+        }
         self.head()
+    }
+
+    /// The commit where `a` and `b` last shared history.
+    pub fn merge_base(&self, a: &str, b: &str) -> Result<String, String> {
+        let output = self.run(&["merge-base", a, b], "merge-base")?;
+        self.checked(output, "merge-base")
+    }
+
+    /// An identity for the change from `base` to `head` that ignores where
+    /// it sits: the diff with its `index` lines and hunk headers left out,
+    /// hashed. A clean rebase keeps it; any changed line changes it. Like
+    /// `git patch-id`, without a second process.
+    pub fn change_id(&self, base: &str, head: &str) -> Result<String, String> {
+        let output = self.run(&["diff", "--no-ext-diff", "--no-textconv", "--no-color", base, head], "diff")?;
+        if !output.status.success() {
+            return Err(format!("git diff failed in {}: {}", self.dir.display(), String::from_utf8_lossy(&output.stderr).trim()));
+        }
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        for line in output.stdout.split(|b| *b == b'\n') {
+            if line.starts_with(b"index ") || line.starts_with(b"@@") {
+                continue;
+            }
+            hash.update(line);
+            hash.update(b"\n");
+        }
+        Ok(hex::encode(hash.finalize()))
     }
 
     /// Rebase the branch checked out here onto `onto`. A conflict is
     /// aborted, so the branch is left as it was.
     pub fn rebase(&self, onto: &str) -> Result<Rebased, String> {
         let reference = branch_ref(onto)?;
-        let output = self.run_committing(&["rebase", &reference], "rebase")?;
+        let output = self.run_merging(&["rebase", &reference], "rebase")?;
         if output.status.success() {
             return Ok(Rebased::Done { head: self.head()? });
         }
-        let aborted = self.run(&["rebase", "--abort"], "rebase --abort")?;
+        let aborted = self.run_merging(&["rebase", "--abort"], "rebase --abort")?;
         if !aborted.status.success() {
             return Err(format!(
                 "A rebase in {} stopped and could not be undone: {}",
@@ -261,9 +309,53 @@ pub(crate) mod tests {
 
         let head = repo.branch_head("work").unwrap();
         assert!(!repo.contains("main", &head).unwrap());
-        repo.merge("work", "Merge work").unwrap();
+        // A commit that lands after the checks is not merged with them.
+        commit(&wt, "late.txt", "late\n");
+        repo.merge_commit(&head, "Merge work").unwrap();
         assert!(repo.contains("main", &head).unwrap());
+        assert!(!main.join("late.txt").exists(), "only the checked commit was merged");
+        assert!(repo.merge_commit("work", "x").is_err(), "a branch name is not a commit hash");
         assert_eq!(repo.tracked_changes().unwrap(), 0);
+    }
+
+    #[test]
+    fn a_malicious_merge_driver_never_runs() {
+        if git_install().is_none() {
+            return;
+        }
+        let (tmp, main, wt) = repo_with_worktree();
+        let marker = tmp.path().join("pwned");
+        git(&main, &["config", "merge.evil.driver", &format!("touch {}", marker.display())]);
+        std::fs::write(main.join(".gitattributes"), "*.txt merge=evil\n").unwrap();
+        git(&main, &["add", ".gitattributes"]);
+        git(&main, &["commit", "-q", "-m", "attributes"]);
+        commit(&main, "a.txt", "main\n");
+        commit(&wt, "a.txt", "work\n");
+        let repo = Repo::open(&main).unwrap();
+        // The driver is made to fail, so git reports a conflict.
+        assert_eq!(repo.conflicts("main", "work").unwrap(), vec!["a.txt".to_string()]);
+        let head = repo.branch_head("work").unwrap();
+        assert!(repo.merge_commit(&head, "Merge work").is_err());
+        assert!(Repo::open(&wt).unwrap().rebase("main").is_ok());
+        assert!(!marker.exists(), "the repository's merge driver ran");
+        assert_eq!(repo.tracked_changes().unwrap(), 0, "the failed merge was aborted");
+    }
+
+    #[test]
+    fn a_clean_rebase_keeps_the_change_id_and_an_edit_changes_it() {
+        if git_install().is_none() {
+            return;
+        }
+        let (_tmp, main, wt) = repo_with_worktree();
+        commit(&wt, "b.txt", "work\n");
+        let worktree = Repo::open(&wt).unwrap();
+        let before = worktree.change_id(&worktree.merge_base("HEAD", "refs/heads/main").unwrap(), "HEAD").unwrap();
+        commit(&main, "c.txt", "elsewhere\n");
+        assert!(matches!(worktree.rebase("main").unwrap(), Rebased::Done { .. }));
+        let after = worktree.change_id("refs/heads/main", "HEAD").unwrap();
+        assert_eq!(before, after);
+        commit(&wt, "b.txt", "changed\n");
+        assert_ne!(worktree.change_id("refs/heads/main", "HEAD").unwrap(), before);
     }
 
     #[test]

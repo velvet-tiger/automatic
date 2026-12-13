@@ -576,7 +576,7 @@ async fn launch_with(
     let (spec, recorder) = tauri::async_runtime::spawn_blocking(move || {
         let spec = match &run {
             Some((access, servers)) => {
-                crate::orchestrators::run_launch_spec(kind, Path::new(&record.folder), &record.choice(), access, servers)?
+                crate::orchestrators::run_launch_spec(kind, Path::new(&record.folder), &record.choice(), access, servers, &record.id)?
             }
             None => registry::prepare_launch(kind, Path::new(&record.folder), &trust, resume.as_deref(), &record.choice(), record.permission_mode)?,
         };
@@ -629,6 +629,7 @@ fn observed_sink(app: AppHandle, record: &SessionRecord, sink: registry::EventSi
         project: record.project.clone(),
         run_of: record.orchestrator_run.clone(),
         started_by: record.orchestrator_id.clone(),
+        agent: record.agent,
     };
     Arc::new(move |session_id: &str, event: SessionEvent| {
         app.state::<Hub>().observe(&origin, &event);
@@ -749,8 +750,13 @@ pub async fn agent_session_set_archived(
     session_id: String,
     archived: bool,
 ) -> Result<(), String> {
+    set_archived(&sessions, session_id, archived).await
+}
+
+/// Archive a session or bring it back. See [`agent_session_set_archived`].
+pub(crate) async fn set_archived(sessions: &SessionRegistry, session_id: String, archived: bool) -> Result<(), String> {
     if archived {
-        stop_before_change(&sessions, &session_id).await?;
+        stop_before_change(sessions, &session_id).await?;
     } else if sessions.is_running(&session_id) {
         return Err("End the session before you unarchive it".into());
     }

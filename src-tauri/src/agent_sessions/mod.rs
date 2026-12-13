@@ -63,7 +63,7 @@ pub mod usage;
 use serde::{Deserialize, Serialize};
 
 /// The agent CLIs Automatic can run a session with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentKind {
     Claude,

@@ -66,11 +66,21 @@ impl std::fmt::Debug for EnvValue {
 }
 
 impl LaunchSpec {
-    /// This launch with `servers` added for the agent, and every secret
-    /// they need in the environment. See [`extra_mcp`] for how each CLI
-    /// gets them.
-    pub fn with_extra_servers(mut self, kind: AgentKind, servers: &[ExtraServer]) -> Result<Self, String> {
+    /// This launch with `servers` added for the agent. See [`extra_mcp`]
+    /// for how each CLI gets them. For Claude, `write_config` stores the
+    /// config file, which holds secrets, and returns its path.
+    pub fn with_extra_servers(
+        mut self,
+        kind: AgentKind,
+        servers: &[ExtraServer],
+        write_config: impl FnOnce(&str) -> Result<PathBuf, String>,
+    ) -> Result<Self, String> {
         let rendered = extra_mcp::render(kind, servers, self.removed_env)?;
+        if let Some(config) = &rendered.config_file {
+            let path = write_config(config)?;
+            self.args.push("--mcp-config".into());
+            self.args.push(path.to_string_lossy().into_owned());
+        }
         self.args.extend(rendered.args);
         self.extra_env.extend(rendered.env.into_iter().map(|(k, v)| (k, EnvValue(v))));
         Ok(self)
@@ -324,18 +334,27 @@ mod tests {
     }
 
     #[test]
-    fn extra_servers_go_on_the_command_line_and_their_secrets_in_the_environment() {
-        for kind in AgentKind::ALL {
-            let spec = base(kind).with_extra_servers(kind, &[tools()]).unwrap();
-            assert!(!spec.args.join(" ").contains("secret-token"), "{:?}: the token is not in argv", kind);
-            assert_eq!(spec.extra_env, vec![("AUTOMATIC_MCP_0".to_string(), EnvValue("secret-token".into()))]);
-            assert!(!format!("{:?}", spec).contains("secret-token"), "Debug hides the token");
-        }
-        let claude = base(AgentKind::Claude).with_extra_servers(AgentKind::Claude, &[tools()]).unwrap();
-        assert!(claude.args.iter().any(|a| a == "--mcp-config"));
-        let codex = base(AgentKind::Codex).with_extra_servers(AgentKind::Codex, &[tools()]).unwrap();
+    fn extra_servers_keep_their_secrets_out_of_argv() {
+        let written = std::cell::RefCell::new(String::new());
+        let claude = base(AgentKind::Claude)
+            .with_extra_servers(AgentKind::Claude, &[tools()], |text| {
+                *written.borrow_mut() = text.to_string();
+                Ok(PathBuf::from("/private/run.json"))
+            })
+            .unwrap();
+        let at = claude.args.iter().position(|a| a == "--mcp-config").unwrap();
+        assert_eq!(claude.args[at + 1], "/private/run.json");
+        assert!(written.borrow().contains("secret-token"), "the token is in the private file");
+        assert!(claude.extra_env.is_empty(), "and not in Claude's environment");
+        assert!(!claude.args.join(" ").contains("secret-token"));
+
+        let codex = base(AgentKind::Codex)
+            .with_extra_servers(AgentKind::Codex, &[tools()], |_| panic!("Codex gets no config file"))
+            .unwrap();
         assert_eq!(codex.args[0], "app-server");
-        assert!(codex.args.iter().any(|a| a.starts_with("mcp_servers.automatic_orchestrator.url=")));
+        assert!(!codex.args.join(" ").contains("secret-token"));
+        assert_eq!(codex.extra_env, vec![("AUTOMATIC_MCP_0".to_string(), EnvValue("secret-token".into()))]);
+        assert!(!format!("{:?}", codex).contains("secret-token"), "Debug hides the token");
     }
 
     #[test]
