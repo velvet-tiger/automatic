@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { AlertCircle, BookOpen, ListChecks, Pause, Pencil, Play, ScrollText, Trash2, Workflow } from "lucide-react";
 import { whenLabel, type SessionSummary } from "../../../lib/agentSessions";
 import {
+  answerItem,
   approveItem,
   deleteOrchestrator,
   dismissApproval,
@@ -19,7 +20,7 @@ import {
 } from "../../../lib/orchestrators";
 import { useAgentSessions } from "./AgentSessionsProvider";
 import NewOrchestrator from "./NewOrchestrator";
-import WaitingOnYou, { choiceMessage, itemVersion } from "./WaitingOnYou";
+import WaitingOnYou, { itemVersion } from "./WaitingOnYou";
 
 /** Decisions the ledger panel shows, newest first. */
 const SHOWN_DECISIONS = 10;
@@ -83,7 +84,7 @@ export default function OrchestratorView({
   const [notice, setNotice] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  // The answer sent for each waiting item, by item version. Kept here, not
+  // The option picked for each waiting item, by item version. Kept here, not
   // in the strip, so it lasts while the chat pane moves between the idle
   // box and a live run, and across ledger reads.
   const [sentAnswers, setSentAnswers] = useState<Record<string, string>>({});
@@ -161,9 +162,8 @@ export default function OrchestratorView({
       paused={orchestrator.paused}
       sent={sentAnswers}
       onChoose={async (approval, option) => {
-        const message = choiceMessage(approval, option);
-        await sendOrchestratorMessage(id, message);
-        setSentAnswers((current) => ({ ...current, [itemVersion(approval)]: message }));
+        await answerItem(id, approval.key, option);
+        setSentAnswers((current) => ({ ...current, [itemVersion(approval)]: option }));
       }}
       onApprove={(key) => act(() => approveItem(id, key))}
       onDismiss={(key) => act(() => dismissApproval(id, key))}

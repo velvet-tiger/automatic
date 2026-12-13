@@ -84,7 +84,7 @@ pub use crate::agent_sessions::events::EngineEventKind as EventKind;
 /// started. Every preset hears the user and its own schedule. Triage cares
 /// about questions anywhere. A Dispatcher hears only its own workers.
 pub fn wakes(preset: Preset, kind: EventKind, own: bool) -> bool {
-    if matches!(kind, EventKind::UserMessage | EventKind::Schedule) {
+    if matches!(kind, EventKind::UserMessage | EventKind::Answer | EventKind::Schedule) {
         return true;
     }
     match preset {
@@ -125,12 +125,14 @@ pub struct OrchEvent {
     pub label: Option<String>,
     /// What the user typed, for a user message only.
     pub user_text: Option<String>,
+    /// For an answer: the item's key and the option the user picked.
+    pub answer: Option<(String, String)>,
 }
 
 impl OrchEvent {
     /// An event about no worker, such as the schedule.
     pub fn plain(at: String, kind: EventKind, text: String) -> Self {
-        Self { at, kind, text, session_id: None, label: None, user_text: None }
+        Self { at, kind, text, session_id: None, label: None, user_text: None, answer: None }
     }
 
     /// An event about worker `session_id` in project `label`.
@@ -146,6 +148,8 @@ impl OrchEvent {
             session_id: self.session_id.clone(),
             label: self.label.clone(),
             user_text: self.user_text.clone(),
+            item_key: self.answer.as_ref().map(|(key, _)| key.clone()),
+            option: self.answer.as_ref().map(|(_, option)| option.clone()),
         }
     }
 }
@@ -396,6 +400,9 @@ pub enum Input {
     Run { run_id: String, signal: RunSignal },
     /// The user wrote to an orchestrator. Wakes it at once.
     User { orchestrator_id: String, text: String, at: String },
+    /// The user picked `option` for waiting item `key`, already checked
+    /// against the ledger. Wakes the orchestrator at once.
+    Answer { orchestrator_id: String, key: String, option: String, at: String },
     /// Pause or delete: end the live run and drop waiting events.
     Stop { orchestrator_id: String },
     /// The engine moved a worker's work to a new stage.
@@ -549,6 +556,12 @@ impl Router {
                     user_text: Some(text.clone()),
                     ..OrchEvent::plain(at, EventKind::UserMessage, format!("The user wrote: {}", text))
                 };
+                self.states.entry(orchestrator_id).or_default().batch.push(event, now, true);
+            }
+            Input::Answer { orchestrator_id, key, option, at } => {
+                // The subject is the orchestrator's own text, going back to it.
+                let text = format!("The user picked \"{}\" for your item \"{}\".", option, key);
+                let event = OrchEvent { answer: Some((key, option)), ..OrchEvent::plain(at, EventKind::Answer, text) };
                 self.states.entry(orchestrator_id).or_default().batch.push(event, now, true);
             }
             Input::Stop { orchestrator_id } => self.stop(&orchestrator_id),
@@ -1233,6 +1246,24 @@ mod tests {
         assert_eq!(details.events[0].session_id.as_deref(), Some("w1"));
         assert_eq!(details.events[0].user_text, None, "worker text is never recorded as the user's");
         assert_eq!(details.events[1].user_text.as_deref(), Some("Status?"));
+    }
+
+    #[tokio::test]
+    async fn an_answer_wakes_the_run_as_a_checked_pick_not_as_typed_text() {
+        use crate::agent_sessions::events::EngineEventKind;
+        let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+        let (mut router, _) = router(&f);
+        let t0 = Instant::now();
+        router.take(Input::Answer { orchestrator_id: ORCH.into(), key: "branch".into(), option: "release".into(), at: "t".into() }, t0);
+        router.tick(t0).await;
+        let runs = f.control.runs.lock().unwrap();
+        assert!(runs[0].first_message.contains("The user picked \"release\" for your item \"branch\"."), "{}", runs[0].first_message);
+        assert!(!runs[0].first_message.contains("The user wrote"));
+        let events = &runs[0].first_details.events;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EngineEventKind::Answer);
+        assert_eq!((events[0].item_key.as_deref(), events[0].option.as_deref()), (Some("branch"), Some("release")));
+        assert_eq!(events[0].user_text, None);
     }
 
     #[tokio::test]

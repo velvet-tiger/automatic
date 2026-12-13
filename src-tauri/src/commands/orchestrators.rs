@@ -467,7 +467,7 @@ pub struct OrchestratorSummary {
     workers: WorkerCounts,
     /// Items waiting on the user, plus one when the live run asks the user.
     needs_you: usize,
-    /// The items waiting on the user, for the session list's Needs you group.
+    /// The items waiting on the user, for the orchestrator's Waiting on you strip and its badge count.
     approvals: Vec<crate::orchestrators::ledger::Approval>,
     /// The live run, if any.
     run: Option<SessionSummary>,
@@ -719,6 +719,16 @@ pub async fn orchestrator_resume(app: AppHandle, id: String) -> Result<Orchestra
 pub async fn orchestrator_send_message(app: AppHandle, id: String, text: String) -> Result<(), String> {
     let running = running(&app).await?;
     orchestrators::send_user_message(&running, &id, &text)
+}
+
+/// Answer a waiting item with one of its options. The engine checks the
+/// pick and passes it to the orchestrator as an answer, not as typed text.
+#[tauri::command]
+pub async fn orchestrator_answer_item(app: AppHandle, id: String, key: String, option: String) -> Result<(), String> {
+    let running = running(&app).await?;
+    tauri::async_runtime::spawn_blocking(move || orchestrators::answer_item(&running, &id, &key, &option))
+        .await
+        .map_err(|e| format!("could not send the answer: {}", e))?
 }
 
 /// An orchestrator's ledger, for its view.

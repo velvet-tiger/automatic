@@ -1,13 +1,13 @@
 /**
  * What an orchestrator waits on the user for, above the chat's message box:
- * one button per option that sends a message built from the item's subject
- * and the option only, Approve for an action Automatic words, and Dismiss.
+ * one button per option that answers the item with that option, Approve for
+ * an action Automatic words, and Dismiss.
  */
 import { describe, it, expect, vi } from "vitest";
 import { useState } from "react";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import "../../../test/tauriMock";
-import WaitingOnYou, { choiceMessage, itemVersion } from "./WaitingOnYou";
+import WaitingOnYou, { itemVersion } from "./WaitingOnYou";
 import type { Approval } from "../../../lib/orchestrators";
 
 const question: Approval = {
@@ -40,7 +40,7 @@ function Harness({
 }: {
   approvals: Approval[];
   paused?: boolean;
-  send: (message: string) => Promise<void>;
+  send: (key: string, option: string) => Promise<void>;
   onApprove?: (key: string) => void;
   onDismiss?: (key: string) => void;
 }) {
@@ -51,9 +51,8 @@ function Harness({
       paused={paused}
       sent={sent}
       onChoose={async (a, option) => {
-        const message = choiceMessage(a, option);
-        await send(message);
-        setSent((c) => ({ ...c, [itemVersion(a)]: message }));
+        await send(a.key, option);
+        setSent((c) => ({ ...c, [itemVersion(a)]: option }));
       }}
       onApprove={onApprove}
       onDismiss={onDismiss}
@@ -67,20 +66,22 @@ describe("WaitingOnYou", () => {
     expect(screen.queryByRole("region", { name: "Waiting on you" })).toBeNull();
   });
 
-  it("shows each question with its detail folded away, and the exact message a pick sends", () => {
-    render(<Harness approvals={[question]} send={vi.fn()} />);
+  it("shows each question with its detail folded away, and no text of what a pick sends", () => {
+    const { container } = render(<Harness approvals={[question]} send={vi.fn()} />);
     expect(screen.getByRole("region", { name: "Waiting on you" })).toBeTruthy();
     expect(screen.getByText(question.summary)).toBeTruthy();
     expect(screen.getByText("The task names two branches.").closest("details")?.open).toBe(false);
-    expect(screen.getByText('A pick sends: Answer to "branch": <your pick>')).toBeTruthy();
+    expect(container.querySelector("[title^='Sends']")).toBeNull();
+    expect(screen.queryByText(/pick sends/)).toBeNull();
   });
 
-  it("sends only the subject and the option, then shows what was sent and locks the options", async () => {
+  it("answers the item with the picked option, then marks it and locks the options", async () => {
     const send = vi.fn(() => Promise.resolve());
     render(<Harness approvals={[question]} send={send} />);
     fireEvent.click(screen.getByRole("button", { name: "release" }));
-    await waitFor(() => expect(screen.getByText('Sent: Answer to "branch": release')).toBeTruthy());
-    expect(send).toHaveBeenCalledWith('Answer to "branch": release');
+    await waitFor(() => expect(screen.getByText("Sent")).toBeTruthy());
+    expect(send).toHaveBeenCalledWith("branch", "release");
+    expect(screen.getByRole("button", { name: "release" }).getAttribute("aria-pressed")).toBe("true");
     expect((screen.getByRole("button", { name: "main" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "release" }) as HTMLButtonElement).disabled).toBe(true);
   });
@@ -88,7 +89,7 @@ describe("WaitingOnYou", () => {
   it("keeps the options locked across a ledger read, and opens them again when the question is asked again", async () => {
     const { rerender } = render(<Harness approvals={[question]} send={vi.fn(() => Promise.resolve())} />);
     fireEvent.click(screen.getByRole("button", { name: "main" }));
-    await screen.findByText('Sent: Answer to "branch": main');
+    await screen.findByText("Sent");
     // A new read of the same ledger gives new objects for the same item.
     rerender(<Harness approvals={[{ ...question }]} send={vi.fn()} />);
     expect((screen.getByRole("button", { name: "main" }) as HTMLButtonElement).disabled).toBe(true);
@@ -100,7 +101,7 @@ describe("WaitingOnYou", () => {
     render(<Harness approvals={[question]} send={vi.fn(() => Promise.reject(new Error("The orchestrator is busy")))} />);
     fireEvent.click(screen.getByRole("button", { name: "main" }));
     expect((await screen.findByRole("alert")).textContent).toContain("The orchestrator is busy");
-    expect(screen.queryByText(/^Sent:/)).toBeNull();
+    expect(screen.queryByText("Sent")).toBeNull();
     expect((screen.getByRole("button", { name: "main" }) as HTMLButtonElement).disabled).toBe(false);
   });
 

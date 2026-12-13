@@ -162,6 +162,15 @@ export function sendOrchestratorMessage(id: string, text: string): Promise<void>
   return invoke<void>("orchestrator_send_message", { id, text });
 }
 
+/**
+ * Answer a waiting item with one of its options. The backend checks that the
+ * item waits and the option is one of its own, then passes the pick to the
+ * orchestrator as an answer. It wakes at once.
+ */
+export function answerItem(id: string, key: string, option: string): Promise<void> {
+  return invoke<void>("orchestrator_answer_item", { id, key, option });
+}
+
 export async function loadLedger(id: string): Promise<Ledger> {
   const ledger = await invoke<Ledger | undefined>("orchestrator_ledger", { id });
   return ledger ?? { work: [], approvals: [], decisions: [], notes: {} };

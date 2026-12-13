@@ -2,16 +2,6 @@ import { useState } from "react";
 import { Inbox, X } from "lucide-react";
 import { actionText, plainText, type Approval } from "../../../lib/orchestrators";
 
-/**
- * The message a picked option sends the orchestrator. It is built from the
- * item's subject and the option only, never from the summary the model
- * wrote, so it carries nothing the user did not pick. The orchestrator
- * finds the item by its subject.
- */
-export function choiceMessage(approval: Approval, option: string): string {
-  return `Answer to "${approval.key}": ${option}`;
-}
-
 /** One version of an item: a re-asked question offers its options again. */
 export function itemVersion(approval: Approval): string {
   return `${approval.key}\u0000${approval.updatedAt}`;
@@ -20,10 +10,11 @@ export function itemVersion(approval: Approval): string {
 /**
  * What an orchestrator waits on the user for, shown right above the chat's
  * message box. Each item shows its question, with its detail folded away.
- * An item with options offers one button per option, and says the exact
- * message a pick sends. Once sent, the options lock and the sent message
- * shows. `sent` (item version to sent message) is kept by the caller, so it
- * lasts while the chat pane changes. The orchestrator removes the item once
+ * An item with options offers one button per option. A pick goes to the
+ * orchestrator as a checked answer (the item and the option), not as typed
+ * text. Once sent, the options lock and the picked one stays marked.
+ * `sent` (item version to picked option) is kept by the caller, so it lasts
+ * while the chat pane changes. The orchestrator removes the item once
  * it has acted. An item with an action, which Automatic words, keeps its
  * Approve button. Dismiss removes an item by hand. A paused orchestrator
  * cannot take an answer, so its options are off.
@@ -39,7 +30,7 @@ export default function WaitingOnYou({
 }: {
   approvals: Approval[];
   paused: boolean;
-  /** The message sent for each item version. */
+  /** The option picked for each item version. */
   sent: Record<string, string>;
   /** Send `option` for `approval`. Rejects when it could not be sent. */
   onChoose: (approval: Approval, option: string) => Promise<void>;
@@ -76,7 +67,7 @@ export default function WaitingOnYou({
       <ul className="max-h-56 overflow-y-auto custom-scrollbar divide-y divide-border-strong/30">
         {approvals.map((a) => {
           const version = itemVersion(a);
-          const sentMessage = sent[version] ?? null;
+          const picked = sent[version] ?? null;
           const options = a.options ?? [];
           const sessionId = a.sessionId;
           return (
@@ -123,34 +114,27 @@ export default function WaitingOnYou({
               {options.length > 0 && (
                 <>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {options.map((option) => {
-                      const message = choiceMessage(a, option);
-                      return (
-                        <button
-                          key={option}
-                          type="button"
-                          onClick={() => void choose(a, option)}
-                          disabled={paused || sentMessage !== null || sending === version}
-                          aria-pressed={sentMessage === message}
-                          title={`Sends: ${message}`}
-                          className={`px-2.5 py-1 rounded-md border text-[12px] transition-colors disabled:cursor-not-allowed ${
-                            sentMessage === message
-                              ? "border-brand bg-brand/10 text-text-base"
-                              : "border-border-strong/40 bg-bg-input text-text-base hover:bg-bg-sidebar disabled:opacity-50"
-                          }`}
-                        >
-                          {option}
-                        </button>
-                      );
-                    })}
+                    {options.map((option) => (
+                      <button
+                        key={option}
+                        type="button"
+                        onClick={() => void choose(a, option)}
+                        disabled={paused || picked !== null || sending === version}
+                        aria-pressed={picked === option}
+                        className={`px-2.5 py-1 rounded-md border text-[12px] transition-colors disabled:cursor-not-allowed ${
+                          picked === option
+                            ? "border-brand bg-brand/10 text-text-base"
+                            : "border-border-strong/40 bg-bg-input text-text-base hover:bg-bg-sidebar disabled:opacity-50"
+                        }`}
+                      >
+                        {option}
+                      </button>
+                    ))}
+                    {picked !== null && <span className="text-text-muted">Sent</span>}
                   </div>
-                  <p className="text-[11px] text-text-muted break-words">
-                    {sentMessage !== null
-                      ? `Sent: ${sentMessage}`
-                      : paused
-                        ? "Resume the orchestrator to answer."
-                        : `A pick sends: Answer to "${a.key}": <your pick>`}
-                  </p>
+                  {paused && picked === null && (
+                    <p className="text-[11px] text-text-muted">Resume the orchestrator to answer.</p>
+                  )}
                 </>
               )}
               {errors[version] && (

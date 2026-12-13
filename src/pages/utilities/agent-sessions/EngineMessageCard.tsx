@@ -57,8 +57,8 @@ function RawText({ summary, text }: { summary: string; text: string }) {
  * compact "From Automatic" card rather than as the user's message. It is
  * drawn from `message`, the list the engine recorded, never from the text,
  * which can hold worker data. Each worker event shows in plain words, with
- * Open session. What the user typed to the orchestrator shows as the
- * user's bubble, from the engine's record only. The full text stays one
+ * Open session. What the user typed to the orchestrator, and the options
+ * they picked, show as the user's bubbles, from the engine's record only. The full text stays one
  * click away: "Run instructions" for a run's first message, else "New
  * events". A message with no record shows as one folded card.
  */
@@ -78,7 +78,11 @@ export default function EngineMessageCard({
       </MessageCard>
     );
   }
-  const userTexts = message.events.flatMap((e) => (e.kind === "userMessage" && e.userText ? [e.userText] : []));
+  // The user's own input, from the engine's record: typed messages, and the
+  // option picked for a waiting item, shown alone.
+  const userTexts = message.events.flatMap((e) =>
+    e.kind === "userMessage" && e.userText ? [e.userText] : e.kind === "answer" && e.option ? [e.option] : [],
+  );
   const described = message.events.flatMap((event) => {
     const words = engineEventText(event, (e) => workerLabel(e, links));
     return words === null ? [] : [{ event, words }];

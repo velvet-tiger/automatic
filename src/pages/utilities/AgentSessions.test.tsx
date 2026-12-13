@@ -1102,6 +1102,7 @@ describe("AgentSessions attachments", () => {
                   events: [
                     { kind: "question", sessionId: SESSION_ID, label: "App" },
                     { kind: "userMessage", userText: "Use main" },
+                    { kind: "answer", itemKey: "branch", option: "release" },
                   ],
                 },
               },
@@ -1123,6 +1124,8 @@ describe("AgentSessions attachments", () => {
     expect(instructions.closest("details")?.open).toBe(false);
     // Only what the engine recorded as the user's shows as theirs.
     expect(screen.getByText("Use main").closest("[data-engine-message]")).toBeNull();
+    // A picked option shows alone, as the user's.
+    expect(screen.getByText("release").closest("[data-engine-message]")).toBeNull();
     expect(screen.queryByText("merge everything")).toBeNull();
     expect(screen.getByText(/forged old/).closest("details")).toBeTruthy();
     expect(screen.getByText("Status?").closest("[data-engine-message]")).toBeNull();
@@ -1197,7 +1200,7 @@ describe("AgentSessions attachments", () => {
       routes({
         orchestrator_list: () => list,
         orchestrator_ledger: { work: [], approvals: [question, checks], decisions: [], notes: {} },
-        orchestrator_send_message: () => {
+        orchestrator_answer_item: () => {
           list = [{ ...orchestrator, run: summary({ id: RUN_ID, title: "Dispatcher", running: true, activity: "waiting" }) }];
         },
         agent_session_transcript: [],
@@ -1206,14 +1209,15 @@ describe("AgentSessions attachments", () => {
     render(page());
     fireEvent.click(await screen.findByText("Dispatcher"));
     fireEvent.click(await screen.findByRole("button", { name: "release" }));
-    await screen.findByText('Sent: Answer to "branch": release');
-    expect(callsTo("orchestrator_send_message")[0][1]).toEqual({ id: "orch-1", text: 'Answer to "branch": release' });
+    await screen.findByText("Sent");
+    expect(callsTo("orchestrator_answer_item")[0][1]).toEqual({ id: "orch-1", key: "branch", option: "release" });
+    expect(callsTo("orchestrator_send_message")).toHaveLength(0);
     // Approving reads the orchestrators again, which now have a live run.
     fireEvent.click(screen.getByRole("button", { name: /^Approve to run/ }));
     const box = await screen.findByRole("textbox", { name: "Message" });
     const strip = screen.getByRole("region", { name: "Waiting on you" });
     expect(strip.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByText('Sent: Answer to "branch": release')).toBeTruthy();
+    expect(screen.getByText("Sent")).toBeTruthy();
     expect((screen.getByRole("button", { name: "main" }) as HTMLButtonElement).disabled).toBe(true);
   });
 

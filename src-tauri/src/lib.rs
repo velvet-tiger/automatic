@@ -580,6 +580,7 @@ pub fn run() {
             orchestrator_pause,
             orchestrator_resume,
             orchestrator_send_message,
+            orchestrator_answer_item,
             orchestrator_ledger,
             orchestrator_dismiss,
             orchestrator_approve,

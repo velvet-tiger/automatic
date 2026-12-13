@@ -28,8 +28,9 @@ pub enum PromptOrigin {
     /// Automatic's orchestrator engine wrote it to an orchestrator run: the
     /// run's instructions, or the events it wakes the run with. `message`
     /// says what it holds, written by the engine itself, so the chat never
-    /// reads the text, which can hold worker data. `None` when the engine
-    /// did not record it, such as a restarted turn.
+    /// reads the text, which can hold worker data. A restarted turn keeps
+    /// the record of the message it restarts, since it delivers the same
+    /// events. `None` only for a message saved without a record.
     Engine {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<EngineMessage>,
@@ -73,6 +74,8 @@ pub enum EngineEventKind {
     EnteredReview,
     /// A worker's work is approved and checked, ready to merge.
     EnteredMergeQueue,
+    /// The user picked one of the options of a waiting item.
+    Answer,
 }
 
 /// One event in an engine message, as the engine recorded it.
@@ -89,6 +92,12 @@ pub struct EngineEventNote {
     /// What the user typed in Automatic, for a user message only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_text: Option<String>,
+    /// For an answer: the waiting item's key, and the option the user
+    /// picked, which Automatic checked was one of the item's options.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option: Option<String>,
 }
 
 /// Something that happened in a session, sent to the frontend as the
@@ -610,12 +619,16 @@ mod tests {
                                     session_id: Some("w1".into()),
                                     label: Some("App".into()),
                                     user_text: None,
+                                    item_key: None,
+                                    option: None,
                                 },
                                 EngineEventNote {
                                     kind: EngineEventKind::UserMessage,
                                     session_id: None,
                                     label: None,
                                     user_text: Some("Use main".into()),
+                                    item_key: None,
+                                    option: None,
                                 },
                             ],
                         }),

@@ -408,7 +408,8 @@ export type EngineEventKind =
   | "userMessage"
   | "schedule"
   | "enteredReview"
-  | "enteredMergeQueue";
+  | "enteredMergeQueue"
+  | "answer";
 
 /** One event in an engine message, as the engine recorded it. Mirrors `EngineEventNote`. */
 export interface EngineEventNote {
@@ -419,6 +420,9 @@ export interface EngineEventNote {
   label?: string;
   /** What the user typed in Automatic, for a user message only. */
   userText?: string;
+  /** For an answer: the waiting item's key, and the option the user picked. */
+  itemKey?: string;
+  option?: string;
 }
 
 /** What a message from the engine to a run holds. Mirrors `EngineMessage`. */
@@ -2488,8 +2492,8 @@ function promptEntry(event: Extract<SessionEvent, { type: "userPrompt" }>): Tran
 
 /**
  * One recorded event in plain words, such as "Fix the build asked a
- * question". `label` names its worker. Null for the user's own messages,
- * which show as theirs.
+ * question". `label` names its worker. Null for the user's own messages
+ * and answers, which show as theirs.
  */
 export function engineEventText(event: EngineEventNote, label: (event: EngineEventNote) => string): string | null {
   switch (event.kind) {
@@ -2508,6 +2512,7 @@ export function engineEventText(event: EngineEventNote, label: (event: EngineEve
     case "schedule":
       return "The schedule came round";
     case "userMessage":
+    case "answer":
       return null;
   }
 }

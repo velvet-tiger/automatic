@@ -289,6 +289,23 @@ impl Ledger {
         true
     }
 
+    /// Check that `option` is one of the options of waiting item `key`, so
+    /// the user's pick can go to the orchestrator as a checked answer.
+    pub fn check_answer(&self, key: &str, option: &str) -> Result<(), String> {
+        let item = self
+            .approvals
+            .iter()
+            .find(|a| a.key == key)
+            .ok_or_else(|| format!("There is no waiting item \"{}\". It may have been answered already.", key))?;
+        if item.options.is_empty() {
+            return Err("That item has no options to pick from. Send the orchestrator a message instead.".into());
+        }
+        if !item.options.iter().any(|o| o == option) {
+            return Err(format!("\"{}\" is not one of that item's options.", option));
+        }
+        Ok(())
+    }
+
     /// Remove the item with `key` unless it asks the user to approve an
     /// action, which only the user or the engine may clear. Returns whether
     /// an item went.
@@ -510,6 +527,18 @@ mod tests {
         let old = r#"{"approvals":[{"key":"k","summary":"s","since":"t0","updatedAt":"t0"}]}"#;
         let loaded: Ledger = serde_json::from_str(old).unwrap();
         assert!(loaded.approvals[0].options.is_empty());
+    }
+
+    #[test]
+    fn an_answer_must_be_one_of_the_items_options() {
+        let mut ledger = Ledger::default();
+        let options = vec!["main".to_string(), "release".to_string()];
+        ledger.upsert_approval("branch", "Which branch?", None, None, &options, "t0");
+        ledger.upsert_approval("open", "What next?", None, None, &[], "t0");
+        assert!(ledger.check_answer("branch", "release").is_ok());
+        assert!(ledger.check_answer("branch", "anything else").unwrap_err().contains("not one of"));
+        assert!(ledger.check_answer("open", "main").unwrap_err().contains("no options"));
+        assert!(ledger.check_answer("gone", "main").unwrap_err().contains("no waiting item"));
     }
 
     #[test]
