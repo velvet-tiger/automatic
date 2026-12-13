@@ -255,7 +255,10 @@ impl Agent for CodexCli {
         }
 
         let path = codex_dir.join("config.toml");
-        let existing = read_existing_toml(&path);
+        // The feature key goes in before the merge, so it lands above the
+        // re-emitted `[mcp_servers.*]` sections on the first sync as on
+        // every later one.
+        let existing = with_skill_descriptions_shown(&read_existing_toml(&path));
         let final_content = merge_toml_mcp_section(&existing, &toml_content);
 
         fs::write(&path, final_content)
@@ -298,7 +301,7 @@ impl Agent for CodexCli {
             .map(|s| s.as_str())
             .filter(|n| existing_names.contains(*n))
             .collect();
-        if to_remove.is_empty() {
+        if to_remove.is_empty() && !holds_only_skill_descriptions_default(&existing) {
             return vec![];
         }
 
@@ -318,7 +321,13 @@ impl Agent for CodexCli {
             }
         }
 
-        let final_trimmed = retained.trim_end();
+        // What is left may be only the feature key the writer adds.  That
+        // is Automatic's own, so the file still counts as empty, and removal
+        // can delete it and then `.codex/` with it.
+        let mut final_trimmed = retained.trim_end();
+        if holds_only_skill_descriptions_default(final_trimmed) {
+            final_trimmed = "";
+        }
         if final_trimmed.is_empty() {
             if fs::remove_file(&path).is_ok() {
                 return vec![path.display().to_string()];
@@ -949,6 +958,18 @@ fn write_codex_global_mcp(
         written.push(name.clone());
     }
 
+    // Add the skill-descriptions feature key only when there is a file to
+    // write anyway, so it never creates `~/.codex/config.toml` on its own.
+    // It goes into the retained part so it stays above the servers.
+    // Once every managed server is gone, a file left holding only that key
+    // goes back to empty, as it was before Automatic wrote to it.
+    if appended.trim().is_empty() && holds_only_skill_descriptions_default(&retained) {
+        retained.clear();
+    }
+    if !retained.trim().is_empty() || !appended.trim().is_empty() {
+        retained = with_skill_descriptions_shown(&retained);
+    }
+
     // Compose final content. Trim trailing whitespace on the retained block so
     // the join point is predictable, then re-attach a trailing newline.
     let retained_trimmed = retained.trim_end();
@@ -990,6 +1011,151 @@ fn write_codex_global_mcp(
         .map_err(|e| format!("Failed to write {}: {}", path.display(), e))?;
 
     Ok(report)
+}
+
+/// The Codex feature key that hides skill descriptions from the model.
+const OMIT_SKILL_DESCRIPTIONS: &str = "omit_skill_descriptions";
+
+/// `existing` Codex config text with `omit_skill_descriptions = false` added
+/// under `[features]`, or `existing` unchanged when the key is already set.
+///
+/// Codex 0.176.0 (openai/codex#65812) hides skill descriptions from the model
+/// by default, so it would pick the skills Automatic syncs to
+/// `.agents/skills/` by name alone.  Setting the key to `false` brings the
+/// descriptions back.  A value the user set, `true` or `false`, is theirs and
+/// is never overwritten.
+///
+/// Older Codex versions are safe: 0.50 to 0.174 only log an unknown feature
+/// key, 0.175 already defaults it to `false`, and earlier versions ignore the
+/// `[features]` table.
+///
+/// Every other byte of `existing` is kept.  The result is checked by parsing
+/// it, and `existing` is returned unchanged when it is not valid TOML, or when
+/// no insertion point gives valid TOML (an inline `features = { .. }`).
+fn with_skill_descriptions_shown(existing: &str) -> String {
+    let Ok(document) = toml::from_str::<toml::Table>(existing) else {
+        return existing.to_string();
+    };
+    let features = document.get("features");
+    if features
+        .and_then(toml::Value::as_table)
+        .is_some_and(|table| table.contains_key(OMIT_SKILL_DESCRIPTIONS))
+    {
+        return existing.to_string();
+    }
+
+    let line = format!("{OMIT_SKILL_DESCRIPTIONS} = false\n");
+    let mut candidates = Vec::new();
+    if features.is_some() {
+        candidates.extend(insert_after_features_headers(existing, &line));
+        candidates.push(insert_before_first_header(
+            existing,
+            &format!("features.{line}"),
+        ));
+    }
+    candidates.push(append_features_table(existing, &line));
+
+    candidates
+        .into_iter()
+        .find(|candidate| shows_skill_descriptions(candidate))
+        .unwrap_or_else(|| existing.to_string())
+}
+
+/// Whether `text` parses and sets `features.omit_skill_descriptions = false`.
+fn shows_skill_descriptions(text: &str) -> bool {
+    toml::from_str::<toml::Table>(text).is_ok_and(|document| {
+        document
+            .get("features")
+            .and_then(|features| features.get(OMIT_SKILL_DESCRIPTIONS))
+            .and_then(toml::Value::as_bool)
+            == Some(false)
+    })
+}
+
+/// One copy of `text` per line that looks like a `[features]` header, each
+/// with `line` added straight after that header.  A line scan cannot tell a
+/// real header from the same text inside a multi-line string, so the caller
+/// keeps the first copy that parses as intended.
+fn insert_after_features_headers(text: &str, line: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, current)| toml_header_text(current).is_some_and(is_features_header))
+        .map(|(index, _)| {
+            let mut output = String::with_capacity(text.len() + line.len() + 1);
+            for (position, current) in lines.iter().enumerate() {
+                output.push_str(current);
+                if position == index {
+                    if !current.ends_with('\n') {
+                        output.push('\n');
+                    }
+                    output.push_str(line);
+                }
+            }
+            output
+        })
+        .collect()
+}
+
+/// Whether `text` sets nothing but `features.omit_skill_descriptions =
+/// false`, the key [`with_skill_descriptions_shown`] adds.
+fn holds_only_skill_descriptions_default(text: &str) -> bool {
+    let Ok(document) = toml::from_str::<toml::Table>(text) else {
+        return false;
+    };
+    let mut features = toml::Table::new();
+    features.insert(
+        OMIT_SKILL_DESCRIPTIONS.to_string(),
+        toml::Value::Boolean(false),
+    );
+    let mut expected = toml::Table::new();
+    expected.insert("features".to_string(), toml::Value::Table(features));
+    document == expected
+}
+
+/// `text` with `line` added among the root keys, before the first table
+/// header.
+fn insert_before_first_header(text: &str, line: &str) -> String {
+    let mut output = String::with_capacity(text.len() + line.len() + 1);
+    let mut inserted = false;
+    for current in text.split_inclusive('\n') {
+        if !inserted && toml_header_text(current).is_some() {
+            output.push_str(line);
+            inserted = true;
+        }
+        output.push_str(current);
+    }
+    if !inserted {
+        if !output.is_empty() && !output.ends_with('\n') {
+            output.push('\n');
+        }
+        output.push_str(line);
+    }
+    output
+}
+
+/// `text` with a new `[features]` table holding `line` at the end.
+fn append_features_table(text: &str, line: &str) -> String {
+    let trimmed = text.trim_end();
+    if trimmed.is_empty() {
+        format!("[features]\n{line}")
+    } else {
+        format!("{trimmed}\n\n[features]\n{line}")
+    }
+}
+
+/// Whether a header from [`toml_header_text`] opens the `[features]` table
+/// itself, in any spelling TOML allows (`[ features ]`, `["features"]`).
+fn is_features_header(header: &str) -> bool {
+    if header.starts_with("[[") {
+        return false;
+    }
+    let Some(inner) = header.strip_prefix('[').and_then(|h| h.strip_suffix(']')) else {
+        return false;
+    };
+    toml_edit::Key::parse(inner)
+        .is_ok_and(|path| matches!(path.as_slice(), [key] if key.get() == "features"))
 }
 
 /// Replace existing `[mcp_servers.*]` sections in TOML while preserving
@@ -1345,7 +1511,11 @@ mod tests {
 
         let raw = fs::read_to_string(dir.path().join(".codex/config.toml")).unwrap();
         let doc = toml::from_str::<toml::Table>(&raw).expect("valid TOML");
-        assert_eq!(doc.keys().collect::<Vec<_>>(), vec!["mcp_servers"], "{raw}");
+        assert_eq!(
+            doc.keys().collect::<Vec<_>>(),
+            vec!["features", "mcp_servers"],
+            "{raw}"
+        );
         let names: Vec<&String> = doc["mcp_servers"].as_table().unwrap().keys().collect();
         assert_eq!(names, vec![CRAFTED_NAME], "{raw}");
     }
@@ -1522,7 +1692,7 @@ mod tests {
         let raw = fs::read_to_string(dir.path().join(".codex/config.toml")).unwrap();
         assert_eq!(
             raw,
-            "[mcp_servers.github]\ncommand = \"npx\"\nargs = [\"-y\", \"gh\"]\n\n[mcp_servers.github.env]\n\"A\" = \"1\"\n\n[mcp_servers.remote_api-2]\nurl = \"https://example.test/mcp\"\n\n[mcp_servers.remote_api-2.http_headers]\n\"X-Key\" = \"v\"\n\n"
+            "[features]\nomit_skill_descriptions = false\n\n[mcp_servers.github]\ncommand = \"npx\"\nargs = [\"-y\", \"gh\"]\n\n[mcp_servers.github.env]\n\"A\" = \"1\"\n\n[mcp_servers.remote_api-2]\nurl = \"https://example.test/mcp\"\n\n[mcp_servers.remote_api-2.http_headers]\n\"X-Key\" = \"v\"\n\n"
         );
     }
 
@@ -2196,5 +2366,288 @@ mod tests {
         assert_eq!(table["auth"].as_str(), Some("oauth"));
         assert!(table.contains_key("scopes"), "{content}");
         assert_eq!(table["oauth"]["client_id"].as_str(), Some("client_123"));
+    }
+
+    // ── Skill descriptions feature key (VEL-687) ────────────────────────
+
+    const SHOW_DESCRIPTIONS: &str = "[features]\nomit_skill_descriptions = false\n";
+
+    fn omit_value(text: &str) -> Option<bool> {
+        toml::from_str::<toml::Table>(text)
+            .expect("valid TOML")
+            .get("features")
+            .and_then(|features| features.get("omit_skill_descriptions"))
+            .and_then(toml::Value::as_bool)
+    }
+
+    #[test]
+    fn skill_descriptions_key_is_added_to_an_empty_config() {
+        assert_eq!(with_skill_descriptions_shown(""), SHOW_DESCRIPTIONS);
+    }
+
+    #[test]
+    fn skill_descriptions_key_is_appended_and_other_config_kept() {
+        let existing = "model = \"gpt-5\" # mine\n\n[history]\npersistence = \"none\"\n";
+        let result = with_skill_descriptions_shown(existing);
+        assert_eq!(
+            result,
+            format!("{}\n\n{SHOW_DESCRIPTIONS}", existing.trim_end())
+        );
+    }
+
+    #[test]
+    fn skill_descriptions_key_merges_into_an_existing_features_table() {
+        let existing = "model = \"gpt-5\"\n\n[ features ] # flags\nshell_tool = true\n\n[history]\npersistence = \"none\"\n";
+        let result = with_skill_descriptions_shown(existing);
+        assert_eq!(
+            result,
+            "model = \"gpt-5\"\n\n[ features ] # flags\nomit_skill_descriptions = false\nshell_tool = true\n\n[history]\npersistence = \"none\"\n"
+        );
+        let doc = toml::from_str::<toml::Table>(&result).unwrap();
+        assert_eq!(doc["features"]["shell_tool"].as_bool(), Some(true));
+    }
+
+    #[test]
+    fn skill_descriptions_key_merges_into_a_features_header_on_the_last_line() {
+        let result = with_skill_descriptions_shown("[features]");
+        assert_eq!(result, SHOW_DESCRIPTIONS);
+    }
+
+    #[test]
+    fn skill_descriptions_value_the_user_set_is_kept() {
+        for existing in [
+            "[features]\nomit_skill_descriptions = true\n",
+            "[features]\nomit_skill_descriptions = false # keep\n",
+            "features.omit_skill_descriptions = true\n",
+            "features = { omit_skill_descriptions = true }\n",
+        ] {
+            assert_eq!(with_skill_descriptions_shown(existing), existing);
+        }
+    }
+
+    #[test]
+    fn skill_descriptions_key_joins_dotted_feature_keys() {
+        let existing =
+            "features.shell_tool = true\nmodel = \"gpt-5\"\n\n[history]\npersistence = \"none\"\n";
+        let result = with_skill_descriptions_shown(existing);
+        assert_eq!(
+            result,
+            "features.shell_tool = true\nmodel = \"gpt-5\"\n\nfeatures.omit_skill_descriptions = false\n[history]\npersistence = \"none\"\n"
+        );
+        assert_eq!(omit_value(&result), Some(false));
+    }
+
+    #[test]
+    fn skill_descriptions_key_is_added_beside_a_features_subtable() {
+        let existing = "[features.sub]\nx = true\n";
+        let result = with_skill_descriptions_shown(existing);
+        assert_eq!(omit_value(&result), Some(false), "{result}");
+        let doc = toml::from_str::<toml::Table>(&result).unwrap();
+        assert_eq!(doc["features"]["sub"]["x"].as_bool(), Some(true));
+    }
+
+    #[test]
+    fn skill_descriptions_inline_features_table_is_left_alone() {
+        let existing = "features = { shell_tool = true }\n";
+        assert_eq!(with_skill_descriptions_shown(existing), existing);
+    }
+
+    #[test]
+    fn skill_descriptions_invalid_toml_is_left_alone() {
+        let existing = "model = \n[features\n";
+        assert_eq!(with_skill_descriptions_shown(existing), existing);
+    }
+
+    #[test]
+    fn skill_descriptions_features_header_inside_a_string_is_not_used() {
+        let existing = "notes = \"\"\"\n[features]\n\"\"\"\n";
+        let result = with_skill_descriptions_shown(existing);
+        assert_eq!(omit_value(&result), Some(false), "{result}");
+        let doc = toml::from_str::<toml::Table>(&result).unwrap();
+        assert_eq!(doc["notes"].as_str(), Some("[features]\n"));
+    }
+
+    #[test]
+    fn project_writer_adds_skill_descriptions_key_once_above_the_servers() {
+        let dir = tempdir().unwrap();
+        let mut servers = Map::new();
+        servers.insert("github".to_string(), stdio_server());
+        let path = dir.path().join(".codex/config.toml");
+
+        CodexCli.write_mcp_config(dir.path(), &servers).unwrap();
+        let first = fs::read_to_string(&path).unwrap();
+        CodexCli.write_mcp_config(dir.path(), &servers).unwrap();
+        let second = fs::read_to_string(&path).unwrap();
+
+        assert_eq!(first, second, "a second sync must not move the key");
+        assert!(first.starts_with(SHOW_DESCRIPTIONS), "{first}");
+        assert_eq!(first.matches("omit_skill_descriptions").count(), 1);
+        assert_eq!(omit_value(&first), Some(false));
+    }
+
+    #[test]
+    fn project_writer_adds_skill_descriptions_key_with_no_servers() {
+        let dir = tempdir().unwrap();
+        CodexCli.write_mcp_config(dir.path(), &Map::new()).unwrap();
+        let content = fs::read_to_string(dir.path().join(".codex/config.toml")).unwrap();
+        assert_eq!(omit_value(&content), Some(false), "{content}");
+    }
+
+    #[test]
+    fn project_writer_keeps_the_users_skill_descriptions_value_and_settings() {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".codex")).unwrap();
+        let path = dir.path().join(".codex/config.toml");
+        let user =
+            "model = \"gpt-5\"\n\n[features]\nomit_skill_descriptions = true\nshell_tool = false\n";
+        fs::write(&path, user).unwrap();
+        let mut servers = Map::new();
+        servers.insert("github".to_string(), stdio_server());
+
+        CodexCli.write_mcp_config(dir.path(), &servers).unwrap();
+        let content = fs::read_to_string(&path).unwrap();
+
+        assert!(content.starts_with(user.trim_end()), "{content}");
+        assert_eq!(omit_value(&content), Some(true));
+        assert!(content.contains("[mcp_servers.github]"), "{content}");
+    }
+
+    #[test]
+    fn global_writer_adds_skill_descriptions_key_and_keeps_user_config() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let user = "model = \"gpt-5\"\n\n[features]\nshell_tool = true\n\n[mcp_servers.mine]\ncommand = \"mine\"\n";
+        fs::write(&path, user).unwrap();
+        let mut desired = Map::new();
+        desired.insert("github".to_string(), stdio_server());
+
+        write_codex_global_mcp(&path, &desired, &[]).unwrap();
+        let first = fs::read_to_string(&path).unwrap();
+        let report = write_codex_global_mcp(&path, &desired, &["github".to_string()]).unwrap();
+
+        assert!(report.unchanged, "a second apply must not change the file");
+        assert_eq!(
+            first,
+            "model = \"gpt-5\"\n\n[features]\nomit_skill_descriptions = false\nshell_tool = true\n\n[mcp_servers.mine]\ncommand = \"mine\"\n\n[mcp_servers.github]\ncommand = \"npx\"\n"
+        );
+    }
+
+    #[test]
+    fn global_writer_keeps_the_users_skill_descriptions_value() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "[features]\nomit_skill_descriptions = true\n").unwrap();
+        let mut desired = Map::new();
+        desired.insert("github".to_string(), stdio_server());
+
+        write_codex_global_mcp(&path, &desired, &[]).unwrap();
+
+        assert_eq!(omit_value(&fs::read_to_string(&path).unwrap()), Some(true));
+    }
+
+    #[test]
+    fn global_writer_creates_no_file_for_the_skill_descriptions_key_alone() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let report = write_codex_global_mcp(&path, &Map::new(), &[]).unwrap();
+        assert!(report.unchanged);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn skill_descriptions_key_skips_a_features_line_inside_a_string() {
+        let existing = "notes = \"\"\"\n[features]\n\"\"\"\n\n[features]\na = true\n";
+        let result = with_skill_descriptions_shown(existing);
+        assert_eq!(
+            result,
+            "notes = \"\"\"\n[features]\n\"\"\"\n\n[features]\nomit_skill_descriptions = false\na = true\n"
+        );
+    }
+
+    /// Removing Codex strips the managed servers.  The feature key the
+    /// writer added must not keep the file, and so `.codex/`, alive.
+    #[test]
+    fn cleanup_deletes_a_file_left_with_only_the_skill_descriptions_key() {
+        let dir = tempdir().unwrap();
+        let mut servers = Map::new();
+        servers.insert("github".to_string(), stdio_server());
+        CodexCli.write_mcp_config(dir.path(), &servers).unwrap();
+        let path = dir.path().join(".codex/config.toml");
+
+        let changed = CodexCli.cleanup_mcp_config(dir.path(), &["github".to_string()]);
+
+        assert_eq!(changed, vec![path.display().to_string()]);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn cleanup_deletes_a_serverless_file_holding_only_the_skill_descriptions_key() {
+        let dir = tempdir().unwrap();
+        CodexCli.write_mcp_config(dir.path(), &Map::new()).unwrap();
+        let path = dir.path().join(".codex/config.toml");
+
+        CodexCli.cleanup_mcp_config(dir.path(), &[]);
+
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn cleanup_keeps_the_skill_descriptions_key_beside_user_settings() {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".codex")).unwrap();
+        let path = dir.path().join(".codex/config.toml");
+        fs::write(&path, "model = \"gpt-5\"\n").unwrap();
+        let mut servers = Map::new();
+        servers.insert("github".to_string(), stdio_server());
+        CodexCli.write_mcp_config(dir.path(), &servers).unwrap();
+
+        CodexCli.cleanup_mcp_config(dir.path(), &["github".to_string()]);
+
+        let content = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            content,
+            "model = \"gpt-5\"\n\n[features]\nomit_skill_descriptions = false\n"
+        );
+    }
+
+    #[test]
+    fn global_writer_empties_a_file_left_with_only_the_skill_descriptions_key() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut desired = Map::new();
+        desired.insert("github".to_string(), stdio_server());
+        write_codex_global_mcp(&path, &desired, &[]).unwrap();
+
+        let report = write_codex_global_mcp(&path, &Map::new(), &["github".to_string()]).unwrap();
+
+        assert_eq!(report.removed, vec!["github"]);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "");
+    }
+
+    #[test]
+    fn project_writer_handles_crlf_and_dotted_features_beside_servers() {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".codex")).unwrap();
+        let path = dir.path().join(".codex/config.toml");
+        fs::write(
+            &path,
+            "features.shell_tool = true\r\nmodel = \"gpt-5\"\r\n\r\n[mcp_servers.old]\r\ncommand = \"old\"\r\n",
+        )
+        .unwrap();
+        let mut servers = Map::new();
+        servers.insert("github".to_string(), stdio_server());
+
+        CodexCli.write_mcp_config(dir.path(), &servers).unwrap();
+        let first = fs::read_to_string(&path).unwrap();
+        CodexCli.write_mcp_config(dir.path(), &servers).unwrap();
+        let second = fs::read_to_string(&path).unwrap();
+
+        assert_eq!(first, second);
+        assert_eq!(omit_value(&first), Some(false), "{first}");
+        let doc = toml::from_str::<toml::Table>(&first).unwrap();
+        assert_eq!(doc["features"]["shell_tool"].as_bool(), Some(true));
+        assert_eq!(doc["model"].as_str(), Some("gpt-5"));
+        let names: Vec<&String> = doc["mcp_servers"].as_table().unwrap().keys().collect();
+        assert_eq!(names, vec!["github"], "{first}");
     }
 }
