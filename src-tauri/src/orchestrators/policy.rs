@@ -161,13 +161,17 @@ pub fn check_main_checkout(policy: &Policy) -> Result<(), Refusal> {
 }
 
 /// Whether the plan's weekly use, `used` percent as the agent last
-/// reported it, leaves room for another start. Unknown use passes: no
-/// session has reported it yet, and refusing would stop every start.
+/// reported it, leaves room for another start. With no figure at all, a
+/// limit below 100% refuses: the use could already be past it.
 pub fn check_plan_share(policy: &Policy, used: Option<f64>) -> Result<(), Refusal> {
     match (policy.limits.max_weekly_plan_percent, used) {
         (Some(max), Some(used)) if used >= f64::from(max) => Err(Refusal::new(
             "limits.max_weekly_plan_percent",
             format!("The plan's weekly limit is {:.0}% used, at or over the {}% allowed.", used, max),
+        )),
+        (Some(max), None) if max < 100 => Err(Refusal::new(
+            "limits.max_weekly_plan_percent",
+            "No session has reported the plan's weekly use yet, so starts wait until one does. Open a session with this agent to report it.",
         )),
         _ => Ok(()),
     }
@@ -370,7 +374,10 @@ mod tests {
         assert!(check_plan_share(&policy, Some(99.0)).is_ok(), "no limit set");
         policy.limits.max_weekly_plan_percent = Some(25);
         assert!(check_plan_share(&policy, Some(10.0)).is_ok());
-        assert!(check_plan_share(&policy, None).is_ok(), "unknown use does not block");
+        assert!(check_plan_share(&policy, None).is_err(), "unknown use blocks a limit below 100%");
+        policy.limits.max_weekly_plan_percent = Some(100);
+        assert!(check_plan_share(&policy, None).is_ok(), "a 100% limit never blocks unknown use");
+        policy.limits.max_weekly_plan_percent = Some(25);
         assert_eq!(check_plan_share(&policy, Some(25.0)).unwrap_err().rule, "limits.max_weekly_plan_percent");
     }
 

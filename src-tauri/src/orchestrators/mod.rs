@@ -28,7 +28,7 @@ pub mod untrusted;
 pub mod work;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -115,15 +115,63 @@ pub fn remove_private_file(records: &OrchestratorStore, id: &str, run_id: &str) 
     }
 }
 
-/// The highest weekly plan use in `limits`, 0 to 100, or `None` when the
-/// agent reported no weekly limit.
-pub fn weekly_percent(limits: &[crate::agent_sessions::usage::UsageLimit]) -> Option<f64> {
+/// A plan's weekly use as an agent last reported it.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeeklyUse {
+    /// 0 to 100.
+    pub percent: f64,
+    /// When the weekly window resets, in Unix seconds, if the agent said.
+    #[serde(default)]
+    pub resets_at: Option<i64>,
+}
+
+impl WeeklyUse {
+    /// The use as of `now` (Unix seconds): `None` once the window has
+    /// reset, since the old figure no longer holds.
+    pub fn at(&self, now: i64) -> Option<f64> {
+        match self.resets_at {
+            Some(reset) if reset <= now => None,
+            _ => Some(self.percent),
+        }
+    }
+}
+
+/// The highest weekly plan use in `limits`, or `None` when the agent
+/// reported no weekly limit.
+pub fn weekly_percent(limits: &[crate::agent_sessions::usage::UsageLimit]) -> Option<WeeklyUse> {
     const WEEK_MINUTES: u64 = 7 * 24 * 60;
     limits
         .iter()
         .filter(|l| l.window_minutes == Some(WEEK_MINUTES))
-        .map(|l| l.percent)
-        .fold(None, |max: Option<f64>, p| Some(max.map_or(p, |m| m.max(p))))
+        .map(|l| WeeklyUse { percent: l.percent, resets_at: l.resets_at })
+        .fold(None, |max: Option<WeeklyUse>, u| match max {
+            Some(m) if m.percent >= u.percent => Some(m),
+            _ => Some(u),
+        })
+}
+
+/// The file the last known weekly use is kept in, so the limit holds after
+/// a restart: `<automatic dir>/orchestrators/usage.json`.
+fn usage_file() -> Result<PathBuf, String> {
+    Ok(crate::core::get_automatic_dir()?.join("orchestrators").join("usage.json"))
+}
+
+/// The weekly use kept in `path`. A missing file is none. Blocks.
+pub fn load_usage(path: &Path) -> Result<HashMap<AgentKind, WeeklyUse>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("The plan use file {} is damaged: {}", path.display(), e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+        Err(e) => Err(format!("Could not read {}: {}", path.display(), e)),
+    }
+}
+
+/// Keep `usage` in `path`. Blocks.
+pub fn save_usage(path: &Path, usage: &HashMap<AgentKind, WeeklyUse>) -> Result<(), String> {
+    let folder = path.parent().ok_or_else(|| format!("{} has no folder", path.display()))?;
+    std::fs::create_dir_all(folder).map_err(|e| format!("Could not create {}: {}", folder.display(), e))?;
+    let text = serde_json::to_string_pretty(usage).map_err(|e| format!("Could not encode the plan use: {}", e))?;
+    record::write_atomic(path, &text)
 }
 
 /// The orchestrator tools on `access`, allowed without asking.
@@ -195,7 +243,9 @@ impl Running {
             });
             match step.await {
                 Ok(Ok(outcome)) => {
-                    tools::deliver(running.control.as_ref(), &running.records, &running.ledgers, outcome, &running.stage_sink).await
+                    let on_change = Arc::clone(&running.on_change);
+                    tools::deliver(running.control.as_ref(), &running.records, &running.ledgers, outcome, &running.stage_sink, on_change.as_ref())
+                        .await
                 }
                 Ok(Err(e)) => eprintln!("[automatic] could not move the work of session {} on: {}", session_id, e),
                 Err(e) => eprintln!("[automatic] the work step for session {} stopped: {}", session_id, e),
@@ -310,8 +360,8 @@ pub struct Hub {
     sinks: Mutex<HashMap<String, EventSink>>,
     /// The session the user has open, as the GUI last reported it.
     focused: Mutex<Option<String>>,
-    /// The weekly plan use each agent last reported, 0 to 100.
-    weekly_use: Mutex<HashMap<AgentKind, f64>>,
+    /// The weekly plan use each agent last reported, kept on disk too.
+    weekly_use: Mutex<HashMap<AgentKind, WeeklyUse>>,
 }
 
 impl Hub {
@@ -330,6 +380,17 @@ impl Hub {
         let records = OrchestratorStore::default_location()?;
         // A crash can leave a run's private config behind.
         records.clear_private_files();
+        // The plan use from before a restart holds until a session reports
+        // a newer one.
+        match usage_file().and_then(|path| load_usage(&path)) {
+            Ok(saved) => {
+                let mut known = self.weekly_use.lock().unwrap();
+                for (agent, used) in saved {
+                    known.entry(agent).or_insert(used);
+                }
+            }
+            Err(e) => eprintln!("[automatic] could not read the plan use: {}", e),
+        }
         let ledgers = LedgerStore::new(records.clone());
         let grants = Arc::new(Grants::default());
         let (inputs, receiver) = mpsc::unbounded_channel();
@@ -369,9 +430,11 @@ impl Hub {
         Ok(running)
     }
 
-    /// The weekly plan use `agent` last reported, 0 to 100.
+    /// The weekly plan use `agent` last reported, 0 to 100, while its
+    /// window has not reset.
     pub fn weekly_use(&self, agent: AgentKind) -> Option<f64> {
-        self.weekly_use.lock().unwrap().get(&agent).copied()
+        let now = chrono::Utc::now().timestamp();
+        self.weekly_use.lock().unwrap().get(&agent).and_then(|u| u.at(now))
     }
 
     /// Remember the session the user has open, or none.
@@ -409,8 +472,20 @@ impl Hub {
             self.sinks.lock().unwrap().remove(&origin.session_id);
         }
         if let SessionEvent::UsageUpdated { limits: Some(limits), .. } = event {
-            if let Some(percent) = weekly_percent(limits) {
-                self.weekly_use.lock().unwrap().insert(origin.agent, percent);
+            if let Some(used) = weekly_percent(limits) {
+                let all = {
+                    let mut known = self.weekly_use.lock().unwrap();
+                    known.insert(origin.agent, used);
+                    known.clone()
+                };
+                // Written off the session's task.
+                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                    runtime.spawn_blocking(move || {
+                        if let Err(e) = usage_file().and_then(|path| save_usage(&path, &all)) {
+                            eprintln!("[automatic] could not keep the plan use: {}", e);
+                        }
+                    });
+                }
             }
         }
         let Some(running) = self.running() else { return };
@@ -552,6 +627,34 @@ fn read_beta_setting() -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_use_survives_a_restart_until_its_window_resets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orchestrators/usage.json");
+        assert!(load_usage(&path).unwrap().is_empty());
+        let used = WeeklyUse { percent: 40.0, resets_at: Some(2_000) };
+        save_usage(&path, &HashMap::from([(AgentKind::Claude, used)])).unwrap();
+        let loaded = load_usage(&path).unwrap();
+        assert_eq!(loaded[&AgentKind::Claude].at(1_000), Some(40.0));
+        assert_eq!(loaded[&AgentKind::Claude].at(2_000), None, "after the reset the figure no longer holds");
+    }
+
+    #[test]
+    fn the_highest_weekly_limit_counts() {
+        use crate::agent_sessions::usage::{UsageLimit, UsageSeverity};
+        let limit = |percent: f64, window: u64| UsageLimit {
+            label: "l".into(),
+            percent,
+            resets_at: Some(9),
+            window_minutes: Some(window),
+            severity: UsageSeverity::Normal,
+            model: None,
+        };
+        let used = weekly_percent(&[limit(90.0, 300), limit(20.0, 10_080), limit(35.0, 10_080)]).unwrap();
+        assert_eq!(used, WeeklyUse { percent: 35.0, resets_at: Some(9) });
+        assert_eq!(weekly_percent(&[limit(90.0, 300)]), None);
+    }
     use crate::orchestrators::record::Preset;
     use crate::orchestrators::tools::tests::{fixture_with, my_worker, FakeControl, ORCH};
 

@@ -68,6 +68,15 @@ pub struct Message {
     pub from: String,
 }
 
+/// What a check run that started came to.
+#[derive(Debug)]
+pub enum Checked {
+    /// It ran and its result was recorded on the head.
+    Recorded(CheckRun, Outcome),
+    /// It ran, but the worktree changed meanwhile, so nothing was recorded.
+    NotRecorded(String),
+}
+
 /// Why the engine did not do what a tool asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refused {
@@ -110,6 +119,9 @@ pub struct Engine {
     records: OrchestratorStore,
     ledgers: LedgerStore,
     work: WorkStore,
+    /// Hears each orchestrator whose ledger the engine wrote, so open
+    /// views read it again.
+    on_change: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
 fn now() -> String {
@@ -126,8 +138,14 @@ fn mid_turn(worker: &WorkerInfo) -> bool {
 }
 
 impl Engine {
-    pub fn new(control: Arc<dyn SessionControl>, records: OrchestratorStore, ledgers: LedgerStore, work: WorkStore) -> Self {
-        Self { control, records, ledgers, work }
+    pub fn new(
+        control: Arc<dyn SessionControl>,
+        records: OrchestratorStore,
+        ledgers: LedgerStore,
+        work: WorkStore,
+        on_change: Arc<dyn Fn(&str) + Send + Sync>,
+    ) -> Self {
+        Self { control, records, ledgers, work, on_change }
     }
 
     pub fn work(&self) -> &WorkStore {
@@ -170,8 +188,9 @@ impl Engine {
             });
             Ok(())
         });
-        if let Err(e) = result {
-            eprintln!("[automatic] could not note an engine step for orchestrator {}: {}", id, e);
+        match result {
+            Ok(()) => (self.on_change)(id),
+            Err(e) => eprintln!("[automatic] could not note an engine step for orchestrator {}: {}", id, e),
         }
     }
 
@@ -185,42 +204,45 @@ impl Engine {
     /// (worked out under the store's lock, from the state held there) and in
     /// every ledger that tracks it. The engine is the one writer of stages.
     /// The user's own sessions and review workers have no stage.
+    ///
+    /// The whole step, from reading what the worker does to writing the
+    /// ledgers, runs under the work store's lock, so two refreshes of one
+    /// worker never interleave and a stale one cannot write last.
     pub fn refresh(&self, session_id: &str, outcome: &mut Outcome) -> Result<(), String> {
-        let worker = self.worker(session_id)?;
-        if worker.orchestrator_id.is_none() || worker.reviews.is_some() {
-            return Ok(());
-        }
-        // Git is read only when the stage depends on it.
-        let readiness = match worker.activity {
-            Some(SessionActivity::Working | SessionActivity::Question | SessionActivity::NeedsApproval) => Readiness::NotReady,
-            _ => self.control.work_place(session_id)?.readiness,
-        };
-        let (stage, changed) = self.work.update(session_id, |s| {
+        let orchestrators: Vec<String> = self.records.list()?.into_iter().map(|o| o.id).collect();
+        let mut written = Vec::new();
+        let moved = self.work.try_update(session_id, |s| {
+            let worker = self.worker(session_id)?;
+            if worker.orchestrator_id.is_none() || worker.reviews.is_some() {
+                return Ok(None);
+            }
+            // Git is read only when the stage depends on it.
+            let readiness = match worker.activity {
+                Some(SessionActivity::Working | SessionActivity::Question | SessionActivity::NeedsApproval) => Readiness::NotReady,
+                _ => self.control.work_place(session_id)?.readiness,
+            };
             let stage = stage_for(worker.activity, &readiness, s);
             let changed = s.stage != Some(stage);
             s.stage = Some(stage);
-            (stage, changed)
-        })?;
-        let at = now();
-        for orchestrator in self.records.list()? {
-            let stale = self
-                .ledgers
-                .read(&orchestrator.id)?
-                .work
-                .iter()
-                .any(|w| w.session_id == session_id && w.stage != stage);
-            if stale {
-                self.ledgers.update(&orchestrator.id, |l| Ok(l.set_stage(session_id, stage, &at)))?;
+            let at = now();
+            for id in &orchestrators {
+                let stale = self.ledgers.read(id)?.work.iter().any(|w| w.session_id == session_id && w.stage != stage);
+                if stale {
+                    self.ledgers.update(id, |l| Ok(l.set_stage(session_id, stage, &at)))?;
+                    written.push(id.clone());
+                }
             }
-        }
-        if changed {
-            outcome.moves.push(StageMove {
+            Ok(changed.then(|| StageMove {
                 session_id: session_id.to_string(),
                 project: worker.project,
                 started_by: worker.orchestrator_id,
                 stage,
-            });
+            }))
+        })?;
+        for id in written {
+            (self.on_change)(&id);
         }
+        outcome.moves.extend(moved);
         Ok(())
     }
 
@@ -334,6 +356,7 @@ impl Engine {
             l.request_approval(&format!("checks: {}", worker.id), &summary, Some(&detail), Some(&worker.id), action, &at);
             Ok(())
         })?;
+        (self.on_change)(&orchestrator.id);
         Ok("The user must approve this check run. It waits in their Needs you list.".into())
     }
 
@@ -346,10 +369,11 @@ impl Engine {
     }
 
     /// Run `orchestrator`'s check command for `worker`'s project in its
-    /// worktree, and record the result against its head. Refused while the
-    /// worker is mid-turn or has uncommitted changes, and not recorded when
-    /// the worktree changed during the run.
-    pub fn run_checks(&self, orchestrator: &Orchestrator, worker: &WorkerInfo) -> Result<(CheckRun, Outcome), String> {
+    /// worktree, and record the result against its head. An error means
+    /// the command never ran: the worker is mid-turn, the worktree has
+    /// uncommitted changes, or there is no command. A run whose worktree
+    /// changed while it ran is [`Checked::NotRecorded`].
+    pub fn run_checks(&self, orchestrator: &Orchestrator, worker: &WorkerInfo) -> Result<Checked, String> {
         let command = self.check_command(orchestrator, worker)?;
         if mid_turn(worker) {
             return Err("The worker is mid-turn. Run the checks once its turn ends.".into());
@@ -364,13 +388,13 @@ impl Engine {
         let log = self.records.folder(&orchestrator.id)?.join("checks").join(format!("{}-{}.log", worker.id, stamp));
         let run = run_check(&command, &place.worktree, &log, CHECK_LIMIT)?;
         if repo.head()? != head || repo.tracked_changes()? > 0 {
-            return Err("The worktree changed while the checks ran, so the result was not recorded.".into());
+            return Ok(Checked::NotRecorded("The worktree changed while the checks ran, so the result was not recorded.".into()));
         }
         let checks = Checks { passed: run.passed, head, summary: run.summary.clone(), at: now() };
         self.work.update(&worker.id, |s| s.checks = Some(checks))?;
         let mut outcome = Outcome::default();
         self.refresh(&worker.id, &mut outcome)?;
-        Ok((run, outcome))
+        Ok(Checked::Recorded(run, outcome))
     }
 
     /// Merge `worker`'s branch into its target in the main checkout, for
@@ -379,11 +403,16 @@ impl Engine {
     /// sent back to the author.
     pub fn merge(&self, caller: &Orchestrator, worker: &WorkerInfo) -> (Result<String, Refused>, Outcome) {
         let mut outcome = Outcome::default();
-        let result = self.plan_merge(caller, worker).and_then(|plan| {
-            let lock = repo_lock(&plan.place.main_checkout);
-            let _held = lock.lock().unwrap();
-            self.apply_merge(caller, worker, plan, &mut outcome)
-        });
+        // The repository's lock is taken before anything is read, so the
+        // head, review and checks the plan sees are the ones merged.
+        let result = match self.control.work_place(&worker.id) {
+            Err(e) => Err(Refused::Other(e)),
+            Ok(place) => {
+                let lock = repo_lock(&place.main_checkout);
+                let _held = lock.lock().unwrap();
+                self.plan_merge(caller, worker).and_then(|plan| self.apply_merge(caller, worker, plan, &mut outcome))
+            }
+        };
         (result, outcome)
     }
 
@@ -436,7 +465,8 @@ impl Engine {
             Readiness::NotReady => return Err(other("The worker has no committed change to merge.".into())),
             Readiness::Ready { .. } => {}
         }
-        plan.facts.conflicts = plan.main.conflicts(&plan.target, &plan.branch).map_err(other)?;
+        // Conflicts are worked out for the planned commit, the one merged.
+        plan.facts.conflicts = plan.main.conflicts_with_commit(&plan.target, &plan.head).map_err(other)?;
         if let Err(refusal) = policy::check_merge_conditions(&plan.facts) {
             if refusal.rule == "merge.when.conflicts" {
                 let files = plan.facts.conflicts.clone();
@@ -524,8 +554,9 @@ impl Engine {
                     self.refresh(&next.id, outcome)?;
                     if caller.check_commands.contains_key(&next.project) {
                         if caller.policy.run_checks_without_approval.allow {
-                            let (_, checked) = self.run_checks(caller, &next)?;
-                            outcome.moves.extend(checked.moves);
+                            if let Checked::Recorded(_, checked) = self.run_checks(caller, &next)? {
+                                outcome.moves.extend(checked.moves);
+                            }
                         } else {
                             self.request_checks(caller, &next)?;
                         }

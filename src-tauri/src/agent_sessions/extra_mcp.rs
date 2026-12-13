@@ -11,10 +11,15 @@
 //!   and other stdio servers cannot read them.
 //! - Codex: `-c mcp_servers.<name>.*` overrides (checked with 0.172.0). A
 //!   bearer header uses `bearer_token_env_var`, other headers
-//!   `env_http_headers`, under generated names `AUTOMATIC_MCP_<n>`. A stdio
-//!   server's `env` uses `env_vars`, which forwards variables by their own
-//!   names. Every variable set this way is excluded from Codex's shell with
-//!   `shell_environment_policy.exclude`. Codex starts a stdio server with
+//!   `env_http_headers`, under generated names `AUTOMATIC_MCP_TOKEN_<n>`. A
+//!   stdio server's `env` uses `env_vars`, which forwards variables by
+//!   their own names. Codex's shell leaves out every variable whose name
+//!   holds `KEY` or `TOKEN` by default (checked in 0.172.0), so every value
+//!   set here has such a name: the generated ones by design, and a stdio
+//!   server's own value is refused otherwise. The launch turns those
+//!   defaults on with `shell_environment_policy.ignore_default_excludes=false`.
+//!   It sets no `exclude` list, which would replace the user's own, and
+//!   which Codex refuses beside the newer `filters`. Codex starts a stdio server with
 //!   its own short list of variables plus `env_vars`, so the run's token
 //!   does not reach a library server (Codex 0.172.0's documented
 //!   behaviour; not checked here).
@@ -189,7 +194,7 @@ fn render_codex(servers: &[ExtraServer], removed_env: &[&str]) -> Result<Rendere
                     if !plain_name(&header.name) {
                         return Err(format!("'{}' is not a header name Codex can take", header.name));
                     }
-                    let var = format!("AUTOMATIC_MCP_{}", generated);
+                    let var = format!("AUTOMATIC_MCP_TOKEN_{}", generated);
                     generated += 1;
                     if header.name.eq_ignore_ascii_case("authorization") && header.prefix == "Bearer " {
                         set(&mut rendered.args, format!("{}.bearer_token_env_var", base), toml_string(&var));
@@ -212,6 +217,13 @@ fn render_codex(servers: &[ExtraServer], removed_env: &[&str]) -> Result<Rendere
                     if !env_key(key) || removed_env.contains(&key.as_str()) {
                         return Err(format!("Codex runs cannot pass '{}' to the MCP server '{}'", key, name));
                     }
+                    if value.is_some() && !hidden_from_codex_shell(key) {
+                        return Err(format!(
+                            "Codex runs pass '{}' to the MCP server '{}' only if its name holds KEY or TOKEN, so the \
+                             run's shell cannot see it. Rename it in the library, or leave its value empty to inherit it.",
+                            key, name
+                        ));
+                    }
                     if let Some(value) = value {
                         match rendered.env.iter().find(|(k, _)| k == key) {
                             Some((_, existing)) if existing != value => {
@@ -230,12 +242,19 @@ fn render_codex(servers: &[ExtraServer], removed_env: &[&str]) -> Result<Rendere
             }
         }
     }
-    // Keep every value set here out of the commands Codex runs.
-    let names: Vec<String> = rendered.env.iter().map(|(k, _)| k.clone()).collect();
-    if !names.is_empty() {
-        set(&mut rendered.args, "shell_environment_policy.exclude".into(), toml_strings(&names));
+    // Every value set here has a name Codex's default excludes catch. Keep
+    // those defaults on, whatever the user's own config says.
+    if !rendered.env.is_empty() {
+        set(&mut rendered.args, "shell_environment_policy.ignore_default_excludes".into(), "false".into());
     }
     Ok(rendered)
+}
+
+/// Whether Codex's default shell excludes (`*KEY*`, `*TOKEN*`, matched
+/// without case) leave `name` out of the commands it runs.
+fn hidden_from_codex_shell(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    upper.contains("KEY") || upper.contains("TOKEN")
 }
 
 /// A library server's config, as sync would write it, as an [`ExtraServer`].
@@ -345,17 +364,35 @@ mod tests {
             settings,
             [
                 "mcp_servers.automatic_orchestrator.url=\"http://127.0.0.1:4100/mcp\"",
-                "mcp_servers.automatic_orchestrator.bearer_token_env_var=\"AUTOMATIC_MCP_0\"",
+                "mcp_servers.automatic_orchestrator.bearer_token_env_var=\"AUTOMATIC_MCP_TOKEN_0\"",
                 "mcp_servers.automatic_orchestrator.default_tools_approval_mode=\"approve\"",
                 "mcp_servers.linear.command=\"npx\"",
                 "mcp_servers.linear.args=[\"-y\", \"linear-mcp\"]",
                 "mcp_servers.linear.env_vars=[\"LINEAR_API_KEY\", \"HOME\"]",
                 "mcp_servers.docs.url=\"https://docs.example.com/mcp\"",
-                "mcp_servers.docs.env_http_headers.X-Api-Key=\"AUTOMATIC_MCP_1\"",
-                "shell_environment_policy.exclude=[\"AUTOMATIC_MCP_0\", \"LINEAR_API_KEY\", \"AUTOMATIC_MCP_1\"]",
+                "mcp_servers.docs.env_http_headers.X-Api-Key=\"AUTOMATIC_MCP_TOKEN_1\"",
+                "shell_environment_policy.ignore_default_excludes=false",
             ]
         );
         assert!(r.env.contains(&("LINEAR_API_KEY".to_string(), "lin-secret".to_string())));
+    }
+
+    #[test]
+    fn codex_sets_values_only_under_names_its_shell_hides() {
+        let r = render(AgentKind::Codex, &[tools(), linear(), remote()], &[]).unwrap();
+        for (name, _) in &r.env {
+            assert!(hidden_from_codex_shell(name), "{} would reach the shell", name);
+        }
+        assert!(!r.args.iter().any(|a| a.starts_with("shell_environment_policy.exclude")), "the user's own list is kept");
+        let visible = ExtraServer::Stdio {
+            name: "db".into(),
+            command: "c".into(),
+            args: vec![],
+            env: vec![("DATABASE_URL".into(), Some("postgres://u:p@h/db".into()))],
+        };
+        assert!(render(AgentKind::Codex, &[visible], &[]).unwrap_err().contains("KEY or TOKEN"));
+        let inherited = ExtraServer::Stdio { name: "db".into(), command: "c".into(), args: vec![], env: vec![("DATABASE_URL".into(), None)] };
+        assert!(render(AgentKind::Codex, &[inherited], &[]).is_ok(), "an inherited variable sets no value");
     }
 
     #[test]

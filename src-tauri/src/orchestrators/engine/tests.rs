@@ -15,7 +15,15 @@ fn git_missing() -> bool {
 }
 
 fn engine(f: &Fixture) -> Engine {
-    Engine::new(f.control.clone(), f.records.clone(), f.ledgers.clone(), WorkStore::at(f._dir.path().join("work")))
+    Engine::new(f.control.clone(), f.records.clone(), f.ledgers.clone(), WorkStore::at(f._dir.path().join("work")), Arc::new(|_: &str| {}))
+}
+
+/// An engine whose change notices land in the returned list.
+fn engine_heard(f: &Fixture) -> (Engine, Arc<Mutex<Vec<String>>>) {
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&heard);
+    let on_change = Arc::new(move |id: &str| sink.lock().unwrap().push(id.to_string()));
+    (Engine::new(f.control.clone(), f.records.clone(), f.ledgers.clone(), WorkStore::at(f._dir.path().join("work")), on_change), heard)
 }
 
 fn place(main: &Path, wt: &Path, readiness: Readiness) -> WorkPlace {
@@ -136,6 +144,39 @@ fn the_engine_writes_every_stage_into_the_ledger() {
 }
 
 #[test]
+fn every_ledger_write_by_the_engine_tells_the_open_view() {
+    let (f, _) = review_fixture();
+    let (engine, heard) = engine_heard(&f);
+    engine.expect_review(AUTHOR, REVIEWER, "h1").unwrap();
+    f.ledgers
+        .update(ORCH, |l| {
+            l.upsert_work(crate::orchestrators::ledger::WorkItem {
+                session_id: AUTHOR.into(),
+                project: "p".into(),
+                external_ref: None,
+                title: "x".into(),
+                stage: Stage::Working,
+                started_at: "t".into(),
+                updated_at: "t".into(),
+            });
+            Ok(())
+        })
+        .unwrap();
+    engine.refresh(AUTHOR, &mut Outcome::default()).unwrap();
+    assert_eq!(*heard.lock().unwrap(), vec![ORCH.to_string()], "a stage write");
+    heard.lock().unwrap().clear();
+    f.control.places.lock().unwrap().insert(AUTHOR.into(), fake_place(Readiness::NotReady));
+    f.control.transcripts.lock().unwrap().insert(REVIEWER.into(), reply("VERDICT: approved"));
+    engine.after_turn(REVIEWER, TurnStop::Completed).unwrap();
+    assert!(heard.lock().unwrap().contains(&ORCH.to_string()), "a Needs you note");
+    heard.lock().unwrap().clear();
+    let mut o = f.records.load(ORCH).unwrap();
+    o.check_commands.insert("p".into(), "make".into());
+    engine.request_checks(&o, &the_worker(&f, AUTHOR)).unwrap();
+    assert_eq!(*heard.lock().unwrap(), vec![ORCH.to_string()], "a check request");
+}
+
+#[test]
 fn refresh_works_the_stage_out_from_the_state_under_the_lock() {
     let (_f, engine) = review_fixture();
     // A state written between reads is the one refresh uses.
@@ -148,6 +189,48 @@ fn refresh_works_the_stage_out_from_the_state_under_the_lock() {
     engine.refresh(AUTHOR, &mut outcome).unwrap();
     assert_eq!(outcome.moves[0].stage, Stage::MergeQueue);
     assert_eq!(engine.work.read(AUTHOR).unwrap().stage, Some(Stage::MergeQueue));
+}
+
+#[test]
+fn concurrent_refreshes_leave_the_ledger_matching_the_work_state() {
+    let (f, engine) = review_fixture();
+    f.ledgers
+        .update(ORCH, |l| {
+            l.upsert_work(crate::orchestrators::ledger::WorkItem {
+                session_id: AUTHOR.into(),
+                project: "p".into(),
+                external_ref: None,
+                title: "x".into(),
+                stage: Stage::Working,
+                started_at: "t".into(),
+                updated_at: "t".into(),
+            });
+            Ok(())
+        })
+        .unwrap();
+    let engine = Arc::new(engine);
+    for round in 0..20 {
+        let activity = if round % 2 == 0 { SessionActivity::Working } else { SessionActivity::Waiting };
+        let threads: Vec<_> = (0..4)
+            .map(|n| {
+                let engine = Arc::clone(&engine);
+                let control = f.control.clone();
+                std::thread::spawn(move || {
+                    if n == 2 {
+                        control.workers.lock().unwrap()[0].activity = Some(activity);
+                    }
+                    engine.refresh(AUTHOR, &mut Outcome::default()).unwrap();
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        // One last refresh sees the settled activity; the ledger must agree.
+        engine.refresh(AUTHOR, &mut Outcome::default()).unwrap();
+        let stage = engine.work.read(AUTHOR).unwrap().stage.unwrap();
+        assert_eq!(f.ledgers.read(ORCH).unwrap().work[0].stage, stage, "round {}", round);
+    }
 }
 
 #[test]
@@ -274,7 +357,7 @@ fn another_orchestrators_work_merges_only_when_handed_off_and_its_author_allows_
         check_commands: Default::default(),
     };
     let mut author = Orchestrator::create(OTHER_ORCH, draft, "t").unwrap();
-    f.records.save(&author).unwrap();
+    f.records.insert(&author).unwrap();
     f.control.workers.lock().unwrap()[0].orchestrator_id = Some(OTHER_ORCH.into());
     let queue = f.records.load(ORCH).unwrap();
     let (result, _) = engine.merge(&queue, &the_worker(&f, AUTHOR));
@@ -322,7 +405,7 @@ fn checks_refuse_a_busy_or_dirty_worktree_and_record_a_clean_run() {
     std::fs::write(wt.join("b.txt"), "uncommitted\n").unwrap();
     assert!(engine.run_checks(&o, &the_worker(&f, AUTHOR)).unwrap_err().contains("uncommitted"));
     git(&wt, &["checkout", "--", "b.txt"]);
-    let (run, _) = engine.run_checks(&o, &the_worker(&f, AUTHOR)).unwrap();
+    let Checked::Recorded(run, _) = engine.run_checks(&o, &the_worker(&f, AUTHOR)).unwrap() else { panic!("not recorded") };
     assert!(run.passed);
     let head = git(&wt, &["rev-parse", "HEAD"]);
     assert!(engine.work.read(AUTHOR).unwrap().checks_passed(&head));
@@ -337,8 +420,8 @@ fn checks_that_change_the_worktree_are_not_recorded() {
     let mut o = f.records.load(ORCH).unwrap();
     o.check_commands.insert("p".into(), "echo changed > b.txt".into());
     engine.work.update(AUTHOR, |s| s.checks = None).unwrap();
-    let err = engine.run_checks(&o, &the_worker(&f, AUTHOR)).unwrap_err();
-    assert!(err.contains("changed while the checks ran"), "{}", err);
+    let Checked::NotRecorded(why) = engine.run_checks(&o, &the_worker(&f, AUTHOR)).unwrap() else { panic!("recorded") };
+    assert!(why.contains("changed while the checks ran"), "{}", why);
     assert!(engine.work.read(AUTHOR).unwrap().checks.is_none());
 }
 

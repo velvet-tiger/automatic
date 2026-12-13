@@ -154,6 +154,20 @@ impl Repo {
         check_git_merge_tree(self.install.version, PURPOSE)?;
         let (target, branch) = (branch_ref(target)?, branch_ref(branch)?);
         let output = self.run_merging(&["merge-tree", "--write-tree", "--name-only", "--no-messages", &target, &branch], "merge-tree")?;
+        self.conflict_files(output)
+    }
+
+    /// The files merging `commit` (a full hash) into `target` would
+    /// conflict in. Empty when it merges cleanly. Touches no checkout.
+    pub fn conflicts_with_commit(&self, target: &str, commit: &str) -> Result<Vec<String>, String> {
+        check_commit(commit)?;
+        check_git_merge_tree(self.install.version, PURPOSE)?;
+        let target = branch_ref(target)?;
+        let output = self.run_merging(&["merge-tree", "--write-tree", "--name-only", "--no-messages", &target, commit], "merge-tree")?;
+        self.conflict_files(output)
+    }
+
+    fn conflict_files(&self, output: Output) -> Result<Vec<String>, String> {
         match output.status.code() {
             Some(0) => Ok(Vec::new()),
             // The first line is the tree; the rest name the conflicted files.
@@ -319,6 +333,11 @@ pub(crate) mod tests {
         assert!(!repo.contains("main", &head).unwrap());
         // A commit that lands after the checks is not merged with them.
         commit(&wt, "late.txt", "late\n");
+        // Conflicts are worked out for the hash, not the branch's tip.
+        commit(&main, "late.txt", "main\n");
+        assert_eq!(repo.conflicts("main", "work").unwrap(), vec!["late.txt".to_string()]);
+        assert!(repo.conflicts_with_commit("main", &head).unwrap().is_empty());
+        git(&main, &["reset", "-q", "--hard", "HEAD~1"]);
         repo.merge_commit(&head, "Merge work").unwrap();
         assert!(repo.contains("main", &head).unwrap());
         assert!(!main.join("late.txt").exists(), "only the checked commit was merged");

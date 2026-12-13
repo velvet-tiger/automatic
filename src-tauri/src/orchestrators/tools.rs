@@ -34,8 +34,7 @@ use super::control::{ScopeProject, SessionControl, WorkerInfo, WorkerStart};
 use super::endpoint::Grant;
 use super::ledger::{Decision, LedgerStore, PendingAction, Stage, WorkItem};
 use super::policy::{self, Refusal, StartLoad};
-use super::checks::CheckRun;
-use super::engine::{Engine, Outcome, Refused, StageMove};
+use super::engine::{Checked, Engine, Outcome, Refused, StageMove};
 use super::record::{Orchestrator, OrchestratorStore};
 use super::repo::Repo;
 use super::work::WorkStore;
@@ -92,6 +91,7 @@ pub async fn deliver(
     ledgers: &LedgerStore,
     outcome: Outcome,
     stage_sink: &StageSink,
+    on_change: &(dyn Fn(&str) + Send + Sync),
 ) {
     for message in outcome.messages {
         let worker = control.workers().ok().and_then(|ws| ws.into_iter().find(|w| w.id == message.session_id));
@@ -131,8 +131,9 @@ pub async fn deliver(
         let held = ledgers.update(&message.orchestrator_id, |l| {
             Ok(l.upsert_approval(&key, &summary, Some(&message.text), Some(&message.session_id), &at))
         });
-        if let Err(e) = held {
-            eprintln!("[automatic] could not keep an undelivered orchestrator message: {}", e);
+        match held {
+            Ok(_) => on_change(&message.orchestrator_id),
+            Err(e) => eprintln!("[automatic] could not keep an undelivered orchestrator message: {}", e),
         }
     }
     for moved in outcome.moves {
@@ -210,7 +211,7 @@ impl Toolbox {
         on_change: Arc<dyn Fn(&str) + Send + Sync>,
         stage_sink: StageSink,
     ) -> Self {
-        let engine = Arc::new(Engine::new(Arc::clone(&control), records.clone(), ledgers.clone(), work));
+        let engine = Arc::new(Engine::new(Arc::clone(&control), records.clone(), ledgers.clone(), work, Arc::clone(&on_change)));
         Self { control, records, ledgers, clock, start_lock: tokio::sync::Mutex::new(()), on_change, engine, stage_sink }
     }
 
@@ -220,7 +221,7 @@ impl Toolbox {
     }
 
     async fn deliver(&self, outcome: Outcome) {
-        deliver(self.control.as_ref(), &self.records, &self.ledgers, outcome, &self.stage_sink).await;
+        deliver(self.control.as_ref(), &self.records, &self.ledgers, outcome, &self.stage_sink, self.on_change.as_ref()).await;
     }
 
     /// Run blocking engine work off the async runtime.
@@ -283,14 +284,18 @@ impl Toolbox {
         orchestrator: &str,
         target: &str,
         reason: &str,
-        result: Result<(CheckRun, Outcome), String>,
+        result: Result<Checked, String>,
     ) -> Result<String, String> {
         match result {
-            Ok((run, outcome)) => {
+            Ok(Checked::Recorded(run, outcome)) => {
                 self.deliver(outcome).await;
                 let verdict = if run.passed { "passed" } else { "failed" };
                 self.decide(orchestrator, "orch_run_checks", Some(target), reason, verdict, |_| {})?;
                 Ok(format!("Checks {}.\n{}", verdict, fence("check output", &run.summary)))
+            }
+            Ok(Checked::NotRecorded(why)) => {
+                self.decide(orchestrator, "orch_run_checks", Some(target), reason, &format!("ran, not recorded: {}", why), |_| {})?;
+                Err(why)
             }
             Err(e) => {
                 self.decide(orchestrator, "orch_run_checks", Some(target), reason, &format!("failed: {}", e), |_| {})?;
@@ -318,7 +323,11 @@ impl Toolbox {
         let caller = scope.orchestrator.clone();
         let action = PendingAction::RunChecks { session_id: session_id.clone() };
         let result = self.blocking(move |engine| engine.run_checks(&caller, &worker)).await?;
-        self.ledgers.update(id, |l| Ok(l.resolve_approval(key)))?;
+        // The item stays when the checks never ran (the worker was busy, or
+        // its worktree dirty), so the user can approve again later.
+        if result.is_ok() {
+            self.ledgers.update(id, |l| Ok(l.resolve_approval(key)))?;
+        }
         let text = self.record_checks(id, &session_id, "The user approved the check run", result).await?;
         Ok(format!("{} {}", describe_action(&action), text))
     }
@@ -1662,7 +1671,7 @@ pub(crate) mod tests {
             schedule_minutes: None,
             check_commands: Default::default(),
         };
-        records.save(&Orchestrator::create(ORCH, draft, "2026-12-12T00:00:00Z").unwrap()).unwrap();
+        records.insert(&Orchestrator::create(ORCH, draft, "2026-12-12T00:00:00Z").unwrap()).unwrap();
         let control = Arc::new(control);
         let clock: Clock = Arc::new(|| chrono::DateTime::parse_from_rfc3339("2026-12-12T12:00:00Z").unwrap().with_timezone(&chrono::Utc));
         let work = WorkStore::at(dir.path().join("work"));
@@ -2121,6 +2130,19 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn an_approval_stays_when_the_checks_never_ran() {
+        let f = fixture(Preset::Reviewer);
+        f.records.update(ORCH, |o| { o.check_commands.insert("p".into(), "true".into()); }).unwrap();
+        let mut busy = my_worker("w1", "p");
+        busy.activity = Some(SessionActivity::Working);
+        f.control.workers.lock().unwrap().push(busy);
+        f.toolbox.run_checks(&f.grant, ChecksParams { session_id: "w1".into(), reason: "r".into() }).await.unwrap();
+        let err = f.toolbox.approve(ORCH, "checks: w1").await.unwrap_err();
+        assert!(err.contains("mid-turn"), "{}", err);
+        assert!(f.ledgers.read(ORCH).unwrap().approvals.iter().any(|a| a.key == "checks: w1"), "the user can approve again");
+    }
+
+    #[tokio::test]
     async fn engine_messages_follow_the_senders_send_rule_and_skip_allow_all() {
         let f = fixture(Preset::Triage);
         f.control.workers.lock().unwrap().push(my_worker("w1", "p"));
@@ -2134,17 +2156,21 @@ pub(crate) mod tests {
             moves: vec![],
         };
         let sink: StageSink = Arc::new(|_| {});
-        deliver(f.control.as_ref(), &f.records, &f.ledgers, message(), &sink).await;
+        let changed = Arc::new(Mutex::new(Vec::<String>::new()));
+        let heard = Arc::clone(&changed);
+        let on_change = move |id: &str| heard.lock().unwrap().push(id.to_string());
+        deliver(f.control.as_ref(), &f.records, &f.ledgers, message(), &sink, &on_change).await;
         assert!(f.control.sent.lock().unwrap().is_empty(), "Triage may not send messages");
         assert!(f.ledgers.read(ORCH).unwrap().approvals.iter().any(|a| a.key == "message: w1"));
+        assert_eq!(*changed.lock().unwrap(), vec![ORCH.to_string()], "the open view hears the held message");
 
         f.records.update(ORCH, |o| o.policy.send_message.allow = true).unwrap();
         f.control.workers.lock().unwrap()[0].permission_mode = PermissionMode::AllowAll;
-        deliver(f.control.as_ref(), &f.records, &f.ledgers, message(), &sink).await;
+        deliver(f.control.as_ref(), &f.records, &f.ledgers, message(), &sink, &on_change).await;
         assert!(f.control.sent.lock().unwrap().is_empty(), "never into a session in Allow all");
 
         f.control.workers.lock().unwrap()[0].permission_mode = PermissionMode::Ask;
-        deliver(f.control.as_ref(), &f.records, &f.ledgers, message(), &sink).await;
+        deliver(f.control.as_ref(), &f.records, &f.ledgers, message(), &sink, &on_change).await;
         assert_eq!(f.control.sent.lock().unwrap().len(), 1);
     }
 

@@ -471,11 +471,26 @@ impl OrchestratorStore {
         Ok(self.folder(id)?.join("run"))
     }
 
+    /// Save an orchestrator that exists. Refused once it was deleted, so a
+    /// late save never brings its folder back. Callers that change a
+    /// record use [`OrchestratorStore::update`], which holds the lock.
     pub fn save(&self, orchestrator: &Orchestrator) -> Result<(), String> {
         let folder = self.folder(&orchestrator.id)?;
         let text = serde_json::to_string_pretty(orchestrator)
             .map_err(|e| format!("Could not encode the orchestrator: {}", e))?;
         write_atomic(&folder.join("orchestrator.json"), &text)
+    }
+
+    /// Save a new orchestrator, making its folder. Refused when one with
+    /// that id exists.
+    pub fn insert(&self, orchestrator: &Orchestrator) -> Result<(), String> {
+        let _held = RECORD_LOCK.lock().unwrap();
+        let folder = self.folder(&orchestrator.id)?;
+        if folder.exists() {
+            return Err(format!("An orchestrator {} already exists", orchestrator.id));
+        }
+        fs::create_dir_all(&folder).map_err(|e| format!("Could not create {}: {}", folder.display(), e))?;
+        self.save(orchestrator)
     }
 
     /// Change orchestrator `id`'s record with `change` and save it, under
@@ -557,6 +572,10 @@ impl OrchestratorStore {
     /// missing folder is not an error.
     pub fn delete(&self, id: &str) -> Result<(), String> {
         let folder = self.folder(id)?;
+        // Both locks, so no record or ledger write is half done, and the
+        // next one finds the folder gone and is refused.
+        let _record = RECORD_LOCK.lock().unwrap();
+        let _ledger = LEDGER_LOCK.lock().unwrap();
         match fs::remove_dir_all(&folder) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -565,8 +584,13 @@ impl OrchestratorStore {
     }
 }
 
-/// Held across a record's read, change and write.
+/// Held across a record's read, change and write. Taken before
+/// [`LEDGER_LOCK`] when both are held.
 static RECORD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Held across a ledger's read, change and write, by every
+/// [`super::ledger::LedgerStore`], and by a delete.
+pub(super) static LEDGER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Write `text` to `path` so only the user can read it: the folder is 0700
 /// and the file 0600 on Unix. For files that hold secrets.
@@ -604,9 +628,13 @@ pub fn write_private(path: &Path, text: &str) -> Result<(), String> {
 
 /// Write `text` to `path` through a temporary file and a rename, so a reader
 /// sees the old file or the new one, never a part.
+/// The folder must exist: a missing one is an error, never made here, so a
+/// write cannot bring back a deleted orchestrator.
 pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     let folder = path.parent().ok_or_else(|| format!("{} has no folder", path.display()))?;
-    fs::create_dir_all(folder).map_err(|e| format!("Could not create {}: {}", folder.display(), e))?;
+    if !folder.is_dir() {
+        return Err(format!("{} no longer exists", folder.display()));
+    }
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, text).map_err(|e| format!("Could not write {}: {}", tmp.display(), e))?;
     fs::rename(&tmp, path).map_err(|e| format!("Could not save {}: {}", path.display(), e))
@@ -692,13 +720,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = OrchestratorStore::at(dir.path().to_path_buf());
         let o = Orchestrator::create(ID, draft(), "t0").unwrap();
-        store.save(&o).unwrap();
+        assert!(store.save(&o).is_err(), "a save never makes a missing folder");
+        store.insert(&o).unwrap();
+        assert!(store.insert(&o).is_err(), "an id is inserted once");
         assert_eq!(store.load(ID).unwrap(), o);
         // A stray folder that is not an id is ignored.
         fs::create_dir_all(dir.path().join("not-an-id")).unwrap();
-        assert_eq!(store.list().unwrap(), vec![o]);
+        assert_eq!(store.list().unwrap(), vec![o.clone()]);
         store.delete(ID).unwrap();
         assert!(store.list().unwrap().is_empty());
+        assert!(store.update(ID, |o| o.paused = true).is_err(), "a late change is refused");
+        assert!(store.save(&o).is_err(), "and a late save brings nothing back");
+        assert!(!dir.path().join(ID).exists());
         store.delete(ID).unwrap();
     }
 

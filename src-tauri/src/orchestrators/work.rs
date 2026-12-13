@@ -232,12 +232,25 @@ impl WorkStore {
         self.read_unlocked(session_id)
     }
 
+    /// Change session `session_id`'s work state with a change that can
+    /// fail, under the lock. Nothing is saved when it fails.
+    pub fn try_update<T>(&self, session_id: &str, change: impl FnOnce(&mut WorkState) -> Result<T, String>) -> Result<T, String> {
+        let _held = self.lock.lock().unwrap();
+        let mut state = self.read_unlocked(session_id)?;
+        let result = change(&mut state)?;
+        let text = serde_json::to_string_pretty(&state).map_err(|e| format!("Could not encode the work state: {}", e))?;
+        fs::create_dir_all(&self.dir).map_err(|e| format!("Could not create {}: {}", self.dir.display(), e))?;
+        write_atomic(&self.path(session_id)?, &text)?;
+        Ok(result)
+    }
+
     /// Change session `session_id`'s work state and save it.
     pub fn update<T>(&self, session_id: &str, change: impl FnOnce(&mut WorkState) -> T) -> Result<T, String> {
         let _held = self.lock.lock().unwrap();
         let mut state = self.read_unlocked(session_id)?;
         let result = change(&mut state);
         let text = serde_json::to_string_pretty(&state).map_err(|e| format!("Could not encode the work state: {}", e))?;
+        fs::create_dir_all(&self.dir).map_err(|e| format!("Could not create {}: {}", self.dir.display(), e))?;
         write_atomic(&self.path(session_id)?, &text)?;
         Ok(result)
     }

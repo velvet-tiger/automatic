@@ -618,7 +618,7 @@ pub async fn orchestrator_create(app: AppHandle, draft: OrchestratorDraft) -> Re
     let id = uuid::Uuid::new_v4().to_string();
     let orchestrator = Orchestrator::create(&id, draft, &chrono::Utc::now().to_rfc3339())?;
     check_scope(&running, &orchestrator.scope)?;
-    running.records.save(&orchestrator)?;
+    running.records.insert(&orchestrator)?;
     Ok(orchestrator)
 }
 

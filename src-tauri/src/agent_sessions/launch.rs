@@ -353,7 +353,7 @@ mod tests {
             .unwrap();
         assert_eq!(codex.args[0], "app-server");
         assert!(!codex.args.join(" ").contains("secret-token"));
-        assert_eq!(codex.extra_env, vec![("AUTOMATIC_MCP_0".to_string(), EnvValue("secret-token".into()))]);
+        assert_eq!(codex.extra_env, vec![("AUTOMATIC_MCP_TOKEN_0".to_string(), EnvValue("secret-token".into()))]);
         assert!(!format!("{:?}", codex).contains("secret-token"), "Debug hides the token");
     }
 

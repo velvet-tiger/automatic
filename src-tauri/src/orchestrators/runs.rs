@@ -399,6 +399,15 @@ pub struct Router {
 /// Every orchestrator with the projects in its scope.
 type Snapshot = Vec<(Orchestrator, Vec<ScopeProject>)>;
 
+/// Everything a tick reads from files, read in one go off the async task.
+struct TickRead {
+    /// The beta setting, or `None` when it could not be read.
+    enabled: Option<bool>,
+    snapshot: Option<Snapshot>,
+    /// When each scheduled orchestrator's schedule last fired.
+    last_schedule: HashMap<String, Option<chrono::DateTime<chrono::Utc>>>,
+}
+
 /// Read every orchestrator and its scope. Blocks on files. An orchestrator
 /// whose scope cannot be read is logged and kept with no projects.
 fn load_snapshot(records: &OrchestratorStore, control: &dyn SessionControl) -> Result<Snapshot, String> {
@@ -633,7 +642,8 @@ impl Router {
 
     /// Rotate runs and deliver due batches, as of `now`.
     pub async fn tick(&mut self, now: Instant) {
-        if let Some(on) = (self.read_enabled)() {
+        let read = self.read_tick().await;
+        if let Some(on) = read.enabled {
             self.enabled.store(on, Ordering::SeqCst);
         }
         if !self.enabled.load(Ordering::SeqCst) {
@@ -644,7 +654,9 @@ impl Router {
             }
             return;
         }
-        self.refresh_snapshot().await;
+        if let Some(snapshot) = read.snapshot {
+            self.snapshot = Some(snapshot);
+        }
         let orchestrators: Vec<Orchestrator> = self.snapshot().into_iter().map(|(o, _)| o).collect();
         // An orchestrator that was deleted takes its run with it.
         let gone: Vec<String> = self.states.keys().filter(|id| !orchestrators.iter().any(|o| &o.id == *id)).cloned().collect();
@@ -660,7 +672,11 @@ impl Router {
             }
             self.rotate(&orchestrator.id, now);
             self.check_waiting(&orchestrator.id, now);
-            self.check_schedule(&orchestrator, now);
+            // A scheduled orchestrator whose cursor could not be read is
+            // not in the map, and waits for the next tick.
+            if let Some(last) = read.last_schedule.get(&orchestrator.id).copied() {
+                self.check_schedule(&orchestrator, last, now).await;
+            }
             let Some(state) = self.states.get(&orchestrator.id) else { continue };
             let retry_waiting = state.retry_at.is_some_and(|at| now < at);
             match wake(false, state.batch.due(now, self.config.window), state.run.as_ref(), retry_waiting) {
@@ -673,23 +689,62 @@ impl Router {
 
     /// Add one schedule event when the schedule is due, and move the
     /// ledger's schedule cursor to now.
-    fn check_schedule(&mut self, orchestrator: &Orchestrator, now: Instant) {
+    /// Read the beta setting, the orchestrators with their scopes, and the
+    /// schedule cursors, off the async task.
+    async fn read_tick(&self) -> TickRead {
+        let records = self.records.clone();
+        let ledgers = self.ledgers.clone();
+        let control = Arc::clone(&self.control);
+        let read_enabled = Arc::clone(&self.read_enabled);
+        let read = tokio::task::spawn_blocking(move || {
+            let enabled = read_enabled();
+            let snapshot = load_snapshot(&records, control.as_ref())
+                .map_err(|e| eprintln!("[automatic] could not read the orchestrators: {}", e))
+                .ok();
+            let mut last_schedule = HashMap::new();
+            for (orchestrator, _) in snapshot.iter().flatten().filter(|(o, _)| o.schedule_minutes.is_some()) {
+                match ledgers.read(&orchestrator.id) {
+                    Ok(ledger) => {
+                        let last = ledger.cursors.last_schedule_at.as_deref().and_then(super::ledger::parse_time);
+                        last_schedule.insert(orchestrator.id.clone(), last);
+                    }
+                    Err(e) => eprintln!("[automatic] could not read the ledger of orchestrator {}: {}", orchestrator.id, e),
+                }
+            }
+            TickRead { enabled, snapshot, last_schedule }
+        })
+        .await;
+        read.unwrap_or_else(|e| {
+            eprintln!("[automatic] the orchestrator tick could not read its files: {}", e);
+            TickRead { enabled: None, snapshot: None, last_schedule: HashMap::new() }
+        })
+    }
+
+    /// Add one schedule event when the schedule is due after `last`, and
+    /// move the ledger's schedule cursor to now, off the async task. An
+    /// orchestrator whose cursor could not be read is skipped this tick.
+    async fn check_schedule(&mut self, orchestrator: &Orchestrator, last: Option<chrono::DateTime<chrono::Utc>>, now: Instant) {
         if orchestrator.schedule_minutes.is_none() {
             return;
         }
         let wall = (self.clock)();
-        let last = match self.ledgers.read(&orchestrator.id) {
-            Ok(ledger) => ledger.cursors.last_schedule_at.as_deref().and_then(super::ledger::parse_time),
-            Err(e) => return eprintln!("[automatic] could not read the ledger of orchestrator {}: {}", orchestrator.id, e),
-        };
         if !schedule_due(orchestrator.schedule_minutes, last, wall) {
             return;
         }
         let at = wall.to_rfc3339();
-        if let Err(e) = self.ledgers.update(&orchestrator.id, |l| {
-            l.cursors.last_schedule_at = Some(at.clone());
-            Ok(())
-        }) {
+        let ledgers = self.ledgers.clone();
+        let id = orchestrator.id.clone();
+        let cursor = at.clone();
+        let written = tokio::task::spawn_blocking(move || {
+            ledgers.update(&id, |l| {
+                l.cursors.last_schedule_at = Some(cursor);
+                Ok(())
+            })
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+        if let Err(e) = written {
             // Without the cursor the schedule would fire on every tick.
             return eprintln!("[automatic] could not update the schedule of orchestrator {}: {}", orchestrator.id, e);
         }
@@ -1036,6 +1091,16 @@ mod tests {
             f.ledgers.read(ORCH).unwrap().cursors.last_schedule_at.as_deref(),
             Some("2026-12-12T17:10:00+00:00")
         );
+    }
+
+    #[tokio::test]
+    async fn a_schedule_whose_cursor_cannot_be_read_waits() {
+        let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+        f.records.update(ORCH, |o| o.schedule_minutes = Some(30)).unwrap();
+        std::fs::write(f._dir.path().join(ORCH).join("ledger.json"), "not json").unwrap();
+        let (mut router, _) = router(&f);
+        router.tick(Instant::now()).await;
+        assert!(f.control.runs.lock().unwrap().is_empty(), "no schedule event fires on every tick");
     }
 
     #[tokio::test]

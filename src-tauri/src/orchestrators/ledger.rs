@@ -11,7 +11,6 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -377,17 +376,16 @@ pub fn parse_time(text: &str) -> Option<chrono::DateTime<chrono::Utc>> {
 #[derive(Debug, Clone)]
 pub struct LedgerStore {
     records: OrchestratorStore,
-    lock: Arc<Mutex<()>>,
 }
 
 impl LedgerStore {
     pub fn new(records: OrchestratorStore) -> Self {
-        Self { records, lock: Arc::new(Mutex::new(())) }
+        Self { records }
     }
 
     /// Orchestrator `id`'s ledger. A missing file is an empty ledger.
     pub fn read(&self, id: &str) -> Result<Ledger, String> {
-        let _held = self.lock.lock().unwrap();
+        let _held = super::record::LEDGER_LOCK.lock().unwrap();
         self.read_unlocked(id)
     }
 
@@ -404,7 +402,7 @@ impl LedgerStore {
     /// what `change` returned. Nothing is saved when it fails, or when the
     /// orchestrator was deleted: a late write must not bring its folder back.
     pub fn update<T>(&self, id: &str, change: impl FnOnce(&mut Ledger) -> Result<T, String>) -> Result<T, String> {
-        let _held = self.lock.lock().unwrap();
+        let _held = super::record::LEDGER_LOCK.lock().unwrap();
         if !self.records.exists(id) {
             return Err(format!("The orchestrator {} no longer exists", id));
         }
@@ -532,7 +530,7 @@ mod tests {
             schedule_minutes: None,
             check_commands: Default::default(),
         };
-        records.save(&Orchestrator::create(ID, draft, "t").unwrap()).unwrap();
+        records.insert(&Orchestrator::create(ID, draft, "t").unwrap()).unwrap();
     }
 
     #[test]
