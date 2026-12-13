@@ -243,6 +243,30 @@ describe("ContextRail", () => {
     expect(chip("memory")).not.toBeNull();
   });
 
+  it("hides chip labels by default and shows them from the more menu", async () => {
+    await renderRail();
+    const memory = chip("memory")!;
+    // The label stays as screen-reader text and a tooltip, so the chip keeps its name.
+    expect(within(memory).getByText("Memory")).toHaveClass("sr-only");
+    expect(memory).toHaveAttribute("title", "Memory");
+    expect(chip("loadout")).toHaveAccessibleName("Loadout");
+
+    fireEvent.click(screen.getByRole("button", { name: "Rail chips" }));
+    const labels = within(screen.getByRole("dialog", { name: "Rail chips" })).getByRole("checkbox", { name: "Show labels" });
+    expect(labels).not.toBeChecked();
+    fireEvent.click(labels);
+
+    expect(within(chip("memory")!).getByText("Memory")).not.toHaveClass("sr-only");
+    expect(chip("memory")).not.toHaveAttribute("title");
+    expect(localStorage.getItem("automatic.agentSessions.rail.showLabels")).toBe("true");
+  });
+
+  it("shows chip labels when the user turned them on before", async () => {
+    localStorage.setItem("automatic.agentSessions.rail.showLabels", "true");
+    await renderRail();
+    expect(within(chip("contexts")!).getByText("Contexts")).not.toHaveClass("sr-only");
+  });
+
   it("moves chips that do not fit into the more menu", async () => {
     // Chips are 100px, the "⋯ N more" button 40px, in a 260px row:
     // two chips fit (40 + 2 × 104 = 248).
