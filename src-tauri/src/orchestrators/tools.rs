@@ -1493,7 +1493,7 @@ pub struct StartSessionParams {
     /// your prompt goes in as context. It records the verdict.
     #[serde(default)]
     pub reviews: Option<String>,
-    /// Why, for the decision log.
+    /// Why, in one line, for the decision log.
     pub reason: String,
 }
 
@@ -1508,21 +1508,21 @@ pub struct DiffParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ChecksParams {
     pub session_id: String,
-    /// Why, for the decision log.
+    /// Why, in one line, for the decision log.
     pub reason: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct MergeParams {
     pub session_id: String,
-    /// Why, for the decision log.
+    /// Why, in one line, for the decision log.
     pub reason: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct StateParams {
     pub session_id: String,
-    /// Why, for the decision log.
+    /// Why, in one line, for the decision log.
     pub reason: String,
 }
 
@@ -1532,7 +1532,7 @@ pub struct SendParams {
     pub text: String,
     /// A unique id for this message. A repeat with the same id sends nothing.
     pub client_id: String,
-    /// Why, for the decision log.
+    /// Why, in one line, for the decision log.
     pub reason: String,
 }
 
@@ -1543,7 +1543,7 @@ pub struct MessageParams {
     pub text: String,
     /// A unique id for this message. A repeat with the same id sends nothing.
     pub client_id: String,
-    /// Why, for the decision log.
+    /// Why, in one line, for the decision log.
     pub reason: String,
 }
 
@@ -1554,7 +1554,7 @@ pub struct AnswerParams {
     pub request_id: String,
     /// The answers by question id: the chosen option labels or typed text.
     pub answers: HashMap<String, Vec<String>>,
-    /// Why, for the decision log.
+    /// Why, in one line, for the decision log.
     pub reason: String,
 }
 
@@ -1568,7 +1568,7 @@ pub struct NoteParams {
     /// A note the user wrote cannot be removed.
     #[serde(default)]
     pub text: Option<String>,
-    /// Why, for the decision log.
+    /// Why, in one line, for the decision log.
     pub reason: String,
 }
 
@@ -1587,7 +1587,7 @@ pub struct EscalateParams {
     /// Leave out for open questions.
     #[serde(default)]
     pub options: Vec<String>,
-    /// Why, for the decision log.
+    /// Why, in one line, for the decision log.
     pub reason: String,
 }
 
@@ -1595,7 +1595,7 @@ pub struct EscalateParams {
 pub struct ResolveParams {
     /// The subject the item was escalated with.
     pub subject: String,
-    /// Why, for the decision log.
+    /// Why, in one line, for the decision log.
     pub reason: String,
 }
 

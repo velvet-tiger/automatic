@@ -180,6 +180,24 @@ describe("groupRuns and user edits", () => {
     expect(between.end).toBe("2026-12-13T04:01:00Z");
     expect(between.summary.actions).toBe(2);
   });
+
+  it("starts a new between-runs group when a run action comes between two edits", () => {
+    const groups = groupRuns(
+      [
+        d("04:00", "run", "started a run", "run-1"),
+        d("04:01", "user_note", "noted", "a"),
+        d("04:02", "orch_start_session", "started", "s2"),
+        d("04:09", "user_note", "noted", "b"),
+      ],
+      true,
+    );
+    const between = groups.filter((g) => g.runId === null);
+    expect(between.map((g) => g.entries.map((e) => e.target))).toEqual([["b"], ["a"]]);
+    expect(between.map((g) => g.end)).toEqual(["2026-12-13T04:09:00Z", "2026-12-13T04:01:00Z"]);
+    const run = groups.find((g) => g.runId === "run-1");
+    expect(run?.live).toBe(true);
+    expect(run?.summary.actions).toBe(1);
+  });
 });
 
 describe("targetLabel", () => {

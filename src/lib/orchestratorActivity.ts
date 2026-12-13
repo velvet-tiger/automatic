@@ -272,11 +272,14 @@ export function groupRuns(decisions: Decision[], runLive: boolean): RunGroup[] {
     current.entries.push(d);
     if (current.runId === null) current.end = d.at;
   };
-  // Joins the group before it when that is also a group of user edits, so
-  // consecutive edits share one "Between runs" group. Otherwise starts one.
+  // Joins the group before it only when the previous decision was also a
+  // user edit, so back-to-back edits share one "Between runs" group. A run
+  // action logged in between lands in the open run's group, so the next edit
+  // starts a new group and keeps the groups in time order.
+  let previousWasUserEdit = false;
   const addUserEdit = (d: Decision) => {
     const last = groups[groups.length - 1];
-    if (last !== undefined && last.standalone) {
+    if (previousWasUserEdit && last !== undefined && last.standalone) {
       last.entries.push(d);
       last.end = d.at;
       return;
@@ -284,7 +287,8 @@ export function groupRuns(decisions: Decision[], runLive: boolean): RunGroup[] {
     groups.push({ runId: null, start: d.at, end: d.at, closed: true, standalone: true, entries: [d] });
   };
   for (const d of decisions) {
-    if (d.tool === "user_note") {
+    const isUserEdit = d.tool === "user_note";
+    if (isUserEdit) {
       addUserEdit(d);
     } else if (isRunStart(d)) {
       close(null);
@@ -308,6 +312,7 @@ export function groupRuns(decisions: Decision[], runLive: boolean): RunGroup[] {
     } else {
       add(d);
     }
+    previousWasUserEdit = isUserEdit;
   }
   // Only the newest run can be live. User-edit groups are skipped, so an open run stays live after one.
   const newestRun = [...groups].reverse().find((g) => !g.standalone);
