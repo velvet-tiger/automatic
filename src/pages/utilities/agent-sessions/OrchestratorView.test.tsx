@@ -157,6 +157,41 @@ describe("OrchestratorView", () => {
   });
 });
 
+describe("OrchestratorView pause and resume", () => {
+  it("disables Pause while the pause is in flight, so Resume cannot be clicked before it ends", async () => {
+    let finish: (value: unknown) => void = () => {};
+    const pause = vi.fn(() => new Promise((resolve) => (finish = resolve)));
+    const resume = vi.fn();
+    mockInvoke({ orchestrator_ledger: ledger, orchestrator_pause: pause, orchestrator_resume: resume });
+    const { rerender } = render(<OrchestratorView id="o1" runPanel={() => null} />);
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    const pausing = screen.getByRole("button", { name: "Pausing…" }) as HTMLButtonElement;
+    expect(pausing.disabled).toBe(true);
+    // The record turns paused before the call ends; the button still waits.
+    orchestrators = [{ ...summary("o1", "Dispatcher"), paused: true }, summary("o2", "Merge queue")];
+    rerender(<OrchestratorView id="o1" runPanel={() => null} />);
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Pausing…" }));
+    expect(resume).not.toHaveBeenCalled();
+
+    finish(summary("o1", "Dispatcher"));
+    const again = await screen.findByRole("button", { name: "Resume" });
+    expect((again as HTMLButtonElement).disabled).toBe(false);
+    expect(pause).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows Resuming… while a resume is in flight", async () => {
+    let finish: (value: unknown) => void = () => {};
+    orchestrators = [{ ...summary("o1", "Dispatcher"), paused: true }];
+    mockInvoke({ orchestrator_ledger: ledger, orchestrator_resume: () => new Promise((resolve) => (finish = resolve)) });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    expect((screen.getByRole("button", { name: "Resuming…" }) as HTMLButtonElement).disabled).toBe(true);
+    finish(summary("o1", "Dispatcher"));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Resuming…" })).toBeNull());
+  });
+});
+
 describe("OrchestratorView conversation", () => {
   it("keeps the run's chat and its draft while another tab is open", async () => {
     mockInvoke({ orchestrator_ledger: ledger });

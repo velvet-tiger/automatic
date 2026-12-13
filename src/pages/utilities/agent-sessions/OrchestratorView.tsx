@@ -66,6 +66,10 @@ export default function OrchestratorView({
   // box and a live run, and across ledger reads.
   const [sentAnswers, setSentAnswers] = useState<Record<string, string>>({});
   const [tab, setTab] = useState<OrchestratorTab>("conversation");
+  // A pause or resume in flight. Its button stays disabled until the call
+  // ends, so a second click cannot start a resume while the pause is still
+  // holding workers.
+  const [switching, setSwitching] = useState<"pausing" | "resuming" | null>(null);
 
   const refreshLedger = useCallback(async () => {
     try {
@@ -109,7 +113,7 @@ export default function OrchestratorView({
     );
   }
 
-  const act = (action: () => Promise<unknown>) => {
+  const act = (action: () => Promise<unknown>, done?: () => void) => {
     setError(null);
     setNotice(null);
     action()
@@ -118,7 +122,16 @@ export default function OrchestratorView({
       })
       .then(() => refreshOrchestrators())
       .then(() => refreshLedger())
-      .catch((e: unknown) => setError(plainText(String(e))));
+      .catch((e: unknown) => setError(plainText(String(e))))
+      .finally(() => done?.());
+  };
+
+  const pauseOrResume = (pausing: boolean) => {
+    setSwitching(pausing ? "pausing" : "resuming");
+    act(
+      () => (pausing ? pauseOrchestrator(id) : resumeOrchestrator(id)),
+      () => setSwitching(null),
+    );
   };
 
   if (editing) {
@@ -159,12 +172,16 @@ export default function OrchestratorView({
             {orchestrator.scopeName} · {orchestratorSummaryLine(orchestrator)}
           </p>
         </div>
-        {orchestrator.paused ? (
-          <HeaderButton label="Resume" onClick={() => act(() => resumeOrchestrator(id))}>
+        {switching !== null ? (
+          <HeaderButton label={switching === "pausing" ? "Pausing…" : "Resuming…"} disabled onClick={() => {}}>
+            {switching === "pausing" ? <Pause size={13} /> : <Play size={13} />}
+          </HeaderButton>
+        ) : orchestrator.paused ? (
+          <HeaderButton label="Resume" onClick={() => pauseOrResume(false)}>
             <Play size={13} />
           </HeaderButton>
         ) : (
-          <HeaderButton label="Pause" onClick={() => act(() => pauseOrchestrator(id))}>
+          <HeaderButton label="Pause" onClick={() => pauseOrResume(true)}>
             <Pause size={13} />
           </HeaderButton>
         )}
@@ -347,9 +364,10 @@ function LedgerStatus({ error }: { error: string | null }) {
   );
 }
 
-function HeaderButton({ label, danger = false, onClick, children }: {
+function HeaderButton({ label, danger = false, disabled = false, onClick, children }: {
   label: string;
   danger?: boolean;
+  disabled?: boolean;
   onClick: () => void;
   children: ReactNode;
 }) {
@@ -357,9 +375,10 @@ function HeaderButton({ label, danger = false, onClick, children }: {
     <button
       type="button"
       onClick={onClick}
+      disabled={disabled}
       aria-label={label}
       title={label}
-      className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[12px] text-text-muted hover:bg-bg-sidebar transition-colors ${
+      className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[12px] text-text-muted hover:bg-bg-sidebar transition-colors disabled:opacity-60 disabled:cursor-default disabled:hover:bg-transparent ${
         danger ? "hover:text-danger" : "hover:text-text-base"
       }`}
     >
