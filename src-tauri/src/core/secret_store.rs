@@ -38,6 +38,24 @@
 //! on reboot. A read that finds nothing in the Secret Service looks there and
 //! moves what it finds to the Secret Service. A store or a delete removes the
 //! kernel keyring copy, so an old value cannot come back.
+//!
+//! # Storage names
+//!
+//! Secrets written by keyring 3.6 must stay readable, and a build still on
+//! keyring 3 must read what this one writes. keyring 4 split each OS store
+//! into its own crate, and two of them changed their default names, so each
+//! store is set up here to use keyring 3's names:
+//!
+//! | Store | Name of the item | keyring 4 default |
+//! |---|---|---|
+//! | macOS Keychain | generic password, service + account, login keychain | same |
+//! | Windows Credential Manager | target `{account}.{service}` | same with `Store::new()` |
+//! | Secret Service | `service`, `username`, `target` = `default`, default collection | no `target`: set here |
+//! | Kernel keyring (read only) | `keyring-rs:{account}@{service}` | `keyring:` prefix: set here |
+//!
+//! The `keyring` crate's own `v1` feature cannot do this. On Linux it gives
+//! no kernel keyring store, so the migration below could not run, and it
+//! uses a different Secret Service client.
 
 /// Store `secret` under `account`, replacing any value already there.
 pub fn store_secret(account: &str, secret: &str) -> Result<(), String> {
@@ -187,10 +205,12 @@ fn missing_secret(account: &str) -> String {
 /// Only `NoEntry` means nothing is stored. A denied prompt, a locked keychain
 /// or an unreachable backend leaves the stored value in place, so those stay
 /// errors.
-fn absent_entry_as_none(read: Result<String, keyring::Error>) -> Result<Option<String>, String> {
+fn absent_entry_as_none(
+    read: Result<String, keyring_core::Error>,
+) -> Result<Option<String>, String> {
     match read {
         Ok(secret) => Ok(Some(secret)),
-        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(keyring_core::Error::NoEntry) => Ok(None),
         Err(e) => Err(keychain_error(e)),
     }
 }
@@ -200,11 +220,11 @@ fn absent_entry_as_none(read: Result<String, keyring::Error>) -> Result<Option<S
 /// On Linux a failure to reach or open the store names the Secret Service.
 /// The D-Bus text alone ("Unable to autolaunch a dbus-daemon") does not tell
 /// a user what is missing.
-fn keychain_error(error: keyring::Error) -> String {
+fn keychain_error(error: keyring_core::Error) -> String {
     #[cfg(target_os = "linux")]
     if matches!(
         error,
-        keyring::Error::NoStorageAccess(_) | keyring::Error::PlatformFailure(_)
+        keyring_core::Error::NoStorageAccess(_) | keyring_core::Error::PlatformFailure(_)
     ) {
         return secret_service_unavailable(&error.to_string());
     }
@@ -259,6 +279,28 @@ fn stored_or_legacy(
     Ok(Some(secret))
 }
 
+/// The kernel keyring description keyring 3 gave a key. The keyring 4 store's
+/// default is `keyring:{user}@{service}`, which would find none of the keys
+/// older builds left.
+#[cfg(any(test, target_os = "linux"))]
+fn legacy_key_description(service: &str, account: &str) -> String {
+    format!("keyring-rs:{}@{}", account, service)
+}
+
+/// Whether a kernel keyring error means "no key this process can use".
+///
+/// A missing, revoked or expired key is `NoEntry`. A key this process may not
+/// read is `NoStorageAccess`: keyring 3 reported that as `NoEntry` too, and
+/// keyring 4 does not. None of them can be read or moved, so the legacy store
+/// counts them all as absent, as it did with keyring 3.
+#[cfg(any(test, target_os = "linux"))]
+fn legacy_key_unreadable(error: &keyring_core::Error) -> bool {
+    matches!(
+        error,
+        keyring_core::Error::NoEntry | keyring_core::Error::NoStorageAccess(_)
+    )
+}
+
 /// Finish a delete that covers both Linux stores. `stored` is the result of
 /// the Secret Service delete, and `delete_legacy` removes the kernel keyring
 /// copy and reports whether there was one.
@@ -271,12 +313,12 @@ fn stored_or_legacy(
 /// was stored and is now gone.
 #[cfg(any(test, target_os = "linux"))]
 fn deleted_from_either(
-    stored: Result<(), keyring::Error>,
+    stored: Result<(), keyring_core::Error>,
     delete_legacy: impl FnOnce() -> Result<bool, String>,
 ) -> Result<(), String> {
     let stored_removed = match stored {
         Ok(()) => true,
-        Err(keyring::Error::NoEntry) => false,
+        Err(keyring_core::Error::NoEntry) => false,
         Err(e) => return Err(keychain_error(e)),
     };
     let legacy_removed = delete_legacy().map_err(|e| {
@@ -288,7 +330,7 @@ fn deleted_from_either(
     if stored_removed || legacy_removed {
         Ok(())
     } else {
-        Err(keychain_error(keyring::Error::NoEntry))
+        Err(keychain_error(keyring_core::Error::NoEntry))
     }
 }
 
@@ -381,7 +423,8 @@ fn dev_secrets_path() -> Result<std::path::PathBuf, String> {
 
 #[cfg(not(test))]
 mod system {
-    use keyring::Entry;
+    use keyring_core::api::CredentialStoreApi;
+    use keyring_core::Entry;
 
     use super::keychain_error;
 
@@ -392,9 +435,51 @@ mod system {
     #[cfg(not(debug_assertions))]
     const KEYCHAIN_SERVICE: &str = "automatic_desktop";
 
+    /// The entry for `account` in this OS's store.
+    ///
+    /// Each store names items exactly as keyring 3.6 did. Secrets older
+    /// builds stored stay readable, and a build still on keyring 3 (such as
+    /// an older CLI) can read what this one writes:
+    ///
+    /// - macOS: a generic password in the login keychain, found by service
+    ///   and account.
+    /// - Windows: a generic credential whose target is `{account}.{service}`.
+    /// - Linux: a Secret Service item in the default collection, found by the
+    ///   attributes `service`, `username` and `target` = `default`.
+    ///
+    /// A store is built for each call. On Linux that opens a Secret Service
+    /// connection per call, as keyring 3 did, so a provider that restarted
+    /// is reached again by the next call.
     fn entry(account: &str) -> Result<Entry, String> {
-        Entry::new(KEYCHAIN_SERVICE, account).map_err(keychain_error)
+        build_entry(account).map_err(keychain_error)
     }
+
+    #[cfg(target_os = "macos")]
+    fn build_entry(account: &str) -> keyring_core::Result<Entry> {
+        apple_native_keyring_store::keychain::Store::new()?.build(KEYCHAIN_SERVICE, account, None)
+    }
+
+    #[cfg(windows)]
+    fn build_entry(account: &str) -> keyring_core::Result<Entry> {
+        // `Store::new()` is the target naming keyring 3 used. The configured
+        // constructor defaults to a different prefix and divider.
+        windows_native_keyring_store::Store::new()?.build(KEYCHAIN_SERVICE, account, None)
+    }
+
+    /// Without `target`, the store searches on service and user alone, and
+    /// the items it creates lack the `target` attribute keyring 3 searches on.
+    #[cfg(target_os = "linux")]
+    fn build_entry(account: &str) -> keyring_core::Result<Entry> {
+        let modifiers = std::collections::HashMap::from([("target", "default")]);
+        dbus_secret_service_keyring_store::Store::new()?.build(
+            KEYCHAIN_SERVICE,
+            account,
+            Some(&modifiers),
+        )
+    }
+
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+    compile_error!("Automatic stores secrets only on macOS, Windows and Linux");
 
     #[cfg(not(target_os = "linux"))]
     pub(super) fn store(account: &str, secret: &str) -> Result<(), String> {
@@ -418,7 +503,7 @@ mod system {
 
     #[cfg(target_os = "linux")]
     pub(super) fn load(account: &str) -> Result<String, String> {
-        load_if_present(account)?.ok_or_else(|| keyring::Error::NoEntry.to_string())
+        load_if_present(account)?.ok_or_else(|| keyring_core::Error::NoEntry.to_string())
     }
 
     #[cfg(target_os = "linux")]
@@ -485,23 +570,23 @@ mod system {
     #[cfg(target_os = "linux")]
     fn check_default_keyring_unlocked(policy: super::UnlockPrompt) -> Result<(), String> {
         use dbus_secret_service::{EncryptionType, SecretService};
-        use keyring::secret_service::{decode_error, get_collection};
-        use keyring::Error;
+        use dbus_secret_service_keyring_store::errors::decode_error;
+        use keyring_core::Error;
 
         // No secret crosses this session, so it needs no encryption. The
-        // timeout bounds the unlock prompt that `get_collection` may raise.
+        // timeout bounds the unlock prompt that `default_collection` may raise.
         // Without it the call waits for an answer for as long as a year.
         let service = SecretService::connect_with_max_prompt_timeout(
             EncryptionType::Plain,
             super::prompt_timeout_secs(policy),
         )
         .map_err(|e| keychain_error(decode_error(e)))?;
-        // `get_collection` requests the unlock. The check below reads the
+        // `default_collection` requests the unlock. The check below reads the
         // result, because a provider may accept the request and stay locked.
         // A prompt that was dismissed, timed out or never shown comes back
         // as `Prompt`, and a keyring that stayed locked as `Locked`. Other
         // failures, such as no default keyring, keep their own message.
-        let collection = match get_collection(&service, "default") {
+        let collection = match default_collection(&service) {
             Ok(collection) => collection,
             Err(Error::NoStorageAccess(inner))
                 if matches!(
@@ -524,33 +609,55 @@ mod system {
         }
     }
 
+    /// The default collection, after asking the provider to unlock it when it
+    /// is locked. keyring 3 exported this as `get_collection(ss, "default")`.
+    /// The keyring 4 store keeps it private.
+    #[cfg(target_os = "linux")]
+    fn default_collection(
+        service: &dbus_secret_service::SecretService,
+    ) -> Result<dbus_secret_service::Collection<'_>, keyring_core::Error> {
+        use dbus_secret_service_keyring_store::errors::decode_error;
+
+        let collection = service.get_default_collection().map_err(decode_error)?;
+        if collection.is_locked().map_err(decode_error)? {
+            collection.unlock().map_err(decode_error)?;
+        }
+        Ok(collection)
+    }
+
     /// The store builds used before the Secret Service. Nothing is written
     /// here any more. It is read so that a user who updates keeps the secrets
     /// stored since their last reboot, and each secret is removed from it
     /// once the Secret Service holds it.
     #[cfg(target_os = "linux")]
     mod kernel_keyring {
-        use keyring::keyutils::KeyutilsCredential;
-        use keyring::{Entry, Error};
+        use keyring_core::api::CredentialStoreApi;
+        use keyring_core::Entry;
+        use linux_keyutils_keyring_store::Store;
+
+        use super::super::{legacy_key_description, legacy_key_unreadable};
 
         /// `None` when the kernel keyring cannot be opened at all, as in a
         /// container whose seccomp profile blocks `keyctl`. No build could
         /// have stored a secret there, so there is nothing to carry over.
+        ///
         fn entry(account: &str) -> Option<Entry> {
-            KeyutilsCredential::new_with_target(None, super::KEYCHAIN_SERVICE, account)
+            let description = legacy_key_description(super::KEYCHAIN_SERVICE, account);
+            let modifiers =
+                std::collections::HashMap::from([("description", description.as_str())]);
+            Store::new()
+                .ok()?
+                .build(super::KEYCHAIN_SERVICE, account, Some(&modifiers))
                 .ok()
-                .map(|credential| Entry::new_with_credential(Box::new(credential)))
         }
 
-        /// The `keyring` crate reports a denied, revoked or expired key as
-        /// `NoEntry`. Such a key cannot be read, so it counts as absent.
         pub(super) fn load(account: &str) -> Result<Option<String>, String> {
             let Some(entry) = entry(account) else {
                 return Ok(None);
             };
             match entry.get_password() {
                 Ok(secret) => Ok(Some(secret)),
-                Err(Error::NoEntry) => Ok(None),
+                Err(e) if legacy_key_unreadable(&e) => Ok(None),
                 Err(e) => Err(format!("failed to read the kernel keyring: {}", e)),
             }
         }
@@ -562,7 +669,7 @@ mod system {
             };
             match entry.delete_credential() {
                 Ok(()) => Ok(true),
-                Err(Error::NoEntry) => Ok(false),
+                Err(e) if legacy_key_unreadable(&e) => Ok(false),
                 Err(e) => Err(format!("failed to delete the kernel keyring copy: {}", e)),
             }
         }
@@ -841,18 +948,18 @@ mod tests {
             absent_entry_as_none(Ok("value".to_string())),
             Ok(Some("value".to_string()))
         );
-        assert_eq!(absent_entry_as_none(Err(keyring::Error::NoEntry)), Ok(None));
+        assert_eq!(absent_entry_as_none(Err(keyring_core::Error::NoEntry)), Ok(None));
     }
 
     #[test]
     fn a_failed_keychain_read_is_an_error() {
-        let denied = keyring::Error::PlatformFailure("user denied access".into());
+        let denied = keyring_core::Error::PlatformFailure("user denied access".into());
         assert!(absent_entry_as_none(Err(denied)).is_err());
 
-        let locked = keyring::Error::NoStorageAccess("keychain is locked".into());
+        let locked = keyring_core::Error::NoStorageAccess("keychain is locked".into());
         assert!(absent_entry_as_none(Err(locked)).is_err());
 
-        let not_text = keyring::Error::BadEncoding(vec![0xff]);
+        let not_text = keyring_core::Error::BadEncoding(vec![0xff]);
         assert!(absent_entry_as_none(Err(not_text)).is_err());
     }
 
@@ -1042,7 +1149,7 @@ mod tests {
     /// Run `deleted_from_either` and return whether it tried the legacy
     /// delete.
     fn delete_from_both(
-        stored: Result<(), keyring::Error>,
+        stored: Result<(), keyring_core::Error>,
         legacy: Result<bool, String>,
     ) -> (Result<(), String>, bool) {
         let mut legacy_was_tried = false;
@@ -1055,13 +1162,13 @@ mod tests {
 
     #[test]
     fn deleting_only_the_legacy_copy_is_a_successful_delete() {
-        let (deleted, _) = delete_from_both(Err(keyring::Error::NoEntry), Ok(true));
+        let (deleted, _) = delete_from_both(Err(keyring_core::Error::NoEntry), Ok(true));
         assert_eq!(deleted, Ok(()));
     }
 
     #[test]
     fn deleting_nothing_is_an_error() {
-        let (deleted, legacy_was_tried) = delete_from_both(Err(keyring::Error::NoEntry), Ok(false));
+        let (deleted, legacy_was_tried) = delete_from_both(Err(keyring_core::Error::NoEntry), Ok(false));
         assert!(deleted.is_err());
         assert!(legacy_was_tried);
     }
@@ -1076,7 +1183,7 @@ mod tests {
     fn a_failed_delete_leaves_the_legacy_copy_alone() {
         // With no usable Secret Service, the kernel keyring copy may be the
         // only one left to migrate later.
-        let locked = keyring::Error::NoStorageAccess("keyring is locked".into());
+        let locked = keyring_core::Error::NoStorageAccess("keyring is locked".into());
         let (deleted, legacy_was_tried) = delete_from_both(Err(locked), Ok(true));
         assert!(deleted.is_err());
         assert!(!legacy_was_tried);
@@ -1100,28 +1207,38 @@ mod tests {
 
     // ── Linux store selection and error text ─────────────────────────────────
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn the_default_linux_store_keeps_secrets_across_a_reboot() {
-        // The kernel keyring store reports `UntilReboot`. A change to the
-        // `keyring` features that brought it back as the default fails here.
-        let persistence = keyring::default::default_credential_builder().persistence();
-        assert!(matches!(
-            persistence,
-            keyring::credential::CredentialPersistence::UntilDelete
-        ));
+    fn legacy_keys_are_found_under_the_keyring_3_description() {
+        // Older builds left keys under this name. Any other name and their
+        // secrets never move to the Secret Service.
+        assert_eq!(
+            legacy_key_description("automatic_desktop", "env-key"),
+            "keyring-rs:env-key@automatic_desktop"
+        );
+    }
+
+    #[test]
+    fn a_kernel_keyring_key_that_cannot_be_read_counts_as_absent() {
+        // keyring 3 reported a denied key as `NoEntry`; keyring 4 reports
+        // `NoStorageAccess`. Either way the key cannot be moved.
+        assert!(legacy_key_unreadable(&keyring_core::Error::NoEntry));
+        let denied = keyring_core::Error::NoStorageAccess("Permission denied".into());
+        assert!(legacy_key_unreadable(&denied));
+
+        let failed = keyring_core::Error::PlatformFailure("keyctl failed".into());
+        assert!(!legacy_key_unreadable(&failed));
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn a_linux_store_failure_names_the_secret_service() {
-        let locked = keyring::Error::NoStorageAccess("unlock prompt was dismissed".into());
+        let locked = keyring_core::Error::NoStorageAccess("unlock prompt was dismissed".into());
         assert!(keychain_error(locked).contains("Secret Service"));
 
-        let no_bus = keyring::Error::PlatformFailure("no session bus".into());
+        let no_bus = keyring_core::Error::PlatformFailure("no session bus".into());
         assert!(keychain_error(no_bus).contains("D-Bus session bus"));
 
-        let not_text = keychain_error(keyring::Error::BadEncoding(vec![0xff]));
+        let not_text = keychain_error(keyring_core::Error::BadEncoding(vec![0xff]));
         assert!(
             !not_text.contains("Secret Service"),
             "error was: {not_text}"
