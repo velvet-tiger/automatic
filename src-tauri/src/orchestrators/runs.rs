@@ -381,6 +381,15 @@ The user's pick comes back as a message naming the item's subject. \
 Once you have acted on the user's answer, call orch_resolve with the same subject. \
 Never escalate again to mark something resolved.";
 
+/// How every run keeps facts for later runs. Part of the fixed run text, so
+/// every orchestrator follows it whatever its playbook says.
+pub const NOTE_RULE: &str = "\
+Keep lasting facts that a later run needs with orch_note: user preferences, repo quirks and lessons learned. \
+Do not note work status, plans, limits or permissions, because the ledger and the policy show them live. \
+Keep one topic per note. Never write times or dates into a note, because Automatic records them. \
+If a note disagrees with the Work section or the policy, trust those, and fix or remove the note. \
+Notes the user wrote are the user's: do not change them. Call orch_escalate to suggest a change.";
+
 /// A new run's first message: the playbook, how runs work, the scope, the
 /// rendered ledger and the new events.
 /// `handled_to` is the ledger's cursor: the newest event an earlier run was
@@ -401,8 +410,9 @@ pub fn first_message(
          You are a run of the Automatic orchestrator \"{name}\". You act on other agent sessions through the \
          orch_* tools of the automatic_orchestrator server. Do not edit code yourself.\n\
          This run will be replaced by a fresh one from time to time, and you will not remember this conversation. \
-         Keep anything a later run needs with orch_note. Give every acting tool a short reason.\n\
+         Give every acting tool a short reason.\n\
          {escalate}\n\
+         {notes}\n\
          {rule}\n\n\
          ## Projects in scope\n{scope}\n## Ledger\n{handled}{ledger}\n\n## New events\n{events}",
         playbook = orchestrator.playbook,
@@ -410,6 +420,7 @@ pub fn first_message(
         scope = if scope.is_empty() { "None.\n".to_string() } else { scope },
         rule = WORKER_DATA_RULE,
         escalate = ESCALATE_RULE,
+        notes = NOTE_RULE,
         handled = handled,
         ledger = fence("ledger", ledger),
         events = render_events(events),
@@ -896,11 +907,12 @@ impl Router {
         };
         let run_id = uuid::Uuid::new_v4().to_string();
         let token = self.grants.issue(Grant { orchestrator_id: id.clone(), run_id: run_id.clone() });
+        let wall = (self.clock)().to_rfc3339();
         let start = RunStart {
             orchestrator: orchestrator.clone(),
             run_id: run_id.clone(),
             access: RunAccess { url: self.url.clone(), token },
-            first_message: first_message(orchestrator, &projects, &ledger.render(), ledger.cursors.last_event_at.as_deref(), &events),
+            first_message: first_message(orchestrator, &projects, &ledger.render(&wall), ledger.cursors.last_event_at.as_deref(), &events),
             first_details: engine_message(EngineMessageKind::Instructions, &events),
         };
         if let Err(e) = self.control.start_run(start).await {
@@ -997,6 +1009,7 @@ pub const RUN_WAITING_KEY: &str = "run: waiting for you";
 mod tests {
     use super::*;
     use crate::agent_sessions::events::{Question, QuestionOption};
+    use crate::orchestrators::ledger::NoteAuthor;
     use crate::orchestrators::tools::tests::{fixture_with, FakeControl, Fixture, ORCH};
 
     fn live(busy: bool, started: Instant) -> LiveRun {
@@ -1129,7 +1142,7 @@ mod tests {
         // The model keeps a fact, then the run rotates after going idle.
         f.ledgers
             .update(ORCH, |l| {
-                l.set_note("db", "Postgres everywhere", "t");
+                l.set_note("db", "Postgres everywhere", NoteAuthor::Orchestrator, None, "t");
                 Ok(())
             })
             .unwrap();
@@ -1145,7 +1158,9 @@ mod tests {
         router.tick(t0 + Duration::from_secs(2031)).await;
         let second = f.control.runs.lock().unwrap()[1].clone();
         assert_ne!(second.run_id, first.run_id);
-        assert!(second.first_message.contains("db: Postgres everywhere"), "{}", second.first_message);
+        assert!(second.first_message.contains("- db (by an orchestrator run, updated t): Postgres everywhere"), "{}", second.first_message);
+        assert!(second.first_message.contains(NOTE_RULE), "{}", second.first_message);
+        assert!(second.first_message.contains("Now: "), "{}", second.first_message);
         assert!(second.first_message.contains("question r3"));
         assert_eq!(f.ledgers.read(ORCH).unwrap().cursors.events_handled, 3);
     }

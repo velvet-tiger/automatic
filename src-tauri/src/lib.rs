@@ -594,6 +594,8 @@ pub fn run() {
             orchestrator_answer_item,
             orchestrator_ledger,
             orchestrator_dismiss,
+            orchestrator_set_note,
+            orchestrator_remove_note,
             orchestrator_approve,
             orchestrator_scope_mcp_servers,
             orchestrator_scope_projects,

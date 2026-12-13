@@ -1,6 +1,5 @@
 import { describe, it, expect } from "vitest";
 import {
-  DECISIONS_CAP,
   actionLabel,
   activityKind,
   clockLabel,
@@ -8,8 +7,6 @@ import {
   foldRepeats,
   groupRuns,
   isLiveWork,
-  noteChangeText,
-  noteChanges,
   noteMatches,
   outcomeText,
   noteTitle,
@@ -93,14 +90,6 @@ describe("outcomeText", () => {
   });
 });
 
-describe("noteChangeText", () => {
-  it("counts changes, and says when older ones may be gone", () => {
-    expect(noteChangeText(0, 10)).toBeNull();
-    expect(noteChangeText(1, 10)).toBe("Changed 1 time");
-    expect(noteChangeText(3, DECISIONS_CAP)).toBe("Changed 3 times in the last 100 actions");
-  });
-});
-
 describe("noteMatches", () => {
   it("matches the title or the text, ignoring case", () => {
     expect(noteMatches("vel-658-decision", "text", "VEL-658")).toBe(true);
@@ -123,19 +112,6 @@ describe("noteTitle", () => {
   });
 });
 
-describe("noteChanges", () => {
-  it("lists the note's own changes, newest first", () => {
-    const decisions = [
-      d("04:00", "orch_note", "noted", "plan", "first"),
-      d("04:01", "orch_note", "noted", "other", "elsewhere"),
-      d("04:02", "orch_merge", "merged", "plan"),
-      d("04:03", "orch_note", "removed", "plan", "second"),
-    ];
-    expect(noteChanges(decisions, "plan").map((c) => c.reason)).toEqual(["second", "first"]);
-    expect(noteChanges(decisions, "missing")).toEqual([]);
-  });
-});
-
 describe("activityKind", () => {
   it("sorts decisions by what they mean to the user", () => {
     expect(activityKind(d("04:00", "orch_merge", "refused by merge.when.checks"))).toBe("refused");
@@ -150,6 +126,8 @@ describe("activityKind", () => {
     expect(activityKind(d("04:00", "orch_run_checks", "failed: no command"))).toBe("failed");
     expect(activityKind(d("04:00", "orch_start_session", "failed: no worktree"))).toBe("failed");
     expect(activityKind(d("04:00", "orch_note", "noted"))).toBe("note");
+    expect(activityKind(d("04:00", "user_note", "noted"))).toBe("note");
+    expect(activityKind(d("04:00", "user_note", "removed"))).toBe("note");
     expect(activityKind(d("04:00", "orch_send", "sent"))).toBe("other");
     expect(activityKind(d("04:00", "run", "started a run", "run-1"))).toBe("routine");
     expect(activityKind(d("04:00", "run", "ended the run; the next event starts a fresh one", "run-1"))).toBe("routine");
@@ -182,6 +160,8 @@ describe("targetLabel", () => {
       "automatic-app",
     );
     expect(targetLabel(d("04:00", "orch_note", "noted", "merge-pipeline"), work, projectName)).toBe("Merge pipeline");
+    expect(targetLabel(d("04:00", "user_note", "noted", "merge-pipeline"), work, projectName)).toBe("Merge pipeline");
+    expect(decisionLabel(d("04:00", "user_note", "noted", "merge-pipeline"))).toBe("You changed a note");
     expect(targetLabel(d("04:00", "orch_escalate", "escalated", "Set a check command"), work, projectName)).toBe(
       "Set a check command",
     );

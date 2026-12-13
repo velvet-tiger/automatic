@@ -27,6 +27,11 @@ const MESSAGE_TIMES_CAP: usize = 1_000;
 const WORK_CAP: usize = 200;
 /// Decisions shown in a rendered ledger.
 const RENDERED_DECISIONS: usize = 15;
+/// Notes kept in a ledger. A new key past this is refused; an existing key
+/// can always be updated, and removing one frees a place.
+pub const NOTES_CAP: usize = 24;
+/// Earlier texts kept for each note. The oldest go first.
+const NOTE_HISTORY_CAP: usize = 5;
 
 /// Where a worker is, as the orchestrator tracks it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,13 +154,47 @@ pub struct Cursors {
     pub last_schedule_at: Option<String>,
 }
 
-/// A fact the model chose to keep.
+/// Who wrote a note: a run of the orchestrator, or the user.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NoteAuthor {
+    /// A run wrote it with `orch_note`.
+    #[default]
+    Orchestrator,
+    /// The user wrote or edited it in Automatic. Only the user can change it.
+    User,
+}
+
+/// A fact kept in the ledger under a key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Note {
     pub text: String,
-    /// RFC 3339.
+    /// RFC 3339: when the text was set.
     pub at: String,
+    /// Who set the text. Notes from older ledgers were all written by a run.
+    #[serde(default)]
+    pub by: NoteAuthor,
+    /// Why the text was set, when the writer gave one.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// Earlier texts, newest first, at most [`NOTE_HISTORY_CAP`]. Left out
+    /// of the file when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<NoteVersion>,
+}
+
+/// An earlier text of a note, kept so the user can see how it changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteVersion {
+    pub text: String,
+    /// RFC 3339: when this text was set.
+    pub at: String,
+    #[serde(default)]
+    pub by: NoteAuthor,
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 /// An orchestrator's state. Every field defaults, so a ledger from an
@@ -330,9 +369,44 @@ impl Ledger {
         self.approvals.len() != before
     }
 
-    /// Set a note. Writing a key again replaces it.
-    pub fn set_note(&mut self, key: &str, text: &str, now: &str) {
-        self.notes.insert(key.to_string(), Note { text: text.to_string(), at: now.to_string() });
+    /// Set note `key` to `text`, written by `by` for `reason`. When the key
+    /// already holds a note, its old text moves into the history, newest
+    /// first. Past [`NOTE_HISTORY_CAP`] the oldest version goes.
+    pub fn set_note(&mut self, key: &str, text: &str, by: NoteAuthor, reason: Option<&str>, now: &str) {
+        let mut history = Vec::new();
+        if let Some(old) = self.notes.remove(key) {
+            history = old.history;
+            history.insert(0, NoteVersion { text: old.text, at: old.at, by: old.by, reason: old.reason });
+            history.truncate(NOTE_HISTORY_CAP);
+        }
+        self.notes.insert(
+            key.to_string(),
+            Note { text: text.to_string(), at: now.to_string(), by, reason: reason.map(str::to_string), history },
+        );
+    }
+
+    /// Whether note `key` fits. A key that already holds a note always
+    /// fits. A new key fits while the ledger holds fewer than [`NOTES_CAP`].
+    pub fn note_fits(&self, key: &str) -> bool {
+        self.notes.contains_key(key) || self.notes.len() < NOTES_CAP
+    }
+
+    /// Whether `by` may change note `key`: set it when `sets` is true, or
+    /// remove it when false. Only the user may change a note the user wrote.
+    /// Nothing may add a note past [`NOTES_CAP`]. The error is a plain
+    /// sentence for the tool or the user to read.
+    pub fn check_note_write(&self, key: &str, by: NoteAuthor, sets: bool) -> Result<(), String> {
+        let user_note = self.notes.get(key).is_some_and(|n| n.by == NoteAuthor::User);
+        if by == NoteAuthor::Orchestrator && user_note {
+            return Err(format!(
+                "The user wrote the note '{}'. Only the user can change it. Use orch_escalate to suggest a change.",
+                key
+            ));
+        }
+        if sets && !self.note_fits(key) {
+            return Err(format!("There are already {} notes. Remove or merge one first.", NOTES_CAP));
+        }
+        Ok(())
     }
 
     /// Remove a note. Returns whether there was one.
@@ -376,10 +450,11 @@ impl Ledger {
         self.message_times.drain(..extra);
     }
 
-    /// The ledger as text for the model: work in flight, items waiting on
-    /// the user, notes and recent decisions. Ended work is left out.
-    pub fn render(&self) -> String {
-        let mut out = String::new();
+    /// The ledger as text for the model: the time `now` (RFC 3339), work in
+    /// flight, items waiting on the user, notes and recent decisions. Ended
+    /// work is left out.
+    pub fn render(&self, now: &str) -> String {
+        let mut out = format!("Now: {}\n\n", now);
         out.push_str("### Work\n");
         let open: Vec<&WorkItem> = self.work.iter().filter(|w| !w.stage.finished()).collect();
         if open.is_empty() {
@@ -411,7 +486,11 @@ impl Ledger {
             out.push_str("None.\n");
         }
         for (key, note) in &self.notes {
-            out.push_str(&format!("- {}: {}\n", key, note.text));
+            let who = match note.by {
+                NoteAuthor::User => "by the user".to_string(),
+                NoteAuthor::Orchestrator => format!("by an orchestrator run, updated {}", note.at),
+            };
+            out.push_str(&format!("- {} ({}): {}\n", key, who, note.text));
         }
         out.push_str("\n### Recent decisions\n");
         if self.decisions.is_empty() {
@@ -587,11 +666,15 @@ mod tests {
         assert_eq!(ledger.approvals.len(), 1);
     }
 
+    fn set(ledger: &mut Ledger, key: &str, text: &str, now: &str) {
+        ledger.set_note(key, text, NoteAuthor::Orchestrator, Some("why"), now);
+    }
+
     #[test]
     fn notes_are_keyed_and_client_ids_remembered() {
         let mut ledger = Ledger::default();
-        ledger.set_note("repo", "uses pnpm", "t0");
-        ledger.set_note("repo", "uses npm", "t1");
+        set(&mut ledger, "repo", "uses pnpm", "t0");
+        set(&mut ledger, "repo", "uses npm", "t1");
         assert_eq!(ledger.notes.len(), 1);
         assert_eq!(ledger.notes["repo"].text, "uses npm");
         assert!(ledger.remove_note("repo"));
@@ -622,13 +705,85 @@ mod tests {
         item.external_ref = Some("VEL-1".into());
         ledger.upsert_work(item);
         ledger.upsert_work(WorkItem { stage: Stage::Ended, ..work("s2", "2026-12-12T09:00:00Z") });
-        ledger.set_note("style", "short answers", "t");
+        set(&mut ledger, "style", "short answers", "2026-12-12T11:00:00Z");
+        ledger.set_note("tone", "formal", NoteAuthor::User, Some("The user edited it."), "2026-12-12T11:30:00Z");
         ledger.record_decision(decision(1));
-        let text = ledger.render();
+        let text = ledger.render("2026-12-12T12:00:00Z");
+        assert!(text.starts_with("Now: 2026-12-12T12:00:00Z\n"), "{}", text);
+        assert!(text.find("Now:").unwrap() < text.find("### Work").unwrap(), "{}", text);
         assert!(text.contains("session s1 [VEL-1] in project proj"), "{}", text);
         assert!(!text.contains("session s2"), "ended work is left out: {}", text);
-        assert!(text.contains("- style: short answers"), "{}", text);
-        assert!(text.contains("orch_note"), "{}", text);
+        assert!(text.contains("- style (by an orchestrator run, updated 2026-12-12T11:00:00Z): short answers"), "{}", text);
+        assert!(text.contains("- tone (by the user): formal"), "{}", text);
+    }
+
+    #[test]
+    fn a_note_from_an_older_ledger_loads_as_an_orchestrator_note() {
+        let old = r#"{"notes":{"repo":{"text":"uses npm","at":"2026-12-01T00:00:00Z"}}}"#;
+        let loaded: Ledger = serde_json::from_str(old).unwrap();
+        let note = &loaded.notes["repo"];
+        assert_eq!(note.text, "uses npm");
+        assert_eq!(note.by, NoteAuthor::Orchestrator);
+        assert_eq!(note.reason, None);
+        assert!(note.history.is_empty());
+        let text = serde_json::to_string(&loaded).unwrap();
+        assert!(!text.contains("history"), "an empty history is left out of the file: {}", text);
+    }
+
+    #[test]
+    fn a_changed_note_keeps_its_earlier_texts_newest_first_up_to_the_cap() {
+        let mut ledger = Ledger::default();
+        for n in 0..NOTE_HISTORY_CAP + 2 {
+            set(&mut ledger, "repo", &format!("v{}", n), &format!("t{}", n));
+        }
+        let note = &ledger.notes["repo"];
+        assert_eq!(note.text, format!("v{}", NOTE_HISTORY_CAP + 1));
+        assert_eq!(note.at, format!("t{}", NOTE_HISTORY_CAP + 1));
+        assert_eq!(note.history.len(), NOTE_HISTORY_CAP);
+        assert_eq!(note.history[0].text, format!("v{}", NOTE_HISTORY_CAP), "the newest earlier text comes first");
+        assert_eq!(note.history[0].at, format!("t{}", NOTE_HISTORY_CAP));
+        assert_eq!(note.history.last().unwrap().text, "v1", "the oldest version, v0, went");
+        assert_eq!(note.history[0].by, NoteAuthor::Orchestrator);
+        assert_eq!(note.history[0].reason.as_deref(), Some("why"));
+    }
+
+    #[test]
+    fn a_user_edit_records_who_changed_the_note() {
+        let mut ledger = Ledger::default();
+        set(&mut ledger, "style", "short answers", "t0");
+        ledger.set_note("style", "long answers", NoteAuthor::User, Some("The user edited it."), "t1");
+        let note = &ledger.notes["style"];
+        assert_eq!((note.by, note.reason.as_deref()), (NoteAuthor::User, Some("The user edited it.")));
+        assert_eq!(note.history[0].text, "short answers");
+        assert_eq!(note.history[0].by, NoteAuthor::Orchestrator);
+    }
+
+    #[test]
+    fn only_the_user_may_change_a_note_the_user_wrote() {
+        let mut ledger = Ledger::default();
+        ledger.set_note("style", "short answers", NoteAuthor::User, None, "t0");
+        assert!(ledger.check_note_write("style", NoteAuthor::Orchestrator, true).unwrap_err().contains("The user wrote the note 'style'"));
+        assert!(ledger.check_note_write("style", NoteAuthor::Orchestrator, false).is_err(), "removal is refused too");
+        assert!(ledger.check_note_write("style", NoteAuthor::User, true).is_ok());
+        assert!(ledger.check_note_write("style", NoteAuthor::User, false).is_ok());
+        set(&mut ledger, "db", "Postgres", "t0");
+        assert!(ledger.check_note_write("db", NoteAuthor::Orchestrator, true).is_ok());
+    }
+
+    #[test]
+    fn the_notes_cap_refuses_new_keys_and_still_updates_old_ones() {
+        let mut ledger = Ledger::default();
+        for n in 0..NOTES_CAP {
+            set(&mut ledger, &format!("k{}", n), "v", "t0");
+        }
+        assert!(!ledger.note_fits("new"));
+        assert!(ledger.note_fits("k0"), "an existing key always fits");
+        let refused = ledger.check_note_write("new", NoteAuthor::Orchestrator, true).unwrap_err();
+        assert_eq!(refused, "There are already 24 notes. Remove or merge one first.");
+        assert!(ledger.check_note_write("k0", NoteAuthor::Orchestrator, true).is_ok());
+        assert!(ledger.check_note_write("new", NoteAuthor::Orchestrator, false).is_ok(), "removing a missing note adds none");
+        ledger.remove_note("k1");
+        assert!(ledger.note_fits("new"), "removing one frees a place");
     }
 
     fn save_record(records: &OrchestratorStore) {
@@ -657,13 +812,13 @@ mod tests {
         save_record(&records);
         store
             .update(ID, |l| {
-                l.set_note("k", "v", "t");
+                set(l, "k", "v", "t");
                 Ok(())
             })
             .unwrap();
         records.delete(ID).unwrap();
         let late = store.update(ID, |l| {
-            l.set_note("k", "late", "t");
+            set(l, "k", "late", "t");
             Ok(())
         });
         assert!(late.is_err());
@@ -693,14 +848,14 @@ mod tests {
         save_record(&records);
         assert_eq!(store.read(ID).unwrap(), Ledger::default());
         store.update(ID, |l| {
-            l.set_note("k", "v", "t");
+            set(l, "k", "v", "t");
             Ok(())
         })
         .unwrap();
         assert_eq!(store.read(ID).unwrap().notes["k"].text, "v");
         // A failed change saves nothing.
         let failed: Result<(), String> = store.update(ID, |l| {
-            l.set_note("k", "lost", "t");
+            set(l, "k", "lost", "t");
             Err("no".into())
         });
         assert!(failed.is_err());

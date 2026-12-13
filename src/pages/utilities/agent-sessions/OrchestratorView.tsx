@@ -240,7 +240,7 @@ export default function OrchestratorView({
           ) : tab === "work" ? (
             <OrchestratorWork work={ledger.work} projectName={projectName} onOpenSession={(sessionId) => void open(sessionId)} />
           ) : tab === "notes" ? (
-            <OrchestratorNotes notes={ledger.notes} decisions={ledger.decisions} />
+            <OrchestratorNotes id={id} notes={ledger.notes} />
           ) : (
             <OrchestratorActivity
               decisions={ledger.decisions}

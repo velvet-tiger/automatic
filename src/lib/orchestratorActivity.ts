@@ -28,6 +28,7 @@ export const DECISION_LABEL: Record<string, string> = {
   orch_send: "Sent a message",
   orch_answer: "Answered a question",
   orch_note: "Kept a note",
+  user_note: "You changed a note",
   orch_escalate: "Asked for you",
   orch_resolve: "Cleared a question",
   orch_run_checks: "Ran checks",
@@ -62,25 +63,6 @@ export function noteTitle(key: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-/** The orch_note decisions that changed the note `key`, newest first. */
-export function noteChanges(decisions: Decision[], key: string): Decision[] {
-  return decisions.filter((d) => d.tool === "orch_note" && d.target === key).reverse();
-}
-
-/** The backend keeps this many decisions, dropping the oldest (`DECISIONS_CAP` in src-tauri/src/orchestrators/ledger.rs). */
-export const DECISIONS_CAP = 100;
-
-/**
- * How often a note changed, for the reader's meta line, or null when the
- * kept decisions hold none of its changes. Once the ledger is at its cap,
- * older changes may be gone, so the count says it covers recent ones.
- */
-export function noteChangeText(changes: number, decisions: number): string | null {
-  if (changes === 0) return null;
-  const times = `${changes} ${changes === 1 ? "time" : "times"}`;
-  return decisions >= DECISIONS_CAP ? `Changed ${times} in the last ${DECISIONS_CAP} actions` : `Changed ${times}`;
-}
-
 /** True when the note's title or text holds `query`, ignoring case. An empty query matches every note. */
 export function noteMatches(key: string, text: string, query: string): boolean {
   const q = query.trim().toLowerCase();
@@ -92,6 +74,9 @@ export type ActivityKind = "refused" | "failed" | "asked" | "done" | "note" | "r
 
 /** Tools that log the orchestrator's own lifecycle, not its work. */
 const ROUTINE_TOOLS = new Set(["run", "pause", "resume"]);
+
+/** Tools that change a note: the orchestrator's, or the user's by hand. Their target is the note's key. */
+const NOTE_TOOLS = new Set(["orch_note", "user_note"]);
 
 /** Tools whose success starts, checks, merges or archives work. */
 const DONE_TOOLS = new Set(["orch_start_session", "orch_merge", "orch_archive", "orch_run_checks"]);
@@ -130,7 +115,7 @@ export function activityKind(d: Decision): ActivityKind {
   // orch_run_checks logs a failed check run as "failed", and an error as "failed: …".
   if (outcome.startsWith("failed:")) return "failed";
   if (d.tool === "orch_escalate" || outcome === CHECKS_ASKED) return "asked";
-  if (d.tool === "orch_note") return "note";
+  if (NOTE_TOOLS.has(d.tool)) return "note";
   if (!DONE_TOOLS.has(d.tool)) return "other";
   if (d.tool === "orch_run_checks") return outcome === "passed" ? "done" : "other";
   return "done";
@@ -214,7 +199,7 @@ export function outcomeText(d: Decision): string {
 export function targetLabel(d: Decision, work: WorkItem[], projectName: (key: string) => string): string | null {
   const target = d.target?.trim() ?? "";
   if (target === "" || d.tool === "run") return null;
-  if (d.tool === "orch_note") return noteTitle(target);
+  if (NOTE_TOOLS.has(d.tool)) return noteTitle(target);
   // orch_answer targets name the session and the request: "<session> <request>".
   const sessionId = target.split(/\s+/)[0];
   const item = work.find((w) => w.sessionId === sessionId);

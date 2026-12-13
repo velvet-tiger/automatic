@@ -23,8 +23,9 @@ use crate::agent_sessions::trust::TrustStore;
 use crate::orchestrators::control::{Pending, RunStart, ScopeProject, SessionControl, WorkPlace, WorkerInfo, WorkerStart};
 use crate::orchestrators::repo::Repo;
 use crate::orchestrators::work::Readiness;
-use crate::orchestrators::ledger::Ledger;
+use crate::orchestrators::ledger::{Decision, Ledger, NoteAuthor};
 use crate::orchestrators::record::{Orchestrator, OrchestratorDraft, Policy, Preset, Scope, CUSTOM_PLAYBOOK, DISPATCHER_PLAYBOOK, MERGE_QUEUE_PLAYBOOK, REVIEWER_PLAYBOOK, TRIAGE_PLAYBOOK};
+use crate::orchestrators::tools::{message_text, short_text};
 use crate::orchestrators::{self, ChangeSink, Hub, Running};
 
 use super::agent_sessions::{self as sessions_cmd, PromptStatus, SessionSummary};
@@ -751,10 +752,73 @@ pub async fn orchestrator_ledger(app: AppHandle, id: String) -> Result<Ledger, S
 pub async fn orchestrator_dismiss(app: AppHandle, id: String, key: String) -> Result<(), String> {
     let running = running(&app).await?;
     running.ledgers.update(&id, |l| Ok(l.resolve_approval(&key)))?;
-    if let Err(e) = app.emit(ORCHESTRATOR_CHANGED, &id) {
+    notify_changed(&app, &id);
+    Ok(())
+}
+
+/// Set note `key` of an orchestrator to `text`, as the user. The text it
+/// replaces stays in the note's history. A new key counts toward the cap.
+#[tauri::command]
+pub async fn orchestrator_set_note(app: AppHandle, id: String, key: String, text: String) -> Result<(), String> {
+    let key = user_note_key(&key)?;
+    let text = user_note_text(&text)?;
+    let running = running(&app).await?;
+    let now = chrono::Utc::now().to_rfc3339();
+    running.ledgers.update(&id, |l| {
+        l.check_note_write(&key, NoteAuthor::User, true)?;
+        l.set_note(&key, &text, NoteAuthor::User, Some("The user edited it."), &now);
+        l.record_decision(user_note_decision(&key, "The user edited the note.", "noted", &now));
+        Ok(())
+    })?;
+    notify_changed(&app, &id);
+    Ok(())
+}
+
+/// Remove note `key` of an orchestrator, as the user.
+#[tauri::command]
+pub async fn orchestrator_remove_note(app: AppHandle, id: String, key: String) -> Result<(), String> {
+    let key = user_note_key(&key)?;
+    let running = running(&app).await?;
+    let now = chrono::Utc::now().to_rfc3339();
+    running.ledgers.update(&id, |l| {
+        if !l.remove_note(&key) {
+            return Err(format!("There is no note '{}' to remove. It may have been removed already.", key));
+        }
+        l.record_decision(user_note_decision(&key, "The user removed the note.", "removed", &now));
+        Ok(())
+    })?;
+    notify_changed(&app, &id);
+    Ok(())
+}
+
+/// Tell the window that orchestrator `id` changed, so its view reloads.
+fn notify_changed(app: &AppHandle, id: &str) {
+    if let Err(e) = app.emit(ORCHESTRATOR_CHANGED, id) {
         eprintln!("[automatic] could not send an orchestrator change: {}", e);
     }
-    Ok(())
+}
+
+/// A note key from the user, checked as the orchestrator's tools check
+/// theirs: short, and not blank.
+fn user_note_key(key: &str) -> Result<String, String> {
+    short_text("key", key).map(str::to_string)
+}
+
+/// Note text from the user, checked as the orchestrator's tools check it:
+/// trimmed, not blank, and within the message limit.
+fn user_note_text(text: &str) -> Result<String, String> {
+    message_text("text", text).map(str::to_string)
+}
+
+/// The decision log entry for a note the user changed.
+fn user_note_decision(key: &str, reason: &str, outcome: &str, at: &str) -> Decision {
+    Decision {
+        at: at.to_string(),
+        tool: "user_note".into(),
+        target: Some(key.to_string()),
+        reason: reason.to_string(),
+        outcome: outcome.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -768,6 +832,17 @@ mod tests {
         let details = EngineMessage { kind: EngineMessageKind::Events, events: vec![] };
         assert_eq!(run_origin(details.clone()), PromptOrigin::Engine { message: Some(details) });
         assert_eq!(worker_origin("Dispatcher".into()), PromptOrigin::Orchestrator { name: "Dispatcher".into() });
+    }
+
+    #[test]
+    fn a_users_note_is_checked_like_the_orchestrators_note() {
+        assert_eq!(user_note_key("  repo  ").unwrap(), "repo");
+        assert!(user_note_key("   ").unwrap_err().contains("`key` is required"));
+        assert_eq!(user_note_text("  uses pnpm \n").unwrap(), "uses pnpm");
+        assert!(user_note_text(" \n ").unwrap_err().contains("`text` is required"));
+        assert!(user_note_text(&"x".repeat(50_001)).is_err());
+        let decision = user_note_decision("repo", "The user removed the note.", "removed", "t");
+        assert_eq!((decision.tool.as_str(), decision.outcome.as_str()), ("user_note", "removed"));
     }
 
     fn git(dir: &std::path::Path, args: &[&str]) {

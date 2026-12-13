@@ -34,7 +34,7 @@ use crate::agent_sessions::AgentKind;
 
 use super::control::{ScopeProject, SessionControl, WorkerInfo, WorkerStart};
 use super::endpoint::Grant;
-use super::ledger::{Decision, LedgerStore, PendingAction, Stage, WorkItem};
+use super::ledger::{Decision, LedgerStore, NoteAuthor, PendingAction, Stage, WorkItem};
 use super::policy::{self, Recipient, Refusal, StartLoad};
 use super::engine::{Checked, Engine, Outcome, Refused, StageMove};
 use super::record::{Orchestrator, OrchestratorStore};
@@ -519,7 +519,7 @@ impl Toolbox {
 
     /// `orch_ledger`: the rendered ledger.
     pub fn ledger(&self, grant: &Grant) -> Result<String, String> {
-        Ok(fence("ledger", &self.ledgers.read(&grant.orchestrator_id)?.render()))
+        Ok(fence("ledger", &self.ledgers.read(&grant.orchestrator_id)?.render(&self.now())))
     }
 
     /// `orch_list_sessions`: workers in scope, filtered. Archived workers
@@ -940,23 +940,43 @@ impl Toolbox {
         Ok(format!("Sent to {}.", recipient.name))
     }
 
-    /// `orch_note`: set a note, or remove it when `text` is absent.
+    /// `orch_note`: set a note, or remove it when `text` is absent. The
+    /// check and the write share one ledger update, so a note the user
+    /// wrote in the meantime is never replaced. A refused write changes
+    /// nothing and logs no decision.
     pub fn note(&self, grant: &Grant, params: NoteParams) -> Result<String, String> {
         let scope = self.acting_scope(grant, &params.reason)?;
         let key = short_text("key", &params.key)?.to_string();
+        let text = match params.text.as_deref().map(str::trim) {
+            Some(text) if !text.is_empty() => Some(message_text("text", text)?.to_string()),
+            _ => None,
+        };
         let now = self.now();
-        match params.text.as_deref().map(str::trim) {
-            Some(text) if !text.is_empty() => {
-                let text = message_text("text", text)?.to_string();
-                self.decide(&scope.orchestrator.id, "orch_note", Some(&key), &params.reason, "noted", |l| l.set_note(&key, &text, &now))?;
-                Ok(format!("Noted under '{}'.", key))
-            }
-            _ => {
-                let mut removed = false;
-                self.decide(&scope.orchestrator.id, "orch_note", Some(&key), &params.reason, "removed", |l| removed = l.remove_note(&key))?;
-                Ok(if removed { format!("Removed the note '{}'.", key) } else { format!("There was no note '{}'.", key) })
-            }
-        }
+        let reason = params.reason.trim().to_string();
+        let reply = self.ledgers.update(&scope.orchestrator.id, |ledger| {
+            ledger.check_note_write(&key, NoteAuthor::Orchestrator, text.is_some())?;
+            let (outcome, reply) = match &text {
+                Some(text) => {
+                    ledger.set_note(&key, text, NoteAuthor::Orchestrator, Some(&reason), &now);
+                    ("noted", format!("Noted under '{}'.", key))
+                }
+                None => {
+                    let removed = ledger.remove_note(&key);
+                    let reply = if removed { format!("Removed the note '{}'.", key) } else { format!("There was no note '{}'.", key) };
+                    ("removed", reply)
+                }
+            };
+            ledger.record_decision(Decision {
+                at: now.clone(),
+                tool: "orch_note".into(),
+                target: Some(key.clone()),
+                reason: reason.clone(),
+                outcome: outcome.into(),
+            });
+            Ok(reply)
+        })?;
+        (self.on_change)(&scope.orchestrator.id);
+        Ok(reply)
     }
 
     /// `orch_escalate`: put an item in the user's Needs you list, keyed by
@@ -1198,7 +1218,7 @@ fn describe_action(action: &PendingAction) -> String {
 }
 
 /// A short required text field, trimmed. Errors when empty or too long.
-fn short_text<'a>(what: &str, value: &'a str) -> Result<&'a str, String> {
+pub(crate) fn short_text<'a>(what: &str, value: &'a str) -> Result<&'a str, String> {
     let value = value.trim();
     if value.is_empty() {
         return Err(format!("`{}` is required", what));
@@ -1210,7 +1230,7 @@ fn short_text<'a>(what: &str, value: &'a str) -> Result<&'a str, String> {
 }
 
 /// A message, trimmed. Errors when empty or too long.
-fn message_text<'a>(what: &str, value: &'a str) -> Result<&'a str, String> {
+pub(crate) fn message_text<'a>(what: &str, value: &'a str) -> Result<&'a str, String> {
     let value = value.trim();
     if value.is_empty() {
         return Err(format!("`{}` is required", what));
@@ -1538,9 +1558,12 @@ pub struct AnswerParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct NoteParams {
-    /// The note's key. Writing a key again replaces the note.
+    /// The note's key: a short name for one topic. Writing a key again
+    /// replaces the note's text, and the old text is kept in its history.
+    /// A note the user wrote cannot be changed.
     pub key: String,
-    /// The note. Leave it out to remove the note.
+    /// The fact, with no times or dates. Leave it out to remove the note.
+    /// A note the user wrote cannot be removed.
     #[serde(default)]
     pub text: Option<String>,
     /// Why, for the decision log.
@@ -1751,7 +1774,7 @@ impl OrchestratorMcp {
         reply(self.toolbox.set_state(&grant, params.0, StateChange::Archive).await)
     }
 
-    #[tool(name = "orch_note", description = "Keep a fact in the ledger under a key, so later runs know it. Writing a key again replaces the note. Leave text out to remove it.")]
+    #[tool(name = "orch_note", description = "Keep a lasting fact in the ledger under a key, so later runs know it: a user preference, a repo quirk or a lesson learned. Do not use it for work status, plans, limits or permissions; the ledger and the policy already hold those. One topic per note, with no times or dates, since Automatic records them. Writing a key again replaces the note. Leave text out to remove it. Notes the user wrote cannot be changed or removed; use orch_escalate to suggest a change. The ledger holds at most 24 notes.")]
     async fn orch_note(
         &self,
         Extension(parts): Extension<http::request::Parts>,
@@ -1801,6 +1824,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::agent_sessions::events::{AnsweredQuestion, QuestionOption};
     use crate::orchestrators::control::{Pending, RunStart};
+    use crate::orchestrators::ledger::NOTES_CAP;
     use crate::orchestrators::record::{OrchestratorDraft, Policy, Preset, Scope, TRIAGE_PLAYBOOK};
     use std::sync::Mutex;
 
@@ -2475,6 +2499,50 @@ pub(crate) mod tests {
         assert!(f.toolbox.escalate(&f.grant, escalate()).unwrap().contains("Added"));
         assert!(f.toolbox.escalate(&f.grant, escalate()).unwrap().contains("Updated"));
         assert_eq!(f.ledgers.read(ORCH).unwrap().approvals.len(), 1);
+    }
+
+    #[test]
+    fn the_orchestrator_cannot_change_or_remove_a_note_the_user_wrote() {
+        let f = fixture(Preset::Triage);
+        f.ledgers
+            .update(ORCH, |l| {
+                l.set_note("style", "short answers", NoteAuthor::User, Some("The user edited it."), "t0");
+                Ok(())
+            })
+            .unwrap();
+        let note = |text: Option<&str>| NoteParams { key: "style".into(), text: text.map(str::to_string), reason: "r".into() };
+        let replace = f.toolbox.note(&f.grant, note(Some("long answers"))).unwrap_err();
+        assert_eq!(replace, "The user wrote the note 'style'. Only the user can change it. Use orch_escalate to suggest a change.");
+        assert!(f.toolbox.note(&f.grant, note(None)).unwrap_err().contains("The user wrote the note 'style'"));
+        let ledger = f.ledgers.read(ORCH).unwrap();
+        assert_eq!(ledger.notes["style"].text, "short answers");
+        assert!(ledger.decisions.iter().all(|d| d.tool != "orch_note"), "a refused write logs no decision");
+        let listed = f.toolbox.ledger(&f.grant).unwrap();
+        assert!(listed.contains("Now: 2026-12-12T12:00:00+00:00"), "{}", listed);
+        assert!(listed.contains("- style (by the user): short answers"), "{}", listed);
+    }
+
+    #[test]
+    fn the_notes_cap_refuses_a_new_key_and_keeps_history_on_an_update() {
+        let f = fixture(Preset::Triage);
+        let write = |key: &str, text: &str, reason: &str| NoteParams { key: key.into(), text: Some(text.into()), reason: reason.into() };
+        for n in 0..NOTES_CAP {
+            f.toolbox.note(&f.grant, write(&format!("k{}", n), "v", "first")).unwrap();
+        }
+        let refused = f.toolbox.note(&f.grant, write("one-more", "v", "r")).unwrap_err();
+        assert_eq!(refused, "There are already 24 notes. Remove or merge one first.");
+        assert!(f.ledgers.read(ORCH).unwrap().notes.get("one-more").is_none());
+
+        f.toolbox.note(&f.grant, write("k0", "changed", "second")).unwrap();
+        let ledger = f.ledgers.read(ORCH).unwrap();
+        let note = &ledger.notes["k0"];
+        assert_eq!((note.text.as_str(), note.reason.as_deref()), ("changed", Some("second")));
+        assert_eq!(note.history.len(), 1);
+        assert_eq!(note.history[0].text, "v");
+        assert_eq!(note.history[0].reason.as_deref(), Some("first"));
+        assert_eq!(note.history[0].by, NoteAuthor::Orchestrator);
+        assert_eq!(ledger.notes.len(), NOTES_CAP);
+        assert_eq!(ledger.decisions.last().unwrap().reason, "second");
     }
 
     #[tokio::test]
