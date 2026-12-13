@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Plus, Workflow, X } from "lucide-react";
 import { DropdownMenu } from "../../../components/DropdownMenu";
+import { nextOptionIndex } from "../../../components/FooterSelect";
 
 /** An orchestrator the picker can offer. */
 export interface MessageTarget {
@@ -14,6 +15,9 @@ export interface MessageTarget {
  * list of the rest. `options` are the other orchestrators; `selected` holds
  * ids. A chosen id with no option, such as a deleted orchestrator, is not
  * shown.
+ *
+ * Opening the list focuses its first choice. Arrow keys, Home and End move
+ * between choices, and Escape closes the list and returns focus to Add.
  */
 export default function MayMessagePicker({
   options,
@@ -27,6 +31,7 @@ export default function MayMessagePicker({
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const chosen = options.filter((o) => selected.includes(o.id));
   const rest = options.filter((o) => !selected.includes(o.id));
 
@@ -40,13 +45,36 @@ export default function MayMessagePicker({
     return () => document.removeEventListener("mousedown", closeOnOutsidePress);
   }, [open]);
 
+  // Focus the first choice when the list opens, so the keyboard works at once.
+  useEffect(() => {
+    if (open) listRef.current?.querySelector<HTMLElement>('[role="option"]')?.focus();
+  }, [open]);
+
+  const onTriggerKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
+    if (!open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      setOpen(true);
+    }
+  };
+
   const onListKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key !== "Escape") return;
-    // Stop here, so an enclosing dialog does not also close.
+    if (e.key === "Escape") {
+      // Stop here, so an enclosing dialog does not also close.
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
+      return;
+    }
+    if (e.key === "Tab") {
+      setOpen(false);
+      return;
+    }
+    const items = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[role="option"]') ?? []);
+    const next = nextOptionIndex(e.key, items.findIndex((item) => item === e.target), items.length);
+    if (next === null) return;
     e.preventDefault();
-    e.stopPropagation();
-    setOpen(false);
-    triggerRef.current?.focus();
+    items[next]?.focus();
   };
 
   return (
@@ -82,13 +110,14 @@ export default function MayMessagePicker({
           aria-expanded={open}
           disabled={rest.length === 0}
           onClick={() => setOpen((v) => !v)}
+          onKeyDown={onTriggerKeyDown}
           className="flex items-center gap-1 text-[12px] font-medium text-brand hover:text-brand-hover disabled:text-text-muted disabled:cursor-default"
         >
           <Plus size={12} aria-hidden="true" /> Add an orchestrator
         </button>
         {open && (
           <DropdownMenu className="absolute left-0 w-64 bg-bg-sidebar border border-border-strong rounded-lg shadow-xl z-50 max-h-60 overflow-y-auto">
-            <div role="listbox" aria-label="Orchestrators" onKeyDown={onListKeyDown} className="py-1">
+            <div ref={listRef} role="listbox" aria-label="Orchestrators" onKeyDown={onListKeyDown} className="py-1">
               {rest.map((o) => (
                 <button
                   key={o.id}
@@ -98,8 +127,9 @@ export default function MayMessagePicker({
                   onClick={() => {
                     onChange([...selected, o.id]);
                     setOpen(false);
+                    triggerRef.current?.focus();
                   }}
-                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[12px] text-text-base hover:bg-bg-input"
+                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[12px] text-text-base hover:bg-bg-input focus:bg-bg-input focus:outline-none"
                 >
                   <Workflow size={12} className="shrink-0 text-text-muted" aria-hidden="true" />
                   <span className="truncate">{o.name}</span>

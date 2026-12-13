@@ -72,6 +72,19 @@ pub struct Limits {
 
 /// The default cap on messages to other orchestrators per hour.
 pub const DEFAULT_MESSAGES_PER_HOUR: u32 = 20;
+/// The highest cap on messages to other orchestrators per hour, as the
+/// form allows. Well under the send times a ledger keeps, so the cap can
+/// always be counted.
+pub const MAX_MESSAGES_PER_HOUR: u32 = 99;
+
+/// Orchestrator id `raw` in its one stored form: a lowercase, hyphenated
+/// UUID. Ids are compared as text, and a folder lookup on a
+/// case-insensitive disk would find the same record under another spelling.
+pub fn canonical_id(raw: &str) -> Result<String, String> {
+    uuid::Uuid::parse_str(raw.trim())
+        .map(|id| id.hyphenated().to_string())
+        .map_err(|_| format!("'{}' is not an orchestrator", raw))
+}
 
 fn default_messages_per_hour() -> u32 {
     DEFAULT_MESSAGES_PER_HOUR
@@ -204,11 +217,37 @@ impl Policy {
         if self.limits.max_weekly_plan_percent.is_some_and(|p| p == 0 || p > 100) {
             return Err("The weekly plan limit must be 1 to 100 percent".into());
         }
+        if self.limits.max_messages_per_hour > MAX_MESSAGES_PER_HOUR {
+            return Err(format!("An orchestrator can send at most {} messages an hour", MAX_MESSAGES_PER_HOUR));
+        }
         for id in self.hand_off_to.iter().chain(&self.message_orchestrators) {
-            uuid::Uuid::parse_str(id).map_err(|_| format!("'{}' is not an orchestrator", id))?;
+            if canonical_id(id)? != *id {
+                return Err(format!("'{}' is not an orchestrator id in its stored form", id));
+            }
         }
         Ok(())
     }
+
+    /// This policy with every orchestrator id in its stored form and no
+    /// repeats, checked.
+    pub fn checked(mut self) -> Result<Self, String> {
+        self.hand_off_to = canonical_ids(&self.hand_off_to)?;
+        self.message_orchestrators = canonical_ids(&self.message_orchestrators)?;
+        self.check()?;
+        Ok(self)
+    }
+}
+
+/// `ids` in their stored form, without repeats, in order.
+fn canonical_ids(ids: &[String]) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for id in ids {
+        let id = canonical_id(id)?;
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    Ok(out)
 }
 
 /// The playbook text a Triage orchestrator starts with.
@@ -361,11 +400,11 @@ impl Orchestrator {
         check_scope(&draft.scope)?;
         let choice = ModelChoice { model: draft.model.clone(), effort: draft.effort.clone() };
         choice.check(draft.agent)?;
-        draft.policy.check()?;
-        if draft.policy.hand_off_to.iter().any(|id| id == &self.id) {
+        let policy = draft.policy.clone().checked()?;
+        if policy.hand_off_to.iter().any(|id| id == &self.id) {
             return Err("An orchestrator cannot hand work off to itself".into());
         }
-        if draft.policy.message_orchestrators.iter().any(|id| id == &self.id) {
+        if policy.message_orchestrators.iter().any(|id| id == &self.id) {
             return Err("An orchestrator cannot send messages to itself".into());
         }
         let mcp_servers = checked_server_names(draft.mcp_servers.clone())?;
@@ -386,7 +425,7 @@ impl Orchestrator {
             agent: draft.agent,
             model: draft.model,
             effort: draft.effort,
-            policy: draft.policy,
+            policy,
             ..self.clone()
         })
     }
@@ -761,6 +800,30 @@ mod tests {
         assert!(err.contains("itself"), "{}", err);
         assert!(Orchestrator::create(ID, with(vec!["../x"], 20), "t0").is_err(), "ids must be orchestrator ids");
         assert!(Orchestrator::create(ID, with(vec![other], 0), "t0").is_err());
+        assert!(Orchestrator::create(ID, with(vec![other], MAX_MESSAGES_PER_HOUR), "t0").is_ok());
+        let err = Orchestrator::create(ID, with(vec![other], MAX_MESSAGES_PER_HOUR + 1), "t0").unwrap_err();
+        assert!(err.contains("at most 99"), "{}", err);
+    }
+
+    #[test]
+    fn orchestrator_ids_are_kept_in_one_form_so_another_spelling_of_itself_is_refused() {
+        let other = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+        let with = |ids: Vec<String>| {
+            let mut policy = Policy::for_preset(Preset::Custom, PermissionMode::Ask);
+            policy.message_orchestrators = ids.clone();
+            policy.hand_off_to = ids;
+            OrchestratorDraft { policy, ..draft() }
+        };
+        for itself in [ID.to_uppercase(), format!("{{{}}}", ID), ID.replace('-', "")] {
+            let err = Orchestrator::create(ID, with(vec![itself.clone()]), "t0").unwrap_err();
+            assert!(err.contains("itself"), "{}: {}", itself, err);
+        }
+        let saved = Orchestrator::create(ID, with(vec![other.to_uppercase(), other.into()]), "t0").unwrap();
+        assert_eq!(saved.policy.message_orchestrators, vec![other.to_string()], "stored lowercase, once");
+        assert_eq!(saved.policy.hand_off_to, vec![other.to_string()]);
+        let mut raw = saved.policy.clone();
+        raw.message_orchestrators = vec![other.to_uppercase()];
+        assert!(raw.check().is_err(), "a check alone refuses another spelling");
     }
 
     #[test]

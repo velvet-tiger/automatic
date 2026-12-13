@@ -53,6 +53,32 @@ function renderForm(extra: Record<string, unknown> = {}) {
   return onSaved;
 }
 
+/** An orchestrator as the list command returns it. */
+function summary(id: string, name: string, messageOrchestrators: string[] = []) {
+  return {
+    id,
+    name,
+    scope: { kind: "project" as const, key: "key-app" },
+    playbook: "Review.",
+    preset: "reviewer" as const,
+    agent: "claude" as const,
+    model: null,
+    effort: null,
+    policy: { ...policy(true), messageOrchestrators },
+    paused: false,
+    createdAt: "t",
+    projects: ["key-app"],
+    scopeName: "App",
+    workers: { working: 0, waiting: 0, question: 0, held: 0 },
+    needsYou: 0,
+    approvals: [],
+    mcpServers: [],
+    scheduleMinutes: null,
+    checkCommands: {},
+    run: null,
+  };
+}
+
 /** Press Create once the form has loaded what the scope needs. */
 async function clickCreate() {
   const create = screen.getByRole("button", { name: "Create orchestrator" }) as HTMLButtonElement;
@@ -212,29 +238,7 @@ describe("NewOrchestrator", () => {
   });
 
   it("lets the user pick the orchestrators it may message from Automatic's list, and the hourly limit", async () => {
-    const reviewer = {
-      id: "orch-r",
-      name: "Reviewer",
-      scope: { kind: "project", key: "key-app" },
-      playbook: "Review.",
-      preset: "reviewer",
-      agent: "claude",
-      model: null,
-      effort: null,
-      policy: policy(true),
-      paused: false,
-      createdAt: "t",
-      projects: ["key-app"],
-      scopeName: "App",
-      workers: { working: 0, waiting: 0, question: 0, held: 0 },
-      needsYou: 0,
-      approvals: [],
-      mcpServers: [],
-      scheduleMinutes: null,
-      checkCommands: {},
-      run: null,
-    };
-    renderForm({ orchestrator_list: [reviewer] });
+    renderForm({ orchestrator_list: [summary("orch-r", "Reviewer")] });
     await screen.findByLabelText("Playbook instructions");
     const add = await screen.findByRole("button", { name: "Add an orchestrator" });
     expect(document.querySelector("select")).toBeNull();
@@ -251,6 +255,39 @@ describe("NewOrchestrator", () => {
     await clickCreate();
     await waitFor(() => expect(draftSent()).toBeTruthy());
     expect(draftSent()).toMatchObject({ policy: { messageOrchestrators: ["orch-r"], limits: { maxMessagesPerHour: 5 } } });
+  });
+
+  it("when editing, leaves itself out of May message, shows the saved list and drops a deleted orchestrator on save", async () => {
+    const self = summary("orch-self", "Dispatcher", ["orch-r", "orch-gone"]);
+    mockInvoke({
+      agent_session_list_agents: [ready],
+      agent_session_models: [],
+      get_project_summaries: [{ name: "App", local_key: "key-app", directory: "/work/app" }],
+      list_groups: [],
+      list_mcp_server_configs: [],
+      orchestrator_list: [self, summary("orch-r", "Reviewer")],
+      orchestrator_scope_projects: [{ key: "key-app", name: "App" }],
+      orchestrator_update: (args: InvokeArgs) => ({ ...(args?.draft as object), id: "orch-self", paused: false, createdAt: "t" }),
+    });
+    const onSaved = vi.fn();
+    render(
+      <AgentSessionsProvider active>
+        <NewOrchestrator initial={{ ...self, policy: { ...self.policy, workerPermissionMode: "acceptEdits" } }} onSaved={onSaved} />
+      </AgentSessionsProvider>,
+    );
+    const chosen = await screen.findByRole("list", { name: "Orchestrators it may message" });
+    expect(chosen.textContent).toContain("Reviewer");
+    expect(chosen.querySelectorAll("li")).toHaveLength(1);
+    // Its own name is never offered, so with Reviewer chosen nothing is left.
+    expect((screen.getByRole("button", { name: "Add an orchestrator" }) as HTMLButtonElement).disabled).toBe(true);
+
+    const save = screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    await waitFor(() => expect(save.disabled).toBe(false));
+    fireEvent.click(save);
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    const call = invokeMock.mock.calls.find(([cmd]) => cmd === "orchestrator_update");
+    const draft = (call?.[1] as { draft: { policy: { messageOrchestrators: string[] } } }).draft;
+    expect(draft.policy.messageOrchestrators).toEqual(["orch-r"]);
   });
 
   it("shows why the backend refused", async () => {

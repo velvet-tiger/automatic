@@ -32,10 +32,17 @@ describe("MayMessagePicker", () => {
     expect(onChange).toHaveBeenCalledWith(["gone"]);
   });
 
-  it("closes the list on Escape", () => {
+  it("works from the keyboard: focus moves into the list, arrows move, Escape closes it", () => {
     render(<MayMessagePicker options={options} selected={[]} onChange={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Add an orchestrator" }));
-    fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+    const add = screen.getByRole("button", { name: "Add an orchestrator" });
+    add.focus();
+    fireEvent.keyDown(add, { key: "ArrowDown" });
+    const [first, second] = screen.getAllByRole("option");
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(first!, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(second);
+    fireEvent.keyDown(second!, { key: "Escape" });
     expect(screen.queryByRole("listbox")).toBeNull();
+    expect(document.activeElement).toBe(add);
   });
 });

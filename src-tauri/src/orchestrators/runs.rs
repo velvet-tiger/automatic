@@ -565,15 +565,11 @@ impl Router {
     }
 
     /// Queue a message from another orchestrator for `to`, urgent like the
-    /// user's. One for an orchestrator that is gone or paused since the
-    /// tool checked is dropped and logged.
+    /// user's. The tool checked the recipient against its record, so the
+    /// router's snapshot, which can be up to a tick old, is not asked: the
+    /// next tick reads the records again, and drops the waiting events of
+    /// an orchestrator that is gone or paused by then.
     fn take_message(&mut self, from: String, from_name: String, to: String, text: String, at: String, now: Instant) {
-        let Some((recipient, _)) = self.snapshot().into_iter().find(|(o, _)| o.id == to) else {
-            return eprintln!("[automatic] dropped a message for orchestrator {}: it no longer exists", to);
-        };
-        if recipient.paused || !wakes(recipient.preset, EventKind::OrchestratorMessage, false) {
-            return eprintln!("[automatic] dropped a message for orchestrator {}: it is paused", to);
-        }
         let event = OrchEvent {
             at,
             kind: EventKind::OrchestratorMessage,
@@ -868,6 +864,7 @@ impl Router {
         if let Err(e) = self.control.start_run(start).await {
             // A run that started but did not take its first message must
             // not live on, or it could act on the events later.
+            self.undelivered_cards(&run_id, &events);
             self.stop_run(&id, run_id);
             return self.start_failed(&id, events, &e, now);
         }
@@ -915,11 +912,30 @@ impl Router {
             Err(e) => {
                 // The run is gone or stuck. Drop it; the events go to a new run.
                 eprintln!("[automatic] could not reach orchestrator run {}: {}", run_id, e);
+                self.undelivered_cards(&run_id, &events);
+                let Some(state) = self.states.get_mut(id) else { return };
                 state.batch.restore(events, now);
                 state.run = None;
                 self.stop_run(id, run_id);
             }
         }
+    }
+
+    /// Say in run `run_id`'s transcript that the messages whose "From"
+    /// cards it shows did not reach it, so the cards do not claim a
+    /// delivery that failed. The next run records them again when it gets
+    /// them.
+    fn undelivered_cards(&self, run_id: &str, events: &[OrchEvent]) {
+        let count = events.iter().filter(|e| e.card.is_some()).count();
+        if count == 0 {
+            return;
+        }
+        let message = format!(
+            "{} from another orchestrator did not reach this run. The next run gets {}.",
+            if count == 1 { "The message" } else { "The messages" },
+            if count == 1 { "it" } else { "them" }
+        );
+        self.control.notice(run_id, SessionEvent::Error { message });
     }
 
     /// Move the ledger's cursor past `events`.
@@ -1293,16 +1309,64 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_message_for_a_paused_or_unknown_orchestrator_is_dropped() {
+    async fn a_message_for_a_paused_or_unknown_orchestrator_is_dropped_at_the_next_tick() {
         let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Triage);
         f.records.update(ORCH, |o| o.paused = true).unwrap();
         let (mut router, _) = router(&f);
         let t0 = Instant::now();
         router.take(message_input(ORCH, "hi"), t0);
         router.take(message_input("6a1b2c3d-0000-4000-8000-000000000000", "hi"), t0);
+        router.tick(t0).await;
         f.records.update(ORCH, |o| o.paused = false).unwrap();
         router.tick(t0 + Duration::from_secs(60)).await;
-        assert!(f.control.runs.lock().unwrap().is_empty());
+        assert!(f.control.runs.lock().unwrap().is_empty(), "the waiting events went with the pause");
+    }
+
+    #[tokio::test]
+    async fn a_message_for_an_orchestrator_newer_than_the_snapshot_is_delivered() {
+        let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Triage);
+        f.records.update(ORCH, |o| o.paused = true).unwrap();
+        let (mut router, _) = router(&f);
+        let t0 = Instant::now();
+        router.tick(t0).await;
+        // Unpaused after the router last read the records.
+        f.records.update(ORCH, |o| o.paused = false).unwrap();
+        router.take(message_input(ORCH, "hi"), t0);
+        router.tick(t0 + Duration::from_secs(2)).await;
+        assert!(f.control.runs.lock().unwrap()[0].first_message.contains("sent you a message"));
+    }
+
+    #[tokio::test]
+    async fn a_card_whose_message_did_not_arrive_is_marked_in_that_run() {
+        let control = FakeControl::with_projects(&["p"]);
+        *control.fail_runs.lock().unwrap() = true;
+        let f = fixture_with(control, Preset::Triage);
+        let (mut router, _) = router(&f);
+        let t0 = Instant::now();
+        router.take(message_input(ORCH, "hi"), t0);
+        router.tick(t0).await;
+        let undelivered = |f: &Fixture| {
+            f.control
+                .notices
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, e)| matches!(e, SessionEvent::Error { message } if message.contains("did not reach this run")))
+                .count()
+        };
+        assert_eq!(undelivered(&f), 1, "a run that did not take its first message says so");
+
+        // A live run that cannot take the next message says so too.
+        *f.control.fail_runs.lock().unwrap() = false;
+        router.tick(t0 + Duration::from_secs(61)).await;
+        let run = f.control.runs.lock().unwrap()[0].clone();
+        router.take(Input::Run { run_id: run.run_id.clone(), signal: RunSignal::TurnEnded }, t0);
+        *f.control.fail_run_messages.lock().unwrap() = true;
+        router.take(message_input(ORCH, "again"), t0);
+        router.tick(t0 + Duration::from_secs(62)).await;
+        assert_eq!(undelivered(&f), 2);
+        let last = f.control.notices.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(last.0, run.run_id);
     }
 
     #[tokio::test]

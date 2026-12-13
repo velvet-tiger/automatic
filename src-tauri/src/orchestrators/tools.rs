@@ -286,6 +286,7 @@ impl Toolbox {
     /// otherwise, it only asks the user, who approves the run.
     pub async fn run_checks(&self, grant: &Grant, params: ChecksParams) -> Result<String, String> {
         let scope = self.acting_scope(grant, &params.reason)?;
+        short_text("session_id", &params.session_id)?;
         let worker = match self.controlled_worker(&scope, &params.session_id) {
             Ok(worker) => worker,
             Err(refusal) => return Err(self.refuse(&scope, "orch_run_checks", Some(&params.session_id), &params.reason, refusal)),
@@ -382,6 +383,7 @@ impl Toolbox {
     pub async fn set_state(&self, grant: &Grant, params: StateParams, change: StateChange) -> Result<String, String> {
         let tool = change.tool();
         let scope = self.acting_scope(grant, &params.reason)?;
+        short_text("session_id", &params.session_id)?;
         let worker = match self.controlled_worker(&scope, &params.session_id) {
             Ok(worker) => worker,
             Err(refusal) => return Err(self.refuse(&scope, tool, Some(&params.session_id), &params.reason, refusal)),
@@ -492,7 +494,13 @@ impl Toolbox {
 
     /// Log a policy refusal and put it in the user's Needs you list. Returns
     /// the text the tool gives back.
+    ///
+    /// Callers bound a target the model gave before they get here; the
+    /// target is still cut to one short line, so no caller can put a long
+    /// or many-line text in the ledger.
     fn refuse(&self, scope: &CallScope, tool: &str, target: Option<&str>, reason: &str, refusal: Refusal) -> String {
+        let target: Option<String> = target.map(|t| clip(&t.replace(|c: char| c.is_control(), " "), SHORT_TEXT));
+        let target = target.as_deref();
         let text = refusal.tool_text();
         let key = format!("policy: {}", refusal.rule);
         let now = self.now();
@@ -538,7 +546,7 @@ impl Toolbox {
     }
 
     /// `orch_list_orchestrators`: every other orchestrator, with whether
-    /// this one may message it.
+    /// this one may message it. Scopes are left out.
     pub fn list_orchestrators(&self, grant: &Grant) -> Result<String, String> {
         let me = self.records.load(&grant.orchestrator_id)?;
         let listed: Vec<serde_json::Value> = self
@@ -547,11 +555,11 @@ impl Toolbox {
             .into_iter()
             .filter(|o| o.id != me.id)
             .map(|o| {
+                // No scope: a run learns nothing about projects outside its own.
                 json!({
                     "id": o.id,
                     "name": o.name,
                     "preset": o.preset,
-                    "scope": o.scope,
                     "paused": o.paused,
                     "mayMessage": me.policy.message_orchestrators.contains(&o.id),
                 })
@@ -592,6 +600,10 @@ impl Toolbox {
     pub async fn start_session(&self, grant: &Grant, params: StartSessionParams) -> Result<String, String> {
         let scope = self.acting_scope(grant, &params.reason)?;
         let prompt = message_text("prompt", &params.prompt)?.to_string();
+        short_text("project", &params.project)?;
+        if let Some(author) = &params.reviews {
+            short_text("reviews", author)?;
+        }
         let review = match params.reviews.clone() {
             Some(author) => match self.review_request(&scope, &author, &prompt).await? {
                 Ok(review) => Some(review),
@@ -801,6 +813,8 @@ impl Toolbox {
     /// never a question whose answer would go in as a whole message.
     pub fn answer(&self, grant: &Grant, params: AnswerParams) -> Result<String, String> {
         let scope = self.acting_scope(grant, &params.reason)?;
+        short_text("session_id", &params.session_id)?;
+        short_text("request_id", &params.request_id)?;
         let target = format!("{} {}", params.session_id, params.request_id);
         let worker = self.worker(&scope, &params.session_id)?;
         if worker.reviews.is_some() {
@@ -852,15 +866,20 @@ impl Toolbox {
         let dedupe = format!("orch_message:{}", client_id);
         let already = || format!("Message {} was already sent. Nothing was sent again.", client_id);
         let me = scope.orchestrator.id.clone();
-        let to = params.to.trim().to_string();
+        // Checked before any use, so a model's text never reaches the
+        // ledger as a target, and in its one stored form, so no other
+        // spelling of an id passes the self check or the allow-list.
+        let to = super::record::canonical_id(&params.to).map_err(|_| "`to` must be an orchestrator id from orch_list_orchestrators".to_string())?;
         if self.ledgers.read(&me)?.client_id_seen(&dedupe) {
             return Ok(already());
         }
-        // A damaged or unknown record reads as missing.
-        let recipient = if to == me { None } else { self.records.load(&to).ok() };
+        // A damaged or unknown record, or one filed under another id, reads
+        // as missing.
+        let recipient = if to == me { None } else { self.records.load(&to).ok().filter(|r| r.id == to) };
         let kind = match &recipient {
             _ if to == me => Recipient::Itself,
             None => Recipient::Missing,
+            Some(r) if r.id == me => Recipient::Itself,
             Some(r) => Recipient::Other { paused: r.paused },
         };
         let now = self.now();
@@ -1482,7 +1501,7 @@ impl OrchestratorMcp {
         blocking(&self.toolbox, move |t| t.list_sessions(&grant, params.0)).await
     }
 
-    #[tool(name = "orch_list_orchestrators", description = "List the other orchestrators: id, name, preset, scope, whether each is paused, and mayMessage, whether this orchestrator may send it a message with orch_message.")]
+    #[tool(name = "orch_list_orchestrators", description = "List the other orchestrators: id, name, preset, whether each is paused, and mayMessage, whether this orchestrator may send it a message with orch_message.")]
     async fn orch_list_orchestrators(&self, Extension(parts): Extension<http::request::Parts>) -> Result<CallToolResult, McpError> {
         let grant = grant_of(&parts)?;
         blocking(&self.toolbox, move |t| t.list_orchestrators(&grant)).await
@@ -1659,6 +1678,7 @@ pub(crate) mod tests {
         pub run_messages: Mutex<Vec<(String, String)>>,
         pub stopped_runs: Mutex<Vec<String>>,
         pub fail_runs: Mutex<bool>,
+        pub fail_run_messages: Mutex<bool>,
         pub viewing: Mutex<Option<String>>,
         pub places: Mutex<HashMap<String, crate::orchestrators::control::WorkPlace>>,
         pub archived: Mutex<Vec<String>>,
@@ -1796,6 +1816,9 @@ pub(crate) mod tests {
         }
         fn send_to_run(&self, run_id: String, text: String) -> Pending<'_, ()> {
             Box::pin(async move {
+                if *self.fail_run_messages.lock().unwrap() {
+                    return Err("the run is gone".into());
+                }
                 self.run_messages.lock().unwrap().push((run_id, text));
                 Ok(())
             })
@@ -2068,6 +2091,48 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_recipient_must_be_an_orchestrator_id_and_no_other_spelling_of_the_sender_passes() {
+        let f = fixture(Preset::Dispatcher);
+        add_other(&f, false, true);
+        let long = "x".repeat(10_000);
+        for bad in [long.as_str(), "not an id", "../etc"] {
+            let err = f.toolbox.message(&f.grant, message_params(bad, "m-1")).unwrap_err();
+            assert!(err.contains("`to` must be an orchestrator id"), "{}", err);
+        }
+        assert!(f.ledgers.read(ORCH).unwrap().decisions.is_empty(), "nothing the model wrote reached the ledger");
+        // The sender's own id, spelt another way, is still itself.
+        f.records.update(ORCH, |o| o.policy.message_orchestrators = vec![OTHER.into(), ORCH.to_uppercase()]).unwrap();
+        let err = f.toolbox.message(&f.grant, message_params(&ORCH.to_uppercase(), "m-2")).unwrap_err();
+        assert!(err.contains("itself"), "{}", err);
+        // Another spelling of a listed recipient reaches it, under its stored id.
+        assert!(f.toolbox.message(&f.grant, message_params(&format!("{{{}}}", OTHER.to_uppercase()), "m-3")).is_ok());
+        assert_eq!(f.messages.lock().unwrap()[0].to, OTHER);
+    }
+
+    #[tokio::test]
+    async fn targets_the_model_gives_are_bounded_before_a_refusal_logs_them() {
+        let f = fixture(Preset::Dispatcher);
+        let long = "s".repeat(SHORT_TEXT + 1);
+        let state = StateParams { session_id: long.clone(), reason: "r".into() };
+        assert!(f.toolbox.set_state(&f.grant, state, StateChange::Hold).await.unwrap_err().contains("`session_id` can be at most"));
+        let checks = ChecksParams { session_id: long.clone(), reason: "r".into() };
+        assert!(f.toolbox.run_checks(&f.grant, checks).await.unwrap_err().contains("`session_id` can be at most"));
+        let start = StartSessionParams { reviews: Some(long.clone()), ..start_params(None) };
+        assert!(f.toolbox.start_session(&f.grant, start).await.unwrap_err().contains("`reviews` can be at most"));
+        let start = StartSessionParams { project: long.clone(), ..start_params(None) };
+        assert!(f.toolbox.start_session(&f.grant, start).await.unwrap_err().contains("`project` can be at most"));
+        let answer = AnswerParams { session_id: "w1".into(), request_id: long, answers: answers(), reason: "r".into() };
+        assert!(f.toolbox.answer(&f.grant, answer).unwrap_err().contains("`request_id` can be at most"));
+        assert!(f.ledgers.read(ORCH).unwrap().decisions.is_empty());
+        // A refusal's target is one short line, whatever a caller passes.
+        let scope = f.toolbox.scope(&f.grant).unwrap();
+        let refusal = Refusal { rule: "scope", message: "m".into() };
+        f.toolbox.refuse(&scope, "orch_hold", Some(&format!("a\nb{}", "c".repeat(2 * SHORT_TEXT))), "r", refusal);
+        let target = f.ledgers.read(ORCH).unwrap().decisions[0].target.clone().unwrap();
+        assert!(!target.contains('\n') && target.chars().count() <= SHORT_TEXT + 1, "{}", target);
+    }
+
+    #[test]
     fn the_orchestrator_list_shows_the_others_and_who_may_be_messaged() {
         let f = fixture(Preset::Dispatcher);
         add_other(&f, true, true);
@@ -2079,7 +2144,7 @@ pub(crate) mod tests {
         assert_eq!(json[0]["id"], OTHER);
         assert_eq!(json[0]["name"], "Reviewer");
         assert_eq!(json[0]["preset"], "reviewer");
-        assert_eq!(json[0]["scope"], json!({ "kind": "project", "key": "p" }));
+        assert!(json[0].get("scope").is_none(), "a run learns nothing about other scopes");
         assert_eq!(json[0]["paused"], true);
         assert_eq!(json[0]["mayMessage"], true);
     }
