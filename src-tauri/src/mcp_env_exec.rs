@@ -87,8 +87,8 @@ pub fn child_env(current: &[(OsString, OsString)], plan: &Plan) -> Result<Vec<(O
 }
 
 /// Run the verb with the arguments after it. On Unix the process becomes
-/// the real command, so this returns only on failure. Elsewhere it waits for
-/// the command and returns its exit code.
+/// the real command, so this returns only on failure. Elsewhere it is not
+/// supported yet and returns an error.
 pub fn run(args: &[String]) -> Result<i32, String> {
     let plan = parse(args)?;
     let current: Vec<(OsString, OsString)> = std::env::vars_os().collect();
@@ -103,8 +103,12 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     }
     #[cfg(not(unix))]
     {
-        let status = command.status().map_err(|e| format!("Could not start {}: {}", plan.command, e))?;
-        Ok(status.code().unwrap_or(1))
+        // TODO(orchestrators): a Windows version needs a hidden console,
+        // `.cmd` resolution and a job object so the child dies with it.
+        // Agent sessions run on macOS and Linux only today, and the Codex
+        // renderer never asks for this verb elsewhere.
+        let _ = command;
+        Err("mcp-env-exec is not supported on Windows yet".into())
     }
 }
 

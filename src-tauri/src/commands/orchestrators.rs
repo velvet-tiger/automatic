@@ -819,6 +819,14 @@ mod tests {
         let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, &folder, &ModelChoice::default(), &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
             .unwrap_err();
         assert!(err.contains("holds agent settings"), "{}", err);
+
+        // A run of an orchestrator whose folder is gone never brings it back.
+        let gone_id = uuid::Uuid::new_v4().to_string();
+        let gone = records.run_folder(&gone_id).unwrap();
+        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, &gone, &ModelChoice::default(), &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
+            .unwrap_err();
+        assert!(err.contains("no longer exists"), "{}", err);
+        assert!(!gone.parent().unwrap().exists());
         std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
     }
 }

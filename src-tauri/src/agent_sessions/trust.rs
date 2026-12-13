@@ -628,7 +628,7 @@ impl TrustStore {
             .ok_or_else(|| format!("{} has no parent folder", self.path.display()))?;
         fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {}", parent.display(), e))?;
         let text = serde_json::to_string_pretty(folders).map_err(|e| format!("Could not encode the list: {}", e))?;
-        let tmp = self.path.with_extension("json.tmp");
+        let tmp = crate::core::unique_temp_path(&self.path);
         fs::write(&tmp, text).map_err(|e| format!("Could not write {}: {}", tmp.display(), e))?;
         fs::rename(&tmp, &self.path).map_err(|e| format!("Could not save {}: {}", self.path.display(), e))
     }

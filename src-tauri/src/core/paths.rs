@@ -14,6 +14,45 @@ pub(crate) fn home_dir() -> Result<PathBuf, String> {
     dirs::home_dir().ok_or("Could not find home directory".to_string())
 }
 
+/// A temp file name beside `path` that no other write shares, for writes
+/// that go through a temp file and a rename. Two writers with one fixed
+/// temp name could rename each other's half-written file into place.
+pub fn unique_temp_path(path: &Path) -> PathBuf {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    path.with_file_name(format!(".{}.{}.tmp", name, uuid::Uuid::new_v4().simple()))
+}
+
+/// The canonical path of the running Automatic binary. Unlike
+/// [`super::automatic_binary_path`], it never swaps in a CLI symlink, which
+/// can point at another, older install: a child that must run this very
+/// build, such as `mcp-env-exec`, gets this path. An error when the path
+/// cannot be read, never a bare `automatic` resolved on `PATH`.
+pub fn running_binary_path() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("Could not find the running Automatic binary: {}", e))?;
+    std::fs::canonicalize(&exe).map_err(|e| format!("Could not find {}: {}", exe.display(), e))
+}
+
+#[cfg(test)]
+mod write_helper_tests {
+    use super::*;
+
+    #[test]
+    fn temp_names_are_unique_and_beside_the_file() {
+        let path = Path::new("/data/record.json");
+        let (a, b) = (unique_temp_path(path), unique_temp_path(path));
+        assert_ne!(a, b);
+        assert_eq!(a.parent(), path.parent());
+        assert!(a.file_name().unwrap().to_string_lossy().starts_with(".record.json."));
+    }
+
+    #[test]
+    fn the_running_binary_path_is_the_real_file() {
+        let path = running_binary_path().unwrap();
+        assert!(path.is_absolute() && path.is_file());
+        assert_eq!(std::fs::canonicalize(&path).unwrap(), path, "never a symlink to another install");
+    }
+}
+
 /// Returns the root Automatic data directory.
 ///
 /// - **Debug builds** (`cargo tauri dev`, `cargo test`, etc.): `~/.automatic-dev`

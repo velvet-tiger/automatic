@@ -75,7 +75,10 @@ impl LaunchSpec {
         servers: &[ExtraServer],
         write_config: impl FnOnce(&str) -> Result<PathBuf, String>,
     ) -> Result<Self, String> {
-        let rendered = extra_mcp::render(kind, servers, self.removed_env, &crate::core::automatic_binary_path())?;
+        // This very build, never a CLI symlink to another install: an older
+        // binary would read `mcp-env-exec` as a GUI launch.
+        let automatic = crate::core::running_binary_path().ok().map(|p| p.to_string_lossy().into_owned());
+        let rendered = extra_mcp::render(kind, servers, self.removed_env, automatic.as_deref())?;
         if let Some(config) = &rendered.config_file {
             let path = write_config(config)?;
             self.args.push("--mcp-config".into());

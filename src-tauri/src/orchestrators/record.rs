@@ -651,8 +651,7 @@ pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     if !folder.is_dir() {
         return Err(format!("{} no longer exists", folder.display()));
     }
-    // A name of its own per write, so two writers never share a temp file.
-    let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
+    let tmp = crate::core::unique_temp_path(path);
     fs::write(&tmp, text).map_err(|e| format!("Could not write {}: {}", tmp.display(), e))?;
     fs::rename(&tmp, path).map_err(|e| format!("Could not save {}: {}", path.display(), e))
 }

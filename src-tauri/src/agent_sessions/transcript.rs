@@ -144,7 +144,7 @@ impl TranscriptStore {
         let path = self.file(&record.id, "json")?;
         fs::create_dir_all(&self.dir).map_err(|e| format!("Could not create {}: {}", self.dir.display(), e))?;
         let text = serde_json::to_string_pretty(record).map_err(|e| format!("Could not encode the record: {}", e))?;
-        let tmp = path.with_extension("json.tmp");
+        let tmp = crate::core::unique_temp_path(&path);
         fs::write(&tmp, text).map_err(|e| format!("Could not write {}: {}", tmp.display(), e))?;
         fs::rename(&tmp, &path).map_err(|e| format!("Could not save {}: {}", path.display(), e))
     }
@@ -454,6 +454,28 @@ mod tests {
             reviews: None,
             held_by: None,
         }
+    }
+
+    #[test]
+    fn concurrent_record_saves_never_leave_a_broken_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let threads: Vec<_> = (0..8)
+            .map(|n| {
+                let store = store.clone();
+                std::thread::spawn(move || {
+                    let mut r = record();
+                    r.title = Some(format!("title {}", n));
+                    store.save_record(&r).unwrap();
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert!(store.load_record(ID).unwrap().title.unwrap().starts_with("title "));
+        let leftovers = fs::read_dir(dir.path()).unwrap().filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).count();
+        assert_eq!(leftovers, 0);
     }
 
     #[test]

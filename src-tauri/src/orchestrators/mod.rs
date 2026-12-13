@@ -88,7 +88,12 @@ pub fn run_launch_spec(
     if root.run_folder(id).ok().as_deref() != Some(folder) {
         return Err(format!("{} is not an orchestrator run folder", folder.display()));
     }
-    std::fs::create_dir_all(folder).map_err(|e| format!("Could not create {}: {}", folder.display(), e))?;
+    // Made only inside an orchestrator folder that exists, so a run never
+    // brings back a deleted orchestrator.
+    record::ensure_child_folder(folder)?;
+    if !folder.is_dir() {
+        std::fs::create_dir(folder).map_err(|e| format!("Could not create {}: {}", folder.display(), e))?;
+    }
     let settings = crate::agent_sessions::trust::scan_repo_settings(folder);
     if !settings.is_empty() {
         return Err(format!(
@@ -150,13 +155,20 @@ pub enum KnownUse {
 }
 
 impl KnownUse {
-    /// This report on top of what was `known`. A report without a weekly
-    /// limit never hides a weekly figure an earlier one gave.
-    pub fn merged(known: Option<KnownUse>, report: Option<WeeklyUse>) -> KnownUse {
-        match (report, known) {
-            (Some(weekly), _) => KnownUse::Weekly(weekly),
-            (None, Some(KnownUse::Weekly(weekly))) => KnownUse::Weekly(weekly),
-            (None, _) => KnownUse::NoWeeklyLimit,
+    /// What a usage report with `limits` adds to what was `known`, or
+    /// `None` when it adds nothing. "No weekly limit" is recorded only from
+    /// a report of the plan's main limits that has no weekly window; a
+    /// snapshot of only a model's or a side limit says nothing about the
+    /// plan. A weekly figure is never hidden by a later report without one.
+    pub fn merged(known: Option<KnownUse>, limits: &[crate::agent_sessions::usage::UsageLimit]) -> Option<KnownUse> {
+        if let Some(weekly) = weekly_percent(limits) {
+            return Some(KnownUse::Weekly(weekly));
+        }
+        let main: Vec<_> = limits.iter().filter(|l| is_main_limit(l)).collect();
+        match known {
+            Some(KnownUse::Weekly(_)) => None,
+            _ if main.is_empty() => None,
+            _ => Some(KnownUse::NoWeeklyLimit),
         }
     }
 
@@ -167,6 +179,13 @@ impl KnownUse {
             KnownUse::Weekly(weekly) => PlanUse::Used(weekly.at(now)),
         }
     }
+}
+
+/// Whether `limit` is one of the plan's main limits, not one model's
+/// (Claude names the model) or a side limit (Codex labels those with the
+/// limit's name and a `·`).
+fn is_main_limit(limit: &crate::agent_sessions::usage::UsageLimit) -> bool {
+    limit.model.is_none() && !limit.label.contains(" · ")
 }
 
 /// The highest weekly plan use in `limits`, or `None` when the agent
@@ -198,15 +217,26 @@ pub fn load_usage(path: &Path) -> Result<HashMap<AgentKind, KnownUse>, String> {
     }
 }
 
-/// Keep `usage` in `path`. Blocks. One save at a time, so two never share
-/// a half-written file.
-pub fn save_usage(path: &Path, usage: &HashMap<AgentKind, KnownUse>) -> Result<(), String> {
-    static SAVING: Mutex<()> = Mutex::new(());
-    let _held = SAVING.lock().unwrap();
+/// Keep `usage`, copy number `generation`, in `path`. Blocks. One save at
+/// a time, and a copy older than the last one written is dropped, so a
+/// late save never puts back an older figure.
+pub fn save_usage(path: &Path, usage: &HashMap<AgentKind, KnownUse>, generation: u64) -> Result<(), String> {
+    static LAST_WRITTEN: Mutex<u64> = Mutex::new(0);
+    save_usage_after(path, usage, generation, &LAST_WRITTEN)
+}
+
+/// [`save_usage`], with the last written copy's number in `last_written`.
+fn save_usage_after(path: &Path, usage: &HashMap<AgentKind, KnownUse>, generation: u64, last_written: &Mutex<u64>) -> Result<(), String> {
+    let mut last = last_written.lock().unwrap();
+    if generation <= *last {
+        return Ok(());
+    }
     let folder = path.parent().ok_or_else(|| format!("{} has no folder", path.display()))?;
     std::fs::create_dir_all(folder).map_err(|e| format!("Could not create {}: {}", folder.display(), e))?;
     let text = serde_json::to_string_pretty(usage).map_err(|e| format!("Could not encode the plan use: {}", e))?;
-    record::write_atomic(path, &text)
+    record::write_atomic(path, &text)?;
+    *last = generation;
+    Ok(())
 }
 
 /// The orchestrator tools on `access`, allowed without asking.
@@ -398,6 +428,8 @@ pub struct Hub {
     /// What each agent last reported about its weekly plan use, kept on
     /// disk too.
     weekly_use: Mutex<HashMap<AgentKind, KnownUse>>,
+    /// Numbers each copy of `weekly_use` handed to a save.
+    usage_generation: std::sync::atomic::AtomicU64,
 }
 
 impl Hub {
@@ -507,16 +539,20 @@ impl Hub {
             self.sinks.lock().unwrap().remove(&origin.session_id);
         }
         if let SessionEvent::UsageUpdated { limits: Some(limits), .. } = event {
-            let all = {
+            let changed = {
                 let mut known = self.weekly_use.lock().unwrap();
-                let merged = KnownUse::merged(known.get(&origin.agent).copied(), weekly_percent(limits));
-                known.insert(origin.agent, merged);
-                known.clone()
+                KnownUse::merged(known.get(&origin.agent).copied(), limits).map(|merged| {
+                    known.insert(origin.agent, merged);
+                    // Numbered under the same lock, so the newest copy is
+                    // the one that ends up on disk.
+                    let generation = self.usage_generation.fetch_add(1, Ordering::SeqCst) + 1;
+                    (known.clone(), generation)
+                })
             };
             // Written off the session's task.
-            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            if let (Some((all, generation)), Ok(runtime)) = (changed, tokio::runtime::Handle::try_current()) {
                 runtime.spawn_blocking(move || {
-                    if let Err(e) = usage_file().and_then(|path| save_usage(&path, &all)) {
+                    if let Err(e) = usage_file().and_then(|path| save_usage(&path, &all, generation)) {
                         eprintln!("[automatic] could not keep the plan use: {}", e);
                     }
                 });
@@ -662,13 +698,25 @@ fn read_beta_setting() -> Option<bool> {
 mod tests {
     use super::*;
 
+    fn limit(label: &str, percent: f64, window: u64, model: Option<&str>) -> crate::agent_sessions::usage::UsageLimit {
+        crate::agent_sessions::usage::UsageLimit {
+            label: label.into(),
+            percent,
+            resets_at: Some(9),
+            window_minutes: Some(window),
+            severity: crate::agent_sessions::usage::UsageSeverity::Normal,
+            model: model.map(str::to_string),
+        }
+    }
+
     #[test]
     fn plan_use_survives_a_restart_until_its_window_resets() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("orchestrators/usage.json");
         assert!(load_usage(&path).unwrap().is_empty());
         let used = KnownUse::Weekly(WeeklyUse { percent: 40.0, resets_at: Some(2_000) });
-        save_usage(&path, &HashMap::from([(AgentKind::Claude, used), (AgentKind::Codex, KnownUse::NoWeeklyLimit)])).unwrap();
+        let last = Mutex::new(0);
+        save_usage_after(&path, &HashMap::from([(AgentKind::Claude, used), (AgentKind::Codex, KnownUse::NoWeeklyLimit)]), 1, &last).unwrap();
         let loaded = load_usage(&path).unwrap();
         assert_eq!(loaded[&AgentKind::Claude].at(1_000), PlanUse::Used(40.0));
         assert_eq!(loaded[&AgentKind::Claude].at(2_000), PlanUse::Used(0.0), "after the reset nothing is used yet");
@@ -676,30 +724,48 @@ mod tests {
     }
 
     #[test]
-    fn a_report_without_a_weekly_limit_is_its_own_state() {
-        let weekly = WeeklyUse { percent: 30.0, resets_at: None };
-        assert_eq!(KnownUse::merged(None, None), KnownUse::NoWeeklyLimit);
-        assert_eq!(KnownUse::merged(None, Some(weekly)), KnownUse::Weekly(weekly));
-        assert_eq!(KnownUse::merged(Some(KnownUse::Weekly(weekly)), None), KnownUse::Weekly(weekly), "a later partial report keeps the figure");
+    fn only_a_main_plan_report_without_a_weekly_window_means_no_weekly_limit() {
+        let five_hour = limit("5-hour", 10.0, 300, None);
+        let side = limit("GPT-X · Weekly", 50.0, 300, None);
+        let model = limit("Weekly · Fable", 5.0, 300, Some("Fable"));
+        assert_eq!(KnownUse::merged(None, std::slice::from_ref(&side)), None, "a side limit says nothing about the plan");
+        assert_eq!(KnownUse::merged(None, std::slice::from_ref(&model)), None, "nor does one model's");
+        assert_eq!(KnownUse::merged(None, &[five_hour.clone(), side]), Some(KnownUse::NoWeeklyLimit));
+        let weekly = WeeklyUse { percent: 30.0, resets_at: Some(9) };
+        assert_eq!(KnownUse::merged(None, &[limit("Weekly", 30.0, 10_080, None)]), Some(KnownUse::Weekly(weekly)));
+        assert_eq!(KnownUse::merged(Some(KnownUse::Weekly(weekly)), &[five_hour]), None, "a later partial report keeps the figure");
     }
 
     #[test]
-    fn concurrent_usage_saves_never_mix() {
+    fn concurrent_usage_saves_leave_a_whole_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("usage.json");
-        let threads: Vec<_> = (0..8)
+        let last = Arc::new(Mutex::new(0));
+        let threads: Vec<_> = (1..=8u64)
             .map(|n| {
-                let path = path.clone();
+                let (path, last) = (path.clone(), Arc::clone(&last));
                 std::thread::spawn(move || {
-                    let used = KnownUse::Weekly(WeeklyUse { percent: f64::from(n), resets_at: None });
-                    save_usage(&path, &HashMap::from([(AgentKind::Claude, used)])).unwrap();
+                    let used = KnownUse::Weekly(WeeklyUse { percent: n as f64, resets_at: None });
+                    save_usage_after(&path, &HashMap::from([(AgentKind::Claude, used)]), n, &last).unwrap();
                 })
             })
             .collect();
         for t in threads {
             t.join().unwrap();
         }
-        assert!(load_usage(&path).is_ok(), "the file is whole");
+        let kept = load_usage(&path).unwrap()[&AgentKind::Claude].at(0);
+        assert_eq!(kept, PlanUse::Used(f64::from(*last.lock().unwrap() as u32)), "the file holds the last copy written");
+    }
+
+    #[test]
+    fn an_older_usage_copy_never_overwrites_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("usage.json");
+        let last = Mutex::new(0);
+        let at = |p: f64| HashMap::from([(AgentKind::Claude, KnownUse::Weekly(WeeklyUse { percent: p, resets_at: None }))]);
+        save_usage_after(&path, &at(20.0), 2, &last).unwrap();
+        save_usage_after(&path, &at(10.0), 1, &last).unwrap();
+        assert_eq!(load_usage(&path).unwrap()[&AgentKind::Claude].at(0), PlanUse::Used(20.0));
     }
 
     #[test]

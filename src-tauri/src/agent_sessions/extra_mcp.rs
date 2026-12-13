@@ -121,9 +121,12 @@ fn toml_strings(values: &[String]) -> String {
 /// 127.0.0.1, an SSE server for Codex, and two Codex servers that need one
 /// variable with different values.
 ///
-/// `automatic` is Automatic's own binary, which a Codex stdio server is
-/// started through when one of its values needs renaming.
-pub fn render(kind: AgentKind, servers: &[ExtraServer], removed_env: &[&str], automatic: &str) -> Result<Rendered, String> {
+/// `automatic` is the running Automatic binary's canonical path, which a
+/// Codex stdio server is started through when one of its values needs
+/// renaming. `None` when it cannot be found; such a server is then refused.
+/// Refuses, for every agent, a server variable in the reserved
+/// `AUTOMATIC_MCP_TOKEN_` space.
+pub fn render(kind: AgentKind, servers: &[ExtraServer], removed_env: &[&str], automatic: Option<&str>) -> Result<Rendered, String> {
     let mut seen: Vec<&str> = Vec::new();
     for server in servers {
         if !plain_name(server.name()) {
@@ -133,6 +136,11 @@ pub fn render(kind: AgentKind, servers: &[ExtraServer], removed_env: &[&str], au
             return Err(format!("The MCP server '{}' is listed twice", server.name()));
         }
         seen.push(server.name());
+        if let ExtraServer::Stdio { env, name, .. } = server {
+            if let Some((key, _)) = env.iter().find(|(key, _)| key.to_ascii_uppercase().starts_with(crate::mcp_env_exec::GENERATED_PREFIX)) {
+                return Err(format!("The MCP server '{}' uses '{}', a name Automatic keeps for its own variables", name, key));
+            }
+        }
         if let ExtraServer::Http { url, auto_approve: true, .. } = server {
             if !url.starts_with("http://127.0.0.1:") {
                 return Err(format!("'{}' is not a local MCP endpoint", url));
@@ -180,7 +188,7 @@ fn render_claude(servers: &[ExtraServer]) -> Rendered {
     Rendered { args, env: Vec::new(), config_file: Some(json!({ "mcpServers": config }).to_string()) }
 }
 
-fn render_codex(servers: &[ExtraServer], removed_env: &[&str], automatic: &str) -> Result<Rendered, String> {
+fn render_codex(servers: &[ExtraServer], removed_env: &[&str], automatic: Option<&str>) -> Result<Rendered, String> {
     let mut rendered = Rendered::default();
     let mut generated = 0;
     let set = |args: &mut Vec<String>, key: String, value: String| {
@@ -248,7 +256,15 @@ fn render_codex(servers: &[ExtraServer], removed_env: &[&str], automatic: &str) 
                 }
                 let (program, program_args) = if renames.is_empty() {
                     (command.clone(), args.clone())
+                } else if cfg!(not(unix)) {
+                    // TODO(orchestrators): `mcp-env-exec` has no Windows
+                    // implementation yet. Agent sessions run on macOS and
+                    // Linux only today.
+                    return Err(format!("Codex runs cannot rename the variables of the MCP server '{}' on this system", name));
                 } else {
+                    let automatic = automatic.ok_or_else(|| {
+                        format!("The running Automatic binary could not be found, so the MCP server '{}' cannot start", name)
+                    })?;
                     let mut wrapped = vec!["mcp-env-exec".to_string()];
                     for (real, var) in &renames {
                         wrapped.push("--env".into());
@@ -324,7 +340,7 @@ pub fn from_library_config(name: &str, config: &Value) -> Result<ExtraServer, St
 mod tests {
     use super::*;
 
-    const AUTOMATIC: &str = "/app/automatic";
+    const AUTOMATIC: Option<&str> = Some("/app/automatic");
 
     fn tools() -> ExtraServer {
         ExtraServer::Http {
@@ -439,6 +455,32 @@ mod tests {
         assert!(!env.iter().any(|(k, _)| k.to_string_lossy().starts_with("AUTOMATIC_MCP_TOKEN_")));
         let inherited = ExtraServer::Stdio { name: "db".into(), command: "c".into(), args: vec![], env: vec![("DATABASE_URL".into(), None)] };
         assert!(render(AgentKind::Codex, &[inherited], &[], AUTOMATIC).is_ok(), "an inherited variable sets no value");
+    }
+
+    #[test]
+    fn the_reserved_variable_names_are_refused_for_every_agent() {
+        for key in ["AUTOMATIC_MCP_TOKEN_0", "automatic_mcp_token_x"] {
+            for value in [None, Some("v".to_string())] {
+                let server = ExtraServer::Stdio { name: "s".into(), command: "c".into(), args: vec![], env: vec![(key.into(), value)] };
+                for kind in AgentKind::ALL {
+                    let err = render(kind, std::slice::from_ref(&server), &[], AUTOMATIC).unwrap_err();
+                    assert!(err.contains("keeps for its own"), "{:?} {}: {}", kind, key, err);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_rename_needs_the_running_binary_and_uses_exactly_that_path() {
+        let server = ExtraServer::Stdio {
+            name: "db".into(),
+            command: "npx".into(),
+            args: vec![],
+            env: vec![("DATABASE_URL".into(), Some("u".into()))],
+        };
+        assert!(render(AgentKind::Codex, std::slice::from_ref(&server), &[], None).unwrap_err().contains("could not be found"));
+        let r = render(AgentKind::Codex, &[server], &[], Some("/Applications/Automatic.app/Contents/MacOS/automatic")).unwrap();
+        assert!(r.args.contains(&"mcp_servers.db.command=\"/Applications/Automatic.app/Contents/MacOS/automatic\"".to_string()));
     }
 
     #[test]
