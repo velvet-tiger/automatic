@@ -305,8 +305,19 @@ async fn fetch_asset(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, Str
         .to_vec())
 }
 
+/// Verify `archive` against the minisign signature `sig` using the
+/// public key baked into the binary. Returns an error describing the
+/// first failure: malformed key, unparseable signature, or a signature
+/// that does not match the archive bytes or its trusted comment.
 fn verify_signature(archive: &[u8], sig: &[u8]) -> Result<(), String> {
-    let pk = minisign_verify::PublicKey::decode(PUBLIC_KEY_PEM.trim())
+    verify_signature_with_key(PUBLIC_KEY_PEM, archive, sig)
+}
+
+/// Verify `archive` against `sig` using the minisign public key text
+/// `public_key` (the full `.pub` file contents). Split out from
+/// `verify_signature` so tests can prove a different key is rejected.
+fn verify_signature_with_key(public_key: &str, archive: &[u8], sig: &[u8]) -> Result<(), String> {
+    let pk = minisign_verify::PublicKey::decode(public_key.trim())
         .map_err(|e| format!("bundled library public key is malformed: {}", e))?;
     let sig_str = std::str::from_utf8(sig)
         .map_err(|e| format!(".minisig is not UTF-8: {}", e))?;
@@ -655,6 +666,65 @@ mod tests {
         // already proves the base64 body is well-formed, so nothing
         // stronger to assert without also having a signed artefact.
         let _ = pk;
+    }
+
+    // A real signed release of automatic-library (v0.2.2), copied verbatim
+    // from its GitHub release assets. Signed with the key in
+    // `keys/library.pub`, so these tests prove real releases verify
+    // offline. Replace both files together if the key is rotated.
+    const RELEASE_ARCHIVE: &[u8] =
+        include_bytes!("fixtures/library_refresh/library-v0.2.2.zip");
+    const RELEASE_SIGNATURE: &[u8] =
+        include_bytes!("fixtures/library_refresh/library-v0.2.2.zip.minisig");
+
+    // A valid minisign public key that did not sign the release. Its
+    // secret key was discarded after generation.
+    const OTHER_PUBLIC_KEY: &str = "untrusted comment: minisign public key 3052B5AB3A553088\n\
+         RWSIMFU6q7VSMOF9l+jOsRmPfpWzfI41M+Kd7O65Nvw7/nVzFmd09ZUU\n";
+
+    #[test]
+    fn real_release_signature_verifies() {
+        verify_signature(RELEASE_ARCHIVE, RELEASE_SIGNATURE)
+            .expect("real v0.2.2 release should verify against the pinned key");
+    }
+
+    #[test]
+    fn tampered_archive_is_rejected() {
+        let mut archive = RELEASE_ARCHIVE.to_vec();
+        let mid = archive.len() / 2;
+        archive[mid] ^= 0x01;
+        let err = verify_signature(&archive, RELEASE_SIGNATURE)
+            .expect_err("a one-bit change to the archive must fail verification");
+        assert!(err.contains("signature verification failed"), "{}", err);
+    }
+
+    #[test]
+    fn truncated_archive_is_rejected() {
+        let archive = &RELEASE_ARCHIVE[..RELEASE_ARCHIVE.len() - 1];
+        let err = verify_signature(archive, RELEASE_SIGNATURE)
+            .expect_err("a truncated archive must fail verification");
+        assert!(err.contains("signature verification failed"), "{}", err);
+    }
+
+    #[test]
+    fn wrong_public_key_is_rejected() {
+        // Guard: the other key must itself be valid, so a failure below
+        // comes from the key mismatch and not from a decode error.
+        minisign_verify::PublicKey::decode(OTHER_PUBLIC_KEY.trim())
+            .expect("OTHER_PUBLIC_KEY should parse");
+        let err = verify_signature_with_key(OTHER_PUBLIC_KEY, RELEASE_ARCHIVE, RELEASE_SIGNATURE)
+            .expect_err("a signature from a different key must fail verification");
+        assert!(err.contains("signature verification failed"), "{}", err);
+    }
+
+    #[test]
+    fn tampered_trusted_comment_is_rejected() {
+        let sig = std::str::from_utf8(RELEASE_SIGNATURE).expect("fixture is UTF-8");
+        assert!(sig.contains("file:library-v0.2.2.zip"), "fixture changed shape");
+        let tampered = sig.replace("file:library-v0.2.2.zip", "file:library-v9.9.9.zip");
+        let err = verify_signature(RELEASE_ARCHIVE, tampered.as_bytes())
+            .expect_err("an edited trusted comment must fail verification");
+        assert!(err.contains("signature verification failed"), "{}", err);
     }
 
     /// Full end-to-end: hits GitHub Releases, downloads the archive
