@@ -74,8 +74,20 @@ function Count({ children }: { children: ReactNode }) {
   return <span className="text-[11px] text-text-muted tabular-nums">{children}</span>;
 }
 
-/** The inside of a chip: an icon, a short label and, where useful, a count. */
-export function ChipContent({ id, rail }: { id: RailChipId; rail: RailValue }) {
+/**
+ * A chip's label. When labels are off it stays as screen-reader text, so
+ * the chip keeps its name.
+ */
+function Label({ show, children }: { show: boolean; children: ReactNode }) {
+  return show ? <>{children}</> : <span className="sr-only">{children}</span>;
+}
+
+/**
+ * The inside of a chip: an icon, a short label and, where useful, a count.
+ * `showLabel` off shows the icon and count only. Git, Feature and Sync
+ * health always show their text, because it is the value, not a label.
+ */
+export function ChipContent({ id, rail, showLabel = true }: { id: RailChipId; rail: RailValue; showLabel?: boolean }) {
   switch (id) {
     case "sync": {
       const items = attentionNotices(rail.project.notices);
@@ -101,7 +113,7 @@ export function ChipContent({ id, rail }: { id: RailChipId; rail: RailValue }) {
       return (
         <>
           <Gauge size={12} aria-hidden="true" />
-          Usage
+          <Label show={showLabel}>Usage</Label>
           {percent !== null && <Count>{Math.round(percent)}%</Count>}
         </>
       );
@@ -120,7 +132,7 @@ export function ChipContent({ id, rail }: { id: RailChipId; rail: RailValue }) {
       return (
         <>
           <BookMarked size={12} aria-hidden="true" />
-          Contexts
+          <Label show={showLabel}>Contexts</Label>
           {n > 0 && <Count>{n}</Count>}
         </>
       );
@@ -130,7 +142,7 @@ export function ChipContent({ id, rail }: { id: RailChipId; rail: RailValue }) {
       return (
         <>
           <NotebookPen size={12} aria-hidden="true" />
-          Notes
+          <Label show={showLabel}>Notes</Label>
           {n > 0 && <Count>{n}</Count>}
         </>
       );
@@ -140,7 +152,7 @@ export function ChipContent({ id, rail }: { id: RailChipId; rail: RailValue }) {
       return (
         <>
           <Brain size={12} aria-hidden="true" />
-          Memory
+          <Label show={showLabel}>Memory</Label>
           {n > 0 && <Count>{n}</Count>}
         </>
       );
@@ -153,7 +165,7 @@ export function ChipContent({ id, rail }: { id: RailChipId; rail: RailValue }) {
       return (
         <>
           <Dot tone={dot === "failed" ? "bad" : dot === "running" ? "good" : "idle"} />
-          Dev servers
+          <Label show={showLabel}>Dev servers</Label>
           {list.length > 0 && <Count>{running === list.length ? list.length : `${running}/${list.length}`}</Count>}
         </>
       );
@@ -173,14 +185,14 @@ export function ChipContent({ id, rail }: { id: RailChipId; rail: RailValue }) {
       return (
         <>
           <FileDiff size={12} aria-hidden="true" />
-          Changes
+          <Label show={showLabel}>Changes</Label>
         </>
       );
     case "loadout":
       return (
         <>
           <Settings2 size={12} aria-hidden="true" />
-          Loadout
+          <Label show={showLabel}>Loadout</Label>
         </>
       );
   }

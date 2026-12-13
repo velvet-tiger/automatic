@@ -23,6 +23,8 @@ import {
   savedHiddenChips,
   saveHiddenChips,
   savedPinnedPanels,
+  savedShowLabels,
+  saveShowLabels,
   serverFailed,
   serversDot,
   suggestMemoryKey,
@@ -55,6 +57,16 @@ describe("saved preferences", () => {
     expect(savedHiddenChips()).toEqual(["memory", "git"]);
     localStorage.setItem("automatic.agentSessions.rail.hiddenChips", JSON.stringify(["sync", "notes", "bogus"]));
     expect(savedHiddenChips()).toEqual(["notes"]);
+  });
+
+  it("hides chip labels until the user turns them on", () => {
+    expect(savedShowLabels()).toBe(false);
+    saveShowLabels(true);
+    expect(savedShowLabels()).toBe(true);
+    saveShowLabels(false);
+    expect(savedShowLabels()).toBe(false);
+    localStorage.setItem("automatic.agentSessions.rail.showLabels", "yes");
+    expect(savedShowLabels()).toBe(false);
   });
 
   it("reads broken storage as nothing pinned", () => {
