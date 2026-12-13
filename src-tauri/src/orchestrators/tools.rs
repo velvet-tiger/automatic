@@ -1761,7 +1761,7 @@ impl OrchestratorMcp {
         blocking(&self.toolbox, move |t| t.note(&grant, params.0)).await
     }
 
-    #[tool(name = "orch_escalate", description = "Put an item in the user's Waiting on you list, for anything the user must decide. Write the summary as the question the user must answer, and pass the choices as options when there is a fixed set. Keyed by subject: a repeat updates the item. Call orch_resolve once you have acted on the answer.")]
+    #[tool(name = "orch_escalate", description = "Put an item in the user's Waiting on you list, for anything the user must decide. Write the summary as the question the user must answer, and pass the choices as options when there is a fixed set. Keyed by subject: a repeat updates the item. A pick of one of the options removes the item. Call orch_resolve once you have acted on an answer the user sent as a message.")]
     async fn orch_escalate(
         &self,
         Extension(parts): Extension<http::request::Parts>,
@@ -1771,7 +1771,7 @@ impl OrchestratorMcp {
         blocking(&self.toolbox, move |t| t.escalate(&grant, params.0)).await
     }
 
-    #[tool(name = "orch_resolve", description = "Remove an item this orchestrator put in the user's Waiting on you list, once you have acted on the user's answer. Name it by the subject you escalated it with. Removing an item that is gone does nothing.")]
+    #[tool(name = "orch_resolve", description = "Remove an item this orchestrator put in the user's Waiting on you list, once you have acted on an answer the user sent as a message. A pick of one of the options removes the item already. Name it by the subject you escalated it with. Removing an item that is gone does nothing.")]
     async fn orch_resolve(
         &self,
         Extension(parts): Extension<http::request::Parts>,

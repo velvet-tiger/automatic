@@ -680,19 +680,23 @@ pub fn send_user_message(running: &Running, id: &str, text: &str) -> Result<(), 
 
 /// Pass the user's pick of `option` for waiting item `key` to orchestrator
 /// `id`, as a checked answer rather than as text the user typed. Refused
-/// unless the item is in the ledger and `option` is one of its options. It
+/// unless the item is in the ledger and `option` is one of its options.
+/// The answered item leaves the ledger in the same write, so it drops out
+/// of the user's Waiting on you list and cannot be answered twice. The
+/// answer event names the item, so the orchestrator does not need it. It
 /// wakes the orchestrator at once, as [`send_user_message`] does.
 pub fn answer_item(running: &Running, id: &str, key: &str, option: &str) -> Result<(), String> {
     if running.records.load(id)?.paused {
         return Err("Resume the orchestrator before you answer it".into());
     }
-    running.ledgers.read(id)?.check_answer(key, option)?;
+    running.ledgers.update(id, |l| l.take_answer(key, option))?;
     running.send(Input::Answer {
         orchestrator_id: id.to_string(),
         key: key.to_string(),
         option: option.to_string(),
         at: chrono::Utc::now().to_rfc3339(),
     });
+    running.changed(id);
     Ok(())
 }
 

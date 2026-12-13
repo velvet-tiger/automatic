@@ -12,10 +12,12 @@ export function itemVersion(approval: Approval): string {
  * message box. Each item shows its question, with its detail folded away.
  * An item with options offers one button per option. A pick goes to the
  * orchestrator as a checked answer (the item and the option), not as typed
- * text. Once sent, the options lock and the picked one stays marked.
- * `sent` (item version to picked option) is kept by the caller, so it lasts
- * while the chat pane changes. The orchestrator removes the item once
- * it has acted. An item with an action, which Automatic words, keeps its
+ * text. The engine removes an answered item from the ledger, so it leaves
+ * the strip at the next ledger refresh. Until then the options lock and the
+ * picked one stays marked. `sent` (item version to picked option) is kept
+ * by the caller, so it lasts while the chat pane changes. An item answered
+ * by a typed message stays until the orchestrator resolves it. An item
+ * with an action, which Automatic words, keeps its
  * Approve button. Dismiss removes an item by hand. A paused orchestrator
  * cannot take an answer, so its options are off.
  */

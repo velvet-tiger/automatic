@@ -314,6 +314,17 @@ impl Ledger {
         Ok(())
     }
 
+    /// Accept the user's pick of `option` for waiting item `key`: check it
+    /// as [`Ledger::check_answer`] does, then remove the item, since it is
+    /// answered. An item that asks the user to approve an action stays, as
+    /// in [`Ledger::resolve_question`]. A second pick for the same item is
+    /// refused, because the item is gone.
+    pub fn take_answer(&mut self, key: &str, option: &str) -> Result<(), String> {
+        self.check_answer(key, option)?;
+        self.resolve_question(key);
+        Ok(())
+    }
+
     /// Remove the item with `key` unless it asks the user to approve an
     /// action, which only the user or the engine may clear. Returns whether
     /// an item went.
@@ -574,6 +585,19 @@ mod tests {
         assert!(ledger.check_answer("branch", "anything else").unwrap_err().contains("not one of"));
         assert!(ledger.check_answer("open", "main").unwrap_err().contains("no options"));
         assert!(ledger.check_answer("gone", "main").unwrap_err().contains("no waiting item"));
+    }
+
+    #[test]
+    fn a_taken_answer_removes_its_item_once() {
+        let mut ledger = Ledger::default();
+        let options = vec!["main".to_string(), "release".to_string()];
+        ledger.upsert_approval("branch", "Which branch?", None, None, &options, "t0");
+        ledger.upsert_approval("other", "Which day?", None, None, &options, "t0");
+        assert!(ledger.take_answer("branch", "nope").unwrap_err().contains("not one of"));
+        assert_eq!(ledger.approvals.len(), 2, "a refused pick keeps the item");
+        ledger.take_answer("branch", "release").unwrap();
+        assert_eq!(ledger.approvals.iter().map(|a| a.key.as_str()).collect::<Vec<_>>(), ["other"]);
+        assert!(ledger.take_answer("branch", "main").unwrap_err().contains("no waiting item"), "a second pick is refused");
     }
 
     #[test]

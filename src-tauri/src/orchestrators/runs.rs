@@ -377,8 +377,8 @@ fn render_events(events: &[OrchEvent]) -> String {
 pub const ESCALATE_RULE: &str = "\
 When the user must decide, call orch_escalate. Write the summary as the question the user must answer. \
 If the answer is one of a fixed set of choices, pass them as options. \
-The user's pick comes back as a message naming the item's subject. \
-Once you have acted on the user's answer, call orch_resolve with the same subject. \
+The user's pick comes back as a message naming the item's subject, and the pick removes the item. \
+If the user answers in a message instead, call orch_resolve with the same subject once you have acted on it. \
 Never escalate again to mark something resolved.";
 
 /// A new run's first message: the playbook, how runs work, the scope, the
