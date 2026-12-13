@@ -1208,4 +1208,63 @@ mod tests {
             delete_feature(&test_keys(), &feature.id).expect("delete should succeed");
         });
     }
+
+    /// A `features.db` written before the `archived` column existed must
+    /// still open, gain the column, and keep its rows. This guards the
+    /// additive migration in `open_conn` across rusqlite and SQLite upgrades.
+    #[test]
+    fn database_without_archived_column_opens_and_migrates() {
+        with_temp_automatic_dir(|| {
+            let keys = test_keys();
+            {
+                let old = Connection::open(get_db_path().unwrap()).unwrap();
+                old.execute_batch(
+                    "PRAGMA journal_mode=WAL;
+                     CREATE TABLE features (
+                        id           TEXT    PRIMARY KEY,
+                        project      TEXT    NOT NULL,
+                        title        TEXT    NOT NULL,
+                        description  TEXT    NOT NULL DEFAULT '',
+                        state        TEXT    NOT NULL DEFAULT 'backlog',
+                        priority     TEXT    NOT NULL DEFAULT 'medium',
+                        assignee     TEXT,
+                        tags         TEXT    NOT NULL DEFAULT '[]',
+                        linked_files TEXT    NOT NULL DEFAULT '[]',
+                        effort       TEXT,
+                        created_at   TEXT    NOT NULL,
+                        updated_at   TEXT    NOT NULL,
+                        created_by   TEXT,
+                        position     INTEGER NOT NULL DEFAULT 0
+                     );
+                     CREATE TABLE feature_updates (
+                        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                        feature_id  TEXT    NOT NULL REFERENCES features(id) ON DELETE CASCADE,
+                        project     TEXT    NOT NULL,
+                        content     TEXT    NOT NULL,
+                        author      TEXT,
+                        timestamp   TEXT    NOT NULL
+                     );",
+                )
+                .unwrap();
+                old.execute(
+                    "INSERT INTO features (id, project, title, created_at, updated_at)
+                     VALUES ('old-1', ?1, 'Old feature', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                    params![keys.id],
+                )
+                .unwrap();
+            }
+
+            let active = list_features(&keys, None, false).expect("old database should open");
+            assert_eq!(active.len(), 1);
+            assert_eq!(active[0].title, "Old feature");
+            assert!(!active[0].archived);
+
+            // The column now exists, so a second open takes the
+            // "already migrated" path and archiving writes to it.
+            let archived = archive_feature(&keys, "old-1").expect("archive should succeed");
+            assert!(archived.archived);
+            assert_eq!(list_features(&keys, None, true).unwrap().len(), 1);
+            assert!(list_features(&keys, None, false).unwrap().is_empty());
+        });
+    }
 }

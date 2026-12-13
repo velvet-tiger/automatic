@@ -655,4 +655,53 @@ mod tests {
             assert_eq!(ids(&read_task_log().unwrap()), vec!["a"]);
         });
     }
+
+    /// A `task_log.db` written by an earlier release, with its import
+    /// already recorded, must open through the public API with its rows and
+    /// marker intact. This guards the store across rusqlite and SQLite
+    /// upgrades.
+    #[test]
+    fn existing_database_from_an_earlier_release_opens() {
+        let home = tempdir().unwrap();
+        with_test_home(home.path().to_path_buf(), || {
+            let dir = get_automatic_dir().unwrap();
+            fs::create_dir_all(&dir).unwrap();
+            {
+                let old = Connection::open(dir.join(DB_FILE)).unwrap();
+                old.execute_batch(
+                    "PRAGMA journal_mode=WAL;
+                     CREATE TABLE task_log (
+                        seq       INTEGER PRIMARY KEY AUTOINCREMENT,
+                        id        TEXT    NOT NULL UNIQUE,
+                        timestamp TEXT    NOT NULL,
+                        message   TEXT    NOT NULL,
+                        status    TEXT    NOT NULL,
+                        agent     TEXT
+                     );
+                     CREATE TABLE task_log_meta (
+                        key   TEXT PRIMARY KEY,
+                        value TEXT NOT NULL
+                     );
+                     INSERT INTO task_log (id, timestamp, message, status, agent)
+                        VALUES ('old', '2026-01-01T00:00:00Z', 'from before', 'info', NULL);",
+                )
+                .unwrap();
+                old.execute(
+                    "INSERT INTO task_log_meta (key, value) VALUES (?1, ?2)",
+                    params![META_LEGACY_IMPORT, LEGACY_IMPORT_NO_FILE],
+                )
+                .unwrap();
+            }
+
+            assert_eq!(ids(&read_task_log().unwrap()), vec!["old"]);
+            append_task_log_entries(vec![entry("new", "after upgrade", "info")]).unwrap();
+            assert_eq!(ids(&read_task_log().unwrap()), vec!["old", "new"]);
+
+            let conn = open_conn_at(&dir.join(DB_FILE)).unwrap();
+            assert_eq!(
+                legacy_import_state(&conn).unwrap().as_deref(),
+                Some(LEGACY_IMPORT_NO_FILE)
+            );
+        });
+    }
 }
