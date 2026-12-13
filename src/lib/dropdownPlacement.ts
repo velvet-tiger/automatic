@@ -1,12 +1,25 @@
 /** Which side of its trigger a dropdown menu opens on. */
 export type DropdownSide = "below" | "above";
 
+/**
+ * Which edge of its trigger a dropdown menu lines up with. `left` lines the
+ * menu's left edge up with the trigger's (the `left-0` class), so the menu
+ * extends to the right. `right` lines up the right edges (`right-0`), so the
+ * menu extends to the left.
+ */
+export type DropdownAlign = "left" | "right";
+
 /** Gap between the trigger and the menu, matching the `mt-1` / `mb-1` classes. */
 const MENU_GAP_PX = 4;
 
 interface VerticalSpan {
   top: number;
   bottom: number;
+}
+
+interface HorizontalSpan {
+  left: number;
+  right: number;
 }
 
 /**
@@ -27,7 +40,46 @@ export function chooseDropdownSide(
   return spaceBelow < needed && spaceAbove > spaceBelow ? "above" : "below";
 }
 
+/**
+ * The horizontal room a menu has when it lines up with `align`: the space
+ * from the trigger's edge to the visible edge the menu extends towards.
+ */
+export function dropdownRoom(anchor: HorizontalSpan, bounds: HorizontalSpan, align: DropdownAlign): number {
+  return align === "left" ? bounds.right - anchor.left : anchor.right - bounds.left;
+}
+
+/**
+ * Decides which edge of the trigger a menu lines up with. Keeps `preferred`
+ * when the menu fits from that edge. Otherwise it takes the edge with more
+ * room, so the menu is never pushed past the side that has less space.
+ *
+ * `bounds` is the visible width the menu must fit in: the nearest horizontally
+ * clipping ancestor, limited to the viewport.
+ */
+export function chooseDropdownAlign(
+  anchor: HorizontalSpan,
+  bounds: HorizontalSpan,
+  menuWidth: number,
+  preferred: DropdownAlign,
+): DropdownAlign {
+  if (dropdownRoom(anchor, bounds, preferred) >= menuWidth) return preferred;
+  const other: DropdownAlign = preferred === "left" ? "right" : "left";
+  return dropdownRoom(anchor, bounds, other) > dropdownRoom(anchor, bounds, preferred) ? other : preferred;
+}
+
 const CLIPPING_OVERFLOW = new Set(["auto", "scroll", "hidden", "clip"]);
+
+/**
+ * The nearest ancestor of `element` that clips content on one axis, or null
+ * when none does. `overflow-y: auto` also makes `overflow-x` clip, so a
+ * scroll container clips both axes.
+ */
+function nearestClippingAncestor(element: HTMLElement, axis: "overflowX" | "overflowY"): HTMLElement | null {
+  for (let node = element.parentElement; node; node = node.parentElement) {
+    if (CLIPPING_OVERFLOW.has(getComputedStyle(node)[axis])) return node;
+  }
+  return null;
+}
 
 /**
  * Returns the vertical extent a menu anchored to `element` can occupy before
@@ -35,15 +87,23 @@ const CLIPPING_OVERFLOW = new Set(["auto", "scroll", "hidden", "clip"]);
  * a clipping `overflow-y`, intersected with the viewport.
  */
 export function visibleBoundsFor(element: HTMLElement): VerticalSpan {
-  let top = 0;
-  let bottom = window.innerHeight;
-  for (let node = element.parentElement; node; node = node.parentElement) {
-    if (CLIPPING_OVERFLOW.has(getComputedStyle(node).overflowY)) {
-      const rect = node.getBoundingClientRect();
-      top = Math.max(top, rect.top);
-      bottom = Math.min(bottom, rect.bottom);
-      break;
-    }
-  }
-  return { top, bottom };
+  const clip = nearestClippingAncestor(element, "overflowY")?.getBoundingClientRect();
+  return {
+    top: Math.max(0, clip?.top ?? 0),
+    bottom: Math.min(window.innerHeight, clip?.bottom ?? window.innerHeight),
+  };
+}
+
+/**
+ * Returns the horizontal extent a menu anchored to `element` can occupy before
+ * an ancestor clips it: the nearest ancestor with a clipping `overflow-x`,
+ * intersected with the viewport. A menu pushed past this edge is cut off and
+ * cannot be scrolled to.
+ */
+export function visibleHorizontalBoundsFor(element: HTMLElement): HorizontalSpan {
+  const clip = nearestClippingAncestor(element, "overflowX")?.getBoundingClientRect();
+  return {
+    left: Math.max(0, clip?.left ?? 0),
+    right: Math.min(window.innerWidth, clip?.right ?? window.innerWidth),
+  };
 }
