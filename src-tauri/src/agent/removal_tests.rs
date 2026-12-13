@@ -325,6 +325,34 @@ fn codex_remove_deletes_agents_md_once_no_remaining_agent_reads_it() {
     assert!(root.join("CLAUDE.md").exists());
 }
 
+/// Sync adds `[features] omit_skill_descriptions = false` to the Codex
+/// config (VEL-687).  That key is Automatic's own, so once Remove strips the
+/// managed servers the file and `.codex/` must still go, with or without
+/// servers.
+#[test]
+fn codex_remove_deletes_a_config_holding_only_automatics_feature_key() {
+    for managed in [vec!["github"], vec![]] {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let mut servers = serde_json::Map::new();
+        for name in &managed {
+            servers.insert(
+                name.to_string(),
+                serde_json::json!({"type": "stdio", "command": "npx"}),
+            );
+        }
+        CodexCli.write_mcp_config(root, &servers).unwrap();
+        assert!(root.join(".codex/config.toml").exists());
+
+        remove_and_verify_with_managed(&CodexCli, root, &[], &managed);
+
+        assert!(
+            !root.join(".codex").exists(),
+            ".codex/ must go when only Automatic's content was in it ({managed:?})"
+        );
+    }
+}
+
 #[test]
 fn copilot_remove_deletes_its_github_folders_and_strips_vscode_mcp() {
     let dir = tempdir().unwrap();
