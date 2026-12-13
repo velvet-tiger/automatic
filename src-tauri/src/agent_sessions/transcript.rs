@@ -101,6 +101,10 @@ pub struct SessionRecord {
     /// reviews. Its verdict line is recorded on that work.
     #[serde(default)]
     pub reviews: Option<String>,
+    /// Who put the session on hold, when an orchestrator did: its id. `None`
+    /// for the user's own hold. An orchestrator releases only its own holds.
+    #[serde(default)]
+    pub held_by: Option<String>,
 }
 
 /// One saved event.
@@ -267,6 +271,7 @@ impl SessionRecord {
             external_ref: None,
             orchestrator_run: None,
             reviews: None,
+            held_by: None,
         }
     }
 
@@ -297,11 +302,13 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
             updated_at: now.to_string(),
             handover_pending: false,
             on_hold: false,
+            held_by: None,
             ..record.clone()
         }),
         // Resume is the other way the user picks a held session up.
         SessionEvent::Resumed if record.on_hold => Some(SessionRecord {
             on_hold: false,
+            held_by: None,
             ..record.clone()
         }),
         SessionEvent::Renamed { title } if record.title.as_deref() != Some(title) => Some(SessionRecord {
@@ -445,6 +452,7 @@ mod tests {
             external_ref: None,
             orchestrator_run: None,
             reviews: None,
+            held_by: None,
         }
     }
 

@@ -316,9 +316,11 @@ impl Toolbox {
         let scope = CallScope { projects: self.control.scope_projects(&orchestrator.scope)?, orchestrator };
         let worker = self.controlled_worker(&scope, &session_id).map_err(|r| r.message)?;
         let caller = scope.orchestrator.clone();
+        let action = PendingAction::RunChecks { session_id: session_id.clone() };
         let result = self.blocking(move |engine| engine.run_checks(&caller, &worker)).await?;
         self.ledgers.update(id, |l| Ok(l.resolve_approval(key)))?;
-        self.record_checks(id, &session_id, "The user approved the check run", result).await
+        let text = self.record_checks(id, &session_id, "The user approved the check run", result).await?;
+        Ok(format!("{} {}", describe_action(&action), text))
     }
 
     /// `orch_merge`: merge a worker's branch into its target, if the
@@ -361,13 +363,17 @@ impl Toolbox {
         if already {
             return Ok(change.already().into());
         }
+        if change == StateChange::Resume && worker.held_by.as_deref() != Some(scope.orchestrator.id.as_str()) {
+            let who = if worker.held_by.is_none() { "the user" } else { "another orchestrator" };
+            return Err(format!("That session was put on hold by {}, so only they can take it off hold.", who));
+        }
         let name = scope.orchestrator.name.clone();
         let id = worker.id.clone();
         let result = match change {
             StateChange::Hold => {
                 // Recorded first: once held, the session has no live transcript.
                 self.control.notice(&id, acted(&name, OrchestratorAction::Held, None));
-                self.control.hold_worker(id.clone()).await
+                self.control.hold_worker(id.clone(), scope.orchestrator.id.clone()).await
             }
             StateChange::Resume => {
                 let result = self.control.release_worker(id.clone()).await;
@@ -459,7 +465,7 @@ impl Toolbox {
         let text = refusal.tool_text();
         let key = format!("policy: {}", refusal.rule);
         let now = self.now();
-        let summary = format!("A {} call was refused: {}", tool, refusal.message);
+        let summary = format!("The orchestrator could not {}: {}", tool_words(tool), refusal.message);
         let logged = self.decide(&scope.orchestrator.id, tool, target, reason, &format!("refused by {}", refusal.rule), |l| {
             l.upsert_approval(&key, &summary, Some(reason), None, &now);
         });
@@ -801,6 +807,9 @@ impl Toolbox {
     pub fn escalate(&self, grant: &Grant, params: EscalateParams) -> Result<String, String> {
         let scope = self.acting_scope(grant, &params.reason)?;
         let subject = short_text("subject", &params.subject)?.to_string();
+        if let Some(prefix) = ENGINE_KEY_PREFIXES.iter().find(|p| subject.to_ascii_lowercase().starts_with(*p)) {
+            return Err(format!("Subjects starting with \"{}\" are kept for Automatic's own items. Choose another subject.", prefix));
+        }
         let summary = short_text("summary", &params.summary)?.to_string();
         if let Some(session) = &params.session_id {
             self.worker(&scope, session)?;
@@ -880,6 +889,33 @@ fn check_user_session_answer(
         }
     }
     Ok(())
+}
+
+/// The key prefixes of Needs you items Automatic writes. `orch_escalate`
+/// may not use them, so a model can never word an item the engine owns.
+const ENGINE_KEY_PREFIXES: [&str; 6] = ["checks:", "review:", "message:", "run:", "policy:", "engine:"];
+
+/// What a tool does, in plain words, for items the user reads.
+fn tool_words(tool: &str) -> &'static str {
+    match tool {
+        "orch_start_session" => "start a session",
+        "orch_send" => "send a message",
+        "orch_answer" => "answer a question",
+        "orch_run_checks" => "run checks",
+        "orch_merge" => "merge work",
+        "orch_hold" => "put a session on hold",
+        "orch_resume" => "take a session off hold",
+        "orch_archive" => "archive a session",
+        _ => "do that",
+    }
+}
+
+/// What approving `action` does, in Automatic's own words, from the action
+/// itself rather than text stored beside it.
+fn describe_action(action: &PendingAction) -> String {
+    match action {
+        PendingAction::RunChecks { .. } => "Ran the project's check command in that session's worktree.".into(),
+    }
 }
 
 /// A short required text field, trimmed. Errors when empty or too long.
@@ -1473,6 +1509,7 @@ pub(crate) mod tests {
             updated_at: "2026-12-12T10:00:00Z".into(),
             permission_mode: crate::agent_sessions::mode::PermissionMode::Ask,
             reviews: None,
+            held_by: None,
         }
     }
 
@@ -1541,11 +1578,12 @@ pub(crate) mod tests {
         fn notice(&self, session_id: &str, event: SessionEvent) {
             self.notices.lock().unwrap().push((session_id.into(), event));
         }
-        fn hold_worker(&self, session_id: String) -> Pending<'_, ()> {
+        fn hold_worker(&self, session_id: String, by: String) -> Pending<'_, ()> {
             Box::pin(async move {
                 if let Some(w) = self.workers.lock().unwrap().iter_mut().find(|w| w.id == session_id) {
                     w.on_hold = true;
                     w.running = false;
+                    w.held_by = Some(by);
                 }
                 self.held.lock().unwrap().push(session_id);
                 Ok(())
@@ -1569,6 +1607,7 @@ pub(crate) mod tests {
                 if let Some(w) = self.workers.lock().unwrap().iter_mut().find(|w| w.id == session_id) {
                     w.on_hold = false;
                     w.running = true;
+                    w.held_by = None;
                 }
                 self.released.lock().unwrap().push(session_id);
                 Ok(())
@@ -1805,6 +1844,15 @@ pub(crate) mod tests {
         f.records.save(&o).unwrap();
         assert!(f.toolbox.answer(&f.grant, params()).unwrap_err().contains("answer_question.allow"));
         assert!(f.control.answered.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn escalations_cannot_use_the_engines_keys() {
+        let f = fixture(Preset::Triage);
+        for subject in ["checks: w1", "Review: x", "message: w1", "run: could not start", "policy: x"] {
+            let params = EscalateParams { subject: subject.into(), summary: "s".into(), detail: None, session_id: None, reason: "r".into() };
+            assert!(f.toolbox.escalate(&f.grant, params).unwrap_err().contains("kept for Automatic"), "{}", subject);
+        }
     }
 
     #[test]
@@ -2045,6 +2093,11 @@ pub(crate) mod tests {
         assert!(f.toolbox.set_state(&f.grant, state_params("w1"), StateChange::Archive).await.unwrap().contains("Already"));
         let err = f.toolbox.set_state(&f.grant, state_params("users"), StateChange::Hold).await.unwrap_err();
         assert!(err.contains("act_on_user_sessions"), "{}", err);
+        // A hold the user placed on its own worker stays the user's.
+        f.control.workers.lock().unwrap().push(WorkerInfo { on_hold: true, held_by: None, ..my_worker("w3", "p") });
+        let err = f.toolbox.set_state(&f.grant, state_params("w3"), StateChange::Resume).await.unwrap_err();
+        assert!(err.contains("by the user"), "{}", err);
+        assert!(!f.control.released.lock().unwrap().contains(&"w3".to_string()));
         let notices = f.control.notices.lock().unwrap();
         assert!(matches!(&notices[0].1, SessionEvent::OrchestratorActed { action: OrchestratorAction::Held, .. }));
     }

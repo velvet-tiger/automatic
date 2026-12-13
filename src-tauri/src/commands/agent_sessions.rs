@@ -783,12 +783,13 @@ pub async fn agent_session_set_on_hold(
     session_id: String,
     on_hold: bool,
 ) -> Result<(), String> {
-    set_on_hold(&sessions, session_id, on_hold).await
+    set_on_hold(&sessions, session_id, on_hold, None).await
 }
 
 /// Put a session on hold or take it off hold. See
-/// [`agent_session_set_on_hold`].
-pub(crate) async fn set_on_hold(sessions: &SessionRegistry, session_id: String, on_hold: bool) -> Result<(), String> {
+/// [`agent_session_set_on_hold`]. `by` is the orchestrator placing the
+/// hold, or `None` for the user.
+pub(crate) async fn set_on_hold(sessions: &SessionRegistry, session_id: String, on_hold: bool, by: Option<String>) -> Result<(), String> {
     if on_hold {
         stop_before_change(sessions, &session_id).await?;
     } else if sessions.is_running(&session_id) {
@@ -800,7 +801,8 @@ pub(crate) async fn set_on_hold(sessions: &SessionRegistry, session_id: String, 
         // A held session must not start again at the next app start, so it
         // is not left live.
         let live = record.live && !on_hold;
-        store.save_record(&SessionRecord { on_hold, live, ..record })
+        let held_by = if on_hold { by } else { None };
+        store.save_record(&SessionRecord { on_hold, live, held_by, ..record })
     })
     .await
     .map_err(|e| format!("could not change the session: {}", e))?

@@ -102,6 +102,14 @@ impl Repo {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
     }
 
+    /// The repository's common git folder (the main checkout's `.git`),
+    /// as an absolute, canonical path, read from git itself.
+    pub fn common_dir(&self) -> Result<PathBuf, String> {
+        let output = self.run(&["rev-parse", "--path-format=absolute", "--git-common-dir"], "rev-parse")?;
+        let text = self.checked(output, "rev-parse")?;
+        std::fs::canonicalize(&text).map_err(|e| format!("Could not find {}: {}", text, e))
+    }
+
     /// The full hash of `HEAD`.
     pub fn head(&self) -> Result<String, String> {
         let output = self.run(&["rev-parse", "--verify", "HEAD"], "rev-parse")?;

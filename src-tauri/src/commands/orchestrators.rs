@@ -193,6 +193,7 @@ impl SessionControl for AppControl {
                     updated_at: r.updated_at,
                     permission_mode: r.permission_mode,
                     reviews: r.reviews,
+                    held_by: r.held_by,
                     id: r.id,
                 }
             })
@@ -301,8 +302,8 @@ impl SessionControl for AppControl {
         self.hub().notice(session_id, event);
     }
 
-    fn hold_worker(&self, session_id: String) -> Pending<'_, ()> {
-        Box::pin(async move { sessions_cmd::set_on_hold(&self.sessions(), session_id, true).await })
+    fn hold_worker(&self, session_id: String, by: String) -> Pending<'_, ()> {
+        Box::pin(async move { sessions_cmd::set_on_hold(&self.sessions(), session_id, true, Some(by)).await })
     }
 
     fn archive_worker(&self, session_id: String) -> Pending<'_, ()> {
@@ -315,7 +316,7 @@ impl SessionControl for AppControl {
 
     fn release_worker(&self, session_id: String) -> Pending<'_, ()> {
         Box::pin(async move {
-            sessions_cmd::set_on_hold(&self.sessions(), session_id.clone(), false).await?;
+            sessions_cmd::set_on_hold(&self.sessions(), session_id.clone(), false, None).await?;
             let store = transcripts()?;
             let record = store.load_record(&session_id)?;
             let Some(resume) = record.agent_session_id.clone() else { return Ok(()) };
@@ -360,29 +361,35 @@ impl SessionControl for AppControl {
     }
 }
 
-/// The main checkout of `worktree`, for project folder `project_dir`, read
-/// from git's own layout rather than trusted from the worktree.
+/// The main checkout of `worktree`, for project folder `project_dir`: the
+/// project folder itself, checked against git's own layout rather than
+/// trusted from the worktree.
 ///
-/// The worktree is the project folder itself, or a linked worktree whose
-/// `.git` file points at `<main>/.git/worktrees/<name>`, where that folder
-/// points back at the worktree and `<main>` is the project folder or a
-/// repository inside it. Anything else is refused: a worker could rewrite
-/// its `.git` file to point a merge at another repository. Blocks.
+/// git names the project's common git folder (`rev-parse --git-common-dir`,
+/// through `git_guard`). The worktree is the project folder, or a linked
+/// worktree whose `.git` file points at `<common>/worktrees/<name>`, which
+/// points back at it. Any other folder with a `.git` of its own, such as a
+/// repository nested inside the project, is refused: a worker could rewrite
+/// its `.git` file, or make a repository, to send a merge elsewhere. Blocks.
 pub(crate) fn verified_main_checkout(project_dir: &std::path::Path, worktree: &std::path::Path) -> Result<PathBuf, String> {
     let canonical = |p: &std::path::Path| std::fs::canonicalize(p).map_err(|e| format!("Could not find {}: {}", p.display(), e));
     let project = canonical(project_dir)?;
     let folder = canonical(worktree)?;
     let refuse = || format!("{} is not a worktree of this project's repository", folder.display());
+    let common = Repo::open(&project)?.common_dir()?;
+    if common != project.join(".git") {
+        return Err(format!("{} is not the main checkout of its repository", project.display()));
+    }
+    if folder == project {
+        return Ok(project);
+    }
     if folder.join(".git").is_dir() {
-        return if folder.starts_with(&project) { Ok(folder) } else { Err(refuse()) };
+        return Err(refuse());
     }
     let pointer = std::fs::read_to_string(folder.join(".git")).map_err(|_| refuse())?;
     let gitdir = pointer.trim().strip_prefix("gitdir:").ok_or_else(refuse)?.trim();
     let gitdir = canonical(&folder.join(gitdir))?;
-    let worktrees = gitdir.parent().filter(|p| p.file_name().is_some_and(|n| n == "worktrees")).ok_or_else(refuse)?;
-    let common = worktrees.parent().filter(|p| p.file_name().is_some_and(|n| n == ".git")).ok_or_else(refuse)?;
-    let main = common.parent().ok_or_else(refuse)?.to_path_buf();
-    if !common.is_dir() || !main.starts_with(&project) {
+    if gitdir.parent() != Some(common.join("worktrees").as_path()) {
         return Err(refuse());
     }
     // The worktree's git folder must name this worktree back.
@@ -391,7 +398,7 @@ pub(crate) fn verified_main_checkout(project_dir: &std::path::Path, worktree: &s
     if back != folder.join(".git") {
         return Err(refuse());
     }
-    Ok(main)
+    Ok(project)
 }
 
 /// Refuse while the beta is off.
@@ -756,6 +763,12 @@ mod tests {
         std::fs::write(wt.join(".git"), other_gitdir).unwrap();
         assert!(verified_main_checkout(&app, &wt).is_err(), "a merge cannot be sent to another repository");
         assert!(verified_main_checkout(&app, &root.join("other-wt")).is_err());
+
+        // A repository the worker makes inside the project is not its checkout.
+        let nested = app.join("vendor/lib");
+        std::fs::create_dir_all(&nested).unwrap();
+        git(&nested, &["init", "-q"]);
+        assert!(verified_main_checkout(&app, &nested).is_err());
     }
 
     #[test]

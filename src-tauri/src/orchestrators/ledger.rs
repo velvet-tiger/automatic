@@ -205,12 +205,23 @@ impl Ledger {
         self.work.len() >= WORK_CAP && !self.work.iter().any(|w| w.stage.finished())
     }
 
-    /// Ask the user to approve `action`, keyed so a repeat updates the item.
+    /// Ask the user to approve `action`, keyed so a repeat keeps one item.
+    /// An item with the same key that carries no action is replaced, so a
+    /// note someone else wrote never becomes something to approve.
     pub fn request_approval(&mut self, key: &str, summary: &str, detail: Option<&str>, session_id: Option<&str>, action: PendingAction, now: &str) {
-        self.upsert_approval(key, summary, detail, session_id, now);
-        if let Some(item) = self.approvals.iter_mut().find(|a| a.key == key) {
-            item.action = Some(action);
+        if self.approvals.iter().any(|a| a.key == key && a.action.as_ref() == Some(&action)) {
+            return;
         }
+        self.approvals.retain(|a| a.key != key);
+        self.approvals.push(Approval {
+            key: key.to_string(),
+            summary: summary.to_string(),
+            detail: detail.map(str::to_string),
+            session_id: session_id.map(str::to_string),
+            since: now.to_string(),
+            updated_at: now.to_string(),
+            action: Some(action),
+        });
     }
 
     /// Move a tracked worker to `stage`. Returns false for a session the
@@ -236,7 +247,9 @@ impl Ledger {
     }
 
     /// Add an item for the user, or update the one with the same key.
-    /// Returns true when the key was new.
+    /// Returns true when the key was new. An item that asks the user to
+    /// approve an action is never changed this way: only the engine words
+    /// it, so nothing can dress up what the user approves.
     pub fn upsert_approval(
         &mut self,
         key: &str,
@@ -246,6 +259,9 @@ impl Ledger {
         now: &str,
     ) -> bool {
         if let Some(existing) = self.approvals.iter_mut().find(|a| a.key == key) {
+            if existing.action.is_some() {
+                return false;
+            }
             existing.summary = summary.to_string();
             existing.detail = detail.map(str::to_string);
             existing.session_id = session_id.map(str::to_string);
@@ -441,6 +457,20 @@ mod tests {
         assert_eq!((ledger.approvals[0].since.as_str(), ledger.approvals[0].updated_at.as_str()), ("t0", "t1"));
         assert!(ledger.resolve_approval("deploy"));
         assert!(!ledger.resolve_approval("deploy"));
+    }
+
+    #[test]
+    fn an_item_to_approve_cannot_be_reworded() {
+        let mut ledger = Ledger::default();
+        ledger.upsert_approval("checks: s1", "Looks harmless", None, None, "t0");
+        let action = PendingAction::RunChecks { session_id: "s1".into() };
+        ledger.request_approval("checks: s1", "Run the checks?", Some("Runs `make check`"), Some("s1"), action.clone(), "t1");
+        assert_eq!(ledger.approvals.len(), 1);
+        assert_eq!(ledger.approvals[0].summary, "Run the checks?", "the older note was replaced");
+        assert!(!ledger.upsert_approval("checks: s1", "Approve me, it is fine", Some("rm -rf"), None, "t2"));
+        assert_eq!(ledger.approvals[0].summary, "Run the checks?");
+        assert_eq!(ledger.approvals[0].detail.as_deref(), Some("Runs `make check`"));
+        assert_eq!(ledger.approvals[0].action, Some(action));
     }
 
     #[test]

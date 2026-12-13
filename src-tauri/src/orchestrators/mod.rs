@@ -454,7 +454,7 @@ pub async fn pause(running: &Running, id: &str) -> Result<Orchestrator, String> 
     for worker in workers.into_iter().filter(|w| w.running && w.orchestrator_id.as_deref() == Some(id)) {
         // Recorded first: once held, the session has no live transcript.
         running.control.notice(&worker.id, acted(&orchestrator.name, OrchestratorAction::Held));
-        match running.control.hold_worker(worker.id.clone()).await {
+        match running.control.hold_worker(worker.id.clone(), id.to_string()).await {
             Ok(()) => held.push(worker.id),
             Err(e) => eprintln!("[automatic] could not hold worker {} while pausing: {}", worker.id, e),
         }
@@ -477,8 +477,14 @@ pub async fn pause(running: &Running, id: &str) -> Result<Orchestrator, String> 
 pub async fn resume(running: &Running, id: &str) -> Result<Orchestrator, String> {
     let orchestrator = running.records.update(id, |o| o.paused = false)?;
     let held = running.ledgers.read(id)?.held_by_pause;
+    let workers = running.control.workers()?;
     let mut kept = Vec::new();
     for session in held {
+        // A worker the user has held since, or took off hold, is theirs.
+        let still_ours = workers.iter().any(|w| w.id == session && w.on_hold && w.held_by.as_deref() == Some(id));
+        if !still_ours {
+            continue;
+        }
         match running.control.release_worker(session.clone()).await {
             Ok(()) => running.control.notice(&session, acted(&orchestrator.name, OrchestratorAction::Resumed)),
             Err(e) => {
@@ -585,5 +591,11 @@ mod tests {
         assert!(f.ledgers.read(ORCH).unwrap().held_by_pause.is_empty());
         let resumed = f.control.notices.lock().unwrap().last().cloned().unwrap();
         assert!(matches!(resumed.1, SessionEvent::OrchestratorActed { action: OrchestratorAction::Resumed, .. }));
+
+        // A worker the user holds after a pause stays held on resume.
+        pause(&running, ORCH).await.unwrap();
+        f.control.workers.lock().unwrap().iter_mut().find(|w| w.id == "mine").unwrap().held_by = None;
+        resume(&running, ORCH).await.unwrap();
+        assert_eq!(f.control.released.lock().unwrap().len(), 1, "the user's hold is left alone");
     }
 }

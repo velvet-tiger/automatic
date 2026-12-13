@@ -58,6 +58,9 @@ pub struct WorkerInfo {
     pub permission_mode: PermissionMode,
     /// For a review worker: the session whose work it reviews.
     pub reviews: Option<String>,
+    /// The orchestrator that put it on hold. `None` when it is not held, or
+    /// the user held it.
+    pub held_by: Option<String>,
 }
 
 /// Where a worker's work is in git.
@@ -151,7 +154,7 @@ pub trait SessionControl: Send + Sync {
     /// Record `event` in a running worker's transcript, for provenance.
     fn notice(&self, session_id: &str, event: SessionEvent);
     /// End a worker if it runs and put it on hold.
-    fn hold_worker(&self, session_id: String) -> Pending<'_, ()>;
+    fn hold_worker(&self, session_id: String, by: String) -> Pending<'_, ()>;
     /// Take a worker off hold, and resume it if it can resume.
     fn release_worker(&self, session_id: String) -> Pending<'_, ()>;
     /// End a worker if it runs and archive it.
