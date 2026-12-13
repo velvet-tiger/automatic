@@ -187,6 +187,13 @@ pub enum SessionEvent {
     /// The turn is over.
     #[serde(rename_all = "camelCase")]
     TurnEnded { stop: TurnStop, message: Option<String> },
+    /// A failed turn is retried. Automatic waits `delay_ms`, then sends the
+    /// agent a message to carry on. This is retry `attempt` of `max_retries`.
+    #[serde(rename_all = "camelCase")]
+    RetryScheduled { attempt: usize, max_retries: usize, delay_ms: u64 },
+    /// A waiting retry was dropped: the user sent a message, compacted or
+    /// stopped the session, or the agent started a turn of its own.
+    RetryCancelled,
     /// The CLI is not signed in. `hint` says how to sign in.
     AuthRequired { hint: String },
     /// Something went wrong that the user should see. The session may go on.
