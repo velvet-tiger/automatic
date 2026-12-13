@@ -166,6 +166,10 @@ impl Agent for Junie {
 const JUNIE_TIMEOUT_MIN_MS: u64 = 1_000;
 const JUNIE_TIMEOUT_MAX_MS: u64 = 3_600_000;
 
+/// Largest stored `timeout` read as seconds: Cline's longest preset, one
+/// hour.  See [`junie_timeout`].
+const SECONDS_CEILING: f64 = 3_600.0;
+
 /// Render servers into Junie's `mcpServers` dialect.  Used by both the
 /// project and the global writer, so the two files never differ.
 ///
@@ -204,17 +208,19 @@ fn render_junie_servers(servers: &Map<String, Value>) -> Map<String, Value> {
 ///
 /// Automatic stores the timeout in milliseconds (the editor's "Timeout (ms)"
 /// field).  But Cline and Pi use seconds, and their discovery and the paste
-/// import copy `timeout` unchanged, so a stored value can be in seconds.  A
-/// value below 1000 is therefore read as seconds: a sub-second MCP timeout
-/// cannot work, and Junie would ignore it anyway.
+/// import copy `timeout` unchanged, so a stored value can be in seconds.
+/// Cline's presets are 30, 60, 300, 600, 1800 and 3600 seconds, so a value
+/// up to [`SECONDS_CEILING`] is read as seconds.  The cost: a real
+/// millisecond timeout of 1 to 3.6 seconds is read as 1000 to 3600 seconds.
 ///
 /// After that conversion, a value above one hour is clamped to one hour (the
 /// user wanted a long wait, and that is the longest Junie allows).  A value
-/// that is still below one second, or that is not a positive number, is
-/// dropped so Junie uses its 60-second default.
+/// below one second (only a seconds value under 1 can be) or one that is not
+/// a positive number is dropped, so Junie uses its 60-second default rather
+/// than ignoring the value with a warning.
 fn junie_timeout(value: &Value) -> Option<u64> {
     let raw = value.as_f64().filter(|t| t.is_finite() && *t > 0.0)?;
-    let ms = if raw < JUNIE_TIMEOUT_MIN_MS as f64 {
+    let ms = if raw <= SECONDS_CEILING {
         raw * 1000.0
     } else {
         raw
@@ -377,9 +383,29 @@ mod tests {
     }
 
     #[test]
-    fn range_boundaries_pass_through() {
-        assert_eq!(written_entry(json!({"command":"a","timeout":1000}))["timeout"], 1000);
+    fn cline_presets_up_to_one_hour_are_read_as_seconds() {
+        // Cline stores 30 minutes as 1800 and one hour as 3600.  Read as
+        // milliseconds they would cut tool calls off after a few seconds.
+        for (seconds, ms) in [(300, 300000), (600, 600000), (1800, 1800000), (3600, 3600000)] {
+            let entry = written_entry(json!({"command":"npx","timeout":seconds}));
+            assert_eq!(entry["timeout"], ms, "{seconds} s");
+        }
+    }
+
+    #[test]
+    fn seconds_ceiling_boundary() {
+        // 3600 is the last value read as seconds; 3601 is milliseconds.
+        assert_eq!(written_entry(json!({"command":"a","timeout":3600}))["timeout"], 3600000);
+        assert_eq!(written_entry(json!({"command":"a","timeout":3601}))["timeout"], 3601);
         assert_eq!(written_entry(json!({"command":"a","timeout":3600000}))["timeout"], 3600000);
+    }
+
+    #[test]
+    fn sub_second_boundary() {
+        // 1 second is Junie's minimum.  Below it, the entry falls back to
+        // Junie's 60-second default rather than being raised to 1 second.
+        assert_eq!(written_entry(json!({"command":"a","timeout":1}))["timeout"], 1000);
+        assert!(written_entry(json!({"command":"a","timeout":0.5})).get("timeout").is_none());
     }
 
     #[test]
@@ -388,13 +414,14 @@ mod tests {
         assert_eq!(entry["timeout"], 3600000);
         let remote = written_entry(json!({"type":"sse","url":"https://x/sse","timeout":9000000}));
         assert_eq!(remote["timeout"], 3600000);
-        // A value of 1000 or more is already milliseconds, so 7200 is 7.2 s.
+        // Above 3600 a value is already milliseconds, so 7200 is 7.2 s and
+        // inside Junie's range.
         assert_eq!(written_entry(json!({"command":"a","timeout":7200}))["timeout"], 7200);
     }
 
     #[test]
     fn fractional_values_round_to_whole_milliseconds() {
-        assert_eq!(written_entry(json!({"command":"a","timeout":1500.6}))["timeout"], 1501);
+        assert_eq!(written_entry(json!({"command":"a","timeout":4500.6}))["timeout"], 4501);
         // 2.5 seconds.
         assert_eq!(written_entry(json!({"command":"a","timeout":2.5}))["timeout"], 2500);
     }
