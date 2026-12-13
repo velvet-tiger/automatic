@@ -1,6 +1,7 @@
 import type { ComponentType } from "react";
 import { attachedContexts, type ProjectEditorTab, type RailChipId } from "../../../../lib/contextRail";
 import type { RailValue } from "./RailContext";
+import { ChangesPanel } from "./ChangesPanel";
 import { ContextsPanel } from "./ContextsPanel";
 import { FeaturePanel } from "./FeaturePanel";
 import { GitPanel } from "./GitPanel";
@@ -72,6 +73,11 @@ export const PANELS: Record<RailChipId, PanelSpec> = {
     Body: GitPanel,
     footer: (rail) => (rail.worktree ? "This session's worktree" : "Project folder"),
     tab: "activity",
+  },
+  changes: {
+    title: "Changes",
+    Body: ChangesPanel,
+    footer: () => "Files this session changed",
   },
   loadout: {
     title: "Agent loadout",

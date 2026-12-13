@@ -7,7 +7,17 @@
 import type { DriftReport, Project, ProjectNotice } from "../pages/workspace/projects/types";
 
 /** The chips the rail can show, in rail order. */
-export type RailChipId = "sync" | "usage" | "feature" | "contexts" | "notes" | "memory" | "servers" | "git" | "loadout";
+export type RailChipId =
+  | "sync"
+  | "usage"
+  | "feature"
+  | "contexts"
+  | "notes"
+  | "memory"
+  | "servers"
+  | "git"
+  | "changes"
+  | "loadout";
 
 /** Every rail chip with its label, in rail order. */
 export const RAIL_CHIPS: readonly { id: RailChipId; label: string }[] = [
@@ -19,6 +29,7 @@ export const RAIL_CHIPS: readonly { id: RailChipId; label: string }[] = [
   { id: "memory", label: "Memory" },
   { id: "servers", label: "Dev servers" },
   { id: "git", label: "Git" },
+  { id: "changes", label: "Changes" },
   { id: "loadout", label: "Agent loadout" },
 ];
 

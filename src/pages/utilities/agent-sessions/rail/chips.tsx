@@ -1,5 +1,15 @@
 import type { ReactNode } from "react";
-import { AlertTriangle, BookMarked, Brain, Gauge, GitBranch, NotebookPen, RotateCw, Settings2 } from "lucide-react";
+import {
+  AlertTriangle,
+  BookMarked,
+  Brain,
+  FileDiff,
+  Gauge,
+  GitBranch,
+  NotebookPen,
+  RotateCw,
+  Settings2,
+} from "lucide-react";
 import {
   attachedContexts,
   attentionNotices,
@@ -159,6 +169,13 @@ export function ChipContent({ id, rail }: { id: RailChipId; rail: RailValue }) {
         </>
       );
     }
+    case "changes":
+      return (
+        <>
+          <FileDiff size={12} aria-hidden="true" />
+          Changes
+        </>
+      );
     case "loadout":
       return (
         <>

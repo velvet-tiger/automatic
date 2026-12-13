@@ -1,13 +1,16 @@
 /**
  * The session's right sidebar: closed by default, opened and closed from
- * the title line, and remembered across sessions. Usage is a Context Rail
- * panel. The sidebar shows it only when the session has no rail.
+ * the title line, and remembered across sessions. Usage and Changes are
+ * Context Rail panels. The sidebar shows them itself only when the rail
+ * cannot, and never twice when a pinned copy is shown.
  */
-import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { invokeMock, mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SessionPanel from "./SessionPanel";
 import SessionSidebar from "./SessionSidebar";
+import ContextRail from "./rail/ContextRail";
+import { PinnedPanels } from "./rail/RailPanel";
 import { mockRail, renderInRail } from "./rail/railFixtures";
 import {
   EMPTY_SESSION,
@@ -47,6 +50,21 @@ const session: SessionSummary = {
 };
 
 const view: SessionView = { ...EMPTY_SESSION, usage };
+
+const changes = { sessionId: "s1", turnActive: false };
+
+const changesReply = {
+  available: true,
+  folder: "/tmp/demo",
+  inWorktree: false,
+  baseKind: "forkPoint",
+  base: "50a2b9ea",
+  mainBranch: "main",
+  files: [{ path: "src/app.ts", kind: "modified", insertions: 3, deletions: 1 }],
+  truncated: false,
+  insertions: 3,
+  deletions: 1,
+};
 
 function renderPanel(panelView: SessionView = view, loading = false) {
   const noop = () => {};
@@ -153,7 +171,7 @@ describe("SessionPanel right sidebar", () => {
 
 describe("SessionSidebar usage without a rail", () => {
   it("shows the plan, the limits for the selected model, and the context breakdown", () => {
-    render(<SessionSidebar usage={{ usage, selectedModel: "opus", running: true }} />);
+    render(<SessionSidebar changes={changes} usage={{ usage, selectedModel: "opus", running: true }} />);
     const sidebar = screen.getByRole("complementary", { name: "Session details" });
     expect(sidebar).toHaveTextContent("Max plan");
     expect(sidebar).toHaveTextContent("Weekly13% used");
@@ -163,12 +181,12 @@ describe("SessionSidebar usage without a rail", () => {
   });
 
   it("says when the agent has not reported usage", () => {
-    render(<SessionSidebar usage={{ usage: null, selectedModel: null, running: true }} />);
+    render(<SessionSidebar changes={changes} usage={{ usage: null, selectedModel: null, running: true }} />);
     expect(screen.getByText("The agent has not reported usage yet.")).toBeInTheDocument();
   });
 
   it("shows no numbers for an ended session", () => {
-    render(<SessionSidebar usage={{ usage, selectedModel: null, running: false }} />);
+    render(<SessionSidebar changes={changes} usage={{ usage, selectedModel: null, running: false }} />);
     expect(screen.getByText("Usage shows while the session runs.")).toBeInTheDocument();
     expect(screen.queryByText("Max plan")).not.toBeInTheDocument();
   });
@@ -177,7 +195,7 @@ describe("SessionSidebar usage without a rail", () => {
 describe("SessionSidebar usage with a rail", () => {
   it("leaves usage to the rail", async () => {
     await mockRail();
-    renderInRail(<SessionSidebar usage={{ usage, selectedModel: null, running: true }} />);
+    renderInRail(<SessionSidebar changes={changes} usage={{ usage, selectedModel: null, running: true }} />);
     expect(await screen.findByRole("complementary", { name: "Session details" })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Usage" })).not.toBeInTheDocument();
     expect(screen.queryByText("Max plan")).not.toBeInTheDocument();
@@ -185,7 +203,7 @@ describe("SessionSidebar usage with a rail", () => {
 
   it("shows usage itself when the project cannot be read", async () => {
     await mockRail({ read_project: () => Promise.reject("no such project") });
-    renderInRail(<SessionSidebar usage={{ usage, selectedModel: null, running: true }} />);
+    renderInRail(<SessionSidebar changes={changes} usage={{ usage, selectedModel: null, running: true }} />);
     expect(await screen.findByRole("region", { name: "Usage" })).toHaveTextContent("Max plan");
   });
 });
@@ -193,18 +211,18 @@ describe("SessionSidebar usage with a rail", () => {
 describe("SessionSidebar Compact now", () => {
   it("compacts when the session can take it", () => {
     const onCompact = vi.fn();
-    render(<SessionSidebar usage={{ usage, selectedModel: null, running: true, onCompact }} />);
+    render(<SessionSidebar changes={changes} usage={{ usage, selectedModel: null, running: true, onCompact }} />);
     fireEvent.click(screen.getByRole("button", { name: "Compact now" }));
     expect(onCompact).toHaveBeenCalledOnce();
   });
 
   it("is disabled without a handler, as during a turn", () => {
-    render(<SessionSidebar usage={{ usage, selectedModel: null, running: true }} />);
+    render(<SessionSidebar changes={changes} usage={{ usage, selectedModel: null, running: true }} />);
     expect(screen.getByRole("button", { name: "Compact now" })).toBeDisabled();
   });
 
   it("is hidden for an ended session", () => {
-    render(<SessionSidebar usage={{ usage, selectedModel: null, running: false, onCompact: () => {} }} />);
+    render(<SessionSidebar changes={changes} usage={{ usage, selectedModel: null, running: false, onCompact: () => {} }} />);
     expect(screen.queryByRole("button", { name: "Compact now" })).not.toBeInTheDocument();
   });
 });
@@ -226,7 +244,7 @@ describe("SessionSidebar subagents", () => {
   };
 
   it("lists the subagents still working, with what each does now", () => {
-    render(<SessionSidebar usage={{ usage, selectedModel: null, running: true }} subagents={[running]} />);
+    render(<SessionSidebar changes={changes} usage={{ usage, selectedModel: null, running: true }} subagents={[running]} />);
     const section = screen.getByRole("region", { name: "Running subagents" });
     expect(section).toHaveTextContent("1 working");
     expect(section).toHaveTextContent("Build plugin core");
@@ -236,14 +254,90 @@ describe("SessionSidebar subagents", () => {
   });
 
   it("hides the section when no subagent works", () => {
-    render(<SessionSidebar usage={{ usage, selectedModel: null, running: true }} subagents={[]} />);
+    render(<SessionSidebar changes={changes} usage={{ usage, selectedModel: null, running: true }} subagents={[]} />);
     expect(screen.queryByRole("region", { name: "Running subagents" })).not.toBeInTheDocument();
   });
 
   it("shows a subagent in the conversation when its row is clicked", () => {
     const onShow = vi.fn();
-    render(<SessionSidebar usage={{ usage, selectedModel: null, running: true }} subagents={[running]} onShowSubagent={onShow} />);
+    render(<SessionSidebar changes={changes} usage={{ usage, selectedModel: null, running: true }} subagents={[running]} onShowSubagent={onShow} />);
     fireEvent.click(screen.getByRole("button", { name: /Build plugin core/ }));
     expect(onShow).toHaveBeenCalledWith("a1");
+  });
+});
+
+describe("SessionSidebar changes", () => {
+  it("shows the changes itself when the session has no rail", async () => {
+    mockInvoke({ agent_session_changes: changesReply });
+    render(<SessionSidebar changes={changes} usage={{ usage: null, selectedModel: null, running: true }} />);
+    const region = screen.getByRole("region", { name: "Changes" });
+    expect(await within(region).findByText("Since the branch left main (50a2b9ea)")).toBeInTheDocument();
+    expect(invokeMock).toHaveBeenCalledWith("agent_session_changes", { sessionId: "s1" });
+  });
+
+  it("leaves the changes to the rail when it can show them", async () => {
+    await mockRail({ agent_session_changes: changesReply });
+    renderInRail(<SessionSidebar changes={changes} usage={{ usage: null, selectedModel: null, running: true }} />);
+    expect(await screen.findByRole("complementary", { name: "Session details" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Changes" })).not.toBeInTheDocument();
+    expect(invokeMock).not.toHaveBeenCalledWith("agent_session_changes", expect.anything());
+  });
+
+  it("shows Changes itself when the project cannot be read and it is not pinned", async () => {
+    await mockRail({ read_project: () => Promise.reject("no such project"), agent_session_changes: changesReply });
+    renderInRail(<SessionSidebar changes={changes} usage={{ usage: null, selectedModel: null, running: true }} />);
+    const region = await screen.findByRole("region", { name: "Changes" });
+    expect(await within(region).findByText("Since the branch left main (50a2b9ea)")).toBeInTheDocument();
+  });
+
+  it("shows a pinned Usage once when the project cannot be read", async () => {
+    localStorage.setItem("automatic.agentSessions.rail.pinnedPanels", JSON.stringify(["usage"]));
+    await mockRail({ read_project: () => Promise.reject("no such project") });
+    renderInRail(
+      <>
+        <ContextRail />
+        <SessionSidebar changes={changes} usage={{ usage: null, selectedModel: null, running: true }}>
+          <PinnedPanels />
+        </SessionSidebar>
+      </>,
+      null,
+      { usage },
+    );
+    expect(await screen.findByText(/Could not read the project/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByRole("region", { name: "Usage" })).toHaveLength(1));
+    expect(screen.getByRole("region", { name: "Usage" })).toHaveTextContent("Max plan");
+  });
+
+  it("says how to fill the sidebar when no panel is pinned", async () => {
+    await mockRail();
+    renderInRail(<SessionSidebar changes={changes} usage={{ usage: null, selectedModel: null, running: true }} />);
+    expect(await screen.findByText("Pin a panel from the rail to keep it here.")).toBeInTheDocument();
+  });
+
+  it("drops that line once a panel is pinned", async () => {
+    localStorage.setItem("automatic.agentSessions.rail.pinnedPanels", JSON.stringify(["changes"]));
+    await mockRail({ agent_session_changes: changesReply });
+    renderInRail(
+      <SessionSidebar changes={changes} usage={{ usage: null, selectedModel: null, running: true }}>
+        <PinnedPanels />
+      </SessionSidebar>,
+    );
+    expect(await screen.findByRole("region", { name: "Changes" })).toBeInTheDocument();
+    expect(screen.queryByText("Pin a panel from the rail to keep it here.")).not.toBeInTheDocument();
+  });
+
+  it("shows a pinned Changes once when the project cannot be read", async () => {
+    localStorage.setItem("automatic.agentSessions.rail.pinnedPanels", JSON.stringify(["changes"]));
+    await mockRail({ read_project: () => Promise.reject("no such project"), agent_session_changes: changesReply });
+    renderInRail(
+      <>
+        <ContextRail />
+        <SessionSidebar changes={changes} usage={{ usage: null, selectedModel: null, running: true }}>
+          <PinnedPanels />
+        </SessionSidebar>
+      </>,
+    );
+    expect(await screen.findByText(/Could not read the project/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByRole("region", { name: "Changes" })).toHaveLength(1));
   });
 });
