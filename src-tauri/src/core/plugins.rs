@@ -19,7 +19,7 @@ const MARKETPLACE_NAME: &str = "automatic-plugins";
 
 /// Current plugin version — bump when plugin content changes so Claude Code
 /// picks up updates via its cache.
-const PLUGIN_VERSION: &str = "0.1.0";
+const PLUGIN_VERSION: &str = "0.2.0";
 
 // ── Plugin file contents ────────────────────────────────────────────────────
 
@@ -32,6 +32,11 @@ const HOOKS_JSON: &str = r#"
           {
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/scripts/register-session.sh"
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/sync-worktree.sh",
+            "timeout": 30
           }
         ]
       }
@@ -145,6 +150,48 @@ jq --arg id "$SESSION_ID" 'del(.[$id])' \
 exit 0
 "#;
 
+/// Placeholder in [`SYNC_WORKTREE_SH`] for the shell-quoted path of the
+/// Automatic binary, filled in when the plugin is written.
+const BINARY_PLACEHOLDER: &str = "__AUTOMATIC_BINARY__";
+
+const SYNC_WORKTREE_SH: &str = r#"#!/usr/bin/env bash
+# sync-worktree.sh — Called by the SessionStart hook.
+# A linked git worktree made while the Automatic app was closed has no agent
+# config. This copies its parent project's config in and tells the session.
+# The plugin is user-level, so this runs in every folder. It must stay fast
+# and silent elsewhere, and must never fail the session: every path exits 0.
+
+# Written by the app when it writes this plugin. Never looked up on $PATH:
+# that can find a different Automatic, such as one that opens the app.
+AUTOMATIC_BIN=__AUTOMATIC_BINARY__
+
+INPUT=$(cat)
+
+# Only a linked worktree has a `.git` file instead of a folder. Anywhere else
+# stop here, without starting the binary.
+dir="${CLAUDE_PROJECT_DIR:-$PWD}"
+while [ -n "$dir" ] && [ "$dir" != "/" ] && [ ! -e "$dir/.git" ]; do
+  dir=$(dirname "$dir")
+done
+[ -f "$dir/.git" ] || exit 0
+
+# The app may have moved since it wrote this file.
+[ -x "$AUTOMATIC_BIN" ] || exit 0
+
+printf '%s' "$INPUT" | "$AUTOMATIC_BIN" projects session-start-hook 2>/dev/null || true
+exit 0
+"#;
+
+/// `value` as one single-quoted shell word.
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// [`SYNC_WORKTREE_SH`] with `binary` as the Automatic binary to run.
+fn sync_worktree_script(binary: &str) -> String {
+    SYNC_WORKTREE_SH.replacen(BINARY_PLACEHOLDER, &shell_quote(binary), 1)
+}
+
 // ── Sessions reader ─────────────────────────────────────────────────────────
 
 /// Read active sessions from the store file.  Returns the raw JSON string
@@ -191,8 +238,9 @@ fn make_executable(_path: &std::path::Path) -> Result<(), String> {
     Ok(()) // no-op on Windows
 }
 
-/// Write the full Automatic plugin to disk.
-fn write_automatic_plugin(plugin_dir: &std::path::Path) -> Result<(), String> {
+/// Write the full Automatic plugin to disk. `binary` is the Automatic binary
+/// the worktree sync hook runs (see [`super::automatic_binary_path`]).
+fn write_automatic_plugin(plugin_dir: &std::path::Path, binary: &str) -> Result<(), String> {
     // .claude-plugin/plugin.json
     let manifest_dir = plugin_dir.join(".claude-plugin");
     ensure_dir(&manifest_dir)?;
@@ -242,6 +290,10 @@ fn write_automatic_plugin(plugin_dir: &std::path::Path) -> Result<(), String> {
     write_file(&deregister_path, DEREGISTER_SESSION_SH)?;
     make_executable(&deregister_path)?;
 
+    let sync_worktree_path = scripts_dir.join("sync-worktree.sh");
+    write_file(&sync_worktree_path, &sync_worktree_script(binary))?;
+    make_executable(&sync_worktree_path)?;
+
     Ok(())
 }
 
@@ -259,7 +311,8 @@ fn write_automatic_plugin(plugin_dir: &std::path::Path) -> Result<(), String> {
 ///       │   └── hooks.json
 ///       └── scripts/
 ///           ├── register-session.sh
-///           └── deregister-session.sh
+///           ├── deregister-session.sh
+///           └── sync-worktree.sh
 pub fn ensure_plugin_marketplace() -> Result<PathBuf, String> {
     let plugins_dir = get_plugins_dir()?;
 
@@ -289,7 +342,7 @@ pub fn ensure_plugin_marketplace() -> Result<PathBuf, String> {
     )?;
 
     // ── automatic plugin ─────────────────────────────────────────────────
-    write_automatic_plugin(&plugins_dir.join("automatic"))?;
+    write_automatic_plugin(&plugins_dir.join("automatic"), &super::automatic_binary_path())?;
 
     Ok(plugins_dir)
 }
@@ -404,4 +457,134 @@ pub fn install_plugin_marketplace() -> Result<String, String> {
     }
 
     Ok("Plugin marketplace registered and plugins installed".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hooks_json_runs_the_worktree_sync_at_session_start_with_a_timeout() {
+        let hooks: serde_json::Value = serde_json::from_str(HOOKS_JSON).expect("hooks.json parses");
+        let session_start = hooks["hooks"]["SessionStart"][0]["hooks"]
+            .as_array()
+            .expect("SessionStart hooks");
+        let command = |c: &serde_json::Value| c["command"].as_str().unwrap_or_default().to_string();
+        assert!(session_start
+            .iter()
+            .any(|h| command(h).ends_with("/scripts/register-session.sh")));
+        let sync = session_start
+            .iter()
+            .find(|h| command(h) == "${CLAUDE_PLUGIN_ROOT}/scripts/sync-worktree.sh")
+            .expect("the worktree sync hook");
+        assert_eq!(sync["type"], "command");
+        let timeout = sync["timeout"].as_u64().expect("a timeout in seconds");
+        assert!((1..=60).contains(&timeout), "{timeout}");
+    }
+
+    #[test]
+    fn the_script_names_the_binary_as_one_quoted_word() {
+        let script = sync_worktree_script("/Apps/It's here/automatic");
+        assert!(script.contains("AUTOMATIC_BIN='/Apps/It'\\''s here/automatic'\n"), "{script}");
+        assert!(!script.contains(BINARY_PLACEHOLDER));
+        // The binary is never looked up on PATH.
+        assert!(script.contains("\"$AUTOMATIC_BIN\" projects session-start-hook"));
+    }
+
+    #[cfg(unix)]
+    mod script {
+        use super::super::*;
+        use std::io::Write;
+        use std::path::Path;
+        use std::process::{Command, Stdio};
+
+        /// A stand-in Automatic binary that records its arguments and input
+        /// in `log` and prints `HOOK-OUTPUT`, exiting with `code`.
+        fn fake_binary(dir: &Path, log: &Path, code: i32) -> std::path::PathBuf {
+            let path = dir.join("automatic");
+            fs::write(
+                &path,
+                format!(
+                    "#!/bin/sh\necho \"$@\" > '{log}'\ncat >> '{log}'\nprintf HOOK-OUTPUT\nexit {code}\n",
+                    log = log.display()
+                ),
+            )
+            .unwrap();
+            make_executable(&path).unwrap();
+            path
+        }
+
+        /// Run the plugin's sync-worktree.sh for a session in `session_dir`.
+        fn run_hook(plugin: &Path, session_dir: &Path) -> (i32, String) {
+            let mut child = Command::new(plugin.join("scripts").join("sync-worktree.sh"))
+                .env("CLAUDE_PROJECT_DIR", session_dir)
+                .current_dir(session_dir)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("run the hook script");
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(br#"{"cwd":"x"}"#)
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            (
+                output.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&output.stdout).into_owned(),
+            )
+        }
+
+        #[test]
+        fn the_script_starts_the_binary_only_in_a_linked_worktree() {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = fs::canonicalize(tmp.path()).unwrap();
+            let log = base.join("calls.log");
+            let binary = fake_binary(&base, &log, 0);
+            let plugin = base.join("plugin");
+            write_automatic_plugin(&plugin, binary.to_str().unwrap()).unwrap();
+
+            // A main checkout, and a folder outside any repository.
+            let main = base.join("main");
+            fs::create_dir_all(main.join(".git")).unwrap();
+            let plain = base.join("plain");
+            fs::create_dir_all(&plain).unwrap();
+            for dir in [&main, &plain] {
+                assert_eq!(run_hook(&plugin, dir), (0, String::new()), "{}", dir.display());
+                assert!(!log.exists(), "the binary ran in {}", dir.display());
+            }
+
+            // A folder inside a linked worktree.
+            let worktree = base.join("wt");
+            fs::create_dir_all(worktree.join("sub")).unwrap();
+            fs::write(worktree.join(".git"), "gitdir: ../main/.git/worktrees/wt\n").unwrap();
+            assert_eq!(
+                run_hook(&plugin, &worktree.join("sub")),
+                (0, "HOOK-OUTPUT".to_string())
+            );
+            let calls = fs::read_to_string(&log).unwrap();
+            assert_eq!(calls, "projects session-start-hook\n{\"cwd\":\"x\"}");
+        }
+
+        #[test]
+        fn the_script_never_fails_the_session() {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = fs::canonicalize(tmp.path()).unwrap();
+            let worktree = base.join("wt");
+            fs::create_dir_all(&worktree).unwrap();
+            fs::write(worktree.join(".git"), "gitdir: elsewhere\n").unwrap();
+
+            // The binary fails.
+            let failing = fake_binary(&base, &base.join("calls.log"), 3);
+            let plugin = base.join("plugin");
+            write_automatic_plugin(&plugin, failing.to_str().unwrap()).unwrap();
+            assert_eq!(run_hook(&plugin, &worktree).0, 0);
+
+            // The binary is gone.
+            let moved = base.join("moved");
+            write_automatic_plugin(&moved, base.join("missing").to_str().unwrap()).unwrap();
+            assert_eq!(run_hook(&moved, &worktree), (0, String::new()));
+        }
+    }
 }

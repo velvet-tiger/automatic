@@ -31,10 +31,14 @@ fn main() {
     // it ever needs to. Skipping it here also removes the shell probe from
     // the proxy's code path entirely — a second layer of defence against
     // the `SIGTTIN` failure `spawn_safe` is designed to prevent.
+    // The plugin's SessionStart hook runs in the agent's environment, which
+    // already holds the user's PATH, and it delays every session it runs
+    // in, so it gets the same treatment.
     let is_stdio_subcommand = args
         .get(1)
         .map(|verb| verb == "mcp-serve" || verb == "mcp-proxy")
-        .unwrap_or(false);
+        .unwrap_or(false)
+        || automatic_lib::cli::is_session_start_hook(&args);
     // An agent starts these, and nobody may be there to answer a keyring
     // unlock prompt. A prompt nobody answers would hold the agent up, so a
     // locked keyring is an error at once.
