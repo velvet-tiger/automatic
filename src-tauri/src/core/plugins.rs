@@ -164,14 +164,21 @@ const SYNC_WORKTREE_SH: &str = r#"#!/usr/bin/env bash
 # Written by the app when it writes this plugin. Never looked up on $PATH:
 # that can find a different Automatic, such as one that opens the app.
 AUTOMATIC_BIN=__AUTOMATIC_BINARY__
+__DEV_GUARD__
+# A relative path would run a file from the session folder, which may be an
+# untrusted repository.
+case "$AUTOMATIC_BIN" in /*|[A-Za-z]:*) ;; *) exit 0 ;; esac
 
 INPUT=$(cat)
 
 # Only a linked worktree has a `.git` file instead of a folder. Anywhere else
-# stop here, without starting the binary.
+# stop here, without starting the binary. The binary checks the same folder.
 dir="${CLAUDE_PROJECT_DIR:-$PWD}"
-while [ -n "$dir" ] && [ "$dir" != "/" ] && [ ! -e "$dir/.git" ]; do
-  dir=$(dirname "$dir")
+case "$dir" in /*) ;; *) exit 0 ;; esac
+while [ ! -e "$dir/.git" ]; do
+  parent=$(dirname "$dir")
+  [ "$parent" = "$dir" ] && exit 0
+  dir=$parent
 done
 [ -f "$dir/.git" ] || exit 0
 
@@ -187,9 +194,22 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// Placeholder in [`SYNC_WORKTREE_SH`] for the line that limits a debug
+/// build's hook to sessions run with `AUTOMATIC_DEV=1`.
+const DEV_GUARD_PLACEHOLDER: &str = "__DEV_GUARD__";
+
+/// A debug build reads the `~/.automatic-dev` registry. Without this guard,
+/// once `npm run tauri dev` installs the plugin, every session would be
+/// synced from the dev registry, as `register-session.sh` assumes only with
+/// `AUTOMATIC_DEV=1`.
+const DEV_GUARD: &str = r#"[ "${AUTOMATIC_DEV:-0}" = "1" ] || exit 0  # debug build"#;
+
 /// [`SYNC_WORKTREE_SH`] with `binary` as the Automatic binary to run.
-fn sync_worktree_script(binary: &str) -> String {
-    SYNC_WORKTREE_SH.replacen(BINARY_PLACEHOLDER, &shell_quote(binary), 1)
+/// `debug_build` adds [`DEV_GUARD`].
+fn sync_worktree_script(binary: &str, debug_build: bool) -> String {
+    SYNC_WORKTREE_SH
+        .replacen(BINARY_PLACEHOLDER, &shell_quote(binary), 1)
+        .replacen(DEV_GUARD_PLACEHOLDER, if debug_build { DEV_GUARD } else { "" }, 1)
 }
 
 // ── Sessions reader ─────────────────────────────────────────────────────────
@@ -291,7 +311,10 @@ fn write_automatic_plugin(plugin_dir: &std::path::Path, binary: &str) -> Result<
     make_executable(&deregister_path)?;
 
     let sync_worktree_path = scripts_dir.join("sync-worktree.sh");
-    write_file(&sync_worktree_path, &sync_worktree_script(binary))?;
+    write_file(
+        &sync_worktree_path,
+        &sync_worktree_script(binary, cfg!(debug_assertions)),
+    )?;
     make_executable(&sync_worktree_path)?;
 
     Ok(())
@@ -484,9 +507,13 @@ mod tests {
 
     #[test]
     fn the_script_names_the_binary_as_one_quoted_word() {
-        let script = sync_worktree_script("/Apps/It's here/automatic");
+        let script = sync_worktree_script("/Apps/It's here/automatic", false);
         assert!(script.contains("AUTOMATIC_BIN='/Apps/It'\\''s here/automatic'\n"), "{script}");
         assert!(!script.contains(BINARY_PLACEHOLDER));
+        assert!(!script.contains(DEV_GUARD_PLACEHOLDER));
+        assert!(!script.contains("AUTOMATIC_DEV"));
+        // A debug build's hook runs only with AUTOMATIC_DEV=1.
+        assert!(sync_worktree_script("/a", true).contains(DEV_GUARD));
         // The binary is never looked up on PATH.
         assert!(script.contains("\"$AUTOMATIC_BIN\" projects session-start-hook"));
     }
@@ -514,11 +541,23 @@ mod tests {
             path
         }
 
-        /// Run the plugin's sync-worktree.sh for a session in `session_dir`.
-        fn run_hook(plugin: &Path, session_dir: &Path) -> (i32, String) {
-            let mut child = Command::new(plugin.join("scripts").join("sync-worktree.sh"))
-                .env("CLAUDE_PROJECT_DIR", session_dir)
-                .current_dir(session_dir)
+        /// Run the plugin's sync-worktree.sh with `project_dir` as
+        /// `CLAUDE_PROJECT_DIR`, from the folder `cwd`. Tests are debug
+        /// builds, so the script needs `AUTOMATIC_DEV=1` to do anything.
+        fn run_hook(plugin: &Path, project_dir: &Path, cwd: &Path) -> (i32, String) {
+            run_hook_with_dev(plugin, project_dir, cwd, true)
+        }
+
+        fn run_hook_with_dev(plugin: &Path, project_dir: &Path, cwd: &Path, dev: bool) -> (i32, String) {
+            let mut command = Command::new(plugin.join("scripts").join("sync-worktree.sh"));
+            if dev {
+                command.env("AUTOMATIC_DEV", "1");
+            } else {
+                command.env_remove("AUTOMATIC_DEV");
+            }
+            let mut child = command
+                .env("CLAUDE_PROJECT_DIR", project_dir)
+                .current_dir(cwd)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
@@ -551,7 +590,7 @@ mod tests {
             let plain = base.join("plain");
             fs::create_dir_all(&plain).unwrap();
             for dir in [&main, &plain] {
-                assert_eq!(run_hook(&plugin, dir), (0, String::new()), "{}", dir.display());
+                assert_eq!(run_hook(&plugin, dir, dir), (0, String::new()), "{}", dir.display());
                 assert!(!log.exists(), "the binary ran in {}", dir.display());
             }
 
@@ -560,11 +599,47 @@ mod tests {
             fs::create_dir_all(worktree.join("sub")).unwrap();
             fs::write(worktree.join(".git"), "gitdir: ../main/.git/worktrees/wt\n").unwrap();
             assert_eq!(
-                run_hook(&plugin, &worktree.join("sub")),
+                run_hook(&plugin, &worktree.join("sub"), &worktree.join("sub")),
                 (0, "HOOK-OUTPUT".to_string())
             );
             let calls = fs::read_to_string(&log).unwrap();
             assert_eq!(calls, "projects session-start-hook\n{\"cwd\":\"x\"}");
+        }
+
+        #[test]
+        fn the_script_skips_a_debug_binary_without_automatic_dev_or_a_relative_binary() {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = fs::canonicalize(tmp.path()).unwrap();
+            let worktree = base.join("wt");
+            fs::create_dir_all(&worktree).unwrap();
+            fs::write(worktree.join(".git"), "gitdir: elsewhere\n").unwrap();
+            let log = base.join("calls.log");
+            let binary = fake_binary(&worktree, &log, 0);
+
+            let plugin = base.join("plugin");
+            write_automatic_plugin(&plugin, binary.to_str().unwrap()).unwrap();
+            assert_eq!(run_hook_with_dev(&plugin, &worktree, &worktree, false), (0, String::new()));
+            assert!(!log.exists(), "a debug build's hook ran without AUTOMATIC_DEV");
+
+            // `automatic` in the session folder is never run.
+            let relative = base.join("relative");
+            write_automatic_plugin(&relative, "automatic").unwrap();
+            assert_eq!(run_hook(&relative, &worktree, &worktree), (0, String::new()));
+            assert!(!log.exists(), "a relative binary path ran a file in the session folder");
+        }
+
+        #[test]
+        fn the_script_stops_at_once_for_a_folder_that_is_not_absolute() {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = fs::canonicalize(tmp.path()).unwrap();
+            let log = base.join("calls.log");
+            let binary = fake_binary(&base, &log, 0);
+            let plugin = base.join("plugin");
+            write_automatic_plugin(&plugin, binary.to_str().unwrap()).unwrap();
+            let started = std::time::Instant::now();
+            assert_eq!(run_hook(&plugin, Path::new("relative/dir"), &base), (0, String::new()));
+            assert!(started.elapsed() < std::time::Duration::from_secs(5));
+            assert!(!log.exists());
         }
 
         #[test]
@@ -579,12 +654,12 @@ mod tests {
             let failing = fake_binary(&base, &base.join("calls.log"), 3);
             let plugin = base.join("plugin");
             write_automatic_plugin(&plugin, failing.to_str().unwrap()).unwrap();
-            assert_eq!(run_hook(&plugin, &worktree).0, 0);
+            assert_eq!(run_hook(&plugin, &worktree, &worktree).0, 0);
 
             // The binary is gone.
             let moved = base.join("moved");
             write_automatic_plugin(&moved, base.join("missing").to_str().unwrap()).unwrap();
-            assert_eq!(run_hook(&moved, &worktree), (0, String::new()));
+            assert_eq!(run_hook(&moved, &worktree, &worktree), (0, String::new()));
         }
     }
 }
