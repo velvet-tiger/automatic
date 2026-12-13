@@ -162,7 +162,7 @@ export default function OrchestratorNotes({ id, notes }: { id: string; notes: Le
                     setEditState((current) => (current !== null && !hasNote(notes, current.key) ? null : current));
                   }}
                   aria-current={on ? "true" : undefined}
-                  className={`w-full text-left px-3.5 py-2.5 border-b border-b-border-strong/30 border-l-2 ${
+                  className={`block w-full text-left px-3.5 py-2.5 border-b border-b-border-strong/30 border-l-2 ${
                     on ? "border-l-brand bg-bg-sidebar" : "border-l-transparent hover:bg-bg-sidebar/50"
                   }`}
                 >

@@ -68,6 +68,16 @@ describe("OrchestratorNotes", () => {
     expect(preview.className.split(" ")).not.toContain("block");
   });
 
+  it("makes each row button a block, so a clamped preview's hidden lines cannot set the row height", () => {
+    renderNotes();
+    const list = screen.getByRole("list", { name: "Notes" });
+    // An inline-block button sits on its last line box, which is a hidden
+    // line of the clamp, and WebKit grows the row to reach it.
+    for (const button of within(list).getAllByRole("button")) {
+      expect(button.className.split(" ")).toContain("block");
+    }
+  });
+
   it("lists the earlier texts newest first, with who wrote each and why", () => {
     renderNotes();
     const changes = within(screen.getByRole("region", { name: "Changes" })).getAllByRole("listitem");
