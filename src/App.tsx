@@ -51,6 +51,10 @@ import SettingsFileBanner from "./components/SettingsFileBanner";
 import WhatsNewModal from "./components/WhatsNewModal";
 import RemoteInstallDialog from "./components/RemoteInstallDialog";
 import WorkspaceSidebar from "./components/WorkspaceSidebar";
+import { TerminalProvider, useTerminal } from "./components/terminal/TerminalContext";
+import TerminalPanel, { TerminalToggleButton, useTerminalShortcut } from "./components/terminal/TerminalPanel";
+import { loadProjectSummaries, projectKeyOf } from "./lib/projectIdentity";
+import { shellFolderFor } from "./lib/terminal";
 import ColumnResizeHandle from "./components/ColumnResizeHandle";
 import Featured from "./pages/community/Featured";
 import DevServersOverview from "./plugins/dev-servers/DevServersOverview";
@@ -140,6 +144,13 @@ function NewSessionShortcut({ enabled }: { enabled: boolean }) {
   return null;
 }
 
+/** Toggles the terminal panel on Ctrl+`. Rendered inside TerminalProvider. */
+function TerminalShortcut() {
+  const { toggle } = useTerminal();
+  useTerminalShortcut(toggle);
+  return null;
+}
+
 function App() {
   const devServersEnabled = usePlugin("dev-servers");
   // null until settings.json is read.
@@ -203,6 +214,15 @@ function App() {
     projectOpened,
     requestArea,
   } = useProjectArea(projectPageShown, agentSessionsEnabled);
+  // A new terminal tab starts in the selected project's folder, read when the tab opens.
+  const activeProjectKeyRef = useRef(activeProjectKey);
+  activeProjectKeyRef.current = activeProjectKey;
+  const terminalFolder = useCallback(async (): Promise<string | null> => {
+    const key = activeProjectKeyRef.current;
+    if (key === null) return null;
+    const projects = (await loadProjectSummaries()).map((summary) => ({ key: projectKeyOf(summary), directory: summary.directory }));
+    return shellFolderFor(key, projects);
+  }, []);
   /** A project's Sessions area is in front. */
   const sessionsAreaShown =
     agentSessionsEnabled === true &&
@@ -614,6 +634,8 @@ function App() {
     <UpdateProvider>
     <TaskLogProvider>
     <ProfileProvider>
+    <TerminalProvider defaultFolder={terminalFolder}>
+    <TerminalShortcut />
     <AgentSessionsProvider
       active={sessionsColumnShown}
       project={allSessionsShown ? null : activeProjectKey}
@@ -712,6 +734,7 @@ function App() {
             </button>
           )}
           <SnowButton />
+          <TerminalToggleButton />
           <TaskLogToggleButton />
           {flag("cloud_sync") && (
             <button
@@ -1111,8 +1134,10 @@ function App() {
       </main>
       <TaskLog />
     </div>{/* end sidebar+main flex wrapper */}
+      <TerminalPanel />
     </div>
     </AgentSessionsProvider>
+    </TerminalProvider>
     </ProfileProvider>
     </TaskLogProvider>
     </UpdateProvider>

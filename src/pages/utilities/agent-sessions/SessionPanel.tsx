@@ -117,6 +117,7 @@ export default function SessionPanel({
   onRename,
   aboveComposer = null,
   engineLinks,
+  onRunCommand,
 }: {
   session: SessionSummary;
   /** Every agent CLI and whether it can start, for the agent picker. */
@@ -133,6 +134,10 @@ export default function SessionPanel({
   /** Send a message with the absolute paths of its attached files.
    * Resolves true once it is sent, false when it failed. */
   onSend: (text: string, attachments: string[]) => Promise<boolean>;
+  /** Offer a reply's shell command in the terminal panel, which runs it only
+   * when the user confirms. Resolves to why it was refused, or null.
+   * Undefined hides the Run buttons. */
+  onRunCommand?: (command: string) => Promise<string | null>;
   onCancel: () => void;
   /** Compact the conversation, from the sidebar's Usage section. */
   onCompact: () => void;
@@ -407,7 +412,7 @@ export default function SessionPanel({
                 item.kind === "subagents" ? (
                   <SubagentGroup key={item.key} subagents={item.subagents} />
                 ) : (
-                  <Entry key={item.key} entry={item.entry} engineLinks={engineLinks} />
+                  <Entry key={item.key} entry={item.entry} engineLinks={engineLinks} onRunCommand={onRunCommand} />
                 ),
               )}
               {view.permissions.map((permission) => (
@@ -620,7 +625,16 @@ function WorktreeLabel({ branch, folder }: { branch: string; folder: string }) {
   );
 }
 
-function Entry({ entry, engineLinks }: { entry: TranscriptEntry; engineLinks?: EngineLinks }) {
+function Entry({
+  entry,
+  engineLinks,
+  onRunCommand,
+}: {
+  entry: TranscriptEntry;
+  engineLinks?: EngineLinks;
+  /** Offer a reply's shell command in the terminal panel. Undefined hides the Run buttons. */
+  onRunCommand?: (command: string) => Promise<string | null>;
+}) {
   switch (entry.kind) {
     case "user":
       return <UserBubble text={entry.text} attachments={entry.attachments} />;
@@ -637,6 +651,7 @@ function Entry({ entry, engineLinks }: { entry: TranscriptEntry; engineLinks?: E
             content={entry.text}
             className="text-text-base break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
             codeBlockActions
+            onRunCommand={onRunCommand}
           />
         </div>
       );

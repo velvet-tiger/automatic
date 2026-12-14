@@ -1,12 +1,13 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { createContext, useContext, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Check, Copy, Download } from "lucide-react";
+import { Check, Copy, Download, Play } from "lucide-react";
 import Markdown, { type Components, type ExtraProps, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Element, ElementContent } from "hast";
 import type { Html } from "mdast";
 import { HighlightedCode } from "./HighlightedCode";
 import { handleExternalLinkClick, isOpenableExternalUrl } from "../lib/externalLinks";
+import { isRunnableShellLang, shellBlockCommand } from "../lib/terminal";
 
 // ── Shared markdown renderer ──────────────────────────────────────────────────
 // Parses CommonMark plus GitHub extensions (tables, task lists, strikethrough,
@@ -17,28 +18,43 @@ import { handleExternalLinkClick, isOpenableExternalUrl } from "../lib/externalL
  *
  * `codeBlockActions` adds Copy and Download buttons to each fenced code
  * block. It is off by default, so other screens keep their plain blocks.
+ * `onRunCommand`, with `codeBlockActions`, also adds a Run button to shell
+ * blocks. It receives the block's one-line command, cleaned and without
+ * `console` prompts (see `shellBlockCommand`), and returns why it refused
+ * the command, or null once it ran or the user cancelled.
  */
 export function MarkdownPreview({
   content,
   className,
   codeBlockActions = false,
+  onRunCommand,
 }: {
   content: string;
   className?: string;
   codeBlockActions?: boolean;
+  onRunCommand?: (command: string) => Promise<string | null>;
 }) {
   return (
     <div className={className ?? "px-6 py-5"}>
-      <Markdown
-        remarkPlugins={REMARK_PLUGINS}
-        remarkRehypeOptions={REMARK_REHYPE_OPTIONS}
-        components={codeBlockActions ? COMPONENTS_WITH_ACTIONS : COMPONENTS}
-      >
-        {content}
-      </Markdown>
+      <RunCommandContext.Provider value={onRunCommand ?? null}>
+        <Markdown
+          remarkPlugins={REMARK_PLUGINS}
+          remarkRehypeOptions={REMARK_REHYPE_OPTIONS}
+          components={codeBlockActions ? COMPONENTS_WITH_ACTIONS : COMPONENTS}
+        >
+          {content}
+        </Markdown>
+      </RunCommandContext.Provider>
     </div>
   );
 }
+
+/** The Run button's handler for the blocks of one preview. The components are shared, so it travels by context. */
+const RunCommandContext = createContext<((command: string) => Promise<string | null>) | null>(null);
+
+/** What the Run button says about a block with more than one line, which it does not run. */
+export const MULTILINE_RUN_REFUSAL =
+  "This block has more than one line, and Run starts one single-line command only. Copy it and run the lines yourself.";
 
 const REMARK_PLUGINS = [remarkGfm];
 
@@ -194,6 +210,8 @@ type ActionState = { kind: "idle" } | { kind: "done"; action: "copy" | "save" } 
 
 /** A fenced block with a header row: the language, then Copy and Download. */
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
+  const runCommand = useContext(RunCommandContext);
+  const block = runCommand !== null && isRunnableShellLang(lang) ? shellBlockCommand(lang, code) : null;
   const [state, setState] = useState<ActionState>({ kind: "idle" });
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -239,6 +257,30 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
       <div className="flex items-center gap-1 pl-4 pr-2 pt-2 select-none">
         <span className="text-[10px] text-text-muted uppercase tracking-wider">{lang}</span>
         <div className="ml-auto flex items-center gap-1">
+          {runCommand !== null && block !== null && block.kind !== "empty" && (
+            <button
+              type="button"
+              onClick={() => {
+                if (block.kind !== "line") {
+                  show({ kind: "error", message: MULTILINE_RUN_REFUSAL });
+                  return;
+                }
+                void runCommand(block.command).then((refusal) => {
+                  // A later success clears an earlier refusal.
+                  show(refusal === null ? { kind: "idle" } : { kind: "error", message: refusal });
+                });
+              }}
+              className={buttonClass}
+              title={
+                block.kind === "line"
+                  ? "Show this command in the terminal panel. It runs in a new tab only after you press Run there."
+                  : MULTILINE_RUN_REFUSAL
+              }
+            >
+              <Play size={12} />
+              Run
+            </button>
+          )}
           <button type="button" onClick={() => void copy()} className={buttonClass}>
             {copied ? <Check size={12} className="text-success" /> : <Copy size={12} />}
             {copied ? "Copied" : "Copy"}
