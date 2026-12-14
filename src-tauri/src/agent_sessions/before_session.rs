@@ -33,8 +33,6 @@ pub const MAX_DIRTY_FILES: usize = 500;
 const DELETED: &str = "deleted";
 /// The start of a symbolic link's fingerprint. Its target follows.
 const LINK: &str = "link:";
-/// The fingerprint of anything else that is not a regular file.
-const OTHER: &str = "other";
 
 /// Path, relative to the session folder, to the fingerprint of its content.
 pub type FileFingerprints = BTreeMap<String, String>;
@@ -45,15 +43,10 @@ pub type FileFingerprints = BTreeMap<String, String>;
 /// more than [`MAX_DIRTY_FILES`], or a read fails. The session can still
 /// start, and then counts every uncommitted file as its own.
 pub fn dirty_now(folder: &Path, project_ident: &str) -> Option<FileFingerprints> {
-    let install = git_install()?;
     let read = || -> Result<Option<FileFingerprints>, String> {
         let ident = crate::core::canonical_project_ident(project_ident)?;
         let project = crate::agent_sessions::rail::read_project(&ident)?;
-        let git = GuardedGit::open(install, folder, PURPOSE)?;
-        if !git.is_work_tree()? {
-            return Ok(None);
-        }
-        read_dirty(&git, folder, &project)
+        dirty_in(folder, &project)
     };
     match read() {
         Ok(found) => found,
@@ -68,6 +61,23 @@ pub fn dirty_now(folder: &Path, project_ident: &str) -> Option<FileFingerprints>
     }
 }
 
+/// [`dirty_now`] for a project already read. `Ok(None)` when git is
+/// missing, the folder is not a repository, or there are more than
+/// [`MAX_DIRTY_FILES`].
+pub(crate) fn dirty_in(folder: &Path, project: &Project) -> Result<Option<FileFingerprints>, String> {
+    let Some(install) = git_install() else {
+        return Ok(None);
+    };
+    if !folder.is_dir() {
+        return Ok(None);
+    }
+    let git = GuardedGit::open(install, folder, PURPOSE)?;
+    if !git.is_work_tree()? {
+        return Ok(None);
+    }
+    read_dirty(&git, folder, project)
+}
+
 /// The uncommitted files in `folder` with their fingerprints. `None` over
 /// [`MAX_DIRTY_FILES`].
 pub(crate) fn read_dirty(git: &GuardedGit, folder: &Path, project: &Project) -> Result<Option<FileFingerprints>, String> {
@@ -79,9 +89,50 @@ pub(crate) fn read_dirty(git: &GuardedGit, folder: &Path, project: &Project) -> 
     fingerprints(git, folder, &refs).map(Some)
 }
 
+/// What sits at a path inside the session folder, without following links.
+enum Entry {
+    File,
+    Link,
+    Missing,
+    /// A directory, such as an untracked nested repository, or anything
+    /// else that is not a file or a link. Also a path under a folder that
+    /// is a link: it is outside the session folder, so it is never read.
+    Unrecorded,
+}
+
+/// What is at `relative` inside `folder`. Each folder on the way must be a
+/// real folder, so a link in the middle cannot lead outside `folder`.
+fn entry_at(folder: &Path, relative: &Path) -> Result<Entry, String> {
+    let mut current = folder.to_path_buf();
+    let components: Vec<Component> = relative.components().collect();
+    let Some((_, parents)) = components.split_last() else {
+        return Ok(Entry::Unrecorded);
+    };
+    for part in parents {
+        current.push(part);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_dir() => {}
+            Ok(_) => return Ok(Entry::Unrecorded),
+            // The folder is gone, so the file in it is deleted.
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Entry::Missing),
+            Err(e) => return Err(format!("Could not read {}: {}", current.display(), e)),
+        }
+    }
+    let full = folder.join(relative);
+    match fs::symlink_metadata(&full) {
+        Ok(meta) if meta.file_type().is_file() => Ok(Entry::File),
+        Ok(meta) if meta.file_type().is_symlink() => Ok(Entry::Link),
+        Ok(_) => Ok(Entry::Unrecorded),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Entry::Missing),
+        Err(e) => Err(format!("Could not read {}: {}", full.display(), e)),
+    }
+}
+
 /// The fingerprint of each of `paths`, relative to `folder`. A regular file
-/// gets its git blob hash. A deleted file, a link and anything else get a
-/// marker, so they compare without being read.
+/// gets its git blob hash. A deleted file and a link get a marker, so they
+/// compare without being read. Anything else gets no fingerprint, so it
+/// never counts as unchanged: a directory's content is not hashed, and a
+/// path under a linked folder is outside the session folder.
 pub(crate) fn fingerprints(git: &GuardedGit, folder: &Path, paths: &[&str]) -> Result<FileFingerprints, String> {
     let mut found = FileFingerprints::new();
     let mut files: Vec<&str> = Vec::new();
@@ -90,20 +141,17 @@ pub(crate) fn fingerprints(git: &GuardedGit, folder: &Path, paths: &[&str]) -> R
         if !relative.components().all(|c| matches!(c, Component::Normal(_))) {
             return Err(format!("'{}' is not a path inside the session folder", path));
         }
-        let full = folder.join(relative);
-        match fs::symlink_metadata(&full) {
-            Ok(meta) if meta.file_type().is_file() => files.push(path),
-            Ok(meta) if meta.file_type().is_symlink() => {
+        match entry_at(folder, relative)? {
+            Entry::File => files.push(path),
+            Entry::Link => {
+                let full = folder.join(relative);
                 let target = fs::read_link(&full).map_err(|e| format!("Could not read {}: {}", full.display(), e))?;
                 found.insert(path.to_string(), format!("{LINK}{}", target.to_string_lossy()));
             }
-            Ok(_) => {
-                found.insert(path.to_string(), OTHER.to_string());
-            }
-            Err(e) if e.kind() == ErrorKind::NotFound => {
+            Entry::Missing => {
                 found.insert(path.to_string(), DELETED.to_string());
             }
-            Err(e) => return Err(format!("Could not read {}: {}", full.display(), e)),
+            Entry::Unrecorded => {}
         }
     }
     for (path, hash) in files.iter().zip(git.hash_files(&files)?) {
@@ -260,6 +308,69 @@ mod tests {
         assert_eq!(before.iter().collect::<Vec<_>>(), vec!["notes.txt"]);
         // No record: nothing is before the session.
         assert!(before_session_paths(&git, &root, None, &candidates).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_nested_repository_is_never_before_the_session() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let (_dir, root) = repo();
+        let nested = root.join("vendor");
+        fs::create_dir_all(&nested).unwrap();
+        git(&nested, &["init", "-q", "-b", "main"]);
+        fs::write(nested.join("lib.txt"), "v1\n").unwrap();
+        let install = git_install().unwrap();
+        let git = GuardedGit::open(install, &root, PURPOSE).unwrap();
+        let candidates = git.uncommitted_paths(&[]).unwrap();
+        assert_eq!(candidates, vec!["vendor/"]);
+        let at_start = read_dirty(&git, &root, &project(&root)).unwrap().unwrap();
+        assert!(at_start.is_empty());
+        // Its content is not hashed, so it always counts as the session's.
+        fs::write(nested.join("lib.txt"), "v2\n").unwrap();
+        assert!(before_session_paths(&git, &root, Some(&at_start), &candidates).unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_under_a_linked_folder_is_not_read() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let (_dir, root) = repo();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("a.txt"), "secret\n").unwrap();
+        // `src/a.txt` is in the index; `src` now links outside the folder.
+        fs::remove_dir_all(root.join("src")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("src")).unwrap();
+        let install = git_install().unwrap();
+        let git = GuardedGit::open(install, &root, PURPOSE).unwrap();
+        let found = fingerprints(&git, &root, &["src/a.txt"]).unwrap();
+        assert!(found.is_empty());
+        // A file in a folder that is gone is deleted.
+        let found = fingerprints(&git, &root, &["gone/b.txt"]).unwrap();
+        assert_eq!(found["gone/b.txt"], DELETED);
+    }
+
+    #[test]
+    fn a_rename_staged_before_the_session_names_both_paths() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let (_dir, root) = repo();
+        git(&root, &["mv", "gone.txt", "kept.txt"]);
+        let install = git_install().unwrap();
+        let git = GuardedGit::open(install, &root, PURPOSE).unwrap();
+        let found = read_dirty(&git, &root, &project(&root)).unwrap().unwrap();
+        assert_eq!(found.keys().collect::<Vec<_>>(), vec!["gone.txt", "kept.txt"]);
+        assert_eq!(found["gone.txt"], DELETED);
+    }
+
+    #[test]
+    fn no_record_outside_a_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(dirty_in(dir.path(), &project(dir.path())).unwrap(), None);
+        assert_eq!(dirty_in(&dir.path().join("gone"), &project(dir.path())).unwrap(), None);
     }
 
     #[test]

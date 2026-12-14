@@ -9,6 +9,7 @@ import { invokeMock, mockInvoke, resetInvokeMock } from "../../../test/tauriMock
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SessionPanel from "./SessionPanel";
+import { DIRECTORY, mockRail } from "./rail/railFixtures";
 import { EMPTY_SESSION, type SessionSummary, type SessionView } from "../../../lib/agentSessions";
 
 const session: SessionSummary = {
@@ -47,14 +48,36 @@ const unmerged = {
   head: "50a2b9ea",
 };
 
-function renderPanel(view: SessionView, handlers: { onSend?: (text: string, files: string[]) => Promise<boolean>; onArchive?: () => void; onRename?: (title: string) => void } = {}) {
+const changesReply = {
+  available: true,
+  folder: "/work/app",
+  inWorktree: false,
+  baseKind: "head",
+  base: "abc1234",
+  mainBranch: null,
+  head: "abc1234",
+  files: [],
+  truncated: false,
+  insertions: 0,
+  deletions: 0,
+};
+
+function renderPanel(
+  view: SessionView,
+  handlers: {
+    onSend?: (text: string, files: string[]) => Promise<boolean>;
+    onArchive?: () => void;
+    onRename?: (title: string) => void;
+    projectDirectory?: string;
+  } = {},
+) {
   const noop = () => {};
   return render(
     <SessionPanel
       session={session}
       agents={[]}
       projectName="demo"
-      projectDirectory={null}
+      projectDirectory={handlers.projectDirectory ?? null}
       onOpenProject={noop}
       view={view}
       loading={false}
@@ -134,19 +157,7 @@ describe("Next Step bar", () => {
     mockInvoke({
       agent_session_models: [],
       agent_session_next_step: { ...unmerged, state: "uncommitted", uncommittedFiles: 2, aheadOfMain: 0 },
-      agent_session_changes: {
-        available: true,
-        folder: "/work/app",
-        inWorktree: false,
-        baseKind: "head",
-        base: "abc1234",
-        mainBranch: null,
-        head: "abc1234",
-        files: [],
-        truncated: false,
-        insertions: 0,
-        deletions: 0,
-      },
+      agent_session_changes: changesReply,
     });
     renderPanel(ended);
     const count = await screen.findByRole("button", { name: "2 files" });
@@ -156,6 +167,22 @@ describe("Next Step bar", () => {
     fireEvent.click(count);
     const sidebar = await screen.findByRole("complementary", { name: "Session details" });
     expect(within(sidebar).getByRole("region", { name: "Changes" })).toBeInTheDocument();
+  });
+
+  it("pins the Changes panel from the file count when the session has a rail", async () => {
+    await mockRail({
+      agent_session_models: [],
+      agent_session_next_step: { ...unmerged, state: "uncommitted", uncommittedFiles: 2, aheadOfMain: 0 },
+      agent_session_changes: changesReply,
+    });
+    renderPanel(ended, { projectDirectory: DIRECTORY });
+    const count = await screen.findByRole("button", { name: "2 files" });
+    expect(screen.queryByRole("complementary", { name: "Session details" })).not.toBeInTheDocument();
+    fireEvent.click(count);
+    const sidebar = await screen.findByRole("complementary", { name: "Session details" });
+    expect(await within(sidebar).findByRole("region", { name: "Changes" })).toBeInTheDocument();
+    expect(within(sidebar).getByRole("button", { name: "Unpin Changes" })).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem("automatic.agentSessions.rail.pinnedPanels") ?? "[]")).toContain("changes");
   });
 
   it("shows work done on main as a quiet note with Archive chat", async () => {

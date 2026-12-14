@@ -224,19 +224,24 @@ pub fn worktrees_now(folder: &Path) -> Vec<String> {
 pub fn session_next_step(record: &SessionRecord) -> Result<NextStep, String> {
     let ident = crate::core::canonical_project_ident(&record.project)?;
     let project = crate::agent_sessions::rail::read_project(&ident)?;
+    next_step_for(record, &project)
+}
+
+/// [`session_next_step`] for a project already read.
+fn next_step_for(record: &SessionRecord, project: &Project) -> Result<NextStep, String> {
     let session_folder = PathBuf::from(&record.folder);
     let dirty = record.dirty_at_start.as_ref();
     if let Some(branch) = &record.worktree_branch {
         if !session_folder.exists() {
-            return removed_worktree_step(&session_folder, branch, &project);
+            return removed_worktree_step(&session_folder, branch, project);
         }
-        return read_next_step(&session_folder, true, &project, StartRecord { head: None, dirty });
+        return read_next_step(&session_folder, true, project, StartRecord { head: None, dirty });
     }
-    match newest_new_worktree(record, &session_folder, &project)? {
-        Some(worktree) => read_next_step(&worktree, true, &project, StartRecord::default()),
+    match newest_new_worktree(record, &session_folder, project)? {
+        Some(worktree) => read_next_step(&worktree, true, project, StartRecord::default()),
         None => {
             let start = StartRecord { head: record.head_at_start.as_deref(), dirty };
-            read_next_step(&session_folder, false, &project, start)
+            read_next_step(&session_folder, false, project, start)
         }
     }
 }
@@ -764,6 +769,39 @@ mod tests {
         let step = read_next_step(&root, false, &p, start).unwrap();
         assert_eq!((step.state, step.uncommitted_files), (NextStepState::Uncommitted, 1));
         assert_eq!(step.before_session_files, vec![".gitignore"]);
+    }
+
+    #[test]
+    fn a_session_record_carries_its_start_into_the_bar() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let (_tmp, root) = repo();
+        let p = project(&root);
+        std::fs::write(root.join("todo.txt"), "mine").unwrap();
+        let mut saved = record(&root, Some(Vec::new()));
+        saved.head_at_start = Some(head(&root));
+        saved.dirty_at_start = crate::agent_sessions::before_session::dirty_in(&root, &p).unwrap();
+        std::fs::write(root.join("b.txt"), "b").unwrap();
+        git(&root, &["add", "b.txt"]);
+        git(&root, &["commit", "-q", "-m", "b"]);
+
+        let step = next_step_for(&saved, &p).unwrap();
+        assert_eq!((step.state, step.uncommitted_files), (NextStepState::Clean, 0));
+        assert_eq!(step.before_session_files, vec!["todo.txt"]);
+        assert_eq!(step.session_commits, Some(1));
+
+        // A session in a worktree Automatic made: the record's files apply,
+        // and commits are measured against main.
+        let wt = worktree(&root, "session/one");
+        std::fs::write(wt.join("mine.txt"), "mine").unwrap();
+        let mut in_worktree = record(&wt, None);
+        in_worktree.worktree_branch = Some("session/one".into());
+        in_worktree.head_at_start = Some(head(&wt));
+        in_worktree.dirty_at_start = crate::agent_sessions::before_session::dirty_in(&wt, &p).unwrap();
+        let step = next_step_for(&in_worktree, &p).unwrap();
+        assert_eq!(step.before_session_files, vec!["mine.txt"]);
+        assert_eq!((step.uncommitted_files, step.session_commits), (0, None));
     }
 
     #[test]

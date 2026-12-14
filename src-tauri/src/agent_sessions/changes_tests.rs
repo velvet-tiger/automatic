@@ -280,3 +280,29 @@ fn committed_and_uncommitted_files_are_told_apart() {
     let legacy = read_changes(&root, false, Some(&start_after), None, &project).unwrap();
     assert!(legacy.files.iter().all(|f| !f.before_session));
 }
+
+#[test]
+fn a_session_record_carries_its_start_into_the_list() {
+    let (_dir, root) = repo();
+    let project = project(&root);
+    fs::write(root.join("todo.txt"), "mine\n").unwrap();
+    let mut record = crate::agent_sessions::transcript::SessionRecord::new(
+        "00000000-0000-4000-8000-000000000000",
+        crate::agent_sessions::AgentKind::Claude,
+        "demo",
+        &root.to_string_lossy(),
+        &Default::default(),
+        Default::default(),
+        "2026-12-14T00:00:00Z",
+    );
+    record.head_at_start = Some(git(&root, &["rev-parse", "HEAD"]));
+    record.dirty_at_start = crate::agent_sessions::before_session::dirty_in(&root, &project).unwrap();
+    fs::write(root.join("a.txt"), "session\n").unwrap();
+    git(&root, &["commit", "-q", "-am", "session"]);
+
+    let changes = changes_for(&record, &project).unwrap();
+    assert_eq!(changes.base_kind, BaseKind::SessionStart);
+    let flags: Vec<(&str, bool, bool)> =
+        changes.files.iter().map(|f| (f.path.as_str(), f.committed, f.before_session)).collect();
+    assert_eq!(flags, vec![("a.txt", true, false), ("todo.txt", false, true)]);
+}

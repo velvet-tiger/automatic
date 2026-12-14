@@ -144,19 +144,40 @@ function where(step: NextStep): string {
 /** Files named in a message before the rest are counted. */
 const NAMED_FILES = 20;
 
-/** `paths` as a list in a sentence, cut short after NAMED_FILES. */
+/**
+ * Characters escaped in a quoted path beyond what JSON escapes: the
+ * backtick, which would end the code span, and characters that break or
+ * reorder a line (DEL, C1 controls, line and paragraph separators, and
+ * bidirectional controls).
+ */
+const UNSAFE_IN_PATH = /[`\u007f-\u009f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * `path` as one quoted data item: a JSON string in a code span. File names
+ * come from the repository and can hold any text, so each one is quoted
+ * and escaped. It then cannot end the list or read as an instruction.
+ */
+export function quotePath(path: string): string {
+  const json = JSON.stringify(path).replace(UNSAFE_IN_PATH, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  return `\`${json}\``;
+}
+
+/** `paths`, each quoted, cut short after NAMED_FILES. */
 function fileList(paths: string[]): string {
-  const named = paths.slice(0, NAMED_FILES).join(", ");
+  const named = paths.slice(0, NAMED_FILES).map(quotePath).join(", ");
   const more = paths.length - NAMED_FILES;
   return more > 0 ? `${named}, and ${plural(more, "more file")}` : named;
 }
 
-/** The sentence that names the files from before the session. Empty when there are none. */
-function leaveAlone(step: NextStep): string {
+/**
+ * The sentence that lists the files from before the session as data.
+ * `intro` says what to do with them. Empty when there are none.
+ */
+function pathsToLeave(step: NextStep, intro: string): string {
   if (step.beforeSessionFiles.length === 0) return "";
   return (
-    " These files were already uncommitted when the session started, so leave them alone: " +
-    `${fileList(step.beforeSessionFiles)}.`
+    ` ${intro} They were already uncommitted when the session started. ` +
+    `Each is a JSON string: ${fileList(step.beforeSessionFiles)}.`
   );
 }
 
@@ -200,7 +221,7 @@ export function nextStepActions(step: NextStep): NextStepActions | null {
               `Commit this session's changes in ${where(step)} on ${branch}. ` +
               "Commit only the files this session changed, and leave any other uncommitted files alone. " +
               "Run the project's checks first." +
-              leaveAlone(step),
+              pathsToLeave(step, "Leave these file paths untouched."),
           },
           {
             id: "explain",
@@ -209,10 +230,7 @@ export function nextStepActions(step: NextStep): NextStepActions | null {
             message:
               "Explain what this session's uncommitted changes do and why, in plain words. " +
               "Say what I should check before I commit. Do not change any files." +
-              (step.beforeSessionFiles.length > 0
-                ? " Leave out these files, which were already uncommitted when the session started: " +
-                  `${fileList(step.beforeSessionFiles)}.`
-                : ""),
+              pathsToLeave(step, "Leave these file paths out of the explanation."),
           },
         ],
       };

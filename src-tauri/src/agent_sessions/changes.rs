@@ -225,12 +225,17 @@ pub fn head_now(folder: &Path) -> Option<String> {
 pub fn session_changes(record: &SessionRecord) -> Result<SessionChanges, String> {
     let ident = crate::core::canonical_project_ident(&record.project)?;
     let project = crate::agent_sessions::rail::read_project(&ident)?;
+    changes_for(record, &project)
+}
+
+/// [`session_changes`] for a project already read.
+fn changes_for(record: &SessionRecord, project: &Project) -> Result<SessionChanges, String> {
     read_changes(
         Path::new(&record.folder),
         record.worktree_branch.is_some(),
         record.head_at_start.as_deref(),
         record.dirty_at_start.as_ref(),
-        &project,
+        project,
     )
 }
 

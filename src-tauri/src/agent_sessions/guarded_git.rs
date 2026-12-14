@@ -106,13 +106,15 @@ impl<'a> GuardedGit<'a> {
     pub(crate) fn uncommitted_paths(&self, agent_config: &[String]) -> Result<Vec<String>, String> {
         let excluded = exclude_pathspecs(agent_config);
         let mut outside = STATUS_ARGS.to_vec();
-        outside.extend(["--untracked-files=all", "--", "."]);
+        // Without rename pairing, a staged rename names both of its
+        // paths, as the Changes list does.
+        outside.extend(["--no-renames", "--untracked-files=all", "--", "."]);
         outside.extend(excluded.iter().map(String::as_str));
         let mut paths = parse_status_paths(&self.run_ok(&outside, "status")?.stdout);
         if !agent_config.is_empty() {
             let included: Vec<String> = agent_config.iter().map(|p| format!(":(literal){p}")).collect();
             let mut tracked = STATUS_ARGS.to_vec();
-            tracked.extend(["--untracked-files=no", "--"]);
+            tracked.extend(["--no-renames", "--untracked-files=no", "--"]);
             tracked.extend(included.iter().map(String::as_str));
             paths.extend(parse_status_paths(&self.run_ok(&tracked, "status")?.stdout));
         }
