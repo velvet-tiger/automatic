@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { invokeMock, mockInvoke, resetInvokeMock } from "../test/tauriMock";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import reactTsIconUrl from "material-icon-theme/icons/react_ts.svg?url";
 import { downloadFileName, MarkdownPreview, MULTILINE_RUN_REFUSAL } from "./MarkdownPreview";
 
 const reply = "Here is the prompt.\n\n```markdown\n# Continue\n\nWork here.\n```";
@@ -300,5 +301,58 @@ describe("MarkdownPreview Run button", () => {
     expect(await screen.findByText("Not now.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Run" }));
     await waitFor(() => expect(screen.queryByText("Not now.")).toBeNull());
+  });
+});
+
+describe("MarkdownPreview file chips", () => {
+  it("shows a link to a file as a chip with its name and line", async () => {
+    const { container } = render(<MarkdownPreview content="See [the editor](src/pages/Editor.tsx#L22) for it." />);
+
+    const chip = screen.getByTitle("src/pages/Editor.tsx:22");
+    expect(chip.textContent).toBe("Editor.tsx · L22");
+    expect(chip.className).toContain("text-brand");
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(container.textContent).not.toContain("the editor");
+    await waitFor(() => expect(chip.querySelector("img")?.getAttribute("src")).toBe(reactTsIconUrl));
+    expect(chip.querySelector("img")?.getAttribute("alt")).toBe("");
+  });
+
+  it("keeps a link target with a colon line suffix", () => {
+    render(<MarkdownPreview content="[the readme](README.md:10)" />);
+
+    expect(screen.getByTitle("README.md:10").textContent).toBe("README.md · L10");
+  });
+
+  it("keeps a link target with a Windows drive", () => {
+    render(<MarkdownPreview content={"[main](C:\\work\\main.rs:9)"} />);
+
+    expect(screen.getByTitle("C:\\work\\main.rs:9").textContent).toBe("main.rs · L9");
+  });
+
+  it("keeps a web link as a link", () => {
+    render(<MarkdownPreview content="[docs](https://example.com/guide.md)" />);
+
+    expect(screen.getByRole("link", { name: "docs" }).getAttribute("href")).toBe("https://example.com/guide.md");
+    expect(screen.queryByTitle("https://example.com/guide.md")).toBeNull();
+  });
+
+  it("shows a code span that holds a path as a chip", () => {
+    const { container } = render(<MarkdownPreview content="Edit `src-tauri/src/lib.rs:40-52` next." />);
+
+    expect(screen.getByTitle("src-tauri/src/lib.rs:40-52").textContent).toBe("lib.rs · L40-52");
+    expect(container.querySelector("code")).toBeNull();
+  });
+
+  it.each(["npm test", "1.2.0", "obj.method", "console.log", "process.env", "res.json", "this.props", "a.b", "Next.js", "Node.js", "D3.js"])("leaves the code span `%s` as code", (text) => {
+    render(<MarkdownPreview content={`Run \`${text}\` first.`} />);
+
+    expect(screen.getByText(text).tagName).toBe("CODE");
+  });
+
+  it("leaves a path in a fenced block as code", () => {
+    const { container } = render(<MarkdownPreview content={"```\nsrc/App.tsx:42\n```"} />);
+
+    expect(container.querySelector("pre")?.textContent).toContain("src/App.tsx:42");
+    expect(screen.queryByTitle("src/App.tsx:42")).toBeNull();
   });
 });
