@@ -871,11 +871,15 @@ pub struct RestoredWorktree {
 /// new `branch` from the main checkout's `HEAD`. Then the project's agent
 /// config is copied in.
 ///
-/// Runs `git worktree prune` first, since git still lists a worktree whose
-/// folder was deleted by hand, and refuses to check its branch out again.
+/// Clears git's record of the old worktree at `folder` first, since git
+/// still lists a worktree whose folder was deleted by hand, and refuses to
+/// check its branch out again. Only that record goes (see
+/// [`forget_missing_worktree`]).
 ///
 /// Refused for a read-only project, a folder that is not that path, a
-/// folder that exists, and a branch checked out in another worktree.
+/// folder that exists, a branch checked out in another worktree, and an old
+/// record that holds a submodule with commits that are not pushed, which is
+/// kept.
 pub fn restore_session_worktree(
     project: &Project,
     folder: &Path,
@@ -907,15 +911,14 @@ pub fn restore_session_worktree(
 
     let mut warnings = Vec::new();
     hide_session_worktrees(&root, &main, &mut warnings);
-    let prune = git
-        .command()?
-        .args(["worktree", "prune"])
-        .output()
-        .map_err(|e| format!("Cannot run git in {}: {}", main.display(), e))?;
-    if !prune.status.success() {
+    // Only this folder's record goes, never another stale one, and never
+    // one that holds a submodule's commits that are not pushed.
+    if !forget_missing_worktree(git.install, &main, folder)? {
         return Err(format!(
-            "git could not clear the removed worktree: {}",
-            String::from_utf8_lossy(&prune.stderr).trim()
+            "git's record of the old worktree {} holds a submodule with commits that are not pushed, \
+             so Automatic did not make the worktree again. Push or save those commits, then remove \
+             the record with `git worktree prune`.",
+            folder.display()
         ));
     }
     let branch_recreated = !has_local_branch(&git, &branch)?;
@@ -4848,6 +4851,40 @@ mod tests {
         assert!(check(&[".claude/skills/a/notes.md"]));
         assert!(check(&[".agents/x"]));
         assert!(!check(&[".claude/skillsx/y", ".agentsfoo"]), "a name sharing a prefix is not inside");
+    }
+
+    #[test]
+    fn restoring_keeps_an_old_record_that_holds_unpushed_submodule_commits() {
+        let _home = core::temp_test_home();
+        let (_tmp, f, project, folder, commit) = unpushed_submodule_fixture("wt-restore-submodule-kept");
+        let record = worktree_git_dir(&folder).unwrap();
+        remove_folder(&folder);
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        assert_eq!(removal.worktree, WorktreeRemoval::GoneKeptUnpushedSubmodule, "{:?}", removal.problem);
+        // Another stale record, which restore must leave alone too.
+        remove_folder(&f.worktree);
+
+        let err = restore_session_worktree(&project, &folder, "session/x").unwrap_err();
+
+        assert!(err.contains("not pushed"), "{err}");
+        assert_eq!(read(&record.join("modules/lib/refs/heads/work")).trim(), commit);
+        let listed = Command::new("git").args(["worktree", "list", "--porcelain"]).current_dir(&f.main).output().unwrap();
+        assert!(String::from_utf8_lossy(&listed.stdout).contains("branch refs/heads/feature"));
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn restoring_clears_only_its_own_old_record() {
+        let _home = core::temp_test_home();
+        let (f, project, folder) = removal_fixture("wt-restore-own-record");
+        remove_folder(&f.worktree);
+        remove_folder(&folder);
+
+        restore_session_worktree(&project, &folder, "session/x").expect("restore");
+
+        assert!(folder.join("CLAUDE.md").is_file());
+        let listed = Command::new("git").args(["worktree", "list", "--porcelain"]).current_dir(&f.main).output().unwrap();
+        assert!(String::from_utf8_lossy(&listed.stdout).contains("branch refs/heads/feature"), "another record was pruned");
     }
 }
 
