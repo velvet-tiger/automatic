@@ -254,6 +254,17 @@ describe("MarkdownPreview Run button", () => {
     expect(onRunCommand).toHaveBeenCalledWith("npm test");
   });
 
+  it("offers Run on an unfenced one-line command, but not on unfenced output", () => {
+    const onRunCommand = vi.fn().mockResolvedValue(null);
+    const content = "```\ncd /tmp/worktree && npm run tauri dev\n```\n\n```\nadded 3 packages\nok\n```\n\n```text\nnpm test\n```";
+    render(<MarkdownPreview content={content} codeBlockActions onRunCommand={onRunCommand} />);
+
+    const run = screen.getAllByRole("button", { name: "Run" });
+    expect(run).toHaveLength(1);
+    fireEvent.click(run[0]);
+    expect(onRunCommand).toHaveBeenCalledWith("cd /tmp/worktree && npm run tauri dev");
+  });
+
   it("runs a console block's command without its prompt and output", () => {
     const onRunCommand = vi.fn().mockResolvedValue(null);
     const content = "```console\n$ npm test\n> app@1.0.0 test\nok\n```";
