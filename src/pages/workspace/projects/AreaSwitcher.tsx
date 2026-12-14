@@ -2,22 +2,28 @@ import { SESSION_GROUPS, type SessionState } from "../../../lib/agentSessions";
 import type { ProjectArea } from "../../../lib/projectAreas";
 import SessionDot from "../../utilities/agent-sessions/SessionDot";
 
-const AREAS: readonly { area: ProjectArea; label: string }[] = [
-  { area: "sessions", label: "Sessions" },
-  { area: "settings", label: "Settings" },
-];
+const LABELS: Readonly<Record<ProjectArea, string>> = {
+  sessions: "Sessions",
+  settings: "Settings",
+  servers: "Servers",
+};
+
+/** The buttons the All and group pages show. */
+const DEFAULT_AREAS: readonly ProjectArea[] = ["sessions", "settings"];
 
 /**
- * The Sessions | Settings switcher at the left of the Workspace top bar: an
- * open project's, and the All and group pages'. `sessionState` is the most
+ * The area switcher at the left of the Workspace top bar: an open
+ * project's, and the All and group pages'. `areas` are the buttons, in
+ * order; the default is Sessions and Settings. `sessionState` is the most
  * urgent state of the running sessions in view. It shows as a dot on
  * Sessions, with its name for screen readers. Null shows no dot.
  * `area` is the pressed button, or null for none (a group's overview,
  * whose Settings is a separate page). `label` names the group of buttons
  * for screen readers.
  */
-export default function AreaSwitcher({ area, onChange, sessionState, label = "Project area" }: {
+export default function AreaSwitcher({ area, areas = DEFAULT_AREAS, onChange, sessionState, label = "Project area" }: {
   area: ProjectArea | null;
+  areas?: readonly ProjectArea[];
   onChange: (area: ProjectArea) => void;
   sessionState: SessionState | null;
   label?: string;
@@ -29,7 +35,7 @@ export default function AreaSwitcher({ area, onChange, sessionState, label = "Pr
       aria-label={label}
       className="flex h-7 flex-shrink-0 items-stretch rounded-md border border-border-strong/50 bg-bg-input p-0.5"
     >
-      {AREAS.map(({ area: id, label }) => {
+      {areas.map((id) => {
         const active = id === area;
         return (
           <button
@@ -41,7 +47,7 @@ export default function AreaSwitcher({ area, onChange, sessionState, label = "Pr
               active ? "bg-bg-sidebar text-text-base shadow-sm" : "text-text-muted hover:text-text-base"
             }`}
           >
-            {label}
+            {LABELS[id]}
             {id === "sessions" && sessionState !== null && (
               <span className="relative text-[10px] leading-none">
                 <SessionDot state={sessionState} />

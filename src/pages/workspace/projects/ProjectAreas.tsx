@@ -4,6 +4,8 @@ import { useAgentSessionsEnabled } from "../../../lib/agentSessionsSetting";
 import type { ProjectEditorTab } from "../../../lib/contextRail";
 import { shownArea, type ProjectArea } from "../../../lib/projectAreas";
 import { newSessionBlockedReason } from "../../../lib/workspaceSessions";
+import ServersPanel from "../../../plugins/dev-servers/ServersPanel";
+import { usePlugin } from "../../../plugins/usePlugin";
 import AgentSessions from "../../utilities/AgentSessions";
 import { useAgentSessions } from "../../utilities/agent-sessions/AgentSessionsProvider";
 import SessionListLayout from "../../utilities/agent-sessions/SessionListLayout";
@@ -19,8 +21,10 @@ interface ProjectAreasProps {
   projectName: string;
   /** Whether the project has a folder. A session runs in it. */
   hasFolder: boolean;
+  /** The project's folder, where its dev servers run. Null when it has none. */
+  directory: string | null;
   readOnly: boolean;
-  /** The area chosen for the project. Sessions shows only while agents are on. */
+  /** The area chosen for the project. Sessions shows only while agents are on, Servers only while the Dev Servers plugin is on. */
   area: ProjectArea;
   /** Show `area` for this project. A Settings `tab` opens that editor tab. */
   onOpenArea: (area: ProjectArea, tab?: ProjectEditorTab) => void;
@@ -30,23 +34,26 @@ interface ProjectAreasProps {
 }
 
 /**
- * An open project in the Workspace: its Settings area (the project editor)
- * or its Sessions area (the project's agent sessions). A switcher beside
- * the title moves between them while agents are on. With agents off, or
- * while the setting loads, there is no switcher and Settings shows; the
- * chosen area is kept for when agents are on. The new project wizard
- * renders here too, Settings only, so the editor keeps its state once the
- * new project saves.
+ * An open project in the Workspace: its Settings area (the project editor),
+ * its Sessions area (the project's agent sessions) or its Servers area (the
+ * project's dev servers). A switcher beside the title moves between them.
+ * Sessions is in it while agents are on, and Servers while the Dev Servers
+ * plugin is on. With neither on, or while the agents setting loads and the
+ * plugin is off, there is no switcher and Settings shows; the chosen area
+ * is kept for when its feature is on. The new project wizard renders here
+ * too, Settings only, so the editor keeps its state once the new project
+ * saves.
  *
- * Sessions shows inside the editor, under its top bar, so the project's
- * actions (sync, rebuild, open in, remove) show in both areas. The editor
- * body stays mounted while Sessions shows, so unsaved edits and the open
+ * Sessions and Servers show inside the editor, under its top bar, so the
+ * project's actions (sync, rebuild, open in, remove) show in every area.
+ * The editor body stays mounted meanwhile, so unsaved edits and the open
  * editor tab are kept.
  */
 export default function ProjectAreas({
   projectKey,
   projectName,
   hasFolder,
+  directory,
   readOnly,
   area,
   onOpenArea,
@@ -57,7 +64,10 @@ export default function ProjectAreas({
   const { projectFilter } = useAgentSessions();
   // The wizard has no Sessions area.
   const agentsEnabled = projectKey === null ? false : setting;
-  const shown = shownArea(area, agentsEnabled);
+  const pluginServers = usePlugin("dev-servers");
+  // The wizard has no Servers area either.
+  const serversEnabled = projectKey !== null && pluginServers;
+  const shown = shownArea(area, agentsEnabled, serversEnabled);
 
   const state = useMemo(() => {
     if (sessions === null || projectKey === null || agentsEnabled !== true) return null;
@@ -65,8 +75,31 @@ export default function ProjectAreas({
     return mostUrgentState(mine.map(sessionState));
   }, [sessions, projectKey, projectName, agentsEnabled]);
 
+  const areas = useMemo(() => {
+    const list: ProjectArea[] = [];
+    if (agentsEnabled === true) list.push("sessions");
+    list.push("settings");
+    if (serversEnabled) list.push("servers");
+    return list;
+  }, [agentsEnabled, serversEnabled]);
+
   const switcher =
-    agentsEnabled === true ? <AreaSwitcher area={shown} onChange={(next) => onOpenArea(next)} sessionState={state} /> : null;
+    areas.length > 1 ? (
+      <AreaSwitcher area={shown} areas={areas} onChange={(next) => onOpenArea(next)} sessionState={state} />
+    ) : null;
+
+  const serversArea =
+    shown === "servers" && projectKey !== null ? (
+      <div className="h-full overflow-hidden">
+        {/* Screen readers only. The page shows no title row. */}
+        <h1 className="sr-only">{projectName}</h1>
+        {directory === null ? (
+          <p className="p-6 text-[13px] text-text-muted">This project has no folder, so it cannot run dev servers.</p>
+        ) : (
+          <ServersPanel projectKey={projectKey} projectDirectory={directory} />
+        )}
+      </div>
+    ) : undefined;
 
   // The provider takes the open project from App, which hears of it after
   // this project opens. Until then its list and open session are the
@@ -94,7 +127,7 @@ export default function ProjectAreas({
       <ProjectEditor
         {...editorProps}
         topBarAccessory={switcher}
-        areaContent={sessionsArea}
+        areaContent={sessionsArea ?? serversArea}
         onShowAgentSessions={agentsEnabled === true ? () => onOpenArea("sessions") : undefined}
       />
     </div>

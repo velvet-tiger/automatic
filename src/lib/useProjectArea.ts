@@ -5,7 +5,7 @@ import { areaToOpen, DEFAULT_PROJECT_AREA, loadLastAreas, saveLastArea, type Are
 export interface ProjectAreaControl {
   /** The local_key of the open project, or null on the front page. It keeps its value while another section is in front. */
   openKey: string | null;
-  /** The area chosen for the open project. See `shownArea` for what shows while agents are off or loading. */
+  /** The area chosen for the open project. See `shownArea` for what shows while its feature is off or loading. */
   area: ProjectArea;
   /** The project page reports the project it opened, or null when it shows the front page. */
   projectOpened: (key: string | null) => void;
@@ -20,14 +20,16 @@ export interface ProjectAreaControl {
 /**
  * Tracks the open project and its area. A project opens on a requested
  * area, else on the area last used for it (Settings for a new project).
- * The area is saved per project while agents are on. Turning agents off
- * does not change the area: `shownArea` shows Settings meanwhile, and the
- * area comes back when agents are turned on again.
+ * The area is saved per project while agents or the Dev Servers plugin are
+ * on, since only then can the user pick an area. Turning a feature off does
+ * not change the area: `shownArea` shows Settings meanwhile, and the area
+ * comes back when the feature is turned on again.
  *
  * @param projectPageShown whether the project page is the tab in front
  * @param agentsEnabled the Enable agents setting, or null while it loads
+ * @param serversEnabled whether the Dev Servers plugin is on
  */
-export function useProjectArea(projectPageShown: boolean, agentsEnabled: boolean | null): ProjectAreaControl {
+export function useProjectArea(projectPageShown: boolean, agentsEnabled: boolean | null, serversEnabled: boolean): ProjectAreaControl {
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [area, setArea] = useState<ProjectArea>(DEFAULT_PROJECT_AREA);
   const requested = useRef<AreaRequest | null>(null);
@@ -54,8 +56,8 @@ export function useProjectArea(projectPageShown: boolean, agentsEnabled: boolean
   }, []);
 
   useEffect(() => {
-    if (openKey !== null && agentsEnabled === true) saveLastArea(openKey, area);
-  }, [openKey, area, agentsEnabled]);
+    if (openKey !== null && (agentsEnabled === true || serversEnabled)) saveLastArea(openKey, area);
+  }, [openKey, area, agentsEnabled, serversEnabled]);
 
   return { openKey, area, projectOpened, requestArea };
 }

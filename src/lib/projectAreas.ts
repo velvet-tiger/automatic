@@ -1,12 +1,13 @@
 /**
- * The two areas of an open project in the Workspace: Settings (the project
- * editor) and Sessions (the project's agent sessions). Each project opens on
+ * The areas of an open project in the Workspace: Settings (the project
+ * editor), Sessions (the project's agent sessions) and Servers (the
+ * project's dev servers, from the Dev Servers plugin). Each project opens on
  * the area the user last used for it. A project never opened before opens
  * on Settings.
  */
 
 /** An area of an open project. */
-export type ProjectArea = "settings" | "sessions";
+export type ProjectArea = "settings" | "sessions" | "servers";
 
 /** Where the last area of each project is kept, keyed by local_key. */
 export const LAST_AREAS_STORAGE_KEY = "automatic.projectAreas";
@@ -18,7 +19,7 @@ export const DEFAULT_PROJECT_AREA: ProjectArea = "settings";
 export type LastAreas = Readonly<Record<string, ProjectArea>>;
 
 function isProjectArea(value: unknown): value is ProjectArea {
-  return value === "settings" || value === "sessions";
+  return value === "settings" || value === "sessions" || value === "servers";
 }
 
 /**
@@ -90,15 +91,19 @@ export function areaToOpen(projectKey: string, request: AreaRequest | null, area
 }
 
 /**
- * The area to show. Sessions shows only while agents are on. With agents
- * off, or while the setting is still loading (null), the project shows
- * Settings. The chosen area is not changed, so it returns once agents are on.
+ * The area to show. Sessions shows only while agents are on, and Servers
+ * only while the Dev Servers plugin is on. Otherwise, or while the agents
+ * setting is still loading (null), the project shows Settings. The chosen
+ * area is not changed, so it returns once its feature is on.
  *
  * @param area the area chosen for the open project
  * @param agentsEnabled the Enable agents setting, or null while it loads
+ * @param serversEnabled whether the Dev Servers plugin is on
  */
-export function shownArea(area: ProjectArea, agentsEnabled: boolean | null): ProjectArea {
-  return agentsEnabled === true ? area : "settings";
+export function shownArea(area: ProjectArea, agentsEnabled: boolean | null, serversEnabled: boolean): ProjectArea {
+  if (area === "sessions") return agentsEnabled === true ? "sessions" : "settings";
+  if (area === "servers") return serversEnabled ? "servers" : "settings";
+  return "settings";
 }
 
 /** Read the saved last areas from localStorage. Logs and returns an empty map when storage cannot be read. */

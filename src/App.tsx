@@ -206,14 +206,14 @@ function App() {
 
   const sidebarCollapsed = sidebarBySection[activeSection] ?? false;
 
-  // ── Open project and its area (Settings or Sessions) ───────────────────────
+  // ── Open project and its area (Settings, Sessions or Servers) ──────────────
   const projectPageShown = activeTab === "projects";
   const {
     openKey: activeProjectKey,
     area: projectArea,
     projectOpened,
     requestArea,
-  } = useProjectArea(projectPageShown, agentSessionsEnabled);
+  } = useProjectArea(projectPageShown, agentSessionsEnabled, devServersEnabled);
   // A new terminal tab starts in the selected project's folder, read when the tab opens.
   const activeProjectKeyRef = useRef(activeProjectKey);
   activeProjectKeyRef.current = activeProjectKey;
@@ -228,7 +228,7 @@ function App() {
     agentSessionsEnabled === true &&
     projectPageShown &&
     activeProjectKey !== null &&
-    shownArea(projectArea, agentSessionsEnabled) === "sessions";
+    shownArea(projectArea, agentSessionsEnabled, devServersEnabled) === "sessions";
   /** The All sessions view (every project's sessions) is in front. */
   const allSessionsShown = agentSessionsEnabled === true && activeTab === ALL_SESSIONS_TAB;
   /** A Sessions area or All sessions is in front: the session list shows, under the top bar. */

@@ -468,6 +468,7 @@ export default function Projects({
       projectKey={openKey}
       projectName={(openKey !== null ? projectDetailsMap.get(openKey)?.name : undefined) ?? openSummary?.name ?? openKey ?? ""}
       hasFolder={Boolean(openSummary?.directory)}
+      directory={openSummary?.directory ? openSummary.directory : null}
       readOnly={openSummary?.read_only === true}
       area={projectArea}
       onOpenArea={(area, tab) => {
