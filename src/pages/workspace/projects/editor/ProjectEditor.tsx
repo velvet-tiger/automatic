@@ -238,6 +238,12 @@ interface ProjectEditorProps {
    * Sessions area. The top bar's actions stay. Undefined shows the editor.
    */
   areaContent?: ReactNode;
+  /**
+   * The Servers area is in front, with its own server panel. The Servers
+   * tool tab then leaves its panel out, so the project's servers are not
+   * polled twice. The tab's form edits are lost when this happens.
+   */
+  serversAreaShown?: boolean;
 }
 
 export function ProjectEditor({
@@ -266,6 +272,7 @@ export function ProjectEditor({
   onShowAgentSessions,
   topBarAccessory,
   areaContent,
+  serversAreaShown = false,
 }: ProjectEditorProps) {
   const { userId } = useCurrentUser();
   const { log, update } = useTaskLog();
@@ -4374,7 +4381,7 @@ export function ProjectEditor({
                 <Features projectKey={selectedKey} />
               </div>
             )}
-            {activeToolName === "dev-servers" && selectedKey && project && (
+            {activeToolName === "dev-servers" && !serversAreaShown && selectedKey && project && (
               <div className="flex-1 overflow-hidden">
                 <ServersPanel projectKey={selectedKey} projectDirectory={project.directory} />
               </div>

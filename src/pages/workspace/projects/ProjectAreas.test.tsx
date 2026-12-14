@@ -3,14 +3,15 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../../lib/agentSessionsSetting";
+import { refreshPlugins } from "../../../plugins/usePlugin";
 import { resetSessionColumnWidthsForTests } from "../../../lib/useSessionColumnWidths";
 import type { SessionSummary } from "../../../lib/agentSessions";
 
 // The editor and the session pane have their own tests. Here the editor keeps its top bar
 // and swaps its body for `areaContent`, as the real one does.
 vi.mock("./editor/ProjectEditor", () => ({
-  ProjectEditor: ({ topBarAccessory, areaContent }: { topBarAccessory?: ReactNode; areaContent?: ReactNode }) => (
-    <div>
+  ProjectEditor: ({ topBarAccessory, areaContent, serversAreaShown }: { topBarAccessory?: ReactNode; areaContent?: ReactNode; serversAreaShown?: boolean }) => (
+    <div data-servers-area-shown={String(serversAreaShown === true)} data-testid="editor">
       <div data-testid="editor-top-bar">
         {topBarAccessory}
         <button type="button">Rebuild</button>
@@ -26,6 +27,12 @@ vi.mock("../../utilities/agent-sessions/SessionList", () => ({ default: () => <d
 vi.mock("../../utilities/AgentSessions", () => ({
   default: ({ newSessionBlocked }: { newSessionBlocked: string | null }) => (
     <div data-testid="sessions-pane">{newSessionBlocked}</div>
+  ),
+}));
+
+vi.mock("../../../plugins/dev-servers/ServersPanel", () => ({
+  default: ({ projectKey, projectDirectory }: { projectKey: string; projectDirectory: string }) => (
+    <div data-testid="servers-pane">{`${projectKey} ${projectDirectory}`}</div>
   ),
 }));
 
@@ -53,9 +60,14 @@ const running = (over: Partial<SessionSummary>): SessionSummary => ({
   ...over,
 });
 
-async function setAgents(enabled: boolean) {
-  mockInvoke({ read_settings: { agent_sessions_enabled: enabled } });
+/** Set the Enable agents setting and the Dev Servers plugin, and load both. */
+async function setAgents(enabled: boolean, servers = false) {
+  mockInvoke({
+    read_settings: { agent_sessions_enabled: enabled },
+    list_app_plugins: [{ id: "dev-servers", enabled: servers }],
+  });
   await act(() => loadAgentSessionsEnabled());
+  await act(() => refreshPlugins());
 }
 
 let sessions: SessionSummary[] | null = [];
@@ -67,6 +79,7 @@ function renderAreas(over: Partial<Parameters<typeof ProjectAreas>[0]> = {}) {
       projectKey="key-a"
       projectName="alpha"
       hasFolder
+      directory="/a"
       readOnly={false}
       area="settings"
       onOpenArea={onOpenArea}
@@ -79,8 +92,10 @@ function renderAreas(over: Partial<Parameters<typeof ProjectAreas>[0]> = {}) {
 }
 
 describe("ProjectAreas", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     resetInvokeMock();
+    mockInvoke({ list_app_plugins: [] });
+    await act(() => refreshPlugins());
     resetSessionColumnWidthsForTests();
     resetAgentSessionsEnabledForTests();
     sessions = [];
@@ -167,6 +182,59 @@ describe("ProjectAreas", () => {
   it("gives the new project wizard no switcher", async () => {
     await setAgents(true);
     renderAreas({ projectKey: null, area: "sessions" });
+    expect(screen.getByTestId("settings-area")).toBeVisible();
+    expect(screen.queryByRole("group", { name: "Project area" })).toBeNull();
+  });
+
+  it("adds Servers after Settings while the Dev Servers plugin is on, and asks for it on click", async () => {
+    await setAgents(true, true);
+    const onOpenArea = renderAreas();
+    const switcher = screen.getByRole("group", { name: "Project area" });
+    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Settings", "Servers"]);
+    fireEvent.click(within(switcher).getByRole("button", { name: "Servers" }));
+    expect(onOpenArea).toHaveBeenCalledWith("servers");
+  });
+
+  it("shows Settings | Servers while agents are off and the Dev Servers plugin is on", async () => {
+    await setAgents(false, true);
+    renderAreas();
+    const switcher = screen.getByRole("group", { name: "Project area" });
+    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Settings", "Servers"]);
+  });
+
+  it("shows the project's servers in the Servers area, and keeps the editor mounted", async () => {
+    await setAgents(false, true);
+    renderAreas({ area: "servers" });
+    expect(screen.getByTestId("servers-pane")).toHaveTextContent("key-a /a");
+    expect(screen.getByTestId("settings-area")).not.toBeVisible();
+    // The editor's own Servers tool tab leaves its panel out meanwhile.
+    expect(screen.getByTestId("editor")).toHaveAttribute("data-servers-area-shown", "true");
+    const switcher = screen.getByRole("group", { name: "Project area" });
+    expect(within(switcher).getByRole("button", { name: "Servers" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("says why a project without a folder cannot run dev servers", async () => {
+    await setAgents(false, true);
+    renderAreas({ area: "servers", directory: null, hasFolder: false });
+    expect(screen.queryByTestId("servers-pane")).toBeNull();
+    expect(screen.getByText(/no folder/)).toBeInTheDocument();
+  });
+
+  it("shows Settings for a saved Servers area while the Dev Servers plugin is off", async () => {
+    await setAgents(true, false);
+    const onOpenArea = renderAreas({ area: "servers" });
+    expect(screen.getByTestId("settings-area")).toBeVisible();
+    expect(screen.queryByTestId("servers-pane")).toBeNull();
+    expect(screen.getByTestId("editor")).toHaveAttribute("data-servers-area-shown", "false");
+    const switcher = screen.getByRole("group", { name: "Project area" });
+    expect(within(switcher).queryByRole("button", { name: "Servers" })).toBeNull();
+    expect(within(switcher).getByRole("button", { name: "Settings" })).toHaveAttribute("aria-pressed", "true");
+    expect(onOpenArea).not.toHaveBeenCalled();
+  });
+
+  it("gives the new project wizard no Servers area", async () => {
+    await setAgents(false, true);
+    renderAreas({ projectKey: null, area: "servers" });
     expect(screen.getByTestId("settings-area")).toBeVisible();
     expect(screen.queryByRole("group", { name: "Project area" })).toBeNull();
   });

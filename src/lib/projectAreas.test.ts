@@ -18,9 +18,10 @@ describe("parseLastAreas", () => {
   afterEach(() => warn.mockRestore());
 
   it("reads saved areas and drops values that are not areas", () => {
-    expect(parseLastAreas('{"key-a":"sessions","key-b":"settings","key-c":"chat","key-d":3}')).toEqual({
+    expect(parseLastAreas('{"key-a":"sessions","key-b":"settings","key-c":"chat","key-d":3,"key-e":"servers"}')).toEqual({
       "key-a": "sessions",
       "key-b": "settings",
+      "key-e": "servers",
     });
     expect(warn).not.toHaveBeenCalled();
   });
@@ -69,17 +70,22 @@ describe("withLastArea", () => {
 });
 
 describe("shownArea", () => {
-  it("shows the chosen area while agents are on", () => {
-    expect(shownArea("sessions", true)).toBe("sessions");
-    expect(shownArea("settings", true)).toBe("settings");
+  it("shows the chosen area while its feature is on", () => {
+    expect(shownArea("sessions", true, false)).toBe("sessions");
+    expect(shownArea("settings", true, true)).toBe("settings");
+    expect(shownArea("servers", false, true)).toBe("servers");
   });
 
-  it("shows Settings while agents are off", () => {
-    expect(shownArea("sessions", false)).toBe("settings");
+  it("shows Settings for Sessions while agents are off", () => {
+    expect(shownArea("sessions", false, true)).toBe("settings");
   });
 
-  it("shows Settings while the setting loads", () => {
-    expect(shownArea("sessions", null)).toBe("settings");
+  it("shows Settings for Sessions while the setting loads", () => {
+    expect(shownArea("sessions", null, true)).toBe("settings");
+  });
+
+  it("shows Settings for Servers while the Dev Servers plugin is off", () => {
+    expect(shownArea("servers", true, false)).toBe("settings");
   });
 });
 
