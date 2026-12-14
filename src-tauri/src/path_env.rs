@@ -378,19 +378,27 @@ fn probe_shell_with(
     }
 }
 
-/// Kill a timed-out probe shell and everything it started, then reap it.
-/// The shell called `setsid`, so its pid is also its process group id, and
-/// signalling the group stops a hung child such as `nvm` too. std has no
-/// `killpg`, so `/bin/kill` sends the group signal; `Child::kill` is the
-/// fallback for the shell itself.
+/// Kill a timed-out child and everything it started, then reap it. The
+/// child called `setsid`, so its pid is also its process group id, and
+/// signalling the group stops a hung grandchild such as `nvm` too. The
+/// signal goes by `killpg`, with no external `kill` to find;
+/// `Child::kill` is the fallback for the child itself.
 #[cfg(unix)]
 pub(crate) fn kill_process_group(child: &mut std::process::Child) {
-    let group = format!("-{}", child.id());
-    let _ = crate::spawn_safe::safe_command("/bin/kill")
-        .args(["-KILL", "--", &group])
-        .status();
+    signal_group(child.id(), libc::SIGKILL);
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Send `signal` to the process group `group`. A failure means the group
+/// has already ended, which is what the caller wants.
+#[cfg(unix)]
+pub(crate) fn signal_group(group: u32, signal: libc::c_int) {
+    let Ok(group) = libc::pid_t::try_from(group) else { return };
+    // Safety: killpg only sends a signal; it touches no memory of ours.
+    unsafe {
+        libc::killpg(group, signal);
+    }
 }
 
 /// Pick `PATH` and [`ADOPTED_VARS`] out of the probe's stdout. The

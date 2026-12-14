@@ -272,13 +272,7 @@ pub fn spawn_cli(spec: &LaunchSpec) -> Result<tokio::process::Child, String> {
 /// Ask the process group led by `pid` to end.
 #[cfg(unix)]
 pub fn terminate_group(pid: u32) {
-    // Negative pid: the whole group. A failure means it already ended.
-    let _ = std::process::Command::new("kill")
-        .args(["-TERM", &format!("-{}", pid)])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    crate::path_env::signal_group(pid, libc::SIGTERM);
 }
 
 #[cfg(not(unix))]
@@ -300,6 +294,15 @@ mod tests {
         let err = output_within(slow, Duration::from_millis(200), "the check").unwrap_err();
         assert_eq!(err, "the check did not answer within 0 seconds");
         assert!(started.elapsed() < Duration::from_secs(10), "it did not wait for the command");
+
+        // Everything it started ends with it, with no external `kill`.
+        let marker = tempfile::tempdir().unwrap();
+        let file = marker.path().join("left-behind");
+        let mut parent = crate::spawn_safe::safe_command_captured("/bin/sh");
+        parent.args(["-c", &format!("(sleep 1; touch {}) & sleep 30", file.display())]);
+        let _ = output_within(parent, Duration::from_millis(200), "the check");
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!file.exists(), "a child of the check outlived it");
 
         let mut quick = crate::spawn_safe::safe_command_captured("/bin/sh");
         quick.args(["-c", "echo ready; exit 3"]);

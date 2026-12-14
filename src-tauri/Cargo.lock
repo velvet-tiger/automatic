@@ -335,6 +335,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "keyring",
+ "libc",
  "minisign-verify",
  "objc2",
  "objc2-app-kit",
