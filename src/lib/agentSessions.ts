@@ -1793,7 +1793,15 @@ export function loadTranscript(sessionId: string): Promise<SavedEvent[]> {
 }
 
 /** Mirrors `WorktreeRemoval` in `sync/worktrees.rs`: what archiving did with the worktree folder. */
-export type WorktreeRemoval = "removed" | "already_gone" | "kept_changes" | "kept_off_branch" | "kept_in_use" | "failed";
+export type WorktreeRemoval =
+  | "removed"
+  | "already_gone"
+  | "kept_changes"
+  | "kept_off_branch"
+  | "kept_unpushed_submodule"
+  | "kept_nested_repository"
+  | "kept_in_use"
+  | "failed";
 
 /** Mirrors `BranchRemoval` in `sync/worktrees.rs`: what archiving did with the session's branch. */
 export type BranchRemoval = "deleted" | "already_gone" | "kept_unmerged" | "kept_with_worktree" | "failed";
@@ -1813,6 +1821,8 @@ const WORKTREE_REMOVALS: readonly WorktreeRemoval[] = [
   "already_gone",
   "kept_changes",
   "kept_off_branch",
+  "kept_unpushed_submodule",
+  "kept_nested_repository",
   "kept_in_use",
   "failed",
 ];
@@ -1876,23 +1886,28 @@ export class ArchiveCleanupUnreadable extends Error {
 /** The worktree part of an archive message, or null when there is nothing to say. */
 function worktreeSentence(removal: WorktreeRemoval): string | null {
   switch (removal) {
+    // `git worktree remove --force` deletes ignored files too.
     case "removed":
-      return "Removed the worktree.";
+      return "Removed the worktree. Files git ignores in it, such as build output, went with it.";
     case "already_gone":
       return null;
     case "kept_changes":
       return "Kept the worktree because it has changes that are not committed.";
     case "kept_off_branch":
       return "Kept the worktree because it is not on the session's branch.";
+    case "kept_unpushed_submodule":
+      return "Kept the worktree because a submodule in it has commits that are not pushed.";
+    case "kept_nested_repository":
+      return "Kept the worktree because it holds another git repository in a folder git ignores.";
     case "kept_in_use":
-      return "Kept the worktree because another session still uses it.";
+      return "Kept the worktree because a session still uses it.";
     case "failed":
       return "Kept the worktree because removing it failed.";
   }
 }
 
 /** The branch part of an archive message, or null when there is nothing to say. */
-function branchSentence(branchName: string, removal: BranchRemoval): string | null {
+function branchSentence(branchName: string, removal: BranchRemoval, worktree: WorktreeRemoval): string | null {
   switch (removal) {
     case "deleted":
       return `Deleted branch ${branchName}.`;
@@ -1900,9 +1915,11 @@ function branchSentence(branchName: string, removal: BranchRemoval): string | nu
       return null;
     case "kept_unmerged":
       return `Kept branch ${branchName} because it is not merged.`;
-    // The worktree that has the branch checked out is kept, and says so.
+    // When the session's worktree was kept, its own sentence says so.
     case "kept_with_worktree":
-      return null;
+      return worktree === "removed" || worktree === "already_gone"
+        ? `Kept branch ${branchName} because another worktree has it checked out.`
+        : null;
     case "failed":
       return `Could not delete branch ${branchName}.`;
   }
@@ -1920,7 +1937,7 @@ function asSentence(text: string): string {
 export function archiveCleanupMessage(cleanup: ArchiveCleanup | null): string | null {
   if (cleanup === null) return null;
   const problem = cleanup.problem === null ? null : asSentence(cleanup.problem);
-  const text = [worktreeSentence(cleanup.worktree), branchSentence(cleanup.branchName, cleanup.branch), problem]
+  const text = [worktreeSentence(cleanup.worktree), branchSentence(cleanup.branchName, cleanup.branch, cleanup.worktree), problem]
     .filter((part): part is string => part !== null)
     .join(" ");
   return text === "" ? null : text;

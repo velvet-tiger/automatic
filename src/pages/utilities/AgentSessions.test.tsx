@@ -690,7 +690,9 @@ describe("AgentSessions", () => {
     );
     render(page());
     fireEvent.click(await screen.findByRole("button", { name: "Archive session" }));
-    expect(await screen.findByRole("status")).toHaveTextContent("Removed the worktree. Kept branch session/x because it is not merged.");
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Removed the worktree. Files git ignores in it, such as build output, went with it. Kept branch session/x because it is not merged.",
+    );
   });
 
   it("does not call an archive failed when only its worktree report is unreadable", async () => {
