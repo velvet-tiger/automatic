@@ -1064,6 +1064,7 @@ impl Toolbox {
             effort: None,
             external_ref: old.external_ref.clone(),
             worktree: None,
+            repository: None,
             reviews: Some(author.clone()),
             reason: params.reason.clone(),
         };
@@ -1156,11 +1157,10 @@ impl Toolbox {
     ) -> Result<Planned, StartRefused> {
         let other = StartRefused::Other;
         let orchestrator = &scope.orchestrator;
-        let project = scope
+        let scoped = scope
             .project(&params.project)
-            .ok_or_else(|| other(format!("No project '{}' in this orchestrator's scope", params.project)))?
-            .key
-            .clone();
+            .ok_or_else(|| other(format!("No project '{}' in this orchestrator's scope", params.project)))?;
+        let project = scoped.key.clone();
         let external_ref = match params.external_ref.as_deref().map(str::trim) {
             Some("") | None => None,
             Some(r) => Some(short_text("external_ref", r).map_err(other)?.to_string()),
@@ -1215,6 +1215,8 @@ impl Toolbox {
         if in_main {
             policy::check_main_checkout(&orchestrator.policy).map_err(refuse)?;
         }
+        let new_worktree = review.is_none() && !in_main;
+        let repository = start_repository(scoped, params.repository.as_deref(), new_worktree).map_err(other)?;
         if ledger.work_full() {
             return Err(refuse(Refusal {
                 rule: "ledger.work",
@@ -1241,6 +1243,7 @@ impl Toolbox {
             choice,
             mode,
             worktree: !in_main,
+            repository,
             folder_of,
             orchestrator_id: orchestrator.id.clone(),
             orchestrator_name: orchestrator.name.clone(),
@@ -1739,6 +1742,38 @@ fn describe_action(action: &PendingAction) -> String {
     }
 }
 
+/// The repository a new worker's worktree is made from, checked against
+/// what the scope lists for `project`. `asked` must be one of
+/// [`ScopeProject::repositories`] when the project lists any and the worker
+/// gets a new worktree, and absent otherwise. Names only, never paths: the
+/// start path matches the name against the folder again.
+fn start_repository(project: &ScopeProject, asked: Option<&str>, new_worktree: bool) -> Result<Option<String>, String> {
+    let listed = || project.repositories.join(", ");
+    let asked = match asked.map(str::trim) {
+        None | Some("") => None,
+        Some(name) => Some(short_text("repository", name)?),
+    };
+    match asked {
+        None if new_worktree && !project.repositories.is_empty() => Err(format!(
+            "The folder of {} is not a git repository. Pass repository, one of: {}.",
+            project.name,
+            listed()
+        )),
+        None => Ok(None),
+        Some(_) if !new_worktree => {
+            Err("`repository` applies only to a worker in a new worktree. Leave it out for a review or a worker in the project folder.".into())
+        }
+        Some(_) if project.repositories.is_empty() => Err(format!(
+            "{} lists no repositories, so leave repository out: its worktree is made from the project folder.",
+            project.name
+        )),
+        Some(name) => match project.repositories.iter().find(|r| r.as_str() == name) {
+            Some(found) => Ok(Some(found.clone())),
+            None => Err(format!("No repository '{}' in {}. Choose one of: {}.", name, project.name, listed())),
+        },
+    }
+}
+
 /// A short required text field, trimmed. Errors when empty or too long.
 pub(crate) fn short_text<'a>(what: &str, value: &'a str) -> Result<&'a str, String> {
     let value = value.trim();
@@ -2006,6 +2041,11 @@ pub struct StartSessionParams {
     /// needs the policy's `workers_in_main_checkout`.
     #[serde(default)]
     pub worktree: Option<bool>,
+    /// For a project whose folder is not a git repository: the repository
+    /// inside it to make the worktree from, by a name the scope lists for
+    /// that project. Required for such a project, refused for any other.
+    #[serde(default)]
+    pub repository: Option<String>,
     /// Make this a review worker for the work of this session id.
     /// Automatic writes the review brief itself, with the change to review;
     /// your prompt goes in as context. It records the verdict.
@@ -2350,7 +2390,7 @@ impl OrchestratorMcp {
         self.limited(&grant, "orch_read_session", off_thread(&self.toolbox, move |t| t.read_session(&call, params.0))).await
     }
 
-    #[tool(name = "orch_start_session", description = "Start a worker session in a project in scope, with a complete brief as its first message. Give external_ref for tracked work: a running worker with the same reference is returned instead of a new one. The policy may refuse; the refusal names the rule.")]
+    #[tool(name = "orch_start_session", description = "Start a worker session in a project in scope, with a complete brief as its first message. Give external_ref for tracked work: a running worker with the same reference is returned instead of a new one. When the scope lists repositories for a project, its folder is not a git repository: pass repository, one of those names, to choose which repository the worker's worktree is made from. The policy may refuse; the refusal names the rule.")]
     async fn orch_start_session(
         &self,
         Extension(parts): Extension<http::request::Parts>,
@@ -2610,7 +2650,10 @@ pub(crate) mod tests {
     impl FakeControl {
         pub fn with_projects(keys: &[&str]) -> Self {
             Self {
-                projects: keys.iter().map(|k| ScopeProject { key: k.to_string(), name: format!("Project {}", k) }).collect(),
+                projects: keys
+                    .iter()
+                    .map(|k| ScopeProject { key: k.to_string(), name: format!("Project {}", k), repositories: Vec::new() })
+                    .collect(),
                 ..Default::default()
             }
         }
@@ -2828,6 +2871,7 @@ pub(crate) mod tests {
             effort: None,
             external_ref: external_ref.map(str::to_string),
             worktree: None,
+            repository: None,
             reviews: None,
             reason: "VEL-1 is ready".into(),
         }
@@ -3659,6 +3703,46 @@ pub(crate) mod tests {
         let main = StartSessionParams { worktree: Some(false), ..start_params(Some("B")) };
         f.toolbox.start_session(&f.grant, main).await.unwrap();
         assert!(!f.control.started.lock().unwrap()[1].worktree);
+    }
+
+    #[tokio::test]
+    async fn a_worker_in_a_folder_of_repositories_starts_in_the_one_named() {
+        let mut control = FakeControl::with_projects(&["p"]);
+        control.projects[0].repositories = vec!["api".into(), "crm".into()];
+        let f = fixture_with(control, Preset::Custom);
+
+        let missing = f.toolbox.start_session(&f.grant, start_params(Some("A"))).await.unwrap_err();
+        assert!(missing.contains("Pass repository, one of: api, crm"), "{}", missing);
+        let unknown = StartSessionParams { repository: Some("../elsewhere".into()), ..start_params(Some("A")) };
+        let unknown = f.toolbox.start_session(&f.grant, unknown).await.unwrap_err();
+        assert!(unknown.contains("No repository '../elsewhere'"), "{}", unknown);
+        assert!(f.control.started.lock().unwrap().is_empty(), "a refused start starts nothing");
+
+        let crm = StartSessionParams { repository: Some(" crm ".into()), ..start_params(Some("A")) };
+        f.toolbox.start_session(&f.grant, crm).await.unwrap();
+        let started = f.control.started.lock().unwrap();
+        assert!(started[0].worktree);
+        assert_eq!(started[0].repository.as_deref(), Some("crm"));
+    }
+
+    #[tokio::test]
+    async fn a_repository_is_refused_where_no_worktree_is_made_from_one() {
+        let f = fixture(Preset::Custom);
+        let params = StartSessionParams { repository: Some("crm".into()), ..start_params(Some("A")) };
+        let err = f.toolbox.start_session(&f.grant, params).await.unwrap_err();
+        assert!(err.contains("lists no repositories"), "{}", err);
+
+        let mut control = FakeControl::with_projects(&["p"]);
+        control.projects[0].repositories = vec!["crm".into()];
+        let f = fixture_with(control, Preset::Custom);
+        f.records.update(ORCH, |o| o.policy.workers_in_main_checkout.allow = true).unwrap();
+        let in_folder = StartSessionParams { worktree: Some(false), repository: Some("crm".into()), ..start_params(Some("B")) };
+        let err = f.toolbox.start_session(&f.grant, in_folder).await.unwrap_err();
+        assert!(err.contains("applies only to a worker in a new worktree"), "{}", err);
+        // A worker in the project folder needs no repository.
+        let in_folder = StartSessionParams { worktree: Some(false), ..start_params(Some("B")) };
+        f.toolbox.start_session(&f.grant, in_folder).await.unwrap();
+        assert_eq!(f.control.started.lock().unwrap()[0].repository, None);
     }
 
     #[tokio::test]

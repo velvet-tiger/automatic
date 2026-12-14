@@ -408,7 +408,7 @@ pub fn first_message(
     handled_to: Option<&str>,
     events: &[OrchEvent],
 ) -> String {
-    let scope: String = projects.iter().map(|p| format!("- {} (key {})\n", p.name, p.key)).collect();
+    let scope: String = projects.iter().map(scope_line).collect();
     let handled = handled_to
         .map(|at| format!("Earlier runs were given every event up to {}. The ledger holds what they did.\n", at))
         .unwrap_or_default();
@@ -431,6 +431,21 @@ pub fn first_message(
         handled = handled,
         ledger = fence("ledger", ledger),
         events = render_events(events),
+    )
+}
+
+/// One project's line in a run's scope list. A project whose folder holds
+/// repositories but is not one names them, so the run can pass one to
+/// `orch_start_session`.
+fn scope_line(project: &ScopeProject) -> String {
+    if project.repositories.is_empty() {
+        return format!("- {} (key {})\n", project.name, project.key);
+    }
+    format!(
+        "- {} (key {}). Its folder is not a git repository. Repositories in it: {}. Pass one as repository to orch_start_session.\n",
+        project.name,
+        project.key,
+        project.repositories.join(", ")
     )
 }
 
@@ -1128,6 +1143,16 @@ mod tests {
     use crate::agent_sessions::events::{Question, QuestionOption};
     use crate::orchestrators::ledger::NoteAuthor;
     use crate::orchestrators::tools::tests::{fixture_with, FakeControl, Fixture, ORCH};
+
+    #[test]
+    fn the_scope_names_the_repositories_of_a_folder_that_is_not_one() {
+        let plain = ScopeProject { key: "k1".into(), name: "App".into(), repositories: Vec::new() };
+        let nested = ScopeProject { key: "k2".into(), name: "Kelpie".into(), repositories: vec!["kelpie-crm".into(), "kelpie-web".into()] };
+        assert_eq!(scope_line(&plain), "- App (key k1)\n");
+        let line = scope_line(&nested);
+        assert!(line.starts_with("- Kelpie (key k2). Its folder is not a git repository."), "{}", line);
+        assert!(line.contains("Repositories in it: kelpie-crm, kelpie-web. Pass one as repository to orch_start_session."), "{}", line);
+    }
 
     fn live(busy: bool, started: Instant) -> LiveRun {
         LiveRun { busy, ..LiveRun::new("r".into(), started) }

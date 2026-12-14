@@ -31,6 +31,12 @@ pub struct ScopeProject {
     /// The project's `local_key`, or its name while it has none.
     pub key: String,
     pub name: String,
+    /// When the project folder is not a git repository: the names of the
+    /// repositories directly inside it, as the GUI lists them. A worker's
+    /// worktree is made from one of them. Empty when the folder is a
+    /// repository, holds none, or cannot be read.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<String>,
 }
 
 /// A saved worker session, as an orchestrator sees it. Orchestrator runs
@@ -128,6 +134,10 @@ pub struct WorkerStart {
     pub mode: PermissionMode,
     /// Start in a new worktree of the project instead of its folder.
     pub worktree: bool,
+    /// The repository inside the project folder that the worktree is made
+    /// from, by name from [`ScopeProject::repositories`]. Only for a project
+    /// folder that is not a repository itself, and only with `worktree`.
+    pub repository: Option<String>,
     /// Start in this worker's folder instead, for a review worker reading
     /// the author's work. Wins over `worktree`.
     pub folder_of: Option<String>,
