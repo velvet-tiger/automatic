@@ -920,7 +920,7 @@ fn folder_in_use_now(record: &SessionRecord, sessions: &SessionRegistry) -> bool
 /// After archiving session `session_id` by hand, remove the worktree
 /// Automatic made for it, and its branch when merged, through
 /// [`crate::sync::remove_session_worktree`]. The trust entry of a worktree
-/// that is removed or already gone goes too; resume makes the worktree
+/// whose folder is removed or already gone goes too; resume makes the worktree
 /// again and trusts it as new. Returns `None` when `archived` is false (the
 /// session was unarchived) or archiving leaves the worktree alone. Blocks.
 ///
@@ -971,7 +971,13 @@ fn remove_worktree_of(
     let folder = PathBuf::from(&record.folder);
     let in_use = || folder_in_use_now(record, sessions);
     let mut removal = crate::sync::remove_session_worktree(&parsed, &folder, branch, &in_use);
-    if matches!(removal.worktree, crate::sync::WorktreeRemoval::Removed | crate::sync::WorktreeRemoval::AlreadyGone) {
+    let folder_gone = matches!(
+        removal.worktree,
+        crate::sync::WorktreeRemoval::Removed
+            | crate::sync::WorktreeRemoval::AlreadyGone
+            | crate::sync::WorktreeRemoval::GoneKeptUnpushedSubmodule
+    );
+    if folder_gone {
         // A stale entry would trust a later worktree made at this path.
         if let Err(e) = TrustStore::default_location().and_then(|trust| trust.forget(&folder)) {
             let problem = format!("Automatic could not forget that you trusted this folder: {}", e);

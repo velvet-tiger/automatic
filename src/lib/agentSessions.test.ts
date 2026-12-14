@@ -1537,6 +1537,7 @@ describe("archive cleanup", () => {
       "kept_off_branch",
       "kept_unpushed_submodule",
       "kept_nested_repository",
+      "gone_kept_unpushed_submodule",
       "kept_in_use",
       "failed",
     ] as const;
@@ -1614,6 +1615,12 @@ describe("archive cleanup message", () => {
   it("says the worktree was kept because an ignored folder holds a repository", () => {
     expect(archiveCleanupMessage(cleanup({ worktree: "kept_nested_repository", branch: "kept_with_worktree" }))).toBe(
       "Kept the worktree because it holds another git repository in a folder git ignores.",
+    );
+  });
+
+  it("says git's record of a gone worktree was kept for a submodule's commits", () => {
+    expect(archiveCleanupMessage(cleanup({ worktree: "gone_kept_unpushed_submodule", branch: "kept_with_worktree" }))).toBe(
+      "The worktree folder was already gone. Kept git's record of it because a submodule in it has commits that are not pushed.",
     );
   });
 

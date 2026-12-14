@@ -1800,6 +1800,7 @@ export type WorktreeRemoval =
   | "kept_off_branch"
   | "kept_unpushed_submodule"
   | "kept_nested_repository"
+  | "gone_kept_unpushed_submodule"
   | "kept_in_use"
   | "failed";
 
@@ -1823,6 +1824,7 @@ const WORKTREE_REMOVALS: readonly WorktreeRemoval[] = [
   "kept_off_branch",
   "kept_unpushed_submodule",
   "kept_nested_repository",
+  "gone_kept_unpushed_submodule",
   "kept_in_use",
   "failed",
 ];
@@ -1899,6 +1901,8 @@ function worktreeSentence(removal: WorktreeRemoval): string | null {
       return "Kept the worktree because a submodule in it has commits that are not pushed.";
     case "kept_nested_repository":
       return "Kept the worktree because it holds another git repository in a folder git ignores.";
+    case "gone_kept_unpushed_submodule":
+      return "The worktree folder was already gone. Kept git's record of it because a submodule in it has commits that are not pushed.";
     case "kept_in_use":
       return "Kept the worktree because a session still uses it.";
     case "failed":
