@@ -5,7 +5,7 @@ import {
   type AgentId,
   type PromptStatus,
 } from "../../../lib/agentSessions";
-import { EMPTY_BANG_COMMAND, parseBangCommand } from "../../../lib/terminal";
+import { EMPTY_BANG_COMMAND, MULTILINE_BANG_COMMAND, parseBangCommand } from "../../../lib/terminal";
 
 /** What sending from an open session's message box can do. */
 export interface ComposerSendDeps {
@@ -13,8 +13,9 @@ export interface ComposerSendDeps {
   agent: AgentId;
   sendPrompt: (text: string, attachments: string[]) => Promise<PromptStatus>;
   compact: () => Promise<PromptStatus>;
-  /** Run `command` in the session's terminal tab. Null when the app has no terminal panel. */
-  runInTerminal: ((command: string) => void) | null;
+  /** Run `command` in the session's terminal tab, returning why it was refused, or null.
+   * Null when the app has no terminal panel. */
+  runInTerminal: ((command: string) => string | null) | null;
   /** Show `message` under the chat, or clear it with null. */
   setError: (message: string | null) => void;
 }
@@ -28,8 +29,8 @@ export interface ComposerSendDeps {
 export async function sendFromComposer(text: string, attachments: string[], deps: ComposerSendDeps): Promise<boolean> {
   deps.setError(null);
   const bang = parseBangCommand(text, attachments.length);
-  if (bang.kind === "empty") {
-    deps.setError(EMPTY_BANG_COMMAND);
+  if (bang.kind === "empty" || bang.kind === "multiline") {
+    deps.setError(bang.kind === "empty" ? EMPTY_BANG_COMMAND : MULTILINE_BANG_COMMAND);
     return false;
   }
   if (bang.kind === "command") {
@@ -37,7 +38,11 @@ export async function sendFromComposer(text: string, attachments: string[], deps
       deps.setError("The terminal panel is not available here.");
       return false;
     }
-    deps.runInTerminal(bang.command);
+    const refusal = deps.runInTerminal(bang.command);
+    if (refusal !== null) {
+      deps.setError(refusal);
+      return false;
+    }
     return true;
   }
   const refusal = compactInstructionsRefusal(deps.agent, text);

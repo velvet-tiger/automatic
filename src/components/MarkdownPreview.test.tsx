@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { invokeMock, mockInvoke, resetInvokeMock } from "../test/tauriMock";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { downloadFileName, MarkdownPreview } from "./MarkdownPreview";
+import { downloadFileName, MarkdownPreview, MULTILINE_RUN_REFUSAL } from "./MarkdownPreview";
 
 const reply = "Here is the prompt.\n\n```markdown\n# Continue\n\nWork here.\n```";
 
@@ -244,21 +244,41 @@ describe("MarkdownPreview Run button", () => {
     expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
     unmount();
 
-    const onRunCommand = vi.fn();
+    const onRunCommand = vi.fn().mockReturnValue(null);
     render(<MarkdownPreview content={content} codeBlockActions onRunCommand={onRunCommand} />);
     const run = screen.getAllByRole("button", { name: "Run" });
     expect(run).toHaveLength(1);
+    expect(run[0]).toHaveAttribute("title", expect.stringContaining("runs only when you press Enter"));
 
     fireEvent.click(run[0]);
     expect(onRunCommand).toHaveBeenCalledWith("npm test");
   });
 
-  it("runs a console block's commands without their prompts", () => {
-    const onRunCommand = vi.fn();
-    const content = "```console\n$ npm install\nadded 3 packages\n$ npm test\n```";
+  it("runs a console block's command without its prompt and output", () => {
+    const onRunCommand = vi.fn().mockReturnValue(null);
+    const content = "```console\n$ npm test\n> app@1.0.0 test\nok\n```";
     render(<MarkdownPreview content={content} codeBlockActions onRunCommand={onRunCommand} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Run" }));
-    expect(onRunCommand).toHaveBeenCalledWith("npm install\nnpm test");
+    // "> app@1.0.0 test" follows a complete command, so it is output, not a continuation.
+    expect(onRunCommand).toHaveBeenCalledWith("npm test");
+  });
+
+  it("never sends a multi-line block, and says why", () => {
+    const onRunCommand = vi.fn().mockReturnValue(null);
+    render(<MarkdownPreview content={"```bash\nnpm install\nnpm test\n```"} codeBlockActions onRunCommand={onRunCommand} />);
+
+    const run = screen.getByRole("button", { name: "Run" });
+    expect(run).toHaveAttribute("title", MULTILINE_RUN_REFUSAL);
+    fireEvent.click(run);
+    expect(onRunCommand).not.toHaveBeenCalled();
+    expect(screen.getByText(MULTILINE_RUN_REFUSAL)).toBeTruthy();
+  });
+
+  it("shows the terminal's refusal", () => {
+    const onRunCommand = vi.fn().mockReturnValue("Not here.");
+    render(<MarkdownPreview content={"```sh\nls\n```"} codeBlockActions onRunCommand={onRunCommand} />);
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+    expect(screen.getByText("Not here.")).toBeTruthy();
   });
 });

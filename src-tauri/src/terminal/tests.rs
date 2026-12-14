@@ -279,3 +279,136 @@ fn close_all_ends_every_shell() {
         });
     }
 }
+
+// ── Review fixes ─────────────────────────────────────────────────────────────
+
+#[test]
+fn the_shell_does_not_inherit_variables_agent_sessions_drop() {
+    use super::registry::build_command;
+    let mut base = portable_pty::CommandBuilder::new("/bin/sh");
+    base.env("CLAUDECODE", "1");
+    base.env("ANTHROPIC_BASE_URL", "http://example.invalid");
+    base.env("KEEP_ME", "yes");
+    let dir = tempfile::tempdir().unwrap();
+    let built = build_command(
+        base,
+        &ShellCommand {
+            program: "/bin/sh".into(),
+            args: vec![],
+        },
+        dir.path(),
+    );
+    assert!(built.get_env("CLAUDECODE").is_none());
+    assert!(built.get_env("ANTHROPIC_BASE_URL").is_none());
+    assert_eq!(
+        built.get_env("KEEP_ME").and_then(|v| v.to_str()),
+        Some("yes")
+    );
+    assert_eq!(
+        built.get_env("TERM").and_then(|v| v.to_str()),
+        Some("xterm-256color")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_shell_sees_xterm_256color_and_the_app_path() {
+    let registry = TerminalRegistry::default();
+    let dir = tempfile::tempdir().unwrap();
+    let events = Arc::new(Collected::default());
+    let id = registry
+        .open_with(
+            &plain_sh(),
+            dir.path(),
+            pty_size(400, 24).unwrap(),
+            events.clone(),
+        )
+        .unwrap();
+    registry
+        .write(&id, "printf 'T=%s;P=%s;\\n' \"$TERM\" \"$PATH\"\n")
+        .unwrap();
+    let path = std::env::var("PATH").unwrap_or_default();
+    let expected = format!("T=xterm-256color;P={};", path);
+    events.wait_for(Duration::from_secs(10), "TERM and PATH", |s| {
+        s.0.contains(&expected)
+    });
+    registry.close(&id).unwrap();
+    wait_until(Duration::from_secs(10), "the threads to stop", || {
+        registry.running_threads() == 0
+    });
+}
+
+/// A shell that ignores hang-ups, so only a kill ends it.
+#[cfg(unix)]
+fn hangup_proof_sh() -> ShellCommand {
+    ShellCommand {
+        program: "/bin/sh".to_string(),
+        args: vec!["-c".to_string(), "trap '' HUP; exec /bin/sh".to_string()],
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn closing_never_types_enter_into_a_half_typed_line() {
+    let registry = TerminalRegistry::default();
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("ran");
+    let events = Arc::new(Collected::default());
+    let id = registry
+        .open_with(
+            &hangup_proof_sh(),
+            dir.path(),
+            pty_size(200, 24).unwrap(),
+            events.clone(),
+        )
+        .unwrap();
+    // Typed but not entered. A newline written on close would run it.
+    registry
+        .write(&id, &format!("touch '{}'", marker.display()))
+        .unwrap();
+    events.wait_for(Duration::from_secs(10), "the typed line's echo", |s| {
+        s.0.contains("touch")
+    });
+    registry.close_all();
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(!marker.exists(), "closing ran the half-typed line");
+}
+
+#[cfg(unix)]
+#[test]
+fn close_does_not_wait_on_a_shell_that_stops_reading() {
+    // A background job in its own process group keeps the PTY open after the
+    // shell is killed, so a blocked write would never fail by itself.
+    if std::process::Command::new("python3")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("skipped: needs python3 to start a job in its own process group");
+        return;
+    }
+    let registry = TerminalRegistry::default();
+    let dir = tempfile::tempdir().unwrap();
+    let script = "python3 -c 'import os,time; os.setpgid(0,0); time.sleep(5)' & exec sleep 30";
+    let command = ShellCommand {
+        program: "/bin/sh".to_string(),
+        args: vec!["-c".to_string(), script.to_string()],
+    };
+    let id = registry
+        .open_with(
+            &command,
+            dir.path(),
+            pty_size(80, 24).unwrap(),
+            Arc::new(Collected::default()),
+        )
+        .unwrap();
+    // Far more than the tty's input buffer, which nothing reads.
+    registry.write(&id, &"x".repeat(64 * 1024)).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    registry.close(&id).unwrap();
+    wait_until(
+        Duration::from_secs(4),
+        "every terminal thread to stop",
+        || registry.running_threads() == 0,
+    );
+}

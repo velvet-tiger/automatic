@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  canSubmitFromChat,
+  CLEAR_INPUT_LINE,
   clampTerminalHeight,
+  sanitizeTerminalText,
   DEFAULT_TERMINAL_HEIGHT,
   describeExit,
   isRunnableShellLang,
@@ -15,6 +18,11 @@ describe("parseBangCommand", () => {
   it("reads the command after !", () => {
     expect(parseBangCommand("!npm test", 0)).toEqual({ kind: "command", command: "npm test" });
     expect(parseBangCommand("  ! git status \n", 0)).toEqual({ kind: "command", command: "git status" });
+  });
+
+  it("refuses a ! command with more than one line, and cleans the command", () => {
+    expect(parseBangCommand("!npm install\nnpm test", 0)).toEqual({ kind: "multiline" });
+    expect(parseBangCommand("!ls\u001b[2J\u202E", 0)).toEqual({ kind: "command", command: "ls[2J" });
   });
 
   it("refuses a ! with nothing after it", () => {
@@ -40,14 +48,72 @@ describe("shell code blocks", () => {
     }
   });
 
+  it("gives one line to type, never with a newline", () => {
+    expect(shellBlockCommand("bash", "npm test\n")).toEqual({ kind: "line", command: "npm test" });
+    expect(shellBlockCommand("sh", "\n\n")).toEqual({ kind: "empty" });
+  });
+
+  it("reports a block with several commands as multi-line", () => {
+    expect(shellBlockCommand("bash", "npm install\nnpm test")).toEqual({ kind: "multiline", text: "npm install\nnpm test" });
+  });
+
+  it("joins backslash continuations exactly as the shell reads them", () => {
+    expect(shellBlockCommand("bash", "docker run \\\n  -it img")).toEqual({ kind: "line", command: "docker run   -it img" });
+    // An escaped backslash does not continue the line.
+    expect(shellBlockCommand("bash", "echo a\\\\\necho b").kind).toBe("multiline");
+    // Inside single quotes the backslash and newline are kept, so the block stays multi-line.
+    expect(shellBlockCommand("bash", "echo 'a \\\nb'").kind).toBe("multiline");
+  });
+
   it("strips console prompts and drops output lines", () => {
-    expect(shellBlockCommand("console", "$ npm install\nadded 3 packages\n$ npm test\n")).toBe("npm install\nnpm test");
-    expect(shellBlockCommand("console", "  $ ls -la")).toBe("ls -la");
+    expect(shellBlockCommand("console", "$ npm install\nadded 3 packages\n$ npm test\n")).toEqual({
+      kind: "multiline",
+      text: "npm install\nnpm test",
+    });
+    expect(shellBlockCommand("console", "  $ ls -la")).toEqual({ kind: "line", command: "ls -la" });
+  });
+
+  it("keeps console continuation lines after a backslash or a > prompt", () => {
+    expect(shellBlockCommand("console", "$ docker run \\\n  -it img\nHello from img")).toEqual({
+      kind: "line",
+      command: "docker run   -it img",
+    });
+    expect(shellBlockCommand("console", "$ cat <<EOF\n> one\n> EOF\none")).toEqual({
+      kind: "multiline",
+      text: "cat <<EOF\none\nEOF",
+    });
+  });
+
+  it("does not take output that starts with > for a continuation", () => {
+    expect(shellBlockCommand("console", "$ npm test\n> app@1.0.0 test\n> vitest run\nok")).toEqual({
+      kind: "line",
+      command: "npm test",
+    });
+    expect(shellBlockCommand("console", "$ echo 'one\n> two'\none\ntwo")).toEqual({ kind: "multiline", text: "echo 'one\ntwo'" });
   });
 
   it("keeps a console block with no prompts, and other languages, as written", () => {
-    expect(shellBlockCommand("console", "npm test\n")).toBe("npm test");
-    expect(shellBlockCommand("bash", "$ not a prompt here\necho hi\n")).toBe("$ not a prompt here\necho hi");
+    expect(shellBlockCommand("console", "npm test\n")).toEqual({ kind: "line", command: "npm test" });
+    expect(shellBlockCommand("bash", "$ not a prompt")).toEqual({ kind: "line", command: "$ not a prompt" });
+  });
+
+  it("removes escapes, controls, bidi overrides and zero-width characters", () => {
+    const hostile = "echo hi\u001b[201~\u0007\u009b\u202Eevil\u2066\u200B\uFEFF\r";
+    expect(sanitizeTerminalText(hostile)).toBe("echo hi[201~evil\n");
+    expect(sanitizeTerminalText("a\tb\r\nc")).toBe("a\tb\nc");
+    expect(shellBlockCommand("bash", "ls\u001b[201~; rm -rf x")).toEqual({ kind: "line", command: "ls[201~; rm -rf x" });
+  });
+});
+
+describe("commands from chat", () => {
+  it("empties the input line with Ctrl+E then Ctrl+U", () => {
+    expect(CLEAR_INPUT_LINE).toBe("\u0005\u0015");
+  });
+
+  it("refuses to submit on Windows only", () => {
+    expect(canSubmitFromChat("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")).toBe(true);
+    expect(canSubmitFromChat("Mozilla/5.0 (X11; Linux x86_64)")).toBe(true);
+    expect(canSubmitFromChat("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).toBe(false);
   });
 });
 

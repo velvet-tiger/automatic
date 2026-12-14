@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { EMPTY_BANG_COMMAND } from "../../../lib/terminal";
+import { EMPTY_BANG_COMMAND, MULTILINE_BANG_COMMAND } from "../../../lib/terminal";
 import { sendFromComposer, type ComposerSendDeps } from "./composerSend";
 
 function deps(overrides: Partial<ComposerSendDeps> = {}) {
@@ -7,7 +7,7 @@ function deps(overrides: Partial<ComposerSendDeps> = {}) {
     agent: "claude" as const,
     sendPrompt: vi.fn().mockResolvedValue("sent"),
     compact: vi.fn().mockResolvedValue("sent"),
-    runInTerminal: vi.fn(),
+    runInTerminal: vi.fn().mockReturnValue(null),
     setError: vi.fn(),
     ...overrides,
   };
@@ -28,6 +28,20 @@ describe("sendFromComposer", () => {
     expect(await sendFromComposer("!", [], d)).toBe(false);
     expect(d.setError).toHaveBeenLastCalledWith(EMPTY_BANG_COMMAND);
     expect(d.runInTerminal).not.toHaveBeenCalled();
+    expect(d.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("refuses a multi-line ! command and keeps the message", async () => {
+    const d = deps();
+    expect(await sendFromComposer("!npm install\nnpm test", [], d)).toBe(false);
+    expect(d.setError).toHaveBeenLastCalledWith(MULTILINE_BANG_COMMAND);
+    expect(d.runInTerminal).not.toHaveBeenCalled();
+  });
+
+  it("shows the terminal's refusal and keeps the message", async () => {
+    const d = deps({ runInTerminal: vi.fn().mockReturnValue("Not on Windows.") });
+    expect(await sendFromComposer("!ls", [], d)).toBe(false);
+    expect(d.setError).toHaveBeenLastCalledWith("Not on Windows.");
     expect(d.sendPrompt).not.toHaveBeenCalled();
   });
 

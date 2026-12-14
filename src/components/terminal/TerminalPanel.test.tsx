@@ -8,10 +8,24 @@ import { invokeMock, mockInvoke, resetInvokeMock } from "../../test/tauriMock";
 import { listen } from "@tauri-apps/api/event";
 import { TerminalProvider, useTerminal } from "./TerminalContext";
 import TerminalPanel, { TerminalToggleButton, useTerminalShortcut } from "./TerminalPanel";
+import { SUBMIT_UNSUPPORTED } from "../../lib/terminal";
 
-vi.mock("./TerminalView", () => ({
-  default: ({ terminalId }: { terminalId: string }) => <div data-testid={`view-${terminalId}`} />,
-}));
+/** What each stand-in view's sink received, as [terminal id, data]. */
+const sinkWrites = vi.hoisted(() => [] as [string, string][]);
+
+// The stand-in attaches a real sink, as TerminalView does, and shows the exit it is given.
+vi.mock("./TerminalView", async () => {
+  const { useEffect } = await import("react");
+  const { useTerminal } = await import("./TerminalContext");
+  const { describeExit } = await import("../../lib/terminal");
+  type Exit = import("../../lib/terminal").TerminalExit;
+  function View({ terminalId, exit }: { terminalId: string; exit: Exit | null }) {
+    const { attachSink } = useTerminal();
+    useEffect(() => attachSink(terminalId, { write: (data) => sinkWrites.push([terminalId, data]) }), [attachSink, terminalId]);
+    return <div data-testid={`view-${terminalId}`} data-exit={exit ? describeExit(exit) : ""} />;
+  }
+  return { default: View };
+});
 
 type Handler = (event: { payload: unknown }) => void;
 
@@ -21,11 +35,14 @@ function Shortcut() {
   return null;
 }
 
-function SendButton() {
+/** The last refusal sendToSession returned. */
+let lastRefusal: string | null = null;
+
+function SendButton({ text = "npm test", submit = true }: { text?: string; submit?: boolean }) {
   const { sendToSession } = useTerminal();
   return (
-    <button onClick={() => sendToSession({ sessionId: "s1", folder: "/work/tree", title: "Fix tests", text: "npm test", submit: true })}>
-      send
+    <button onClick={() => (lastRefusal = sendToSession({ sessionId: "s1", folder: "/work/tree", title: "Fix tests", text, submit }))}>
+      {submit ? "send" : "type"}
     </button>
   );
 }
@@ -36,6 +53,7 @@ function renderPanel() {
       <Shortcut />
       <TerminalToggleButton />
       <SendButton />
+      <SendButton text="ls -la" submit={false} />
       <TerminalPanel />
     </TerminalProvider>,
   );
@@ -61,6 +79,9 @@ describe("TerminalPanel", () => {
     resetInvokeMock();
     vi.mocked(listen).mockClear();
     localStorage.clear();
+    sinkWrites.length = 0;
+    lastRefusal = null;
+    Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (Macintosh)", configurable: true });
     let next = 0;
     mockInvoke({ terminal_list: [], terminal_open: () => `term-${++next}` });
   });
@@ -115,11 +136,78 @@ describe("TerminalPanel", () => {
 
     // The shell's first output (its prompt) means it can take input.
     act(() => handlerFor("terminal-output")({ payload: { id: "term-1", data: "$ " } }));
-    await waitFor(() => expect(calls("terminal_write")).toEqual([["terminal_write", { id: "term-1", data: "npm test\r" }]]));
+    // The input line is emptied first, so nothing already typed joins the command.
+    await waitFor(() =>
+      expect(calls("terminal_write")).toEqual([["terminal_write", { id: "term-1", data: "\u0005\u0015npm test\r" }]]),
+    );
 
     // A second command reuses the tab.
     fireEvent.click(screen.getByRole("button", { name: "send" }));
     await waitFor(() => expect(calls("terminal_write")).toHaveLength(2));
     expect(calls("terminal_open")).toHaveLength(1);
+  });
+
+  it("types a Run command without Enter, after the shell's output reaches the view", async () => {
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "type" }));
+    await screen.findByTestId("view-term-1");
+
+    act(() => handlerFor("terminal-output")({ payload: { id: "term-1", data: "$ " } }));
+    await waitFor(() => expect(calls("terminal_write")).toEqual([["terminal_write", { id: "term-1", data: "ls -la" }]]));
+    expect(sinkWrites).toEqual([["term-1", "$ "]]);
+    expect(lastRefusal).toBeNull();
+  });
+
+  it("refuses multi-line text without opening a terminal", () => {
+    render(
+      <TerminalProvider defaultFolder={async () => null}>
+        <SendButton text={"npm install\nnpm test"} submit={false} />
+        <TerminalPanel />
+      </TerminalProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "type" }));
+    expect(lastRefusal).toBe("Only a single-line command can be sent to the terminal.");
+    expect(calls("terminal_open")).toHaveLength(0);
+    expect(panel()).toHaveAttribute("aria-hidden", "true");
+  });
+
+  it("refuses to submit on Windows, where the input line cannot be emptied", () => {
+    Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (Windows NT 10.0)", configurable: true });
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "send" }));
+    expect(lastRefusal).toBe(SUBMIT_UNSUPPORTED);
+    expect(calls("terminal_open")).toHaveLength(0);
+  });
+
+  it("marks a tab whose shell ended, and opens a new shell in the same folder for the next command", async () => {
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "send" }));
+    const view = await screen.findByTestId("view-term-1");
+
+    act(() => handlerFor("terminal-exit")({ payload: { id: "term-1", exitCode: 2, signal: null } }));
+    await waitFor(() => expect(view).toHaveAttribute("data-exit", "Shell exited with status 2."));
+
+    fireEvent.click(screen.getByRole("button", { name: "send" }));
+    await screen.findByTestId("view-term-2");
+    expect(calls("terminal_close")).toEqual([["terminal_close", { id: "term-1" }]]);
+    expect(calls("terminal_open")).toEqual([
+      ["terminal_open", { cwd: "/work/tree", cols: 100, rows: 24 }],
+      ["terminal_open", { cwd: "/work/tree", cols: 100, rows: 24 }],
+    ]);
+  });
+
+  it("keeps an exit that arrives before the tab knows its terminal", async () => {
+    let resolveOpen: (id: string) => void = () => {};
+    mockInvoke({ terminal_list: [], terminal_open: () => new Promise<string>((resolve) => (resolveOpen = resolve)) });
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "send" }));
+    await waitFor(() => expect(calls("terminal_open")).toHaveLength(1));
+
+    act(() => handlerFor("terminal-exit")({ payload: { id: "term-9", exitCode: 127, signal: null } }));
+    await act(async () => resolveOpen("term-9"));
+
+    expect(await screen.findByTestId("view-term-9")).toHaveAttribute("data-exit", "Shell exited with status 127.");
+    // The command was not sent to the dead shell.
+    expect(calls("terminal_write")).toHaveLength(0);
   });
 });

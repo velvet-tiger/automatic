@@ -70,30 +70,51 @@ export function onTerminalExit(handler: (payload: TerminalExitPayload) => void):
 
 // ── Commands from chat ────────────────────────────────────────────────────────
 
+/**
+ * Characters that must never reach a shell from chat or agent text: every
+ * C0 and C1 control except tab and newline (ESC among them, which could end
+ * a bracketed paste or move the cursor), DEL, bidirectional overrides and
+ * marks, and zero-width characters, which make text read differently from
+ * the bytes the shell gets.
+ */
+const UNSAFE_CHARACTERS = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g;
+
+/** `text` with Windows and old Mac line ends as `\n`, and unsafe characters removed. */
+export function sanitizeTerminalText(text: string): string {
+  return text.replace(/\r\n?/g, "\n").replace(UNSAFE_CHARACTERS, "");
+}
+
 /** What a chat message that starts with `!` asks for. */
 export type BangCommand =
   /** Not a terminal command: the message goes to the agent. */
   | { kind: "none" }
   /** `!` with nothing after it. */
   | { kind: "empty" }
+  /** More than one line, which the terminal would run line by line. */
+  | { kind: "multiline" }
   /** Run `command` in the session's terminal. */
   | { kind: "command"; command: string };
 
 /** What the composer says when a `!` has no command after it. */
 export const EMPTY_BANG_COMMAND = "Type a command after ! to run it in the terminal, for example !npm test.";
 
+/** What the composer says when a `!` command has more than one line. */
+export const MULTILINE_BANG_COMMAND = "A ! command must fit on one line. Run each line as its own ! message.";
+
 /**
  * Read a chat message as a terminal command. A message that starts with
  * `!` (after leading spaces) and has no files attached runs in the
  * session's terminal. A message with files attached always goes to the
- * agent, since files cannot be typed into a shell.
+ * agent, since files cannot be typed into a shell. The command is cleaned
+ * of unsafe characters (see {@link sanitizeTerminalText}).
  */
 export function parseBangCommand(text: string, attachmentCount: number): BangCommand {
   if (attachmentCount > 0) return { kind: "none" };
-  const trimmed = text.trim();
+  const trimmed = sanitizeTerminalText(text).trim();
   if (!trimmed.startsWith("!")) return { kind: "none" };
   const command = trimmed.slice(1).trim();
-  return command === "" ? { kind: "empty" } : { kind: "command", command };
+  if (command === "") return { kind: "empty" };
+  return command.includes("\n") ? { kind: "multiline" } : { kind: "command", command };
 }
 
 /** Fence languages whose blocks get a Run button. */
@@ -107,22 +128,129 @@ export function isRunnableShellLang(lang: string): boolean {
 /** A shell prompt at the start of a `console` line. */
 const CONSOLE_PROMPT = /^\s*\$ /;
 
-/**
- * The commands in a shell code block, ready to paste. A `console` block
- * shows a session: when some of its lines start with a `$ ` prompt, only
- * those lines are commands, and the rest are output. They are kept
- * without the prompt. Other languages are pasted as written.
- */
-export function shellBlockCommand(lang: string, code: string): string {
-  const trimmed = code.replace(/\s+$/, "");
-  if (lang.trim().toLowerCase() !== "console") return trimmed;
-  const lines = trimmed.split("\n");
-  if (!lines.some((line) => CONSOLE_PROMPT.test(line))) return trimmed;
-  return lines
-    .filter((line) => CONSOLE_PROMPT.test(line))
-    .map((line) => line.replace(CONSOLE_PROMPT, ""))
-    .join("\n");
+/** The shell's continuation prompt (PS2), which it prints at the start of a line. */
+const CONTINUATION_PROMPT = /^> /;
+
+/** Whether `line` ends with a backslash that escapes the newline after it. */
+function endsWithContinuation(line: string): boolean {
+  const trailing = /\\+$/.exec(line);
+  return trailing !== null && trailing[0].length % 2 === 1;
 }
+
+/** Whether `command`, as typed so far, needs another line before the shell runs it. */
+function isIncomplete(command: string, heredoc: string | null): boolean {
+  if (heredoc !== null) return true;
+  const lastLine = command.slice(command.lastIndexOf("\n") + 1);
+  if (endsWithContinuation(lastLine) || /(\|\||&&|\|)\s*$/.test(lastLine)) return true;
+  const singles = command.match(/'/g)?.length ?? 0;
+  const doubles = command.match(/"/g)?.length ?? 0;
+  return singles % 2 === 1 || doubles % 2 === 1;
+}
+
+/** The delimiter of a here-document that `line` opens, such as `EOF` in `cat <<'EOF'`. */
+function heredocDelimiter(line: string): string | null {
+  const match = /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/.exec(line);
+  return match ? match[2] : null;
+}
+
+/**
+ * The commands of a `console` block, without prompts. A line that starts
+ * with `$ ` is a command. A line after it belongs to the same command only
+ * while that command is incomplete (a trailing `\`, `|`, `&&` or `||`, an
+ * open quote, or an open here-document), and loses its `> ` continuation
+ * prompt. Any other line is output and dropped, so output that happens to
+ * start with `> `, as npm's does, is not taken for input. A block with no
+ * `$ ` prompt is kept as written.
+ */
+function consoleCommands(code: string): string {
+  const lines = code.split("\n");
+  if (!lines.some((line) => CONSOLE_PROMPT.test(line))) return code;
+  const kept: string[] = [];
+  let command: string | null = null;
+  let heredoc: string | null = null;
+  for (const line of lines) {
+    if (command !== null && isIncomplete(command, heredoc)) {
+      const text = line.replace(CONTINUATION_PROMPT, "");
+      kept.push(text);
+      command += `\n${text}`;
+      if (heredoc !== null && text.trim() === heredoc) heredoc = null;
+    } else if (CONSOLE_PROMPT.test(line)) {
+      command = line.replace(CONSOLE_PROMPT, "");
+      kept.push(command);
+      heredoc = heredocDelimiter(command);
+    } else {
+      command = null;
+      heredoc = null;
+    }
+  }
+  return kept.join("\n");
+}
+
+/**
+ * `text` with each backslash-newline removed, which is exactly how the
+ * shell reads a line continuation. A continuation inside single quotes,
+ * where the shell keeps the backslash and the newline, is left alone.
+ */
+function joinContinuations(text: string): string {
+  const lines = text.split("\n");
+  const joined: string[] = [];
+  let current = lines[0];
+  for (const next of lines.slice(1)) {
+    const insideSingleQuotes = (current.match(/'/g)?.length ?? 0) % 2 === 1;
+    if (endsWithContinuation(current) && !insideSingleQuotes) {
+      current = current.slice(0, -1) + next;
+    } else {
+      joined.push(current);
+      current = next;
+    }
+  }
+  joined.push(current);
+  return joined.join("\n");
+}
+
+/** What a shell code block's Run button can do with it. */
+export type ShellBlock =
+  /** One line, safe to type into the terminal without pressing Enter. */
+  | { kind: "line"; command: string }
+  /** Still more than one line after joining continuations. Typing it would run each line. */
+  | { kind: "multiline"; text: string }
+  | { kind: "empty" };
+
+/**
+ * The command in a shell code block, ready to type into a terminal. The
+ * text is cleaned of unsafe characters, a `console` block loses its prompts
+ * and output, and line continuations are joined. A block that still has
+ * more than one line is reported as such, since a newline typed into a
+ * shell runs the line before it.
+ */
+export function shellBlockCommand(lang: string, code: string): ShellBlock {
+  let text = sanitizeTerminalText(code).replace(/\s+$/, "");
+  if (lang.trim().toLowerCase() === "console") text = consoleCommands(text);
+  text = joinContinuations(text).replace(/\s+$/, "").replace(/^\s*\n/, "");
+  if (text.trim() === "") return { kind: "empty" };
+  return text.includes("\n") ? { kind: "multiline", text } : { kind: "line", command: text.trim() };
+}
+
+/**
+ * Bytes that empty the shell's input line before a command from chat, so
+ * nothing already typed or pasted joins it. Ctrl+E moves to the end of the
+ * line and Ctrl+U deletes back to its start in zsh, bash and fish. In a
+ * shell with no line editor, such as sh, the terminal's own line discipline
+ * treats Ctrl+U as "kill line", which also removes the Ctrl+E.
+ */
+export const CLEAR_INPUT_LINE = "\x05\x15";
+
+/**
+ * Whether a command from chat can be submitted here. Windows shells
+ * (cmd.exe, PowerShell) have no key that reliably empties the input line.
+ */
+export function canSubmitFromChat(userAgent: string = navigator.userAgent): boolean {
+  return !userAgent.includes("Windows");
+}
+
+/** Why a command from chat was refused on Windows. */
+export const SUBMIT_UNSUPPORTED =
+  "Running a ! command from chat is not available on Windows, because the terminal cannot clear what is already typed in the shell. Type the command in the terminal instead.";
 
 // ── Panel ─────────────────────────────────────────────────────────────────────
 

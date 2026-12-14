@@ -132,6 +132,12 @@ export default function AgentSessions({
           setError: setSessionError,
         })
       }
+      onRunCommand={
+        terminal
+          ? // A reply's shell command is typed without Enter, so the user reviews it first.
+            (command) => terminal.sendToSession({ ...sessionTerminal(openSession), text: command, submit: false })
+          : undefined
+      }
       onRestartTurn={() =>
         act(async () => {
           if ((await restartTurn(openSession.id)) === "pending") setSessionError(PROMPT_PENDING_NOTICE);

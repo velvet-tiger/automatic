@@ -19,7 +19,9 @@ import { isRunnableShellLang, shellBlockCommand } from "../lib/terminal";
  * `codeBlockActions` adds Copy and Download buttons to each fenced code
  * block. It is off by default, so other screens keep their plain blocks.
  * `onRunCommand`, with `codeBlockActions`, also adds a Run button to shell
- * blocks. It receives the block's commands, without `console` prompts.
+ * blocks. It receives the block's one-line command, cleaned and without
+ * `console` prompts (see `shellBlockCommand`), and returns why it refused
+ * the command, or null.
  */
 export function MarkdownPreview({
   content,
@@ -30,7 +32,7 @@ export function MarkdownPreview({
   content: string;
   className?: string;
   codeBlockActions?: boolean;
-  onRunCommand?: (command: string) => void;
+  onRunCommand?: (command: string) => string | null;
 }) {
   return (
     <div className={className ?? "px-6 py-5"}>
@@ -48,7 +50,11 @@ export function MarkdownPreview({
 }
 
 /** The Run button's handler for the blocks of one preview. The components are shared, so it travels by context. */
-const RunCommandContext = createContext<((command: string) => void) | null>(null);
+const RunCommandContext = createContext<((command: string) => string | null) | null>(null);
+
+/** What the Run button says about a block that cannot be typed into a terminal. */
+export const MULTILINE_RUN_REFUSAL =
+  "This block has more than one line, and typing it into the terminal would run each line. Copy it and run the lines yourself.";
 
 const REMARK_PLUGINS = [remarkGfm];
 
@@ -205,6 +211,7 @@ type ActionState = { kind: "idle" } | { kind: "done"; action: "copy" | "save" } 
 /** A fenced block with a header row: the language, then Copy and Download. */
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
   const runCommand = useContext(RunCommandContext);
+  const block = runCommand !== null && isRunnableShellLang(lang) ? shellBlockCommand(lang, code) : null;
   const [state, setState] = useState<ActionState>({ kind: "idle" });
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -250,12 +257,23 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
       <div className="flex items-center gap-1 pl-4 pr-2 pt-2 select-none">
         <span className="text-[10px] text-text-muted uppercase tracking-wider">{lang}</span>
         <div className="ml-auto flex items-center gap-1">
-          {runCommand !== null && isRunnableShellLang(lang) && (
+          {runCommand !== null && block !== null && block.kind !== "empty" && (
             <button
               type="button"
-              onClick={() => runCommand(shellBlockCommand(lang, code))}
+              onClick={() => {
+                if (block.kind !== "line") {
+                  show({ kind: "error", message: MULTILINE_RUN_REFUSAL });
+                  return;
+                }
+                const refusal = runCommand(block.command);
+                if (refusal !== null) show({ kind: "error", message: refusal });
+              }}
               className={buttonClass}
-              title="Paste into this session's terminal. Nothing runs until you press Enter."
+              title={
+                block.kind === "line"
+                  ? "Type this command into the session's terminal. It runs only when you press Enter there."
+                  : MULTILINE_RUN_REFUSAL
+              }
             >
               <Play size={12} />
               Run

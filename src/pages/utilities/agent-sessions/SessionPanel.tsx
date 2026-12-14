@@ -15,8 +15,6 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { MarkdownPreview } from "../../../components/MarkdownPreview";
-import { useOptionalTerminal } from "../../../components/terminal/TerminalContext";
-import { sessionTerminal } from "./sessionTerminal";
 import {
   answerableOptions,
   draftAnswers,
@@ -119,6 +117,7 @@ export default function SessionPanel({
   onRename,
   aboveComposer = null,
   engineLinks,
+  onRunCommand,
 }: {
   session: SessionSummary;
   /** Every agent CLI and whether it can start, for the agent picker. */
@@ -135,6 +134,9 @@ export default function SessionPanel({
   /** Send a message with the absolute paths of its attached files.
    * Resolves true once it is sent, false when it failed. */
   onSend: (text: string, attachments: string[]) => Promise<boolean>;
+  /** Type a reply's shell command into the session's terminal, without Enter.
+   * Returns why it was refused, or null. Undefined hides the Run buttons. */
+  onRunCommand?: (command: string) => string | null;
   onCancel: () => void;
   /** Compact the conversation, from the sidebar's Usage section. */
   onCompact: () => void;
@@ -232,13 +234,6 @@ export default function SessionPanel({
     setSidebarOpen(true);
     saveDetailsSidebarOpen(true);
   };
-
-  // A reply's shell block goes to this session's terminal tab, pasted
-  // without Enter so the user reviews it first.
-  const terminal = useOptionalTerminal();
-  const runCommand = terminal
-    ? (command: string) => terminal.sendToSession({ ...sessionTerminal(session), text: command, submit: false })
-    : undefined;
 
   /** Add text to the message box for the user to review. Nothing is sent. */
   const insert = (text: string) => setInput((current) => appendToMessage(current, text));
@@ -416,7 +411,7 @@ export default function SessionPanel({
                 item.kind === "subagents" ? (
                   <SubagentGroup key={item.key} subagents={item.subagents} />
                 ) : (
-                  <Entry key={item.key} entry={item.entry} engineLinks={engineLinks} onRunCommand={runCommand} />
+                  <Entry key={item.key} entry={item.entry} engineLinks={engineLinks} onRunCommand={onRunCommand} />
                 ),
               )}
               {view.permissions.map((permission) => (
@@ -636,8 +631,8 @@ function Entry({
 }: {
   entry: TranscriptEntry;
   engineLinks?: EngineLinks;
-  /** Paste a reply's shell block into the session's terminal. Undefined hides the Run buttons. */
-  onRunCommand?: (command: string) => void;
+  /** Type a reply's shell command into the session's terminal. Undefined hides the Run buttons. */
+  onRunCommand?: (command: string) => string | null;
 }) {
   switch (entry.kind) {
     case "user":

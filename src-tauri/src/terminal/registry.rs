@@ -143,19 +143,18 @@ impl TerminalRegistry {
             .map_err(|e| format!("Could not open a terminal: {}", e))?;
         let mut child = pair
             .slave
-            .spawn_command(build_command(command, folder))
+            .spawn_command(build_command(
+                CommandBuilder::new(&command.program),
+                command,
+                folder,
+            ))
             .map_err(|e| format!("Could not start {} in a terminal: {}", command.program, e))?;
         // The shell has its own copy of the PTY's slave side. Dropping this
         // one lets the reader see the end of output once the shell exits.
         drop(pair.slave);
 
-        let io = PtyReader::new(pair.master.as_ref()).and_then(|reader| {
-            let writer = pair
-                .master
-                .take_writer()
-                .map_err(|e| format!("Could not write to the terminal: {}", e))?;
-            Ok((reader, writer))
-        });
+        let io = PtyReader::new(pair.master.as_ref())
+            .and_then(|reader| Ok((reader, PtyWriter::new(pair.master.as_ref())?)));
         let (reader, writer) = match io {
             Ok(io) => io,
             Err(e) => {
@@ -219,7 +218,7 @@ impl TerminalRegistry {
         lock(&terminal.threads).push(waiter);
         let writer = self.spawn_thread("writer", {
             let id = id.clone();
-            move || write_input(&id, writer, input_rx)
+            move || write_input(&id, writer, input_rx, &stop)
         });
         let writer = match writer {
             Ok(writer) => writer,
@@ -360,10 +359,20 @@ fn closed(id: &str) -> String {
 /// The shell as a PTY command: in `folder`, with a 256-colour `TERM` and
 /// the `PATH` Automatic adopted from the login shell at startup (see
 /// [`crate::path_env`]), so the terminal finds what agents find.
-fn build_command(command: &ShellCommand, folder: &Path) -> CommandBuilder {
-    let mut builder = CommandBuilder::new(&command.program);
+/// `builder` is `CommandBuilder::new(program)`, which copies Automatic's
+/// environment. Tests pass one with chosen variables.
+pub(crate) fn build_command(
+    mut builder: CommandBuilder,
+    command: &ShellCommand,
+    folder: &Path,
+) -> CommandBuilder {
     builder.args(&command.args);
     builder.cwd(folder);
+    // The same variables agent sessions drop: markers that tell a CLI it
+    // runs inside Claude Code, and provider switches meant for Automatic.
+    for name in crate::agent_sessions::launch::REMOVED_ENV {
+        builder.env_remove(name);
+    }
     builder.env("TERM", "xterm-256color");
     builder.env("COLORTERM", "truecolor");
     if let Some(path) = std::env::var_os("PATH") {
@@ -449,11 +458,14 @@ fn wait_for_exit(child: &mut (dyn Child + Send + Sync)) -> TerminalExit {
     }
 }
 
-/// Write each queued input to the PTY, in order, until the queue closes or
-/// a write fails.
-fn write_input(id: &str, mut writer: Box<dyn Write + Send>, input: mpsc::Receiver<Vec<u8>>) {
+/// Write each queued input to the PTY, in order, until the queue closes,
+/// `stop` is set or a write fails.
+fn write_input(id: &str, mut writer: PtyWriter, input: mpsc::Receiver<Vec<u8>>, stop: &AtomicBool) {
     for data in input {
-        if let Err(e) = writer.write_all(&data).and_then(|_| writer.flush()) {
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Err(e) = writer.write_all(&data, stop) {
             eprintln!("[terminal] could not write to {}: {}", id, e);
             return;
         }
@@ -492,54 +504,151 @@ struct PtyReader {
     file: std::fs::File,
 }
 
+/// A new descriptor for the PTY's master side, closed when the file drops.
+#[cfg(unix)]
+fn dup_master(master: &dyn MasterPty) -> Result<std::fs::File, String> {
+    use std::os::fd::FromRawFd;
+    let fd = master
+        .as_raw_fd()
+        .ok_or_else(|| "The terminal has no file descriptor.".to_string())?;
+    // Safety: dup only copies a descriptor this process owns.
+    let copy = unsafe { libc::dup(fd) };
+    if copy < 0 {
+        return Err(format!(
+            "Could not use the terminal: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // Safety: `copy` is a new descriptor that nothing else owns.
+    Ok(unsafe { std::fs::File::from_raw_fd(copy) })
+}
+
+/// Wait up to [`READ_POLL`] for `events` on `file`. True when it is ready.
+#[cfg(unix)]
+fn poll_ready(file: &std::fs::File, events: libc::c_short) -> std::io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    let mut poll = libc::pollfd {
+        fd: file.as_raw_fd(),
+        events,
+        revents: 0,
+    };
+    let timeout = READ_POLL.as_millis() as libc::c_int;
+    // Safety: `poll` points at one valid pollfd for the length of the call.
+    let ready = unsafe { libc::poll(&mut poll, 1, timeout) };
+    if ready < 0 {
+        let error = std::io::Error::last_os_error();
+        return match error.kind() {
+            std::io::ErrorKind::Interrupted => Ok(false),
+            _ => Err(error),
+        };
+    }
+    Ok(ready > 0)
+}
+
 #[cfg(unix)]
 impl PtyReader {
     fn new(master: &dyn MasterPty) -> Result<Self, String> {
-        use std::os::fd::FromRawFd;
-        let fd = master
-            .as_raw_fd()
-            .ok_or_else(|| "The terminal has no file descriptor to read.".to_string())?;
-        // Safety: dup only copies a descriptor this process owns.
-        let copy = unsafe { libc::dup(fd) };
-        if copy < 0 {
-            return Err(format!(
-                "Could not read the terminal: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        // Safety: `copy` is a new descriptor that nothing else owns.
         Ok(Self {
-            file: unsafe { std::fs::File::from_raw_fd(copy) },
+            file: dup_master(master)?,
         })
     }
 
     /// `Some(n)` bytes read (0 at the end), or `None` when nothing arrived in time.
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<Option<usize>> {
         use std::io::Read;
-        use std::os::fd::AsRawFd;
-        let mut poll = libc::pollfd {
-            fd: self.file.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let timeout = READ_POLL.as_millis() as libc::c_int;
-        // Safety: `poll` points at one valid pollfd for the length of the call.
-        let ready = unsafe { libc::poll(&mut poll, 1, timeout) };
-        if ready < 0 {
-            let error = std::io::Error::last_os_error();
-            return match error.kind() {
-                std::io::ErrorKind::Interrupted => Ok(None),
-                _ => Err(error),
-            };
-        }
-        if ready == 0 {
+        if !poll_ready(&self.file, libc::POLLIN)? {
             return Ok(None);
         }
         match self.file.read(buf) {
             Ok(n) => Ok(Some(n)),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Ok(None),
+            // The descriptor is non-blocking (see `PtyWriter`), so a read can find nothing.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                Ok(None)
+            }
             Err(e) => Err(e),
         }
+    }
+}
+
+/// The PTY's input side.
+///
+/// On unix it is a plain descriptor, not portable-pty's writer. That writer
+/// types a newline and end-of-file into the PTY when it drops, which could
+/// run a half-typed line while a terminal closes. Writes are non-blocking
+/// and wait for room with a timeout, so a shell that stops reading cannot
+/// hold the writer thread after the terminal closes. The non-blocking flag
+/// is shared with the reader's descriptor, which handles it.
+#[cfg(unix)]
+struct PtyWriter {
+    file: std::fs::File,
+}
+
+#[cfg(unix)]
+impl PtyWriter {
+    fn new(master: &dyn MasterPty) -> Result<Self, String> {
+        use std::os::fd::AsRawFd;
+        let file = dup_master(master)?;
+        let fd = file.as_raw_fd();
+        // Safety: fcntl only reads and sets this descriptor's status flags.
+        let set = unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            flags >= 0 && libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == 0
+        };
+        if !set {
+            return Err(format!(
+                "Could not set up the terminal's input: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(Self { file })
+    }
+
+    /// Write all of `data`, waiting for room as needed, unless `stop` is set first.
+    fn write_all(&mut self, mut data: &[u8], stop: &AtomicBool) -> std::io::Result<()> {
+        while !data.is_empty() {
+            if stop.load(Ordering::SeqCst) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "the terminal closed",
+                ));
+            }
+            match self.file.write(data) {
+                Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+                Ok(n) => data = &data[n..],
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    poll_ready(&self.file, libc::POLLOUT)?;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The PTY's input side on Windows: portable-pty's writer, which adds
+/// nothing when it drops. Closing the pseudo console ends a blocked write.
+#[cfg(windows)]
+struct PtyWriter {
+    inner: Box<dyn Write + Send>,
+}
+
+#[cfg(windows)]
+impl PtyWriter {
+    fn new(master: &dyn MasterPty) -> Result<Self, String> {
+        let inner = master
+            .take_writer()
+            .map_err(|e| format!("Could not write to the terminal: {}", e))?;
+        Ok(Self { inner })
+    }
+
+    fn write_all(&mut self, data: &[u8], _stop: &AtomicBool) -> std::io::Result<()> {
+        self.inner.write_all(data).and_then(|_| self.inner.flush())
     }
 }
 

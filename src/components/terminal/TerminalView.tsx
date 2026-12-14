@@ -1,41 +1,11 @@
 import { useEffect, useRef } from "react";
-import { Terminal, type ITheme } from "@xterm/xterm";
+import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { describeExit, isTerminalShortcut, resizeTerminal, writeTerminal, type TerminalExit } from "../../lib/terminal";
 import { useTerminal } from "./TerminalContext";
-
-/** A design token's value on the page, such as `--bg-input`. */
-function token(styles: CSSStyleDeclaration, name: string): string | undefined {
-  const value = styles.getPropertyValue(name).trim();
-  return value === "" ? undefined : value;
-}
-
-/**
- * The terminal's colours from the app's design tokens, so it follows the
- * theme. The ANSI colours keep xterm's defaults, apart from the ones the
- * app has tokens for.
- */
-function themeFromTokens(): ITheme {
-  const styles = getComputedStyle(document.documentElement);
-  const background = token(styles, "--bg-input");
-  return {
-    background,
-    foreground: token(styles, "--text-base"),
-    cursor: token(styles, "--text-base"),
-    cursorAccent: background,
-    selectionBackground: token(styles, "--surface-active"),
-    red: token(styles, "--danger"),
-    green: token(styles, "--success"),
-    yellow: token(styles, "--warning"),
-    blue: token(styles, "--brand"),
-    magenta: token(styles, "--accent"),
-  };
-}
-
-function monoFont(): string {
-  return token(getComputedStyle(document.documentElement), "--font-mono") ?? "monospace";
-}
+import { openExternalUrl } from "../../lib/externalLinks";
+import { monoFont, themeFromTokens } from "./terminalTheme";
 
 /**
  * One shell's screen. It stays mounted while its tab is hidden or the
@@ -70,6 +40,11 @@ export default function TerminalView({
       cursorBlink: true,
       scrollback: 5000,
       theme: themeFromTokens(),
+      // Links in shell output (OSC 8) open only with an allowed scheme, in
+      // the system browser. xterm's default would open any scheme in a window.
+      linkHandler: {
+        activate: (_event, uri) => void openExternalUrl(uri),
+      },
     });
     const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
@@ -87,7 +62,6 @@ export default function TerminalView({
     });
     const detach = attachSink(terminalId, {
       write: (data) => term.write(data),
-      paste: (text) => term.paste(text),
     });
 
     // Measure again whenever the panel or window changes size.

@@ -1,6 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  canSubmitFromChat,
+  CLEAR_INPUT_LINE,
   closeTerminal,
+  sanitizeTerminalText,
+  SUBMIT_UNSUPPORTED,
   clampTerminalHeight,
   listTerminals,
   onTerminalExit,
@@ -29,11 +33,9 @@ export interface TerminalTab {
   error: string | null;
 }
 
-/** Where a terminal view takes output and pasted text. */
+/** Where a terminal view takes the shell's output. */
 export interface TerminalSink {
   write: (data: string) => void;
-  /** Paste as the user would, so the shell treats it as one paste. */
-  paste: (text: string) => void;
 }
 
 /** A command from an agent session for that session's tab. */
@@ -44,7 +46,10 @@ export interface SessionCommand {
   /** The tab's title when a new tab opens. */
   title: string;
   text: string;
-  /** True to press Enter after the text. False pastes it for the user to review. */
+  /**
+   * True to empty the input line, type the text and press Enter. False
+   * types it after whatever is on the line, for the user to review.
+   */
   submit: boolean;
 }
 
@@ -67,10 +72,12 @@ export interface TerminalState {
   closeTab: (key: string) => void;
   focusTab: (key: string) => void;
   /**
-   * Run or paste `text` in the session's tab, opening the tab when it has
-   * none or its shell ended. Shows the panel and focuses the tab.
+   * Run or type `text` in the session's tab, opening the tab when it has
+   * none or its shell ended. Shows the panel and focuses the tab. Returns
+   * why the command was refused, or null when it was queued. Text with
+   * more than one line is refused, since each newline would run a line.
    */
-  sendToSession: (command: SessionCommand) => void;
+  sendToSession: (command: SessionCommand) => string | null;
   /** Connect a view to the terminal `terminalId`. Returns the disconnect. */
   attachSink: (terminalId: string, sink: TerminalSink) => () => void;
 }
@@ -131,6 +138,8 @@ export function TerminalProvider({
   /** Terminals whose shell has written something, so it is ready for input. */
   const ready = useRef(new Set<string>());
   const pending = useRef(new Map<string, PendingAction[]>());
+  /** Exits of terminals whose tab did not know their id yet. */
+  const earlyExits = useRef(new Map<string, TerminalExit>());
   const earlierShellsClosed = useRef<Promise<void>>(Promise.resolve());
   const defaultFolderRef = useRef(defaultFolder);
   defaultFolderRef.current = defaultFolder;
@@ -146,31 +155,21 @@ export function TerminalProvider({
     [updateTabs],
   );
 
-  /**
-   * Do the tab's queued commands once its shell is ready. A paste also
-   * waits for the view, which pastes through the terminal so the shell
-   * sees one bracketed paste.
-   */
+  /** Send the tab's queued commands once its shell is ready. */
   const flush = useCallback((key: string) => {
     const tab = tabsRef.current.find((t) => t.key === key);
     const queue = pending.current.get(key);
     if (!tab || !queue || tab.terminalId === null || !ready.current.has(tab.terminalId)) return;
     const terminalId = tab.terminalId;
-    while (queue.length > 0) {
-      const action = queue[0];
-      if (action.submit) {
-        // The shell keeps running, so the failure shows in its screen rather than replacing it.
-        writeTerminal(terminalId, `${action.text}\r`).catch((e: unknown) =>
-          sinks.current.get(terminalId)?.write(`\r\n[Could not send the command: ${String(e)}]\r\n`),
-        );
-      } else {
-        const sink = sinks.current.get(terminalId);
-        if (!sink) return;
-        sink.paste(action.text);
-      }
-      queue.shift();
-    }
     pending.current.delete(key);
+    for (const action of queue) {
+      // A submit first empties the line, so nothing typed earlier joins the command.
+      const data = action.submit ? `${CLEAR_INPUT_LINE}${action.text}\r` : action.text;
+      // The shell keeps running, so the failure shows in its screen rather than replacing it.
+      writeTerminal(terminalId, data).catch((e: unknown) =>
+        sinks.current.get(terminalId)?.write(`\r\n[Could not send the command: ${String(e)}]\r\n`),
+      );
+    }
   }, []);
 
   const flushTerminal = useCallback((terminalId: string) => {
@@ -198,7 +197,9 @@ export function TerminalProvider({
       }),
       onTerminalExit(({ id, exitCode, signal }) => {
         const tab = tabsRef.current.find((t) => t.terminalId === id);
+        // A shell can end before its tab learns its id. startShell applies it then.
         if (tab) patchTab(tab.key, { exit: { exitCode, signal } });
+        else earlyExits.current.set(id, { exitCode, signal });
       }),
     ];
     // Shells left by an earlier page load have no tab, and would run unseen.
@@ -228,8 +229,10 @@ export function TerminalProvider({
         await closeTerminal(terminalId);
         return;
       }
-      patchTab(key, { terminalId });
-      flush(key);
+      const exit = earlyExits.current.get(terminalId) ?? null;
+      earlyExits.current.delete(terminalId);
+      patchTab(key, { terminalId, exit });
+      if (exit === null) flush(key);
     } catch (e: unknown) {
       patchTab(key, { error: String(e) });
     }
@@ -306,7 +309,11 @@ export function TerminalProvider({
     }
   }, []);
 
-  const sendToSession = useCallback((command: SessionCommand) => {
+  const sendToSession = useCallback((command: SessionCommand): string | null => {
+    const text = sanitizeTerminalText(command.text).trim();
+    if (text === "") return "There is no command to send to the terminal.";
+    if (text.includes("\n")) return "Only a single-line command can be sent to the terminal.";
+    if (command.submit && !canSubmitFromChat()) return SUBMIT_UNSUPPORTED;
     setIsOpen(true);
     let tab = tabsRef.current.find((t) => t.sessionId === command.sessionId);
     if (tab && (tab.exit !== null || tab.error !== null)) {
@@ -317,10 +324,11 @@ export function TerminalProvider({
     }
     const key = tab ? tab.key : addTab(command.folder, command.title, command.sessionId);
     const queue = pending.current.get(key) ?? [];
-    queue.push({ submit: command.submit, text: command.text });
+    queue.push({ submit: command.submit, text });
     pending.current.set(key, queue);
     focusTab(key);
     flush(key);
+    return null;
   }, [addTab, closeTab, flush, focusTab]);
 
   const attachSink = useCallback((terminalId: string, sink: TerminalSink) => {
