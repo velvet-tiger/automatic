@@ -14,6 +14,7 @@ use serde::Serialize;
 use crate::agent_sessions::activity::SessionActivity;
 use crate::agent_sessions::choice::ModelChoice;
 use crate::agent_sessions::events::{Answers, EngineMessage, SessionEvent};
+use crate::agent_sessions::hold::{HeldWith, HoldReason};
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::AgentKind;
 
@@ -55,8 +56,11 @@ pub struct WorkerInfo {
     pub external_ref: Option<String>,
     /// The branch of the worktree Automatic made for it, if any.
     pub branch: Option<String>,
-    /// RFC 3339.
+    /// RFC 3339: when it was last sent a message.
     pub updated_at: String,
+    /// RFC 3339: when what a running session is doing last changed, such
+    /// as when its turn ended. `None` when it is not running.
+    pub active_since: Option<String>,
     /// The permission mode it runs in now.
     pub permission_mode: PermissionMode,
     /// For a review worker: the session whose work it reviews.
@@ -64,9 +68,26 @@ pub struct WorkerInfo {
     /// The orchestrator that put it on hold. `None` when it is not held, or
     /// the user held it.
     pub held_by: Option<String>,
+    /// Why it is on hold. `None` when it is not held, or for a hold placed
+    /// before reasons were recorded.
+    pub hold_reason: Option<HoldReason>,
+    /// What an orchestrator's hold cut off that it has not been told yet.
+    /// Kept after a release until it takes a message.
+    pub held_with: Option<HeldWith>,
 }
 
 impl WorkerInfo {
+    /// RFC 3339: its last activity, the later of the last message it was
+    /// sent and the last change in what it does. A turn that ran for an hour
+    /// after its message ends long after `updated_at`.
+    pub fn last_activity(&self) -> &str {
+        let parse = super::ledger::parse_time;
+        match self.active_since.as_deref() {
+            Some(since) if parse(since).is_some_and(|s| parse(&self.updated_at).is_none_or(|u| s > u)) => since,
+            _ => &self.updated_at,
+        }
+    }
+
     /// Whether it uses one of its orchestrator's `max_live_workers` slots:
     /// it is working, waiting on a question or approval, or waiting on a
     /// background task that will start a turn when it ends. An idle worker,
@@ -173,10 +194,15 @@ pub trait SessionControl: Send + Sync {
     fn user_is_viewing(&self, session_id: &str) -> bool;
     /// Record `event` in a running worker's transcript, for provenance.
     fn notice(&self, session_id: &str, event: SessionEvent);
-    /// End a worker if it runs and put it on hold.
-    fn hold_worker(&self, session_id: String, by: String) -> Pending<'_, ()>;
-    /// Take a worker off hold, and resume it if it can resume.
-    fn release_worker(&self, session_id: String) -> Pending<'_, ()>;
+    /// End a worker if it runs and put it on hold for orchestrator `by`,
+    /// recording `reason` and what the hold cut off on its record.
+    fn hold_worker(&self, session_id: String, by: String, reason: HoldReason) -> Pending<'_, ()>;
+    /// Take a worker off orchestrator `by`'s hold, and resume it if it can
+    /// resume. Refused, changing nothing, unless `by` still holds it for
+    /// `reason`. A failed resume leaves it held, so it can be tried again.
+    /// What the hold cut off stays on the record. Sends nothing:
+    /// [`super::tools::Toolbox::release_held`] tells it to carry on.
+    fn release_worker(&self, session_id: String, by: String, reason: Option<HoldReason>) -> Pending<'_, ()>;
     /// End a worker if it runs and archive it.
     fn archive_worker(&self, session_id: String) -> Pending<'_, ()>;
     /// What `agent` last reported about its plan's weekly use, kept across

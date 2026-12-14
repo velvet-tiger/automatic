@@ -15,6 +15,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::agent_sessions::activity::SessionActivity;
 use crate::agent_sessions::events::{Answers, EngineMessage, OrchestratorAction, PromptOrigin, SessionEvent};
+use crate::agent_sessions::hold::HoldReason;
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::registry::SessionRegistry;
 use crate::agent_sessions::session::SessionCommand;
@@ -23,6 +24,7 @@ use crate::agent_sessions::trust::TrustStore;
 use crate::orchestrators::control::{Pending, RunStart, ScopeProject, SessionControl, WorkPlace, WorkerInfo, WorkerStart};
 use crate::orchestrators::repo::Repo;
 use crate::orchestrators::work::Readiness;
+use crate::orchestrators::work_list::WorkRow;
 use crate::orchestrators::ledger::{Decision, Ledger, NoteAuthor};
 use crate::orchestrators::record::{Orchestrator, OrchestratorDraft, Policy, Preset, Scope, CUSTOM_PLAYBOOK, DISPATCHER_PLAYBOOK, MERGE_QUEUE_PLAYBOOK, REVIEWER_PLAYBOOK, TRIAGE_PLAYBOOK};
 use crate::orchestrators::tools::{one_line, shown_text};
@@ -196,9 +198,12 @@ impl SessionControl for AppControl {
                     external_ref: r.external_ref,
                     branch: r.worktree_branch,
                     updated_at: r.updated_at,
+                    active_since: live.map(|a| a.since.clone()),
                     permission_mode: r.permission_mode,
                     reviews: r.reviews,
                     held_by: r.held_by,
+                    hold_reason: r.hold_reason,
+                    held_with: r.held_with,
                     id: r.id,
                 }
             })
@@ -307,8 +312,11 @@ impl SessionControl for AppControl {
         self.hub().notice(session_id, event);
     }
 
-    fn hold_worker(&self, session_id: String, by: String) -> Pending<'_, ()> {
-        Box::pin(async move { sessions_cmd::set_on_hold(&self.sessions(), session_id, true, Some(by)).await })
+    fn hold_worker(&self, session_id: String, by: String, reason: HoldReason) -> Pending<'_, ()> {
+        Box::pin(async move {
+            let change = sessions_cmd::HoldChange::Hold { by: Some(by), reason };
+            sessions_cmd::set_on_hold(&self.sessions(), session_id, change).await
+        })
     }
 
     fn archive_worker(&self, session_id: String) -> Pending<'_, ()> {
@@ -319,16 +327,29 @@ impl SessionControl for AppControl {
         self.hub().weekly_use(agent)
     }
 
-    fn release_worker(&self, session_id: String) -> Pending<'_, ()> {
+    fn release_worker(&self, session_id: String, by: String, reason: Option<HoldReason>) -> Pending<'_, ()> {
         Box::pin(async move {
-            sessions_cmd::set_on_hold(&self.sessions(), session_id.clone(), false, None).await?;
-            let store = transcripts()?;
-            let record = store.load_record(&session_id)?;
+            let record = sessions_cmd::release_orchestrator_hold(&self.sessions(), &session_id, by.clone(), reason).await?;
             let Some(resume) = record.agent_session_id.clone() else { return Ok(()) };
-            if record.archived || self.sessions().is_running(&session_id) {
+            if record.archived {
                 return Ok(());
             }
-            sessions_cmd::launch(&self.app, &self.sessions(), record, Some(resume), vec![SessionEvent::Resumed]).await
+            let launched = sessions_cmd::launch(&self.app, &self.sessions(), record, Some(resume), vec![SessionEvent::Resumed]).await;
+            if let Err(e) = launched {
+                // A session that runs now was resumed by the user between
+                // the release and this launch ("already running"). It is
+                // theirs, so it is not held again.
+                if self.sessions().is_running(&session_id) {
+                    eprintln!("[automatic] session {} was resumed meanwhile, so it was not put back on hold: {}", session_id, e);
+                    return Err(e);
+                }
+                // Held again, so the next resume or app start tries it.
+                if let Err(held) = sessions_cmd::hold_again(&session_id, by, reason).await {
+                    eprintln!("[automatic] could not put session {} back on hold after it failed to resume: {}", session_id, held);
+                }
+                return Err(e);
+            }
+            Ok(())
         })
     }
 
@@ -494,12 +515,13 @@ fn summarise(
     };
     let mut counts = WorkerCounts::default();
     for w in workers.iter().filter(|w| w.orchestrator_id.as_deref() == Some(orchestrator.id.as_str())) {
-        match crate::orchestrators::tools::status_of(w) {
-            "working" => counts.working += 1,
-            "waiting" => counts.waiting += 1,
-            "question" => counts.question += 1,
-            "held" => counts.held += 1,
-            _ => {}
+        use crate::orchestrators::work_list::{status_of, WorkStatus};
+        match status_of(w, None) {
+            WorkStatus::Working => counts.working += 1,
+            WorkStatus::Question | WorkStatus::Approval => counts.question += 1,
+            status if status.held() => counts.held += 1,
+            WorkStatus::Ended => {}
+            _ => counts.waiting += 1,
         }
     }
     let run = runs
@@ -746,6 +768,17 @@ pub async fn orchestrator_ledger(app: AppHandle, id: String) -> Result<Ledger, S
     tauri::async_runtime::spawn_blocking(move || running.ledgers.read(&id))
         .await
         .map_err(|e| format!("could not read the ledger: {}", e))?
+}
+
+/// An orchestrator's Work list, for its Work tab: every worker it started
+/// that is not archived, with what it is doing now. The same list its
+/// rendered ledger and `orch_list_sessions` show.
+#[tauri::command]
+pub async fn orchestrator_work(app: AppHandle, id: String) -> Result<Vec<WorkRow>, String> {
+    let running = running(&app).await?;
+    tauri::async_runtime::spawn_blocking(move || running.work_list(&id))
+        .await
+        .map_err(|e| format!("could not read the work list: {}", e))?
 }
 
 /// Remove an item from an orchestrator's Needs you list, once the user has

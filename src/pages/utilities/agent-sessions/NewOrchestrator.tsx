@@ -13,6 +13,7 @@ import {
   presetDefaults,
   updateOrchestrator,
   ORCHESTRATOR_NAME_MAX,
+  STALL_MINUTES_MAX,
   type Orchestrator,
   type OrchestratorDraft,
   type OrchestratorPolicy,
@@ -206,8 +207,8 @@ export default function NewOrchestrator({
   // Every other orchestrator, which this one may be allowed to message.
   const messageOptions = orchestrators.filter((o) => o.id !== initial?.id).map((o) => ({ id: o.id, name: o.name }));
 
-  const setLimit = (key: "maxLiveWorkers" | "maxMessagesPerHour", raw: string) => {
-    const value = Math.max(1, Math.min(99, Number.parseInt(raw, 10) || 1));
+  const setLimit = (key: "maxLiveWorkers" | "maxMessagesPerHour" | "stallMinutes", raw: string, max = 99) => {
+    const value = Math.max(1, Math.min(max, Number.parseInt(raw, 10) || 1));
     setPolicy((p) => (p ? { ...p, limits: { ...p.limits, [key]: value } } : p));
   };
 
@@ -445,6 +446,12 @@ export default function NewOrchestrator({
                   value={policy.limits.maxLiveWorkers}
                   onChange={(v) => setLimit("maxLiveWorkers", v)}
                 />
+                <NumberField
+                  label="Minutes idle before a session counts as stalled"
+                  value={policy.limits.stallMinutes}
+                  max={STALL_MINUTES_MAX}
+                  onChange={(v) => setLimit("stallMinutes", v, STALL_MINUTES_MAX)}
+                />
               </div>
             </div>
           </Field>
@@ -586,14 +593,24 @@ function Toggle({ label, checked, onChange }: { label: string; checked: boolean;
   );
 }
 
-function NumberField({ label, value, onChange }: { label: string; value: number; onChange: (raw: string) => void }) {
+function NumberField({
+  label,
+  value,
+  onChange,
+  max = 99,
+}: {
+  label: string;
+  value: number;
+  onChange: (raw: string) => void;
+  max?: number;
+}) {
   return (
     <label className="flex items-center gap-2">
       <span>{label}</span>
       <input
         type="number"
         min={1}
-        max={99}
+        max={max}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         className="w-14 px-2 py-1 rounded-md bg-bg-input border border-border-strong/40 text-text-base"

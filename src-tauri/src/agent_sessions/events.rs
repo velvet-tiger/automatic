@@ -38,6 +38,9 @@ pub enum PromptOrigin {
     /// An orchestrator wrote it to a worker: its brief, or a message.
     #[serde(rename_all = "camelCase")]
     Orchestrator { name: String },
+    /// Automatic wrote it to a session the user resumed after a hold, to
+    /// tell the agent what the hold cut off.
+    Automatic,
 }
 
 /// What a message from the orchestrator engine to a run holds.
@@ -78,6 +81,9 @@ pub enum EngineEventKind {
     Answer,
     /// Another orchestrator sent a message with `orch_message`.
     OrchestratorMessage,
+    /// A worker the orchestrator started sat idle with no finished work
+    /// past its stall limit.
+    Stalled,
 }
 
 /// One event in an engine message, as the engine recorded it.
@@ -357,22 +363,69 @@ pub enum OrchestratorAction {
     Sent,
     /// It answered a question.
     Answered,
-    /// Its pause put the session on hold.
+    /// It put the session on hold with `orch_hold`. Older transcripts also
+    /// use it for a hold the orchestrator's pause placed.
     Held,
-    /// Its resume took the session off hold and resumed it.
+    /// It took the session off its own hold and resumed it. Older
+    /// transcripts also use it for the release after a pause.
     Resumed,
+    /// The user paused the orchestrator, and the pause put the session on
+    /// hold.
+    HeldByPause,
+    /// The user resumed the orchestrator, and the resume took the session
+    /// off its pause's hold.
+    ResumedAfterPause,
 }
 
 impl OrchestratorAction {
-    /// The past-tense verb, as in "Held by <name>".
-    pub fn label(self) -> &'static str {
+    /// The transcript notice for this action by orchestrator `name`, such
+    /// as "Held by <name>", or "Held: <name> paused by the user" when the
+    /// user's pause did it.
+    pub fn notice(self, name: &str) -> String {
         match self {
-            OrchestratorAction::Sent => "Sent",
-            OrchestratorAction::Answered => "Answered",
-            OrchestratorAction::Held => "Held",
-            OrchestratorAction::Resumed => "Resumed",
+            OrchestratorAction::Sent => format!("Sent by {}", name),
+            OrchestratorAction::Answered => format!("Answered by {}", name),
+            OrchestratorAction::Held => format!("Held by {}", name),
+            OrchestratorAction::Resumed => format!("Resumed by {}", name),
+            OrchestratorAction::HeldByPause => format!("Held: {} paused by the user", name),
+            OrchestratorAction::ResumedAfterPause => format!("Resumed: {} resumed by the user", name),
         }
     }
+}
+
+/// Whether `c` is in Unicode general category Cf (format), Zl (line
+/// separator) or Zp (paragraph separator), as of Unicode 16, or a variation
+/// selector. Written out
+/// because std has no category lookup.
+pub fn is_format_or_separator(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x00AD
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x2028..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+            // Variation selectors (category Mn) draw as nothing and can
+            // carry hidden bytes in a label the user clicks.
+            | 0xFE00..=0xFE0F
+            | 0xE0100..=0xE01EF
+    )
 }
 
 /// The most a permission card carries of one action. Far more than any
@@ -595,6 +648,20 @@ mod tests {
     use super::*;
     use crate::agent_sessions::usage::{ContextPart, ContextPartKind};
     use serde_json::json;
+
+    #[test]
+    fn pause_holds_say_the_user_paused_and_old_actions_still_load() {
+        let held = SessionEvent::OrchestratorActed { orchestrator: "Dispatcher".into(), action: OrchestratorAction::HeldByPause, request_id: None };
+        assert_eq!(serde_json::to_value(&held).unwrap(), json!({ "type": "orchestratorActed", "orchestrator": "Dispatcher", "action": "heldByPause" }));
+        assert_eq!(OrchestratorAction::HeldByPause.notice("Dispatcher"), "Held: Dispatcher paused by the user");
+        assert_eq!(OrchestratorAction::ResumedAfterPause.notice("Dispatcher"), "Resumed: Dispatcher resumed by the user");
+        assert_eq!(OrchestratorAction::Held.notice("Dispatcher"), "Held by Dispatcher");
+        for (old, action) in [("held", OrchestratorAction::Held), ("resumed", OrchestratorAction::Resumed), ("sent", OrchestratorAction::Sent)] {
+            let saved = json!({ "type": "orchestratorActed", "orchestrator": "D", "action": old });
+            let loaded: SessionEvent = serde_json::from_value(saved).unwrap();
+            assert_eq!(loaded, SessionEvent::OrchestratorActed { orchestrator: "D".into(), action, request_id: None });
+        }
+    }
 
     /// `src/lib/agentSessions.ts` mirrors this shape by hand.
     #[test]

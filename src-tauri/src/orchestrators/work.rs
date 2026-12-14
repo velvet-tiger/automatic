@@ -11,6 +11,7 @@
 //! state, with no model involved. [`parse_verdict`] reads a review worker's
 //! verdict line.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -195,16 +196,37 @@ pub fn stage_for(activity: Option<SessionActivity>, readiness: &Readiness, state
     Stage::Review
 }
 
-/// Reads and writes work state files. One lock covers every change.
+/// Reads and writes work state files. Each session's state has a lock of
+/// its own, held across a read, a change and the write. A step that holds
+/// one session's lock while it reads git, such as
+/// [`super::engine::Engine::refresh`], never holds up another session's.
 #[derive(Debug, Clone)]
 pub struct WorkStore {
     dir: PathBuf,
-    lock: Arc<Mutex<()>>,
+    locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
 }
 
 impl WorkStore {
     pub fn at(dir: PathBuf) -> Self {
-        Self { dir, lock: Arc::new(Mutex::new(())) }
+        Self { dir, locks: Arc::default() }
+    }
+
+    /// Run `work` under session `session_id`'s lock. The lock is dropped
+    /// from the map once no one else holds or waits for it, so the map
+    /// keeps only the sessions in use.
+    fn locked<T>(&self, session_id: &str, work: impl FnOnce() -> T) -> T {
+        let lock = Arc::clone(self.locks.lock().unwrap().entry(session_id.to_string()).or_default());
+        let result = {
+            let _held = lock.lock().unwrap();
+            work()
+        };
+        let mut locks = self.locks.lock().unwrap();
+        // The map's copy and this one: no one else can reach it without
+        // the map's lock, which is held here.
+        if Arc::strong_count(&lock) == 2 {
+            locks.remove(session_id);
+        }
+        result
     }
 
     /// `<automatic dir>/orchestrators/work`.
@@ -228,31 +250,25 @@ impl WorkStore {
 
     /// Session `session_id`'s work state. A missing file is an empty state.
     pub fn read(&self, session_id: &str) -> Result<WorkState, String> {
-        let _held = self.lock.lock().unwrap();
-        self.read_unlocked(session_id)
+        self.locked(session_id, || self.read_unlocked(session_id))
     }
 
     /// Change session `session_id`'s work state with a change that can
-    /// fail, under the lock. Nothing is saved when it fails.
+    /// fail, under its lock. Nothing is saved when it fails.
     pub fn try_update<T>(&self, session_id: &str, change: impl FnOnce(&mut WorkState) -> Result<T, String>) -> Result<T, String> {
-        let _held = self.lock.lock().unwrap();
-        let mut state = self.read_unlocked(session_id)?;
-        let result = change(&mut state)?;
-        let text = serde_json::to_string_pretty(&state).map_err(|e| format!("Could not encode the work state: {}", e))?;
-        fs::create_dir_all(&self.dir).map_err(|e| format!("Could not create {}: {}", self.dir.display(), e))?;
-        write_atomic(&self.path(session_id)?, &text)?;
-        Ok(result)
+        self.locked(session_id, || {
+            let mut state = self.read_unlocked(session_id)?;
+            let result = change(&mut state)?;
+            let text = serde_json::to_string_pretty(&state).map_err(|e| format!("Could not encode the work state: {}", e))?;
+            fs::create_dir_all(&self.dir).map_err(|e| format!("Could not create {}: {}", self.dir.display(), e))?;
+            write_atomic(&self.path(session_id)?, &text)?;
+            Ok(result)
+        })
     }
 
     /// Change session `session_id`'s work state and save it.
     pub fn update<T>(&self, session_id: &str, change: impl FnOnce(&mut WorkState) -> T) -> Result<T, String> {
-        let _held = self.lock.lock().unwrap();
-        let mut state = self.read_unlocked(session_id)?;
-        let result = change(&mut state);
-        let text = serde_json::to_string_pretty(&state).map_err(|e| format!("Could not encode the work state: {}", e))?;
-        fs::create_dir_all(&self.dir).map_err(|e| format!("Could not create {}: {}", self.dir.display(), e))?;
-        write_atomic(&self.path(session_id)?, &text)?;
-        Ok(result)
+        self.try_update(session_id, |state| Ok(change(state)))
     }
 }
 
@@ -261,6 +277,24 @@ mod tests {
     use super::*;
 
     const S: &str = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+
+    #[test]
+    fn a_change_to_one_session_never_holds_up_another() {
+        const OTHER: &str = "7b1c0f2e-9a4d-4c3e-8f21-5d6e7a8b9c0d";
+        let dir = tempfile::tempdir().unwrap();
+        let store = WorkStore::at(dir.path().to_path_buf());
+        let other = store.clone();
+        store
+            .try_update(S, |_| {
+                // Holding S's lock, as a refresh does while it reads git.
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || tx.send(other.update(OTHER, |s| s.stage = Some(Stage::Working))).unwrap());
+                rx.recv_timeout(std::time::Duration::from_secs(5)).expect("another session's change waited for this lock")
+            })
+            .unwrap();
+        assert_eq!(store.read(OTHER).unwrap().stage, Some(Stage::Working));
+        assert!(store.locks.lock().unwrap().is_empty(), "no lock is kept for a session no one uses");
+    }
 
     fn ready(head: &str) -> Readiness {
         Readiness::Ready { head: head.into() }

@@ -101,12 +101,14 @@ describe("messages from the orchestrator engine and orchestrators", () => {
       { type: "userPrompt", text: "## New events\n", origin: { kind: "engine", message } },
       { type: "userPrompt", text: "old", origin: { kind: "engine" } },
       { type: "userPrompt", text: "Fix the build", origin: { kind: "orchestrator", name: "Dispatcher" } },
+      { type: "userPrompt", text: "You were held and resumed.", origin: { kind: "automatic" } },
       { type: "userPrompt", text: "Status?" },
     ]);
     expect(view.entries).toEqual([
       { kind: "engine", text: "## New events\n", message },
       { kind: "engine", text: "old", message: null },
       { kind: "orchestrator", text: "Fix the build", name: "Dispatcher" },
+      { kind: "orchestrator", text: "You were held and resumed.", name: "Automatic" },
       { kind: "user", text: "Status?", attachments: [] },
     ]);
     expect(hasConversation(replay([{ type: "userPrompt", text: "go", origin: { kind: "engine" } }]))).toBe(true);
@@ -122,6 +124,7 @@ describe("messages from the orchestrator engine and orchestrators", () => {
         { kind: "ended", sessionId: "w4" },
         { kind: "enteredReview", sessionId: "w5" },
         { kind: "enteredMergeQueue", sessionId: "w6" },
+        { kind: "stalled", sessionId: "w7" },
         { kind: "schedule" },
         { kind: "userMessage", userText: "Use main" },
       ] as const
@@ -133,6 +136,7 @@ describe("messages from the orchestrator engine and orchestrators", () => {
       "Task w4 ended",
       "The work of Task w5 is ready for review",
       "The work of Task w6 is ready to merge",
+      "Task w7 has stalled",
       "The schedule came round",
       null,
     ]);
@@ -356,18 +360,22 @@ describe("applyEvent", () => {
     ]);
   });
 
-  it("says which orchestrator sent a message or answered a question", () => {
+  it("says which orchestrator acted, and when the user's pause or resume held or released the session", () => {
     const view = replay([
       { type: "orchestratorActed", orchestrator: "Question helper", action: "answered", requestId: "r1" },
       { type: "orchestratorActed", orchestrator: "Question helper", action: "sent" },
       { type: "orchestratorActed", orchestrator: "Question helper", action: "held" },
       { type: "orchestratorActed", orchestrator: "Question helper", action: "resumed" },
+      { type: "orchestratorActed", orchestrator: "Question helper", action: "heldByPause" },
+      { type: "orchestratorActed", orchestrator: "Question helper", action: "resumedAfterPause" },
     ]);
     expect(view.entries.map((e) => (e.kind === "notice" ? e.text : e.kind))).toEqual([
       "Answered by Question helper",
       "Sent by Question helper",
       "Held by Question helper",
       "Resumed by Question helper",
+      "Held: Question helper paused by the user",
+      "Resumed: Question helper resumed by the user",
     ]);
   });
 

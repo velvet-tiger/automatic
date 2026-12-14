@@ -495,3 +495,262 @@ fn a_rebase_that_changes_the_work_drops_its_approval() {
     assert_ne!(git(&next_wt, &["rev-parse", "HEAD"]), head, "the next item was rebased");
     assert!(engine.work.read(REVIEWER).unwrap().review.is_none(), "its change looks different now, so it needs a new review");
 }
+
+fn at(text: &str) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::parse_from_rfc3339(text).unwrap().with_timezone(&chrono::Utc)
+}
+
+/// A worker of [`ORCH`] whose turn ended at 10:00, with nothing committed.
+fn idle_since_ten(id: &str) -> WorkerInfo {
+    WorkerInfo {
+        updated_at: "2026-12-12T09:00:00Z".into(),
+        active_since: Some("2026-12-12T10:00:00Z".into()),
+        ..my_worker(id, "p")
+    }
+}
+
+fn stalled_ids(engine: &Engine, f: &Fixture, now: &str) -> Vec<String> {
+    let o = f.records.load(ORCH).unwrap();
+    let workers = f.control.workers.lock().unwrap().clone();
+    engine.new_stalls(&o, &workers, at(now)).unwrap().into_iter().map(|r| r.session_id).collect()
+}
+
+#[test]
+fn an_idle_worker_with_nothing_finished_stalls_once_per_activity_time() {
+    let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+    f.control.workers.lock().unwrap().push(idle_since_ten(AUTHOR));
+    f.control.places.lock().unwrap().insert(AUTHOR.into(), fake_place(Readiness::NotReady));
+    let (engine, heard) = engine_heard(&f);
+    assert!(stalled_ids(&engine, &f, "2026-12-12T10:29:00Z").is_empty(), "29 minutes is not a stall yet");
+    assert_eq!(stalled_ids(&engine, &f, "2026-12-12T10:30:00Z"), vec![AUTHOR.to_string()]);
+    let ledger = f.ledgers.read(ORCH).unwrap();
+    assert!(ledger.stall_seen(AUTHOR, "2026-12-12T10:00:00Z"), "keyed by the last activity, not the last message");
+    assert_eq!(heard.lock().unwrap().as_slice(), [ORCH.to_string()]);
+    assert!(stalled_ids(&engine, &f, "2026-12-12T12:00:00Z").is_empty(), "one wake per stall");
+
+    // It worked again and went quiet: a new stall.
+    f.control.workers.lock().unwrap()[0].active_since = Some("2026-12-12T11:00:00Z".into());
+    assert_eq!(stalled_ids(&engine, &f, "2026-12-12T11:31:00Z"), vec![AUTHOR.to_string()]);
+}
+
+#[test]
+fn busy_finished_or_held_workers_do_not_stall() {
+    let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+    let mut stall_limit = f.records.load(ORCH).unwrap();
+    stall_limit.policy.limits.stall_minutes = 5;
+    f.records.save(&stall_limit).unwrap();
+    let busy = |id: &str, activity: SessionActivity| WorkerInfo { activity: Some(activity), ..idle_since_ten(id) };
+    let ids = ["a", "b", "c", "d", "e", "f"];
+    let workers = vec![
+        busy(ids[0], SessionActivity::Working),
+        busy(ids[1], SessionActivity::Question),
+        WorkerInfo { background_tasks: 1, ..idle_since_ten(ids[2]) },
+        WorkerInfo { on_hold: true, running: false, activity: None, ..idle_since_ten(ids[3]) },
+        // Committed work, or work already merged.
+        idle_since_ten(ids[4]),
+        idle_since_ten(ids[5]),
+    ];
+    *f.control.workers.lock().unwrap() = workers;
+    let mut places = f.control.places.lock().unwrap();
+    for id in &ids[..4] {
+        places.insert(id.to_string(), fake_place(Readiness::NotReady));
+    }
+    places.insert(ids[4].into(), fake_place(Readiness::Ready { head: "h1".into() }));
+    places.insert(ids[5].into(), fake_place(Readiness::Merged));
+    drop(places);
+    let engine = engine(&f);
+    assert!(stalled_ids(&engine, &f, "2026-12-12T11:00:00Z").is_empty());
+    assert!(f.ledgers.read(ORCH).unwrap().stalls.is_empty(), "nothing remembered when nothing stalled");
+}
+
+#[test]
+fn a_review_stalls_only_while_its_verdict_is_awaited() {
+    let (f, engine) = review_fixture();
+    for w in f.control.workers.lock().unwrap().iter_mut() {
+        w.updated_at = "2026-12-12T09:00:00Z".into();
+    }
+    // The author's work waits for the review, so only the review can stall.
+    assert_eq!(stalled_ids(&engine, &f, "2026-12-12T10:00:00Z"), vec![REVIEWER.to_string()]);
+
+    let (f, engine) = review_fixture();
+    for w in f.control.workers.lock().unwrap().iter_mut() {
+        w.updated_at = "2026-12-12T09:00:00Z".into();
+    }
+    engine.work.update(AUTHOR, |s| s.pending_review = None).unwrap();
+    assert!(stalled_ids(&engine, &f, "2026-12-12T10:00:00Z").is_empty(), "a review that gave its verdict is finished");
+}
+
+#[test]
+fn a_reviews_stage_follows_what_it_does_and_moves_nothing() {
+    let (f, engine) = review_fixture();
+    let set = |change: &dyn Fn(&mut WorkerInfo)| {
+        let mut workers = f.control.workers.lock().unwrap();
+        change(workers.iter_mut().find(|w| w.id == REVIEWER).unwrap());
+    };
+    let stage_after = |engine: &Engine| {
+        let mut outcome = Outcome::default();
+        engine.refresh(REVIEWER, &mut outcome).unwrap();
+        assert!(outcome.moves.is_empty(), "a review's own stage moves no work");
+        engine.work.read(REVIEWER).unwrap().stage
+    };
+    set(&|w| w.activity = Some(SessionActivity::Working));
+    assert_eq!(stage_after(&engine), Some(Stage::Working));
+    set(&|w| w.activity = Some(SessionActivity::NeedsApproval));
+    assert_eq!(stage_after(&engine), Some(Stage::Question));
+    set(&|w| w.activity = Some(SessionActivity::Waiting));
+    assert_eq!(stage_after(&engine), Some(Stage::Waiting));
+    set(&|w| {
+        w.on_hold = true;
+        w.running = false;
+        w.activity = None;
+    });
+    assert_eq!(stage_after(&engine), Some(Stage::Waiting), "a held review still waits");
+    set(&|w| w.archived = true);
+    assert_eq!(stage_after(&engine), Some(Stage::Ended));
+}
+
+#[test]
+fn an_archived_worker_is_done_once_merged_and_ended_otherwise() {
+    let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+    let archived = |id: &str| WorkerInfo { archived: true, running: false, activity: None, ..my_worker(id, "p") };
+    f.control.workers.lock().unwrap().extend([archived(AUTHOR), archived(REVIEWER)]);
+    let engine = engine(&f);
+    let merged = Merged { into: "main".into(), commit: "c".into(), head: "h".into(), at: "t".into() };
+    engine.work.update(AUTHOR, |s| s.merged = Some(merged)).unwrap();
+    let mut outcome = Outcome::default();
+    engine.refresh(AUTHOR, &mut outcome).unwrap();
+    engine.refresh(REVIEWER, &mut outcome).unwrap();
+    assert_eq!(engine.work.read(AUTHOR).unwrap().stage, Some(Stage::Done));
+    assert_eq!(engine.work.read(REVIEWER).unwrap().stage, Some(Stage::Ended), "archived without a merge");
+}
+
+#[test]
+fn the_users_own_sessions_get_no_work_state() {
+    let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+    f.control.workers.lock().unwrap().push(worker(AUTHOR, "p"));
+    let engine = engine(&f);
+    let mut outcome = Outcome::default();
+    engine.refresh(AUTHOR, &mut outcome).unwrap();
+    assert!(outcome.moves.is_empty());
+    assert!(!f._dir.path().join("work").join(format!("{}.json", AUTHOR)).exists(), "no file for the user's session");
+}
+
+#[test]
+fn a_refresh_reads_git_before_it_takes_the_work_state_lock() {
+    let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+    f.control.workers.lock().unwrap().push(my_worker(AUTHOR, "p"));
+    f.control.places.lock().unwrap().insert(AUTHOR.into(), fake_place(Readiness::NotReady));
+    let gate = crate::orchestrators::tools::tests::PlaceGate::default();
+    *f.control.place_gate.lock().unwrap() = Some(gate.clone());
+    let engine = Arc::new(engine(&f));
+    let refreshing = {
+        let engine = Arc::clone(&engine);
+        std::thread::spawn(move || engine.refresh(AUTHOR, &mut Outcome::default()))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    // The refresh waits on git now. A review start's write to the same
+    // session's state must not wait for it.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let writer = Arc::clone(&engine);
+    std::thread::spawn(move || tx.send(writer.expect_review(AUTHOR, REVIEWER, "h1")).unwrap());
+    let written = rx.recv_timeout(std::time::Duration::from_secs(2));
+    gate.open();
+    written.expect("the write waited on git").unwrap();
+    refreshing.join().unwrap().unwrap();
+    assert_eq!(engine.work.read(AUTHOR).unwrap().stage, Some(Stage::Waiting));
+}
+
+#[test]
+fn a_worker_whose_cli_ended_with_nothing_committed_stalls() {
+    let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+    let ended = WorkerInfo { running: false, activity: None, active_since: None, updated_at: "2026-12-12T10:00:00Z".into(), ..my_worker(AUTHOR, "p") };
+    f.control.workers.lock().unwrap().push(ended);
+    f.control.places.lock().unwrap().insert(AUTHOR.into(), fake_place(Readiness::NotReady));
+    let engine = engine(&f);
+    assert_eq!(stalled_ids(&engine, &f, "2026-12-12T10:30:00Z"), vec![AUTHOR.to_string()]);
+    let rendered = crate::orchestrators::work_list::render(
+        &f.records.load(ORCH).unwrap(),
+        &f.ledgers.read(ORCH).unwrap(),
+        &f.control.workers.lock().unwrap(),
+        &Default::default(),
+        |_: &str| None,
+        "2026-12-12T10:30:00Z",
+    );
+    assert!(rendered.contains("(ended with no finished work since 2026-12-12T10:00:00Z)"), "{}", rendered);
+    assert!(stalled_ids(&engine, &f, "2026-12-12T11:00:00Z").is_empty(), "once per stall");
+}
+
+#[test]
+fn an_unreadable_work_place_counts_as_unfinished_and_a_finished_worker_is_read_once() {
+    let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+    // No work place for the author: git cannot be read.
+    f.control.workers.lock().unwrap().extend([idle_since_ten(AUTHOR), idle_since_ten(REVIEWER)]);
+    f.control.places.lock().unwrap().insert(REVIEWER.into(), fake_place(Readiness::Ready { head: "h1".into() }));
+    let engine = engine(&f);
+    assert_eq!(stalled_ids(&engine, &f, "2026-12-12T10:30:00Z"), vec![AUTHOR.to_string()]);
+    // The finished worker is not read again: with its work place gone it
+    // would count as unfinished, and it does not stall.
+    f.control.places.lock().unwrap().clear();
+    assert!(stalled_ids(&engine, &f, "2026-12-12T10:31:00Z").is_empty());
+}
+
+#[test]
+fn a_pause_that_began_during_a_merge_or_check_call_stops_it_before_it_changes_anything() {
+    if git_missing() {
+        return;
+    }
+    let (f, engine, _tmp, main, _wt) = queue_with_repo();
+    // The call read its record unpaused; the user paused since.
+    let caller = f.records.load(ORCH).unwrap();
+    f.records.update(ORCH, |o| o.pause_at("2026-12-12T12:00:00Z")).unwrap();
+    let before = git(&main, &["rev-parse", "HEAD"]);
+    let (result, _) = engine.merge(&caller, &the_worker(&f, AUTHOR));
+    let paused = "Refused: orchestrator paused by the user since 2026-12-12T12:00:00Z. Nothing was done.";
+    assert_eq!(result.unwrap_err(), Refused::Other(paused.into()));
+    assert_eq!(git(&main, &["rev-parse", "HEAD"]), before, "nothing was merged");
+
+    engine.work.update(AUTHOR, |s| s.checks = None).unwrap();
+    assert_eq!(engine.run_checks(&caller, &the_worker(&f, AUTHOR)).unwrap_err(), paused);
+    assert!(engine.work.read(AUTHOR).unwrap().checks.is_none(), "no check ran");
+    // A run the user approved goes ahead.
+    assert!(matches!(engine.run_checks_for_user(&caller, &the_worker(&f, AUTHOR)).unwrap(), Checked::Recorded(..)));
+}
+
+#[test]
+fn a_git_change_with_no_worker_activity_is_read_again_under_the_lock() {
+    let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::MergeQueue);
+    f.control.workers.lock().unwrap().push(my_worker(AUTHOR, "p"));
+    f.control.places.lock().unwrap().insert(AUTHOR.into(), fake_place(Readiness::Ready { head: "h1".into() }));
+    let engine = Arc::new(engine(&f));
+    engine
+        .work
+        .update(AUTHOR, |s| {
+            s.review = Some(approved("h1"));
+            s.checks = Some(passed("h1"));
+        })
+        .unwrap();
+    let gate = crate::orchestrators::tools::tests::PlaceGate::default();
+    *f.control.place_gate.lock().unwrap() = Some(gate.clone());
+    let refreshing = {
+        let engine = Arc::clone(&engine);
+        std::thread::spawn(move || {
+            let mut outcome = Outcome::default();
+            engine.refresh(AUTHOR, &mut outcome).map(|()| outcome)
+        })
+    };
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    // The early read saw h1. A queue rebase moves the branch to h2 and
+    // carries the review and checks to it, with no worker activity.
+    f.control.places.lock().unwrap().insert(AUTHOR.into(), fake_place(Readiness::Ready { head: "h2".into() }));
+    engine
+        .work
+        .update(AUTHOR, |s| {
+            s.review = Some(approved("h2"));
+            s.checks = Some(passed("h2"));
+        })
+        .unwrap();
+    gate.open();
+    let outcome = refreshing.join().unwrap().unwrap();
+    assert_eq!(engine.work.read(AUTHOR).unwrap().stage, Some(Stage::MergeQueue), "the stale h1 would read as needing a review");
+    assert_eq!(outcome.moves.iter().map(|m| m.stage).collect::<Vec<_>>(), vec![Stage::MergeQueue]);
+}

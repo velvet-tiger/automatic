@@ -5,10 +5,10 @@
  * error states.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
-import OrchestratorView, { IdleRun, OrchestratorTabs } from "./OrchestratorView";
-import type { Ledger, OrchestratorSummary } from "../../../lib/orchestrators";
+import OrchestratorView, { IdleRun, OrchestratorTabs, WORK_POLL_MS } from "./OrchestratorView";
+import type { Ledger, OrchestratorSummary, WorkRow } from "../../../lib/orchestrators";
 
 const openSession = vi.fn();
 let orchestrators: OrchestratorSummary[] = [];
@@ -56,6 +56,11 @@ const ledger: Ledger = {
   notes: { db: { text: "Postgres everywhere", at: "2026-12-12T10:00:00Z", by: "orchestrator" } },
 };
 
+const work: WorkRow[] = [
+  { sessionId: "s1", project: "key-app", externalRef: "VEL-1", title: "Fix the build", status: "question", since: "2026-12-12T10:00:00Z", reviews: null },
+  { sessionId: "s2", project: "key-app", externalRef: null, title: "Old work", status: "ended", since: "2026-12-12T09:00:00Z", reviews: null },
+];
+
 function summary(id: string, name: string): OrchestratorSummary {
   return {
     id,
@@ -67,7 +72,7 @@ function summary(id: string, name: string): OrchestratorSummary {
     model: null,
     effort: null,
     policy: {
-      limits: { maxLiveWorkers: 4, maxMessagesPerHour: 20 },
+      limits: { maxLiveWorkers: 4, maxMessagesPerHour: 20, stallMinutes: 30 },
       startSession: { allow: false, projects: [] },
       answerQuestion: { allow: true },
       sendMessage: { allow: false },
@@ -110,7 +115,7 @@ describe("OrchestratorView", () => {
   });
 
   it("shows open work first and ended work after it, and opens a session from its row", async () => {
-    mockInvoke({ orchestrator_ledger: ledger });
+    mockInvoke({ orchestrator_ledger: { ...ledger, work: [] }, orchestrator_work: work });
     render(<OrchestratorView id="o1" runPanel={() => null} />);
     await screen.findByText("A deploy needs you");
     fireEvent.click(screen.getByRole("tab", { name: /Work/ }));
@@ -122,6 +127,102 @@ describe("OrchestratorView", () => {
     expect(rows[1].textContent).toContain("Ended");
     fireEvent.click(within(panel).getByText("Fix the build"));
     expect(openSession).toHaveBeenCalledWith("s1");
+  });
+
+  it("reads the Work list again while the Work tab is open, with no ledger change", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let rows: WorkRow[] = work;
+      mockInvoke({ orchestrator_ledger: { ...ledger, work: [] }, orchestrator_work: () => Promise.resolve(rows) });
+      render(<OrchestratorView id="o1" runPanel={() => null} />);
+      await screen.findByText("A deploy needs you");
+      fireEvent.click(screen.getByRole("tab", { name: /Work/ }));
+      const panel = screen.getByRole("tabpanel", { name: /Work/ });
+      expect(within(panel).getAllByRole("row")[1].textContent).toContain("Asking");
+      rows = [{ ...work[0], status: "working" }, work[1]];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(WORK_POLL_MS);
+      });
+      await waitFor(() => expect(within(panel).getAllByRole("row")[1].textContent).toContain("Working"));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops reading the Work list when the tab closes or the view goes, and drops a late reply", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let reads = 0;
+      let answer: ((rows: WorkRow[]) => void) | null = null;
+      mockInvoke({
+        orchestrator_ledger: { ...ledger, work: [] },
+        orchestrator_work: () => {
+          reads += 1;
+          // The first read, with the ledger, answers at once; later ones wait.
+          if (reads === 1) return Promise.resolve(work);
+          return new Promise<WorkRow[]>((resolve) => {
+            answer = resolve;
+          });
+        },
+      });
+      const view = render(<OrchestratorView id="o1" runPanel={() => null} />);
+      await screen.findByText("A deploy needs you");
+      fireEvent.click(screen.getByRole("tab", { name: /Work/ }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(WORK_POLL_MS);
+      });
+      expect(reads).toBe(2);
+      // No second read starts while the first is in flight.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(WORK_POLL_MS * 3);
+      });
+      expect(reads).toBe(2);
+
+      // The tab closes before the reply: the reply is dropped and no read follows.
+      fireEvent.click(screen.getByRole("tab", { name: /Conversation/ }));
+      await act(async () => {
+        answer?.([{ ...work[0], title: "A stale row" }]);
+        await vi.advanceTimersByTimeAsync(WORK_POLL_MS * 2);
+      });
+      expect(reads).toBe(2);
+      fireEvent.click(screen.getByRole("tab", { name: /Work/ }));
+      expect(screen.queryByText("A stale row")).toBeNull();
+
+      // Gone from the page: no more reads.
+      view.unmount();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(WORK_POLL_MS * 2);
+      });
+      expect(reads).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows a failed Work list read in the tab and clears it once a read succeeds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let fail = false;
+      mockInvoke({
+        orchestrator_ledger: { ...ledger, work: [] },
+        orchestrator_work: () => (fail ? Promise.reject(new Error("denied")) : Promise.resolve(work)),
+      });
+      render(<OrchestratorView id="o1" runPanel={() => null} />);
+      await screen.findByText("A deploy needs you");
+      fireEvent.click(screen.getByRole("tab", { name: /Work/ }));
+      fail = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(WORK_POLL_MS);
+      });
+      expect((await screen.findByRole("alert")).textContent).toBe("Could not read the work list: Error: denied");
+      fail = false;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(WORK_POLL_MS);
+      });
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows loading and errors in the ledger tabs", async () => {
@@ -157,6 +258,50 @@ describe("OrchestratorView", () => {
   });
 });
 
+describe("OrchestratorView pause and resume", () => {
+  it("says in the header that the user paused it, and since when", async () => {
+    orchestrators = [{ ...summary("o1", "Dispatcher"), paused: true, pausedAt: "2026-12-14T09:05:00Z" }];
+    mockInvoke({ orchestrator_ledger: ledger });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    const when = new Date("2026-12-14T09:05:00Z").toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    expect(screen.getByText(`App · Paused by you since ${when}`)).toBeTruthy();
+    await screen.findByText("A deploy needs you");
+  });
+
+  it("disables Pause while the pause is in flight, so Resume cannot be clicked before it ends", async () => {
+    let finish: (value: unknown) => void = () => {};
+    const pause = vi.fn(() => new Promise((resolve) => (finish = resolve)));
+    const resume = vi.fn();
+    mockInvoke({ orchestrator_ledger: ledger, orchestrator_pause: pause, orchestrator_resume: resume });
+    const { rerender } = render(<OrchestratorView id="o1" runPanel={() => null} />);
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    const pausing = screen.getByRole("button", { name: "Pausing…" }) as HTMLButtonElement;
+    expect(pausing.disabled).toBe(true);
+    // The record turns paused before the call ends; the button still waits.
+    orchestrators = [{ ...summary("o1", "Dispatcher"), paused: true }, summary("o2", "Merge queue")];
+    rerender(<OrchestratorView id="o1" runPanel={() => null} />);
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Pausing…" }));
+    expect(resume).not.toHaveBeenCalled();
+
+    finish(summary("o1", "Dispatcher"));
+    const again = await screen.findByRole("button", { name: "Resume" });
+    expect((again as HTMLButtonElement).disabled).toBe(false);
+    expect(pause).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows Resuming… while a resume is in flight", async () => {
+    let finish: (value: unknown) => void = () => {};
+    orchestrators = [{ ...summary("o1", "Dispatcher"), paused: true }];
+    mockInvoke({ orchestrator_ledger: ledger, orchestrator_resume: () => new Promise((resolve) => (finish = resolve)) });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    expect((screen.getByRole("button", { name: "Resuming…" }) as HTMLButtonElement).disabled).toBe(true);
+    finish(summary("o1", "Dispatcher"));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Resuming…" })).toBeNull());
+  });
+});
+
 describe("OrchestratorView conversation", () => {
   it("keeps the run's chat and its draft while another tab is open", async () => {
     mockInvoke({ orchestrator_ledger: ledger });
@@ -172,7 +317,7 @@ describe("OrchestratorView conversation", () => {
 
 describe("OrchestratorTabs", () => {
   it("counts what needs the user as the session list does, live work, notes and non-routine activity", () => {
-    render(<OrchestratorTabs tab="conversation" onChange={vi.fn()} ledger={ledger} needsYou={2} />);
+    render(<OrchestratorTabs tab="conversation" onChange={vi.fn()} ledger={ledger} work={work} needsYou={2} />);
     const conversation = screen.getByRole("tab", { name: "Conversation 2" });
     expect(conversation.querySelector(".text-warning")).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Work 1" })).toBeTruthy();
@@ -181,16 +326,16 @@ describe("OrchestratorTabs", () => {
   });
 
   it("shows no ledger counts while the ledger loads, and no warning with nothing waiting", () => {
-    const { rerender } = render(<OrchestratorTabs tab="conversation" onChange={vi.fn()} ledger={null} needsYou={1} />);
+    const { rerender } = render(<OrchestratorTabs tab="conversation" onChange={vi.fn()} ledger={null} work={[]} needsYou={1} />);
     expect(screen.getByRole("tab", { name: "Conversation 1" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Work" })).toBeTruthy();
-    rerender(<OrchestratorTabs tab="conversation" onChange={vi.fn()} ledger={ledger} needsYou={0} />);
+    rerender(<OrchestratorTabs tab="conversation" onChange={vi.fn()} ledger={ledger} work={work} needsYou={0} />);
     expect(screen.getByRole("tab", { name: "Conversation 0" }).querySelector(".text-warning")).toBeNull();
   });
 
   it("changes tab on click, with the arrow keys, Home and End", () => {
     const onChange = vi.fn();
-    render(<OrchestratorTabs tab="work" onChange={onChange} ledger={ledger} needsYou={0} />);
+    render(<OrchestratorTabs tab="work" onChange={onChange} ledger={ledger} work={work} needsYou={0} />);
     expect(screen.getByRole("tablist")).toBeTruthy();
     expect(screen.getByRole("tab", { name: /Work/ }).getAttribute("aria-selected")).toBe("true");
     fireEvent.click(screen.getByRole("tab", { name: /Activity/ }));

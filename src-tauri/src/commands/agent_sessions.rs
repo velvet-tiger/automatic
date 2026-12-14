@@ -14,8 +14,9 @@ use crate::agent_sessions::attachments::{self, OfferedFiles};
 use crate::agent_sessions::choice::{self, ModelChoice, ModelOption};
 use crate::agent_sessions::defaults;
 use crate::agent_sessions::activity::{Attention, SessionActivity};
-use crate::agent_sessions::events::{Answers, SessionEvent};
+use crate::agent_sessions::events::{Answers, PromptOrigin, SessionEvent};
 use crate::agent_sessions::handover::{handover_text, HANDOVER_LIMIT};
+use crate::agent_sessions::hold::{self, HeldWith, HoldReason};
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::model_list;
 use crate::agent_sessions::next_step::{self, NextStep, NextStepState};
@@ -364,7 +365,26 @@ pub async fn agent_session_resume(
         .ok_or("This session ended before the agent started, so there is nothing to resume")?;
     let mut notices = vec![SessionEvent::Resumed];
     notices.extend(restore_removed_worktree(&record).await?);
-    launch(&app, &sessions, record, Some(resume), notices).await
+    let cut_off = record.held_with.clone();
+    launch(&app, &sessions, record, Some(resume), notices).await?;
+    if let Some(text) = cut_off.as_ref().and_then(hold::continue_prompt) {
+        continue_after_hold(&app, &sessions, &session_id, text).await;
+    }
+    Ok(())
+}
+
+/// Tell session `session_id`, which the user just resumed, what an
+/// orchestrator's hold or a pause cut off, as a message from Automatic.
+/// The resume stands either way, so a message that does not arrive is
+/// noted in the transcript instead of failing it.
+async fn continue_after_hold(app: &AppHandle, sessions: &SessionRegistry, session_id: &str, text: String) {
+    let (reply, taken) = tokio::sync::oneshot::channel();
+    let command = SessionCommand::Prompt { text, attachments: Vec::new(), reply: Some(reply), origin: Some(PromptOrigin::Automatic) };
+    if let Err(e) = send_prompt(sessions, session_id, command, taken, &[]).await {
+        eprintln!("[automatic] could not tell session {} to carry on after its hold: {}", session_id, e);
+        let message = format!("Automatic could not tell the session to carry on after its hold: {}", e);
+        app.state::<Hub>().notice(session_id, SessionEvent::Error { message });
+    }
 }
 
 /// Make `record`'s worktree again if Automatic made it for the session and
@@ -814,14 +834,18 @@ async fn stop_before_change(sessions: &SessionRegistry, session_id: &str) -> Res
 /// Hide a saved session from the list, or show it again. Its transcript is
 /// kept either way. Archiving ends a running session first. Unarchiving a
 /// running one is refused: the live session writes its own copy of the
-/// record back, which would undo the change.
+/// record back, which would undo the change. An orchestrator's worker then
+/// has its work stage worked out again.
 #[tauri::command]
 pub async fn agent_session_set_archived(
     sessions: State<'_, SessionRegistry>,
+    hub: State<'_, Hub>,
     session_id: String,
     archived: bool,
 ) -> Result<(), String> {
-    set_archived(&sessions, &session_id, archived).await
+    set_archived(&sessions, &session_id, archived).await?;
+    hub.refresh_work(&session_id);
+    Ok(())
 }
 
 /// The archive change behind [`agent_session_set_archived`]. Stops a running
@@ -879,6 +903,20 @@ async fn change_saved_record(
     Ok(())
 }
 
+/// [`change_saved_record`], for a change that may not apply: `change`
+/// returns `None` to leave the record as it is. Returns the saved record,
+/// or `None` when nothing changed.
+async fn update_saved_record(
+    session_id: &str,
+    change: impl FnOnce(SessionRecord) -> Option<SessionRecord> + Send + 'static,
+) -> Result<Option<SessionRecord>, String> {
+    let store = TranscriptStore::default_location()?;
+    let session_id = session_id.to_string();
+    tauri::async_runtime::spawn_blocking(move || store.update_record(&session_id, change))
+        .await
+        .map_err(|e| format!("could not change the session: {}", e))?
+}
+
 /// Load a saved session's record off the async thread.
 async fn load_saved_record(session_id: &str) -> Result<SessionRecord, String> {
     let store = TranscriptStore::default_location()?;
@@ -892,33 +930,109 @@ async fn load_saved_record(session_id: &str) -> Result<SessionRecord, String> {
 /// session first, as archiving does, so the live session cannot write its
 /// copy of the record back over the change. Taking a running session off
 /// hold is refused for the same reason. A message or a Resume also takes a
-/// session off hold, in the transcript code.
+/// session off hold, in the transcript code. An orchestrator's worker then
+/// has its work stage worked out again.
 #[tauri::command]
 pub async fn agent_session_set_on_hold(
     sessions: State<'_, SessionRegistry>,
+    hub: State<'_, Hub>,
     session_id: String,
     on_hold: bool,
 ) -> Result<(), String> {
-    set_on_hold(&sessions, session_id, on_hold, None).await
+    let change = if on_hold { HoldChange::Hold { by: None, reason: HoldReason::User } } else { HoldChange::Release };
+    set_on_hold(&sessions, session_id.clone(), change).await?;
+    hub.refresh_work(&session_id);
+    Ok(())
+}
+
+/// A change [`set_on_hold`] makes.
+pub(crate) enum HoldChange {
+    /// Put the session on hold. `by` is the orchestrator placing the hold,
+    /// or `None` for the user.
+    Hold { by: Option<String>, reason: HoldReason },
+    /// The user takes it off hold.
+    Release,
 }
 
 /// Put a session on hold or take it off hold. See
-/// [`agent_session_set_on_hold`]. `by` is the orchestrator placing the
-/// hold, or `None` for the user.
-pub(crate) async fn set_on_hold(sessions: &SessionRegistry, session_id: String, on_hold: bool, by: Option<String>) -> Result<(), String> {
-    if on_hold {
-        stop_before_change(sessions, &session_id).await?;
-    } else if sessions.is_running(&session_id) {
+/// [`agent_session_set_on_hold`]. An orchestrator's hold first records
+/// what the session was doing, which ending it cuts off, and is refused
+/// when the session is held already, so it never takes over the user's
+/// hold. The user's release keeps what an orchestrator's hold cut off, so
+/// the agent is told when the session next resumes.
+pub(crate) async fn set_on_hold(sessions: &SessionRegistry, session_id: String, change: HoldChange) -> Result<(), String> {
+    match change {
+        HoldChange::Hold { by, reason } => {
+            // The user's own hold is theirs to pick up: nothing is sent.
+            let cut_off = match by {
+                Some(_) => Some(held_with(sessions, &session_id).await),
+                None => None,
+            };
+            stop_before_change(sessions, &session_id).await?;
+            match update_saved_record(&session_id, move |record| record.held(by, reason, cut_off)).await? {
+                Some(_) => Ok(()),
+                None => Err("The session was put on hold by someone else meanwhile, so it was left as it is.".into()),
+            }
+        }
+        HoldChange::Release if sessions.is_running(&session_id) => Err("End the session before you take it off hold".into()),
+        HoldChange::Release => change_saved_record(&session_id, |record| record.released()).await,
+    }
+}
+
+/// Take session `session_id` off orchestrator `by`'s hold, only while
+/// `by` still holds it for `reason`, and return the released record. Only
+/// for a session that is not running. Refused when the hold changed since,
+/// so a hold the user placed meanwhile stays.
+pub(crate) async fn release_orchestrator_hold(
+    sessions: &SessionRegistry,
+    session_id: &str,
+    by: String,
+    reason: Option<HoldReason>,
+) -> Result<SessionRecord, String> {
+    if sessions.is_running(session_id) {
         return Err("End the session before you take it off hold".into());
     }
-    change_saved_record(&session_id, move |record| {
-        // A held session must not start again at the next app start, so it
-        // is not left live.
-        let live = record.live && !on_hold;
-        let held_by = if on_hold { by.clone() } else { None };
-        SessionRecord { on_hold, live, held_by, ..record }
+    update_saved_record(session_id, move |record| record.released_by(&by, reason))
+        .await?
+        .ok_or_else(|| "The session's hold changed meanwhile, so it was left as it is.".to_string())
+}
+
+/// Put session `session_id` back on orchestrator `by`'s hold for `reason`
+/// after a release whose relaunch failed, so the next resume or app start
+/// tries again. Left alone if someone held it since, or if its record is
+/// live: the user resumed it meanwhile, and a running session must never
+/// be marked held.
+pub(crate) async fn hold_again(session_id: &str, by: String, reason: Option<HoldReason>) -> Result<(), String> {
+    update_saved_record(session_id, move |record| {
+        (!record.on_hold && !record.live)
+            .then_some(SessionRecord { on_hold: true, live: false, held_by: Some(by), hold_reason: reason, ..record })
     })
     .await
+    .map(|_| ())
+}
+
+/// What holding session `session_id` now would cut off, from its live
+/// activity and its transcript. A transcript that cannot be read is
+/// logged and its open requests left out: the hold still has to happen,
+/// and the turn and background tasks are still known.
+async fn held_with(sessions: &SessionRegistry, session_id: &str) -> HeldWith {
+    let live = sessions.activities().remove(session_id);
+    let Some(live) = live else { return HeldWith::default() };
+    let id = session_id.to_string();
+    let events = tauri::async_runtime::spawn_blocking(move || {
+        TranscriptStore::default_location()?.read_events(&id).map(|saved| saved.into_iter().map(|s| s.event).collect::<Vec<_>>())
+    })
+    .await
+    .map_err(|e| format!("could not read the transcript: {}", e))
+    .and_then(|read| read);
+    let events = match events {
+        Ok(events) => events,
+        Err(e) => {
+            eprintln!("[automatic] could not read what session {} was doing before its hold: {}", session_id, e);
+            Vec::new()
+        }
+    };
+    hold::held_with(Some(live.state), live.background_tasks, &events)
 }
 
 /// How long renaming waits for a running session to take the new title.
@@ -1453,6 +1567,54 @@ mod tests {
         assert!(!registry.is_running(ID));
         // A session that is not running has nothing to stop.
         stop_before_change(&registry, "7b1c0f2e-9a4d-4c3e-8f21-5d6e7a8b9c0d").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn holds_and_releases_follow_who_holds_the_session() {
+        let store = TranscriptStore::default_location().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let record = SessionRecord::new(&id, AgentKind::Claude, "proj", "/work/proj", &ModelChoice::default(), PermissionMode::Ask, "t0");
+        store.save_record(&record).unwrap();
+        let registry = SessionRegistry::default();
+        let hold = |by: Option<&str>, reason| HoldChange::Hold { by: by.map(str::to_string), reason };
+
+        // The user's own hold records nothing to tell the agent, and an
+        // orchestrator cannot take it over.
+        set_on_hold(&registry, id.clone(), hold(None, HoldReason::User)).await.unwrap();
+        let held = store.load_record(&id).unwrap();
+        assert_eq!((held.hold_reason, held.held_with), (Some(HoldReason::User), None));
+        let err = set_on_hold(&registry, id.clone(), hold(Some("orch"), HoldReason::Pause)).await.unwrap_err();
+        assert!(err.contains("someone else"), "{}", err);
+        assert!(release_orchestrator_hold(&registry, &id, "orch".into(), Some(HoldReason::User)).await.is_err());
+        set_on_hold(&registry, id.clone(), HoldChange::Release).await.unwrap();
+
+        // An orchestrator's hold is released only as that hold.
+        set_on_hold(&registry, id.clone(), hold(Some("orch"), HoldReason::Pause)).await.unwrap();
+        assert!(store.load_record(&id).unwrap().held_with.is_some());
+        assert!(release_orchestrator_hold(&registry, &id, "other".into(), Some(HoldReason::Pause)).await.is_err());
+        assert!(release_orchestrator_hold(&registry, &id, "orch".into(), Some(HoldReason::Orchestrator)).await.is_err());
+        let released = release_orchestrator_hold(&registry, &id, "orch".into(), Some(HoldReason::Pause)).await.unwrap();
+        assert!(!released.on_hold && released.held_with.is_some());
+        // A relaunch that failed puts the hold back.
+        // Not while the user has resumed it meanwhile: its record is live.
+        store.save_record(&SessionRecord { live: true, ..released.clone() }).unwrap();
+        hold_again(&id, "orch".into(), Some(HoldReason::Pause)).await.unwrap();
+        let resumed = store.load_record(&id).unwrap();
+        assert!(!resumed.on_hold && resumed.live, "a running session is never marked held");
+        store.save_record(&released).unwrap();
+        hold_again(&id, "orch".into(), Some(HoldReason::Pause)).await.unwrap();
+        let again = store.load_record(&id).unwrap();
+        assert!(again.on_hold && again.held_by.as_deref() == Some("orch") && again.hold_reason == Some(HoldReason::Pause));
+
+        // The user's release keeps what the orchestrator's hold cut off, so
+        // their next resume tells the agent.
+        let cut = HeldWith { mid_turn: true, ..HeldWith::default() };
+        store.save_record(&SessionRecord { held_with: Some(cut.clone()), ..again }).unwrap();
+        set_on_hold(&registry, id.clone(), HoldChange::Release).await.unwrap();
+        let after = store.load_record(&id).unwrap();
+        assert!(!after.on_hold);
+        assert_eq!(after.held_with, Some(cut));
+        store.delete(&id).unwrap();
     }
 
     fn claude_record() -> SessionRecord {

@@ -48,6 +48,13 @@ describe("OrchestratorActivity", () => {
     expect(screen.queryByText(/merge\.when\.checks/)).toBeNull();
   });
 
+  it("shows a refusal's message, such as the sessions holding the slots", () => {
+    const outcome = "refused by limits.max_live_workers: Its sessions hold 4/4 slots: fc80a149 [VEL-674] working. Idle sessions hold none.";
+    render_([{ at: "2026-12-13T04:00:00Z", tool: "orch_start_session", target: "key-app", reason: "Start VEL-675", outcome }]);
+    expect(screen.getByText("Refused: too many of its sessions are working")).toBeTruthy();
+    expect(screen.getByText("Its sessions hold 4/4 slots: fc80a149 [VEL-674] working. Idle sessions hold none.")).toBeTruthy();
+  });
+
   it("says what a refused action tried to do, with an icon for its kind", () => {
     render_();
     const folded = screen.getByRole("button", { expanded: false });

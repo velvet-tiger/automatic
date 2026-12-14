@@ -396,8 +396,12 @@ export function limitBarClass(limit: UsageLimit, now: Date = new Date()): string
  * `agent_sessions/events.rs`. "engine": Automatic's orchestrator engine
  * wrote it to a run, with what it holds in `message` (missing when not
  * recorded). "orchestrator": an orchestrator wrote it to a worker.
+ * "automatic": Automatic told a session the user resumed what a hold cut off.
  */
-export type PromptOrigin = { kind: "engine"; message?: EngineMessage } | { kind: "orchestrator"; name: string };
+export type PromptOrigin =
+  | { kind: "engine"; message?: EngineMessage }
+  | { kind: "orchestrator"; name: string }
+  | { kind: "automatic" };
 
 /** What kind of event an orchestrator hears. Mirrors `EngineEventKind`. */
 export type EngineEventKind =
@@ -410,7 +414,8 @@ export type EngineEventKind =
   | "enteredReview"
   | "enteredMergeQueue"
   | "answer"
-  | "orchestratorMessage";
+  | "orchestratorMessage"
+  | "stalled";
 
 /** One event in an engine message, as the engine recorded it. Mirrors `EngineEventNote`. */
 export interface EngineEventNote {
@@ -540,8 +545,13 @@ export type SessionEvent =
    * `orchestrator` is its name then. */
   | { type: "orchestratorActed"; orchestrator: string; action: OrchestratorAction; requestId?: string };
 
-/** What an orchestrator did in a session. */
-export type OrchestratorAction = "sent" | "answered" | "held" | "resumed";
+/**
+ * What an orchestrator did in a session. `held` and `resumed` are its own
+ * hold and release; `heldByPause` and `resumedAfterPause` are the user's
+ * pause and resume of the orchestrator. Older transcripts use `held` and
+ * `resumed` for both.
+ */
+export type OrchestratorAction = "sent" | "answered" | "held" | "resumed" | "heldByPause" | "resumedAfterPause";
 
 export interface SessionEventPayload {
   sessionId: string;
@@ -2355,16 +2365,21 @@ export function compactNotice(
  * The transcript lines for a removed worktree made again on resume: what
  * the worktree now holds, then one line per setup step that did not work.
  */
-/** The notice for something an orchestrator did in a session. */
+/**
+ * The notice for something an orchestrator did in a session. Mirrors
+ * `OrchestratorAction::notice` in src-tauri/src/agent_sessions/events.rs.
+ */
 export function orchestratorNotice(orchestrator: string, action: OrchestratorAction): TranscriptEntry {
-  return { kind: "notice", tone: "info", text: `${ORCHESTRATOR_ACTION_LABEL[action]} by ${orchestrator}` };
+  return { kind: "notice", tone: "info", text: ORCHESTRATOR_ACTION_TEXT[action](orchestrator) };
 }
 
-const ORCHESTRATOR_ACTION_LABEL: Record<OrchestratorAction, string> = {
-  sent: "Sent",
-  answered: "Answered",
-  held: "Held",
-  resumed: "Resumed",
+const ORCHESTRATOR_ACTION_TEXT: Record<OrchestratorAction, (name: string) => string> = {
+  sent: (name) => `Sent by ${name}`,
+  answered: (name) => `Answered by ${name}`,
+  held: (name) => `Held by ${name}`,
+  resumed: (name) => `Resumed by ${name}`,
+  heldByPause: (name) => `Held: ${name} paused by the user`,
+  resumedAfterPause: (name) => `Resumed: ${name} resumed by the user`,
 };
 
 export function worktreeRestoredNotices(branch: string, branchRecreated: boolean, warnings: string[]): TranscriptEntry[] {
@@ -2499,6 +2514,9 @@ function promptEntry(event: Extract<SessionEvent, { type: "userPrompt" }>): Tran
       return { kind: "engine", text: event.text, message: event.origin.message ?? null };
     case "orchestrator":
       return { kind: "orchestrator", text: event.text, name: event.origin.name };
+    // Shown as a card from Automatic, never as the user's own message.
+    case "automatic":
+      return { kind: "orchestrator", text: event.text, name: "Automatic" };
     case undefined:
       return { kind: "user", text: event.text, attachments: (event.attachments ?? []).map((a) => a.name) };
   }
@@ -2523,6 +2541,8 @@ export function engineEventText(event: EngineEventNote, label: (event: EngineEve
       return `The work of ${label(event)} is ready for review`;
     case "enteredMergeQueue":
       return `The work of ${label(event)} is ready to merge`;
+    case "stalled":
+      return `${label(event)} has stalled`;
     case "schedule":
       return "The schedule came round";
     case "userMessage":

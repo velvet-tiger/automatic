@@ -98,6 +98,12 @@ clap = { version = "4", features = ["derive"] }
 [dev-dependencies]
 yaml-rust2 = { version = "0.13", default-features = false }
 
+# Sends a signal to a whole process group (`killpg`) without running an
+# external `kill`, which some systems, such as NixOS, do not have at
+# /bin/kill. Already in the lock through tokio.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # On Linux the default store is the Secret Service. The kernel keyring
 # (keyutils) is emptied on reboot, and is only read to move secrets an older
 # build left there. `crypto-rust` selects the Secret Service's Diffie-Hellman

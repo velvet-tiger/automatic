@@ -17,7 +17,7 @@
 //! runtime. Messages to workers are returned, not sent, so the async
 //! caller sends them and the logic stays testable.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -26,16 +26,20 @@ use crate::agent_sessions::events::TurnStop;
 
 use super::checks::{run_check, CheckRun, CHECK_LIMIT};
 use super::control::{SessionControl, WorkPlace, WorkerInfo};
-use super::ledger::{Decision, LedgerStore, PendingAction, Stage};
+use super::ledger::{Decision, LedgerStore, PendingAction, Stage, Stall};
 use super::policy::{self, MergeFacts, Owner, Refusal};
 use super::record::{Orchestrator, OrchestratorStore};
 use super::repo::{Rebased, Repo};
 use super::untrusted::fence;
+use super::work_list::{work_rows, Stages, WorkRow, WorkStatus};
 use super::work::{
     last_reply, parse_verdict, stage_for, Checks, Conflict, Merged, PendingReview, Readiness, Review, Verdict, WorkStore,
     VERDICT_INSTRUCTION,
 };
 
+/// Workers a stall look remembers as finished. Past it the memory starts
+/// again, which costs one more git read each.
+const FOUND_FINISHED_CAP: usize = 2_000;
 /// The diff a review brief carries, in bytes.
 const REVIEW_DIFF_BYTES: usize = 60_000;
 
@@ -122,6 +126,9 @@ pub struct Engine {
     /// Hears each orchestrator whose ledger the engine wrote, so open
     /// views read it again.
     on_change: Arc<dyn Fn(&str) + Send + Sync>,
+    /// Workers a stall look found with finished work, by session and last
+    /// activity time, so the next look does not read git for them again.
+    found_finished: Mutex<HashSet<(String, String)>>,
 }
 
 fn now() -> String {
@@ -131,6 +138,40 @@ fn now() -> String {
 fn same_folder(a: &Path, b: &Path) -> bool {
     let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     canonical(a) == canonical(b)
+}
+
+/// A review worker's stage, from what it does alone: its verdict is
+/// recorded on its author's work, not on its own.
+fn review_stage(worker: &WorkerInfo) -> Stage {
+    if worker.archived {
+        return Stage::Ended;
+    }
+    match worker.activity {
+        Some(SessionActivity::Working) => Stage::Working,
+        Some(SessionActivity::Question | SessionActivity::NeedsApproval) => Stage::Question,
+        Some(SessionActivity::Waiting) => Stage::Waiting,
+        None if worker.on_hold => Stage::Waiting,
+        None => Stage::Ended,
+    }
+}
+
+/// What a worker that is not a review or archived does, for its stage. A
+/// held worker's CLI has ended, but its work still waits.
+fn effective_activity(worker: &WorkerInfo) -> Option<SessionActivity> {
+    if worker.on_hold { Some(SessionActivity::Waiting) } else { worker.activity }
+}
+
+/// What a worker's stage reads from git, or `None` when its stage does not
+/// depend on git: a review, an archived worker, or one mid-turn or asking.
+/// Two reads with the same input can share one git read.
+fn git_input(worker: &WorkerInfo) -> Option<Option<SessionActivity>> {
+    if worker.reviews.is_some() || worker.archived {
+        return None;
+    }
+    match effective_activity(worker) {
+        Some(SessionActivity::Working | SessionActivity::Question | SessionActivity::NeedsApproval) => None,
+        activity => Some(activity),
+    }
 }
 
 fn mid_turn(worker: &WorkerInfo) -> bool {
@@ -145,7 +186,7 @@ impl Engine {
         work: WorkStore,
         on_change: Arc<dyn Fn(&str) + Send + Sync>,
     ) -> Self {
-        Self { control, records, ledgers, work, on_change }
+        Self { control, records, ledgers, work, on_change, found_finished: Mutex::default() }
     }
 
     pub fn work(&self) -> &WorkStore {
@@ -203,26 +244,57 @@ impl Engine {
     /// Work out worker `session_id`'s stage and record it: in its work state
     /// (worked out under the store's lock, from the state held there) and in
     /// every ledger that tracks it. The engine is the one writer of stages.
-    /// The user's own sessions and review workers have no stage.
+    /// The user's own sessions have no stage. A held worker counts as
+    /// waiting, and an archived one as ended, or done once merged. A review
+    /// worker's stage follows what it does, with no git state, and makes no
+    /// stage move: the verdict moves its author's work.
     ///
-    /// The whole step, from reading what the worker does to writing the
-    /// ledgers, runs under the work store's lock, so two refreshes of one
-    /// worker never interleave and a stale one cannot write last.
+    /// The step from reading the worker's state to writing the ledgers
+    /// runs under the session's work state lock, so two refreshes of one
+    /// worker never interleave and a stale one cannot write last. Git is
+    /// read before the lock is taken, so a slow repository never holds up
+    /// what waits for that lock, such as a review start. Under the lock the
+    /// worker and its work state are read again. The early git read is used
+    /// only when the worker did nothing since and its work state is as it
+    /// was before that read; otherwise git may have moved, as a queue
+    /// rebase moves it, and git is read again under the lock.
     pub fn refresh(&self, session_id: &str, outcome: &mut Outcome) -> Result<(), String> {
+        let before = self.worker(session_id)?;
+        // Checked first, so the user's own sessions get no work state file.
+        if before.orchestrator_id.is_none() {
+            return Ok(());
+        }
+        // The work state as the early git read saw it. Git can change with
+        // no worker activity, as a queue rebase does, but every engine step
+        // that moves git also writes the work state.
+        let (state_early, read_early) = match git_input(&before) {
+            Some(_) => (Some(self.work.read(session_id)?), Some(self.control.work_place(session_id)?.readiness)),
+            None => (None, None),
+        };
         let orchestrators: Vec<String> = self.records.list()?.into_iter().map(|o| o.id).collect();
         let mut written = Vec::new();
         let moved = self.work.try_update(session_id, |s| {
             let worker = self.worker(session_id)?;
-            if worker.orchestrator_id.is_none() || worker.reviews.is_some() {
-                return Ok(None);
-            }
-            // Git is read only when the stage depends on it.
-            let readiness = match worker.activity {
-                Some(SessionActivity::Working | SessionActivity::Question | SessionActivity::NeedsApproval) => Readiness::NotReady,
-                _ => self.control.work_place(session_id)?.readiness,
+            let stage = if worker.reviews.is_some() {
+                review_stage(&worker)
+            } else if worker.archived {
+                if s.merged.is_some() || s.stage == Some(Stage::Done) { Stage::Done } else { Stage::Ended }
+            } else {
+                let activity = effective_activity(&worker);
+                let readiness = match (git_input(&worker), &read_early) {
+                    (None, _) => Readiness::NotReady,
+                    (Some(now), Some(early))
+                        if git_input(&before) == Some(now)
+                            && worker.last_activity() == before.last_activity()
+                            && state_early.as_ref() == Some(&*s) =>
+                    {
+                        early.clone()
+                    }
+                    (Some(_), _) => self.control.work_place(session_id)?.readiness,
+                };
+                stage_for(activity, &readiness, s)
             };
-            let stage = stage_for(worker.activity, &readiness, s);
-            let changed = s.stage != Some(stage);
+            let changed = s.stage != Some(stage) && worker.reviews.is_none();
             s.stage = Some(stage);
             let at = now();
             for id in &orchestrators {
@@ -260,6 +332,99 @@ impl Engine {
         }
         self.refresh(session_id, &mut outcome)?;
         Ok(outcome)
+    }
+
+    /// The stage of each of `workers` an orchestrator started, as the
+    /// engine last worked it out, from its work state.
+    /// The one record of stages for every orchestrator, so a worker handed
+    /// to another orchestrator, or one its ledger lost, still shows review,
+    /// merge queue or done. A worker with no stage yet, or whose state
+    /// cannot be read, is left out. Callers pass only the workers they
+    /// list. Blocks on files.
+    pub fn stages(&self, workers: &[WorkerInfo]) -> Stages {
+        workers
+            .iter()
+            .filter(|w| w.orchestrator_id.is_some())
+            .filter_map(|w| match self.work.read(&w.id) {
+                Ok(state) => state.stage.map(|stage| (w.id.clone(), stage)),
+                Err(e) => {
+                    eprintln!("[automatic] could not read the work state of session {}: {}", w.id, e);
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// [`Engine::stages`] for the workers `orchestrator_id` started that
+    /// are not archived, as its lists show them.
+    pub fn stages_of(&self, orchestrator_id: &str, workers: &[WorkerInfo]) -> Stages {
+        let own: Vec<WorkerInfo> =
+            workers.iter().filter(|w| !w.archived && w.orchestrator_id.as_deref() == Some(orchestrator_id)).cloned().collect();
+        self.stages(&own)
+    }
+
+    /// Workers `orchestrator` started that stalled as of `now`, and that it
+    /// was not woken about yet. A worker stalls when it has had no activity
+    /// for `limits.stall_minutes`, has no finished work (nothing committed
+    /// and unmerged or merged, or, for a review, no verdict yet), and the
+    /// Work list shows it either idle (running, its turn finished, no open
+    /// question or approval, no background task, no review, merge or
+    /// merged stage) or ended (its CLI exited without a hold or an
+    /// archive). A work place that cannot be read counts as no finished
+    /// work. Each stall is remembered in the ledger under the worker's last
+    /// activity time, so it wakes the orchestrator once; a worker found
+    /// finished is remembered in memory the same way, so git is read at
+    /// most once per quiet spell. Blocks on git and files.
+    pub fn new_stalls(&self, orchestrator: &Orchestrator, workers: &[WorkerInfo], now: chrono::DateTime<chrono::Utc>) -> Result<Vec<WorkRow>, String> {
+        let ledger = self.ledgers.read(&orchestrator.id)?;
+        let cutoff = now - chrono::Duration::minutes(i64::from(orchestrator.policy.limits.stall_minutes));
+        let mut stalled = Vec::new();
+        for row in work_rows(&orchestrator.id, workers, &ledger, &self.stages_of(&orchestrator.id, workers)) {
+            let quiet_too_long = super::ledger::parse_time(&row.since).is_some_and(|since| since <= cutoff);
+            let key = (row.session_id.clone(), row.since.clone());
+            if !matches!(row.status, WorkStatus::Idle | WorkStatus::Ended)
+                || !quiet_too_long
+                || ledger.stall_seen(&row.session_id, &row.since)
+                || self.found_finished.lock().unwrap().contains(&key)
+            {
+                continue;
+            }
+            let finished = self.has_finished_work(&row).unwrap_or_else(|e| {
+                eprintln!("[automatic] could not read the work of session {}, so it counts as unfinished: {}", row.session_id, e);
+                false
+            });
+            if finished {
+                let mut found = self.found_finished.lock().unwrap();
+                if found.len() >= FOUND_FINISHED_CAP {
+                    found.clear();
+                }
+                found.insert(key);
+            } else {
+                stalled.push(row);
+            }
+        }
+        if stalled.is_empty() {
+            return Ok(stalled);
+        }
+        let at = now.to_rfc3339();
+        let fresh = self.ledgers.update(&orchestrator.id, |l| {
+            Ok(stalled
+                .into_iter()
+                .filter(|row| l.remember_stall(Stall { session_id: row.session_id.clone(), since: row.since.clone(), at: at.clone() }))
+                .collect::<Vec<_>>())
+        })?;
+        (self.on_change)(&orchestrator.id);
+        Ok(fresh)
+    }
+
+    /// Whether the worker on `row` has finished work: a branch committed and
+    /// not merged, or merged. For a review, its verdict: finished unless
+    /// the verdict it was started for is still awaited.
+    fn has_finished_work(&self, row: &WorkRow) -> Result<bool, String> {
+        match &row.reviews {
+            Some(author) => Ok(self.work.read(author)?.pending_review.is_none_or(|p| p.reviewer != row.session_id)),
+            None => Ok(!matches!(self.control.work_place(&row.session_id)?.readiness, Readiness::NotReady)),
+        }
     }
 
     /// The review brief for `author`'s work, composed by the engine: the
@@ -370,10 +535,34 @@ impl Engine {
 
     /// Run `orchestrator`'s check command for `worker`'s project in its
     /// worktree, and record the result against its head. An error means
-    /// the command never ran: the worker is mid-turn, the worktree has
-    /// uncommitted changes, or there is no command. A run whose worktree
-    /// changed while it ran is [`Checked::NotRecorded`].
+    /// the command never ran: the orchestrator was paused since the call
+    /// began, the worker is mid-turn, the worktree has uncommitted changes,
+    /// or there is no command. A run whose worktree changed while it ran is
+    /// [`Checked::NotRecorded`].
     pub fn run_checks(&self, orchestrator: &Orchestrator, worker: &WorkerInfo) -> Result<Checked, String> {
+        self.run_checks_with(orchestrator, worker, true)
+    }
+
+    /// [`Engine::run_checks`] for a run the user approved, which goes ahead
+    /// even while the orchestrator is paused.
+    pub fn run_checks_for_user(&self, orchestrator: &Orchestrator, worker: &WorkerInfo) -> Result<Checked, String> {
+        self.run_checks_with(orchestrator, worker, false)
+    }
+
+    /// Refused when orchestrator `caller` is paused now, as its record says.
+    /// Checked just before each git or check side effect of a merge or a
+    /// check run. Those take no pause lock, since a pause must never wait
+    /// on git, so a pause that began after the call did still stops them
+    /// before they change anything.
+    fn check_unpaused(&self, caller: &Orchestrator) -> Result<(), String> {
+        let now = self.records.load(&caller.id)?;
+        if now.paused {
+            return Err(super::tools::paused_refusal(&now));
+        }
+        Ok(())
+    }
+
+    fn run_checks_with(&self, orchestrator: &Orchestrator, worker: &WorkerInfo, respect_pause: bool) -> Result<Checked, String> {
         let command = self.check_command(orchestrator, worker)?;
         if mid_turn(worker) {
             return Err("The worker is mid-turn. Run the checks once its turn ends.".into());
@@ -386,6 +575,9 @@ impl Engine {
         let head = repo.head()?;
         let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S");
         let log = self.records.folder(&orchestrator.id)?.join("checks").join(format!("{}-{}.log", worker.id, stamp));
+        if respect_pause {
+            self.check_unpaused(orchestrator)?;
+        }
         let run = run_check(&command, &place.worktree, &log, CHECK_LIMIT)?;
         if repo.head()? != head || repo.tracked_changes()? > 0 {
             return Ok(Checked::NotRecorded("The worktree changed while the checks ran, so the result was not recorded.".into()));
@@ -488,6 +680,7 @@ impl Engine {
             return Err(other("The main checkout has uncommitted changes, so nothing was merged.".into()));
         }
         let message = format!("Merge {} (by orchestrator {})", plan.branch, caller.name);
+        self.check_unpaused(caller).map_err(other)?;
         let commit = plan.main.merge_commit(&plan.head, &message).map_err(other)?;
         let merged = Merged { into: plan.target.clone(), commit: commit.clone(), head: plan.head.clone(), at: now() };
         self.work.update(&worker.id, |s| s.merged = Some(merged)).map_err(other)?;
@@ -542,6 +735,8 @@ impl Engine {
             }
             let target_ref = format!("refs/heads/{}", target);
             let before = worktree.change_id(&worktree.merge_base(old_head, &target_ref)?, old_head)?;
+            // Paused since the merge began: the next item waits.
+            self.check_unpaused(caller)?;
             match worktree.rebase(target)? {
                 Rebased::Conflict => self.send_back_conflict(&next, old_head, target, Vec::new(), outcome)?,
                 Rebased::Done { head } => {

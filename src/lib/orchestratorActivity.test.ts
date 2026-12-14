@@ -9,6 +9,7 @@ import {
   isLiveWork,
   noteMatches,
   outcomeText,
+  refusalDetail,
   noteTitle,
   summaryText,
   targetLabel,
@@ -63,6 +64,11 @@ describe("actionLabel", () => {
     expect(actionLabel(d("04:00", "orch_start_session", "refused by limits.max_live_workers"))).toBe("Tried to start a session");
     expect(actionLabel(d("04:00", "orch_send", "failed: gone"))).toBe("Tried to send a message");
     expect(actionLabel(d("04:00", "orch_future", "refused by x"))).toBe("Tried: orch_future");
+    expect(actionLabel(d("04:00", "orch_restart_review", "started"))).toBe("Restarted a review");
+    expect(activityKind(d("04:00", "orch_restart_review", "started"))).toBe("done");
+    const full = "refused by limits.max_live_workers: Its sessions hold 4/4 slots: fc80a149 working. Idle sessions hold none.";
+    expect(actionLabel(d("04:00", "orch_restart_review", full))).toBe("Tried to restart a review");
+    expect(outcomeText(d("04:00", "orch_restart_review", full))).toBe("Refused: too many of its sessions are working");
     expect(actionLabel(d("04:00", "run", "failed to start: no agent"))).toBe("Could not start a run");
   });
 
@@ -71,6 +77,16 @@ describe("actionLabel", () => {
     expect(actionLabel(d("04:00", "run", "started a run", "run-1"))).toBe("Started a run");
     expect(actionLabel(d("04:00", "run", "ended the run; the next event starts a fresh one", "run-1"))).toBe("Ended the run");
     expect(actionLabel(d("04:00", "orch_run_checks", "asked the user to approve"))).toBe("Asked to run checks");
+  });
+});
+
+describe("refusalDetail", () => {
+  it("gives a refusal's message, holders included, and nothing for other outcomes", () => {
+    const full = "refused by limits.max_live_workers: Its sessions hold 2/2 slots: fc80a149 [VEL-674] working, 1b2c3d4e working.";
+    expect(refusalDetail(d("04:00", "orch_start_session", full))).toBe("Its sessions hold 2/2 slots: fc80a149 [VEL-674] working, 1b2c3d4e working.");
+    expect(refusalDetail(d("04:00", "orch_merge", "refused by merge.when.checks"))).toBeNull();
+    expect(refusalDetail(d("04:00", "orch_merge", "Merged into main"))).toBeNull();
+    expect(refusalDetail(d("04:00", "orch_send", "refused by send_message: a\u202Eb\nc"))).toBe("ab c");
   });
 });
 

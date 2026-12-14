@@ -24,7 +24,7 @@ use super::control::{RunAccess, RunStart, ScopeProject, SessionControl};
 use super::endpoint::{Grant, Grants};
 use super::ledger::{Decision, LedgerStore, Stage};
 use super::record::{Orchestrator, OrchestratorStore, Preset};
-use super::engine::StageMove;
+use super::engine::{Engine, StageMove};
 use super::tools::Clock;
 use super::untrusted::{fence, WORKER_DATA_RULE};
 
@@ -39,6 +39,8 @@ pub struct RouterConfig {
     pub rotation: RotationLimits,
     /// How long to wait before trying again after a run failed to start.
     pub retry: Duration,
+    /// How often the router looks for stalled workers.
+    pub stall_check: Duration,
 }
 
 impl Default for RouterConfig {
@@ -48,6 +50,7 @@ impl Default for RouterConfig {
             tick: Duration::from_secs(2),
             rotation: RotationLimits::default(),
             retry: Duration::from_secs(60),
+            stall_check: Duration::from_secs(60),
         }
     }
 }
@@ -83,11 +86,15 @@ pub use crate::agent_sessions::events::EngineEventKind as EventKind;
 /// `own` is true when the event comes from a worker the orchestrator
 /// started. Every preset hears the user, its own schedule and messages from
 /// other orchestrators: a sender may message it only when the user listed it
-/// in the sender's policy. Triage cares
+/// in the sender's policy, and its own workers stalling. Triage cares
 /// about questions anywhere. A Dispatcher hears only its own workers.
 pub fn wakes(preset: Preset, kind: EventKind, own: bool) -> bool {
     if matches!(kind, EventKind::UserMessage | EventKind::Answer | EventKind::Schedule | EventKind::OrchestratorMessage) {
         return true;
+    }
+    // Every preset hears its own workers stall: only it can unstick them.
+    if kind == EventKind::Stalled {
+        return own;
     }
     match preset {
         Preset::Triage => kind == EventKind::Question,
@@ -481,7 +488,21 @@ pub struct Router {
     /// The beta setting, shared with the hub, and how to read it.
     enabled: Arc<AtomicBool>,
     read_enabled: Arc<dyn Fn() -> Option<bool> + Send + Sync>,
+    /// The engine that finds stalled workers. `None`: stalls are not
+    /// looked for.
+    engine: Option<Arc<Engine>>,
+    /// When the router last started a look for stalled workers.
+    stalls_checked: Option<Instant>,
+    /// The look for stalled workers in flight, if any.
+    stall_look: Option<tokio::task::JoinHandle<()>>,
+    /// Where looks send what they found: the time of the look and each
+    /// stalled worker with its orchestrator's id.
+    stalls_found: (mpsc::UnboundedSender<StallFind>, mpsc::UnboundedReceiver<StallFind>),
 }
+
+/// What one look for stalled workers found: when it looked, and each
+/// stalled worker with its orchestrator's id.
+type StallFind = (String, Vec<(String, super::work_list::WorkRow)>);
 
 /// Every orchestrator with the projects in its scope.
 type Snapshot = Vec<(Orchestrator, Vec<ScopeProject>)>;
@@ -535,7 +556,18 @@ impl Router {
             snapshot: None,
             enabled: Arc::new(AtomicBool::new(true)),
             read_enabled: Arc::new(|| Some(true)),
+            engine: None,
+            stalls_checked: None,
+            stall_look: None,
+            stalls_found: mpsc::unbounded_channel(),
         }
+    }
+
+    /// Look for stalled workers with `engine`, every
+    /// [`RouterConfig::stall_check`].
+    pub fn with_engine(mut self, engine: Arc<Engine>) -> Self {
+        self.engine = Some(engine);
+        self
     }
 
     /// Share the beta switch with the hub. `read` reads the setting; `None`
@@ -777,6 +809,8 @@ impl Router {
         for id in gone {
             self.stop(&id);
         }
+        self.take_stalls(now);
+        self.check_stalls(&orchestrators, now);
         for orchestrator in orchestrators {
             if orchestrator.paused {
                 if self.states.contains_key(&orchestrator.id) {
@@ -866,6 +900,80 @@ impl Router {
         self.states.entry(orchestrator.id.clone()).or_default().batch.push(event, now, true);
     }
 
+    /// Every [`RouterConfig::stall_check`], start a look for stalled
+    /// workers of the unpaused orchestrators (see [`Engine::new_stalls`]),
+    /// unless one is still running. The look reads git, so it runs on its
+    /// own blocking task and hands its finds back through a channel: the
+    /// router never waits on git, and goes on routing events, a pause's
+    /// stop and the beta switch meanwhile. The engine remembers each stall
+    /// in the ledger first, so a stall wakes its orchestrator once.
+    fn check_stalls(&mut self, orchestrators: &[Orchestrator], now: Instant) {
+        let Some(engine) = self.engine.clone() else { return };
+        if self.stall_look.as_ref().is_some_and(|look| !look.is_finished()) {
+            return;
+        }
+        if self.stalls_checked.is_some_and(|at| now.duration_since(at) < self.config.stall_check) {
+            return;
+        }
+        self.stalls_checked = Some(now);
+        let active: Vec<Orchestrator> = orchestrators.iter().filter(|o| !o.paused).cloned().collect();
+        if active.is_empty() {
+            return;
+        }
+        let control = Arc::clone(&self.control);
+        let wall = (self.clock)();
+        let found = self.stalls_found.0.clone();
+        self.stall_look = Some(tokio::task::spawn_blocking(move || {
+            let workers = match control.workers() {
+                Ok(workers) => workers,
+                Err(e) => return eprintln!("[automatic] could not look for stalled workers: {}", e),
+            };
+            let mut stalled = Vec::new();
+            for orchestrator in &active {
+                match engine.new_stalls(orchestrator, &workers, wall) {
+                    Ok(rows) => stalled.extend(rows.into_iter().map(|row| (orchestrator.id.clone(), row))),
+                    Err(e) => eprintln!("[automatic] could not look for stalled workers of orchestrator {}: {}", orchestrator.id, e),
+                }
+            }
+            if !stalled.is_empty() {
+                // A router that stopped has no one to tell.
+                let _ = found.send((wall.to_rfc3339(), stalled));
+            }
+        }));
+    }
+
+    /// Add one Stalled event for each stall a finished look found, to the
+    /// orchestrators that are still unpaused.
+    fn take_stalls(&mut self, now: Instant) {
+        let mut finds = Vec::new();
+        while let Ok(find) = self.stalls_found.1.try_recv() {
+            finds.push(find);
+        }
+        if finds.is_empty() {
+            return;
+        }
+        let snapshot = self.snapshot();
+        for (at, stalled) in finds {
+            for (id, row) in stalled {
+                let Some((orchestrator, projects)) = snapshot.iter().find(|(o, _)| o.id == id) else { continue };
+                if orchestrator.paused || !wakes(orchestrator.preset, EventKind::Stalled, true) {
+                    continue;
+                }
+                let project = projects.iter().find(|p| p.key == row.project).map_or(row.project.clone(), |p| p.name.clone());
+                let text = format!(
+                    "session {} in {} has stalled: nothing has happened since {}, it has no open question, \
+                     no background task and no finished work{}",
+                    row.session_id,
+                    project,
+                    row.since,
+                    if row.status == super::work_list::WorkStatus::Ended { ", and its CLI is not running" } else { "" }
+                );
+                let event = OrchEvent::about(at.clone(), EventKind::Stalled, text, &row.session_id, &project);
+                self.states.entry(id).or_default().batch.push(event, now, false);
+            }
+        }
+    }
+
     fn rotate(&mut self, id: &str, now: Instant) {
         let Some(state) = self.states.get_mut(id) else { return };
         let Some(why) = state.run.as_ref().and_then(|r| rotation_due(r, now, &self.config.rotation)) else { return };
@@ -897,14 +1005,23 @@ impl Router {
             Some(state) => state.batch.take(),
             None => return,
         };
-        let ledger = match self.ledgers.read(&id) {
-            Ok(ledger) => ledger,
+        // Read off the async task, which routes every orchestrator's events.
+        let (ledgers, control, read_id, scope) = (self.ledgers.clone(), Arc::clone(&self.control), id.clone(), orchestrator.scope.clone());
+        let engine = self.engine.clone();
+        let read = tokio::task::spawn_blocking(move || {
+            let workers = control.workers()?;
+            let stages = engine.map(|e| e.stages_of(&read_id, &workers)).unwrap_or_default();
+            Ok::<_, String>((ledgers.read(&read_id)?, control.scope_projects(&scope)?, workers, stages))
+        })
+        .await
+        .map_err(|e| format!("Reading the orchestrator stopped before it finished: {}", e))
+        .and_then(|r| r);
+        let (ledger, projects, workers, stages) = match read {
+            Ok(read) => read,
             Err(e) => return self.start_failed(&id, events, &e, now),
         };
-        let projects = match self.control.scope_projects(&orchestrator.scope) {
-            Ok(projects) => projects,
-            Err(e) => return self.start_failed(&id, events, &e, now),
-        };
+        let snapshot = self.snapshot();
+        let holder_name = |holder: &str| snapshot.iter().find(|(o, _)| o.id == holder).map(|(o, _)| o.name.clone());
         let run_id = uuid::Uuid::new_v4().to_string();
         let token = self.grants.issue(Grant { orchestrator_id: id.clone(), run_id: run_id.clone() });
         let wall = (self.clock)().to_rfc3339();
@@ -912,7 +1029,7 @@ impl Router {
             orchestrator: orchestrator.clone(),
             run_id: run_id.clone(),
             access: RunAccess { url: self.url.clone(), token },
-            first_message: first_message(orchestrator, &projects, &ledger.render(&wall), ledger.cursors.last_event_at.as_deref(), &events),
+            first_message: first_message(orchestrator, &projects, &super::work_list::render(orchestrator, &ledger, &workers, &stages, &holder_name, &wall), ledger.cursors.last_event_at.as_deref(), &events),
             first_details: engine_message(EngineMessageKind::Instructions, &events),
         };
         if let Err(e) = self.control.start_run(start).await {
@@ -1215,6 +1332,113 @@ mod tests {
             f.ledgers.read(ORCH).unwrap().cursors.last_schedule_at.as_deref(),
             Some("2026-12-12T17:10:00+00:00")
         );
+    }
+
+    /// A Dispatcher fixture with worker `w1` idle since 11:00 and nothing
+    /// committed, and a router that looks for stalls.
+    fn stall_fixture() -> (Fixture, Router) {
+        let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+        let mut stalled = crate::orchestrators::tools::tests::my_worker("7b1c0f2e-9a4d-4c3e-8f21-5d6e7a8b9c0d", "p");
+        stalled.active_since = Some("2026-12-12T11:00:00Z".into());
+        f.control.workers.lock().unwrap().push(stalled);
+        f.control.places.lock().unwrap().insert("7b1c0f2e-9a4d-4c3e-8f21-5d6e7a8b9c0d".into(), crate::orchestrators::control::WorkPlace {
+            worktree: "/w".into(),
+            branch: Some("work".into()),
+            main_checkout: "/m".into(),
+            target: Some("main".into()),
+            readiness: crate::orchestrators::work::Readiness::NotReady,
+        });
+        let engine = Arc::new(Engine::new(
+            f.control.clone(),
+            f.records.clone(),
+            f.ledgers.clone(),
+            crate::orchestrators::work::WorkStore::at(f._dir.path().join("work")),
+            Arc::new(|_: &str| {}),
+        ));
+        let (router, _) = router(&f);
+        (f, router.with_engine(engine))
+    }
+
+    /// Wait for the look in flight to finish, so the next tick takes its
+    /// finds.
+    async fn look_done(router: &mut Router) {
+        if let Some(look) = router.stall_look.take() {
+            look.await.unwrap();
+        }
+    }
+
+    const STALLED: &str = "7b1c0f2e-9a4d-4c3e-8f21-5d6e7a8b9c0d";
+
+    #[tokio::test]
+    async fn a_stalled_worker_wakes_its_own_orchestrator_once() {
+        let (f, mut router) = stall_fixture();
+        let t0 = Instant::now();
+        router.tick(t0).await;
+        assert!(router.stall_look.is_some(), "the look runs on its own task");
+        look_done(&mut router).await;
+        router.tick(t0 + Duration::from_secs(2)).await;
+        router.tick(t0 + Duration::from_secs(33)).await;
+        let runs = f.control.runs.lock().unwrap().clone();
+        assert_eq!(runs.len(), 1);
+        assert!(runs[0].first_message.contains(&format!("session {} in Project p has stalled", STALLED)), "{}", runs[0].first_message);
+        assert!(runs[0].first_message.contains(&format!("### Stalled\n- session {} in project p", STALLED)), "{}", runs[0].first_message);
+        assert_eq!(runs[0].first_details.events[0].kind, EventKind::Stalled);
+        router.take(Input::Run { run_id: runs[0].run_id.clone(), signal: RunSignal::TurnEnded }, t0);
+
+        // The next look finds the same stall and says nothing.
+        router.tick(t0 + Duration::from_secs(120)).await;
+        look_done(&mut router).await;
+        router.tick(t0 + Duration::from_secs(122)).await;
+        router.tick(t0 + Duration::from_secs(160)).await;
+        assert!(f.control.run_messages.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn looks_for_stalls_come_once_per_interval_and_skip_paused_orchestrators() {
+        let (f, mut router) = stall_fixture();
+        f.records.update(ORCH, |o| o.paused = true).unwrap();
+        let t0 = Instant::now();
+        router.tick(t0).await;
+        assert!(router.stall_look.is_none(), "no look while every orchestrator is paused");
+        assert!(f.ledgers.read(ORCH).unwrap().stalls.is_empty());
+
+        f.records.update(ORCH, |o| o.paused = false).unwrap();
+        router.tick(t0 + Duration::from_secs(30)).await;
+        assert!(router.stall_look.is_none(), "the interval since the last look has not passed");
+        router.tick(t0 + Duration::from_secs(60)).await;
+        look_done(&mut router).await;
+        assert_eq!(f.ledgers.read(ORCH).unwrap().stalls.len(), 1);
+
+        // A new quiet spell is found only at the next interval.
+        f.control.workers.lock().unwrap()[0].active_since = Some("2026-12-12T11:10:00Z".into());
+        router.tick(t0 + Duration::from_secs(90)).await;
+        assert!(router.stall_look.is_none());
+        router.tick(t0 + Duration::from_secs(120)).await;
+        look_done(&mut router).await;
+        assert_eq!(f.ledgers.read(ORCH).unwrap().stalls.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn the_router_routes_inputs_while_a_look_waits_on_git() {
+        let (f, mut router) = stall_fixture();
+        let gate = crate::orchestrators::tools::tests::PlaceGate::default();
+        *f.control.place_gate.lock().unwrap() = Some(gate.clone());
+        let t0 = Instant::now();
+        // Returns although the look waits on git.
+        tokio::time::timeout(Duration::from_secs(2), router.tick(t0)).await.expect("the tick waited on git");
+        router.take(Input::User { orchestrator_id: ORCH.into(), text: "status?".into(), at: "t".into() }, t0);
+        tokio::time::timeout(Duration::from_secs(2), router.tick(t0 + Duration::from_secs(2))).await.expect("the tick waited on git");
+        assert_eq!(f.control.runs.lock().unwrap().len(), 1, "the user's message started a run meanwhile");
+        gate.open();
+        look_done(&mut router).await;
+    }
+
+    #[test]
+    fn only_its_own_workers_stalling_wake_an_orchestrator() {
+        for preset in [Preset::Triage, Preset::Custom, Preset::Dispatcher, Preset::Reviewer, Preset::MergeQueue] {
+            assert!(wakes(preset, EventKind::Stalled, true));
+            assert!(!wakes(preset, EventKind::Stalled, false));
+        }
     }
 
     #[tokio::test]

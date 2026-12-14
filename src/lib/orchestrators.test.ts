@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { actionText, orchestratorSummaryLine, orchestratorsForView, plainText, type OrchestratorSummary } from "./orchestrators";
+import { actionText, orchestratorSummaryLine, orchestratorsForView, pausedText, plainText, type OrchestratorSummary } from "./orchestrators";
 
 const base = {
   id: "o",
@@ -11,7 +11,7 @@ const base = {
   model: null,
   effort: null,
   policy: {
-    limits: { maxLiveWorkers: 4, maxMessagesPerHour: 20 },
+    limits: { maxLiveWorkers: 4, maxMessagesPerHour: 20, stallMinutes: 30 },
     startSession: { allow: false, projects: [] },
     answerQuestion: { allow: true },
     sendMessage: { allow: false },
@@ -72,6 +72,9 @@ describe("plainText", () => {
 
   it("turns rule paths into words and leaves out hashes and paths", () => {
     expect(plainText("refused by limits.max_live_workers")).toBe("Refused: too many of its sessions are working");
+    expect(
+      plainText("refused by limits.max_live_workers: Its sessions hold 4/4 slots: fc80a149 [VEL-674] working. Idle sessions hold none."),
+    ).toBe("Refused: too many of its sessions are working");
     expect(plainText("Refused by policy rule `merge.allow`: This orchestrator may not merge.")).toBe(
       "Refused (merging is not allowed): This orchestrator may not merge.",
     );
@@ -83,5 +86,16 @@ describe("plainText", () => {
 describe("actionText", () => {
   it("words an approval from its action", () => {
     expect(actionText({ kind: "runChecks", sessionId: "s" })).toContain("check command");
+  });
+});
+
+describe("pausedText", () => {
+  it("says the user paused it and since when, or only who for an older pause", () => {
+    const at = "2026-12-14T09:05:00Z";
+    const when = new Date(at).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    expect(pausedText(at)).toBe(`Paused by you since ${when}`);
+    expect(pausedText(null)).toBe("Paused by you");
+    expect(pausedText(undefined)).toBe("Paused by you");
+    expect(pausedText("not a time")).toBe("Paused by you");
   });
 });

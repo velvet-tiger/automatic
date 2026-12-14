@@ -7,6 +7,7 @@ import {
   foldRepeats,
   groupRuns,
   outcomeText,
+  refusalDetail,
   summaryText,
   targetLabel,
   type ActivityKind,
@@ -176,6 +177,7 @@ function ActivityRow({
   const [open, setOpen] = useState(false);
   const first = row.entries[0];
   const kind = activityKind(first);
+  const detail = refusalDetail(first);
   const folded = row.entries.length > 1;
   const targets = [...new Set(row.entries.map((d) => targetLabel(d, work, projectName)).filter((t): t is string => t !== null))];
   const body = (
@@ -195,6 +197,7 @@ function ActivityRow({
           {folded && <span className="text-[11px] font-normal text-text-muted">×{row.entries.length}</span>}
         </span>
         {!open && <span className="block mt-0.5 text-[12px] text-text-muted break-words">{plainText(first.reason)}</span>}
+        {!open && detail && <span className="block mt-0.5 text-[12px] text-text-muted break-words">{detail}</span>}
       </span>
       <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium whitespace-nowrap ${OUTCOME_STYLE[kind]}`}>
         {outcomeText(first)}

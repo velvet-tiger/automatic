@@ -348,6 +348,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "keyring-core",
+ "libc",
  "linux-keyutils-keyring-store",
  "minisign-verify",
  "objc2",

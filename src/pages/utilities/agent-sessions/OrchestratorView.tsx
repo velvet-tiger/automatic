@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { AlertCircle, Pause, Pencil, Play, Trash2, Workflow } from "lucide-react";
 import type { SessionSummary } from "../../../lib/agentSessions";
-import { activityKind, isLiveWork } from "../../../lib/orchestratorActivity";
+import { activityKind, isLiveStatus } from "../../../lib/orchestratorActivity";
 import {
   answerItem,
   approveItem,
@@ -10,12 +10,15 @@ import {
   dismissApproval,
   plainText,
   loadLedger,
+  loadWork,
   orchestratorSummaryLine,
+  pausedText,
   pauseOrchestrator,
   resumeOrchestrator,
   sendOrchestratorMessage,
   ORCHESTRATOR_CHANGED_EVENT,
   type Ledger,
+  type WorkRow,
 } from "../../../lib/orchestrators";
 import { useAgentSessions } from "./AgentSessionsProvider";
 import NewOrchestrator from "./NewOrchestrator";
@@ -23,6 +26,9 @@ import OrchestratorActivity from "./OrchestratorActivity";
 import OrchestratorNotes from "./OrchestratorNotes";
 import OrchestratorWork from "./OrchestratorWork";
 import WaitingOnYou, { itemVersion } from "./WaitingOnYou";
+
+/** How often the open Work tab reads the Work list again, in milliseconds. */
+export const WORK_POLL_MS = 10_000;
 
 /** The orchestrator view's tabs. */
 export type OrchestratorTab = "conversation" | "work" | "notes" | "activity";
@@ -39,9 +45,10 @@ const TABS: { id: OrchestratorTab; label: string }[] = [
  * full-width tabs. Conversation shows the live run's chat, from `runPanel`.
  * With no live run, a message box wakes the orchestrator, which starts a
  * new run. What the orchestrator waits on the user for shows right above
- * the message box (WaitingOnYou), live run or not. Work, Notes and
- * Activity show the ledger: the sessions it started, the notes it keeps
- * for later runs, and what it did, grouped by run. The view opens on
+ * the message box (WaitingOnYou), live run or not. Work shows the
+ * sessions it started and what each is doing now. Notes and Activity show
+ * the ledger: the notes it keeps for later runs, and what it did, grouped
+ * by run. A paused orchestrator's header says since when. The view opens on
  * Conversation. Render it with `key={id}`, so another orchestrator opens
  * fresh, with no frame of the last one's tab or ledger.
  */
@@ -56,7 +63,12 @@ export default function OrchestratorView({
   const { orchestrators, orchestratorsLoaded, refreshOrchestrators, showNew, projectName, open } = useAgentSessions();
   const orchestrator = orchestrators.find((o) => o.id === id) ?? null;
   const [ledger, setLedger] = useState<Ledger | null>(null);
+  // The Work list, from live worker state. Read with the ledger.
+  const [work, setWork] = useState<WorkRow[]>([]);
   const [ledgerError, setLedgerError] = useState<string | null>(null);
+  // A failed timed read of the Work list, shown in the Work tab until a
+  // read succeeds.
+  const [workError, setWorkError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
@@ -66,10 +78,16 @@ export default function OrchestratorView({
   // box and a live run, and across ledger reads.
   const [sentAnswers, setSentAnswers] = useState<Record<string, string>>({});
   const [tab, setTab] = useState<OrchestratorTab>("conversation");
+  // A pause or resume in flight. Its button stays disabled until the call
+  // ends, so a second click cannot start a resume while the pause is still
+  // holding workers.
+  const [switching, setSwitching] = useState<"pausing" | "resuming" | null>(null);
 
   const refreshLedger = useCallback(async () => {
     try {
-      setLedger(await loadLedger(id));
+      const [read, rows] = await Promise.all([loadLedger(id), loadWork(id)]);
+      setLedger(read);
+      setWork(rows);
       setLedgerError(null);
     } catch (e: unknown) {
       setLedgerError(`Could not read the ledger: ${plainText(String(e))}`);
@@ -78,11 +96,44 @@ export default function OrchestratorView({
 
   useEffect(() => {
     setLedger(null);
+    setWork([]);
+    setWorkError(null);
     setSentAnswers({});
     setEditing(false);
     setConfirmDelete(false);
     void refreshLedger();
   }, [refreshLedger]);
+
+  // A worker can start or end a turn, or ask something, without changing
+  // the ledger, so no change event comes. The open Work tab reads its list
+  // again on a timer. Each read waits for the one before, and a reply that
+  // comes after the tab closed, or for another orchestrator, is dropped.
+  useEffect(() => {
+    if (tab !== "work") return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const schedule = () => {
+      timer = setTimeout(() => {
+        loadWork(id)
+          .then((rows) => {
+            if (cancelled) return;
+            setWork(rows);
+            setWorkError(null);
+          })
+          .catch((e: unknown) => {
+            if (!cancelled) setWorkError(`Could not read the work list: ${plainText(String(e))}`);
+          })
+          .finally(() => {
+            if (!cancelled) schedule();
+          });
+      }, WORK_POLL_MS);
+    };
+    schedule();
+    return () => {
+      cancelled = true;
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [id, tab]);
 
   useEffect(() => {
     let subscribed = true;
@@ -109,7 +160,7 @@ export default function OrchestratorView({
     );
   }
 
-  const act = (action: () => Promise<unknown>) => {
+  const act = (action: () => Promise<unknown>, done?: () => void) => {
     setError(null);
     setNotice(null);
     action()
@@ -118,7 +169,16 @@ export default function OrchestratorView({
       })
       .then(() => refreshOrchestrators())
       .then(() => refreshLedger())
-      .catch((e: unknown) => setError(plainText(String(e))));
+      .catch((e: unknown) => setError(plainText(String(e))))
+      .finally(() => done?.());
+  };
+
+  const pauseOrResume = (pausing: boolean) => {
+    setSwitching(pausing ? "pausing" : "resuming");
+    act(
+      () => (pausing ? pauseOrchestrator(id) : resumeOrchestrator(id)),
+      () => setSwitching(null),
+    );
   };
 
   if (editing) {
@@ -156,15 +216,19 @@ export default function OrchestratorView({
         <div className="min-w-0 flex-1">
           <h1 className="text-[14px] font-semibold text-text-base truncate">{orchestrator.name}</h1>
           <p className="text-[11px] text-text-muted truncate">
-            {orchestrator.scopeName} · {orchestratorSummaryLine(orchestrator)}
+            {orchestrator.scopeName} · {orchestrator.paused ? pausedText(orchestrator.pausedAt) : orchestratorSummaryLine(orchestrator)}
           </p>
         </div>
-        {orchestrator.paused ? (
-          <HeaderButton label="Resume" onClick={() => act(() => resumeOrchestrator(id))}>
+        {switching !== null ? (
+          <HeaderButton label={switching === "pausing" ? "Pausing…" : "Resuming…"} disabled onClick={() => {}}>
+            {switching === "pausing" ? <Pause size={13} /> : <Play size={13} />}
+          </HeaderButton>
+        ) : orchestrator.paused ? (
+          <HeaderButton label="Resume" onClick={() => pauseOrResume(false)}>
             <Play size={13} />
           </HeaderButton>
         ) : (
-          <HeaderButton label="Pause" onClick={() => act(() => pauseOrchestrator(id))}>
+          <HeaderButton label="Pause" onClick={() => pauseOrResume(true)}>
             <Pause size={13} />
           </HeaderButton>
         )}
@@ -204,7 +268,7 @@ export default function OrchestratorView({
         </div>
       )}
       {notice && <div className="px-5 py-2 text-[12px] text-text-muted border-b border-border-strong/40">{notice}</div>}
-      <OrchestratorTabs tab={tab} onChange={setTab} ledger={ledger} needsYou={orchestrator.needsYou} />
+      <OrchestratorTabs tab={tab} onChange={setTab} ledger={ledger} work={work} needsYou={orchestrator.needsYou} />
       {/* Kept mounted on the other tabs, so the chat keeps its draft and scroll. */}
       <div
         role="tabpanel"
@@ -238,7 +302,14 @@ export default function OrchestratorView({
           {ledger === null ? (
             <LedgerStatus error={ledgerError} />
           ) : tab === "work" ? (
-            <OrchestratorWork work={ledger.work} projectName={projectName} onOpenSession={(sessionId) => void open(sessionId)} />
+            <div className="flex-1 flex flex-col min-h-0 min-w-0">
+              {workError && (
+                <p role="alert" className="px-6 pt-4 text-[13px] text-danger">
+                  {workError}
+                </p>
+              )}
+              <OrchestratorWork work={work} projectName={projectName} onOpenSession={(sessionId) => void open(sessionId)} />
+            </div>
           ) : tab === "notes" ? (
             <OrchestratorNotes id={id} notes={ledger.notes} />
           ) : (
@@ -258,26 +329,29 @@ export default function OrchestratorView({
 /**
  * The tab bar under the orchestrator's header. Conversation counts what
  * needs the user, as the session list does, in the warning colour while
- * above zero. The others count from the ledger: live work, notes, and
- * decisions that are not run starts, stops, pauses or resumes. Arrow keys,
- * Home and End move between tabs.
+ * above zero. Work counts open work in the Work list. Notes and Activity
+ * count from the ledger: notes, and decisions that are not run starts,
+ * stops, pauses or resumes. Arrow keys, Home and End move between tabs.
  */
 export function OrchestratorTabs({
   tab,
   onChange,
   ledger,
+  work,
   needsYou,
 }: {
   tab: OrchestratorTab;
   onChange: (tab: OrchestratorTab) => void;
   /** Null while it loads: the ledger tabs show no counts. */
   ledger: Ledger | null;
+  /** The Work list, read with the ledger. */
+  work: WorkRow[];
   /** The orchestrator's `needsYou`: items waiting on the user, plus one while its run asks. */
   needsYou: number;
 }) {
   const counts: Record<OrchestratorTab, number | null> = {
     conversation: needsYou,
-    work: ledger && ledger.work.filter(isLiveWork).length,
+    work: ledger && work.filter((w) => isLiveStatus(w.status)).length,
     notes: ledger && Object.keys(ledger.notes).length,
     activity: ledger && ledger.decisions.filter((d) => activityKind(d) !== "routine").length,
   };
@@ -347,9 +421,10 @@ function LedgerStatus({ error }: { error: string | null }) {
   );
 }
 
-function HeaderButton({ label, danger = false, onClick, children }: {
+function HeaderButton({ label, danger = false, disabled = false, onClick, children }: {
   label: string;
   danger?: boolean;
+  disabled?: boolean;
   onClick: () => void;
   children: ReactNode;
 }) {
@@ -357,9 +432,10 @@ function HeaderButton({ label, danger = false, onClick, children }: {
     <button
       type="button"
       onClick={onClick}
+      disabled={disabled}
       aria-label={label}
       title={label}
-      className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[12px] text-text-muted hover:bg-bg-sidebar transition-colors ${
+      className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[12px] text-text-muted hover:bg-bg-sidebar transition-colors disabled:opacity-60 disabled:cursor-default disabled:hover:bg-transparent ${
         danger ? "hover:text-danger" : "hover:text-text-base"
       }`}
     >

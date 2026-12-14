@@ -152,7 +152,8 @@ pub fn advice(kind: AgentKind, state: SetupState) -> (Option<String>, Option<Str
 }
 
 /// Run the CLI's sign-in status command with the same environment a
-/// session gets, so the answer matches what the session will use.
+/// session gets, so the answer matches what the session will use. Blocks,
+/// for at most [`launch::CLI_CHECK_LIMIT`].
 fn read_sign_in(kind: AgentKind, program: &Path) -> Result<SetupState, String> {
     let args: &[&str] = match kind {
         AgentKind::Claude => &["auth", "status", "--json"],
@@ -163,8 +164,8 @@ fn read_sign_in(kind: AgentKind, program: &Path) -> Result<SetupState, String> {
     for name in REMOVED_ENV {
         command.env_remove(name);
     }
-    let output = command
-        .output()
+    let what = format!("the {} sign-in check", kind.label());
+    let output = launch::output_within(command, launch::CLI_CHECK_LIMIT, &what)
         .map_err(|e| format!("Could not check whether {} is signed in: {}", kind.label(), e))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     match kind {
