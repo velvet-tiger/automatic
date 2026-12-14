@@ -524,10 +524,34 @@ impl Engine {
 
     /// Run `orchestrator`'s check command for `worker`'s project in its
     /// worktree, and record the result against its head. An error means
-    /// the command never ran: the worker is mid-turn, the worktree has
-    /// uncommitted changes, or there is no command. A run whose worktree
-    /// changed while it ran is [`Checked::NotRecorded`].
+    /// the command never ran: the orchestrator was paused since the call
+    /// began, the worker is mid-turn, the worktree has uncommitted changes,
+    /// or there is no command. A run whose worktree changed while it ran is
+    /// [`Checked::NotRecorded`].
     pub fn run_checks(&self, orchestrator: &Orchestrator, worker: &WorkerInfo) -> Result<Checked, String> {
+        self.run_checks_with(orchestrator, worker, true)
+    }
+
+    /// [`Engine::run_checks`] for a run the user approved, which goes ahead
+    /// even while the orchestrator is paused.
+    pub fn run_checks_for_user(&self, orchestrator: &Orchestrator, worker: &WorkerInfo) -> Result<Checked, String> {
+        self.run_checks_with(orchestrator, worker, false)
+    }
+
+    /// Refused when orchestrator `caller` is paused now, as its record says.
+    /// Checked just before each git or check side effect of a merge or a
+    /// check run. Those take no pause lock, since a pause must never wait
+    /// on git, so a pause that began after the call did still stops them
+    /// before they change anything.
+    fn check_unpaused(&self, caller: &Orchestrator) -> Result<(), String> {
+        let now = self.records.load(&caller.id)?;
+        if now.paused {
+            return Err(super::tools::paused_refusal(&now));
+        }
+        Ok(())
+    }
+
+    fn run_checks_with(&self, orchestrator: &Orchestrator, worker: &WorkerInfo, respect_pause: bool) -> Result<Checked, String> {
         let command = self.check_command(orchestrator, worker)?;
         if mid_turn(worker) {
             return Err("The worker is mid-turn. Run the checks once its turn ends.".into());
@@ -540,6 +564,9 @@ impl Engine {
         let head = repo.head()?;
         let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S");
         let log = self.records.folder(&orchestrator.id)?.join("checks").join(format!("{}-{}.log", worker.id, stamp));
+        if respect_pause {
+            self.check_unpaused(orchestrator)?;
+        }
         let run = run_check(&command, &place.worktree, &log, CHECK_LIMIT)?;
         if repo.head()? != head || repo.tracked_changes()? > 0 {
             return Ok(Checked::NotRecorded("The worktree changed while the checks ran, so the result was not recorded.".into()));
@@ -642,6 +669,7 @@ impl Engine {
             return Err(other("The main checkout has uncommitted changes, so nothing was merged.".into()));
         }
         let message = format!("Merge {} (by orchestrator {})", plan.branch, caller.name);
+        self.check_unpaused(caller).map_err(other)?;
         let commit = plan.main.merge_commit(&plan.head, &message).map_err(other)?;
         let merged = Merged { into: plan.target.clone(), commit: commit.clone(), head: plan.head.clone(), at: now() };
         self.work.update(&worker.id, |s| s.merged = Some(merged)).map_err(other)?;
@@ -696,6 +724,8 @@ impl Engine {
             }
             let target_ref = format!("refs/heads/{}", target);
             let before = worktree.change_id(&worktree.merge_base(old_head, &target_ref)?, old_head)?;
+            // Paused since the merge began: the next item waits.
+            self.check_unpaused(caller)?;
             match worktree.rebase(target)? {
                 Rebased::Conflict => self.send_back_conflict(&next, old_head, target, Vec::new(), outcome)?,
                 Rebased::Done { head } => {

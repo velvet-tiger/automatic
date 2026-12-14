@@ -693,3 +693,25 @@ fn an_unreadable_work_place_counts_as_unfinished_and_a_finished_worker_is_read_o
     f.control.places.lock().unwrap().clear();
     assert!(stalled_ids(&engine, &f, "2026-12-12T10:31:00Z").is_empty());
 }
+
+#[test]
+fn a_pause_that_began_during_a_merge_or_check_call_stops_it_before_it_changes_anything() {
+    if git_missing() {
+        return;
+    }
+    let (f, engine, _tmp, main, _wt) = queue_with_repo();
+    // The call read its record unpaused; the user paused since.
+    let caller = f.records.load(ORCH).unwrap();
+    f.records.update(ORCH, |o| o.pause_at("2026-12-12T12:00:00Z")).unwrap();
+    let before = git(&main, &["rev-parse", "HEAD"]);
+    let (result, _) = engine.merge(&caller, &the_worker(&f, AUTHOR));
+    let paused = "Refused: orchestrator paused by the user since 2026-12-12T12:00:00Z. Nothing was done.";
+    assert_eq!(result.unwrap_err(), Refused::Other(paused.into()));
+    assert_eq!(git(&main, &["rev-parse", "HEAD"]), before, "nothing was merged");
+
+    engine.work.update(AUTHOR, |s| s.checks = None).unwrap();
+    assert_eq!(engine.run_checks(&caller, &the_worker(&f, AUTHOR)).unwrap_err(), paused);
+    assert!(engine.work.read(AUTHOR).unwrap().checks.is_none(), "no check ran");
+    // A run the user approved goes ahead.
+    assert!(matches!(engine.run_checks_for_user(&caller, &the_worker(&f, AUTHOR)).unwrap(), Checked::Recorded(..)));
+}

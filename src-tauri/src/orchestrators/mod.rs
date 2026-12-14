@@ -406,7 +406,8 @@ impl Running {
     pub fn release_leftover_pause_holds(self: &Arc<Self>) {
         let running = Arc::clone(self);
         tokio::spawn(async move {
-            let orchestrators = match running.records.list() {
+            let records = running.records.clone();
+            let orchestrators = match off_runtime(move || records.list()).await.and_then(|r| r) {
                 Ok(list) => list,
                 Err(e) => {
                     eprintln!("[automatic] could not list orchestrators to release their pause holds: {}", e);
@@ -419,22 +420,6 @@ impl Running {
                 }
             }
         });
-    }
-
-    /// Log a decision made at `at` (RFC 3339), and run `also` on the same
-    /// ledger write.
-    fn log(&self, id: &str, at: &str, tool: &str, reason: &str, outcome: &str, also: impl FnOnce(&mut ledger::Ledger)) -> Result<(), String> {
-        self.ledgers.update(id, |l| {
-            also(l);
-            l.record_decision(Decision {
-                at: at.to_string(),
-                tool: tool.to_string(),
-                target: None,
-                reason: reason.to_string(),
-                outcome: outcome.to_string(),
-            });
-            Ok(())
-        })
     }
 }
 
@@ -668,15 +653,18 @@ pub async fn pause(running: &Running, id: &str) -> Result<Orchestrator, String> 
     let at = chrono::Utc::now().to_rfc3339();
     let lock = running.pause_lock(id);
     let exclusive = lock.write().await;
-    let orchestrator = running.records.update(id, |o| o.pause_at(&at))?;
+    let (records, owner, stamp) = (running.records.clone(), id.to_string(), at.clone());
+    let orchestrator = off_runtime(move || records.update(&owner, |o| o.pause_at(&stamp))).await??;
     running.send(Input::Stop { orchestrator_id: id.to_string() });
     let mut held = Vec::new();
     let mut cut_short: Option<String> = None;
-    let workers = running.control.workers()?;
+    let control = Arc::clone(&running.control);
+    let workers = off_runtime(move || control.workers()).await??;
     for worker in workers.into_iter().filter(|w| w.running && w.orchestrator_id.as_deref() == Some(id)) {
         // Read again before each hold. An unreadable record stops the
         // holding too, so the decision below still records what was held.
-        match running.records.load(id) {
+        let (records, owner) = (running.records.clone(), id.to_string());
+        match off_runtime(move || records.load(&owner)).await.and_then(|r| r) {
             Ok(now) if now.paused => {}
             Ok(_) => {
                 cut_short = Some("it was resumed".to_string());
@@ -699,7 +687,7 @@ pub async fn pause(running: &Running, id: &str) -> Result<Orchestrator, String> 
         Some(why) => format!("paused; held {} worker(s), then stopped because {}", held.len(), why.replace(|c: char| c.is_control(), " ")),
         None => format!("paused; held {} worker(s)", held.len()),
     };
-    let logged = running.log(id, &at, "pause", "The user paused the orchestrator", &outcome, |_| {});
+    let logged = log_off(running, id, &at, "pause", "The user paused the orchestrator", &outcome, |_| {}).await;
     running.changed(id);
     drop(exclusive);
     refresh_stages(running, &held).await;
@@ -723,14 +711,16 @@ pub async fn resume(running: &Running, id: &str) -> Result<Orchestrator, String>
     let at = chrono::Utc::now().to_rfc3339();
     let lock = running.pause_lock(id);
     let exclusive = lock.write().await;
-    let orchestrator = running.records.update(id, Orchestrator::unpause)?;
+    let (records, owner) = (running.records.clone(), id.to_string());
+    let orchestrator = off_runtime(move || records.update(&owner, Orchestrator::unpause)).await??;
     let released = release_pause_holds(running, &orchestrator).await?;
     let outcome = if released.failed == 0 {
         "resumed".to_string()
     } else {
         format!("resumed; {} worker(s) could not be released", released.failed)
     };
-    let logged = running.log(id, &at, "resume", "The user resumed the orchestrator", &outcome, |l| l.held_by_pause = released.kept_listed);
+    let kept = released.kept_listed;
+    let logged = log_off(running, id, &at, "resume", "The user resumed the orchestrator", &outcome, move |l| l.held_by_pause = kept).await;
     running.changed(id);
     drop(exclusive);
     refresh_stages(running, &released.ids).await;
@@ -751,8 +741,9 @@ struct Released {
 /// Release every worker `orchestrator`'s pause holds. Call it under the
 /// orchestrator's pause lock, once it is saved unpaused.
 async fn release_pause_holds(running: &Running, orchestrator: &Orchestrator) -> Result<Released, String> {
-    let listed = running.ledgers.read(&orchestrator.id)?.held_by_pause;
-    let workers = running.control.workers()?;
+    let (ledgers, control, owner) = (running.ledgers.clone(), Arc::clone(&running.control), orchestrator.id.clone());
+    let (listed, workers) =
+        off_runtime(move || -> Result<_, String> { Ok((ledgers.read(&owner)?.held_by_pause, control.workers()?)) }).await??;
     let mut done = Released { ids: Vec::new(), released: 0, failed: 0, kept_listed: Vec::new() };
     for worker in workers.iter().filter(|w| held_by_pause(w, &orchestrator.id, &listed)) {
         match running.toolbox.release_held(orchestrator, worker, OrchestratorAction::ResumedAfterPause).await {
@@ -794,22 +785,54 @@ async fn release_leftover(running: &Running, id: &str) -> Result<(), String> {
     let at = chrono::Utc::now().to_rfc3339();
     let lock = running.pause_lock(id);
     let exclusive = lock.write().await;
-    let orchestrator = running.records.load(id)?;
+    let (records, ledgers, owner) = (running.records.clone(), running.ledgers.clone(), id.to_string());
+    let (orchestrator, listed_before) =
+        off_runtime(move || -> Result<_, String> { Ok((records.load(&owner)?, !ledgers.read(&owner)?.held_by_pause.is_empty())) }).await??;
     if orchestrator.paused {
         return Ok(());
     }
-    let listed_before = !running.ledgers.read(id)?.held_by_pause.is_empty();
     let released = release_pause_holds(running, &orchestrator).await?;
     if released.released == 0 && released.failed == 0 && !listed_before {
         return Ok(());
     }
     let outcome = format!("released {} worker(s) its pause still held; {} could not be released", released.released, released.failed);
     let reason = "Automatic started and found workers held by a pause the user had ended";
-    let logged = running.log(id, &at, "resume", reason, &outcome, |l| l.held_by_pause = released.kept_listed);
+    let kept = released.kept_listed;
+    let logged = log_off(running, id, &at, "resume", reason, &outcome, move |l| l.held_by_pause = kept).await;
     running.changed(id);
     drop(exclusive);
     refresh_stages(running, &released.ids).await;
     logged
+}
+
+/// Run blocking work, such as reading records or writing the ledger, off
+/// the async runtime, so a pause or resume never holds a runtime thread on
+/// a file lock.
+async fn off_runtime<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    tokio::task::spawn_blocking(work).await.map_err(|e| format!("The step stopped before it finished: {}", e))
+}
+
+/// Log a decision made at `at` (RFC 3339) in orchestrator `id`'s ledger,
+/// and run `also` on the same ledger write, off the async runtime.
+async fn log_off(
+    running: &Running,
+    id: &str,
+    at: &str,
+    tool: &str,
+    reason: &str,
+    outcome: &str,
+    also: impl FnOnce(&mut ledger::Ledger) + Send + 'static,
+) -> Result<(), String> {
+    let ledgers = running.ledgers.clone();
+    let (id, at, tool, reason, outcome) = (id.to_string(), at.to_string(), tool.to_string(), reason.to_string(), outcome.to_string());
+    off_runtime(move || {
+        ledgers.update(&id, |l| {
+            also(l);
+            l.record_decision(Decision { at, tool, target: None, reason, outcome });
+            Ok(())
+        })
+    })
+    .await?
 }
 
 fn acted(name: &str, action: OrchestratorAction) -> SessionEvent {
