@@ -2405,7 +2405,7 @@ impl OrchestratorMcp {
         self.limited(&grant, "orch_session_diff", async move { toolbox.session_diff(&call, params.0).await }).await
     }
 
-    #[tool(name = "orch_run_checks", description = "Run the project's check command, set by the user, in a worker's worktree. Unless the user allowed checks without asking, this puts the run in their Waiting on you list to approve. Records whether checks passed on the branch's current head. Can take minutes.")]
+    #[tool(name = "orch_run_checks", description = "Run the project's check command, set by the user, in a worker's worktree. Unless the user allowed checks without asking, this puts the run in their Waiting on you list to approve. Records whether checks passed on the branch's current head. A project with no check command skips checks. Can take minutes.")]
     async fn orch_run_checks(
         &self,
         Extension(parts): Extension<http::request::Parts>,
@@ -2416,7 +2416,7 @@ impl OrchestratorMcp {
         self.limited(&grant, "orch_run_checks", async move { toolbox.run_checks(&call, params.0).await }).await
     }
 
-    #[tool(name = "orch_merge", description = "Merge a worker's branch into its target in the project's main checkout. Automatic checks the policy, an approved review and passing checks on the current head, conflicts, and a clean main checkout first. Never pushes. A conflict is sent back to the author. \"Already merged\" is a success.")]
+    #[tool(name = "orch_merge", description = "Merge a worker's branch into its target in the project's main checkout. Automatic checks the policy, an approved review and passing checks on the current head (when the project has a check command), conflicts, and a clean main checkout first. Never pushes. A conflict is sent back to the author. \"Already merged\" is a success.")]
     async fn orch_merge(
         &self,
         Extension(parts): Extension<http::request::Parts>,

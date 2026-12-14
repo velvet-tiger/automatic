@@ -105,7 +105,8 @@ pub struct MergeFacts {
     pub target: String,
     /// The review approved the branch's current head.
     pub approved: bool,
-    /// Checks passed on the branch's current head.
+    /// Checks passed on the branch's current head, or none are required
+    /// because the project has no check command.
     pub checks_passed: bool,
     /// Files that would conflict. Empty for a clean merge.
     pub conflicts: Vec<String>,
@@ -133,7 +134,7 @@ pub fn check_merge_authority(policy: &Policy, facts: &MergeFacts) -> Result<(), 
 }
 
 /// Whether the work is ready to merge: an approved review and passing
-/// checks on its current head, and no conflicts.
+/// checks (when required) on its current head, and no conflicts.
 pub fn check_merge_conditions(facts: &MergeFacts) -> Result<(), Refusal> {
     if !facts.approved {
         return Err(Refusal::new("merge.when.review", "The branch's current head has no approved review."));

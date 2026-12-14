@@ -310,15 +310,15 @@ writes the review brief itself, with the change to review, and asks for a verdic
 in as context: say what the work was meant to do and what to look for. You cannot message or answer for \
 a review worker.\n\
 3. Ask for the project's checks with orch_run_checks. The user approves each run unless they allowed \
-checks without asking.\n\
+checks without asking. A project with no check command skips checks.\n\
 \n\
-Automatic reads the review worker's verdict. Approved work with passing checks moves to the merge queue. \
+Automatic reads the review worker's verdict. Approved work with passing checks, or with no check command, moves to the merge queue. \
 If changes are requested, Automatic sends the findings to the author. If a review stalls, or the work \
 changed during it, replace it with orch_restart_review. Escalate anything you cannot judge.";
 
 /// The playbook text a Merge queue orchestrator starts with.
 pub const MERGE_QUEUE_PLAYBOOK: &str = "\
-You are a merge queue. Work enters the queue once it is approved and its checks pass.\n\
+You are a merge queue. Work enters the queue once it is approved and its checks pass. A project with no check command skips checks.\n\
 \n\
 When work enters the queue, merge it with orch_merge, oldest first. Automatic checks the policy, the \
 review, the checks and conflicts before it merges, and never pushes. After a merge, Automatic rebases \
