@@ -1,32 +1,35 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  closeTerminal,
-  sanitizeTerminalText,
   clampTerminalHeight,
+  closeTerminal,
   listTerminals,
   onTerminalExit,
   onTerminalOutput,
   openTerminal,
   parseTerminalHeight,
-  writeFromChat,
+  runTerminalCommand,
+  sanitizeTerminalText,
   TERMINAL_HEIGHT_STORAGE_KEY,
   type TerminalExit,
 } from "../../lib/terminal";
 
-/** One tab of the terminal panel: one shell. */
+/** One tab of the terminal panel. */
 export interface TerminalTab {
-  /** Stable for the tab's life, including while its shell starts. */
+  /** Stable for the tab's life, including while its terminal starts. */
   key: string;
   title: string;
-  /** The folder the shell started in. Null for the home folder. */
+  /** The folder the terminal started in. Null for the home folder. */
   cwd: string | null;
-  /** The agent session the tab belongs to, for tabs that chat opened. */
-  sessionId: string | null;
-  /** The backend terminal's id. Null while the shell starts, or when it failed to. */
+  /**
+   * The command a command tab runs, from chat. Null for an interactive
+   * shell, which never receives text from chat.
+   */
+  command: string | null;
+  /** The backend terminal's id. Null while it starts, or when it failed to. */
   terminalId: string | null;
-  /** How the shell ended. Null while it runs. */
+  /** How the shell or command ended. Null while it runs. */
   exit: TerminalExit | null;
-  /** Why the shell could not start. */
+  /** Why the terminal could not start. */
   error: string | null;
 }
 
@@ -35,19 +38,17 @@ export interface TerminalSink {
   write: (data: string) => void;
 }
 
-/** A command from an agent session for that session's tab. */
-export interface SessionCommand {
-  sessionId: string;
+/** A command from chat, and the folder it runs in. */
+export interface ChatCommand {
   /** The session's working folder: its worktree, or the project folder. */
   folder: string;
-  /** The tab's title when a new tab opens. */
-  title: string;
-  text: string;
-  /**
-   * True to empty the input line, type the text and press Enter. False
-   * types it after whatever is on the line, for the user to review.
-   */
-  submit: boolean;
+  command: string;
+}
+
+/** A Run command waiting for the user to press Run or Cancel in the panel. */
+export interface PendingConfirm extends ChatCommand {
+  /** Increases with each request, so the strip can tell one from the next. */
+  id: number;
 }
 
 export interface TerminalState {
@@ -58,52 +59,72 @@ export interface TerminalState {
   activeKey: string | null;
   /** Changes each time a tab should take keyboard focus. */
   focusNonce: number;
+  /** The Run command the panel asks about, or null. */
+  confirm: PendingConfirm | null;
   show: () => void;
   hide: () => void;
   toggle: () => void;
   /** Set and save the panel height. */
   setHeight: (height: number) => void;
-  /** Open a tab in the selected project's folder, or the home folder. */
+  /** Open a shell tab in the selected project's folder, or the home folder. */
   newTab: () => void;
-  /** Close a tab and end its shell. */
+  /** Close a tab and end its shell or command. */
   closeTab: (key: string) => void;
   focusTab: (key: string) => void;
   /**
-   * Run or type `text` in the session's tab, opening the tab when it has
-   * none or its shell ended. Shows the panel and focuses the tab. Resolves
-   * to why the command was refused, or null once it was written. Text with
-   * more than one line is refused, since each newline would run a line.
-   * The backend also refuses while another program, such as vim, is in
-   * the terminal's foreground, and refuses a submit on Windows.
+   * Run `command` at once in a new command tab in `folder`, and show it.
+   * For `!command`, which the user typed. Resolves to why it could not
+   * start, or null once it started. Always settles.
    */
-  sendToSession: (command: SessionCommand) => Promise<string | null>;
+  runCommand: (command: ChatCommand) => Promise<string | null>;
+  /**
+   * Show the panel with `command` and its folder, and run it only when the
+   * user presses Run there. For a reply's Run button. Resolves to why it
+   * could not start, or null once it started or the user cancelled.
+   * Always settles, including when a later request replaces it.
+   */
+  requestRun: (command: ChatCommand) => Promise<string | null>;
+  /** The user's answer to `confirm`. */
+  answerConfirm: (run: boolean) => void;
   /** Connect a view to the terminal `terminalId`. Returns the disconnect. */
   attachSink: (terminalId: string, sink: TerminalSink) => () => void;
 }
 
 const TerminalContext = createContext<TerminalState | null>(null);
 
-/** Why a queued command was not sent: its shell ended first. */
-const SHELL_ENDED = "The terminal's shell ended before the command was sent.";
-
 /** Output kept for a terminal with no view yet, at most this many characters. */
 const MAX_BUFFERED_OUTPUT = 1_000_000;
 
-/** The size a shell starts at, before its view measures itself. */
+/** The size a terminal starts at, before its view measures itself. */
 const START_COLS = 100;
 const START_ROWS = 24;
 
-type PendingAction = {
-  submit: boolean;
-  text: string;
-  /** Called once: with why the command was refused, or null once it was written. */
-  settle: (refusal: string | null) => void;
-};
+/** The longest command shown whole as a tab title. */
+const MAX_TITLE = 32;
+
+/** Why an unsettled request ended: the panel went away. */
+const PANEL_GONE = "The terminal panel closed before the command started.";
 
 function folderName(folder: string | null): string {
   if (folder === null) return "Home";
   const parts = folder.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] ?? folder;
+}
+
+/** A command tab's title: the command, cut short with an ellipsis. */
+export function commandTitle(command: string): string {
+  return command.length <= MAX_TITLE ? command : `${command.slice(0, MAX_TITLE - 1)}…`;
+}
+
+/**
+ * `command` cleaned for a chat command (see `sanitizeTerminalText`), or
+ * why it cannot run: it is empty, or it has more than one line.
+ */
+export function cleanChatCommand(command: string): { ok: true; command: string } | { ok: false; reason: string } {
+  const cleaned = sanitizeTerminalText(command).trim();
+  if (cleaned === "") return { ok: false, reason: "There is no command to run." };
+  if (cleaned.includes("\n")) return { ok: false, reason: "Only a single-line command can run from chat." };
+  return { ok: true, command: cleaned };
 }
 
 function loadHeight(): number {
@@ -118,10 +139,13 @@ function loadHeight(): number {
 
 /**
  * Holds the terminal panel's tabs, visibility and height for the whole app,
- * so the panel and the agent session chat reach the same shells. Hiding
- * the panel keeps every shell running. Closing a tab ends its shell.
+ * so the panel and the agent session chat reach the same place. Hiding the
+ * panel keeps every terminal running. Closing a tab ends its terminal.
  *
- * `defaultFolder` gives the folder a new tab starts in: the selected
+ * Chat never types into an interactive shell. A chat command runs in a
+ * command tab of its own, as the only thing that tab's shell does.
+ *
+ * `defaultFolder` gives the folder a new shell tab starts in: the selected
  * project's folder, or null for the home folder.
  */
 export function TerminalProvider({
@@ -136,17 +160,21 @@ export function TerminalProvider({
   const [tabs, setTabs] = useState<TerminalTab[]>([]);
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [focusNonce, setFocusNonce] = useState(0);
+  const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
 
   // Read by callbacks that run after awaits, so they see the current tabs.
   const tabsRef = useRef<TerminalTab[]>([]);
   const nextKey = useRef(0);
+  const nextConfirm = useRef(0);
   const sinks = useRef(new Map<string, TerminalSink>());
   const buffered = useRef(new Map<string, string>());
-  /** Terminals whose shell has written something, so it is ready for input. */
-  const ready = useRef(new Set<string>());
-  const pending = useRef(new Map<string, PendingAction[]>());
   /** Exits of terminals whose tab did not know their id yet. */
   const earlyExits = useRef(new Map<string, TerminalExit>());
+  /** Settles every request still open, so none is left waiting. */
+  const unsettled = useRef(new Set<(reason: string | null) => void>());
+  /** The confirm strip's request, settled when the user answers. */
+  const confirmSettle = useRef<((reason: string | null) => void) | null>(null);
+  const confirmRef = useRef<PendingConfirm | null>(null);
   const earlierShellsClosed = useRef<Promise<void>>(Promise.resolve());
   const defaultFolderRef = useRef(defaultFolder);
   defaultFolderRef.current = defaultFolder;
@@ -162,32 +190,20 @@ export function TerminalProvider({
     [updateTabs],
   );
 
-  /** Send the tab's queued commands once its shell is ready. */
-  const flush = useCallback((key: string) => {
-    const tab = tabsRef.current.find((t) => t.key === key);
-    const queue = pending.current.get(key);
-    if (!tab || !queue || tab.terminalId === null || !ready.current.has(tab.terminalId)) return;
-    const terminalId = tab.terminalId;
-    pending.current.delete(key);
-    for (const action of queue) {
-      writeFromChat(terminalId, action.text, action.submit).then(
-        () => action.settle(null),
-        (e: unknown) => action.settle(String(e)),
-      );
-    }
+  /** A promise that settles once, and also when the provider unmounts. */
+  const tracked = useCallback((start: (settle: (reason: string | null) => void) => void): Promise<string | null> => {
+    return new Promise<string | null>((resolve) => {
+      let done = false;
+      const settle = (reason: string | null) => {
+        if (done) return;
+        done = true;
+        unsettled.current.delete(settle);
+        resolve(reason);
+      };
+      unsettled.current.add(settle);
+      start(settle);
+    });
   }, []);
-
-  /** Refuse every command still queued for a tab, with `reason`. */
-  const dropPending = useCallback((key: string, reason: string) => {
-    const queue = pending.current.get(key);
-    pending.current.delete(key);
-    for (const action of queue ?? []) action.settle(reason);
-  }, []);
-
-  const flushTerminal = useCallback((terminalId: string) => {
-    const tab = tabsRef.current.find((t) => t.terminalId === terminalId);
-    if (tab) flush(tab.key);
-  }, [flush]);
 
   // One listener for every terminal, from the start, so output that comes
   // before a tab knows its terminal id is kept.
@@ -198,28 +214,20 @@ export function TerminalProvider({
         const sink = sinks.current.get(id);
         if (sink) {
           sink.write(data);
-        } else {
-          const kept = (buffered.current.get(id) ?? "") + data;
-          buffered.current.set(id, kept.length > MAX_BUFFERED_OUTPUT ? kept.slice(-MAX_BUFFERED_OUTPUT) : kept);
+          return;
         }
-        if (!ready.current.has(id)) {
-          ready.current.add(id);
-          flushTerminal(id);
-        }
+        const kept = (buffered.current.get(id) ?? "") + data;
+        buffered.current.set(id, kept.length > MAX_BUFFERED_OUTPUT ? kept.slice(-MAX_BUFFERED_OUTPUT) : kept);
       }),
       onTerminalExit(({ id, exitCode, signal }) => {
         const tab = tabsRef.current.find((t) => t.terminalId === id);
-        // A shell can end before its tab learns its id. startShell applies it then.
-        if (tab) {
-          patchTab(tab.key, { exit: { exitCode, signal } });
-          dropPending(tab.key, SHELL_ENDED);
-        } else {
-          earlyExits.current.set(id, { exitCode, signal });
-        }
+        // A terminal can end before its tab learns its id. The start applies it then.
+        if (tab) patchTab(tab.key, { exit: { exitCode, signal } });
+        else earlyExits.current.set(id, { exitCode, signal });
       }),
     ];
-    // Shells left by an earlier page load have no tab, and would run unseen.
-    // New shells wait for this, so it cannot close one of them.
+    // Terminals left by an earlier page load have no tab, and would run unseen.
+    // New terminals wait for this, so it cannot close one of them.
     earlierShellsClosed.current = listTerminals()
       .then(async (open) => {
         if (disposed) return;
@@ -228,80 +236,85 @@ export function TerminalProvider({
         for (const terminal of earlier) buffered.current.delete(terminal.id);
         await Promise.all(earlier.map((terminal) => closeTerminal(terminal.id)));
       })
-      // A shell that could not be closed is logged. New tabs still open.
-      .catch((e: unknown) => console.warn("[terminal] could not close the shells of an earlier page load", e));
+      // A terminal that could not be closed is logged. New tabs still open.
+      .catch((e: unknown) => console.warn("[terminal] could not close the terminals of an earlier page load", e));
+    const open = unsettled.current;
     return () => {
       disposed = true;
       for (const unlisten of unlisteners) void unlisten.then((stop) => stop());
+      // Nothing will answer these now.
+      for (const settle of [...open]) settle(PANEL_GONE);
     };
-  }, [dropPending, flushTerminal, patchTab]);
+  }, [patchTab]);
 
-  const startShell = useCallback(async (key: string, cwd: string | null) => {
+  /** Start the tab's terminal: a shell, or `command` when given. Resolves to an error or null. */
+  const startTerminal = useCallback(async (key: string, cwd: string | null, command: string | null): Promise<string | null> => {
     try {
       await earlierShellsClosed.current;
-      const terminalId = await openTerminal(cwd, START_COLS, START_ROWS);
+      // A command tab always has a folder; the backend refuses an empty one.
+      const terminalId =
+        command === null
+          ? await openTerminal(cwd, START_COLS, START_ROWS)
+          : await runTerminalCommand(cwd ?? "", command, START_COLS, START_ROWS);
       if (!tabsRef.current.some((t) => t.key === key)) {
-        // The tab was closed while its shell started.
+        // The tab was closed while its terminal started.
         await closeTerminal(terminalId);
-        return;
+        return "The tab was closed before the command started.";
       }
       const exit = earlyExits.current.get(terminalId) ?? null;
       earlyExits.current.delete(terminalId);
       patchTab(key, { terminalId, exit });
-      if (exit === null) flush(key);
-      else dropPending(key, SHELL_ENDED);
+      return null;
     } catch (e: unknown) {
       patchTab(key, { error: String(e) });
-      dropPending(key, `The terminal could not start: ${String(e)}`);
+      return String(e);
     }
-  }, [dropPending, flush, patchTab]);
+  }, [patchTab]);
 
   const focusTab = useCallback((key: string) => {
     setActiveKey(key);
     setFocusNonce((n) => n + 1);
   }, []);
 
-  /** Add a tab and focus it. Its shell starts unless `error` says why it cannot. */
-  const addTab = useCallback((cwd: string | null, title: string, sessionId: string | null, error: string | null = null): string => {
-    nextKey.current += 1;
-    const key = `tab-${nextKey.current}`;
-    updateTabs((prev) => [...prev, { key, title, cwd, sessionId, terminalId: null, exit: null, error }]);
-    focusTab(key);
-    if (error === null) void startShell(key, cwd);
-    return key;
-  }, [focusTab, startShell, updateTabs]);
+  /** Add a tab and focus it. Its terminal starts unless `error` says why it cannot. */
+  const addTab = useCallback(
+    (cwd: string | null, title: string, command: string | null, error: string | null = null): Promise<string | null> => {
+      nextKey.current += 1;
+      const key = `tab-${nextKey.current}`;
+      updateTabs((prev) => [...prev, { key, title, cwd, command, terminalId: null, exit: null, error }]);
+      focusTab(key);
+      return error === null ? startTerminal(key, cwd, command) : Promise.resolve(error);
+    },
+    [focusTab, startTerminal, updateTabs],
+  );
 
   const newTab = useCallback(() => {
     defaultFolderRef.current().then(
-      (folder) => addTab(folder, folderName(folder), null),
+      (folder) => void addTab(folder, folderName(folder), null),
       // Starting in the home folder instead would hide that the project's folder is unknown.
-      (e: unknown) => addTab(null, "Terminal", null, `Could not find the selected project's folder: ${String(e)}`),
+      (e: unknown) => void addTab(null, "Terminal", null, `Could not find the selected project's folder: ${String(e)}`),
     );
   }, [addTab]);
-
-  /** Forget everything held for a terminal and end its shell. */
-  const dropTerminal = useCallback((terminalId: string) => {
-    sinks.current.delete(terminalId);
-    buffered.current.delete(terminalId);
-    ready.current.delete(terminalId);
-    closeTerminal(terminalId).catch((e: unknown) => console.warn(`[terminal] could not close ${terminalId}`, e));
-  }, []);
 
   const closeTab = useCallback((key: string) => {
     const index = tabsRef.current.findIndex((t) => t.key === key);
     if (index < 0) return;
     const tab = tabsRef.current[index];
-    dropPending(key, "The terminal was closed before the command was sent.");
-    if (tab.terminalId !== null) dropTerminal(tab.terminalId);
+    if (tab.terminalId !== null) {
+      const terminalId = tab.terminalId;
+      sinks.current.delete(terminalId);
+      buffered.current.delete(terminalId);
+      closeTerminal(terminalId).catch((e: unknown) => console.warn(`[terminal] could not close ${terminalId}`, e));
+    }
     updateTabs((prev) => prev.filter((t) => t.key !== key));
     const rest = tabsRef.current;
     if (rest.length === 0) {
       setActiveKey(null);
-      setIsOpen(false);
+      if (confirmRef.current === null) setIsOpen(false);
       return;
     }
     setActiveKey((current) => (current === key ? rest[Math.min(index, rest.length - 1)].key : current));
-  }, [dropPending, dropTerminal, updateTabs]);
+  }, [updateTabs]);
 
   const show = useCallback(() => {
     setIsOpen(true);
@@ -327,28 +340,55 @@ export function TerminalProvider({
     }
   }, []);
 
-  const sendToSession = useCallback((command: SessionCommand): Promise<string | null> => {
-    const text = sanitizeTerminalText(command.text).trim();
-    if (text === "") return Promise.resolve("There is no command to send to the terminal.");
-    if (text.includes("\n")) return Promise.resolve("Only a single-line command can be sent to the terminal.");
-    setIsOpen(true);
-    let tab = tabsRef.current.find((t) => t.sessionId === command.sessionId);
-    if (tab && (tab.exit !== null || tab.error !== null)) {
-      // The shell ended, so the command needs a new one in the same place.
-      closeTab(tab.key);
-      tab = undefined;
+  const runCommand = useCallback(
+    (request: ChatCommand): Promise<string | null> => {
+      const cleaned = cleanChatCommand(request.command);
+      if (!cleaned.ok) return Promise.resolve(cleaned.reason);
       setIsOpen(true);
-    }
-    const key = tab ? tab.key : addTab(command.folder, command.title, command.sessionId);
-    const result = new Promise<string | null>((settle) => {
-      const queue = pending.current.get(key) ?? [];
-      queue.push({ submit: command.submit, text, settle });
-      pending.current.set(key, queue);
-    });
-    focusTab(key);
-    flush(key);
-    return result;
-  }, [addTab, closeTab, flush, focusTab]);
+      return tracked((settle) => {
+        addTab(request.folder, commandTitle(cleaned.command), cleaned.command).then(settle, (e: unknown) => settle(String(e)));
+      });
+    },
+    [addTab, tracked],
+  );
+
+  const setConfirmState = useCallback((next: PendingConfirm | null) => {
+    confirmRef.current = next;
+    setConfirm(next);
+  }, []);
+
+  const requestRun = useCallback(
+    (request: ChatCommand): Promise<string | null> => {
+      const cleaned = cleanChatCommand(request.command);
+      if (!cleaned.ok) return Promise.resolve(cleaned.reason);
+      // A newer request replaces the one on screen, which the user did not answer.
+      confirmSettle.current?.(null);
+      nextConfirm.current += 1;
+      setConfirmState({ id: nextConfirm.current, folder: request.folder, command: cleaned.command });
+      setIsOpen(true);
+      return tracked((settle) => {
+        confirmSettle.current = settle;
+      });
+    },
+    [setConfirmState, tracked],
+  );
+
+  const answerConfirm = useCallback(
+    (run: boolean) => {
+      const pending = confirmRef.current;
+      const settle = confirmSettle.current;
+      confirmSettle.current = null;
+      setConfirmState(null);
+      if (!pending || !settle) return;
+      if (!run) {
+        settle(null);
+        if (tabsRef.current.length === 0) setIsOpen(false);
+        return;
+      }
+      runCommand(pending).then(settle, (e: unknown) => settle(String(e)));
+    },
+    [runCommand, setConfirmState],
+  );
 
   const attachSink = useCallback((terminalId: string, sink: TerminalSink) => {
     sinks.current.set(terminalId, sink);
@@ -357,11 +397,10 @@ export function TerminalProvider({
       buffered.current.delete(terminalId);
       sink.write(kept);
     }
-    flushTerminal(terminalId);
     return () => {
       if (sinks.current.get(terminalId) === sink) sinks.current.delete(terminalId);
     };
-  }, [flushTerminal]);
+  }, []);
 
   const value = useMemo<TerminalState>(
     () => ({
@@ -370,6 +409,7 @@ export function TerminalProvider({
       tabs,
       activeKey,
       focusNonce,
+      confirm,
       show,
       hide,
       toggle,
@@ -377,10 +417,12 @@ export function TerminalProvider({
       newTab,
       closeTab,
       focusTab,
-      sendToSession,
+      runCommand,
+      requestRun,
+      answerConfirm,
       attachSink,
     }),
-    [activeKey, attachSink, closeTab, focusNonce, focusTab, height, hide, isOpen, newTab, sendToSession, setHeight, show, tabs, toggle],
+    [activeKey, answerConfirm, attachSink, closeTab, confirm, focusNonce, focusTab, height, hide, isOpen, newTab, requestRun, runCommand, setHeight, show, tabs, toggle],
   );
 
   return <TerminalContext.Provider value={value}>{children}</TerminalContext.Provider>;

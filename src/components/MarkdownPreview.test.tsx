@@ -248,7 +248,7 @@ describe("MarkdownPreview Run button", () => {
     render(<MarkdownPreview content={content} codeBlockActions onRunCommand={onRunCommand} />);
     const run = screen.getAllByRole("button", { name: "Run" });
     expect(run).toHaveLength(1);
-    expect(run[0]).toHaveAttribute("title", expect.stringContaining("runs only when you press Enter"));
+    expect(run[0]).toHaveAttribute("title", expect.stringContaining("only after you press Run there"));
 
     fireEvent.click(run[0]);
     expect(onRunCommand).toHaveBeenCalledWith("npm test");

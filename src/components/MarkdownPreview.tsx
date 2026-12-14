@@ -21,7 +21,7 @@ import { isRunnableShellLang, shellBlockCommand } from "../lib/terminal";
  * `onRunCommand`, with `codeBlockActions`, also adds a Run button to shell
  * blocks. It receives the block's one-line command, cleaned and without
  * `console` prompts (see `shellBlockCommand`), and returns why it refused
- * the command, or null once it was typed.
+ * the command, or null once it ran or the user cancelled.
  */
 export function MarkdownPreview({
   content,
@@ -52,9 +52,9 @@ export function MarkdownPreview({
 /** The Run button's handler for the blocks of one preview. The components are shared, so it travels by context. */
 const RunCommandContext = createContext<((command: string) => Promise<string | null>) | null>(null);
 
-/** What the Run button says about a block that cannot be typed into a terminal. */
+/** What the Run button says about a block with more than one line, which it does not run. */
 export const MULTILINE_RUN_REFUSAL =
-  "This block has more than one line, and typing it into the terminal would run each line. Copy it and run the lines yourself.";
+  "This block has more than one line, and Run starts one single-line command only. Copy it and run the lines yourself.";
 
 const REMARK_PLUGINS = [remarkGfm];
 
@@ -272,7 +272,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
               className={buttonClass}
               title={
                 block.kind === "line"
-                  ? "Type this command into the session's terminal. It runs only when you press Enter there."
+                  ? "Show this command in the terminal panel. It runs in a new tab only after you press Run there."
                   : MULTILINE_RUN_REFUSAL
               }
             >

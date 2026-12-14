@@ -49,15 +49,13 @@ export function resizeTerminal(id: string, cols: number, rows: number): Promise<
 }
 
 /**
- * Type a command from chat into the terminal `id`: `text` alone for the
- * user to review, or with `submit` after emptying the input line and
- * followed by Enter. `text` must be one clean line (see
- * {@link sanitizeTerminalText}). The backend refuses while another
- * program is in the terminal's foreground, and refuses a submit on
- * Windows; the promise rejects with the reason.
+ * Run `command` with the user's login shell in a new terminal in `cwd`,
+ * and return the terminal's id. The command is one argument to the shell,
+ * never typed into an interactive one. Fails when `cwd` is not an existing
+ * folder or `command` is not one clean line (see {@link sanitizeTerminalText}).
  */
-export function writeFromChat(id: string, text: string, submit: boolean): Promise<void> {
-  return invoke<void>("terminal_write_from_chat", { id, text, submit });
+export function runTerminalCommand(cwd: string, command: string, cols: number, rows: number): Promise<string> {
+  return invoke<string>("terminal_run_command", { cwd, command, cols, rows });
 }
 
 /** End the terminal `id`'s shell. */
@@ -84,8 +82,8 @@ export function onTerminalExit(handler: (payload: TerminalExitPayload) => void):
 
 /**
  * Characters that must never reach a shell from chat or agent text: every
- * C0 and C1 control except tab and newline (ESC among them, which could end
- * a bracketed paste or move the cursor), DEL, bidirectional overrides and
+ * C0 and C1 control except tab and newline (ESC among them, which could
+ * move the cursor or redraw the screen), DEL, bidirectional overrides and
  * marks, and zero-width characters, which make text read differently from
  * the bytes the shell gets.
  */
@@ -151,8 +149,15 @@ interface QuoteState {
   trailingEscape: boolean;
 }
 
+/** Whether a character after `before` starts a word, where an unquoted `#` starts a comment. */
+function startsWord(before: string): boolean {
+  return /\s|[;&|()<>]/.test(before);
+}
+
 /**
- * Read `text` the way a POSIX shell reads quotes. Inside single quotes
+ * Read `text` the way a POSIX shell reads quotes. An unquoted `#` at the
+ * start of a word begins a comment that runs to the end of the line, and
+ * quotes inside it count for nothing. Inside single quotes
  * every character is literal up to the next `'`. Elsewhere a backslash
  * escapes the next character, so `\'` and `\"` do not open or close
  * quotes. Inside double quotes `'` is an ordinary character.
@@ -161,8 +166,14 @@ function scanQuotes(text: string): QuoteState {
   let single = false;
   let double = false;
   let escaped = false;
+  let comment = false;
+  let previous = "\n";
   for (const c of text) {
-    if (single) {
+    const before = previous;
+    previous = c;
+    if (comment) {
+      if (c === "\n") comment = false;
+    } else if (single) {
       if (c === "'") single = false;
     } else if (escaped) {
       escaped = false;
@@ -172,6 +183,8 @@ function scanQuotes(text: string): QuoteState {
       single = true;
     } else if (c === '"') {
       double = !double;
+    } else if (c === "#" && !double && startsWord(before)) {
+      comment = true;
     }
   }
   return { open: single || double, trailingEscape: escaped };
@@ -234,10 +247,15 @@ function joinContinuations(text: string): string {
   let out = "";
   let single = false;
   let double = false;
+  let comment = false;
   const chars = [...text];
   for (let i = 0; i < chars.length; i += 1) {
     const c = chars[i];
-    if (single) {
+    if (comment) {
+      // A backslash at the end of a comment does not continue the line.
+      if (c === "\n") comment = false;
+      out += c;
+    } else if (single) {
       if (c === "'") single = false;
       out += c;
     } else if (c === "\\") {
@@ -252,6 +270,7 @@ function joinContinuations(text: string): string {
     } else {
       if (c === "'" && !double) single = true;
       else if (c === '"') double = !double;
+      else if (c === "#" && !double && startsWord(i === 0 ? "\n" : chars[i - 1])) comment = true;
       out += c;
     }
   }
@@ -260,18 +279,17 @@ function joinContinuations(text: string): string {
 
 /** What a shell code block's Run button can do with it. */
 export type ShellBlock =
-  /** One line, safe to type into the terminal without pressing Enter. */
+  /** One line, which Run can start as a command once the user confirms it. */
   | { kind: "line"; command: string }
-  /** Still more than one line after joining continuations. Typing it would run each line. */
+  /** Still more than one line after joining continuations. Run refuses it. */
   | { kind: "multiline"; text: string }
   | { kind: "empty" };
 
 /**
- * The command in a shell code block, ready to type into a terminal. The
- * text is cleaned of unsafe characters, a `console` block loses its prompts
- * and output, and line continuations are joined. A block that still has
- * more than one line is reported as such, since a newline typed into a
- * shell runs the line before it.
+ * The command in a shell code block, ready for Run. The text is cleaned of
+ * unsafe characters, a `console` block loses its prompts and output, and
+ * line continuations are joined. A block that still has more than one line
+ * is reported as such: Run starts one single-line command only.
  */
 export function shellBlockCommand(lang: string, code: string): ShellBlock {
   let text = sanitizeTerminalText(code).replace(/\s+$/, "");
@@ -301,11 +319,11 @@ export function parseTerminalHeight(saved: string | null): number {
   return Number.isFinite(value) && value >= MIN_TERMINAL_HEIGHT ? Math.round(value) : DEFAULT_TERMINAL_HEIGHT;
 }
 
-/** The line a tab shows when its shell ends. */
-export function describeExit(exit: TerminalExit): string {
-  if (exit.signal) return `Shell ended by signal: ${exit.signal}.`;
-  if (exit.exitCode === null) return "Shell ended. Its exit status could not be read.";
-  return `Shell exited with status ${exit.exitCode}.`;
+/** The line a tab shows when its shell, or its command for a command tab, ends. */
+export function describeExit(exit: TerminalExit, what: "Shell" | "Command" = "Shell"): string {
+  if (exit.signal) return `${what} ended by signal: ${exit.signal}.`;
+  if (exit.exitCode === null) return `${what} ended. Its exit status could not be read.`;
+  return `${what} exited with status ${exit.exitCode}.`;
 }
 
 /** Whether the key event is the panel's shortcut, Ctrl+` (on every platform). */

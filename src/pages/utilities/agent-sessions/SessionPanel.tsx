@@ -134,8 +134,9 @@ export default function SessionPanel({
   /** Send a message with the absolute paths of its attached files.
    * Resolves true once it is sent, false when it failed. */
   onSend: (text: string, attachments: string[]) => Promise<boolean>;
-  /** Type a reply's shell command into the session's terminal, without Enter.
-   * Returns why it was refused, or null. Undefined hides the Run buttons. */
+  /** Offer a reply's shell command in the terminal panel, which runs it only
+   * when the user confirms. Resolves to why it was refused, or null.
+   * Undefined hides the Run buttons. */
   onRunCommand?: (command: string) => Promise<string | null>;
   onCancel: () => void;
   /** Compact the conversation, from the sidebar's Usage section. */
@@ -631,7 +632,7 @@ function Entry({
 }: {
   entry: TranscriptEntry;
   engineLinks?: EngineLinks;
-  /** Type a reply's shell command into the session's terminal. Undefined hides the Run buttons. */
+  /** Offer a reply's shell command in the terminal panel. Undefined hides the Run buttons. */
   onRunCommand?: (command: string) => Promise<string | null>;
 }) {
   switch (entry.kind) {

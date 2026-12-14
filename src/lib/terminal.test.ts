@@ -94,6 +94,25 @@ describe("shell code blocks", () => {
     expect(shellBlockCommand("console", "$ echo 'a\\'\nok")).toEqual({ kind: "line", command: "echo 'a\\'" });
   });
 
+  it("reads an unquoted # at the start of a word as a comment", () => {
+    expect(shellBlockCommand("console", "$ ls # don't\nfile.txt")).toEqual({ kind: "line", command: "ls # don't" });
+    // A # inside a word, or in quotes, is not a comment.
+    expect(shellBlockCommand("console", "$ echo a#'b\n> c'\nout")).toEqual({ kind: "multiline", text: "echo a#'b\nc'" });
+    // A backslash at the end of a comment does not join the next line.
+    expect(shellBlockCommand("bash", "ls # see \\\nls").kind).toBe("multiline");
+  });
+
+  it("joins a continuation after a double-quoted apostrophe", () => {
+    expect(shellBlockCommand("bash", "git commit -m \"it's\" \\\n  --amend")).toEqual({
+      kind: "line",
+      command: "git commit -m \"it's\"   --amend",
+    });
+    expect(shellBlockCommand("console", "$ git commit -m \"it's\" \\\n> --amend\n[main 1a2b3c] it's")).toEqual({
+      kind: "line",
+      command: "git commit -m \"it's\" --amend",
+    });
+  });
+
   it("does not take output that starts with > for a continuation", () => {
     expect(shellBlockCommand("console", "$ npm test\n> app@1.0.0 test\n> vitest run\nok")).toEqual({
       kind: "line",

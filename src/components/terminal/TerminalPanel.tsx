@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { AlertCircle, ChevronDown, Plus, SquareTerminal, X } from "lucide-react";
-import { isTerminalShortcut } from "../../lib/terminal";
-import { useTerminal, type TerminalTab } from "./TerminalContext";
+import { AlertCircle, ChevronDown, Play, Plus, SquareTerminal, X } from "lucide-react";
+import { describeExit, isTerminalShortcut } from "../../lib/terminal";
+import { useTerminal, type PendingConfirm, type TerminalTab } from "./TerminalContext";
 import TerminalView from "./TerminalView";
 
 /** How far one arrow key press moves the panel's top edge, in pixels. */
@@ -95,23 +95,58 @@ function HeightHandle({ height, onChange, onDragChange }: { height: number; onCh
   );
 }
 
+/**
+ * Asks before a reply's Run command starts: it shows the exact command and
+ * the folder it runs in. Nothing runs until the user presses Run.
+ */
+function ConfirmStrip({ confirm, onAnswer }: { confirm: PendingConfirm; onAnswer: (run: boolean) => void }) {
+  return (
+    <div role="group" aria-label="Run this command?" className="flex items-center gap-3 px-3 py-2 border-b border-border-strong/40 bg-bg-sidebar">
+      <div className="min-w-0 flex-1">
+        <p className="text-[11px] text-text-muted">
+          Run this command in <span className="font-mono text-text-base">{confirm.folder}</span>?
+        </p>
+        <code className="block mt-0.5 font-mono text-[12px] text-text-base break-all whitespace-pre-wrap">{confirm.command}</code>
+      </div>
+      <button
+        onClick={() => onAnswer(false)}
+        className="h-[26px] px-2.5 rounded-md text-[12px] text-text-muted hover:bg-surface-hover hover:text-text-base shrink-0"
+      >
+        Cancel
+      </button>
+      <button
+        onClick={() => onAnswer(true)}
+        className="flex items-center gap-1.5 h-[26px] px-2.5 rounded-md text-[12px] font-medium bg-brand hover:bg-brand-hover text-white shrink-0"
+      >
+        <Play size={12} />
+        Run
+      </button>
+    </div>
+  );
+}
+
 function TabButton({ tab, active, onSelect, onClose }: { tab: TerminalTab; active: boolean; onSelect: () => void; onClose: () => void }) {
   const ended = tab.exit !== null || tab.error !== null;
+  const what = tab.command === null ? "Shell" : "Command";
+  const hover = [tab.command ?? null, tab.cwd ?? "Home folder", tab.exit ? describeExit(tab.exit, what) : null]
+    .filter((part): part is string => part !== null)
+    .join("\n");
+  const Icon = tab.command === null ? SquareTerminal : Play;
   return (
     <div
       className={`group flex items-center gap-1.5 h-7 pl-2.5 pr-1 rounded-md text-[12px] shrink-0 max-w-[220px] ${
         active ? "bg-bg-sidebar text-text-base" : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
       }`}
     >
-      <button role="tab" aria-selected={active} onClick={onSelect} className="flex items-center gap-1.5 min-w-0" title={tab.cwd ?? "Home folder"}>
-        <SquareTerminal size={12} className={`shrink-0 ${ended ? "opacity-50" : ""}`} />
+      <button role="tab" aria-selected={active} onClick={onSelect} className="flex items-center gap-1.5 min-w-0" title={hover}>
+        <Icon size={12} className={`shrink-0 ${ended ? "opacity-50" : ""}`} />
         <span className={`truncate ${ended ? "line-through opacity-70" : ""}`}>{tab.title}</span>
       </button>
       <button
         onClick={onClose}
         className="flex items-center justify-center w-5 h-5 rounded text-text-muted hover:text-text-base hover:bg-surface-hover"
         aria-label={`Close ${tab.title}`}
-        title="Close this terminal. Ends its shell."
+        title={tab.command === null ? "Close this terminal. Ends its shell." : "Close this tab. Stops the command if it still runs."}
       >
         <X size={12} />
       </button>
@@ -125,7 +160,7 @@ function TabButton({ tab, active, onSelect, onClose }: { tab: TerminalTab; activ
  * so the shells keep their screens.
  */
 export default function TerminalPanel() {
-  const { isOpen, height, tabs, activeKey, focusNonce, hide, setHeight, newTab, closeTab, focusTab } = useTerminal();
+  const { isOpen, height, tabs, activeKey, focusNonce, confirm, answerConfirm, hide, setHeight, newTab, closeTab, focusTab } = useTerminal();
   const [dragging, setDragging] = useState(false);
 
   return (
@@ -138,6 +173,7 @@ export default function TerminalPanel() {
       style={{ height: isOpen ? height : 0 }}
     >
       {isOpen && <HeightHandle height={height} onChange={setHeight} onDragChange={setDragging} />}
+      {confirm !== null && <ConfirmStrip key={confirm.id} confirm={confirm} onAnswer={answerConfirm} />}
       <div className="flex items-center gap-1 h-9 px-2 border-b border-border-strong/40 select-none">
         <div role="tablist" aria-label="Terminals" className="flex items-center gap-1 min-w-0 overflow-x-auto custom-scrollbar">
           {tabs.map((tab) => (
@@ -180,11 +216,11 @@ export default function TerminalPanel() {
           }
           if (tab.terminalId === null) {
             return visible ? (
-              <p key={tab.key} className="absolute inset-0 p-4 text-[12px] text-text-muted">Starting the shell…</p>
+              <p key={tab.key} className="absolute inset-0 p-4 text-[12px] text-text-muted">{tab.command === null ? "Starting the shell…" : "Starting the command…"}</p>
             ) : null;
           }
           return (
-            <TerminalView key={tab.key} terminalId={tab.terminalId} visible={visible} focusNonce={focusNonce} exit={tab.exit} />
+            <TerminalView key={tab.key} terminalId={tab.terminalId} visible={visible} focusNonce={focusNonce} exit={tab.exit} isCommand={tab.command !== null} />
           );
         })}
       </div>

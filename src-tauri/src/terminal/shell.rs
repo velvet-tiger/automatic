@@ -24,6 +24,53 @@ pub fn user_shell_command() -> ShellCommand {
     windows_shell(std::env::var("COMSPEC").ok())
 }
 
+/// The user's login shell running `command` and nothing else.
+///
+/// Quoting: `command` is passed as one argv entry and never spliced into
+/// another command string. On unix that is `$SHELL -l -c <command>`, so the
+/// shell parses `command` exactly as if the user typed it at a prompt, and
+/// `-l` reads the login profile a terminal app reads. On Windows it is
+/// `powershell.exe -NoLogo -NoProfile -Command <command>`. portable-pty
+/// quotes each argument with the MSVCRT rules (`CommandLineToArgvW`), and
+/// PowerShell reads its command line with the same rules, so the command
+/// reaches PowerShell intact. `cmd.exe /c` was not used because cmd does
+/// not read those rules: an argument with `"` in it would be misread.
+#[cfg(unix)]
+pub fn command_shell(command: &str) -> ShellCommand {
+    let mut shell = user_shell_command();
+    shell.args.push("-c".to_string());
+    shell.args.push(command.to_string());
+    shell
+}
+
+/// See the unix version for the quoting rules.
+#[cfg(windows)]
+pub fn command_shell(command: &str) -> ShellCommand {
+    ShellCommand {
+        program: "powershell.exe".to_string(),
+        args: vec![
+            "-NoLogo".to_string(),
+            "-NoProfile".to_string(),
+            "-Command".to_string(),
+            command.to_string(),
+        ],
+    }
+}
+
+/// `command`, trimmed, when it is one line a chat may run: not empty, and
+/// no newline or other control character apart from tab. The frontend
+/// cleans chat text first; this is the boundary check.
+pub fn checked_command(command: &str) -> Result<&str, String> {
+    let command = command.trim();
+    if command.is_empty() {
+        return Err("There is no command to run.".to_string());
+    }
+    if command.chars().any(|c| c.is_control() && c != '\t') {
+        return Err("A command from chat must be one line with no control characters.".to_string());
+    }
+    Ok(command)
+}
+
 /// `shell` started with `-l`. sh, bash, zsh and fish all take it.
 pub fn login_shell(shell: String) -> ShellCommand {
     ShellCommand {

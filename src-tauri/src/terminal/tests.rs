@@ -413,66 +413,149 @@ fn close_does_not_wait_on_a_shell_that_stops_reading() {
     );
 }
 
-#[test]
-fn chat_input_types_or_submits_one_clean_line() {
-    use super::registry::{chat_input, CLEAR_INPUT_LINE};
-    assert_eq!(chat_input("ls -la", false).unwrap(), "ls -la");
-    #[cfg(unix)]
-    assert_eq!(
-        chat_input("npm test", true).unwrap(),
-        format!("{}npm test\r", CLEAR_INPUT_LINE)
-    );
-    assert!(chat_input("ls\nrm -rf x", false).is_err());
-    assert!(chat_input("ls\u{1b}[201~", false).is_err());
-    assert!(chat_input("  ", true).is_err());
+// ── Commands from chat ───────────────────────────────────────────────────────
+
+/// `/bin/sh -c <command>`: the shape `command_shell` gives, without the
+/// user's profile, so these tests do not depend on it.
+#[cfg(unix)]
+fn sh_running(command: &str) -> ShellCommand {
+    ShellCommand {
+        program: "/bin/sh".to_string(),
+        args: vec!["-c".to_string(), command.to_string()],
+    }
 }
 
 #[cfg(unix)]
-#[test]
-fn chat_input_is_refused_while_another_program_has_the_foreground() {
+fn run_to_exit(command: &str) -> (String, TerminalExit) {
     let registry = TerminalRegistry::default();
     let dir = tempfile::tempdir().unwrap();
     let events = Arc::new(Collected::default());
     let id = registry
         .open_with(
-            &plain_sh(),
+            &sh_running(command),
             dir.path(),
             pty_size(120, 24).unwrap(),
             events.clone(),
         )
         .unwrap();
-
-    // At the idle prompt the shell has the foreground.
-    wait_until(
-        Duration::from_secs(10),
-        "the shell to take chat input",
-        || registry.write_from_chat(&id, "echo idle-ok", false).is_ok(),
-    );
-
-    // `cat` reads the terminal in the foreground, as vim would.
-    registry.write(&id, "\u{15}cat\n").unwrap();
-    wait_until(
-        Duration::from_secs(10),
-        "cat to take the foreground",
-        || registry.write_from_chat(&id, "ggdGZZ", false).is_err(),
-    );
-    let refusal = registry.write_from_chat(&id, "npm test", true).unwrap_err();
-    assert!(
-        refusal.contains("Another program is running"),
-        "{}",
-        refusal
-    );
-
-    // Enter ends any text typed before cat had the foreground, then Ctrl+D
-    // ends cat, and the shell takes the foreground again.
-    registry.write(&id, "\n\u{4}").unwrap();
-    wait_until(
-        Duration::from_secs(10),
-        "the shell to take the foreground back",
-        || registry.write_from_chat(&id, "echo back", false).is_ok(),
-    );
-
+    events.wait_for(Duration::from_secs(10), "the command to end", |s| {
+        s.1.is_some()
+    });
     registry.close(&id).unwrap();
+    wait_until(Duration::from_secs(10), "the threads to stop", || {
+        registry.running_threads() == 0
+    });
+    let state = events.state.lock().unwrap();
+    (state.0.clone(), state.1.clone().unwrap())
+}
+
+#[test]
+fn command_shell_passes_the_command_as_one_argument() {
+    let shell = shell::command_shell("printf '%s' \"a b\"; echo $HOME");
+    assert_eq!(
+        shell.args.last().unwrap(),
+        "printf '%s' \"a b\"; echo $HOME"
+    );
+    #[cfg(unix)]
+    assert_eq!(
+        &shell.args[shell.args.len() - 3..shell.args.len() - 1],
+        ["-l", "-c"]
+    );
+}
+
+#[test]
+fn checked_command_refuses_empty_and_multi_line_commands() {
+    assert_eq!(shell::checked_command("  npm test ").unwrap(), "npm test");
+    assert!(shell::checked_command("  ").is_err());
+    assert!(shell::checked_command("ls\nrm -rf x").is_err());
+    assert!(shell::checked_command("ls\u{1b}[201~").is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_echoes_and_exits_with_status_0() {
+    let (output, exit) = run_to_exit("echo command-ran");
+    assert!(output.contains("command-ran"), "{:?}", output);
+    assert_eq!(
+        exit,
+        TerminalExit {
+            exit_code: Some(0),
+            signal: None
+        }
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failing_command_reports_its_status() {
+    let (_, exit) = run_to_exit("exit 7");
+    assert_eq!(exit.exit_code, Some(7));
+}
+
+#[cfg(unix)]
+#[test]
+fn quotes_and_dollars_reach_the_shell_intact() {
+    let (output, _) = run_to_exit("printf '[%s]' \"a b\" '$HOME'");
+    assert!(output.contains("[a b][$HOME]"), "{:?}", output);
+}
+
+#[cfg(unix)]
+#[test]
+fn run_command_uses_the_login_shell_in_the_folder() {
+    let registry = TerminalRegistry::default();
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().canonicalize().unwrap();
+    let events = Arc::new(Collected::default());
+    let id = registry
+        .run_command(&folder, "printf 'in:%s' \"$PWD\"", 400, 24, events.clone())
+        .unwrap();
+    events.wait_for(Duration::from_secs(30), "the command to end", |s| {
+        s.1.is_some()
+    });
+    let expected = format!("in:{}", folder.display());
+    assert!(events.state.lock().unwrap().0.contains(&expected));
+    registry.close(&id).unwrap();
+    wait_until(Duration::from_secs(10), "the threads to stop", || {
+        registry.running_threads() == 0
+    });
+}
+
+#[test]
+fn run_command_refuses_a_bad_folder_and_a_multi_line_command() {
+    let registry = TerminalRegistry::default();
+    let missing = std::env::temp_dir().join(format!("no-such-folder-{}", uuid::Uuid::new_v4()));
+    let err = registry
+        .run_command(&missing, "ls", 80, 24, Arc::new(Collected::default()))
+        .unwrap_err();
+    assert!(err.contains("Cannot start a terminal in"), "{}", err);
+    let dir = tempfile::tempdir().unwrap();
+    assert!(registry
+        .run_command(dir.path(), "ls\nls", 80, 24, Arc::new(Collected::default()))
+        .is_err());
+    assert!(registry.list().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn closing_a_running_command_kills_it() {
+    let registry = TerminalRegistry::default();
+    let dir = tempfile::tempdir().unwrap();
+    let events = Arc::new(Collected::default());
+    let id = registry
+        .open_with(
+            &sh_running("sleep 30"),
+            dir.path(),
+            pty_size(80, 24).unwrap(),
+            events.clone(),
+        )
+        .unwrap();
+    let pid = registry.list()[0].pid.unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(process_exists(pid));
+    registry.close(&id).unwrap();
+    wait_until(Duration::from_secs(10), "the command to be gone", || {
+        !process_exists(pid)
+    });
     wait_until(Duration::from_secs(10), "the threads to stop", || {
         registry.running_threads() == 0
     });

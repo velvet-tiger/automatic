@@ -29,7 +29,6 @@ import NewSession from "./agent-sessions/NewSession";
 import OrchestratorView from "./agent-sessions/OrchestratorView";
 import SessionPanel from "./agent-sessions/SessionPanel";
 import { sendFromComposer } from "./agent-sessions/composerSend";
-import { sessionTerminal } from "./agent-sessions/sessionTerminal";
 import { useOptionalTerminal } from "../../components/terminal/TerminalContext";
 import type { EngineLinks } from "./agent-sessions/EngineMessageCard";
 
@@ -127,15 +126,16 @@ export default function AgentSessions({
           sendPrompt: (message, files) => sendPrompt(openSession.id, message, files),
           compact: () => compactSession(openSession.id),
           runInTerminal: terminal
-            ? (command) => terminal.sendToSession({ ...sessionTerminal(openSession), text: command, submit: true })
+            ? // The user typed it, so it runs at once in a command tab of its own.
+              (command) => terminal.runCommand({ folder: openSession.folder, command })
             : null,
           setError: setSessionError,
         })
       }
       onRunCommand={
         terminal
-          ? // A reply's shell command is typed without Enter, so the user reviews it first.
-            (command) => terminal.sendToSession({ ...sessionTerminal(openSession), text: command, submit: false })
+          ? // The agent wrote it, so the panel shows it and runs it only when the user presses Run.
+            (command) => terminal.requestRun({ folder: openSession.folder, command })
           : undefined
       }
       onRestartTurn={() =>

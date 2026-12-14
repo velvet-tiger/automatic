@@ -130,6 +130,27 @@ impl TerminalRegistry {
         self.open_with(&shell::user_shell_command(), &folder, size, events)
     }
 
+    /// Run `command` in a new terminal in `cwd`, at `cols` by `rows`, and
+    /// return its id. The user's login shell runs it non-interactively
+    /// (see [`shell::command_shell`]) and ends when it ends, which sends
+    /// the exit event. It is a real PTY, so the user can answer prompts.
+    /// Refuses a `cwd` that is not an existing folder, and a command that
+    /// is empty or has a newline or other control character: a chat
+    /// command is one cleaned line.
+    pub fn run_command(
+        &self,
+        cwd: &Path,
+        command: &str,
+        cols: u16,
+        rows: u16,
+        events: Arc<dyn TerminalEvents>,
+    ) -> Result<String, String> {
+        let size = pty_size(cols, rows)?;
+        let folder = shell::starting_folder(Some(cwd), None)?;
+        let command = shell::checked_command(command)?;
+        self.open_with(&shell::command_shell(command), &folder, size, events)
+    }
+
     /// [`Self::open`] with a chosen shell, for tests.
     pub(crate) fn open_with(
         &self,
@@ -238,26 +259,6 @@ impl TerminalRegistry {
     pub fn write(&self, id: &str, data: &str) -> Result<(), String> {
         let terminal = self.get(id)?;
         queue_input(&terminal, id, data)
-    }
-
-    /// Type a command from chat into the shell: `text` alone for the user
-    /// to review, or, with `submit`, after emptying the input line and
-    /// followed by Enter. Refused unless the shell itself is in the
-    /// foreground, so a program such as vim never reads chat text as keys.
-    /// The check and the queueing happen under the PTY's lock, so a closed
-    /// terminal cannot slip in between. `text` must be one line with no
-    /// control characters; the frontend cleans it, and this checks again.
-    ///
-    /// On Windows there is no foreground check and no reliable way to
-    /// empty the input line, so `submit` is refused there and typed text
-    /// is allowed.
-    pub fn write_from_chat(&self, id: &str, text: &str, submit: bool) -> Result<(), String> {
-        let terminal = self.get(id)?;
-        let data = chat_input(text, submit)?;
-        let master = lock(&terminal.master);
-        let master = master.as_ref().ok_or_else(|| closed(id))?;
-        shell_in_foreground(master.as_ref(), terminal.pid)?;
-        queue_input(&terminal, id, &data)
     }
 
     /// Tell the shell its window is now `cols` by `rows`.
@@ -371,52 +372,6 @@ fn queue_input(terminal: &OpenTerminal, id: &str, data: &str) -> Result<(), Stri
                 id
             )
         })
-}
-
-/// Ctrl+E then Ctrl+U: move to the end of the input line and delete back
-/// to its start, in zsh, bash and fish. In a shell with no line editor the
-/// terminal's line discipline reads Ctrl+U as "kill line", which also
-/// removes the Ctrl+E.
-pub(crate) const CLEAR_INPUT_LINE: &str = "\u{5}\u{15}";
-
-/// Why a `!` command cannot be run on Windows.
-pub(crate) const SUBMIT_UNSUPPORTED: &str = "Running a ! command from chat is not available on Windows, because the terminal cannot clear what is already typed in the shell. Type the command in the terminal instead.";
-
-/// The bytes for a command from chat, or why it is refused.
-pub(crate) fn chat_input(text: &str, submit: bool) -> Result<String, String> {
-    if text.trim().is_empty() {
-        return Err("There is no command to send to the terminal.".to_string());
-    }
-    if text.chars().any(|c| c.is_control() && c != '\t') {
-        return Err("A command from chat must be one line with no control characters.".to_string());
-    }
-    if !submit {
-        return Ok(text.to_string());
-    }
-    if cfg!(windows) {
-        return Err(SUBMIT_UNSUPPORTED.to_string());
-    }
-    Ok(format!("{}{}\r", CLEAR_INPUT_LINE, text))
-}
-
-/// Ok when the shell's own process group is in the PTY's foreground, so
-/// input reaches the shell's prompt and not a program it started.
-#[cfg(unix)]
-fn shell_in_foreground(master: &dyn MasterPty, shell_pid: Option<u32>) -> Result<(), String> {
-    let busy = "Another program is running in this terminal. Finish or quit it, then try again.";
-    let shell = shell_pid
-        .and_then(|pid| libc::pid_t::try_from(pid).ok())
-        .ok_or_else(|| busy.to_string())?;
-    match master.process_group_leader() {
-        Some(group) if group == shell => Ok(()),
-        _ => Err(busy.to_string()),
-    }
-}
-
-/// Windows has no foreground process group to read, so typed text is allowed.
-#[cfg(windows)]
-fn shell_in_foreground(_master: &dyn MasterPty, _shell_pid: Option<u32>) -> Result<(), String> {
-    Ok(())
 }
 
 fn unknown(id: &str) -> String {

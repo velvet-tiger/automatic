@@ -1,7 +1,7 @@
 /**
- * The open session's chat reaches its own terminal tab: `!cmd` runs there
- * with Enter, and a reply's Run button types the command without Enter,
- * both in the session's working folder. Neither goes to the agent.
+ * The open session's chat reaches the terminal panel: `!cmd` runs at once
+ * in a command tab, and a reply's Run button asks first. Both run in the
+ * session's working folder, and neither goes to the agent.
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { invokeMock, mockInvoke, resetInvokeMock } from "../../test/tauriMock";
@@ -13,7 +13,8 @@ import type SessionPanel from "./agent-sessions/SessionPanel";
 type PanelProps = ComponentProps<typeof SessionPanel>;
 
 const captured = vi.hoisted(() => ({ props: null as PanelProps | null }));
-const sendToSession = vi.hoisted(() => vi.fn<(command: unknown) => Promise<string | null>>());
+const runCommand = vi.hoisted(() => vi.fn<(command: unknown) => Promise<string | null>>());
+const requestRun = vi.hoisted(() => vi.fn<(command: unknown) => Promise<string | null>>());
 
 vi.mock("./agent-sessions/SessionPanel", () => ({
   default: (props: PanelProps) => {
@@ -23,7 +24,7 @@ vi.mock("./agent-sessions/SessionPanel", () => ({
 }));
 
 vi.mock("../../components/terminal/TerminalContext", () => ({
-  useOptionalTerminal: () => ({ sendToSession }),
+  useOptionalTerminal: () => ({ runCommand, requestRun }),
 }));
 
 const session = {
@@ -79,35 +80,27 @@ describe("AgentSessions terminal wiring", () => {
   beforeEach(() => {
     resetInvokeMock();
     mockInvoke({});
-    sendToSession.mockReset();
-    sendToSession.mockResolvedValue(null);
+    runCommand.mockReset();
+    runCommand.mockResolvedValue(null);
+    requestRun.mockReset();
+    requestRun.mockResolvedValue(null);
     captured.props = null;
   });
 
-  it("runs !cmd in the session's tab with Enter, and does not send it to the agent", async () => {
+  it("runs !cmd at once in the session's folder, and does not send it to the agent", async () => {
     render(<AgentSessions onOpenSettings={() => {}} />);
     expect(await panelProps().onSend("!npm test", [])).toBe(true);
-    expect(sendToSession).toHaveBeenCalledWith({
-      sessionId: "s1",
-      folder: "/work/tree-s1",
-      title: "Fix tests",
-      text: "npm test",
-      submit: true,
-    });
+    expect(runCommand).toHaveBeenCalledWith({ folder: "/work/tree-s1", command: "npm test" });
+    expect(requestRun).not.toHaveBeenCalled();
     expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "agent_session_prompt")).toHaveLength(0);
   });
 
-  it("types a reply's Run command into the session's tab without Enter", async () => {
+  it("offers a reply's Run command for confirmation in the session's folder", async () => {
     render(<AgentSessions onOpenSettings={() => {}} />);
     const run = panelProps().onRunCommand;
     if (!run) throw new Error("the Run handler is missing");
     expect(await run("ls -la")).toBeNull();
-    expect(sendToSession).toHaveBeenCalledWith({
-      sessionId: "s1",
-      folder: "/work/tree-s1",
-      title: "Fix tests",
-      text: "ls -la",
-      submit: false,
-    });
+    expect(requestRun).toHaveBeenCalledWith({ folder: "/work/tree-s1", command: "ls -la" });
+    expect(runCommand).not.toHaveBeenCalled();
   });
 });

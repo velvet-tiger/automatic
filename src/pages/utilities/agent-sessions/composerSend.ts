@@ -13,7 +13,7 @@ export interface ComposerSendDeps {
   agent: AgentId;
   sendPrompt: (text: string, attachments: string[]) => Promise<PromptStatus>;
   compact: () => Promise<PromptStatus>;
-  /** Run `command` in the session's terminal tab, returning why it was refused, or null.
+  /** Run `command` at once in a new terminal tab in the session's folder, resolving to why it could not start, or null.
    * Null when the app has no terminal panel. */
   runInTerminal: ((command: string) => Promise<string | null>) | null;
   /** Show `message` under the chat, or clear it with null. */

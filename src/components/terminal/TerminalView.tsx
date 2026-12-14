@@ -17,12 +17,15 @@ export default function TerminalView({
   visible,
   focusNonce,
   exit,
+  isCommand = false,
 }: {
   terminalId: string;
   visible: boolean;
   /** Changes when the view should take keyboard focus. */
   focusNonce: number;
   exit: TerminalExit | null;
+  /** The tab runs one command from chat, so its end is the command's. */
+  isCommand?: boolean;
 }) {
   const { attachSink } = useTerminal();
   const host = useRef<HTMLDivElement>(null);
@@ -104,8 +107,8 @@ export default function TerminalView({
   useEffect(() => {
     if (!exit || shownExit.current === exit) return;
     shownExit.current = exit;
-    terminal.current?.write(`\r\n\x1b[2m[${describeExit(exit)}]\x1b[0m\r\n`);
-  }, [exit]);
+    terminal.current?.write(`\r\n\x1b[2m[${describeExit(exit, isCommand ? "Command" : "Shell")}]\x1b[0m\r\n`);
+  }, [exit, isCommand]);
 
   return <div ref={host} className={`absolute inset-0 px-2 pt-1 ${visible ? "" : "invisible"}`} />;
 }

@@ -4,7 +4,7 @@
 // `terminal-output` events with `{ id, data }`, and a shell's end as one
 // `terminal-exit` event with `{ id, exitCode, signal }`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -62,6 +62,27 @@ pub fn terminal_open(
     registry.open(cwd.as_deref(), cols, rows, Arc::new(EmittedEvents(app)))
 }
 
+/// Run `command` with the user's login shell in a new terminal in `cwd`,
+/// at `cols` by `rows`, and return the terminal's id. Fails when `cwd` is
+/// not an existing folder or `command` is not one clean line.
+#[tauri::command(async)]
+pub fn terminal_run_command(
+    app: AppHandle,
+    registry: State<'_, TerminalRegistry>,
+    cwd: String,
+    command: String,
+    cols: u16,
+    rows: u16,
+) -> Result<String, String> {
+    registry.run_command(
+        Path::new(&cwd),
+        &command,
+        cols,
+        rows,
+        Arc::new(EmittedEvents(app)),
+    )
+}
+
 /// Send `data` to the terminal `id` as typed input. Synchronous, so
 /// keystrokes reach the shell in the order they were typed. It only queues
 /// the data, so it does not hold up the main thread.
@@ -72,20 +93,6 @@ pub fn terminal_write(
     data: String,
 ) -> Result<(), String> {
     registry.write(&id, &data)
-}
-
-/// Type a command from chat into the terminal `id`: `text` alone, or with
-/// `submit` after emptying the input line and followed by Enter. Refused
-/// while another program is in the terminal's foreground. Synchronous for
-/// the same ordering reason as `terminal_write`.
-#[tauri::command]
-pub fn terminal_write_from_chat(
-    registry: State<'_, TerminalRegistry>,
-    id: String,
-    text: String,
-    submit: bool,
-) -> Result<(), String> {
-    registry.write_from_chat(&id, &text, submit)
 }
 
 /// Tell the terminal `id` its size changed.

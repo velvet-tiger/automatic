@@ -18,10 +18,10 @@ vi.mock("./TerminalView", async () => {
   const { useTerminal } = await import("./TerminalContext");
   const { describeExit } = await import("../../lib/terminal");
   type Exit = import("../../lib/terminal").TerminalExit;
-  function View({ terminalId, exit }: { terminalId: string; exit: Exit | null }) {
+  function View({ terminalId, exit, isCommand }: { terminalId: string; exit: Exit | null; isCommand?: boolean }) {
     const { attachSink } = useTerminal();
     useEffect(() => attachSink(terminalId, { write: (data) => sinkWrites.push([terminalId, data]) }), [attachSink, terminalId]);
-    return <div data-testid={`view-${terminalId}`} data-exit={exit ? describeExit(exit) : ""} />;
+    return <div data-testid={`view-${terminalId}`} data-exit={exit ? describeExit(exit, isCommand ? "Command" : "Shell") : ""} />;
   }
   return { default: View };
 });
@@ -34,30 +34,30 @@ function Shortcut() {
   return null;
 }
 
-/** What the last sendToSession resolved to: a refusal, null for written, or "pending". */
-let lastRefusal: string | null = "pending";
+/** What the last chat request resolved to: a refusal, null for started or cancelled, or "pending". */
+let lastResult: string | null = "pending";
 
-function SendButton({ text = "npm test", submit = true }: { text?: string; submit?: boolean }) {
-  const { sendToSession } = useTerminal();
+/** Buttons that send a chat command the two ways chat does. */
+function ChatButtons({ command = "npm test" }: { command?: string }) {
+  const { runCommand, requestRun } = useTerminal();
+  const track = (result: Promise<string | null>) => {
+    lastResult = "pending";
+    void result.then((r) => (lastResult = r));
+  };
   return (
-    <button
-      onClick={() => {
-        lastRefusal = "pending";
-        void sendToSession({ sessionId: "s1", folder: "/work/tree", title: "Fix tests", text, submit }).then((r) => (lastRefusal = r));
-      }}
-    >
-      {submit ? "send" : "type"}
-    </button>
+    <>
+      <button onClick={() => track(runCommand({ folder: "/work/tree", command }))}>bang</button>
+      <button onClick={() => track(requestRun({ folder: "/work/tree", command }))}>offer</button>
+    </>
   );
 }
 
-function renderPanel() {
+function renderPanel(command?: string) {
   return render(
     <TerminalProvider defaultFolder={async () => "/projects/foo"}>
       <Shortcut />
       <TerminalToggleButton />
-      <SendButton />
-      <SendButton text="ls -la" submit={false} />
+      <ChatButtons command={command} />
       <TerminalPanel />
     </TerminalProvider>,
   );
@@ -70,7 +70,8 @@ function panel(): HTMLElement {
   return section;
 }
 const calls = (command: string) => invokeMock.mock.calls.filter(([cmd]) => cmd === command);
-const chatWrites = () => calls("terminal_write_from_chat");
+/** Every write into any terminal. Chat never writes; it runs commands in tabs of their own. */
+const writes = () => calls("terminal_write");
 
 /** The handler the provider registered for a backend event. */
 function handlerFor(event: string): Handler {
@@ -85,9 +86,13 @@ describe("TerminalPanel", () => {
     vi.mocked(listen).mockClear();
     localStorage.clear();
     sinkWrites.length = 0;
-    lastRefusal = "pending";
+    lastResult = "pending";
     let next = 0;
-    mockInvoke({ terminal_list: [], terminal_open: () => `term-${++next}` });
+    mockInvoke({
+      terminal_list: [],
+      terminal_open: () => `term-${++next}`,
+      terminal_run_command: () => `term-${++next}`,
+    });
   });
 
   it("shows on the button with one tab in the project folder, and hides without ending the shell", async () => {
@@ -129,100 +134,133 @@ describe("TerminalPanel", () => {
     expect(panel()).toHaveAttribute("aria-hidden", "true");
   });
 
-  it("runs a session's command in its own tab once the shell is ready", async () => {
+  it("runs !cmd at once in a command tab of its own, never in the shell tab", async () => {
     renderPanel();
-    fireEvent.click(screen.getByRole("button", { name: "send" }));
-    expect(panel()).toHaveAttribute("aria-hidden", "false");
+    fireEvent.click(screen.getByRole("button", { name: "Show terminal (Ctrl+`)" }));
     await screen.findByTestId("view-term-1");
-    expect(calls("terminal_open")).toEqual([["terminal_open", { cwd: "/work/tree", cols: 100, rows: 24 }]]);
-    expect(screen.getByRole("tab", { name: "Fix tests" })).toHaveAttribute("aria-selected", "true");
-    expect(chatWrites()).toHaveLength(0);
-    expect(lastRefusal).toBe("pending");
 
-    // The shell's first output (its prompt) means it can take input.
+    fireEvent.click(screen.getByRole("button", { name: "bang" }));
+    await screen.findByTestId("view-term-2");
+    expect(calls("terminal_run_command")).toEqual([
+      ["terminal_run_command", { cwd: "/work/tree", command: "npm test", cols: 100, rows: 24 }],
+    ]);
+    expect(screen.getByRole("tab", { name: "npm test" })).toHaveAttribute("aria-selected", "true");
+    await waitFor(() => expect(lastResult).toBeNull());
+
+    // Output and the prompt of the interactive shell change nothing: chat wrote nothing to it.
     act(() => handlerFor("terminal-output")({ payload: { id: "term-1", data: "$ " } }));
-    await waitFor(() =>
-      expect(chatWrites()).toEqual([["terminal_write_from_chat", { id: "term-1", text: "npm test", submit: true }]]),
-    );
-    await waitFor(() => expect(lastRefusal).toBeNull());
-
-    // A second command reuses the tab.
-    fireEvent.click(screen.getByRole("button", { name: "send" }));
-    await waitFor(() => expect(chatWrites()).toHaveLength(2));
-    expect(calls("terminal_open")).toHaveLength(1);
+    expect(writes()).toHaveLength(0);
+    expect(sinkWrites).toEqual([["term-1", "$ "]]);
   });
 
-  it("types a Run command without Enter, after the shell's output reaches the view", async () => {
-    renderPanel();
-    fireEvent.click(screen.getByRole("button", { name: "type" }));
-    await screen.findByTestId("view-term-1");
+  it("shows a Run command with its folder, and runs it only when the user presses Run", async () => {
+    renderPanel("ls -la");
+    fireEvent.click(screen.getByRole("button", { name: "offer" }));
+    expect(panel()).toHaveAttribute("aria-hidden", "false");
+    const strip = screen.getByRole("group", { name: "Run this command?" });
+    expect(strip).toHaveTextContent("ls -la");
+    expect(strip).toHaveTextContent("/work/tree");
+    expect(calls("terminal_run_command")).toHaveLength(0);
+    expect(lastResult).toBe("pending");
 
-    act(() => handlerFor("terminal-output")({ payload: { id: "term-1", data: "$ " } }));
-    await waitFor(() =>
-      expect(chatWrites()).toEqual([["terminal_write_from_chat", { id: "term-1", text: "ls -la", submit: false }]]),
-    );
-    expect(sinkWrites).toEqual([["term-1", "$ "]]);
-    await waitFor(() => expect(lastRefusal).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+    await screen.findByTestId("view-term-1");
+    expect(calls("terminal_run_command")).toEqual([
+      ["terminal_run_command", { cwd: "/work/tree", command: "ls -la", cols: 100, rows: 24 }],
+    ]);
+    expect(screen.queryByRole("group", { name: "Run this command?" })).toBeNull();
+    await waitFor(() => expect(lastResult).toBeNull());
+    expect(writes()).toHaveLength(0);
+  });
+
+  it("runs nothing when the user cancels a Run command", async () => {
+    renderPanel("rm -rf build");
+    fireEvent.click(screen.getByRole("button", { name: "offer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => expect(lastResult).toBeNull());
+    expect(screen.queryByRole("group", { name: "Run this command?" })).toBeNull();
+    expect(panel()).toHaveAttribute("aria-hidden", "true");
+    expect(calls("terminal_run_command")).toHaveLength(0);
+    expect(calls("terminal_open")).toHaveLength(0);
   });
 
   it("refuses multi-line text without opening a terminal", async () => {
-    render(
-      <TerminalProvider defaultFolder={async () => null}>
-        <SendButton text={"npm install\nnpm test"} submit={false} />
-        <TerminalPanel />
-      </TerminalProvider>,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "type" }));
-    await waitFor(() => expect(lastRefusal).toBe("Only a single-line command can be sent to the terminal."));
-    expect(calls("terminal_open")).toHaveLength(0);
+    renderPanel("npm install\nnpm test");
+    fireEvent.click(screen.getByRole("button", { name: "bang" }));
+    await waitFor(() => expect(lastResult).toBe("Only a single-line command can run from chat."));
+    fireEvent.click(screen.getByRole("button", { name: "offer" }));
+    expect(screen.queryByRole("group", { name: "Run this command?" })).toBeNull();
+    expect(calls("terminal_run_command")).toHaveLength(0);
     expect(panel()).toHaveAttribute("aria-hidden", "true");
   });
 
-  it("passes on the backend's refusal, such as another program in the foreground", async () => {
-    const busy = "Another program is running in this terminal. Finish or quit it, then try again.";
-    let next = 0;
+  it("settles with the reason when the command cannot start", async () => {
     mockInvoke({
       terminal_list: [],
-      terminal_open: () => `term-${++next}`,
-      terminal_write_from_chat: () => Promise.reject(busy),
+      terminal_run_command: () => Promise.reject("Cannot start a terminal in '/work/tree': No such file or directory."),
     });
     renderPanel();
-    fireEvent.click(screen.getByRole("button", { name: "type" }));
-    await screen.findByTestId("view-term-1");
-    act(() => handlerFor("terminal-output")({ payload: { id: "term-1", data: "$ " } }));
-    await waitFor(() => expect(lastRefusal).toBe(busy));
+    fireEvent.click(screen.getByRole("button", { name: "bang" }));
+    await waitFor(() => expect(lastResult).toBe("Cannot start a terminal in '/work/tree': No such file or directory."));
+    expect(screen.getByText("Cannot start a terminal in '/work/tree': No such file or directory.")).toBeTruthy();
   });
 
-  it("marks a tab whose shell ended, and opens a new shell in the same folder for the next command", async () => {
+  it("settles every open request when the provider unmounts", async () => {
+    const { unmount } = renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "offer" }));
+    expect(lastResult).toBe("pending");
+    unmount();
+    await waitFor(() => expect(lastResult).toBe("The terminal panel closed before the command started."));
+  });
+
+  it("settles a Run request that a newer one replaces", async () => {
+    let first: string | null | "pending" = "pending";
+    function Two() {
+      const { requestRun } = useTerminal();
+      return (
+        <>
+          <button onClick={() => void requestRun({ folder: "/a", command: "ls" }).then((r) => (first = r))}>one</button>
+          <button onClick={() => void requestRun({ folder: "/a", command: "pwd" })}>two</button>
+        </>
+      );
+    }
+    render(
+      <TerminalProvider defaultFolder={async () => null}>
+        <Two />
+        <TerminalPanel />
+      </TerminalProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "one" }));
+    fireEvent.click(screen.getByRole("button", { name: "two" }));
+    await waitFor(() => expect(first).toBeNull());
+    expect(screen.getByRole("group", { name: "Run this command?" })).toHaveTextContent("pwd");
+  });
+
+  it("shows a command's exit status, and keeps its tab until the user closes it", async () => {
     renderPanel();
-    fireEvent.click(screen.getByRole("button", { name: "send" }));
+    fireEvent.click(screen.getByRole("button", { name: "bang" }));
     const view = await screen.findByTestId("view-term-1");
 
     act(() => handlerFor("terminal-exit")({ payload: { id: "term-1", exitCode: 2, signal: null } }));
-    await waitFor(() => expect(view).toHaveAttribute("data-exit", "Shell exited with status 2."));
+    await waitFor(() => expect(view).toHaveAttribute("data-exit", "Command exited with status 2."));
+    expect(screen.getByRole("tab", { name: "npm test" })).toBeTruthy();
+    expect(calls("terminal_close")).toHaveLength(0);
 
-    fireEvent.click(screen.getByRole("button", { name: "send" }));
-    await screen.findByTestId("view-term-2");
+    fireEvent.click(screen.getByRole("button", { name: "Close npm test" }));
     expect(calls("terminal_close")).toEqual([["terminal_close", { id: "term-1" }]]);
-    expect(calls("terminal_open")).toEqual([
-      ["terminal_open", { cwd: "/work/tree", cols: 100, rows: 24 }],
-      ["terminal_open", { cwd: "/work/tree", cols: 100, rows: 24 }],
-    ]);
   });
 
   it("keeps an exit that arrives before the tab knows its terminal", async () => {
-    let resolveOpen: (id: string) => void = () => {};
-    mockInvoke({ terminal_list: [], terminal_open: () => new Promise<string>((resolve) => (resolveOpen = resolve)) });
+    let resolveRun: (id: string) => void = () => {};
+    mockInvoke({ terminal_list: [], terminal_run_command: () => new Promise<string>((resolve) => (resolveRun = resolve)) });
     renderPanel();
-    fireEvent.click(screen.getByRole("button", { name: "send" }));
-    await waitFor(() => expect(calls("terminal_open")).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "bang" }));
+    await waitFor(() => expect(calls("terminal_run_command")).toHaveLength(1));
 
     act(() => handlerFor("terminal-exit")({ payload: { id: "term-9", exitCode: 127, signal: null } }));
-    await act(async () => resolveOpen("term-9"));
+    await act(async () => resolveRun("term-9"));
 
-    expect(await screen.findByTestId("view-term-9")).toHaveAttribute("data-exit", "Shell exited with status 127.");
-    // The command was not sent to the dead shell, and the caller learns why.
-    expect(chatWrites()).toHaveLength(0);
-    await waitFor(() => expect(lastRefusal).toBe("The terminal's shell ended before the command was sent."));
+    expect(await screen.findByTestId("view-term-9")).toHaveAttribute("data-exit", "Command exited with status 127.");
   });
 });
