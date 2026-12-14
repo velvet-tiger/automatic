@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Inbox, X } from "lucide-react";
-import { actionText, plainText, type Approval } from "../../../lib/orchestrators";
+import { actionText, plainText, untrustedNotice, type Approval } from "../../../lib/orchestrators";
 
 /** One version of an item: a re-asked question offers its options again. */
 export function itemVersion(approval: Approval): string {
@@ -19,7 +19,11 @@ export function itemVersion(approval: Approval): string {
  * by a typed message stays until the orchestrator resolves it. An item
  * with an action, which Automatic words, keeps its
  * Approve button. Dismiss removes an item by hand. A paused orchestrator
- * cannot take an answer, so its options are off.
+ * cannot take an answer, so its options are off. While projects in scope
+ * are untrusted, the strip starts with a row that opens the trust review:
+ * a start refused for an untrusted folder reaches the user as the run's own
+ * escalation text, which is never parsed, so the row is shown for the
+ * orchestrator rather than for one item.
  */
 export default function WaitingOnYou({
   approvals,
@@ -29,6 +33,8 @@ export default function WaitingOnYou({
   onApprove,
   onDismiss,
   onOpenSession,
+  untrusted = 0,
+  onReviewTrust,
 }: {
   approvals: Approval[];
   paused: boolean;
@@ -39,6 +45,10 @@ export default function WaitingOnYou({
   onApprove: (key: string) => void;
   onDismiss: (key: string) => void;
   onOpenSession?: (sessionId: string) => void;
+  /** How many projects in scope have untrusted folders. */
+  untrusted?: number;
+  /** Open the review of those folders. */
+  onReviewTrust?: () => void;
 }) {
   const [sending, setSending] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -67,6 +77,18 @@ export default function WaitingOnYou({
         Waiting on you
       </h2>
       <ul className="max-h-56 overflow-y-auto custom-scrollbar divide-y divide-border-strong/30">
+        {untrusted > 0 && onReviewTrust && (
+          <li className="px-3 py-2 flex items-start gap-2">
+            <span className="flex-1 min-w-0 text-text-base">{untrustedNotice(untrusted)}</span>
+            <button
+              type="button"
+              onClick={onReviewTrust}
+              className="shrink-0 text-[11px] text-brand hover:underline"
+            >
+              Review and trust
+            </button>
+          </li>
+        )}
         {approvals.map((a) => {
           const version = itemVersion(a);
           const picked = sent[version] ?? null;

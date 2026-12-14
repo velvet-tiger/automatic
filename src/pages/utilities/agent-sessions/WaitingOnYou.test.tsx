@@ -126,4 +126,19 @@ describe("WaitingOnYou", () => {
     fireEvent.click(screen.getByRole("button", { name: `Dismiss: ${question.summary}` }));
     expect(onDismiss).toHaveBeenCalledWith("branch");
   });
+
+  it("starts with a row that opens the trust review while scope projects are untrusted", () => {
+    const onReviewTrust = vi.fn();
+    const { rerender } = render(
+      <WaitingOnYou approvals={[question]} paused={false} sent={{}} onChoose={vi.fn()} onApprove={vi.fn()} onDismiss={vi.fn()} untrusted={2} onReviewTrust={onReviewTrust} />,
+    );
+    expect(screen.getByText("Workers cannot start in 2 projects until you trust their folders.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Review and trust" }));
+    expect(onReviewTrust).toHaveBeenCalledOnce();
+
+    rerender(
+      <WaitingOnYou approvals={[question]} paused={false} sent={{}} onChoose={vi.fn()} onApprove={vi.fn()} onDismiss={vi.fn()} untrusted={0} onReviewTrust={onReviewTrust} />,
+    );
+    expect(screen.queryByRole("button", { name: "Review and trust" })).toBeNull();
+  });
 });

@@ -1,5 +1,14 @@
 import { describe, it, expect } from "vitest";
-import { actionText, orchestratorSummaryLine, orchestratorsForView, pausedText, plainText, type OrchestratorSummary } from "./orchestrators";
+import {
+  actionText,
+  orchestratorSummaryLine,
+  orchestratorsForView,
+  pausedText,
+  plainText,
+  trustButtonLabel,
+  untrustedNotice,
+  type OrchestratorSummary,
+} from "./orchestrators";
 
 const base = {
   id: "o",
@@ -97,5 +106,18 @@ describe("pausedText", () => {
     expect(pausedText(null)).toBe("Paused by you");
     expect(pausedText(undefined)).toBe("Paused by you");
     expect(pausedText("not a time")).toBe("Paused by you");
+  });
+});
+
+describe("untrusted scope projects", () => {
+  it("says how many projects wait for trust", () => {
+    expect(untrustedNotice(1)).toBe("Workers cannot start in 1 project until you trust its folder.");
+    expect(untrustedNotice(3)).toBe("Workers cannot start in 3 projects until you trust their folders.");
+  });
+
+  it("names the button Trust all only when every project is chosen", () => {
+    expect(trustButtonLabel(2, 2)).toBe("Trust all");
+    expect(trustButtonLabel(1, 2)).toBe("Trust 1 project");
+    expect(trustButtonLabel(2, 3)).toBe("Trust 2 projects");
   });
 });

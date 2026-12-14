@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { AlertCircle, Pause, Pencil, Play, Trash2, Workflow } from "lucide-react";
+import { AlertCircle, Pause, Pencil, Play, ShieldAlert, Trash2, Workflow } from "lucide-react";
 import type { SessionSummary } from "../../../lib/agentSessions";
 import { activityKind, isLiveStatus } from "../../../lib/orchestratorActivity";
 import {
@@ -16,8 +16,13 @@ import {
   pauseOrchestrator,
   resumeOrchestrator,
   sendOrchestratorMessage,
+  trustScopeProjects,
+  untrustedNotice,
+  untrustedProjects,
   ORCHESTRATOR_CHANGED_EVENT,
   type Ledger,
+  type TrustFailure,
+  type UntrustedProject,
   type WorkRow,
 } from "../../../lib/orchestrators";
 import { useAgentSessions } from "./AgentSessionsProvider";
@@ -25,6 +30,7 @@ import NewOrchestrator from "./NewOrchestrator";
 import OrchestratorActivity from "./OrchestratorActivity";
 import OrchestratorNotes from "./OrchestratorNotes";
 import OrchestratorWork from "./OrchestratorWork";
+import ScopeTrustPanel from "./ScopeTrustPanel";
 import WaitingOnYou, { itemVersion } from "./WaitingOnYou";
 
 /** How often the open Work tab reads the Work list again, in milliseconds. */
@@ -48,9 +54,11 @@ const TABS: { id: OrchestratorTab; label: string }[] = [
  * the message box (WaitingOnYou), live run or not. Work shows the
  * sessions it started and what each is doing now. Notes and Activity show
  * the ledger: the notes it keeps for later runs, and what it did, grouped
- * by run. A paused orchestrator's header says since when. The view opens on
- * Conversation. Render it with `key={id}`, so another orchestrator opens
- * fresh, with no frame of the last one's tab or ledger.
+ * by run. A paused orchestrator's header says since when. While projects
+ * in scope have untrusted folders, a notice under the header, and a row in
+ * Waiting on you, open one panel that reviews and trusts them all. The
+ * view opens on Conversation. Render it with `key={id}`, so another
+ * orchestrator opens fresh, with no frame of the last one's tab or ledger.
  */
 export default function OrchestratorView({
   id,
@@ -82,6 +90,19 @@ export default function OrchestratorView({
   // ends, so a second click cannot start a resume while the pause is still
   // holding workers.
   const [switching, setSwitching] = useState<"pausing" | "resuming" | null>(null);
+  // Scope projects whose folders are not trusted, read with the ledger.
+  const [untrusted, setUntrusted] = useState<UntrustedProject[]>([]);
+  const [trustOpen, setTrustOpen] = useState(false);
+  const [trusting, setTrusting] = useState(false);
+  const [trustFailures, setTrustFailures] = useState<TrustFailure[]>([]);
+
+  const refreshTrust = useCallback(async () => {
+    try {
+      setUntrusted(await untrustedProjects(id));
+    } catch (e: unknown) {
+      setError(`Could not check the project folders: ${plainText(String(e))}`);
+    }
+  }, [id]);
 
   const refreshLedger = useCallback(async () => {
     try {
@@ -101,8 +122,12 @@ export default function OrchestratorView({
     setSentAnswers({});
     setEditing(false);
     setConfirmDelete(false);
+    setUntrusted([]);
+    setTrustOpen(false);
+    setTrustFailures([]);
     void refreshLedger();
-  }, [refreshLedger]);
+    void refreshTrust();
+  }, [refreshLedger, refreshTrust]);
 
   // A worker can start or end a turn, or ask something, without changing
   // the ledger, so no change event comes. The open Work tab reads its list
@@ -139,7 +164,10 @@ export default function OrchestratorView({
     let subscribed = true;
     let unlisten: UnlistenFn | null = null;
     listen<string>(ORCHESTRATOR_CHANGED_EVENT, ({ payload }) => {
-      if (payload === id) void refreshLedger();
+      if (payload === id) {
+        void refreshLedger();
+        void refreshTrust();
+      }
     })
       .then((fn) => {
         if (subscribed) unlisten = fn;
@@ -150,7 +178,7 @@ export default function OrchestratorView({
       subscribed = false;
       unlisten?.();
     };
-  }, [id, refreshLedger]);
+  }, [id, refreshLedger, refreshTrust]);
 
   if (orchestrator === null) {
     return (
@@ -171,6 +199,28 @@ export default function OrchestratorView({
       .then(() => refreshLedger())
       .catch((e: unknown) => setError(plainText(String(e))))
       .finally(() => done?.());
+  };
+
+  const trustChosen = async (chosen: UntrustedProject[]) => {
+    setTrusting(true);
+    setError(null);
+    try {
+      const failed = await trustScopeProjects(id, chosen);
+      setTrustFailures(failed);
+      const left = await untrustedProjects(id);
+      setUntrusted(left);
+      if (failed.length === 0 && left.length === 0) setTrustOpen(false);
+    } catch (e: unknown) {
+      setError(`Could not trust the project folders: ${plainText(String(e))}`);
+    } finally {
+      setTrusting(false);
+    }
+  };
+
+  const openTrust = () => {
+    setTrustFailures([]);
+    setTrustOpen(true);
+    void refreshTrust();
   };
 
   const pauseOrResume = (pausing: boolean) => {
@@ -206,6 +256,8 @@ export default function OrchestratorView({
       onApprove={(key) => act(() => approveItem(id, key))}
       onDismiss={(key) => act(() => dismissApproval(id, key))}
       onOpenSession={(sessionId) => void open(sessionId)}
+      untrusted={untrusted.length}
+      onReviewTrust={openTrust}
     />
   );
 
@@ -268,6 +320,27 @@ export default function OrchestratorView({
         </div>
       )}
       {notice && <div className="px-5 py-2 text-[12px] text-text-muted border-b border-border-strong/40">{notice}</div>}
+      {trustOpen ? (
+        <div className="px-5 py-3 border-b border-border-strong/40">
+          <ScopeTrustPanel
+            projects={untrusted}
+            busy={trusting}
+            failures={trustFailures}
+            onTrust={(chosen) => void trustChosen(chosen)}
+            onClose={() => setTrustOpen(false)}
+          />
+        </div>
+      ) : (
+        untrusted.length > 0 && (
+          <div className="flex items-center gap-2 px-5 py-2 text-[12px] text-text-base border-b border-border-strong/40 bg-warning/5">
+            <ShieldAlert size={14} className="shrink-0 text-warning" aria-hidden="true" />
+            <span className="flex-1 min-w-0">{untrustedNotice(untrusted.length)}</span>
+            <button type="button" onClick={openTrust} className="shrink-0 text-[12px] text-brand hover:underline">
+              Review and trust
+            </button>
+          </div>
+        )
+      )}
       <OrchestratorTabs tab={tab} onChange={setTab} ledger={ledger} work={work} needsYou={orchestrator.needsYou} />
       {/* Kept mounted on the other tabs, so the chat keeps its draft and scroll. */}
       <div

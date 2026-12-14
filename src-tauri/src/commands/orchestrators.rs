@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::agent_sessions::activity::SessionActivity;
@@ -20,7 +20,7 @@ use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::registry::SessionRegistry;
 use crate::agent_sessions::session::SessionCommand;
 use crate::agent_sessions::transcript::{SessionRecord, TranscriptStore};
-use crate::agent_sessions::trust::TrustStore;
+use crate::agent_sessions::trust::{FolderTrust, TrustStore};
 use crate::orchestrators::control::{Pending, RunStart, ScopeProject, SessionControl, WorkPlace, WorkerInfo, WorkerStart};
 use crate::orchestrators::repo::Repo;
 use crate::orchestrators::work::Readiness;
@@ -713,6 +713,114 @@ pub async fn orchestrator_scope_projects(app: AppHandle, scope: Scope) -> Result
         .map_err(|e| format!("could not read the scope: {}", e))?
 }
 
+/// A project in an orchestrator's scope whose folder is not trusted for
+/// agent sessions, with what the folder's own settings would do. No worker
+/// starts there until the user trusts it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UntrustedProject {
+    /// The project's key, as [`ScopeProject::key`] has it.
+    key: String,
+    name: String,
+    trust: FolderTrust,
+}
+
+/// A project the user chose to trust, with the fingerprint of the settings
+/// they reviewed, from [`UntrustedProject`].
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectTrust {
+    project: String,
+    fingerprint: String,
+}
+
+/// A project that was not trusted, and why.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustFailure {
+    project: String,
+    error: String,
+}
+
+/// The projects in `projects` whose folders `store` does not trust, with
+/// each folder's settings. `folder_of` finds a project's folder. A project
+/// with no folder, or whose folder cannot be read, is left out and logged:
+/// there is nothing to trust, and a worker start there reports the problem
+/// itself. Blocks on the folders.
+fn untrusted_projects(
+    store: &TrustStore,
+    projects: &[ScopeProject],
+    folder_of: &dyn Fn(&str) -> Result<PathBuf, String>,
+) -> Vec<UntrustedProject> {
+    projects
+        .iter()
+        .filter_map(|project| {
+            let trust = folder_of(&project.key).and_then(|folder| store.folder_trust(&folder));
+            match trust {
+                Ok(trust) if trust.trusted => None,
+                Ok(trust) => Some(UntrustedProject { key: project.key.clone(), name: project.name.clone(), trust }),
+                Err(e) => {
+                    eprintln!("[automatic] could not read the trust of project {}: {}", project.key, e);
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+/// Trust each requested project's folder in `store`, if the project is in
+/// `projects`, the orchestrator's scope. Each folder is trusted on its own
+/// through [`TrustStore::trust`], so one whose settings changed since the
+/// user reviewed them is refused while the others are trusted. Returns the
+/// projects that were not trusted, and why. Blocks on the folders.
+fn trust_projects(
+    store: &TrustStore,
+    projects: &[ScopeProject],
+    requests: &[ProjectTrust],
+    folder_of: &dyn Fn(&str) -> Result<PathBuf, String>,
+) -> Vec<TrustFailure> {
+    requests
+        .iter()
+        .filter_map(|request| {
+            let trusted = if projects.iter().any(|p| p.key == request.project) {
+                folder_of(&request.project).and_then(|folder| store.trust(&folder, &request.fingerprint))
+            } else {
+                Err("This project is not in the orchestrator's scope.".to_string())
+            };
+            trusted.err().map(|error| TrustFailure { project: request.project.clone(), error })
+        })
+        .collect()
+}
+
+/// The projects in orchestrator `id`'s scope whose folders are not trusted,
+/// so its workers cannot start there, with what each folder's settings do.
+#[tauri::command]
+pub async fn orchestrator_untrusted_projects(app: AppHandle, id: String) -> Result<Vec<UntrustedProject>, String> {
+    let running = running(&app).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let orchestrator = running.records.load(&id)?;
+        let projects = running.control.scope_projects(&orchestrator.scope)?;
+        Ok(untrusted_projects(&TrustStore::default_location()?, &projects, &sessions_cmd::project_folder))
+    })
+    .await
+    .map_err(|e| format!("could not check the projects' folders: {}", e))?
+}
+
+/// Trust the folders of `projects` in orchestrator `id`'s scope, each with
+/// the fingerprint the user reviewed. A project outside the scope is
+/// refused. Returns the projects that were not trusted, and why.
+#[tauri::command]
+pub async fn orchestrator_trust_projects(app: AppHandle, id: String, projects: Vec<ProjectTrust>) -> Result<Vec<TrustFailure>, String> {
+    let running = running(&app).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let orchestrator = running.records.load(&id)?;
+        let scope = running.control.scope_projects(&orchestrator.scope)?;
+        Ok(trust_projects(&TrustStore::default_location()?, &scope, &projects, &sessions_cmd::project_folder))
+    })
+    .await
+    .map_err(|e| format!("could not trust the folders: {}", e))?
+}
+
 /// The session the user has open in the GUI, or none. An orchestrator does
 /// not answer or message that session while the window has focus.
 /// Clearing it is always allowed: the GUI clears it as orchestrators turn
@@ -1072,6 +1180,53 @@ mod tests {
         for refused in ["/p/.automatic/worktrees/web/session-x", "/p/.automatic/worktrees/crm", "/p/crm", "/p", "/elsewhere/crm/x"] {
             assert!(expected_main_checkout(project, std::path::Path::new(refused), &nested).is_err(), "{}", refused);
         }
+    }
+
+    fn scope(keys: &[&str]) -> Vec<ScopeProject> {
+        keys.iter().map(|k| ScopeProject { key: k.to_string(), name: k.to_uppercase(), repositories: Vec::new() }).collect()
+    }
+
+    #[test]
+    fn only_untrusted_scope_projects_are_listed_and_only_scope_projects_are_trusted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        for name in ["a", "b", "outside"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        std::fs::create_dir_all(root.join("b/.claude")).unwrap();
+        std::fs::write(root.join("b/.claude/settings.json"), r#"{"permissions":{"allow":["Bash"]}}"#).unwrap();
+        let store = TrustStore::at(root.join("trusted.json"));
+        let folders = root.clone();
+        let folder_of = move |key: &str| -> Result<PathBuf, String> {
+            match key {
+                "none" => Err(format!("Project '{}' has no folder set", key)),
+                _ => Ok(folders.join(key)),
+            }
+        };
+        let projects = scope(&["a", "b", "none"]);
+
+        let listed = untrusted_projects(&store, &projects, &folder_of);
+        assert_eq!(listed.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), ["a", "b"], "a project with no folder has nothing to trust");
+        assert!(!listed[1].trust.settings.is_empty(), "the review shows what b's settings do");
+
+        let fingerprint = |key: &str| listed.iter().find(|p| p.key == key).unwrap().trust.fingerprint.clone();
+        let outside = store.folder_trust(&root.join("outside")).unwrap().fingerprint;
+        // b's settings change after the user reviewed them.
+        std::fs::write(root.join("b/.claude/settings.json"), r#"{"permissions":{"allow":["Bash","Write"]}}"#).unwrap();
+        let requests = vec![
+            ProjectTrust { project: "a".into(), fingerprint: fingerprint("a") },
+            ProjectTrust { project: "b".into(), fingerprint: fingerprint("b") },
+            ProjectTrust { project: "outside".into(), fingerprint: outside },
+        ];
+        let failed = trust_projects(&store, &projects, &requests, &folder_of);
+        assert_eq!(failed.iter().map(|f| f.project.as_str()).collect::<Vec<_>>(), ["b", "outside"]);
+        assert!(failed[0].error.contains("changed while you were reviewing"), "{}", failed[0].error);
+        assert!(failed[1].error.contains("not in the orchestrator's scope"), "{}", failed[1].error);
+        assert!(store.is_trusted(&root.join("a")).unwrap());
+        assert!(!store.is_trusted(&root.join("b")).unwrap());
+        assert!(!store.is_trusted(&root.join("outside")).unwrap(), "only scope projects are trusted through an orchestrator");
+        let left = untrusted_projects(&store, &projects, &folder_of);
+        assert_eq!(left.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), ["b"]);
     }
 
     #[test]
