@@ -55,6 +55,7 @@ function renderList(list: SessionSummary[], over: Record<string, InvokeRoute> = 
     agent_session_list: () => saved,
     agent_session_set_archived: (args: InvokeArgs) => {
       saved = saved.map((s) => (s.id === args?.sessionId ? { ...s, archived: args?.archived === true } : s));
+      return null;
     },
     agent_session_delete: (args: InvokeArgs) => {
       saved = saved.filter((s) => s.id !== args?.sessionId);
@@ -92,6 +93,7 @@ describe("SessionList saved sessions", () => {
         saved = saved.map((s) =>
           s.id === args?.sessionId ? { ...s, archived: true, running: false, activity: null } : s,
         );
+        return null;
       },
     });
     fireEvent.click(await screen.findByRole("button", { name: "Archive session" }));
@@ -113,6 +115,13 @@ describe("SessionList saved sessions", () => {
     fireEvent.click(screen.getByRole("button", { name: "Archive session" }));
     fireEvent.click(screen.getByRole("button", { name: "Archive" }));
     await waitFor(() => expect(argsTo("agent_session_set_archived")).toEqual([{ sessionId: FIX, archived: true }]));
+  });
+
+  it("says the worktree may go too when archiving a running session that has one", async () => {
+    renderList([session({ running: true, activity: "working", worktreeBranch: "session/x" })]);
+    fireEvent.click(await screen.findByRole("button", { name: "Archive session" }));
+    expect(screen.getByText("Stops the session first. Its worktree may also be removed.")).toBeTruthy();
+    expect(argsTo("agent_session_set_archived")).toHaveLength(0);
   });
 
   it("asks before deleting a running session, and says it stops the session first", async () => {

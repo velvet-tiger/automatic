@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { AlertCircle } from "lucide-react";
+import { AlertCircle, Info } from "lucide-react";
 import {
   cancelTurn,
   compactInstructionsRefusal,
@@ -63,6 +63,7 @@ export default function AgentSessions({
     error,
     sessionError,
     setSessionError,
+    notice,
     refreshAgents,
     refreshSessions,
     open,
@@ -209,6 +210,12 @@ export default function AgentSessions({
         <div className="flex items-start gap-2 px-5 py-2 text-[12px] text-danger border-b border-border-strong/40">
           <AlertCircle size={14} className="mt-0.5 shrink-0" />
           <span className="break-words">{error}</span>
+        </div>
+      )}
+      {notice && (
+        <div role="status" className="flex items-start gap-2 px-5 py-2 text-[12px] text-text-muted border-b border-border-strong/40">
+          <Info size={14} className="mt-0.5 shrink-0" />
+          <span className="break-words">{notice}</span>
         </div>
       )}
       <div className="flex-1 flex min-h-0">

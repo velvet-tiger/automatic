@@ -40,7 +40,7 @@ function describe(action: NextStepAction): string {
     case "send":
       return `Sends: ${action.message}`;
     case "archive":
-      return "Archives this chat. You can unarchive it from the session list.";
+      return "Archives this chat. Removes its worktree if it has no changes and the setting is on. You can unarchive it from the session list.";
   }
 }
 

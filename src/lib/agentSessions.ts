@@ -1792,9 +1792,120 @@ export function loadTranscript(sessionId: string): Promise<SavedEvent[]> {
   return invoke<SavedEvent[]>("agent_session_transcript", { sessionId });
 }
 
-/** Hide a saved session under Archived, or show it again. Its transcript is kept. */
-export function setSessionArchived(sessionId: string, archived: boolean): Promise<void> {
-  return invoke<void>("agent_session_set_archived", { sessionId, archived });
+/** Mirrors `WorktreeRemoval` in `sync/worktrees.rs`: what archiving did with the worktree folder. */
+export type WorktreeRemoval = "removed" | "already_gone" | "kept_changes" | "kept_off_branch" | "kept_in_use" | "failed";
+
+/** Mirrors `BranchRemoval` in `sync/worktrees.rs`: what archiving did with the session's branch. */
+export type BranchRemoval = "deleted" | "already_gone" | "kept_unmerged" | "kept_with_worktree" | "failed";
+
+/** Mirrors `ArchiveCleanup` in `commands/agent_sessions.rs`. */
+export interface ArchiveCleanup {
+  folder: string;
+  branchName: string;
+  worktree: WorktreeRemoval;
+  branch: BranchRemoval;
+  /** What went wrong, for the user. Null when nothing did. */
+  problem: string | null;
+}
+
+const WORKTREE_REMOVALS: readonly WorktreeRemoval[] = [
+  "removed",
+  "already_gone",
+  "kept_changes",
+  "kept_off_branch",
+  "kept_in_use",
+  "failed",
+];
+
+const BRANCH_REMOVALS: readonly BranchRemoval[] = ["deleted", "already_gone", "kept_unmerged", "kept_with_worktree", "failed"];
+
+/**
+ * Parse what `agent_session_set_archived` returns. Null when archiving left
+ * the worktree alone. Throws on any other shape, or on a variant this build
+ * does not know.
+ */
+export function parseArchiveCleanup(raw: unknown): ArchiveCleanup | null {
+  if (raw === null) return null;
+  if (!isRecord(raw)) throw new Error("Archive cleanup is not an object");
+  const { folder, branchName, worktree, branch, problem } = raw;
+  if (typeof folder !== "string" || typeof branchName !== "string") {
+    throw new Error("Archive cleanup has no folder or branch name");
+  }
+  const worktreeRemoval = WORKTREE_REMOVALS.find((value) => value === worktree);
+  if (worktreeRemoval === undefined) {
+    throw new Error(`Archive cleanup has unknown worktree outcome ${String(worktree)}`);
+  }
+  const branchRemoval = BRANCH_REMOVALS.find((value) => value === branch);
+  if (branchRemoval === undefined) {
+    throw new Error(`Archive cleanup has unknown branch outcome ${String(branch)}`);
+  }
+  if (problem !== null && typeof problem !== "string") {
+    throw new Error("Archive cleanup has a problem that is not text");
+  }
+  return { folder, branchName, worktree: worktreeRemoval, branch: branchRemoval, problem };
+}
+
+/**
+ * Hide a saved session under Archived, or show it again. Its transcript is
+ * kept. Archiving also removes the session's worktree when the setting and
+ * the worktree allow it. Resolves to what happened to the worktree, or null
+ * when archiving left it alone.
+ */
+export async function setSessionArchived(sessionId: string, archived: boolean): Promise<ArchiveCleanup | null> {
+  return parseArchiveCleanup(await invoke<unknown>("agent_session_set_archived", { sessionId, archived }));
+}
+
+/** The worktree part of an archive message, or null when there is nothing to say. */
+function worktreeSentence(removal: WorktreeRemoval): string | null {
+  switch (removal) {
+    case "removed":
+      return "Removed the worktree.";
+    case "already_gone":
+      return null;
+    case "kept_changes":
+      return "Kept the worktree because it has changes that are not committed.";
+    case "kept_off_branch":
+      return "Kept the worktree because it is not on the session's branch.";
+    case "kept_in_use":
+      return "Kept the worktree because another session still uses it.";
+    case "failed":
+      return "Kept the worktree because removing it failed.";
+  }
+}
+
+/** The branch part of an archive message, or null when there is nothing to say. */
+function branchSentence(branchName: string, removal: BranchRemoval): string | null {
+  switch (removal) {
+    case "deleted":
+      return `Deleted branch ${branchName}.`;
+    case "already_gone":
+      return null;
+    case "kept_unmerged":
+      return `Kept branch ${branchName} because it is not merged.`;
+    // The worktree that has the branch checked out is kept, and says so.
+    case "kept_with_worktree":
+      return null;
+    case "failed":
+      return `Could not delete branch ${branchName}.`;
+  }
+}
+
+/** `text` as a full sentence: it gets a full stop when it has none. */
+function asSentence(text: string): string {
+  return /[.!?]$/.test(text) ? text : `${text}.`;
+}
+
+/**
+ * What to tell the user about what archiving did with the session's worktree
+ * and branch, or null when there is nothing worth saying.
+ */
+export function archiveCleanupMessage(cleanup: ArchiveCleanup | null): string | null {
+  if (cleanup === null) return null;
+  const problem = cleanup.problem === null ? null : asSentence(cleanup.problem);
+  const text = [worktreeSentence(cleanup.worktree), branchSentence(cleanup.branchName, cleanup.branch), problem]
+    .filter((part): part is string => part !== null)
+    .join(" ");
+  return text === "" ? null : text;
 }
 
 /** Put a saved session On hold, or take it off hold. Holding ends a running session first. */

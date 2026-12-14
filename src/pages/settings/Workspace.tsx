@@ -13,6 +13,8 @@ import ModelPicker, { useAgentModels, type AgentChoice } from "../utilities/agen
 const NOTIFICATIONS_FIELD = "session_notifications_enabled";
 /** The settings.json field that archives a session once its worktree and branch are gone. Missing means off. */
 const ARCHIVE_FINISHED_FIELD = "agent_sessions_auto_archive_complete";
+/** The settings.json field that removes a session's worktree when the session is archived. Missing means on. */
+const ARCHIVE_REMOVES_WORKTREE_FIELD = "agent_sessions_archive_removes_worktree";
 
 /** What macOS lets Automatic show, as `agent_session_notification_permission` reports it. */
 type NotificationPermission = "not_asked" | "allowed" | "denied" | "unavailable";
@@ -79,6 +81,7 @@ export default function SettingsWorkspace() {
       {enabled === true && <OrchestratorsToggle />}
       {enabled === true && <SessionNotificationsToggle />}
       {enabled === true && <ArchiveFinishedToggle />}
+      {enabled === true && <ArchiveRemovesWorktreeToggle />}
       {enabled === true && <SessionDefaultsCard />}
     </div>
   );
@@ -169,6 +172,21 @@ function ArchiveFinishedToggle() {
       defaultOn={false}
       title="Archive finished sessions"
       description="When a session's worktree and branch have both been removed, move the session to Archived."
+    />
+  );
+}
+
+/**
+ * The switch that removes the worktree Automatic made for a session when the
+ * session is archived. Shown only while agents are on.
+ */
+function ArchiveRemovesWorktreeToggle() {
+  return (
+    <SettingToggle
+      field={ARCHIVE_REMOVES_WORKTREE_FIELD}
+      defaultOn
+      title="Remove the worktree when archiving"
+      description="Archiving a session removes the worktree Automatic made for it, if it has no changes. Its branch is deleted if merged."
     />
   );
 }
