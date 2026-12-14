@@ -3,6 +3,8 @@ import { Bot, ChevronDown, ChevronRight } from "lucide-react";
 import { MarkdownPreview } from "../../../components/MarkdownPreview";
 import {
   formatElapsed,
+  formatSubagentUsage,
+  modelShortLabel,
   subagentElapsedMs,
   subagentGroupElapsedMs,
   type SubagentEntry,
@@ -114,12 +116,18 @@ function SubagentRow({ subagent, now }: { subagent: SubagentEntry; now: number }
             {subagent.activity && <span className="block truncate font-mono text-text-muted">{subagent.activity}</span>}
           </span>
           <span className="shrink-0 text-text-muted">{STATUS_LABEL[subagent.status]}</span>
+          {subagent.usage && (
+            <span className="text-text-muted tabular-nums shrink-0">{formatSubagentUsage(subagent.usage)}</span>
+          )}
           <span className="shrink-0 w-10 text-right tabular-nums text-text-muted">
             {elapsed === null ? "" : formatElapsed(elapsed)}
           </span>
           <ChevronRight size={14} className="shrink-0 text-text-muted transition-transform group-open:rotate-90" />
         </summary>
         <div className="px-3 pb-3 pl-12">
+          {subagent.model && (
+            <p className="mb-1 text-[11px] text-text-muted">{`Model: ${modelShortLabel(subagent.model)}`}</p>
+          )}
           {subagent.report.trim() !== "" ? (
             <MarkdownPreview
               content={subagent.report}

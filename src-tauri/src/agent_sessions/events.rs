@@ -179,6 +179,12 @@ pub enum SessionEvent {
         activity: Option<String>,
         /// The subagent's final reply.
         report: Option<String>,
+        /// The tokens and tool calls the subagent has used so far. A
+        /// newer value replaces the older one. `None` did not change.
+        usage: Option<SubagentUsage>,
+        /// The model the subagent ran on. Background subagents may never
+        /// report one. `None` did not change.
+        model: Option<String>,
         status: SubagentStatus,
         /// When this was reported, in milliseconds since the Unix epoch.
         /// Kept in the transcript so a saved session shows how long each
@@ -464,6 +470,16 @@ pub enum SubagentStatus {
     Stopped,
 }
 
+/// A subagent's running totals, as its protocol reports them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentUsage {
+    /// Tokens the subagent has used so far.
+    pub total_tokens: u64,
+    /// Tool calls the subagent has made so far.
+    pub tool_uses: u64,
+}
+
 /// A [`SessionEvent::SubagentUpdated`] being built by a protocol. Starts
 /// as running with every other field unchanged.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -474,6 +490,8 @@ pub struct SubagentChange {
     pub agent_type: Option<String>,
     pub activity: Option<String>,
     pub report: Option<String>,
+    pub usage: Option<SubagentUsage>,
+    pub model: Option<String>,
     pub status: SubagentStatus,
 }
 
@@ -486,6 +504,8 @@ impl SubagentChange {
             agent_type: None,
             activity: None,
             report: None,
+            usage: None,
+            model: None,
             status: SubagentStatus::Running,
         }
     }
@@ -499,6 +519,8 @@ impl SubagentChange {
             agent_type: self.agent_type,
             activity: self.activity,
             report: self.report,
+            usage: self.usage,
+            model: self.model,
             status: self.status,
             at_ms: now_ms(),
         }

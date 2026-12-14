@@ -464,6 +464,10 @@ export type SessionEvent =
       agentType: string | null;
       activity: string | null;
       report: string | null;
+      /** Running totals. A newer value replaces the older. */
+      usage: SubagentUsage | null;
+      /** The model it ran on, once known. */
+      model: string | null;
       status: SubagentStatus;
       atMs: number;
     }
@@ -1849,6 +1853,12 @@ export type TranscriptEntry =
   | SubagentEntry
   | { kind: "notice"; tone: "info" | "error"; text: string };
 
+/** A subagent's running totals: tokens used and tool calls made so far. */
+export interface SubagentUsage {
+  totalTokens: number;
+  toolUses: number;
+}
+
 /** A subagent the agent started, as the transcript shows it. */
 export interface SubagentEntry {
   kind: "subagent";
@@ -1861,6 +1871,10 @@ export interface SubagentEntry {
   activity: string | null;
   /** Its final reply. Empty until it has one. */
   report: string;
+  /** Its tokens and tool calls so far. Null until Claude reports them. */
+  usage: SubagentUsage | null;
+  /** The model it ran on. Null until Claude reports it. */
+  model: string | null;
   status: SubagentStatus;
   /** When it first started. */
   startedAtMs: number;
@@ -2207,6 +2221,8 @@ function applySubagent(entries: TranscriptEntry[], event: SubagentUpdate): Trans
       activity: null,
       // While it runs, the call's output is at most a launch note.
       report: tool?.kind === "tool" && event.status !== "running" ? tool.output : "",
+      usage: null,
+      model: null,
       status: "running",
       startedAtMs: event.atMs,
       runStartedAtMs: event.atMs,
@@ -2231,6 +2247,9 @@ function updatedSubagent(entry: SubagentEntry, event: SubagentUpdate): SubagentE
     agentType: event.agentType ?? entry.agentType,
     activity: event.activity ?? entry.activity,
     report: event.report ?? entry.report,
+    // `??` also keeps the value for a saved event from before these fields existed.
+    usage: event.usage ?? entry.usage,
+    model: event.model ?? entry.model,
     status: event.status,
     runStartedAtMs: resumed ? event.atMs : entry.runStartedAtMs,
     finishedRunsMs: closesRun
@@ -2280,6 +2299,21 @@ export function formatElapsed(ms: number): string {
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `${minutes}m ${String(seconds % 60).padStart(2, "0")}s`;
   return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
+}
+
+/**
+ * A subagent's usage as "34k tok · 2 tools". Tokens under 1000 are shown
+ * as they are. From 1000 to 9949 they get one decimal ("9.5k"). Above that
+ * they are rounded to whole thousands. "1 tool" is singular.
+ */
+export function formatSubagentUsage(usage: SubagentUsage): string {
+  const tokens = usage.totalTokens;
+  let shown: string;
+  if (tokens < 1000) shown = `${tokens}`;
+  else if (tokens < 9950) shown = `${(tokens / 1000).toFixed(1)}k`;
+  else shown = `${Math.round(tokens / 1000)}k`;
+  const tools = usage.toolUses === 1 ? "1 tool" : `${usage.toolUses} tools`;
+  return `${shown} tok · ${tools}`;
 }
 
 /** One item in the transcript as shown: an entry, or a run of subagents. */

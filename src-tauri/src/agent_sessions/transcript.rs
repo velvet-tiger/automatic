@@ -659,6 +659,16 @@ mod tests {
     }
 
     #[test]
+    fn a_subagent_saved_before_usage_and_model_existed_loads_without_them() {
+        let old: SessionEvent = serde_json::from_value(serde_json::json!({
+            "type": "subagentUpdated", "subagentId": "a1", "toolCallId": null, "title": "A",
+            "agentType": null, "activity": null, "report": null, "status": "running", "atMs": 1,
+        }))
+        .unwrap();
+        assert!(matches!(old, SessionEvent::SubagentUpdated { usage: None, model: None, .. }));
+    }
+
+    #[test]
     fn a_record_keeps_the_model_choice_for_resume() {
         let choice = ModelChoice { model: Some("opus".into()), effort: Some("high".into()) };
         let record = SessionRecord::new(ID, AgentKind::Claude, "proj", "/work/proj", &choice, PermissionMode::Plan, "t");

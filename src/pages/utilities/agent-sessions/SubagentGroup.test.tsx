@@ -15,6 +15,8 @@ function subagent(fields: Partial<SubagentEntry>): SubagentEntry {
     agentType: null,
     activity: null,
     report: "",
+    usage: null,
+    model: null,
     status: "running",
     startedAtMs,
     runStartedAtMs: startedAtMs,
@@ -86,6 +88,31 @@ describe("SubagentGroup", () => {
     render(<SubagentGroup subagents={[subagent({ status: "stopped" })]} />);
     expect(screen.getByText("Stopped")).toBeTruthy();
     expect(screen.queryAllByText(/^\d+s$/)).toHaveLength(0);
+  });
+
+  it("shows a subagent's usage on its row, and the model above its reply", () => {
+    render(
+      <SubagentGroup
+        subagents={[
+          subagent({
+            subagentId: "a",
+            status: "completed",
+            endedAtMs: NOW,
+            usage: { totalTokens: 34_312, toolUses: 2 },
+            model: "claude-haiku-5-5",
+            report: "Three files.",
+          }),
+        ]}
+      />,
+    );
+    expect(screen.getByText("34k tok · 2 tools")).toBeTruthy();
+    expect(screen.getByText("Model: Haiku 5.5")).toBeTruthy();
+    expect(screen.queryByText("claude-haiku-5-5")).toBeNull();
+  });
+
+  it("shows no usage while Claude has not reported it", () => {
+    render(<SubagentGroup subagents={[subagent({ subagentId: "a", usage: null, model: null })]} />);
+    expect(screen.queryByText(/ tok · /)).toBeNull();
   });
 });
 
