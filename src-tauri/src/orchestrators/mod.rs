@@ -67,9 +67,9 @@ pub const TOOLS_SERVER: &str = "automatic_orchestrator";
 /// must be an orchestrator run folder Automatic made, and hold no agent
 /// settings of any kind. The run starts in `mode`, the orchestrator's
 /// [`record::Policy::run_mode`]. The orchestrator tools never ask; other
-/// tools ask as `mode` says, and Claude's file tools can never write the
-/// run folder's agent settings ([`RUN_SETTINGS_DENY`]). Allow all is
-/// refused.
+/// tools ask as `mode` says. Claude loads no settings from the run folder,
+/// so a file the run writes there cannot widen it
+/// ([`isolate_run_settings`]). Allow all is refused.
 ///
 /// The run also gets the library MCP servers named in `mcp_servers`, as a
 /// project sync would write them (OAuth servers become `mcp-proxy` stubs).
@@ -119,34 +119,39 @@ pub fn run_launch_spec(
     servers.extend(library_servers(mcp_servers)?);
     let program = crate::agent_sessions::setup::ready_program(kind)?;
     let private = root.private_file(id, run_id)?;
-    let spec = deny_settings_edits(kind, launch::launch_spec(kind, program, folder, None, choice, mode)?);
+    let spec = isolate_run_settings(kind, launch::launch_spec(kind, program, folder, None, choice, mode)?)?;
     spec.with_extra_servers(kind, &servers, |text| {
         record::write_private(&private, text)?;
         Ok(private.clone())
     })
 }
 
-/// Claude permission rules that stop a run's file-editing tools from
-/// writing the agent settings and instructions Claude reads from the run
-/// folder. Paths are relative to the run folder, its working directory.
+/// `spec` with Claude told to load no settings from the run folder: only
+/// the user's settings (`--setting-sources user`) and only the MCP servers
+/// Automatic passes (`--strict-mcp-config`). Claude then also skips the
+/// run folder's `CLAUDE.md`.
 ///
 /// Why: [`run_launch_spec`] refuses agent settings in the run folder only
 /// at launch, and Claude can load some settings, such as hooks and allow
-/// rules, while a session runs. A run in Auto or Accept edits could
-/// otherwise write them without asking and give itself more access.
-/// Shell commands are not covered: they still follow the run's mode.
-/// Codex needs no rules: it reads its config only at start, and the next
-/// launch refuses a run folder that holds one.
-const RUN_SETTINGS_DENY: &[&str] = &["Edit(.claude/**)", "Edit(.mcp.json)", "Edit(CLAUDE.md)", "Edit(CLAUDE.local.md)"];
-
-/// `spec` with [`RUN_SETTINGS_DENY`] added for Claude. Uses the
-/// `--disallowedTools=` form, because the spaced form takes every value
-/// that follows it.
-fn deny_settings_edits(kind: AgentKind, mut spec: LaunchSpec) -> LaunchSpec {
-    if kind == AgentKind::Claude {
-        spec.args.push(format!("--disallowedTools={}", RUN_SETTINGS_DENY.join(",")));
+/// rules, while a session runs. A run in Auto or Accept edits can write
+/// files without asking, by its file tools or its shell, under any letter
+/// case the file system folds. Ignoring the folder makes every such write
+/// harmless, where path rules would have to catch each route. Codex needs
+/// nothing here: it reads its config only at start, and the next launch
+/// refuses a run folder that holds one.
+fn isolate_run_settings(kind: AgentKind, mut spec: LaunchSpec) -> Result<LaunchSpec, String> {
+    if kind != AgentKind::Claude {
+        return Ok(spec);
     }
-    spec
+    let at = spec
+        .args
+        .iter()
+        .position(|a| a == "--setting-sources")
+        .ok_or("The Claude launch has no --setting-sources to narrow")?;
+    let value = spec.args.get_mut(at + 1).ok_or("The Claude launch's --setting-sources has no value")?;
+    *value = "user".into();
+    spec.args.push("--strict-mcp-config".into());
+    Ok(spec)
 }
 
 /// Remove run `run_id`'s private MCP config, if it has one.
@@ -950,18 +955,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_claude_run_cannot_edit_its_own_settings() {
-        let spec = |kind| {
+    fn a_claude_run_loads_no_settings_from_its_folder() {
+        let args = |kind| {
             let spec = launch::launch_spec(kind, PathBuf::from("agent"), Path::new("/run"), None, &ModelChoice::default(), PermissionMode::Auto).unwrap();
-            deny_settings_edits(kind, spec).args
+            isolate_run_settings(kind, spec).unwrap().args.join(" ")
         };
-        let claude = spec(AgentKind::Claude);
-        assert!(
-            claude.contains(&"--disallowedTools=Edit(.claude/**),Edit(.mcp.json),Edit(CLAUDE.md),Edit(CLAUDE.local.md)".to_string()),
-            "{:?}",
-            claude
-        );
-        assert!(!spec(AgentKind::Codex).iter().any(|a| a.starts_with("--disallowedTools")));
+        let claude = args(AgentKind::Claude);
+        assert!(claude.contains("--setting-sources user "), "{}", claude);
+        assert!(!claude.contains("project"), "{}", claude);
+        assert!(claude.ends_with("--strict-mcp-config"), "{}", claude);
+        assert!(!args(AgentKind::Codex).contains("--strict-mcp-config"));
     }
 
     fn limit(label: &str, percent: f64, window: u64, model: Option<&str>) -> crate::agent_sessions::usage::UsageLimit {
