@@ -266,7 +266,8 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
                   return;
                 }
                 void runCommand(block.command).then((refusal) => {
-                  if (refusal !== null) show({ kind: "error", message: refusal });
+                  // A later success clears an earlier refusal.
+                  show(refusal === null ? { kind: "idle" } : { kind: "error", message: refusal });
                 });
               }}
               className={buttonClass}

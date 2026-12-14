@@ -57,16 +57,42 @@ pub fn command_shell(command: &str) -> ShellCommand {
     }
 }
 
-/// `command`, trimmed, when it is one line a chat may run: not empty, and
-/// no newline or other control character apart from tab. The frontend
-/// cleans chat text first; this is the boundary check.
+/// The longest command a chat may run. Longer text could push its tail
+/// out of view in the confirm strip.
+pub const MAX_CHAT_COMMAND: usize = 500;
+
+/// `command`, trimmed, when a chat may run it, or why not. It must not be
+/// empty, must be at most [`MAX_CHAT_COMMAND`] characters, and may hold only
+/// printable ASCII (0x20 to 0x7E) and tab. Anything else, such as a wide
+/// space, a bidi control or a combining mark, could make the command read
+/// differently from what runs, so it is refused, not escaped. A command
+/// that starts with `>` is refused too: the shell would read it as a
+/// redirect that empties a file. The frontend applies the same rules.
 pub fn checked_command(command: &str) -> Result<&str, String> {
-    let command = command.trim();
+    let command = command.trim_matches(|c| c == ' ' || c == '\t');
     if command.is_empty() {
         return Err("There is no command to run.".to_string());
     }
-    if command.chars().any(|c| c.is_control() && c != '\t') {
-        return Err("A command from chat must be one line with no control characters.".to_string());
+    let length = command.chars().count();
+    if length > MAX_CHAT_COMMAND {
+        return Err(format!(
+            "The command is {} characters long. A command from chat can be at most {} characters.",
+            length, MAX_CHAT_COMMAND
+        ));
+    }
+    if let Some((index, c)) = command
+        .chars()
+        .enumerate()
+        .find(|(_, c)| !(*c == '\t' || (' '..='~').contains(c)))
+    {
+        return Err(format!(
+            "The command has a character that is not plain printable ASCII (U+{:04X}) at position {}. A command from chat may use only printable ASCII characters and tabs.",
+            c as u32,
+            index + 1
+        ));
+    }
+    if command.starts_with('>') {
+        return Err("The command starts with >, which the shell reads as a redirect that empties a file. It was not run.".to_string());
     }
     Ok(command)
 }

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { invokeMock, mockInvoke, resetInvokeMock } from "../test/tauriMock";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { downloadFileName, MarkdownPreview, MULTILINE_RUN_REFUSAL } from "./MarkdownPreview";
 
@@ -280,5 +280,14 @@ describe("MarkdownPreview Run button", () => {
     render(<MarkdownPreview content={"```sh\nls\n```"} codeBlockActions onRunCommand={onRunCommand} />);
     fireEvent.click(screen.getByRole("button", { name: "Run" }));
     expect(await screen.findByText("Another program is running in this terminal.")).toBeTruthy();
+  });
+
+  it("clears an earlier refusal when a later Run succeeds", async () => {
+    const onRunCommand = vi.fn().mockResolvedValueOnce("Not now.").mockResolvedValueOnce(null);
+    render(<MarkdownPreview content={"```sh\nls\n```"} codeBlockActions onRunCommand={onRunCommand} />);
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+    expect(await screen.findByText("Not now.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+    await waitFor(() => expect(screen.queryByText("Not now.")).toBeNull());
   });
 });

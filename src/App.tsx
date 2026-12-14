@@ -54,6 +54,7 @@ import WorkspaceSidebar from "./components/WorkspaceSidebar";
 import { TerminalProvider, useTerminal } from "./components/terminal/TerminalContext";
 import TerminalPanel, { TerminalToggleButton, useTerminalShortcut } from "./components/terminal/TerminalPanel";
 import { loadProjectSummaries, projectKeyOf } from "./lib/projectIdentity";
+import { shellFolderFor } from "./lib/terminal";
 import ColumnResizeHandle from "./components/ColumnResizeHandle";
 import Featured from "./pages/community/Featured";
 import DevServersOverview from "./plugins/dev-servers/DevServersOverview";
@@ -219,10 +220,8 @@ function App() {
   const terminalFolder = useCallback(async (): Promise<string | null> => {
     const key = activeProjectKeyRef.current;
     if (key === null) return null;
-    const project = (await loadProjectSummaries()).find((summary) => projectKeyOf(summary) === key);
-    if (!project) throw new Error(`the project ${key} is no longer registered`);
-    // A project with no folder has nowhere to start, so the tab starts at home.
-    return project.directory || null;
+    const projects = (await loadProjectSummaries()).map((summary) => ({ key: projectKeyOf(summary), directory: summary.directory }));
+    return shellFolderFor(key, projects);
   }, []);
   /** A project's Sessions area is in front. */
   const sessionsAreaShown =

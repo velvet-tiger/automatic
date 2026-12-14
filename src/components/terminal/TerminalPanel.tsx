@@ -44,7 +44,18 @@ export function useTerminalShortcut(toggle: () => void): void {
 }
 
 /** The top edge, dragged up and down to set the panel height. */
-function HeightHandle({ height, onChange, onDragChange }: { height: number; onChange: (height: number) => void; onDragChange: (dragging: boolean) => void }) {
+function HeightHandle({
+  height,
+  onChange,
+  onCommit,
+  onDragChange,
+}: {
+  height: number;
+  onChange: (height: number) => void;
+  /** Save the height: once when a drag ends, and after each key press. */
+  onCommit: () => void;
+  onDragChange: (dragging: boolean) => void;
+}) {
   const drag = useRef<{ pointerY: number; height: number } | null>(null);
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
@@ -70,12 +81,14 @@ function HeightHandle({ height, onChange, onDragChange }: { height: number; onCh
     }
     document.body.style.cursor = "";
     onDragChange(false);
+    onCommit();
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
     event.preventDefault();
     onChange(height + (event.key === "ArrowUp" ? KEYBOARD_STEP : -KEYBOARD_STEP));
+    onCommit();
   };
 
   return (
@@ -95,32 +108,56 @@ function HeightHandle({ height, onChange, onDragChange }: { height: number; onCh
   );
 }
 
+/** How long the strip's Run button stays inactive after the strip appears. */
+export const RUN_ARM_DELAY_MS = 500;
+
 /**
  * Asks before a reply's Run command starts: it shows the exact command and
- * the folder it runs in. Nothing runs until the user presses Run.
+ * the folder it runs in. Nothing runs until the user presses Run. The
+ * command box scrolls and is isolated left to right, so no text can hide
+ * part of the command, and the buttons come after all of it. Run waits
+ * {@link RUN_ARM_DELAY_MS} before it works, so a double click on the
+ * chat's Run button cannot land on it as the panel opens.
  */
 function ConfirmStrip({ confirm, onAnswer }: { confirm: PendingConfirm; onAnswer: (run: boolean) => void }) {
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setArmed(true), RUN_ARM_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, []);
   return (
-    <div role="group" aria-label="Run this command?" className="flex items-center gap-3 px-3 py-2 border-b border-border-strong/40 bg-bg-sidebar">
-      <div className="min-w-0 flex-1">
-        <p className="text-[11px] text-text-muted">
-          Run this command in <span className="font-mono text-text-base">{confirm.folder}</span>?
-        </p>
-        <code className="block mt-0.5 font-mono text-[12px] text-text-base break-all whitespace-pre-wrap">{confirm.command}</code>
+    <div role="group" aria-label="Run this command?" className="flex flex-col gap-1.5 px-3 py-2 border-b border-border-strong/40 bg-bg-sidebar">
+      <p className="text-[11px] text-text-muted">
+        Run this command in{" "}
+        <bdi dir="ltr" className="font-mono text-text-base break-all">
+          {confirm.folder}
+        </bdi>
+        ?
+      </p>
+      <pre
+        dir="ltr"
+        aria-label="Command"
+        style={{ unicodeBidi: "isolate" }}
+        className="max-h-24 overflow-auto custom-scrollbar rounded border border-border-strong/40 bg-bg-input px-2 py-1 font-mono text-[12px] text-text-base whitespace-pre-wrap break-all"
+      >
+        {confirm.command}
+      </pre>
+      <div className="flex items-center justify-end gap-2">
+        <button
+          onClick={() => onAnswer(false)}
+          className="h-[26px] px-2.5 rounded-md text-[12px] text-text-muted hover:bg-surface-hover hover:text-text-base"
+        >
+          Cancel
+        </button>
+        <button
+          onClick={() => onAnswer(true)}
+          disabled={!armed}
+          className="flex items-center gap-1.5 h-[26px] px-2.5 rounded-md text-[12px] font-medium bg-brand hover:bg-brand-hover text-white disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          <Play size={12} />
+          Run
+        </button>
       </div>
-      <button
-        onClick={() => onAnswer(false)}
-        className="h-[26px] px-2.5 rounded-md text-[12px] text-text-muted hover:bg-surface-hover hover:text-text-base shrink-0"
-      >
-        Cancel
-      </button>
-      <button
-        onClick={() => onAnswer(true)}
-        className="flex items-center gap-1.5 h-[26px] px-2.5 rounded-md text-[12px] font-medium bg-brand hover:bg-brand-hover text-white shrink-0"
-      >
-        <Play size={12} />
-        Run
-      </button>
     </div>
   );
 }
@@ -160,19 +197,22 @@ function TabButton({ tab, active, onSelect, onClose }: { tab: TerminalTab; activ
  * so the shells keep their screens.
  */
 export default function TerminalPanel() {
-  const { isOpen, height, tabs, activeKey, focusNonce, confirm, answerConfirm, hide, setHeight, newTab, closeTab, focusTab } = useTerminal();
+  const { isOpen, height, tabs, activeKey, focusRequest, confirm, answerConfirm, hide, setHeight, saveHeight, newTab, closeTab, focusTab } =
+    useTerminal();
   const [dragging, setDragging] = useState(false);
 
   return (
     <section
       aria-label="Terminal"
       aria-hidden={!isOpen}
+      // A closed panel's buttons must leave the tab order too.
+      inert={!isOpen}
       className={`relative flex-shrink-0 flex flex-col bg-bg-input overflow-hidden ${
         isOpen ? "border-t border-border-strong/40" : ""
       } ${dragging ? "" : "transition-[height] duration-200 ease-out"}`}
       style={{ height: isOpen ? height : 0 }}
     >
-      {isOpen && <HeightHandle height={height} onChange={setHeight} onDragChange={setDragging} />}
+      {isOpen && <HeightHandle height={height} onChange={setHeight} onCommit={saveHeight} onDragChange={setDragging} />}
       {confirm !== null && <ConfirmStrip key={confirm.id} confirm={confirm} onAnswer={answerConfirm} />}
       <div className="flex items-center gap-1 h-9 px-2 border-b border-border-strong/40 select-none">
         <div role="tablist" aria-label="Terminals" className="flex items-center gap-1 min-w-0 overflow-x-auto custom-scrollbar">
@@ -220,7 +260,7 @@ export default function TerminalPanel() {
             ) : null;
           }
           return (
-            <TerminalView key={tab.key} terminalId={tab.terminalId} visible={visible} focusNonce={focusNonce} exit={tab.exit} isCommand={tab.command !== null} />
+            <TerminalView key={tab.key} terminalId={tab.terminalId} visible={visible} focusNonce={focusRequest?.key === tab.key ? focusRequest.nonce : null} exit={tab.exit} isCommand={tab.command !== null} />
           );
         })}
       </div>

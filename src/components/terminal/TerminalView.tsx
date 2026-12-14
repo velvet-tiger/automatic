@@ -21,8 +21,11 @@ export default function TerminalView({
 }: {
   terminalId: string;
   visible: boolean;
-  /** Changes when the view should take keyboard focus. */
-  focusNonce: number;
+  /**
+   * Set and changed when this view should take keyboard focus, after an
+   * explicit terminal action. Null when no request is for this view.
+   */
+  focusNonce: number | null;
   exit: TerminalExit | null;
   /** The tab runs one command from chat, so its end is the command's. */
   isCommand?: boolean;
@@ -96,11 +99,19 @@ export default function TerminalView({
     if (visible && host.current && host.current.clientHeight > 0) fit.current?.fit();
   }, [visible]);
 
-  // A hidden shell must not keep the keyboard, or typing would reach it unseen.
+  // Each request focuses once, when the view can show it. A view shown for
+  // another reason, such as chat opening the panel, leaves focus alone.
+  const handledFocus = useRef<number | null>(null);
   useEffect(() => {
-    if (visible) terminal.current?.focus();
-    else terminal.current?.blur();
+    if (!visible || focusNonce === null || handledFocus.current === focusNonce) return;
+    handledFocus.current = focusNonce;
+    terminal.current?.focus();
   }, [focusNonce, visible]);
+
+  // A hidden terminal must not keep the keyboard, or typing would reach it unseen.
+  useEffect(() => {
+    if (!visible) terminal.current?.blur();
+  }, [visible]);
 
   // Written once, even when the effect runs again for the same exit.
   const shownExit = useRef<TerminalExit | null>(null);
