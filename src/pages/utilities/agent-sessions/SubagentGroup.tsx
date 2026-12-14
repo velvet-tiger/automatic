@@ -4,6 +4,7 @@ import { MarkdownPreview } from "../../../components/MarkdownPreview";
 import {
   formatElapsed,
   formatSubagentUsage,
+  modelShortLabel,
   subagentElapsedMs,
   subagentGroupElapsedMs,
   type SubagentEntry,
@@ -124,7 +125,9 @@ function SubagentRow({ subagent, now }: { subagent: SubagentEntry; now: number }
           <ChevronRight size={14} className="shrink-0 text-text-muted transition-transform group-open:rotate-90" />
         </summary>
         <div className="px-3 pb-3 pl-12">
-          {subagent.model && <p className="mb-1 text-[11px] text-text-muted">{subagent.model}</p>}
+          {subagent.model && (
+            <p className="mb-1 text-[11px] text-text-muted">{`Model: ${modelShortLabel(subagent.model)}`}</p>
+          )}
           {subagent.report.trim() !== "" ? (
             <MarkdownPreview
               content={subagent.report}

@@ -106,7 +106,8 @@ describe("SubagentGroup", () => {
       />,
     );
     expect(screen.getByText("34k tok · 2 tools")).toBeTruthy();
-    expect(screen.getByText("claude-haiku-5-5")).toBeTruthy();
+    expect(screen.getByText("Model: Haiku 5.5")).toBeTruthy();
+    expect(screen.queryByText("claude-haiku-5-5")).toBeNull();
   });
 
   it("shows no usage while Claude has not reported it", () => {

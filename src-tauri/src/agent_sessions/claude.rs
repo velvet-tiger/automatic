@@ -342,9 +342,9 @@ impl ClaudeProtocol {
         change.into_event()
     }
 
-    /// The model and totals of each subagent whose `Agent` tool result is in
-    /// a `user` message. Only a result with `resolvedModel` counts. A
-    /// background subagent's launch result has none, so it adds no update.
+    /// The model and totals of a subagent whose `Agent` tool result is in a
+    /// `user` message. Only a result with `resolvedModel` counts, so a result
+    /// without it adds no update.
     ///
     /// The update repeats the subagent's last known status. A model-only
     /// update that said `running` would restart a finished subagent: the
@@ -359,22 +359,23 @@ impl ClaudeProtocol {
         let Some(model) = non_empty(result, "resolvedModel") else {
             return Vec::new();
         };
-        let usage = usage_from(result, "totalTokens", "totalToolUseCount");
-        let task_ids: Vec<String> = content_blocks(message)
+        // `tool_use_result` belongs to the message, not to one block. With
+        // two results for known subagents in one message, nothing says which
+        // one the model and totals belong to, so the update is skipped. A
+        // message with one such result is unambiguous, even beside other
+        // results, because only an `Agent` result carries `resolvedModel`.
+        let known: Vec<String> = content_blocks(message)
             .filter(|block| str_at(block, "type") == Some("tool_result"))
             .filter_map(|block| self.subagent_tool_calls.get(str_at(block, "tool_use_id")?).cloned())
             .collect();
-        task_ids
-            .into_iter()
-            .map(|task_id| {
-                let status = self.subagent_status.get(&task_id).copied().unwrap_or(SubagentStatus::Running);
-                let mut change = SubagentChange::new(task_id);
-                change.status = status;
-                change.model = Some(model.clone());
-                change.usage = usage;
-                self.report_subagent(change)
-            })
-            .collect()
+        let [task_id] = known.as_slice() else {
+            return Vec::new();
+        };
+        let mut change = SubagentChange::new(task_id.clone());
+        change.status = self.subagent_status.get(task_id).copied().unwrap_or(SubagentStatus::Running);
+        change.model = Some(model);
+        change.usage = usage_from(result, "totalTokens", "totalToolUseCount");
+        vec![self.report_subagent(change)]
     }
 
     /// The events of a `user` message: its tool results, and a subagent's
@@ -2423,24 +2424,59 @@ mod tests {
     }
 
     #[test]
-    fn a_background_launch_names_no_model() {
-        let (_, events) = replay(include_str!("fixtures/claude_background_subagent.jsonl"));
-        assert!(!events.iter().any(|e| matches!(e, SessionEvent::SubagentUpdated { model: Some(_), .. })));
-    }
-
-    #[test]
     fn the_agent_result_names_the_model_of_each_finished_subagent() {
         let (_, events) = replay(include_str!("fixtures/claude_subagents.jsonl"));
-        let models: Vec<(&String, &String)> = events
+        let models: Vec<(&String, &String, SubagentStatus)> = events
             .iter()
             .filter_map(|e| match e {
-                SessionEvent::SubagentUpdated { subagent_id, model: Some(model), .. } => Some((subagent_id, model)),
+                SessionEvent::SubagentUpdated { subagent_id, model: Some(model), status, .. } => {
+                    Some((subagent_id, model, *status))
+                }
                 _ => None,
             })
             .collect();
-        assert_eq!(models.len(), 2);
-        assert_eq!(models[0].0, "aa40d60dfac1434b1");
-        assert!(models.iter().all(|(_, model)| model.as_str() == "claude-haiku-5-5"));
+        let ids: Vec<&str> = models.iter().map(|(id, ..)| id.as_str()).collect();
+        assert_eq!(ids, vec!["aa40d60dfac1434b1", "accf8c814149549cd"]);
+        assert!(models.iter().all(|(_, model, _)| model.as_str() == "claude-haiku-5-5"));
+        assert!(models.iter().all(|(.., status)| *status == SubagentStatus::Completed));
+    }
+
+    #[test]
+    fn a_message_with_two_subagent_results_names_no_model() {
+        let mut claude = started_subagent("a1", "t1");
+        claude.on_message(&json!({ "type": "system", "subtype": "task_started", "task_id": "a2", "tool_use_id": "t2",
+                                   "description": "Other", "subagent_type": "Explore", "task_type": "local_agent" }));
+        let both = json!({
+            "type": "user",
+            "parent_tool_use_id": null,
+            "message": { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": "t1", "content": "one" },
+                { "type": "tool_result", "tool_use_id": "t2", "content": "two" },
+            ] },
+            "tool_use_result": { "resolvedModel": "claude-haiku-5-5", "totalTokens": 900, "totalToolUseCount": 3 },
+        });
+        let events = claude.on_message(&both).events;
+        assert!(!events.iter().any(|e| matches!(e, SessionEvent::SubagentUpdated { .. })));
+    }
+
+    #[test]
+    fn a_subagent_result_beside_an_unrelated_result_still_names_its_model() {
+        let mut claude = started_subagent("a1", "t1");
+        let mixed = json!({
+            "type": "user",
+            "parent_tool_use_id": null,
+            "message": { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": "t1", "content": "one" },
+                { "type": "tool_result", "tool_use_id": "t9", "content": "two" },
+            ] },
+            "tool_use_result": { "resolvedModel": "claude-haiku-5-5", "totalTokens": 900, "totalToolUseCount": 3 },
+        });
+        let events = claude.on_message(&mixed).events;
+        assert!(matches!(
+            events.last(),
+            Some(SessionEvent::SubagentUpdated { subagent_id, model: Some(m), usage: Some(_), .. })
+                if subagent_id == "a1" && m == "claude-haiku-5-5"
+        ));
     }
 
     /// The session's activity after each event of a recorded run.

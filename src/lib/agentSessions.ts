@@ -1863,7 +1863,7 @@ export interface SubagentEntry {
   report: string;
   /** Its tokens and tool calls so far. Null until Claude reports them. */
   usage: SubagentUsage | null;
-  /** The model it ran on. Null when not known, such as for a background subagent. */
+  /** The model it ran on. Null until Claude reports it. */
   model: string | null;
   status: SubagentStatus;
   /** When it first started. */
