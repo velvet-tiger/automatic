@@ -659,4 +659,11 @@ mod tests {
         let expected = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
         assert_eq!(generate_code_challenge(verifier), expected);
     }
+
+    #[test]
+    fn code_verifier_is_32_random_bytes_as_43_url_safe_characters() {
+        let verifier = generate_code_verifier();
+        assert_eq!(verifier.len(), 43);
+        assert!(verifier.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+    }
 }

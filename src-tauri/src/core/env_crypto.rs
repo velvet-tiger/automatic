@@ -27,8 +27,8 @@
 //! HTTP header values and all other config fields are left as-is.
 
 use aes_gcm::{
-    aead::{Aead, AeadCore, KeyInit, OsRng},
-    Aes256Gcm, Key, Nonce,
+    aead::{Aead, Generate, KeyInit},
+    Aes256Gcm, Key,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde_json::Value;
@@ -73,7 +73,7 @@ static CACHED_KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
 fn get_or_create_key() -> Result<[u8; 32], String> {
     Ok(TEST_KEY.with(|stored| {
         stored.get().unwrap_or_else(|| {
-            let key: [u8; 32] = Aes256Gcm::generate_key(OsRng).into();
+            let key: [u8; 32] = Generate::generate();
             stored.set(Some(key));
             key
         })
@@ -141,7 +141,7 @@ fn existing_or_new_key(
     }
 
     // No key yet — generate one and persist it.
-    let key_bytes: [u8; 32] = Aes256Gcm::generate_key(OsRng).into();
+    let key_bytes: [u8; 32] = Generate::generate();
     store(&hex::encode(key_bytes))
         .map_err(|e| format!("Failed to store encryption key in keychain: {}", e))?;
     Ok(key_bytes)
@@ -198,12 +198,18 @@ fn stored_key(loaded: Result<Option<String>, String>) -> Result<Option<[u8; 32]>
 /// Encrypt `plaintext` and return an `enc:v1:<base64url>` sentinel string.
 pub fn encrypt_value(plaintext: &str) -> Result<String, String> {
     let key_bytes = get_or_create_key()?;
-    let key = Key::<Aes256Gcm>::from_slice(&key_bytes);
-    let cipher = Aes256Gcm::new(key);
+    let nonce: [u8; 12] = Generate::generate();
+    seal_with_nonce(&key_bytes, &nonce, plaintext)
+}
 
-    let nonce = Aes256Gcm::generate_nonce(&mut OsRng); // 12 bytes
+/// Seal `plaintext` with `key_bytes` and `nonce`, and encode it as a sentinel
+/// string. Only [`encrypt_value`] draws a random nonce. A test passes a fixed
+/// one to pin the output format.
+fn seal_with_nonce(key_bytes: &[u8; 32], nonce: &[u8; 12], plaintext: &str) -> Result<String, String> {
+    let key = Key::<Aes256Gcm>::from(*key_bytes);
+    let cipher = Aes256Gcm::new(&key);
     let ciphertext = cipher
-        .encrypt(&nonce, plaintext.as_bytes())
+        .encrypt(&(*nonce).into(), plaintext.as_bytes())
         .map_err(|e| format!("Encryption failed: {}", e))?;
 
     // Encode as nonce ‖ ciphertext (which already contains the GCM tag).
@@ -261,14 +267,17 @@ pub fn decrypt_value_reporting(ciphertext_str: &str) -> Result<String, DecryptEr
     }
 
     let (nonce_bytes, ciphertext) = payload.split_at(12);
-    let nonce = Nonce::from_slice(nonce_bytes);
+    // The length check above makes this infallible; it still never panics.
+    let nonce: [u8; 12] = nonce_bytes
+        .try_into()
+        .map_err(|_| DecryptError::Undecryptable("Encrypted payload too short".to_string()))?;
 
     let key_bytes = existing_key()?;
-    let key = Key::<Aes256Gcm>::from_slice(&key_bytes);
-    let cipher = Aes256Gcm::new(key);
+    let key = Key::<Aes256Gcm>::from(key_bytes);
+    let cipher = Aes256Gcm::new(&key);
 
     let plaintext = cipher
-        .decrypt(nonce, ciphertext)
+        .decrypt(&nonce.into(), ciphertext)
         .map_err(|e| DecryptError::Undecryptable(format!("Decryption failed: {}", e)))?;
 
     String::from_utf8(plaintext).map_err(|e| {
@@ -615,5 +624,42 @@ mod tests {
             "sk-ant-test-1234"
         );
         assert_eq!(env["OPENAI_KEY"].as_str().unwrap(), "sk-openai-5678");
+    }
+
+    // ── Fixtures pinned before the crate upgrades (VEL-672) ──────────────────
+    //
+    // These values were produced by the aes-gcm 0.10 build. Values already on
+    // disk were sealed the same way, so a change here would make them stop
+    // decrypting. Do not regenerate a fixture to make a test pass.
+
+    const FIXTURE_KEY: [u8; 32] = [
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
+        0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d,
+        0x1e, 0x1f,
+    ];
+    const FIXTURE_NONCE: [u8; 12] = [0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xab];
+    const FIXTURE_PLAINTEXT: &str = "sk-ant-api03-fixture-1234";
+    const FIXTURE_SEALED: &str = "enc:v1:oKGio6SlpqeoqaqrlXNRTCu_L94SDLfgKhyppgTZK3W_hnBfqKU9AIjwDhTcbD9gIik9FZ8";
+
+    #[test]
+    fn a_value_sealed_by_the_pinned_build_decrypts() {
+        set_test_key(Some(FIXTURE_KEY));
+        assert_eq!(decrypt_value(FIXTURE_SEALED).as_deref(), Ok(FIXTURE_PLAINTEXT));
+    }
+
+    #[test]
+    fn sealing_with_the_fixed_nonce_reproduces_the_pinned_value() {
+        assert_eq!(
+            seal_with_nonce(&FIXTURE_KEY, &FIXTURE_NONCE, FIXTURE_PLAINTEXT).as_deref(),
+            Ok(FIXTURE_SEALED)
+        );
+    }
+
+    #[test]
+    fn the_sentinel_base64_is_url_safe_and_unpadded() {
+        // Standard base64 of these bytes is "+/8=": '+', '/' and padding.
+        assert_eq!(URL_SAFE_NO_PAD.encode([0xfb, 0xff]), "-_8");
+        assert_eq!(URL_SAFE_NO_PAD.encode([0xfb, 0xff, 0xbf]), "-_-_");
+        assert_eq!(URL_SAFE_NO_PAD.decode("-_8").unwrap(), vec![0xfb, 0xff]);
     }
 }

@@ -465,6 +465,13 @@ mod tests {
     use serde_json::json;
     use std::fs;
 
+    #[test]
+    fn fingerprint_matches_the_pinned_digest() {
+        // Stored fingerprints of a token are compared against this digest, so
+        // it must not change across crate upgrades.
+        assert_eq!(fingerprint("salt", "token"), "6c71317dc482e04bde8aac8d2120657e5a2b7d22e266be2dbe630e58931d608a");
+    }
+
     fn desired<'a>(kind: GatewayCredentialKind, token: &'a str) -> GatewayEnv<'a> {
         GatewayEnv {
             base_url: "https://gateway.example.com",

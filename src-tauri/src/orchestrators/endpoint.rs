@@ -228,6 +228,11 @@ mod tests {
     use crate::orchestrators::tools::tests::{fixture_with, FakeControl, ORCH};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    #[test]
+    fn token_hash_matches_the_pinned_sha256() {
+        assert_eq!(token_hash("token-value"), "e6c02a5742ea9d4de588eb9b9de7bed43dc17011552186bed3e98b2c5958ff4a");
+    }
+
     fn grant() -> Grant {
         Grant { orchestrator_id: ORCH.into(), run_id: "run-1".into() }
     }

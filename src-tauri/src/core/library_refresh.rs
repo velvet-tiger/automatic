@@ -659,6 +659,12 @@ mod tests {
     // deferred to Phase 3b so CI stays offline.
 
     #[test]
+    fn hex_sha256_matches_the_fips_vector() {
+        // Installed library files are compared against hashes from the signed manifest.
+        assert_eq!(hex_sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    #[test]
     fn pinned_public_key_parses() {
         let pk = minisign_verify::PublicKey::decode(PUBLIC_KEY_PEM.trim())
             .expect("bundled library public key should parse");

@@ -1282,6 +1282,13 @@ mod tests {
     }
 
     #[test]
+    fn content_hash_matches_the_pinned_canonical_form() {
+        // Each synced asset carries this hash, so the canonical form and the digest must not change.
+        let value = json!({ "b": 1, "a": ["x", true, null] });
+        assert_eq!(content_hash(&value), "d71ed6efe04718cf88ba81b10f52acaceb1af27f7c2c6e817afca8a72f5eaec5");
+    }
+
+    #[test]
     fn name_to_machine_basic_conversions() {
         assert_eq!(
             name_to_machine("Agent Project Brief"),

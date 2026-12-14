@@ -806,6 +806,13 @@ pub mod cloud {
 mod tests {
     use super::*;
 
+    #[test]
+    fn url_cache_file_name_matches_the_pinned_sha256() {
+        // Cache files on disk are named by this hash, so the name must not change.
+        let file = url_cache_file(Path::new("cache"), "https://example.com/llms.txt");
+        assert_eq!(file.file_name().unwrap(), "c588ff02f1a616389f31936ee09ab2318ad6709f2c8a0918dd0ec7bf0d6d9fe1.json");
+    }
+
     fn write(path: &Path, content: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, content).unwrap();

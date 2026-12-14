@@ -1481,6 +1481,13 @@ mod tests {
     use serde_json::json;
     use tempfile::TempDir;
 
+    #[test]
+    fn package_digest_matches_the_pinned_length_prefixed_hash() {
+        // The digest is what the user approved, so its input framing is fixed.
+        assert_eq!(package_digest("{\"name\":\"p\"}", None, &[]), "225ac50b39b8c49890b9cfae1a248b84f92695fdb9b0330feb7fc1e220b7a065");
+        assert_eq!(package_digest("{\"name\":\"p\"}", Some("{}"), &[]), "0ddb59214c44052b4860a2b3d365b28f172eccdd8f2ab7064c50660c30728f67");
+    }
+
     fn write(path: &Path, content: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, content).unwrap();
