@@ -27,8 +27,8 @@
 //! HTTP header values and all other config fields are left as-is.
 
 use aes_gcm::{
-    aead::{Aead, AeadCore, KeyInit, OsRng},
-    Aes256Gcm, Key, Nonce,
+    aead::{Aead, Generate, KeyInit},
+    Aes256Gcm, Key,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde_json::Value;
@@ -73,7 +73,7 @@ static CACHED_KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
 fn get_or_create_key() -> Result<[u8; 32], String> {
     Ok(TEST_KEY.with(|stored| {
         stored.get().unwrap_or_else(|| {
-            let key: [u8; 32] = Aes256Gcm::generate_key(OsRng).into();
+            let key: [u8; 32] = Generate::generate();
             stored.set(Some(key));
             key
         })
@@ -141,7 +141,7 @@ fn existing_or_new_key(
     }
 
     // No key yet — generate one and persist it.
-    let key_bytes: [u8; 32] = Aes256Gcm::generate_key(OsRng).into();
+    let key_bytes: [u8; 32] = Generate::generate();
     store(&hex::encode(key_bytes))
         .map_err(|e| format!("Failed to store encryption key in keychain: {}", e))?;
     Ok(key_bytes)
@@ -198,7 +198,7 @@ fn stored_key(loaded: Result<Option<String>, String>) -> Result<Option<[u8; 32]>
 /// Encrypt `plaintext` and return an `enc:v1:<base64url>` sentinel string.
 pub fn encrypt_value(plaintext: &str) -> Result<String, String> {
     let key_bytes = get_or_create_key()?;
-    let nonce: [u8; 12] = Aes256Gcm::generate_nonce(&mut OsRng).into();
+    let nonce: [u8; 12] = Generate::generate();
     seal_with_nonce(&key_bytes, &nonce, plaintext)
 }
 
@@ -206,10 +206,10 @@ pub fn encrypt_value(plaintext: &str) -> Result<String, String> {
 /// string. Only [`encrypt_value`] draws a random nonce. A test passes a fixed
 /// one to pin the output format.
 fn seal_with_nonce(key_bytes: &[u8; 32], nonce: &[u8; 12], plaintext: &str) -> Result<String, String> {
-    let key = Key::<Aes256Gcm>::from_slice(key_bytes);
-    let cipher = Aes256Gcm::new(key);
+    let key = Key::<Aes256Gcm>::from(*key_bytes);
+    let cipher = Aes256Gcm::new(&key);
     let ciphertext = cipher
-        .encrypt(Nonce::from_slice(nonce), plaintext.as_bytes())
+        .encrypt(&(*nonce).into(), plaintext.as_bytes())
         .map_err(|e| format!("Encryption failed: {}", e))?;
 
     // Encode as nonce ‖ ciphertext (which already contains the GCM tag).
@@ -267,14 +267,17 @@ pub fn decrypt_value_reporting(ciphertext_str: &str) -> Result<String, DecryptEr
     }
 
     let (nonce_bytes, ciphertext) = payload.split_at(12);
-    let nonce = Nonce::from_slice(nonce_bytes);
+    // The length check above makes this infallible; it still never panics.
+    let nonce: [u8; 12] = nonce_bytes
+        .try_into()
+        .map_err(|_| DecryptError::Undecryptable("Encrypted payload too short".to_string()))?;
 
     let key_bytes = existing_key()?;
-    let key = Key::<Aes256Gcm>::from_slice(&key_bytes);
-    let cipher = Aes256Gcm::new(key);
+    let key = Key::<Aes256Gcm>::from(key_bytes);
+    let cipher = Aes256Gcm::new(&key);
 
     let plaintext = cipher
-        .decrypt(nonce, ciphertext)
+        .decrypt(&nonce.into(), ciphertext)
         .map_err(|e| DecryptError::Undecryptable(format!("Decryption failed: {}", e)))?;
 
     String::from_utf8(plaintext).map_err(|e| {
