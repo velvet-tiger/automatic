@@ -26,7 +26,7 @@ use crate::orchestrators::repo::Repo;
 use crate::orchestrators::work::Readiness;
 use crate::orchestrators::work_list::WorkRow;
 use crate::orchestrators::ledger::{Decision, Ledger, NoteAuthor};
-use crate::orchestrators::record::{Orchestrator, OrchestratorDraft, Policy, Preset, Scope, CUSTOM_PLAYBOOK, DISPATCHER_PLAYBOOK, MERGE_QUEUE_PLAYBOOK, REVIEWER_PLAYBOOK, TRIAGE_PLAYBOOK};
+use crate::orchestrators::record::{checked_scope, Orchestrator, OrchestratorDraft, Policy, Preset, Scope, CUSTOM_PLAYBOOK, DISPATCHER_PLAYBOOK, MERGE_QUEUE_PLAYBOOK, REVIEWER_PLAYBOOK, TRIAGE_PLAYBOOK};
 use crate::orchestrators::tools::{one_line, plain_repository_name, shown_text};
 use crate::orchestrators::{self, ChangeSink, Hub, Running};
 
@@ -84,6 +84,66 @@ fn listable_repositories(names: Vec<String>) -> Vec<String> {
     names.into_iter().filter(|name| plain_repository_name(name)).collect()
 }
 
+/// The registered member projects of group `name`, without repeats. A group
+/// that does not exist is an error.
+fn group_projects(name: &str) -> Result<Vec<ScopeProject>, String> {
+    group_members(name)?.ok_or_else(|| format!("Group '{}' not found", name))
+}
+
+/// The registered member projects of group `name`, without repeats, or
+/// `None` when no group has that name. Any other failure is an error.
+fn group_members(name: &str) -> Result<Option<Vec<ScopeProject>>, String> {
+    if !crate::core::group_exists(name)? {
+        return Ok(None);
+    }
+    let raw = crate::core::read_group(name)?;
+    let group: crate::core::ProjectGroup =
+        serde_json::from_str(&raw).map_err(|e| format!("Group '{}' could not be read: {}", name, e))?;
+    let mut projects = Vec::new();
+    for member in &group.projects {
+        if let Some(project) = scope_project(member)? {
+            push_project(&mut projects, project);
+        }
+    }
+    Ok(Some(projects))
+}
+
+/// The projects a `Many` scope covers: each chosen project, then the members
+/// of each chosen group, with no project listed twice. A chosen project that
+/// is not registered is left out. A chosen group that no longer exists is
+/// left out and logged. Any other failure fails the whole scope.
+fn expand_many_scope(
+    projects: &[String],
+    groups: &[String],
+    resolve_project: impl Fn(&str) -> Result<Option<ScopeProject>, String>,
+    members_of: impl Fn(&str) -> Result<Option<Vec<ScopeProject>>, String>,
+) -> Result<Vec<ScopeProject>, String> {
+    let mut out = Vec::new();
+    for key in projects {
+        if let Some(project) = resolve_project(key)? {
+            push_project(&mut out, project);
+        }
+    }
+    for name in groups {
+        match members_of(name)? {
+            Some(members) => {
+                for project in members {
+                    push_project(&mut out, project);
+                }
+            }
+            None => eprintln!("[automatic] an orchestrator's scope skips group '{}': it no longer exists", name),
+        }
+    }
+    Ok(out)
+}
+
+/// Add `project` to `projects` unless its key is already there.
+fn push_project(projects: &mut Vec<ScopeProject>, project: ScopeProject) {
+    if !projects.iter().any(|p| p.key == project.key) {
+        projects.push(project);
+    }
+}
+
 /// The project key a session record names, or its raw identifier when the
 /// project is no longer registered.
 fn record_project_key(ident: &str) -> String {
@@ -91,6 +151,59 @@ fn record_project_key(ident: &str) -> String {
         Ok(Some(entry)) => entry.local_key().unwrap_or(&entry.name).to_string(),
         _ => ident.to_string(),
     }
+}
+
+/// The saved record of new worker `id`, started as `start` asks, in the
+/// folder from [`AppControl::worker_folder`], at `now`.
+fn worker_record(id: &str, start: &WorkerStart, (folder, branch, at_start): WorkerFolder, now: &str) -> SessionRecord {
+    let mut record = SessionRecord::new(id, start.agent, &start.project, &folder.to_string_lossy(), &start.choice, start.mode, now);
+    record.worktree_branch = branch;
+    record.worktrees_at_start = at_start;
+    record.orchestrator_id = Some(start.orchestrator_id.clone());
+    record.external_ref = start.external_ref.clone();
+    record.reviews = start.reviews.clone();
+    record.title = Some(start.title.clone());
+    record
+}
+
+/// The workers in saved session `records`, with what each running one
+/// is doing from `live`, keyed by session id. Orchestrator runs are left
+/// out: they are not workers. Resolves each project's key once.
+pub(crate) fn workers_from(
+    records: impl IntoIterator<Item = SessionRecord>,
+    live: &std::collections::HashMap<String, crate::agent_sessions::registry::LiveActivity>,
+) -> Vec<WorkerInfo> {
+    let mut keys: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    records
+        .into_iter()
+        .filter(|r| r.orchestrator_run.is_none())
+        .map(|r| {
+            let project = keys.entry(r.project.clone()).or_insert_with(|| record_project_key(&r.project)).clone();
+            let live = live.get(&r.id);
+            let activity = live.map(|a| a.state);
+            WorkerInfo {
+                running: activity.is_some(),
+                activity,
+                background_tasks: live.map_or(0, |a| a.background_tasks),
+                project,
+                title: r.title,
+                agent: r.agent,
+                on_hold: r.on_hold,
+                archived: r.archived,
+                orchestrator_id: r.orchestrator_id,
+                external_ref: r.external_ref,
+                branch: r.worktree_branch,
+                updated_at: r.updated_at,
+                active_since: live.map(|a| a.since.clone()),
+                permission_mode: r.permission_mode,
+                reviews: r.reviews,
+                held_by: r.held_by,
+                hold_reason: r.hold_reason,
+                held_with: r.held_with,
+                id: r.id,
+            }
+        })
+        .collect()
 }
 
 fn transcripts() -> Result<TranscriptStore, String> {
@@ -213,20 +326,8 @@ impl SessionControl for AppControl {
             Scope::Project { key } => {
                 Ok(scope_project(key)?.into_iter().collect())
             }
-            Scope::Group { name } => {
-                let raw = crate::core::read_group(name)?;
-                let group: crate::core::ProjectGroup =
-                    serde_json::from_str(&raw).map_err(|e| format!("Group '{}' could not be read: {}", name, e))?;
-                let mut projects = Vec::new();
-                for member in &group.projects {
-                    if let Some(project) = scope_project(member)? {
-                        if !projects.iter().any(|p: &ScopeProject| p.key == project.key) {
-                            projects.push(project);
-                        }
-                    }
-                }
-                Ok(projects)
-            }
+            Scope::Group { name } => group_projects(name),
+            Scope::Many { projects, groups } => expand_many_scope(projects, groups, scope_project, group_members),
         }
     }
 
@@ -241,38 +342,7 @@ impl SessionControl for AppControl {
 
     fn workers(&self) -> Result<Vec<WorkerInfo>, String> {
         let live = self.sessions().activities();
-        let records = transcripts()?.list_records()?;
-        let mut keys: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        Ok(records
-            .into_iter()
-            .filter(|r| r.orchestrator_run.is_none())
-            .map(|r| {
-                let project = keys.entry(r.project.clone()).or_insert_with(|| record_project_key(&r.project)).clone();
-                let live = live.get(&r.id);
-                let activity = live.map(|a| a.state);
-                WorkerInfo {
-                    running: activity.is_some(),
-                    activity,
-                    background_tasks: live.map_or(0, |a| a.background_tasks),
-                    project,
-                    title: r.title,
-                    agent: r.agent,
-                    on_hold: r.on_hold,
-                    archived: r.archived,
-                    orchestrator_id: r.orchestrator_id,
-                    external_ref: r.external_ref,
-                    branch: r.worktree_branch,
-                    updated_at: r.updated_at,
-                    active_since: live.map(|a| a.since.clone()),
-                    permission_mode: r.permission_mode,
-                    reviews: r.reviews,
-                    held_by: r.held_by,
-                    hold_reason: r.hold_reason,
-                    held_with: r.held_with,
-                    id: r.id,
-                }
-            })
-            .collect())
+        Ok(workers_from(transcripts()?.list_records()?, &live))
     }
 
     fn transcript(&self, session_id: &str) -> Result<Vec<SessionEvent>, String> {
@@ -302,20 +372,7 @@ impl SessionControl for AppControl {
             .await
             .map_err(|e| format!("could not prepare the session folder: {}", e))??;
             let id = uuid::Uuid::new_v4().to_string();
-            let mut record = SessionRecord::new(
-                &id,
-                start.agent,
-                &start.project,
-                &folder.to_string_lossy(),
-                &start.choice,
-                start.mode,
-                &chrono::Utc::now().to_rfc3339(),
-            );
-            record.worktree_branch = branch;
-            record.worktrees_at_start = at_start;
-            record.orchestrator_id = Some(start.orchestrator_id.clone());
-            record.external_ref = start.external_ref.clone();
-            record.reviews = start.reviews.clone();
+            let record = worker_record(&id, &start, (folder, branch, at_start), &chrono::Utc::now().to_rfc3339());
             sessions_cmd::launch(&self.app, &self.sessions(), record, None, Vec::new()).await?;
             self.hub().notice(
                 &id,
@@ -425,14 +482,10 @@ impl SessionControl for AppControl {
             let orchestrator = &start.orchestrator;
             let records = crate::orchestrators::record::OrchestratorStore::default_location()?;
             let folder = records.run_folder(&orchestrator.id)?;
-            let project = match &orchestrator.scope {
-                Scope::Project { key } => key.clone(),
-                Scope::Group { name } => format!("group:{}", name),
-            };
             let mut record = SessionRecord::new(
                 &start.run_id,
                 orchestrator.agent,
-                &project,
+                &run_project_label(&orchestrator.id, &orchestrator.scope),
                 &folder.to_string_lossy(),
                 &orchestrator.choice(),
                 PermissionMode::Ask,
@@ -608,10 +661,67 @@ pub struct OrchestratorSummary {
     run: Option<SessionSummary>,
 }
 
+/// The project label a run's session record carries. A run has no single
+/// project, so a `Many` scope is labelled by its orchestrator. The label is
+/// only a record field: runs are left out of worker lists.
+fn run_project_label(orchestrator_id: &str, scope: &Scope) -> String {
+    match scope {
+        Scope::Project { key } => key.clone(),
+        Scope::Group { name } => format!("group:{}", name),
+        Scope::Many { .. } => format!("orchestrator:{}", orchestrator_id),
+    }
+}
+
+/// The names a `Many` scope shows, projects first, then groups. A chosen
+/// project shows its name when it resolved, and its key when it did not.
+fn many_scope_names(keys: &[String], groups: &[String], resolved: &[ScopeProject]) -> Vec<String> {
+    let projects = keys.iter().map(|key| {
+        resolved.iter().find(|p| &p.key == key).map_or_else(|| key.clone(), |p| p.name.clone())
+    });
+    projects.chain(groups.iter().cloned()).collect()
+}
+
+/// The most names a scope label lists before it counts the rest.
+const SCOPE_LABEL_NAMES: usize = 2;
+
+/// A label for a scope with several choices: the first two names joined by
+/// ", ", then " +N more" when there are more.
+fn many_scope_label(names: &[String]) -> String {
+    let shown = names.iter().take(SCOPE_LABEL_NAMES).cloned().collect::<Vec<_>>().join(", ");
+    match names.len().saturating_sub(SCOPE_LABEL_NAMES) {
+        0 => shown,
+        more => format!("{} +{} more", shown, more),
+    }
+}
+
+/// How many of the `workers` orchestrator `id` started are doing what.
+/// Work that waits on review or a merge counts as working, by `stages`
+/// (see [`crate::orchestrators::work_list::waits_on_orchestrator`]).
+fn worker_counts(
+    id: &str,
+    workers: &[WorkerInfo],
+    stages: &std::collections::HashMap<String, crate::orchestrators::work_list::WorkStatus>,
+) -> WorkerCounts {
+    use crate::orchestrators::work_list::{status_of, waits_on_orchestrator, WorkStatus};
+    let mut counts = WorkerCounts::default();
+    for w in workers.iter().filter(|w| w.orchestrator_id.as_deref() == Some(id)) {
+        match status_of(w, None) {
+            WorkStatus::Idle if waits_on_orchestrator(stages.get(&w.id).copied()) => counts.working += 1,
+            WorkStatus::Working => counts.working += 1,
+            WorkStatus::Question | WorkStatus::Approval => counts.question += 1,
+            status if status.held() => counts.held += 1,
+            WorkStatus::Ended => {}
+            _ => counts.waiting += 1,
+        }
+    }
+    counts
+}
+
 fn summarise(
     orchestrator: Orchestrator,
     control: &dyn SessionControl,
     workers: &[WorkerInfo],
+    stages: &std::collections::HashMap<String, crate::orchestrators::work_list::WorkStatus>,
     runs: &[(SessionRecord, Option<crate::agent_sessions::registry::LiveActivity>)],
     ledger: &Ledger,
 ) -> OrchestratorSummary {
@@ -622,18 +732,9 @@ fn summarise(
     let scope_name = match &orchestrator.scope {
         Scope::Project { key } => projects.first().map(|p| p.name.clone()).unwrap_or_else(|| key.clone()),
         Scope::Group { name } => name.clone(),
+        Scope::Many { projects: keys, groups } => many_scope_label(&many_scope_names(keys, groups, &projects)),
     };
-    let mut counts = WorkerCounts::default();
-    for w in workers.iter().filter(|w| w.orchestrator_id.as_deref() == Some(orchestrator.id.as_str())) {
-        use crate::orchestrators::work_list::{status_of, WorkStatus};
-        match status_of(w, None) {
-            WorkStatus::Working => counts.working += 1,
-            WorkStatus::Question | WorkStatus::Approval => counts.question += 1,
-            status if status.held() => counts.held += 1,
-            WorkStatus::Ended => {}
-            _ => counts.waiting += 1,
-        }
-    }
+    let counts = worker_counts(&orchestrator.id, workers, stages);
     let run = runs
         .iter()
         .find(|(r, live)| live.is_some() && r.orchestrator_run.as_deref() == Some(orchestrator.id.as_str()))
@@ -665,6 +766,7 @@ pub async fn orchestrator_list(app: AppHandle) -> Result<Vec<OrchestratorSummary
     tauri::async_runtime::spawn_blocking(move || {
         let control = running.control.as_ref();
         let workers = control.workers()?;
+        let stages = running.session_stages(&workers);
         let runs: Vec<_> = transcripts()?
             .list_records()?
             .into_iter()
@@ -683,7 +785,7 @@ pub async fn orchestrator_list(app: AppHandle) -> Result<Vec<OrchestratorSummary
                     eprintln!("[automatic] could not read the ledger of orchestrator {}: {}", o.id, e);
                     Ledger::default()
                 });
-                Ok(summarise(o, control, &workers, &runs, &ledger))
+                Ok(summarise(o, control, &workers, &stages, &runs, &ledger))
             })
             .collect()
     })
@@ -729,26 +831,54 @@ fn worker_mode(saved: crate::core::DefaultPermissionMode) -> PermissionMode {
     }
 }
 
-/// The MCP servers a new orchestrator for `scope` starts with: the scope
-/// project's selected servers. A group starts with none.
+/// The MCP servers a new orchestrator for `scope` starts with: the selected
+/// servers of its projects, in order, without repeats. A group adds none.
 #[tauri::command]
 pub async fn orchestrator_scope_mcp_servers(scope: Scope) -> Result<Vec<String>, String> {
     check_enabled()?;
-    let Scope::Project { key } = scope else { return Ok(Vec::new()) };
-    tauri::async_runtime::spawn_blocking(move || {
-        let raw = crate::core::read_project(&key)?;
-        let project: crate::core::Project =
-            serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", key, e))?;
-        Ok(project.enabled_mcp_servers().into_iter().filter(|n| n != "automatic").collect())
-    })
-    .await
-    .map_err(|e| format!("could not read the project's MCP servers: {}", e))?
+    let scope = checked_scope(scope)?;
+    let keys = match scope {
+        Scope::Project { key } => vec![key],
+        Scope::Many { projects, .. } => projects,
+        Scope::Group { .. } => return Ok(Vec::new()),
+    };
+    tauri::async_runtime::spawn_blocking(move || union_scope_servers(&keys, project_mcp_servers))
+        .await
+        .map_err(|e| format!("could not read the project's MCP servers: {}", e))?
+}
+
+/// The MCP servers a scope starts with: each project's selected servers, in
+/// project order, without repeats and without the Automatic server itself.
+/// With no projects, which is a group alone, there are none and `servers_of`
+/// is not called.
+fn union_scope_servers(
+    keys: &[String],
+    servers_of: impl Fn(&str) -> Result<Vec<String>, String>,
+) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for key in keys {
+        for name in servers_of(key)? {
+            if name != "automatic" && !out.contains(&name) {
+                out.push(name);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The MCP servers `key` has selected.
+fn project_mcp_servers(key: &str) -> Result<Vec<String>, String> {
+    let raw = crate::core::read_project(key)?;
+    let project: crate::core::Project =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", key, e))?;
+    Ok(project.enabled_mcp_servers())
 }
 
 /// The projects in `scope`, for the per-project check commands in the form.
 #[tauri::command]
 pub async fn orchestrator_scope_projects(app: AppHandle, scope: Scope) -> Result<Vec<ScopeProject>, String> {
     check_enabled()?;
+    let scope = checked_scope(scope)?;
     let control = AppControl { app };
     tauri::async_runtime::spawn_blocking(move || control.scope_projects(&scope))
         .await
@@ -900,7 +1030,8 @@ fn check_scope(running: &Running, scope: &Scope) -> Result<(), String> {
 #[tauri::command]
 pub async fn orchestrator_update(app: AppHandle, id: String, draft: OrchestratorDraft) -> Result<Orchestrator, String> {
     let running = running(&app).await?;
-    check_scope(&running, &draft.scope)?;
+    let scope = checked_scope(draft.scope.clone())?;
+    check_scope(&running, &scope)?;
     running.records.try_update(&id, |o| {
         *o = o.edited(draft)?;
         Ok(())
@@ -1085,6 +1216,47 @@ fn user_note_decision(key: &str, reason: &str, outcome: &str, at: &str) -> Decis
 mod tests {
     use super::*;
     use crate::agent_sessions::choice::ModelChoice;
+
+    #[test]
+    fn staged_work_counts_as_working_not_waiting() {
+        use crate::orchestrators::tools::tests::{my_worker, ORCH};
+        use crate::orchestrators::work_list::WorkStatus;
+        let workers = [my_worker("in-review", "p"), my_worker("queued", "p"), my_worker("merged", "p"), my_worker("idle", "p")];
+        let stages = std::collections::HashMap::from([
+            ("in-review".to_string(), WorkStatus::Review),
+            ("queued".to_string(), WorkStatus::MergeQueue),
+            ("merged".to_string(), WorkStatus::Done),
+        ]);
+        let counts = worker_counts(ORCH, &workers, &stages);
+        assert_eq!((counts.working, counts.waiting), (2, 2));
+    }
+
+    #[test]
+    fn a_worker_record_keeps_what_its_start_asked_for() {
+        let start = WorkerStart {
+            project: "p".into(),
+            prompt: "Fix it".into(),
+            agent: crate::agent_sessions::AgentKind::Codex,
+            choice: ModelChoice::default(),
+            mode: PermissionMode::AcceptEdits,
+            worktree: true,
+            repository: None,
+            folder_of: None,
+            orchestrator_id: "orch".into(),
+            orchestrator_name: "Dispatcher".into(),
+            external_ref: Some("VEL-1".into()),
+            reviews: Some("author".into()),
+            title: "Review: Fix the login".into(),
+        };
+        let folder = (PathBuf::from("/work/p-wt"), Some("work".into()), Some(vec!["other".into()]));
+        let record = worker_record("w1", &start, folder, "t0");
+        assert_eq!(record.title.as_deref(), Some("Review: Fix the login"));
+        assert_eq!((record.orchestrator_id.as_deref(), record.external_ref.as_deref()), (Some("orch"), Some("VEL-1")));
+        assert_eq!(record.reviews.as_deref(), Some("author"));
+        assert_eq!((record.folder.as_str(), record.worktree_branch.as_deref()), ("/work/p-wt", Some("work")));
+        assert_eq!(record.worktrees_at_start, Some(vec!["other".to_string()]));
+        assert_eq!((record.agent, record.permission_mode), (crate::agent_sessions::AgentKind::Codex, PermissionMode::AcceptEdits));
+    }
 
     #[test]
     fn run_and_worker_messages_carry_their_sender() {
@@ -1421,5 +1593,113 @@ mod tests {
         assert!(err.contains("no longer exists"), "{}", err);
         assert!(!gone.parent().unwrap().exists());
         std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_many_scope_names_its_projects_by_their_names_then_its_groups() {
+        let resolved = vec![ScopeProject { key: "k-app".into(), name: "App".into(), repositories: Vec::new() }];
+        let keys = vec!["k-app".to_string(), "k-gone".to_string()];
+        let groups = vec!["Team".to_string()];
+        assert_eq!(many_scope_names(&keys, &groups, &resolved), vec!["App", "k-gone", "Team"]);
+    }
+
+    #[test]
+    fn a_many_scope_label_lists_two_names_and_counts_the_rest() {
+        let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        assert_eq!(many_scope_label(&names(&[])), "");
+        assert_eq!(many_scope_label(&names(&["App"])), "App");
+        assert_eq!(many_scope_label(&names(&["App", "Team"])), "App, Team");
+        assert_eq!(many_scope_label(&names(&["App", "Team", "Ops"])), "App, Team +1 more");
+        assert_eq!(many_scope_label(&names(&["A", "B", "C", "D", "E"])), "A, B +3 more");
+    }
+
+    #[test]
+    fn a_project_reached_twice_in_a_scope_is_listed_once() {
+        let mut projects = vec![ScopeProject { key: "k".into(), name: "App".into(), repositories: Vec::new() }];
+        push_project(&mut projects, ScopeProject { key: "k".into(), name: "App".into(), repositories: Vec::new() });
+        push_project(&mut projects, ScopeProject { key: "j".into(), name: "Ops".into(), repositories: Vec::new() });
+        assert_eq!(projects.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), vec!["k", "j"]);
+    }
+
+    fn sp(key: &str) -> ScopeProject {
+        ScopeProject { key: key.into(), name: key.to_uppercase(), repositories: Vec::new() }
+    }
+
+    fn keys_of(projects: Vec<ScopeProject>) -> Vec<String> {
+        projects.into_iter().map(|p| p.key).collect()
+    }
+
+    /// Resolves `a`, `b`, `c` and `d`. `gone` is not registered. Group `Team`
+    /// holds `b` and `c`, `Gone` no longer exists, and `Broken` cannot be read.
+    fn resolve(key: &str) -> Result<Option<ScopeProject>, String> {
+        Ok(if key == "gone" { None } else { Some(sp(key)) })
+    }
+
+    fn members(name: &str) -> Result<Option<Vec<ScopeProject>>, String> {
+        match name {
+            "Team" => Ok(Some(vec![sp("b"), sp("c")])),
+            "Broken" => Err("Group 'Broken' could not be read: bad json".into()),
+            _ => Ok(None),
+        }
+    }
+
+    #[test]
+    fn a_many_scope_lists_its_projects_then_its_group_members_once_each() {
+        let out = expand_many_scope(&["a".into(), "b".into()], &["Team".into()], resolve, members).unwrap();
+        assert_eq!(keys_of(out), vec!["a", "b", "c"]);
+        let out = expand_many_scope(&["c".into()], &["Team".into()], resolve, members).unwrap();
+        assert_eq!(keys_of(out), vec!["c", "b"], "a project in a chosen group is listed once, in its first place");
+    }
+
+    #[test]
+    fn a_many_scope_skips_an_unregistered_project_and_a_missing_group() {
+        let out = expand_many_scope(&["gone".into(), "a".into()], &[], resolve, members).unwrap();
+        assert_eq!(keys_of(out), vec!["a"]);
+        let out = expand_many_scope(&[], &["Gone".into(), "Team".into()], resolve, members).unwrap();
+        assert_eq!(keys_of(out), vec!["b", "c"], "the groups that exist still count");
+    }
+
+    #[test]
+    fn a_many_scope_fails_on_any_error_other_than_a_missing_group() {
+        let err = expand_many_scope(&[], &["Team".into(), "Broken".into()], resolve, members).unwrap_err();
+        assert!(err.contains("could not be read"), "{}", err);
+        let failing = |_: &str| -> Result<Option<ScopeProject>, String> { Err("registry unreadable".into()) };
+        assert!(expand_many_scope(&["a".into()], &[], failing, members).is_err());
+    }
+
+    #[test]
+    fn an_invalid_group_name_is_an_error_not_a_missing_group() {
+        assert!(group_members("../elsewhere").is_err());
+        assert!(group_members("").is_err());
+    }
+
+    #[test]
+    fn a_scopes_mcp_servers_keep_project_order_without_repeats_or_automatic() {
+        let servers = |key: &str| -> Result<Vec<String>, String> {
+            Ok(match key {
+                "a" => vec!["linear".into(), "github".into(), "automatic".into()],
+                "b" => vec!["github".into(), "sentry".into()],
+                _ => vec![],
+            })
+        };
+        let out = union_scope_servers(&["a".into(), "b".into()], servers).unwrap();
+        assert_eq!(out, vec!["linear", "github", "sentry"]);
+        let out = union_scope_servers(&["b".into(), "a".into()], servers).unwrap();
+        assert_eq!(out, vec!["github", "sentry", "linear"]);
+    }
+
+    #[test]
+    fn a_groups_only_scope_has_no_mcp_servers_and_reads_no_project() {
+        let out = union_scope_servers(&[], |_| Err("should not be read".into())).unwrap();
+        assert!(out.is_empty());
+        assert!(union_scope_servers(&["a".into()], |_| Err("boom".into())).is_err());
+    }
+
+    #[test]
+    fn a_run_is_labelled_by_its_scope() {
+        assert_eq!(run_project_label("orch-1", &Scope::Project { key: "k".into() }), "k");
+        assert_eq!(run_project_label("orch-1", &Scope::Group { name: "Team".into() }), "group:Team");
+        let many = Scope::Many { projects: vec!["k".into()], groups: vec!["Team".into()] };
+        assert_eq!(run_project_label("orch-1", &many), "orchestrator:orch-1");
     }
 }

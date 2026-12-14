@@ -376,6 +376,12 @@ impl Running {
         self.toolbox.work_list(id)
     }
 
+    /// The stage the session list shows for each of `workers` that has
+    /// one. See [`tools::Toolbox::session_stages`]. Blocks.
+    pub fn session_stages(&self, workers: &[WorkerInfo]) -> HashMap<String, work_list::WorkStatus> {
+        self.toolbox.session_stages(workers)
+    }
+
     /// Pass one input to the router. A router that has stopped is logged:
     /// it only stops when the app does.
     pub fn send(&self, input: Input) {

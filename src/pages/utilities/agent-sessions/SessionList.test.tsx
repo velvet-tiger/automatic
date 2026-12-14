@@ -250,6 +250,102 @@ describe("SessionList with All projects selected", () => {
   });
 });
 
+describe("SessionList linked orchestrator work", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    localStorage.clear();
+  });
+
+  const REVIEW = "5c3d2e1f-0a9b-4c8d-b7e6-f5a4b3c2d1e0";
+
+  /** The session ids of the rows, in order, with "^" before a nested one. */
+  const rowOrder = (container: HTMLElement) =>
+    Array.from(container.querySelectorAll("[data-session-row]")).map(
+      (li) => `${li.getAttribute("data-nested") ? "^" : ""}${li.getAttribute("data-session-row")}`,
+    );
+
+  /** The heading texts, in order. */
+  const headings = (container: HTMLElement) =>
+    Array.from(container.querySelectorAll("p.uppercase")).map((p) => p.textContent);
+
+  it("nests a reviewer under its author, whatever the reviewer's own status", async () => {
+    const { container } = renderList([
+      session({ id: REVIEW, title: "Review: Fix the build", reviews: FIX, running: true, activity: "working" }),
+      session({ id: FIX, running: true, activity: "waiting", workStage: "review" }),
+      session({ id: NOTES, title: "Write notes" }),
+    ]);
+    await screen.findByText("Review: Fix the build");
+    // The author waits on its review, not the user, so it sits in Working.
+    expect(headings(container)).toEqual(["Working", "Earlier"]);
+    expect(rowOrder(container)).toEqual([FIX, `^${REVIEW}`, NOTES]);
+    const nested = container.querySelector(`[data-session-row="${REVIEW}"]`)!;
+    expect(nested.querySelector("[data-connector]")).not.toBeNull();
+    expect(nested.textContent).toContain("Claude Code · reviewing this work");
+    for (const id of [FIX, NOTES]) {
+      const top = container.querySelector(`[data-session-row="${id}"]`)!;
+      expect(top.querySelector("[data-connector]")).toBeNull();
+      expect(top.querySelector("[data-reviewing]")).toBeNull();
+    }
+    // Staged work shows the Working dot, as its heading does.
+    expect(container.querySelector(`[data-session-row="${FIX}"] [data-session-state]`)?.getAttribute("data-session-state")).toBe("working");
+  });
+
+  it("lists a reviewer on its own when its author is archived", async () => {
+    const { container } = renderList([
+      session({ id: REVIEW, title: "Review: Fix the build", reviews: FIX, running: true, activity: "working" }),
+      session({ id: FIX, archived: true }),
+    ]);
+    await screen.findByText("Review: Fix the build");
+    expect(rowOrder(container)).toEqual([REVIEW]);
+    expect(headings(container)).toEqual(["Working"]);
+    expect(container.querySelector("[data-connector]")).toBeNull();
+    expect(container.querySelector("[data-reviewing]")).toBeNull();
+  });
+
+  it("shows the work's reference before its title, and its stage after the project pill", async () => {
+    const { container } = renderList([
+      session({ id: FIX, externalRef: "AIK-12", running: true, activity: "waiting", workStage: "review" }),
+      session({ id: REFACTOR, title: "Refactor", running: true, activity: "waiting", workStage: "mergeQueue" }),
+      session({ id: NOTES, title: "Write notes", workStage: "done" }),
+    ]);
+    await screen.findByText("Write notes");
+    expect(container.querySelector("[data-external-ref]")?.textContent).toBe("AIK-12");
+    const badges = Array.from(container.querySelectorAll("[data-work-stage]")).map((b) => b.textContent);
+    expect(badges).toEqual(["In review", "Ready to merge", "Merged"]);
+    await waitFor(() => expect(container.querySelectorAll("[data-project-pill]")).toHaveLength(3));
+    const row = container.querySelector(`[data-session-row="${FIX}"]`)!;
+    const pill = row.querySelector("[data-project-pill]")!;
+    const badge = row.querySelector("[data-work-stage]")!;
+    expect(pill.compareDocumentPosition(badge) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("highlights the author and its reviewers while either row is hovered", async () => {
+    const { container } = renderList([
+      session({ id: FIX, running: true, activity: "working" }),
+      session({ id: REVIEW, title: "Review: Fix the build", reviews: FIX, running: true, activity: "working" }),
+      session({ id: NOTES, title: "Write notes" }),
+    ]);
+    await screen.findByText("Review: Fix the build");
+    const linked = () => Array.from(container.querySelectorAll("[data-linked]")).map((li) => li.getAttribute("data-session-row"));
+    fireEvent.mouseEnter(container.querySelector(`[data-session-row="${REVIEW}"]`)!);
+    expect(linked()).toEqual([FIX, REVIEW]);
+    fireEvent.mouseLeave(container.querySelector(`[data-session-row="${REVIEW}"]`)!);
+    expect(linked()).toEqual([]);
+    fireEvent.mouseEnter(container.querySelector(`[data-session-row="${NOTES}"]`)!);
+    expect(linked()).toEqual([]);
+  });
+
+  it("offers no Orchestrator grouping while orchestrators are off, and falls back to Status", async () => {
+    localStorage.setItem("automatic.agentSessions.grouping", "orchestrator");
+    const { container } = renderList([session({ id: FIX, running: true, activity: "working" })]);
+    await screen.findByText("Fix the build");
+    expect(headings(container)).toEqual(["Working"]);
+    fireEvent.click(screen.getByRole("button", { name: "Group by" }));
+    expect(screen.queryByRole("option", { name: "Orchestrator" })).toBeNull();
+    expect(screen.getByRole("option", { name: "Project" })).toBeTruthy();
+  });
+});
+
 describe("SessionList holds", () => {
   beforeEach(() => {
     resetInvokeMock();

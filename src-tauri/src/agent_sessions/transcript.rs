@@ -25,7 +25,7 @@ use super::next_step::NextStepState;
 use super::AgentKind;
 
 /// The longest title kept from a session's first message, in characters.
-const TITLE_CHARS: usize = 80;
+pub(crate) const TITLE_CHARS: usize = 80;
 
 /// Serialises the changes made to saved records from outside a running
 /// session, so two changes at once cannot overwrite each other. One lock

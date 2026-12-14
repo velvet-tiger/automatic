@@ -9,7 +9,7 @@
  * ~7k lines of state are only realised while a project is selected or being
  * created.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ProjectsOverview } from "./projects/overview/ProjectsOverview";
 import ProjectAreas from "./projects/ProjectAreas";
@@ -134,8 +134,11 @@ export default function Projects({
   /** The group the user was viewing when they clicked Add Project, so the wizard can start with it. */
   const [createInGroup, setCreateInGroup] = useState<string | null>(null);
 
-  // Report the currently open project up to the parent (drives sidebar highlighting).
-  useEffect(() => {
+  // Report the currently open project up to the parent (drives sidebar
+  // highlighting and the session list's project). A layout effect, so the
+  // parent's update lands before the browser paints: with a plain effect,
+  // one frame showed the new project over the previous project's sessions.
+  useLayoutEffect(() => {
     onActiveProjectChange?.(selectedKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedKey]);

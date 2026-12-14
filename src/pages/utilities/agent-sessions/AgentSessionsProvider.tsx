@@ -312,7 +312,12 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
   useEffect(() => {
     let subscribed = true;
     let unlisten: UnlistenFn | null = null;
-    listen<string>(ORCHESTRATOR_CHANGED_EVENT, () => void refreshOrchestrators())
+    // A change can move a worker's stage, which the session list shows,
+    // without any session event. Read both again.
+    listen<string>(ORCHESTRATOR_CHANGED_EVENT, () => {
+      void refreshOrchestrators();
+      void refreshSessions();
+    })
       .then((fn) => {
         if (subscribed) unlisten = fn;
         else fn();
@@ -322,7 +327,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
       subscribed = false;
       unlisten?.();
     };
-  }, [refreshOrchestrators]);
+  }, [refreshOrchestrators, refreshSessions]);
 
   /** Follow a session's live events, then read what was saved. */
   const loadFeed = useCallback(async (sessionId: string) => {

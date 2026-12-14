@@ -9,6 +9,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import { invokeMock, mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import { listen } from "@tauri-apps/api/event";
 import { SESSIONS_CHANGED_EVENT, type SessionSummary } from "../../../lib/agentSessions";
+import { ORCHESTRATOR_CHANGED_EVENT } from "../../../lib/orchestrators";
 import { AgentSessionsProvider, useAgentSessions, type AgentSessionsState } from "./AgentSessionsProvider";
 
 const session = (id: string, project: string): SessionSummary => ({
@@ -123,6 +124,20 @@ describe("AgentSessionsProvider when the backend changes the list", () => {
     const handler = subscription![1] as (event: { event: string; id: number; payload: null }) => void;
     await act(async () => {
       handler({ event: SESSIONS_CHANGED_EVENT, id: 1, payload: null });
+    });
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+  });
+
+  it("reads the list again when an orchestrator changed, since a worker's stage shows in it", async () => {
+    mount([session("s-app", "key-app")]);
+    await waitFor(() => expect(state!.sessions).toHaveLength(1));
+    const reads = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "agent_session_list").length;
+    const before = reads();
+    const subscription = vi.mocked(listen).mock.calls.find(([name]) => name === ORCHESTRATOR_CHANGED_EVENT);
+    expect(subscription).toBeDefined();
+    const handler = subscription![1] as (event: { event: string; id: number; payload: string }) => void;
+    await act(async () => {
+      handler({ event: ORCHESTRATOR_CHANGED_EVENT, id: 1, payload: "orch-1" });
     });
     await waitFor(() => expect(reads()).toBeGreaterThan(before));
   });

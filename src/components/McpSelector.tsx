@@ -228,6 +228,7 @@ function McpConfigCard({ name, onNavigate }: McpConfigCardProps) {
           {onNavigate && (
             <div className="px-4 py-2.5">
               <button
+                type="button"
                 onClick={() => onNavigate(name)}
                 className="flex items-center gap-1 text-brand hover:text-brand-hover text-[11px] font-medium transition-colors"
               >
@@ -413,6 +414,7 @@ export function McpSelector({
                     filteredServers.map((s) => (
                       <button
                         key={s}
+                        type="button"
                         onClick={() => handleAdd(s)}
                         className="w-full flex items-center gap-2 px-3 py-2 hover:bg-bg-input text-left transition-colors"
                       >
@@ -458,6 +460,7 @@ export function McpSelector({
                 <Server size={14} className="flex-shrink-0 text-text-muted" />
 
                 <button
+                  type="button"
                   className="flex-1 flex items-center gap-2 text-left min-w-0"
                   onClick={() => toggleExpand(srv)}
                 >
@@ -481,6 +484,7 @@ export function McpSelector({
 
                 {canToggleEnabled && (
                   <button
+                    type="button"
                     onClick={(e) => {
                       e.stopPropagation();
                       void onToggleEnabled(srv, !enabled);
@@ -498,6 +502,7 @@ export function McpSelector({
 
                 {!isLocked && (
                   <button
+                    type="button"
                     onClick={(e) => { e.stopPropagation(); onRemove(idx); }}
                     className={`p-1.5 text-text-muted hover:text-danger hover:bg-danger/10 rounded transition-colors flex-shrink-0 ${showRemoveButtonAlways ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}
                     title="Remove"

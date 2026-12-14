@@ -12,7 +12,10 @@ import type { AgentId, FolderTrust, PermissionMode, SessionSummary } from "./age
 export const ORCHESTRATOR_CHANGED_EVENT = "orchestrator-changed";
 
 /** Where an orchestrator may act. */
-export type OrchestratorScope = { kind: "project"; key: string } | { kind: "group"; name: string };
+export type OrchestratorScope =
+  | { kind: "project"; key: string }
+  | { kind: "group"; name: string }
+  | { kind: "many"; projects: string[]; groups: string[] };
 
 /** The playbook an orchestrator started from. */
 export type OrchestratorPreset = "triage" | "dispatcher" | "reviewer" | "mergeQueue" | "custom";

@@ -177,6 +177,22 @@ fn every_ledger_write_by_the_engine_tells_the_open_view() {
 }
 
 #[test]
+fn a_stage_move_tells_the_workers_orchestrator_once_even_when_its_ledger_lost_the_work() {
+    let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+    f.control.workers.lock().unwrap().push(my_worker(AUTHOR, "p"));
+    f.control.places.lock().unwrap().insert(AUTHOR.into(), fake_place(Readiness::Ready { head: "h1".into() }));
+    let (engine, heard) = engine_heard(&f);
+    let mut outcome = Outcome::default();
+    engine.refresh(AUTHOR, &mut outcome).unwrap();
+    assert_eq!(outcome.moves.len(), 1, "the work moved to review");
+    assert!(f.ledgers.read(ORCH).unwrap().work.is_empty(), "no ledger tracks it");
+    assert_eq!(*heard.lock().unwrap(), vec![ORCH.to_string()]);
+    heard.lock().unwrap().clear();
+    engine.refresh(AUTHOR, &mut Outcome::default()).unwrap();
+    assert!(heard.lock().unwrap().is_empty(), "no move, nothing to hear");
+}
+
+#[test]
 fn refresh_works_the_stage_out_from_the_state_under_the_lock() {
     let (_f, engine) = review_fixture();
     // A state written between reads is the one refresh uses.
@@ -314,6 +330,28 @@ fn a_worker_on_the_target_or_with_nothing_committed_is_never_merged() {
     let (result, _) = engine.merge(&o, &the_worker(&f, AUTHOR));
     assert!(matches!(result, Err(Refused::Other(t)) if t.contains("no committed change")));
     assert!(engine.work.read(AUTHOR).unwrap().merged.is_none());
+}
+
+#[test]
+fn checks_hold_a_merge_back_only_when_the_project_has_a_check_command() {
+    if git_missing() {
+        return;
+    }
+    let (f, engine, _tmp, main, _wt) = queue_with_repo();
+    engine.work.update(AUTHOR, |s| s.checks = None).unwrap();
+    let o = f.records.load(ORCH).unwrap();
+    let (result, _) = engine.merge(&o, &the_worker(&f, AUTHOR));
+    assert!(matches!(result, Err(Refused::Policy(r)) if r.rule == "merge.when.checks"), "a check command needs a passing run");
+
+    let mut o = f.records.load(ORCH).unwrap();
+    o.check_commands.clear();
+    f.records.save(&o).unwrap();
+    let mut outcome = Outcome::default();
+    engine.refresh(AUTHOR, &mut outcome).unwrap();
+    assert_eq!(engine.work.read(AUTHOR).unwrap().stage, Some(Stage::MergeQueue), "approved work with no check command is queued");
+    let (result, _) = engine.merge(&o, &the_worker(&f, AUTHOR));
+    assert_eq!(result.unwrap(), "Merged work into main.");
+    assert!(git(&main, &["log", "--oneline", "-1"]).contains("Merge work"));
 }
 
 #[test]
