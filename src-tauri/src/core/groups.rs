@@ -56,6 +56,15 @@ pub fn list_groups() -> Result<Vec<String>, String> {
     Ok(groups)
 }
 
+/// Whether a group named `name` is saved. An invalid name is an error, not a
+/// group that is missing, so a caller can skip the one and fail on the other.
+pub fn group_exists(name: &str) -> Result<bool, String> {
+    if !is_valid_name(name) {
+        return Err("Invalid group name".into());
+    }
+    Ok(group_path(&get_groups_dir()?, name).exists())
+}
+
 pub fn read_group(name: &str) -> Result<String, String> {
     if !is_valid_name(name) {
         return Err("Invalid group name".into());
