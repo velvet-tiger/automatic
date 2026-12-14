@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { ArrowUp, FileText, Loader2, Paperclip, Sparkles, Square, X } from "lucide-react";
 import { pickAttachmentFiles } from "../../../lib/agentSessions";
 import type { ComposerAttachment } from "./attachments";
@@ -28,7 +28,6 @@ export default function Composer({
   onAttach,
   onRemoveAttachment,
   onSkills,
-  focusRequest = 0,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -56,8 +55,6 @@ export default function Composer({
   onRemoveAttachment?: (path: string) => void;
   /** Called when the user presses Skills. Shows the Skills button. */
   onSkills?: () => void;
-  /** Each change focuses the box with the cursor at the end. 0 does nothing. */
-  focusRequest?: number;
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
   // Attached files alone make a message.
@@ -74,13 +71,6 @@ export default function Composer({
   const submit = () => {
     if (sendable) onSubmit();
   };
-
-  useEffect(() => {
-    const el = input.current;
-    if (focusRequest === 0 || !el) return;
-    el.focus();
-    el.setSelectionRange(el.value.length, el.value.length);
-  }, [focusRequest]);
 
   const pickFiles = async () => {
     if (!onAttach) return;

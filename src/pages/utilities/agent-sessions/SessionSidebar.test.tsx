@@ -60,7 +60,7 @@ const changesReply = {
   baseKind: "forkPoint",
   base: "50a2b9ea",
   mainBranch: "main",
-  files: [{ path: "src/app.ts", kind: "modified", insertions: 3, deletions: 1 }],
+  files: [{ path: "src/app.ts", kind: "modified", insertions: 3, deletions: 1, committed: false, beforeSession: false }],
   truncated: false,
   insertions: 3,
   deletions: 1,

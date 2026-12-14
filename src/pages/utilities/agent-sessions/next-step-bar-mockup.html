@@ -128,7 +128,7 @@
   <div class="shell">
     <aside class="sessions">
       <h3>Sessions</h3>
-      <div class="row on"><span class="dot"></span>Agent chat scroll<span class="tag" id="sideTag">Review</span></div>
+      <div class="row on"><span class="dot"></span>Agent chat scroll<span class="tag" id="sideTag">Not merged</span></div>
       <div class="row"><span class="dot"></span>Bundled mono fonts</div>
       <div class="row"><span class="dot"></span>Shared project selection</div>
     </aside>
@@ -152,8 +152,8 @@
       <li>"via agent" buttons send the message shown in the preview, so the agent's rules still apply: checks before a commit, conflict handling, and removing a worktree that holds a submodule.</li>
       <li>"by app" buttons run without the agent. They have one safe outcome and no judgement, so they need no tokens.</li>
       <li>Merge or Open PR comes first depending on the project's merge setting. This project merges to main and opens no PRs, so Open PR sits in the overflow.</li>
-      <li>Rework only focuses the composer. It is the one step that needs typing.</li>
-      <li>The sidebar tag repeats the state, so sessions waiting for review stand out without opening them.</li>
+      <li>Explain changes asks the agent to describe the pending work in plain words, and what to check. It changes no files.</li>
+      <li>The sidebar tag repeats the state, so sessions with pending work stand out without opening them.</li>
     </ul>
   </div>
 
@@ -169,21 +169,19 @@
         head: `<span class="pill warn">3 files changed</span><span class="mono">${BRANCH}</span> in worktree <span class="mono">${WT}</span>`,
         actions: [
           { label: "Commit", primary: true, how: "via agent", send: `Commit the changes in ${WT} on ${BRANCH}. Run make check first.` },
-          { label: "Review", how: "via agent", send: "Review the uncommitted changes in this worktree for correctness before we commit." },
-          { label: "Rework", rework: true },
+          { label: "Explain changes", how: "via agent", send: "Explain what this session's uncommitted changes do and why, in plain words. Say what I should check before I commit. Do not change any files." },
         ],
         more: [{ label: "Discard changes", danger: true, how: "by app, asks first" }],
       },
       branch: {
         label: "Committed, not merged",
-        tag: "Review",
+        tag: "Not merged",
         msg: "You can now scroll up in an agent chat while the agent is replying. I have not tried it in the running app yet. <b>State:</b> Complete. Waiting for your review.",
         head: `<span class="pill info">1 commit ahead of main</span><span class="mono">50a2b9ea</span> on <span class="mono">${BRANCH}</span> in worktree`,
         actions: [
           { label: "Merge to main", primary: true, how: "via agent", send: `Merge ${BRANCH} into main, run make check on main, then delete the worktree ${WT}.` },
           { label: "Try it", how: "by app", send: `Starts the dev server from ${WT}. Your main checkout is not touched.` },
-          { label: "Review", how: "via agent", send: `Review the diff between main and ${BRANCH} for correctness.` },
-          { label: "Rework", rework: true },
+          { label: "Explain changes", how: "via agent", send: `Explain what the commits on ${BRANCH} that are not in main do and why, in plain words. Say what I should check before I merge. Do not change any files.` },
         ],
         more: [{ label: "Open pull request", how: "by app" }, { label: "Delete branch and worktree", danger: true, how: "by app, asks first" }],
       },
@@ -247,18 +245,11 @@
         b.className = "btn" + (a.primary ? " primary" : "");
         b.innerHTML = `${a.label}${a.how ? ` <span class="how">${a.how}</span>` : ""}${a.primary && a.how === "via agent" ? ' <span class="kbd">↵</span>' : ""}`;
         b.onmouseenter = () => {
-          preview.innerHTML = a.rework
-            ? "<b>Rework</b> puts the cursor in the message box. Type what to change."
-            : a.send
-              ? `<b>${a.how === "via agent" ? "Sends" : "Does"}:</b> <span class="q">${a.send}</span>`
-              : `<b>${a.label}</b>`;
+          preview.innerHTML = a.send
+            ? `<b>${a.how === "via agent" ? "Sends" : "Does"}:</b> <span class="q">${a.send}</span>`
+            : `<b>${a.label}</b>`;
         };
         b.onclick = () => {
-          if (a.rework) {
-            composer.className = "composer focus";
-            composer.textContent = "Change: |";
-            return;
-          }
           bar.innerHTML = `<div class="working"><span class="spin"></span>${a.how === "via agent" ? "The agent is working on: " : ""}<b>${a.label}</b><span class="spacer"></span><button class="linkbtn">Stop</button></div>`;
         };
         acts.appendChild(b);

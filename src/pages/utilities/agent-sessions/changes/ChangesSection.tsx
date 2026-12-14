@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { ChevronDown, ChevronRight, Loader2, RefreshCw } from "lucide-react";
 import {
   baseLine,
+  BEFORE_SESSION_TITLE,
+  groupFiles,
   KIND_LABEL,
   KIND_LETTER,
   parseFileDiff,
@@ -116,14 +118,23 @@ export default function ChangesSection({ sessionId, turnActive }: { sessionId: s
           {loaded.files.length === 0 ? (
             <p className="px-1.5 text-text-muted">No files changed.</p>
           ) : (
-            <ul className="space-y-px">
-              {loaded.files.map((file) => (
-                <li key={file.path}>
-                  <FileRow file={file} open={open === file.path} onToggle={() => setOpen(open === file.path ? null : file.path)} />
-                  {open === file.path && <FileDiffView sessionId={sessionId} file={file} />}
-                </li>
-              ))}
-            </ul>
+            groupFiles(loaded).map((group) => (
+              <section key={group.heading} aria-label={group.heading} className="mt-2 first:mt-0">
+                <h3 className="px-1.5 mb-0.5 text-[11px] font-normal text-text-muted">{group.heading}</h3>
+                <ul className="space-y-px">
+                  {group.files.map((file) => (
+                    <li key={file.path}>
+                      <FileRow
+                        file={file}
+                        open={open === file.path}
+                        onToggle={() => setOpen(open === file.path ? null : file.path)}
+                      />
+                      {open === file.path && <FileDiffView sessionId={sessionId} file={file} />}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ))
           )}
           {loaded.truncated && (
             <p className="px-1.5 mt-1.5 text-[11px] text-text-muted">
@@ -154,8 +165,18 @@ function FileRow({ file, open, onToggle }: { file: ChangedFile; open: boolean; o
       {/* The folder truncates first, so the file name stays readable. */}
       <span className="flex-1 min-w-0 flex items-baseline font-mono text-[11px]">
         {folder && <span className="min-w-0 truncate text-text-muted">{folder}</span>}
-        <span className="shrink-0 max-w-full truncate text-text-base">{name}</span>
+        <span className={`shrink-0 max-w-full truncate ${file.beforeSession ? "text-text-muted" : "text-text-base"}`}>
+          {name}
+        </span>
       </span>
+      {file.beforeSession && (
+        <span
+          title={BEFORE_SESSION_TITLE}
+          className="shrink-0 px-1 rounded border border-border-strong/40 text-[10px] leading-[14px] text-text-muted"
+        >
+          before session
+        </span>
+      )}
       <span className="shrink-0 font-mono text-[11px] tabular-nums">
         {file.insertions === null ? (
           <span className="text-text-muted">bin</span>

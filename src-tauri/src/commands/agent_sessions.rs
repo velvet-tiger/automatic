@@ -343,6 +343,14 @@ pub async fn agent_session_start(
         tauri::async_runtime::spawn_blocking(move || crate::agent_sessions::changes::head_now(&start_folder))
             .await
             .map_err(|e| format!("could not read the session folder's commit: {}", e))?;
+    // Also before the agent starts, so the user's own uncommitted edits are
+    // not offered for commit as the session's work.
+    let (dirty_folder, dirty_project) = (folder.clone(), project.clone());
+    record.dirty_at_start = tauri::async_runtime::spawn_blocking(move || {
+        crate::agent_sessions::before_session::dirty_now(&dirty_folder, &dirty_project)
+    })
+    .await
+    .map_err(|e| format!("could not read the session folder's uncommitted files: {}", e))?;
     launch(&app, &sessions, record, None, Vec::new()).await?;
     Ok(id)
 }

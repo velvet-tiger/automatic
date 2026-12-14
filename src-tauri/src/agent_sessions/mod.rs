@@ -37,6 +37,7 @@
 
 pub mod activity;
 pub mod attachments;
+pub mod before_session;
 pub mod choice;
 pub mod defaults;
 pub mod claude;

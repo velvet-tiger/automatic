@@ -2,10 +2,14 @@
  * The Next Step bar's logic: the backend's reply, checked, and the buttons
  * for each state. Pure, so tests reach it without the app.
  *
- * Buttons that need judgement (commit, merge, review, deleting a worktree)
- * send a message to the agent, so the project's own rules about checks and
- * conflicts still apply. Only steps with one safe outcome run in the app.
- * Every button is optional: none runs from the message box.
+ * Buttons that need judgement (commit, merge, explain, deleting a
+ * worktree) send a message to the agent, so the project's own rules about
+ * checks and conflicts still apply. Only steps with one safe outcome run in
+ * the app. Every button is optional: none runs from the message box.
+ *
+ * Files that were already uncommitted when the session started, and that
+ * the session has not changed, are not the session's work. The bar does
+ * not count them, and the messages tell the agent to leave them alone.
  */
 
 /** Where the session's work stands, as `agent_session_next_step` reports it. */
@@ -20,9 +24,20 @@ export interface NextStep {
   branch: string | null;
   /** The branch work merges into. */
   mainBranch: string | null;
+  /** Uncommitted files that are the session's work. */
   uncommittedFiles: number;
+  /**
+   * Uncommitted files that were already uncommitted when the session
+   * started and that the session has not changed, relative to `folder`.
+   */
+  beforeSessionFiles: string[];
   /** Commits on `branch` that `mainBranch` does not have. */
   aheadOfMain: number | null;
+  /**
+   * Commits made since the session started, in the session folder. Null in
+   * a worktree, and when the starting commit is unknown.
+   */
+  sessionCommits: number | null;
   /** The start of the HEAD commit's hash. */
   head: string | null;
 }
@@ -30,8 +45,6 @@ export interface NextStep {
 export type NextStepAction =
   /** Sends `message` to the agent. */
   | { id: string; label: string; kind: "send"; message: string }
-  /** Puts the cursor in the message box. */
-  | { id: string; label: string; kind: "rework" }
   /** Archives the chat. */
   | { id: string; label: string; kind: "archive" };
 
@@ -45,8 +58,13 @@ export interface NextStepActions {
   quiet: boolean;
 }
 
-/** What the Rework button puts in the message box. */
-export const REWORK_PREFIX = "Change: ";
+/** The bar's header, split so the file count can be a link to the Changes panel. */
+export interface NextStepSummary {
+  /** The file count, such as "2 files". Null when the header has none. */
+  files: string | null;
+  /** The rest of the header, after `files` when there is one. */
+  text: string;
+}
 
 const STATES: readonly NextStepState[] = [
   "uncommitted",
@@ -76,6 +94,14 @@ function countOrNull(value: unknown, field: string): number | null {
   return value;
 }
 
+function pathList(value: unknown): string[] {
+  if (value === null || value === undefined) return [];
+  if (!Array.isArray(value) || !value.every((path) => typeof path === "string")) {
+    throw new Error("The next step's list of files from before the session is not a list of paths.");
+  }
+  return value;
+}
+
 /** `agent_session_next_step`'s reply, checked. Throws with what was wrong. */
 export function parseNextStep(value: unknown): NextStep {
   if (!isRecord(value)) throw new Error("The next step reply is not an object.");
@@ -93,7 +119,9 @@ export function parseNextStep(value: unknown): NextStep {
     branch: stringOrNull(value.branch, "branch"),
     mainBranch: stringOrNull(value.mainBranch, "main branch"),
     uncommittedFiles: countOrNull(value.uncommittedFiles, "uncommitted file count") ?? 0,
+    beforeSessionFiles: pathList(value.beforeSessionFiles),
     aheadOfMain: countOrNull(value.aheadOfMain, "commit count"),
+    sessionCommits: countOrNull(value.sessionCommits, "session commit count"),
     head: stringOrNull(value.head, "commit"),
   };
 }
@@ -113,7 +141,56 @@ function where(step: NextStep): string {
   return step.inWorktree ? `the worktree ${step.folder}` : "this project";
 }
 
-const REWORK: NextStepAction = { id: "rework", label: "Rework", kind: "rework" };
+/** Files named in a message before the rest are counted. */
+const NAMED_FILES = 20;
+
+/**
+ * Characters escaped in a quoted path beyond what JSON escapes: the
+ * backtick, which would end the code span, and characters that break or
+ * reorder a line (DEL, C1 controls, line and paragraph separators, and
+ * bidirectional controls).
+ */
+const UNSAFE_IN_PATH = /[`\u007f-\u009f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * `path` as one quoted data item: a JSON string in a code span. File names
+ * come from the repository and can hold any text, so each one is quoted
+ * and escaped. It then cannot end the list or read as an instruction.
+ */
+export function quotePath(path: string): string {
+  const json = JSON.stringify(path).replace(UNSAFE_IN_PATH, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  return `\`${json}\``;
+}
+
+/** `paths`, each quoted, cut short after NAMED_FILES. */
+function fileList(paths: string[]): string {
+  const named = paths.slice(0, NAMED_FILES).map(quotePath).join(", ");
+  const more = paths.length - NAMED_FILES;
+  return more > 0 ? `${named}, and ${plural(more, "more file")}` : named;
+}
+
+/**
+ * The sentence that lists the files from before the session as data.
+ * `intro` says what to do with them. Empty when there are none.
+ */
+function pathsToLeave(step: NextStep, intro: string): string {
+  if (step.beforeSessionFiles.length === 0) return "";
+  return (
+    ` ${intro} They were already uncommitted when the session started. ` +
+    `Each is a JSON string: ${fileList(step.beforeSessionFiles)}.`
+  );
+}
+
+/** Whether `step` is clean on the main branch after the session made commits there. */
+function doneOnMain(step: NextStep): boolean {
+  return (
+    step.state === "clean" &&
+    (step.sessionCommits ?? 0) > 0 &&
+    step.branch !== null &&
+    step.branch === step.mainBranch
+  );
+}
+
 const ARCHIVE: NextStepAction = { id: "archive", label: "Archive chat", kind: "archive" };
 
 /** The message that asks the agent to delete `step`'s worktree. */
@@ -140,15 +217,21 @@ export function nextStepActions(step: NextStep): NextStepActions | null {
             id: "commit",
             label: "Commit",
             kind: "send",
-            message: `Commit the changes in ${where(step)} on ${branch}. Run the project's checks first.`,
+            message:
+              `Commit this session's changes in ${where(step)} on ${branch}. ` +
+              "Commit only the files this session changed, and leave any other uncommitted files alone. " +
+              "Run the project's checks first." +
+              pathsToLeave(step, "Leave these file paths untouched."),
           },
           {
-            id: "review",
-            label: "Review",
+            id: "explain",
+            label: "Explain changes",
             kind: "send",
-            message: `Review the uncommitted changes in ${where(step)} for correctness before we commit.`,
+            message:
+              "Explain what this session's uncommitted changes do and why, in plain words. " +
+              "Say what I should check before I commit. Do not change any files." +
+              pathsToLeave(step, "Leave these file paths out of the explanation."),
           },
-          REWORK,
         ],
       };
     case "unmerged":
@@ -164,12 +247,13 @@ export function nextStepActions(step: NextStep): NextStepActions | null {
               (step.inWorktree ? ` Then delete the worktree ${step.folder} and the branch ${branch}.` : ""),
           },
           {
-            id: "review",
-            label: "Review",
+            id: "explain",
+            label: "Explain changes",
             kind: "send",
-            message: `Review the changes on ${branch} that are not in ${main} for correctness.`,
+            message:
+              `Explain what the commits on ${branch} that are not in ${main} do and why, in plain words. ` +
+              "Say what I should check before I merge. Do not change any files.",
           },
-          REWORK,
         ],
       };
     case "merged":
@@ -200,37 +284,43 @@ export function nextStepActions(step: NextStep): NextStepActions | null {
     case "finished":
       return { quiet: true, actions: [{ id: "archive", label: "Archive", kind: "archive" }] };
     case "clean":
-      return { quiet: false, actions: [ARCHIVE] };
+      return { quiet: doneOnMain(step), actions: [ARCHIVE] };
     case "none":
       return null;
   }
 }
 
-/** The bar's header: what git says about the work. */
-export function nextStepSummary(step: NextStep, sessionFolder: string): string {
+/**
+ * The bar's header: what git says about the session's work. Uncommitted and
+ * unmerged work, and work done on the main branch, show counts only. The
+ * other states name the commit and branch, and the worktree.
+ */
+export function nextStepSummary(step: NextStep, sessionFolder: string): NextStepSummary {
   const parts: string[] = [];
   const main = step.mainBranch ?? "main";
   switch (step.state) {
-    case "uncommitted":
-      parts.push(`${plural(step.uncommittedFiles, "file")} not committed`);
-      break;
+    case "uncommitted": {
+      const ahead = step.aheadOfMain ?? 0;
+      const unmerged = ahead > 0 && step.branch !== step.mainBranch ? ` · ${plural(ahead, "commit")} not in ${main}` : "";
+      return { files: plural(step.uncommittedFiles, "file"), text: ` not committed${unmerged}` };
+    }
     case "unmerged":
-      parts.push(`${plural(step.aheadOfMain ?? 0, "commit")} not in ${main}`);
-      break;
+      return { files: null, text: `${plural(step.aheadOfMain ?? 0, "commit")} not in ${main}` };
     case "merged":
       parts.push(`Merged into ${main}`);
       break;
     case "untouched":
-      return "This worktree has not changed and can be deleted at any time.";
+      return { files: null, text: "This worktree has not changed and can be deleted at any time." };
     case "finished":
-      return "This session's worktree has been removed. The chat can be archived.";
+      return { files: null, text: "This session's worktree has been removed. The chat can be archived." };
     case "clean":
+      if (doneOnMain(step)) return { files: null, text: `Done · ${plural(step.sessionCommits ?? 0, "commit")} in ${main}` };
       parts.push("Nothing to commit");
       break;
     case "none":
-      return "";
+      return { files: null, text: "" };
   }
   if (step.branch) parts.push(step.head ? `${step.head} on ${step.branch}` : step.branch);
   if (step.inWorktree) parts.push(`worktree ${displayFolder(step.folder, sessionFolder)}`);
-  return parts.join(" · ");
+  return { files: null, text: parts.join(" · ") };
 }
