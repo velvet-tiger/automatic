@@ -74,7 +74,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-
 url = "2"
 glob = "0.3"
 tempfile = "3"
-reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "form", "query", "native-tls"] }
 urlencoding = "2"
 toml = "1.0.3"
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
