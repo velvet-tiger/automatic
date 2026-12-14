@@ -53,6 +53,8 @@ import RemoteInstallDialog from "./components/RemoteInstallDialog";
 import WorkspaceSidebar from "./components/WorkspaceSidebar";
 import { TerminalProvider, useTerminal } from "./components/terminal/TerminalContext";
 import TerminalPanel, { TerminalToggleButton, useTerminalShortcut } from "./components/terminal/TerminalPanel";
+import { RightPanelProvider, useRightPanel } from "./components/rightPanel/RightPanelContext";
+import RightPanel, { RightPanelToggleButton, useRightPanelShortcut } from "./components/rightPanel/RightPanel";
 import { loadProjectSummaries, projectKeyOf } from "./lib/projectIdentity";
 import { shellFolderFor } from "./lib/terminal";
 import ColumnResizeHandle from "./components/ColumnResizeHandle";
@@ -148,6 +150,13 @@ function NewSessionShortcut({ enabled }: { enabled: boolean }) {
 function TerminalShortcut() {
   const { toggle } = useTerminal();
   useTerminalShortcut(toggle);
+  return null;
+}
+
+/** Toggles the right panel on its shortcut. Rendered inside RightPanelProvider. */
+function RightPanelShortcut() {
+  const { toggle } = useRightPanel();
+  useRightPanelShortcut(toggle);
   return null;
 }
 
@@ -641,6 +650,8 @@ function App() {
       project={allSessionsShown ? null : activeProjectKey}
       scope={sessionScopeKeys}
     >
+    <RightPanelProvider>
+    <RightPanelShortcut />
     <AnalyticsBootstrap />
     <Snowfall />
     <NewSessionShortcut enabled={sessionsColumnShown} />
@@ -735,6 +746,7 @@ function App() {
           )}
           <SnowButton />
           <TerminalToggleButton />
+          <RightPanelToggleButton />
           <TaskLogToggleButton />
           {flag("cloud_sync") && (
             <button
@@ -1132,10 +1144,12 @@ function App() {
           )}
         </div>
       </main>
+      <RightPanel />
       <TaskLog />
     </div>{/* end sidebar+main flex wrapper */}
       <TerminalPanel />
     </div>
+    </RightPanelProvider>
     </AgentSessionsProvider>
     </TerminalProvider>
     </ProfileProvider>
