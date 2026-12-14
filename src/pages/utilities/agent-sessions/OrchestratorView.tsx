@@ -27,10 +27,10 @@ import OrchestratorNotes from "./OrchestratorNotes";
 import OrchestratorWork from "./OrchestratorWork";
 import WaitingOnYou, { itemVersion } from "./WaitingOnYou";
 
-/** The orchestrator view's tabs. */
 /** How often the open Work tab reads the Work list again, in milliseconds. */
 export const WORK_POLL_MS = 10_000;
 
+/** The orchestrator view's tabs. */
 export type OrchestratorTab = "conversation" | "work" | "notes" | "activity";
 
 const TABS: { id: OrchestratorTab; label: string }[] = [
@@ -66,6 +66,9 @@ export default function OrchestratorView({
   // The Work list, from live worker state. Read with the ledger.
   const [work, setWork] = useState<WorkRow[]>([]);
   const [ledgerError, setLedgerError] = useState<string | null>(null);
+  // A failed timed read of the Work list, shown in the Work tab until a
+  // read succeeds.
+  const [workError, setWorkError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
@@ -94,6 +97,7 @@ export default function OrchestratorView({
   useEffect(() => {
     setLedger(null);
     setWork([]);
+    setWorkError(null);
     setSentAnswers({});
     setEditing(false);
     setConfirmDelete(false);
@@ -102,15 +106,33 @@ export default function OrchestratorView({
 
   // A worker can start or end a turn, or ask something, without changing
   // the ledger, so no change event comes. The open Work tab reads its list
-  // again on a timer.
+  // again on a timer. Each read waits for the one before, and a reply that
+  // comes after the tab closed, or for another orchestrator, is dropped.
   useEffect(() => {
     if (tab !== "work") return;
-    const timer = setInterval(() => {
-      loadWork(id)
-        .then(setWork)
-        .catch((e: unknown) => setLedgerError(`Could not read the ledger: ${plainText(String(e))}`));
-    }, WORK_POLL_MS);
-    return () => clearInterval(timer);
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const schedule = () => {
+      timer = setTimeout(() => {
+        loadWork(id)
+          .then((rows) => {
+            if (cancelled) return;
+            setWork(rows);
+            setWorkError(null);
+          })
+          .catch((e: unknown) => {
+            if (!cancelled) setWorkError(`Could not read the work list: ${plainText(String(e))}`);
+          })
+          .finally(() => {
+            if (!cancelled) schedule();
+          });
+      }, WORK_POLL_MS);
+    };
+    schedule();
+    return () => {
+      cancelled = true;
+      if (timer !== null) clearTimeout(timer);
+    };
   }, [id, tab]);
 
   useEffect(() => {
@@ -280,7 +302,14 @@ export default function OrchestratorView({
           {ledger === null ? (
             <LedgerStatus error={ledgerError} />
           ) : tab === "work" ? (
-            <OrchestratorWork work={work} projectName={projectName} onOpenSession={(sessionId) => void open(sessionId)} />
+            <div className="flex-1 flex flex-col min-h-0 min-w-0">
+              {workError && (
+                <p role="alert" className="px-6 pt-4 text-[13px] text-danger">
+                  {workError}
+                </p>
+              )}
+              <OrchestratorWork work={work} projectName={projectName} onOpenSession={(sessionId) => void open(sessionId)} />
+            </div>
           ) : tab === "notes" ? (
             <OrchestratorNotes id={id} notes={ledger.notes} />
           ) : (

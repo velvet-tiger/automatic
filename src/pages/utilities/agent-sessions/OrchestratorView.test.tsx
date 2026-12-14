@@ -149,6 +149,82 @@ describe("OrchestratorView", () => {
     }
   });
 
+  it("stops reading the Work list when the tab closes or the view goes, and drops a late reply", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let reads = 0;
+      let answer: ((rows: WorkRow[]) => void) | null = null;
+      mockInvoke({
+        orchestrator_ledger: { ...ledger, work: [] },
+        orchestrator_work: () => {
+          reads += 1;
+          // The first read, with the ledger, answers at once; later ones wait.
+          if (reads === 1) return Promise.resolve(work);
+          return new Promise<WorkRow[]>((resolve) => {
+            answer = resolve;
+          });
+        },
+      });
+      const view = render(<OrchestratorView id="o1" runPanel={() => null} />);
+      await screen.findByText("A deploy needs you");
+      fireEvent.click(screen.getByRole("tab", { name: /Work/ }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(WORK_POLL_MS);
+      });
+      expect(reads).toBe(2);
+      // No second read starts while the first is in flight.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(WORK_POLL_MS * 3);
+      });
+      expect(reads).toBe(2);
+
+      // The tab closes before the reply: the reply is dropped and no read follows.
+      fireEvent.click(screen.getByRole("tab", { name: /Conversation/ }));
+      await act(async () => {
+        answer?.([{ ...work[0], title: "A stale row" }]);
+        await vi.advanceTimersByTimeAsync(WORK_POLL_MS * 2);
+      });
+      expect(reads).toBe(2);
+      fireEvent.click(screen.getByRole("tab", { name: /Work/ }));
+      expect(screen.queryByText("A stale row")).toBeNull();
+
+      // Gone from the page: no more reads.
+      view.unmount();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(WORK_POLL_MS * 2);
+      });
+      expect(reads).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows a failed Work list read in the tab and clears it once a read succeeds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let fail = false;
+      mockInvoke({
+        orchestrator_ledger: { ...ledger, work: [] },
+        orchestrator_work: () => (fail ? Promise.reject(new Error("denied")) : Promise.resolve(work)),
+      });
+      render(<OrchestratorView id="o1" runPanel={() => null} />);
+      await screen.findByText("A deploy needs you");
+      fireEvent.click(screen.getByRole("tab", { name: /Work/ }));
+      fail = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(WORK_POLL_MS);
+      });
+      expect((await screen.findByRole("alert")).textContent).toBe("Could not read the work list: Error: denied");
+      fail = false;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(WORK_POLL_MS);
+      });
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows loading and errors in the ledger tabs", async () => {
     let fail = false;
     mockInvoke({
