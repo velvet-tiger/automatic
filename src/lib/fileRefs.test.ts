@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { isKnownFileName } from "./fileIcons";
-import { lineLabel, parseFileLinkTarget, parseFileRef } from "./fileRefs";
+import { isExactFileName, isKnownFileName } from "./fileIcons";
+import { lineLabel, parseCodeSpanFileRef, parseFileLinkTarget, parseFileRef } from "./fileRefs";
 
 const parse = (text: string) => parseFileRef(text, isKnownFileName);
 
@@ -59,6 +59,74 @@ describe("parseFileRef", () => {
     ["a backwards range", "src/a.ts:50-42"],
   ])("rejects %s", (_label, text) => {
     expect(parse(text)).toBeNull();
+  });
+});
+
+describe("parseFileRef length limits", () => {
+  it("rejects a long dotted string quickly", () => {
+    const text = "a.".repeat(50_000) + "ts";
+    const started = performance.now();
+    expect(parse(text)).toBeNull();
+    expect(parseCodeSpanFileRef(text, isKnownFileName, isExactFileName)).toBeNull();
+    expect(performance.now() - started).toBeLessThan(50);
+  });
+
+  it("rejects a last segment over 255 characters", () => {
+    expect(parse(`src/${"x".repeat(253)}.ts`)).toBeNull();
+    expect(parse(`src/${"x".repeat(252)}.ts`)?.name).toHaveLength(255);
+  });
+
+  it("rejects a path over 1,024 characters", () => {
+    expect(parse(`${"d/".repeat(512)}a.ts`)).toBeNull();
+  });
+});
+
+describe("parseCodeSpanFileRef", () => {
+  const span = (text: string) => parseCodeSpanFileRef(text, isKnownFileName, isExactFileName);
+
+  it.each([
+    "study-overview.ts",
+    "report-catalog.ts",
+    "explore.tsx",
+    "pepe-province-tables.json",
+    "App.tsx",
+    "main.rs",
+    "package.json",
+    "Cargo.toml",
+    "README.md",
+    "Dockerfile",
+    ".env",
+  ])("accepts the file name %s", (text) => {
+    expect(span(text)?.name).toBe(text);
+  });
+
+  it.each([
+    "console.log",
+    "process.env",
+    "obj.env",
+    "res.json",
+    "ctx.json",
+    "item.key",
+    "this.props",
+    "self.data",
+    "ctx.db",
+    "a.b",
+    "Next.js",
+    "Node.js",
+    "Vue.js",
+    "React.js",
+    "Express.js",
+    "D3.js",
+    "Three.js",
+    "Nuxt.js",
+    "Chart.js",
+  ])("rejects the code %s", (text) => {
+    expect(span(text)).toBeNull();
+  });
+
+  it("keeps the path rules for spans with a separator or a line", () => {
+    expect(span("src/console.log")?.name).toBe("console.log");
+    expect(span("process.env:3")).toEqual({ path: "process.env", name: "process.env", line: 3 });
   });
 });
 

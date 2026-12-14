@@ -172,10 +172,15 @@ const EXTENSION_LANGUAGE_IDS: ReadonlyMap<string, string> = new Map([
   ["tex", "latex"],
 ]);
 
-/** The lowercased last path segment of `fileName`. Accepts `/` and `\` separators. */
+// Real file names are at most 255 characters. A longer name is not looked up,
+// because the extension list costs time quadratic in its length.
+const MAX_NAME_LENGTH = 255;
+
+/** The lowercased last path segment of `fileName`, or "" when it is longer than a file name can be. */
 function baseName(fileName: string): string {
   const parts = fileName.split(/[\\/]/);
-  return (parts[parts.length - 1] ?? "").toLowerCase();
+  const base = parts[parts.length - 1] ?? "";
+  return base.length > MAX_NAME_LENGTH ? "" : base.toLowerCase();
 }
 
 /** Every extension of `base`, longest first: `foo.test.ts` gives `test.ts`, then `ts`. */
@@ -230,4 +235,11 @@ export function resolveFileIcon(fileName: string, variant: IconVariant, manifest
 /** True when the bundled manifest has an icon for `fileName` other than the default. */
 export function isKnownFileName(fileName: string): boolean {
   return matchFileIcon(fileName, "dark", BUNDLED_ICON_MANIFEST) !== null;
+}
+
+/** True when the bundled manifest lists `fileName`'s last segment as an exact file name, such as `package.json`. */
+export function isExactFileName(fileName: string): boolean {
+  const base = baseName(fileName);
+  if (base === "") return false;
+  return BUNDLED_ICON_MANIFEST.fileNames.has(base) || BUNDLED_ICON_MANIFEST.light.fileNames.has(base);
 }

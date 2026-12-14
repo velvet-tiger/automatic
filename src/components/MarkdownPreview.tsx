@@ -1,15 +1,15 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, Copy, Download, Play } from "lucide-react";
-import Markdown, { type Components, type ExtraProps, type Options } from "react-markdown";
+import Markdown, { defaultUrlTransform, type Components, type ExtraProps, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Element, ElementContent } from "hast";
 import type { Html } from "mdast";
 import { FileRef } from "./FileRef";
 import { HighlightedCode } from "./HighlightedCode";
 import { handleExternalLinkClick, isOpenableExternalUrl } from "../lib/externalLinks";
-import { isKnownFileName } from "../lib/fileIcons";
-import { parseFileLinkTarget, parseFileRef } from "../lib/fileRefs";
+import { isExactFileName, isKnownFileName } from "../lib/fileIcons";
+import { parseCodeSpanFileRef, parseFileLinkTarget } from "../lib/fileRefs";
 import { runnableBlockCommand } from "../lib/terminal";
 
 // ── Shared markdown renderer ──────────────────────────────────────────────────
@@ -45,6 +45,7 @@ export function MarkdownPreview({
         <Markdown
           remarkPlugins={REMARK_PLUGINS}
           remarkRehypeOptions={REMARK_REHYPE_OPTIONS}
+          urlTransform={transformUrl}
           components={codeBlockActions ? COMPONENTS_WITH_ACTIONS : COMPONENTS}
         >
           {content}
@@ -71,6 +72,17 @@ const REMARK_REHYPE_OPTIONS: Options["remarkRehypeOptions"] = {
     html: (_state, node: Html): ElementContent => ({ type: "text", value: node.value }),
   },
 };
+
+/**
+ * Keep a link target that is a file reference, such as `App.tsx:42` or
+ * `C:\work\main.rs`. The default transform reads `App.tsx:` and `C:` as
+ * unsafe URL schemes and blanks them. A file reference only ever renders as a
+ * chip, never as a link, so keeping it opens nothing. Every other URL goes
+ * through the default transform.
+ */
+function transformUrl(url: string): string {
+  return parseFileLinkTarget(url, isKnownFileName) !== null ? url : defaultUrlTransform(url);
+}
 
 /** The plain text inside a hast node, for the contents of a code block. */
 function textOf(node: ElementContent): string {
@@ -125,11 +137,11 @@ function Link({ href, children }: React.ComponentPropsWithoutRef<"a"> & ExtraPro
 
 /**
  * An inline code span. One that holds only a file path, such as
- * `src/App.tsx:42`, shows as a file chip. Fenced blocks are drawn by `pre`,
+ * `src/App.tsx:42`, shows as a file chip (see `parseCodeSpanFileRef`). Fenced blocks are drawn by `pre`,
  * which reads the code from the syntax tree, so they never reach here.
  */
 function InlineCode({ children }: React.ComponentPropsWithoutRef<"code"> & ExtraProps) {
-  const fileRef = typeof children === "string" ? parseFileRef(children, isKnownFileName) : null;
+  const fileRef = typeof children === "string" ? parseCodeSpanFileRef(children, isKnownFileName, isExactFileName) : null;
   if (fileRef !== null) return <FileRef fileRef={fileRef} />;
   return <code className="px-1 py-0.5 rounded bg-bg-input text-text-muted font-mono text-[11px]">{children}</code>;
 }

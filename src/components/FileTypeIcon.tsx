@@ -3,11 +3,15 @@ import { BUNDLED_ICON_MANIFEST, resolveFileIcon, type IconVariant } from "../lib
 import { isLightColour } from "./terminal/terminalTheme";
 
 // Each SVG loads on first use, so a reply fetches only the icons it shows.
-// The files are bundled with the app; no icon comes from a remote URL.
-const ICON_LOADERS = import.meta.glob<string>("../../node_modules/material-icon-theme/icons/*.svg", {
-  query: "?url",
-  import: "default",
-});
+// The files are bundled with the app; no icon comes from a remote URL. Folder
+// icons are left out: no file resolves to one.
+const ICON_LOADERS = import.meta.glob<string>(
+  ["../../node_modules/material-icon-theme/icons/*.svg", "!../../node_modules/material-icon-theme/icons/folder*.svg"],
+  {
+    query: "?url",
+    import: "default",
+  },
+);
 
 /** SVG file name, such as `typescript.svg`, to the loader of its bundled URL. */
 const LOADERS_BY_FILE = new Map(

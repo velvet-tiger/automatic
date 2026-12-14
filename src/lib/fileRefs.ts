@@ -23,6 +23,16 @@ const DRIVE_PREFIX = /^[a-zA-Z]:[\\/]/;
 // code such as `foo.bar()` or `map<K, V>`.
 const NOT_IN_PATH = /[\s()[\]{}<>"'`,;|*?!=$&^%]/;
 
+// Length caps, checked before any regex or icon lookup. Markdown from third
+// parties reaches the parser on every render, and a long dotted string would
+// otherwise cost time quadratic in its length in the extension lookup.
+/** The longest path accepted, in characters. */
+export const MAX_PATH_LENGTH = 1024;
+/** The longest last path segment accepted, in characters. */
+export const MAX_NAME_LENGTH = 255;
+// Room for a line suffix such as `:12345-12399:80` after the path.
+const MAX_LINE_SUFFIX_LENGTH = 32;
+
 /**
  * Parse `text` as a file reference, or return null when it is not one.
  *
@@ -33,10 +43,14 @@ const NOT_IN_PATH = /[\s()[\]{}<>"'`,;|*?!=$&^%]/;
  * strings (`1.2.0`), abbreviations (`e.g.`) and code (`obj.method`).
  * Extensions made only of digits are rejected for the same reason.
  *
+ * Paths over `MAX_PATH_LENGTH` characters, and names over `MAX_NAME_LENGTH`,
+ * are rejected before anything else runs.
+ *
  * `isKnownFileName` receives the last path segment. Pure.
  */
 export function parseFileRef(text: string, isKnownFileName: (name: string) => boolean): FileReference | null {
-  if (text === "" || NOT_IN_PATH.test(text)) return null;
+  if (text === "" || text.length > MAX_PATH_LENGTH + MAX_LINE_SUFFIX_LENGTH) return null;
+  if (NOT_IN_PATH.test(text)) return null;
 
   let path = text;
   let line: number | undefined;
@@ -50,13 +64,13 @@ export function parseFileRef(text: string, isKnownFileName: (name: string) => bo
     if (endLine === line) endLine = undefined;
   }
 
-  if (path === "" || path.startsWith("//") || path.includes("#")) return null;
+  if (path === "" || path.length > MAX_PATH_LENGTH || path.startsWith("//") || path.includes("#")) return null;
   const withoutDrive = DRIVE_PREFIX.test(path) ? path.slice(2) : path;
   if (withoutDrive.includes(":")) return null;
 
   const segments = path.split(/[\\/]/);
   const name = segments[segments.length - 1] ?? "";
-  if (name === "" || name.endsWith(".")) return null;
+  if (name === "" || name.length > MAX_NAME_LENGTH || name.endsWith(".")) return null;
   const extension = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : "";
   if (/^\d+$/.test(extension)) return null;
   if (!isKnownFileName(name)) return null;
@@ -67,6 +81,56 @@ export function parseFileRef(text: string, isKnownFileName: (name: string) => bo
     ...(line === undefined ? {} : { line }),
     ...(endLine === undefined ? {} : { endLine }),
   };
+}
+
+// Names that prose code spans use for objects, not files: `console.log`,
+// `process.env`, `res.json`, `this.props`, `a.b`.
+const IDENTIFIER_STEMS = new Set([
+  "a", "console", "ctx", "document", "e", "err", "item", "obj", "process", "req", "res", "self", "this", "window",
+]);
+
+// Members that prose code spans read, which the icon theme also knows as
+// extensions: `process.env`, `item.key`, `self.data`, `ctx.db`, `console.log`.
+const MEMBER_EXTENSIONS = new Set(["data", "db", "env", "key", "log", "props", "state"]);
+
+// Libraries named `<Name>.js` in prose: `Next.js`, `Node.js`, `Chart.js`.
+const JS_LIBRARY_STEMS = new Set([
+  "alpine", "angular", "backbone", "babylon", "chart", "d3", "ember", "express", "knockout", "moment", "next",
+  "node", "nuxt", "p5", "pixi", "preact", "react", "socket", "solid", "three", "vue",
+]);
+
+/**
+ * Parse the text of an inline code span as a file reference, or return null.
+ *
+ * Text with a path separator or a line suffix follows `parseFileRef`. A bare
+ * name such as `App.tsx` is checked more strictly, because prose code spans
+ * often hold code that looks like a file name:
+ *
+ * - An exact file name from the icon theme (`package.json`, `Cargo.toml`,
+ *   `Dockerfile`) and a dotfile with one dot (`.env`) are accepted.
+ * - Member access is rejected: a stem that is a common identifier
+ *   (`console.log`, `process.env`, `res.json`, `this.props`, `a.b`), or an
+ *   extension that is a common member (`item.key`, `self.data`, `ctx.db`).
+ * - Library names of the form `<Name>.js` are rejected (`Next.js`, `Node.js`,
+ *   `Vue.js`, `D3.js`, `Chart.js`).
+ *
+ * `isExactFileName` is true when the icon theme lists the whole name. Pure.
+ */
+export function parseCodeSpanFileRef(
+  text: string,
+  isKnownFileName: (name: string) => boolean,
+  isExactFileName: (name: string) => boolean,
+): FileReference | null {
+  const ref = parseFileRef(text, isKnownFileName);
+  if (ref === null || ref.line !== undefined || /[\\/]/.test(ref.path)) return ref;
+  if (isExactFileName(ref.name)) return ref;
+  const lower = ref.name.toLowerCase();
+  if (lower.startsWith(".") && lower.indexOf(".", 1) === -1) return ref;
+  const stem = lower.slice(0, lower.indexOf("."));
+  const extension = lower.slice(lower.lastIndexOf(".") + 1);
+  if (IDENTIFIER_STEMS.has(stem) || MEMBER_EXTENSIONS.has(extension)) return null;
+  if (extension === "js" && JS_LIBRARY_STEMS.has(stem)) return null;
+  return ref;
 }
 
 /**
