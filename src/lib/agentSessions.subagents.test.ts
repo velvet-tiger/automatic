@@ -3,6 +3,7 @@ import {
   applyEvent,
   EMPTY_SESSION,
   formatElapsed,
+  formatSubagentUsage,
   groupSubagents,
   runningSubagents,
   subagentElapsedMs,
@@ -22,6 +23,8 @@ function update(fields: Partial<Extract<SessionEvent, { type: "subagentUpdated" 
     agentType: null,
     activity: null,
     report: null,
+    usage: null,
+    model: null,
     status: "running",
     atMs: 1_000,
     ...fields,
@@ -71,6 +74,30 @@ describe("subagents", () => {
     );
     expect(subagents(view)).toHaveLength(1);
     expect(subagents(view)[0]).toMatchObject({ title: "List count", activity: "wc -l", status: "running" });
+  });
+
+  it("replace the usage with each newer total instead of adding to it", () => {
+    const view = apply(
+      update({ title: "A" }),
+      update({ usage: { totalTokens: 27_732, toolUses: 1 }, atMs: 2_000 }),
+      update({ usage: { totalTokens: 34_312, toolUses: 2 }, atMs: 3_000 }),
+    );
+    expect(subagents(view)[0].usage).toEqual({ totalTokens: 34_312, toolUses: 2 });
+  });
+
+  it("keep the usage and model that an update leaves null, and start with none", () => {
+    const fresh = apply(update({ title: "A" }));
+    expect(subagents(fresh)[0]).toMatchObject({ usage: null, model: null });
+
+    const view = apply(
+      update({ title: "A", usage: { totalTokens: 900, toolUses: 3 }, model: "claude-haiku-5-5" }),
+      update({ activity: "ls", atMs: 2_000 }),
+    );
+    expect(subagents(view)[0]).toMatchObject({
+      activity: "ls",
+      usage: { totalTokens: 900, toolUses: 3 },
+      model: "claude-haiku-5-5",
+    });
   });
 
   it("record the first end and keep it", () => {
@@ -144,6 +171,8 @@ describe("groupSubagents", () => {
     agentType: null,
     activity: null,
     report: "",
+    usage: null,
+    model: null,
     status: "running",
     startedAtMs: 0,
     runStartedAtMs: 0,
@@ -175,6 +204,8 @@ describe("runningSubagents", () => {
       agentType: null,
       activity: null,
       report: "",
+      usage: null,
+      model: null,
       status,
       startedAtMs: 0,
       runStartedAtMs: 0,
@@ -200,6 +231,16 @@ describe("subagent time", () => {
     expect(formatElapsed(3_720_000)).toBe("1h 02m");
   });
 
+  it("formats usage in tokens and tools", () => {
+    const usage = (totalTokens: number, toolUses: number) => formatSubagentUsage({ totalTokens, toolUses });
+    expect(usage(0, 0)).toBe("0 tok · 0 tools");
+    expect(usage(999, 1)).toBe("999 tok · 1 tool");
+    expect(usage(1_000, 2)).toBe("1.0k tok · 2 tools");
+    expect(usage(9_949, 2)).toBe("9.9k tok · 2 tools");
+    expect(usage(9_950, 2)).toBe("10k tok · 2 tools");
+    expect(usage(34_312, 2)).toBe("34k tok · 2 tools");
+  });
+
   it("runs a group to now while any subagent works, else to the last end", () => {
     const base: SubagentEntry = {
       kind: "subagent",
@@ -209,6 +250,8 @@ describe("subagent time", () => {
       agentType: null,
       activity: null,
       report: "",
+      usage: null,
+      model: null,
       status: "completed",
       startedAtMs: 1_000,
       runStartedAtMs: 1_000,

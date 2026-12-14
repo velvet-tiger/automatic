@@ -100,7 +100,7 @@ use serde_json::{json, Value};
 
 use super::events::{
     capped_detail, check_answers, question_answered, Answers, CompactTrigger, PermissionOption, Question, QuestionOption,
-    SessionEvent, SubagentChange, SubagentStatus, ToolStatus, TurnStop,
+    SessionEvent, SubagentChange, SubagentStatus, SubagentUsage, ToolStatus, TurnStop,
 };
 #[cfg(test)]
 use super::events::MAX_ACTION_CHARS;
@@ -203,6 +203,12 @@ pub struct ClaudeProtocol {
     /// notification then carries a note that the reply was delivered, not
     /// the reply, so it is not taken as the report.
     handed_back: HashSet<String>,
+    /// The task id of each subagent, by the id of the `Agent` tool call
+    /// that started it. That call's result names the model it ran on.
+    subagent_tool_calls: HashMap<String, String>,
+    /// The status each subagent was last reported with, by task id. See
+    /// `subagent_results`.
+    subagent_status: HashMap<String, SubagentStatus>,
     /// A background task ended while no turn was running. Claude starts a
     /// turn by itself to take the result, and that turn opens with an
     /// `init`. An `init` without this is not taken as a turn start.
@@ -307,25 +313,75 @@ impl ClaudeProtocol {
                 event.tool_call_id = non_empty(message, "tool_use_id");
                 event.title = non_empty(message, "description");
                 event.agent_type = non_empty(message, "subagent_type");
+                if let Some(tool_call_id) = &event.tool_call_id {
+                    self.subagent_tool_calls.insert(tool_call_id.clone(), event.subagent_id.clone());
+                }
             }
             // Its `description` says what the subagent does now.
-            "task_progress" => event.activity = non_empty(message, "description"),
+            "task_progress" => {
+                event.activity = non_empty(message, "description");
+                event.usage = task_usage(message);
+            }
             "task_updated" => event.status = task_status(message.pointer("/patch/status")?.as_str()?)?,
             "task_notification" => {
                 event.status = task_status(str_at(message, "status")?)?;
+                event.usage = task_usage(message);
                 if !self.handed_back.contains(&event.subagent_id) {
                     event.report = non_empty(message, "summary");
                 }
             }
             _ => return None,
         }
-        Some(event.into_event())
+        Some(self.report_subagent(event))
+    }
+
+    /// The event for a subagent change. Remembers the status it reports, so
+    /// a later update that only adds a model or totals can repeat it.
+    fn report_subagent(&mut self, change: SubagentChange) -> SessionEvent {
+        self.subagent_status.insert(change.subagent_id.clone(), change.status);
+        change.into_event()
+    }
+
+    /// The model and totals of each subagent whose `Agent` tool result is in
+    /// a `user` message. Only a result with `resolvedModel` counts. A
+    /// background subagent's launch result has none, so it adds no update.
+    ///
+    /// The update repeats the subagent's last known status. A model-only
+    /// update that said `running` would restart a finished subagent: the
+    /// GUI reads a running status on a stopped entry as a resume.
+    fn subagent_results(&mut self, message: &Value) -> Vec<SessionEvent> {
+        if message.get("parent_tool_use_id").is_some_and(|v| !v.is_null()) {
+            return Vec::new();
+        }
+        let Some(result) = message.get("tool_use_result") else {
+            return Vec::new();
+        };
+        let Some(model) = non_empty(result, "resolvedModel") else {
+            return Vec::new();
+        };
+        let usage = usage_from(result, "totalTokens", "totalToolUseCount");
+        let task_ids: Vec<String> = content_blocks(message)
+            .filter(|block| str_at(block, "type") == Some("tool_result"))
+            .filter_map(|block| self.subagent_tool_calls.get(str_at(block, "tool_use_id")?).cloned())
+            .collect();
+        task_ids
+            .into_iter()
+            .map(|task_id| {
+                let status = self.subagent_status.get(&task_id).copied().unwrap_or(SubagentStatus::Running);
+                let mut change = SubagentChange::new(task_id);
+                change.status = status;
+                change.model = Some(model.clone());
+                change.usage = usage;
+                self.report_subagent(change)
+            })
+            .collect()
     }
 
     /// The events of a `user` message: its tool results, and a subagent's
     /// reply when the message is a hand-back.
     fn user_events(&mut self, message: &Value) -> Vec<SessionEvent> {
         let mut events = tool_results(message);
+        events.extend(self.subagent_results(message));
         events.extend(self.hand_back(message));
         events
     }
@@ -341,7 +397,7 @@ impl ClaudeProtocol {
         let mut event = SubagentChange::new(id);
         event.report = Some(report);
         event.status = SubagentStatus::Completed;
-        Some(event.into_event())
+        Some(self.report_subagent(event))
     }
 
     /// The input to allow without asking, when a `tool_name` request with
@@ -977,6 +1033,22 @@ fn task_status(status: &str) -> Option<SubagentStatus> {
         "killed" | "stopped" | "cancelled" => Some(SubagentStatus::Stopped),
         _ => None,
     }
+}
+
+/// The running totals in a `task_progress` or `task_notification` message.
+/// `None` when it has no `usage`, or its counts are not whole numbers. The
+/// rest of the message still counts.
+fn task_usage(message: &Value) -> Option<SubagentUsage> {
+    message.get("usage").and_then(|usage| usage_from(usage, "total_tokens", "tool_uses"))
+}
+
+/// Running totals read from `value`, under the keys `tokens` and `tool_uses`.
+/// Both must be whole numbers. A partial block is not taken as zero.
+fn usage_from(value: &Value, tokens: &str, tool_uses: &str) -> Option<SubagentUsage> {
+    Some(SubagentUsage {
+        total_tokens: value.get(tokens)?.as_u64()?,
+        tool_uses: value.get(tool_uses)?.as_u64()?,
+    })
 }
 
 fn tool_calls(message: &Value) -> Vec<SessionEvent> {
@@ -2172,9 +2244,10 @@ mod tests {
         assert_eq!(started[0].2.as_deref(), Some("Count jsonl files"));
         assert!(updates.iter().any(|u| u.3.as_deref() == Some("Reading /etc/hosts")));
         for (id, ..) in &started {
+            // The last update is the model from the Agent result, which has no report.
             let last = updates.iter().rev().find(|u| &u.0 == id).unwrap();
             assert_eq!(last.5, SubagentStatus::Completed);
-            assert!(last.4.is_some(), "the final notification carries the report");
+            assert!(updates.iter().any(|u| &u.0 == id && u.4.is_some()), "the final notification carries the report");
         }
         assert!(
             events.iter().all(|e| match e {
@@ -2219,6 +2292,155 @@ mod tests {
         let updates = subagent_updates(&claude.on_message(&killed).events);
         assert_eq!(updates.len(), 1);
         assert_eq!(updates[0].5, SubagentStatus::Stopped);
+    }
+
+    /// A protocol that has seen `task_started` for subagent `task_id`,
+    /// which the `Agent` call `tool_use_id` started.
+    fn started_subagent(task_id: &str, tool_use_id: &str) -> ClaudeProtocol {
+        let mut claude = ClaudeProtocol::new();
+        claude.on_message(&json!({ "type": "system", "subtype": "task_started", "task_id": task_id, "tool_use_id": tool_use_id,
+                                   "description": "Look around", "subagent_type": "Explore", "task_type": "local_agent" }));
+        claude
+    }
+
+    /// The usage of each `SubagentUpdated` for subagent `id`, in order, as
+    /// (total tokens, tool uses). `None` for an update without usage.
+    fn usage_for(events: &[SessionEvent], id: &str) -> Vec<Option<(u64, u64)>> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::SubagentUpdated { subagent_id, usage, .. } if subagent_id == id => {
+                    Some(usage.as_ref().map(|u| (u.total_tokens, u.tool_uses)))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn subagent_usage_is_the_latest_running_total() {
+        let (_, events) = replay(include_str!("fixtures/claude_subagents.jsonl"));
+        // The start, the progress, the `task_updated` that only sets the status,
+        // the notification, then the Agent result, which repeats the final totals.
+        // Each total replaces the last: none is added.
+        assert_eq!(
+            usage_for(&events, "aa40d60dfac1434b1"),
+            vec![None, Some((27_732, 1)), None, Some((34_312, 1)), Some((34_312, 1))]
+        );
+    }
+
+    #[test]
+    fn a_malformed_usage_block_is_ignored_and_the_rest_of_the_event_is_kept() {
+        let mut claude = started_subagent("a1", "t1");
+        let malformed = [
+            json!({ "total_tokens": "lots", "tool_uses": 2 }),
+            json!({ "total_tokens": 1.5, "tool_uses": 2 }),
+            json!({ "total_tokens": 10 }),
+            json!("none"),
+        ];
+        for usage in malformed {
+            let progress = json!({ "type": "system", "subtype": "task_progress", "task_id": "a1",
+                                   "description": "Reading lib.rs", "usage": usage });
+            let events = claude.on_message(&progress).events;
+            assert_eq!(usage_for(&events, "a1"), vec![None]);
+            assert!(matches!(&events[..], [SessionEvent::SubagentUpdated { activity: Some(a), .. }] if a == "Reading lib.rs"));
+        }
+
+        let done = json!({ "type": "system", "subtype": "task_notification", "task_id": "a1", "tool_use_id": "t1",
+                           "status": "completed", "summary": "Three files.", "usage": { "total_tokens": null, "tool_uses": 2 } });
+        let events = claude.on_message(&done).events;
+        assert!(matches!(
+            &events[..],
+            [SessionEvent::SubagentUpdated { status: SubagentStatus::Completed, report: Some(r), usage: None, .. }]
+                if r == "Three files."
+        ));
+    }
+
+    #[test]
+    fn a_model_update_keeps_a_finished_subagent_finished() {
+        let mut claude = started_subagent("a1", "t1");
+        claude.on_message(&json!({ "type": "system", "subtype": "task_notification", "task_id": "a1", "tool_use_id": "t1",
+                                   "status": "completed", "summary": "Done." }));
+        let agent_result = json!({
+            "type": "user",
+            "parent_tool_use_id": null,
+            "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": "Done." }] },
+            "tool_use_result": { "resolvedModel": "claude-haiku-5-5", "totalTokens": 900, "totalToolUseCount": 3 },
+        });
+        let events = claude.on_message(&agent_result).events;
+        assert!(matches!(
+            &events[..],
+            [
+                SessionEvent::ToolCallUpdate { .. },
+                SessionEvent::SubagentUpdated {
+                    subagent_id,
+                    status: SubagentStatus::Completed,
+                    model: Some(model),
+                    usage: Some(_),
+                    ..
+                },
+            ] if subagent_id == "a1" && model == "claude-haiku-5-5"
+        ));
+    }
+
+    #[test]
+    fn a_model_update_for_a_running_subagent_stays_running() {
+        let mut claude = started_subagent("a1", "t1");
+        let agent_result = json!({
+            "type": "user",
+            "parent_tool_use_id": null,
+            "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": "" }] },
+            "tool_use_result": { "resolvedModel": "claude-haiku-5-5" },
+        });
+        let events = claude.on_message(&agent_result).events;
+        assert!(matches!(
+            events.last(),
+            Some(SessionEvent::SubagentUpdated { status: SubagentStatus::Running, model: Some(_), usage: None, .. })
+        ));
+    }
+
+    #[test]
+    fn a_result_names_a_model_only_for_a_subagent_this_session_started() {
+        let mut claude = started_subagent("a1", "t1");
+        let other_call = json!({
+            "type": "user",
+            "parent_tool_use_id": null,
+            "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t9", "content": "x" }] },
+            "tool_use_result": { "resolvedModel": "claude-haiku-5-5", "totalTokens": 1, "totalToolUseCount": 1 },
+        });
+        let events = claude.on_message(&other_call).events;
+        assert!(!events.iter().any(|e| matches!(e, SessionEvent::SubagentUpdated { .. })));
+
+        // A result without `resolvedModel`, as a background launch returns, names no model.
+        let launch = json!({
+            "type": "user",
+            "parent_tool_use_id": null,
+            "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": "launched" }] },
+            "tool_use_result": { "status": "async_launched" },
+        });
+        let events = claude.on_message(&launch).events;
+        assert!(!events.iter().any(|e| matches!(e, SessionEvent::SubagentUpdated { .. })));
+    }
+
+    #[test]
+    fn a_background_launch_names_no_model() {
+        let (_, events) = replay(include_str!("fixtures/claude_background_subagent.jsonl"));
+        assert!(!events.iter().any(|e| matches!(e, SessionEvent::SubagentUpdated { model: Some(_), .. })));
+    }
+
+    #[test]
+    fn the_agent_result_names_the_model_of_each_finished_subagent() {
+        let (_, events) = replay(include_str!("fixtures/claude_subagents.jsonl"));
+        let models: Vec<(&String, &String)> = events
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::SubagentUpdated { subagent_id, model: Some(model), .. } => Some((subagent_id, model)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].0, "aa40d60dfac1434b1");
+        assert!(models.iter().all(|(_, model)| model.as_str() == "claude-haiku-5-5"));
     }
 
     /// The session's activity after each event of a recorded run.

@@ -294,6 +294,8 @@ mod tests {
             agent_type: None,
             activity: None,
             report: None,
+            usage: None,
+            model: None,
             status,
             at_ms: 0,
         }
