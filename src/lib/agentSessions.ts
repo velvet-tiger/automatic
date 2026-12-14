@@ -1852,7 +1852,25 @@ export function parseArchiveCleanup(raw: unknown): ArchiveCleanup | null {
  * when archiving left it alone.
  */
 export async function setSessionArchived(sessionId: string, archived: boolean): Promise<ArchiveCleanup | null> {
-  return parseArchiveCleanup(await invoke<unknown>("agent_session_set_archived", { sessionId, archived }));
+  const raw = await invoke<unknown>("agent_session_set_archived", { sessionId, archived });
+  try {
+    return parseArchiveCleanup(raw);
+  } catch (e: unknown) {
+    // The change is saved by now. Only the report about the worktree is
+    // unreadable, so the caller must not say the archive failed.
+    throw new ArchiveCleanupUnreadable(String(e));
+  }
+}
+
+/**
+ * The session was archived or unarchived, but the backend's report about
+ * its worktree could not be read.
+ */
+export class ArchiveCleanupUnreadable extends Error {
+  constructor(reason: string) {
+    super(reason);
+    this.name = "ArchiveCleanupUnreadable";
+  }
 }
 
 /** The worktree part of an archive message, or null when there is nothing to say. */

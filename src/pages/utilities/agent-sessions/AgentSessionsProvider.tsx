@@ -8,6 +8,7 @@ import {
   listSessions,
   loadTranscript,
   newFeed,
+  ArchiveCleanupUnreadable,
   archiveCleanupMessage,
   setSessionArchived,
   renameSession,
@@ -470,7 +471,11 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
         const cleanup = await setSessionArchived(sessionId, archived);
         setNotice(archiveCleanupMessage(cleanup));
       } catch (e: unknown) {
-        setSessionError(`Could not ${archived ? "archive" : "unarchive"} the session: ${String(e)}`);
+        if (e instanceof ArchiveCleanupUnreadable) {
+          setNotice(`The session was ${archived ? "archived" : "unarchived"}, but Automatic could not tell what happened to its worktree.`);
+        } else {
+          setSessionError(`Could not ${archived ? "archive" : "unarchive"} the session: ${String(e)}`);
+        }
       }
       await refreshSessions();
     },

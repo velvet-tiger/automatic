@@ -693,6 +693,21 @@ describe("AgentSessions", () => {
     expect(await screen.findByRole("status")).toHaveTextContent("Removed the worktree. Kept branch session/x because it is not merged.");
   });
 
+  it("does not call an archive failed when only its worktree report is unreadable", async () => {
+    mockInvoke(
+      routes({
+        agent_session_list: [summary({ worktreeBranch: "session/x" })],
+        agent_session_set_archived: () => ({ worktree: "vanished" }),
+      }),
+    );
+    render(page());
+    fireEvent.click(await screen.findByRole("button", { name: "Archive session" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "The session was archived, but Automatic could not tell what happened to its worktree.",
+    );
+    expect(screen.queryByText(/Could not archive the session/)).toBeNull();
+  });
+
   it("locks the mode, model and effort of a session that is not running", async () => {
     mockInvoke(routes({ agent_session_list: [summary({ permissionMode: "plan", model: "haiku", effort: "high" })] }));
     render(page());
