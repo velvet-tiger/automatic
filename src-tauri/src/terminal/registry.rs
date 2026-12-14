@@ -1,10 +1,10 @@
 //! The open terminals, each a shell in a pseudo-terminal (PTY).
 //!
-//! Each terminal has two threads. The reader sends the shell's output to
-//! [`TerminalEvents::output`]. The waiter reaps the shell and reports its
-//! exit to [`TerminalEvents::exited`]. Closing a terminal hangs up the
-//! shell, kills it if it is still there after a short wait, and stops both
-//! threads. On unix the reader polls with a timeout and checks a stop flag,
+//! Each terminal has three threads. The reader sends the shell's output to
+//! [`TerminalEvents::output`]. The writer writes queued input in order. The
+//! waiter reaps the shell and reports its exit to [`TerminalEvents::exited`].
+//! Closing a terminal hangs up the shell, kills it if it is still there
+//! after a short wait, and stops all three threads. On unix the reader polls with a timeout and checks a stop flag,
 //! so it ends even when a background job still holds the PTY open.
 //!
 //! The shell is spawned straight into the PTY, not through
@@ -75,7 +75,9 @@ struct OpenTerminal {
     /// Taken on close, which closes the PTY. On Windows that is what ends
     /// the shell's console and the reader's pipe.
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
-    writer: Mutex<Option<Box<dyn Write + Send>>>,
+    /// Input for the writer thread, which writes it to the PTY in order.
+    /// Taken on close, which ends that thread.
+    input: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     stop: Arc<AtomicBool>,
     exited: Arc<AtomicBool>,
@@ -86,7 +88,7 @@ struct OpenTerminal {
 #[derive(Default)]
 pub struct TerminalRegistry {
     terminals: Mutex<HashMap<String, Arc<OpenTerminal>>>,
-    /// Reader and waiter threads still running, across every terminal.
+    /// Reader, writer and waiter threads still running, across every terminal.
     running_threads: Arc<AtomicUsize>,
 }
 
@@ -168,6 +170,7 @@ impl TerminalRegistry {
         let stop = Arc::new(AtomicBool::new(false));
         let exited = Arc::new(AtomicBool::new(false));
         let (drained_tx, drained_rx) = mpsc::channel::<()>();
+        let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
         let reader_thread = self.spawn_thread("reader", {
             let (id, stop, events) = (id.clone(), stop.clone(), events.clone());
             move || {
@@ -190,7 +193,7 @@ impl TerminalRegistry {
             pid: child.process_id(),
             killer: Mutex::new(child.clone_killer()),
             master: Mutex::new(Some(pair.master)),
-            writer: Mutex::new(Some(writer)),
+            input: Mutex::new(Some(input_tx)),
             stop: stop.clone(),
             exited: exited.clone(),
             threads: Mutex::new(vec![reader_thread]),
@@ -214,19 +217,39 @@ impl TerminalRegistry {
             }
         };
         lock(&terminal.threads).push(waiter);
+        let writer = self.spawn_thread("writer", {
+            let id = id.clone();
+            move || write_input(&id, writer, input_rx)
+        });
+        let writer = match writer {
+            Ok(writer) => writer,
+            Err(e) => {
+                end_terminal(terminal, HANG_UP_GRACE);
+                return Err(e);
+            }
+        };
+        lock(&terminal.threads).push(writer);
         lock(&self.terminals).insert(id.clone(), terminal);
         Ok(id)
     }
 
-    /// Send `data` to the shell as typed input.
+    /// Queue `data` for the shell as typed input. It never blocks: the
+    /// terminal's writer thread writes the queue in order, so a shell that
+    /// is not reading cannot hold up the caller.
     pub fn write(&self, id: &str, data: &str) -> Result<(), String> {
         let terminal = self.get(id)?;
-        let mut writer = lock(&terminal.writer);
-        let writer = writer.as_mut().ok_or_else(|| closed(id))?;
-        writer
-            .write_all(data.as_bytes())
-            .and_then(|_| writer.flush())
-            .map_err(|e| format!("Could not write to terminal {}: {}", id, e))
+        let input = lock(&terminal.input);
+        input
+            .as_ref()
+            .ok_or_else(|| closed(id))?
+            .send(data.as_bytes().to_vec())
+            // The writer thread stops when a write fails, as it does once the shell has exited.
+            .map_err(|_| {
+                format!(
+                    "Terminal {} no longer takes input. Its shell has ended.",
+                    id
+                )
+            })
     }
 
     /// Tell the shell its window is now `cols` by `rows`.
@@ -243,7 +266,7 @@ impl TerminalRegistry {
 
     /// End the shell and forget the terminal. The shell is hung up, then
     /// killed on a background thread if it has not ended after a short
-    /// wait. That thread also joins the reader and the waiter.
+    /// wait. That thread also joins the reader, writer and waiter.
     pub fn close(&self, id: &str) -> Result<(), String> {
         let terminal = lock(&self.terminals)
             .remove(id)
@@ -262,6 +285,7 @@ impl TerminalRegistry {
             lock(&self.terminals).drain().map(|(_, t)| t).collect();
         for terminal in &terminals {
             hang_up(terminal);
+            lock(&terminal.input).take();
         }
         let deadline = Instant::now() + HANG_UP_GRACE;
         while Instant::now() < deadline
@@ -288,7 +312,7 @@ impl TerminalRegistry {
             .collect()
     }
 
-    /// Reader and waiter threads still running. 0 once every closed
+    /// Reader, writer and waiter threads still running. 0 once every closed
     /// terminal has finished ending.
     pub fn running_threads(&self) -> usize {
         self.running_threads.load(Ordering::SeqCst)
@@ -359,7 +383,7 @@ fn end_terminal(terminal: Arc<OpenTerminal>, grace: Duration) {
     if !terminal.exited.load(Ordering::SeqCst) {
         force_kill(&terminal);
     }
-    lock(&terminal.writer).take();
+    lock(&terminal.input).take();
     lock(&terminal.master).take();
     let threads: Vec<JoinHandle<()>> = lock(&terminal.threads).drain(..).collect();
     for thread in threads {
@@ -421,6 +445,17 @@ fn wait_for_exit(child: &mut (dyn Child + Send + Sync)) -> TerminalExit {
                 exit_code: None,
                 signal: None,
             }
+        }
+    }
+}
+
+/// Write each queued input to the PTY, in order, until the queue closes or
+/// a write fails.
+fn write_input(id: &str, mut writer: Box<dyn Write + Send>, input: mpsc::Receiver<Vec<u8>>) {
+    for data in input {
+        if let Err(e) = writer.write_all(&data).and_then(|_| writer.flush()) {
+            eprintln!("[terminal] could not write to {}: {}", id, e);
+            return;
         }
     }
 }

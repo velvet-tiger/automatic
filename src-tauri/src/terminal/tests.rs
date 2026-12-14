@@ -209,7 +209,7 @@ fn a_shell_echoes_resizes_and_is_gone_after_close() {
 
     wait_until(
         Duration::from_secs(10),
-        "the reader and waiter to stop",
+        "the reader, writer and waiter to stop",
         || registry.running_threads() == 0,
     );
     wait_until(Duration::from_secs(10), "the shell to be gone", || {

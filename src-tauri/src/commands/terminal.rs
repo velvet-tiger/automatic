@@ -62,8 +62,10 @@ pub fn terminal_open(
     registry.open(cwd.as_deref(), cols, rows, Arc::new(EmittedEvents(app)))
 }
 
-/// Send `data` to the terminal `id` as typed input.
-#[tauri::command(async)]
+/// Send `data` to the terminal `id` as typed input. Synchronous, so
+/// keystrokes reach the shell in the order they were typed. It only queues
+/// the data, so it does not hold up the main thread.
+#[tauri::command]
 pub fn terminal_write(
     registry: State<'_, TerminalRegistry>,
     id: String,
