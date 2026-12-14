@@ -2553,8 +2553,9 @@ pub(crate) mod tests {
         /// A release takes the worker off hold but it does not run again,
         /// as a session with nothing to resume does.
         pub release_not_running: Mutex<bool>,
-        /// When set, each read of a worker's git state waits for the gate
-        /// to open, as a slow repository does.
+        /// When set, each read of a worker's git state takes the state as
+        /// it is, then waits for the gate to open, as a slow repository
+        /// does.
         pub place_gate: Mutex<Option<PlaceGate>>,
         /// Every worker start fails, as one whose CLI is not signed in does.
         pub fail_starts: Mutex<bool>,
@@ -2670,11 +2671,14 @@ pub(crate) mod tests {
             Ok(())
         }
         fn work_place(&self, session_id: &str) -> Result<crate::orchestrators::control::WorkPlace, String> {
+            // Read first, then wait: the caller gets the state as it was
+            // when its read began, as a slow git read does.
+            let place = self.places.lock().unwrap().get(session_id).cloned();
             let gate = self.place_gate.lock().unwrap().clone();
             if let Some(gate) = gate {
                 gate.wait();
             }
-            self.places.lock().unwrap().get(session_id).cloned().ok_or_else(|| format!("no place for {}", session_id))
+            place.ok_or_else(|| format!("no place for {}", session_id))
         }
         fn user_is_viewing(&self, session_id: &str) -> bool {
             self.viewing.lock().unwrap().as_deref() == Some(session_id)
@@ -4375,5 +4379,16 @@ pub(crate) mod tests {
         assert!(waited.is_err());
         assert!(started.elapsed() < Duration::from_millis(400), "the runtime thread waited on the ledger lock");
         holder.join().unwrap();
+    }
+
+    #[test]
+    fn reading_an_archived_merged_worker_the_ledger_lost_shows_it_done() {
+        const MERGED: &str = "5a5a5a5a-1111-4222-8333-444455556666";
+        let f = fixture(Preset::Custom);
+        f.control.workers.lock().unwrap().push(WorkerInfo { archived: true, running: false, activity: None, ..my_worker(MERGED, "p") });
+        f.toolbox.engine().work().update(MERGED, |s| s.stage = Some(Stage::Done)).unwrap();
+        let read = f.toolbox.read_session(&f.grant, ReadSessionParams { session_id: MERGED.into(), blocks: None }).unwrap();
+        assert!(read.contains("\"status\": \"done\""), "{}", read);
+        assert!(f.toolbox.work_list(ORCH).unwrap().is_empty(), "the Work list still leaves archived workers out");
     }
 }

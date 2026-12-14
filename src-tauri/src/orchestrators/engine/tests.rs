@@ -715,3 +715,42 @@ fn a_pause_that_began_during_a_merge_or_check_call_stops_it_before_it_changes_an
     // A run the user approved goes ahead.
     assert!(matches!(engine.run_checks_for_user(&caller, &the_worker(&f, AUTHOR)).unwrap(), Checked::Recorded(..)));
 }
+
+#[test]
+fn a_git_change_with_no_worker_activity_is_read_again_under_the_lock() {
+    let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::MergeQueue);
+    f.control.workers.lock().unwrap().push(my_worker(AUTHOR, "p"));
+    f.control.places.lock().unwrap().insert(AUTHOR.into(), fake_place(Readiness::Ready { head: "h1".into() }));
+    let engine = Arc::new(engine(&f));
+    engine
+        .work
+        .update(AUTHOR, |s| {
+            s.review = Some(approved("h1"));
+            s.checks = Some(passed("h1"));
+        })
+        .unwrap();
+    let gate = crate::orchestrators::tools::tests::PlaceGate::default();
+    *f.control.place_gate.lock().unwrap() = Some(gate.clone());
+    let refreshing = {
+        let engine = Arc::clone(&engine);
+        std::thread::spawn(move || {
+            let mut outcome = Outcome::default();
+            engine.refresh(AUTHOR, &mut outcome).map(|()| outcome)
+        })
+    };
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    // The early read saw h1. A queue rebase moves the branch to h2 and
+    // carries the review and checks to it, with no worker activity.
+    f.control.places.lock().unwrap().insert(AUTHOR.into(), fake_place(Readiness::Ready { head: "h2".into() }));
+    engine
+        .work
+        .update(AUTHOR, |s| {
+            s.review = Some(approved("h2"));
+            s.checks = Some(passed("h2"));
+        })
+        .unwrap();
+    gate.open();
+    let outcome = refreshing.join().unwrap().unwrap();
+    assert_eq!(engine.work.read(AUTHOR).unwrap().stage, Some(Stage::MergeQueue), "the stale h1 would read as needing a review");
+    assert_eq!(outcome.moves.iter().map(|m| m.stage).collect::<Vec<_>>(), vec![Stage::MergeQueue]);
+}

@@ -254,17 +254,22 @@ impl Engine {
     /// worker never interleave and a stale one cannot write last. Git is
     /// read before the lock is taken, so a slow repository never holds up
     /// what waits for that lock, such as a review start. Under the lock the
-    /// worker is read again; if it did anything since, so the git state
-    /// read may be stale, git is read again there.
+    /// worker and its work state are read again. The early git read is used
+    /// only when the worker did nothing since and its work state is as it
+    /// was before that read; otherwise git may have moved, as a queue
+    /// rebase moves it, and git is read again under the lock.
     pub fn refresh(&self, session_id: &str, outcome: &mut Outcome) -> Result<(), String> {
         let before = self.worker(session_id)?;
         // Checked first, so the user's own sessions get no work state file.
         if before.orchestrator_id.is_none() {
             return Ok(());
         }
-        let read_early = match git_input(&before) {
-            Some(_) => Some(self.control.work_place(session_id)?.readiness),
-            None => None,
+        // The work state as the early git read saw it. Git can change with
+        // no worker activity, as a queue rebase does, but every engine step
+        // that moves git also writes the work state.
+        let (state_early, read_early) = match git_input(&before) {
+            Some(_) => (Some(self.work.read(session_id)?), Some(self.control.work_place(session_id)?.readiness)),
+            None => (None, None),
         };
         let orchestrators: Vec<String> = self.records.list()?.into_iter().map(|o| o.id).collect();
         let mut written = Vec::new();
@@ -278,7 +283,11 @@ impl Engine {
                 let activity = effective_activity(&worker);
                 let readiness = match (git_input(&worker), &read_early) {
                     (None, _) => Readiness::NotReady,
-                    (Some(now), Some(early)) if git_input(&before) == Some(now) && worker.last_activity() == before.last_activity() => {
+                    (Some(now), Some(early))
+                        if git_input(&before) == Some(now)
+                            && worker.last_activity() == before.last_activity()
+                            && state_early.as_ref() == Some(&*s) =>
+                    {
                         early.clone()
                     }
                     (Some(_), _) => self.control.work_place(session_id)?.readiness,
@@ -325,8 +334,8 @@ impl Engine {
         Ok(outcome)
     }
 
-    /// The stage of each of `workers` an orchestrator started that is not
-    /// archived, as the engine last worked it out, from its work state.
+    /// The stage of each of `workers` an orchestrator started, as the
+    /// engine last worked it out, from its work state.
     /// The one record of stages for every orchestrator, so a worker handed
     /// to another orchestrator, or one its ledger lost, still shows review,
     /// merge queue or done. A worker with no stage yet, or whose state
@@ -335,7 +344,7 @@ impl Engine {
     pub fn stages(&self, workers: &[WorkerInfo]) -> Stages {
         workers
             .iter()
-            .filter(|w| w.orchestrator_id.is_some() && !w.archived)
+            .filter(|w| w.orchestrator_id.is_some())
             .filter_map(|w| match self.work.read(&w.id) {
                 Ok(state) => state.stage.map(|stage| (w.id.clone(), stage)),
                 Err(e) => {
@@ -346,9 +355,11 @@ impl Engine {
             .collect()
     }
 
-    /// [`Engine::stages`] for the workers `orchestrator_id` started.
+    /// [`Engine::stages`] for the workers `orchestrator_id` started that
+    /// are not archived, as its lists show them.
     pub fn stages_of(&self, orchestrator_id: &str, workers: &[WorkerInfo]) -> Stages {
-        let own: Vec<WorkerInfo> = workers.iter().filter(|w| w.orchestrator_id.as_deref() == Some(orchestrator_id)).cloned().collect();
+        let own: Vec<WorkerInfo> =
+            workers.iter().filter(|w| !w.archived && w.orchestrator_id.as_deref() == Some(orchestrator_id)).cloned().collect();
         self.stages(&own)
     }
 
