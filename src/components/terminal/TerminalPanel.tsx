@@ -1,0 +1,193 @@
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { AlertCircle, ChevronDown, Plus, SquareTerminal, X } from "lucide-react";
+import { isTerminalShortcut } from "../../lib/terminal";
+import { useTerminal, type TerminalTab } from "./TerminalContext";
+import TerminalView from "./TerminalView";
+
+/** How far one arrow key press moves the panel's top edge, in pixels. */
+const KEYBOARD_STEP = 24;
+
+/**
+ * Toggles the terminal panel. Sits in the top bar with the other app-wide
+ * buttons. The panel's shortcut, Ctrl+`, works on every screen.
+ */
+export function TerminalToggleButton() {
+  const { isOpen, toggle } = useTerminal();
+  const label = isOpen ? "Hide terminal (Ctrl+`)" : "Show terminal (Ctrl+`)";
+  return (
+    <button
+      onClick={toggle}
+      className={`flex items-center justify-center w-[26px] h-[26px] rounded-md transition-colors ${
+        isOpen ? "bg-bg-sidebar text-text-base" : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
+      }`}
+      aria-label={label}
+      aria-pressed={isOpen}
+      title={label}
+    >
+      <SquareTerminal size={14} />
+    </button>
+  );
+}
+
+/** Toggles the panel on Ctrl+`, even while a shell has keyboard focus. */
+export function useTerminalShortcut(toggle: () => void): void {
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (!isTerminalShortcut(event)) return;
+      event.preventDefault();
+      toggle();
+    };
+    // Capture runs before the shell's own key handling.
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [toggle]);
+}
+
+/** The top edge, dragged up and down to set the panel height. */
+function HeightHandle({ height, onChange, onDragChange }: { height: number; onChange: (height: number) => void; onDragChange: (dragging: boolean) => void }) {
+  const drag = useRef<{ pointerY: number; height: number } | null>(null);
+
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    // Capture keeps the move events coming when the pointer leaves the thin handle.
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = { pointerY: event.clientY, height };
+    document.body.style.cursor = "row-resize";
+    onDragChange(true);
+  };
+
+  const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const start = drag.current;
+    if (!start) return;
+    onChange(start.height + (start.pointerY - event.clientY));
+  };
+
+  const endDrag = (event: PointerEvent<HTMLDivElement>) => {
+    if (!drag.current) return;
+    drag.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    document.body.style.cursor = "";
+    onDragChange(false);
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    event.preventDefault();
+    onChange(height + (event.key === "ArrowUp" ? KEYBOARD_STEP : -KEYBOARD_STEP));
+  };
+
+  return (
+    <div
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label="Resize the terminal"
+      aria-valuenow={height}
+      tabIndex={0}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+      onKeyDown={onKeyDown}
+      className="absolute -top-1 left-0 right-0 h-2 z-10 cursor-row-resize hover:bg-brand/40 focus-visible:bg-brand/60 outline-none transition-colors"
+    />
+  );
+}
+
+function TabButton({ tab, active, onSelect, onClose }: { tab: TerminalTab; active: boolean; onSelect: () => void; onClose: () => void }) {
+  const ended = tab.exit !== null || tab.error !== null;
+  return (
+    <div
+      className={`group flex items-center gap-1.5 h-7 pl-2.5 pr-1 rounded-md text-[12px] shrink-0 max-w-[220px] ${
+        active ? "bg-bg-sidebar text-text-base" : "text-text-muted hover:bg-bg-sidebar hover:text-text-base"
+      }`}
+    >
+      <button role="tab" aria-selected={active} onClick={onSelect} className="flex items-center gap-1.5 min-w-0" title={tab.cwd ?? "Home folder"}>
+        <SquareTerminal size={12} className={`shrink-0 ${ended ? "opacity-50" : ""}`} />
+        <span className={`truncate ${ended ? "line-through opacity-70" : ""}`}>{tab.title}</span>
+      </button>
+      <button
+        onClick={onClose}
+        className="flex items-center justify-center w-5 h-5 rounded text-text-muted hover:text-text-base hover:bg-surface-hover"
+        aria-label={`Close ${tab.title}`}
+        title="Close this terminal. Ends its shell."
+      >
+        <X size={12} />
+      </button>
+    </div>
+  );
+}
+
+/**
+ * The terminal panel, docked under every screen. It slides up when shown
+ * and its top edge sets its height. Every tab stays mounted while hidden,
+ * so the shells keep their screens.
+ */
+export default function TerminalPanel() {
+  const { isOpen, height, tabs, activeKey, focusNonce, hide, setHeight, newTab, closeTab, focusTab } = useTerminal();
+  const [dragging, setDragging] = useState(false);
+
+  return (
+    <section
+      aria-label="Terminal"
+      aria-hidden={!isOpen}
+      className={`relative flex-shrink-0 flex flex-col bg-bg-input overflow-hidden ${
+        isOpen ? "border-t border-border-strong/40" : ""
+      } ${dragging ? "" : "transition-[height] duration-200 ease-out"}`}
+      style={{ height: isOpen ? height : 0 }}
+    >
+      {isOpen && <HeightHandle height={height} onChange={setHeight} onDragChange={setDragging} />}
+      <div className="flex items-center gap-1 h-9 px-2 border-b border-border-strong/40 select-none">
+        <div role="tablist" aria-label="Terminals" className="flex items-center gap-1 min-w-0 overflow-x-auto custom-scrollbar">
+          {tabs.map((tab) => (
+            <TabButton
+              key={tab.key}
+              tab={tab}
+              active={tab.key === activeKey}
+              onSelect={() => focusTab(tab.key)}
+              onClose={() => closeTab(tab.key)}
+            />
+          ))}
+        </div>
+        <button
+          onClick={newTab}
+          className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base shrink-0"
+          aria-label="New terminal"
+          title="New terminal"
+        >
+          <Plus size={14} />
+        </button>
+        <button
+          onClick={hide}
+          className="ml-auto flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base shrink-0"
+          aria-label="Hide terminal"
+          title="Hide terminal. Shells keep running."
+        >
+          <ChevronDown size={14} />
+        </button>
+      </div>
+      <div className="relative flex-1 min-h-0">
+        {tabs.map((tab) => {
+          const visible = isOpen && tab.key === activeKey;
+          if (tab.error !== null) {
+            return visible ? (
+              <div key={tab.key} className="absolute inset-0 flex items-start gap-2 p-4 text-[12px] text-danger">
+                <AlertCircle size={14} className="mt-0.5 shrink-0" />
+                <span className="break-words">{tab.error}</span>
+              </div>
+            ) : null;
+          }
+          if (tab.terminalId === null) {
+            return visible ? (
+              <p key={tab.key} className="absolute inset-0 p-4 text-[12px] text-text-muted">Starting the shell…</p>
+            ) : null;
+          }
+          return (
+            <TerminalView key={tab.key} terminalId={tab.terminalId} visible={visible} focusNonce={focusNonce} exit={tab.exit} />
+          );
+        })}
+      </div>
+    </section>
+  );
+}
