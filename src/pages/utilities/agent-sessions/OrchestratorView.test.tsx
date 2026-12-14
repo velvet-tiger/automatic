@@ -8,7 +8,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import OrchestratorView, { IdleRun, OrchestratorTabs, WORK_POLL_MS } from "./OrchestratorView";
-import type { Ledger, OrchestratorSummary, WorkRow } from "../../../lib/orchestrators";
+import type { Ledger, OrchestratorSummary, UntrustedProject, WorkRow } from "../../../lib/orchestrators";
 
 const openSession = vi.fn();
 let orchestrators: OrchestratorSummary[] = [];
@@ -348,6 +348,74 @@ describe("OrchestratorTabs", () => {
     expect(onChange).toHaveBeenLastCalledWith("activity");
     fireEvent.keyDown(screen.getByRole("tab", { name: /Work/ }), { key: "Home" });
     expect(onChange).toHaveBeenLastCalledWith("conversation");
+  });
+});
+
+describe("OrchestratorView trust review", () => {
+  const project = (key: string, name: string, settings: UntrustedProject["trust"]["settings"] = []): UntrustedProject => ({
+    key,
+    name,
+    trust: { folder: `/work/${key}`, trusted: false, settings, fingerprint: `fp-${key}` },
+  });
+  const hook = { file: ".claude/settings.json", kind: "hook" as const, detail: "npm run lint", addedByAutomatic: false };
+
+  it("lists the untrusted scope projects in one panel and trusts the chosen ones", async () => {
+    let left = [project("kelpie", "Kelpie", [hook]), project("portly", "Portly"), project("spare", "Spare")];
+    const trusted: unknown[] = [];
+    mockInvoke({
+      orchestrator_ledger: ledger,
+      orchestrator_untrusted_projects: () => left,
+      orchestrator_trust_projects: (args: Record<string, unknown> | undefined) => {
+        trusted.push(args);
+        left = left.filter((p) => p.key === "spare");
+        return [];
+      },
+    });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    await screen.findAllByText("Workers cannot start in 3 projects until you trust their folders.");
+    // The notice and the Waiting on you row both open the panel.
+    expect(screen.getAllByRole("button", { name: "Review and trust" })).toHaveLength(2);
+    fireEvent.click(screen.getAllByRole("button", { name: "Review and trust" })[0]);
+
+    const panel = await screen.findByRole("region", { name: "Trust project folders" });
+    expect(within(panel).getByText("/work/kelpie")).toBeTruthy();
+    expect(within(panel).getByText("npm run lint")).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "Trust all" })).toBeTruthy();
+    fireEvent.click(within(panel).getByRole("checkbox", { name: "Spare" }));
+    fireEvent.click(within(panel).getByRole("button", { name: "Trust 2 projects" }));
+
+    await waitFor(() => expect(trusted).toHaveLength(1));
+    expect(trusted[0]).toEqual({
+      id: "o1",
+      projects: [
+        { project: "kelpie", fingerprint: "fp-kelpie" },
+        { project: "portly", fingerprint: "fp-portly" },
+      ],
+    });
+    // Checked again after trusting: the skipped project still waits.
+    await waitFor(() => expect(within(panel).queryByText("/work/kelpie")).toBeNull());
+    expect(within(panel).getByText("/work/spare")).toBeTruthy();
+  });
+
+  it("keeps a project whose settings changed and says why", async () => {
+    mockInvoke({
+      orchestrator_ledger: ledger,
+      orchestrator_untrusted_projects: [project("portly", "Portly")],
+      orchestrator_trust_projects: [{ project: "portly", error: "The folder's agent settings changed while you were reviewing them." }],
+    });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    fireEvent.click((await screen.findAllByRole("button", { name: "Review and trust" }))[0]);
+    const panel = await screen.findByRole("region", { name: "Trust project folders" });
+    fireEvent.click(within(panel).getByRole("button", { name: "Trust all" }));
+    expect(await within(panel).findByRole("alert")).toBeTruthy();
+    expect(within(panel).getByRole("alert").textContent).toContain("changed while you were reviewing");
+  });
+
+  it("shows no notice when every project folder is trusted", async () => {
+    mockInvoke({ orchestrator_ledger: ledger, orchestrator_untrusted_projects: [] });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    await screen.findByText("A deploy needs you");
+    expect(screen.queryByRole("button", { name: "Review and trust" })).toBeNull();
   });
 });
 

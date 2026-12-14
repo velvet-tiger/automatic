@@ -31,6 +31,14 @@ pub struct ScopeProject {
     /// The project's `local_key`, or its name while it has none.
     pub key: String,
     pub name: String,
+    /// When the project folder is not a git repository: the names of the
+    /// repositories directly inside it, from
+    /// [`SessionControl::project_repositories`]. Filled only where a run
+    /// needs them, at run start and in `orch_start_session`; empty
+    /// elsewhere, and when the folder is a repository, holds none, or
+    /// cannot be read.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<String>,
 }
 
 /// A saved worker session, as an orchestrator sees it. Orchestrator runs
@@ -128,6 +136,10 @@ pub struct WorkerStart {
     pub mode: PermissionMode,
     /// Start in a new worktree of the project instead of its folder.
     pub worktree: bool,
+    /// The repository inside the project folder that the worktree is made
+    /// from, by name from [`ScopeProject::repositories`]. Only for a project
+    /// folder that is not a repository itself, and only with `worktree`.
+    pub repository: Option<String>,
     /// Start in this worker's folder instead, for a review worker reading
     /// the author's work. Wins over `worktree`.
     pub folder_of: Option<String>,
@@ -175,6 +187,11 @@ pub struct RunStart {
 pub trait SessionControl: Send + Sync {
     /// The projects in `scope`. A group lists its member projects.
     fn scope_projects(&self, scope: &Scope) -> Result<Vec<ScopeProject>, String>;
+    /// The names of the repositories directly inside project `project`'s
+    /// folder when the folder is not a repository itself, keeping only
+    /// plain names (see `tools::plain_repository_name`). Empty when the
+    /// folder is a repository or holds none. Blocks on the folder.
+    fn project_repositories(&self, project: &str) -> Result<Vec<String>, String>;
     /// Every saved worker session. Orchestrator runs are left out.
     fn workers(&self) -> Result<Vec<WorkerInfo>, String>;
     /// A session's saved events, in order.

@@ -408,7 +408,7 @@ pub fn first_message(
     handled_to: Option<&str>,
     events: &[OrchEvent],
 ) -> String {
-    let scope: String = projects.iter().map(|p| format!("- {} (key {})\n", p.name, p.key)).collect();
+    let scope: String = projects.iter().map(scope_line).collect();
     let handled = handled_to
         .map(|at| format!("Earlier runs were given every event up to {}. The ledger holds what they did.\n", at))
         .unwrap_or_default();
@@ -432,6 +432,41 @@ pub fn first_message(
         ledger = fence("ledger", ledger),
         events = render_events(events),
     )
+}
+
+/// One project's line in a run's scope list. A project whose folder holds
+/// repositories but is not one names them, so the run can pass one to
+/// `orch_start_session`.
+fn scope_line(project: &ScopeProject) -> String {
+    if project.repositories.is_empty() {
+        return format!("- {} (key {})\n", project.name, project.key);
+    }
+    format!(
+        "- {} (key {}). Its folder is not a git repository. Repositories in it: {}. Pass one as repository to orch_start_session.\n",
+        project.name,
+        project.key,
+        super::tools::repository_list(&project.repositories)
+    )
+}
+
+/// Projects whose repositories could not be read at a run start, each
+/// logged once.
+static REPOSITORY_READ_FAILURES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// The repositories a new run's scope lists for `project`. One project
+/// whose registry entry cannot be read must not stop every run of its
+/// orchestrator, so a failure lists none here, logged once per project.
+/// `orch_start_session` reads them again and reports the error for the
+/// project it starts in. Blocks on the folder.
+fn run_start_repositories(control: &dyn SessionControl, project: &str) -> Vec<String> {
+    control.project_repositories(project).unwrap_or_else(|e| {
+        let mut logged = REPOSITORY_READ_FAILURES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !logged.iter().any(|p| p == project) {
+            logged.push(project.to_string());
+            eprintln!("[automatic] could not read the repositories of project {}: {}", project, e);
+        }
+        Vec::new()
+    })
 }
 
 /// A message to a live run with the events since its last one.
@@ -1011,7 +1046,11 @@ impl Router {
         let read = tokio::task::spawn_blocking(move || {
             let workers = control.workers()?;
             let stages = engine.map(|e| e.stages_of(&read_id, &workers)).unwrap_or_default();
-            Ok::<_, String>((ledgers.read(&read_id)?, control.scope_projects(&scope)?, workers, stages))
+            let mut projects = control.scope_projects(&scope)?;
+            for project in &mut projects {
+                project.repositories = run_start_repositories(control.as_ref(), &project.key);
+            }
+            Ok::<_, String>((ledgers.read(&read_id)?, projects, workers, stages))
         })
         .await
         .map_err(|e| format!("Reading the orchestrator stopped before it finished: {}", e))
@@ -1129,6 +1168,28 @@ mod tests {
     use crate::orchestrators::ledger::NoteAuthor;
     use crate::orchestrators::tools::tests::{fixture_with, FakeControl, Fixture, ORCH};
 
+    #[test]
+    fn the_scope_names_the_repositories_of_a_folder_that_is_not_one() {
+        let plain = ScopeProject { key: "k1".into(), name: "App".into(), repositories: Vec::new() };
+        let nested = ScopeProject { key: "k2".into(), name: "Kelpie".into(), repositories: vec!["kelpie-crm".into(), "kelpie-web".into()] };
+        assert_eq!(scope_line(&plain), "- App (key k1)\n");
+        let line = scope_line(&nested);
+        assert!(line.starts_with("- Kelpie (key k2). Its folder is not a git repository."), "{}", line);
+        assert!(line.contains("Repositories in it: kelpie-crm, kelpie-web. Pass one as repository to orch_start_session."), "{}", line);
+    }
+
+    #[test]
+    fn a_long_repository_list_is_cut_and_says_so() {
+        let many = ScopeProject {
+            key: "k".into(),
+            name: "Many".into(),
+            repositories: (0..25).map(|n| format!("r{:02}", n)).collect(),
+        };
+        let line = scope_line(&many);
+        assert!(line.contains("r19 and 5 more not listed"), "{}", line);
+        assert!(!line.contains("r20"), "{}", line);
+    }
+
     fn live(busy: bool, started: Instant) -> LiveRun {
         LiveRun { busy, ..LiveRun::new("r".into(), started) }
     }
@@ -1225,6 +1286,25 @@ mod tests {
             .unwrap(),
             at: "2026-12-12T10:00:00Z".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn a_run_lists_each_scope_projects_repositories_and_starts_when_one_cannot_be_read() {
+        let mut control = FakeControl::with_projects(&["p", "broken"]);
+        control.projects[0].repositories = vec!["crm".into(), "web".into()];
+        control.projects[1].repositories = vec!["never-shown".into()];
+        *control.failing_repositories.lock().unwrap() = vec!["broken".into()];
+        let f = fixture_with(control, Preset::Triage);
+        let (mut router, _) = router(&f);
+        let t0 = Instant::now();
+        router.take(question_input("r1"), t0);
+        router.tick(t0 + Duration::from_secs(31)).await;
+        let runs = f.control.runs.lock().unwrap();
+        assert_eq!(runs.len(), 1, "a project whose repositories cannot be read does not stop the run");
+        let message = &runs[0].first_message;
+        assert!(message.contains("- Project p (key p). Its folder is not a git repository. Repositories in it: crm, web."), "{}", message);
+        assert!(message.contains("- Project broken (key broken)\n"), "{}", message);
+        assert!(!message.contains("never-shown"), "{}", message);
     }
 
     #[tokio::test]

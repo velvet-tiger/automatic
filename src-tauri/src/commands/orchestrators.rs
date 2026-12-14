@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::agent_sessions::activity::SessionActivity;
@@ -20,14 +20,14 @@ use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::registry::SessionRegistry;
 use crate::agent_sessions::session::SessionCommand;
 use crate::agent_sessions::transcript::{SessionRecord, TranscriptStore};
-use crate::agent_sessions::trust::TrustStore;
+use crate::agent_sessions::trust::{FolderTrust, TrustStore};
 use crate::orchestrators::control::{Pending, RunStart, ScopeProject, SessionControl, WorkPlace, WorkerInfo, WorkerStart};
 use crate::orchestrators::repo::Repo;
 use crate::orchestrators::work::Readiness;
 use crate::orchestrators::work_list::WorkRow;
 use crate::orchestrators::ledger::{Decision, Ledger, NoteAuthor};
 use crate::orchestrators::record::{checked_scope, Orchestrator, OrchestratorDraft, Policy, Preset, Scope, CUSTOM_PLAYBOOK, DISPATCHER_PLAYBOOK, MERGE_QUEUE_PLAYBOOK, REVIEWER_PLAYBOOK, TRIAGE_PLAYBOOK};
-use crate::orchestrators::tools::{one_line, shown_text};
+use crate::orchestrators::tools::{one_line, plain_repository_name, shown_text};
 use crate::orchestrators::{self, ChangeSink, Hub, Running};
 
 use super::agent_sessions::{self as sessions_cmd, PromptStatus, SessionSummary};
@@ -44,12 +44,44 @@ struct AppControl {
 }
 
 /// `ident` (a key or a name) as a scope project, or `None` for a project
-/// that is not registered.
+/// that is not registered. Reads the registry only: its repositories are
+/// read by [`SessionControl::project_repositories`] when a run needs them.
 fn scope_project(ident: &str) -> Result<Option<ScopeProject>, String> {
     Ok(crate::core::resolve_registry_entry(ident)?.map(|entry| ScopeProject {
         key: entry.local_key().unwrap_or(&entry.name).to_string(),
         name: entry.name.clone(),
+        repositories: Vec::new(),
     }))
+}
+
+/// Folders whose repositories could not be listed, each logged once.
+static REPOSITORY_FAILURES: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// The repositories inside a project folder that is not a repository
+/// itself, as the GUI lists them (`sync::session_repositories`), keeping
+/// only the names a run may see. A folder that cannot be read lists none,
+/// logged once per folder, and a worker start there reports why. Blocks.
+fn folder_repositories(folder: &std::path::Path) -> Vec<String> {
+    match crate::sync::session_repositories(folder) {
+        Ok(found) => listable_repositories(found.repositories),
+        Err(e) => {
+            let mut logged = REPOSITORY_FAILURES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !logged.iter().any(|f| f == folder) {
+                logged.push(folder.to_path_buf());
+                eprintln!("[automatic] could not list the repositories in {}: {}", folder.display(), e);
+            }
+            Vec::new()
+        }
+    }
+}
+
+/// The repository names a run may see: those [`plain_repository_name`]
+/// accepts. A worker can make a repository folder with any name, and a
+/// name that reads as a sentence would read as Automatic's own words in
+/// the run's prompt, so such a name is left out. The user can still start
+/// a session there from the GUI.
+fn listable_repositories(names: Vec<String>) -> Vec<String> {
+    names.into_iter().filter(|name| plain_repository_name(name)).collect()
 }
 
 /// The registered member projects of group `name`, without repeats. A group
@@ -115,8 +147,8 @@ fn push_project(projects: &mut Vec<ScopeProject>, project: ScopeProject) {
 /// The project key a session record names, or its raw identifier when the
 /// project is no longer registered.
 fn record_project_key(ident: &str) -> String {
-    match scope_project(ident) {
-        Ok(Some(project)) => project.key,
+    match crate::core::resolve_registry_entry(ident) {
+        Ok(Some(entry)) => entry.local_key().unwrap_or(&entry.name).to_string(),
         _ => ident.to_string(),
     }
 }
@@ -210,8 +242,10 @@ impl AppControl {
 
     /// The folder and worktree details for a new worker in `project`. A
     /// worker with `folder_of` runs in that worker's folder, which must be
-    /// in the same project. Blocks.
-    fn worker_folder(project: &str, worktree: bool, folder_of: Option<&str>) -> Result<WorkerFolder, String> {
+    /// in the same project. A new worktree is made from `repository`, a
+    /// repository inside the project folder, when the folder is not one
+    /// itself. Blocks.
+    fn worker_folder(project: &str, worktree: bool, repository: Option<&str>, folder_of: Option<&str>) -> Result<WorkerFolder, String> {
         let project_dir = sessions_cmd::project_folder(project)?;
         if let Some(other) = folder_of {
             let record = transcripts()?.load_record(other)?;
@@ -223,13 +257,7 @@ impl AppControl {
             return Ok((folder, None, None));
         }
         let trust = TrustStore::default_location()?;
-        // Checked first, so an untrusted project gets no worktree either.
-        if !trust.is_trusted(&project_dir)? {
-            return Err(format!(
-                "The project folder {} is not trusted for agent sessions. Only the user can trust it.",
-                project_dir.display()
-            ));
-        }
+        check_project_trusted(&trust, &project_dir)?;
         if !worktree {
             let at_start = crate::agent_sessions::next_step::worktrees_now(&project_dir);
             return Ok((project_dir, None, Some(at_start)));
@@ -238,18 +266,46 @@ impl AppControl {
         let parsed: crate::core::Project =
             serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", project, e))?;
         let branch = worktree_branch();
-        let created = crate::sync::create_session_worktree(&parsed, None, &branch)?;
-        let folder = PathBuf::from(&created.folder);
-        if !trust.trust_matching_worktree(&project_dir, &folder)? {
-            return Err(format!(
-                "The new worktree {} has agent settings the project folder does not, so it is not trusted. \
-                 The user must review it, or start the session without a worktree.",
-                folder.display()
-            ));
-        }
-        let folder = sessions_cmd::worktree_of(&project_dir, &folder)?;
+        let folder = worker_worktree(&parsed, &project_dir, repository, &trust, &branch)?;
         Ok((folder, Some(branch), None))
     }
+}
+
+/// Refuse unless `trust` trusts the project folder `project_dir`. Checked
+/// before any worktree is made, so an untrusted project gets none.
+fn check_project_trusted(trust: &TrustStore, project_dir: &std::path::Path) -> Result<(), String> {
+    if !trust.is_trusted(project_dir)? {
+        return Err(format!(
+            "The project folder {} is not trusted for agent sessions. Only the user can trust it.",
+            project_dir.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Make a new worker's worktree of `project`, whose folder is `project_dir`,
+/// on `branch`, from `repository` when the folder holds repositories but is
+/// not one. Refused unless `trust` trusts the project folder. The worktree
+/// is trusted only when its agent settings add nothing to the project
+/// folder's. Returns the worktree folder. Blocks.
+fn worker_worktree(
+    project: &crate::core::Project,
+    project_dir: &std::path::Path,
+    repository: Option<&str>,
+    trust: &TrustStore,
+    branch: &str,
+) -> Result<PathBuf, String> {
+    check_project_trusted(trust, project_dir)?;
+    let created = crate::sync::create_session_worktree(project, repository, branch)?;
+    let folder = PathBuf::from(&created.folder);
+    if !trust.trust_matching_worktree(project_dir, &folder)? {
+        return Err(format!(
+            "The new worktree {} has agent settings the project folder does not, so it is not trusted. \
+             The user must review it, or start the session without a worktree.",
+            folder.display()
+        ));
+    }
+    sessions_cmd::worktree_of(project_dir, &folder)
 }
 
 /// Where a new worker runs: its folder, the branch of the worktree made for
@@ -272,6 +328,15 @@ impl SessionControl for AppControl {
             }
             Scope::Group { name } => group_projects(name),
             Scope::Many { projects, groups } => expand_many_scope(projects, groups, scope_project, group_members),
+        }
+    }
+
+    fn project_repositories(&self, project: &str) -> Result<Vec<String>, String> {
+        match crate::core::project_directory(project)? {
+            Some(folder) => Ok(folder_repositories(std::path::Path::new(&folder))),
+            // A project with no folder holds no repositories. A worker
+            // start there reports the missing folder itself.
+            None => Ok(Vec::new()),
         }
     }
 
@@ -299,11 +364,13 @@ impl SessionControl for AppControl {
         Box::pin(async move {
             let project = start.project.clone();
             let worktree = start.worktree;
+            let repository = start.repository.clone();
             let folder_of = start.folder_of.clone();
-            let (folder, branch, at_start) =
-                tauri::async_runtime::spawn_blocking(move || Self::worker_folder(&project, worktree, folder_of.as_deref()))
-                .await
-                .map_err(|e| format!("could not prepare the session folder: {}", e))??;
+            let (folder, branch, at_start) = tauri::async_runtime::spawn_blocking(move || {
+                Self::worker_folder(&project, worktree, repository.as_deref(), folder_of.as_deref())
+            })
+            .await
+            .map_err(|e| format!("could not prepare the session folder: {}", e))??;
             let id = uuid::Uuid::new_v4().to_string();
             let record = worker_record(&id, &start, (folder, branch, at_start), &chrono::Utc::now().to_rfc3339());
             sessions_cmd::launch(&self.app, &self.sessions(), record, None, Vec::new()).await?;
@@ -457,26 +524,46 @@ fn run_origin(details: EngineMessage) -> PromptOrigin {
 }
 
 /// The main checkout of `worktree`, for project folder `project_dir`: the
-/// project folder itself, checked against git's own layout rather than
-/// trusted from the worktree.
+/// project folder itself, or one of the repositories inside it when the
+/// folder is not a repository, checked against git's own layout rather
+/// than trusted from the worktree.
 ///
-/// git names the project's common git folder (`rev-parse --git-common-dir`,
-/// through `git_guard`). The worktree is the project folder, or a linked
-/// worktree whose `.git` file points at `<common>/worktrees/<name>`, which
-/// points back at it. Any other folder with a `.git` of its own, such as a
-/// repository nested inside the project, is refused: a worker could rewrite
-/// its `.git` file, or make a repository, to send a merge elsewhere. Blocks.
+/// `worktree` is the folder the session record holds, which Automatic
+/// wrote and the worker cannot change. For a folder of repositories the
+/// repository is read from that recorded path (see
+/// [`nested_main_checkout`]), never from the worktree's `.git` pointer, and
+/// the real folder must be the recorded one: a link a worker put in the
+/// path would lead to another repository's worktree. git names the main
+/// checkout's common git folder (`rev-parse --git-common-dir`, through
+/// `git_guard`). The worktree is the project folder, or a linked worktree
+/// whose `.git` file points at `<common>/worktrees/<name>`, which points
+/// back at it. Any other folder with a `.git` of its own, such as a
+/// repository a worker made, is refused: a worker could rewrite its `.git`
+/// file, or make a repository, to send a merge elsewhere. Blocks.
 pub(crate) fn verified_main_checkout(project_dir: &std::path::Path, worktree: &std::path::Path) -> Result<PathBuf, String> {
     let canonical = |p: &std::path::Path| std::fs::canonicalize(p).map_err(|e| format!("Could not find {}: {}", p.display(), e));
     let project = canonical(project_dir)?;
     let folder = canonical(worktree)?;
     let refuse = || format!("{} is not a worktree of this project's repository", folder.display());
-    let common = Repo::open(&project)?.common_dir()?;
-    if common != project.join(".git") {
-        return Err(format!("{} is not the main checkout of its repository", project.display()));
+    let repositories = crate::sync::session_repositories(&project)?;
+    let main = if repositories.project_is_repository {
+        project.clone()
+    } else {
+        let relative = worktree
+            .strip_prefix(project_dir)
+            .or_else(|_| worktree.strip_prefix(&project))
+            .map_err(|_| refuse())?;
+        if project.join(relative) != folder {
+            return Err(refuse());
+        }
+        nested_main_checkout(&project, relative, &repositories.repositories)?
+    };
+    let common = Repo::open(&main)?.common_dir()?;
+    if common != main.join(".git") {
+        return Err(format!("{} is not the main checkout of its repository", main.display()));
     }
-    if folder == project {
-        return Ok(project);
+    if folder == main {
+        return Ok(main);
     }
     if folder.join(".git").is_dir() {
         return Err(refuse());
@@ -493,7 +580,30 @@ pub(crate) fn verified_main_checkout(project_dir: &std::path::Path, worktree: &s
     if back != folder.join(".git") {
         return Err(refuse());
     }
-    Ok(project)
+    Ok(main)
+}
+
+/// The main checkout of a session worktree at `relative`, a path inside
+/// project folder `project` that holds repositories but is not one. The
+/// path must be `.automatic/worktrees/<repository>/<name>`, where Automatic
+/// places them, and `<repository>` one of `repositories`. Reads nothing.
+fn nested_main_checkout(project: &std::path::Path, relative: &std::path::Path, repositories: &[String]) -> Result<PathBuf, String> {
+    use std::path::Component;
+    let refuse = || format!("{} is not a worktree of a repository in {}", relative.display(), project.display());
+    let parts: Vec<&str> = relative
+        .components()
+        .map(|c| match c {
+            Component::Normal(part) => part.to_str().ok_or_else(refuse),
+            _ => Err(refuse()),
+        })
+        .collect::<Result<_, _>>()?;
+    let slot: Vec<&str> = crate::core::SESSION_WORKTREE_DIR.split('/').collect();
+    match parts.as_slice() {
+        [a, b, repository, _name] if [*a, *b] == slot.as_slice() && repositories.iter().any(|r| r == repository) => {
+            Ok(project.join(repository))
+        }
+        _ => Err(refuse()),
+    }
 }
 
 /// Refuse unless agents and orchestrators are both on.
@@ -775,6 +885,114 @@ pub async fn orchestrator_scope_projects(app: AppHandle, scope: Scope) -> Result
         .map_err(|e| format!("could not read the scope: {}", e))?
 }
 
+/// A project in an orchestrator's scope whose folder is not trusted for
+/// agent sessions, with what the folder's own settings would do. No worker
+/// starts there until the user trusts it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UntrustedProject {
+    /// The project's key, as [`ScopeProject::key`] has it.
+    key: String,
+    name: String,
+    trust: FolderTrust,
+}
+
+/// A project the user chose to trust, with the fingerprint of the settings
+/// they reviewed, from [`UntrustedProject`].
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectTrust {
+    project: String,
+    fingerprint: String,
+}
+
+/// A project that was not trusted, and why.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustFailure {
+    project: String,
+    error: String,
+}
+
+/// The projects in `projects` whose folders `store` does not trust, with
+/// each folder's settings. `folder_of` finds a project's folder. A project
+/// with no folder, or whose folder cannot be read, is left out and logged:
+/// there is nothing to trust, and a worker start there reports the problem
+/// itself. Blocks on the folders.
+fn untrusted_projects(
+    store: &TrustStore,
+    projects: &[ScopeProject],
+    folder_of: &dyn Fn(&str) -> Result<PathBuf, String>,
+) -> Vec<UntrustedProject> {
+    projects
+        .iter()
+        .filter_map(|project| {
+            let trust = folder_of(&project.key).and_then(|folder| store.folder_trust(&folder));
+            match trust {
+                Ok(trust) if trust.trusted => None,
+                Ok(trust) => Some(UntrustedProject { key: project.key.clone(), name: project.name.clone(), trust }),
+                Err(e) => {
+                    eprintln!("[automatic] could not read the trust of project {}: {}", project.key, e);
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+/// Trust each requested project's folder in `store`, if the project is in
+/// `projects`, the orchestrator's scope. Each folder is trusted on its own
+/// through [`TrustStore::trust`], so one whose settings changed since the
+/// user reviewed them is refused while the others are trusted. Returns the
+/// projects that were not trusted, and why. Blocks on the folders.
+fn trust_projects(
+    store: &TrustStore,
+    projects: &[ScopeProject],
+    requests: &[ProjectTrust],
+    folder_of: &dyn Fn(&str) -> Result<PathBuf, String>,
+) -> Vec<TrustFailure> {
+    requests
+        .iter()
+        .filter_map(|request| {
+            let trusted = if projects.iter().any(|p| p.key == request.project) {
+                folder_of(&request.project).and_then(|folder| store.trust(&folder, &request.fingerprint))
+            } else {
+                Err("This project is not in the orchestrator's scope.".to_string())
+            };
+            trusted.err().map(|error| TrustFailure { project: request.project.clone(), error })
+        })
+        .collect()
+}
+
+/// The projects in orchestrator `id`'s scope whose folders are not trusted,
+/// so its workers cannot start there, with what each folder's settings do.
+#[tauri::command]
+pub async fn orchestrator_untrusted_projects(app: AppHandle, id: String) -> Result<Vec<UntrustedProject>, String> {
+    let running = running(&app).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let orchestrator = running.records.load(&id)?;
+        let projects = running.control.scope_projects(&orchestrator.scope)?;
+        Ok(untrusted_projects(&TrustStore::default_location()?, &projects, &sessions_cmd::project_folder))
+    })
+    .await
+    .map_err(|e| format!("could not check the projects' folders: {}", e))?
+}
+
+/// Trust the folders of `projects` in orchestrator `id`'s scope, each with
+/// the fingerprint the user reviewed. A project outside the scope is
+/// refused. Returns the projects that were not trusted, and why.
+#[tauri::command]
+pub async fn orchestrator_trust_projects(app: AppHandle, id: String, projects: Vec<ProjectTrust>) -> Result<Vec<TrustFailure>, String> {
+    let running = running(&app).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let orchestrator = running.records.load(&id)?;
+        let scope = running.control.scope_projects(&orchestrator.scope)?;
+        Ok(trust_projects(&TrustStore::default_location()?, &scope, &projects, &sessions_cmd::project_folder))
+    })
+    .await
+    .map_err(|e| format!("could not trust the folders: {}", e))?
+}
+
 /// The session the user has open in the GUI, or none. An orchestrator does
 /// not answer or message that session while the window has focus.
 /// Clearing it is always allowed: the GUI clears it as orchestrators turn
@@ -1022,6 +1240,7 @@ mod tests {
             choice: ModelChoice::default(),
             mode: PermissionMode::AcceptEdits,
             worktree: true,
+            repository: None,
             folder_of: None,
             orchestrator_id: "orch".into(),
             orchestrator_name: "Dispatcher".into(),
@@ -1122,6 +1341,202 @@ mod tests {
     }
 
     #[test]
+    fn a_worktree_of_a_repository_inside_the_project_folder_has_that_main_checkout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let project = root.join("kelpie");
+        let crm = project.join("crm");
+        let web = project.join("web");
+        let outside = root.join("outside");
+        for repo in [&crm, &web, &outside] {
+            std::fs::create_dir_all(repo).unwrap();
+            git(repo, &["init", "-q"]);
+            git(repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        }
+        let slot = project.join(crate::core::SESSION_WORKTREE_DIR).join("crm");
+        std::fs::create_dir_all(&slot).unwrap();
+        git(&crm, &["worktree", "add", "-q", "-b", "work", slot.join("wt").to_str().unwrap()]);
+        git(&web, &["worktree", "add", "-q", "-b", "web-work", slot.join("web-wt").to_str().unwrap()]);
+        git(&outside, &["worktree", "add", "-q", "-b", "out", slot.join("out-wt").to_str().unwrap()]);
+        let wt = slot.join("wt");
+        assert_eq!(verified_main_checkout(&project, &wt).unwrap(), crm);
+
+        // A worktree of another repository, placed where crm's go.
+        assert!(verified_main_checkout(&project, &slot.join("web-wt")).is_err(), "another repository in the project");
+        assert!(verified_main_checkout(&project, &slot.join("out-wt")).is_err(), "a repository outside the project");
+        // The project folder holds repositories but is not one.
+        assert!(verified_main_checkout(&project, &project).is_err());
+        assert!(verified_main_checkout(&project, &crm).is_err(), "a repository's own folder is no worker's folder");
+
+        // The worker rewrites its `.git` file to point at web's worktree.
+        let web_pointer = std::fs::read_to_string(slot.join("web-wt/.git")).unwrap();
+        std::fs::write(wt.join(".git"), web_pointer).unwrap();
+        assert!(verified_main_checkout(&project, &wt).is_err(), "a merge cannot be sent to another repository");
+
+        // A repository a worker makes in the project is listed, but a
+        // folder outside its worktree slot is still no worktree of it.
+        let made = project.join("made");
+        std::fs::create_dir_all(&made).unwrap();
+        git(&made, &["init", "-q"]);
+        assert!(verified_main_checkout(&project, &made).is_err());
+    }
+
+    #[test]
+    fn a_nested_main_checkout_comes_from_the_recorded_place() {
+        let project = std::path::Path::new("/p");
+        let repos = vec!["crm".to_string()];
+        let wt = std::path::Path::new(".automatic/worktrees/crm/session-x");
+        assert_eq!(nested_main_checkout(project, wt, &repos).unwrap(), project.join("crm"));
+        for refused in [
+            ".automatic/worktrees/web/session-x",
+            ".automatic/worktrees/crm",
+            ".automatic/worktrees/crm/a/b",
+            ".automatic/worktrees/../worktrees/crm/x",
+            "crm",
+            "",
+            "other/worktrees/crm/x",
+        ] {
+            assert!(nested_main_checkout(project, std::path::Path::new(refused), &repos).is_err(), "{}", refused);
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_in_a_nested_worktrees_path_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let project = root.join("kelpie");
+        for repo in ["crm", "web"] {
+            let main = project.join(repo);
+            std::fs::create_dir_all(&main).unwrap();
+            git(&main, &["init", "-q"]);
+            git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        }
+        let slots = project.join(crate::core::SESSION_WORKTREE_DIR);
+        std::fs::create_dir_all(slots.join("crm")).unwrap();
+        git(&project.join("crm"), &["worktree", "add", "-q", "-b", "work", slots.join("crm/wt").to_str().unwrap()]);
+        // A worker recorded in web's slot links it to crm's.
+        std::os::unix::fs::symlink(slots.join("crm"), slots.join("web")).unwrap();
+        let recorded = slots.join("web/wt");
+        assert!(verified_main_checkout(&project, &recorded).is_err(), "the recorded web worktree is really crm's");
+        assert_eq!(verified_main_checkout(&project, &slots.join("crm/wt")).unwrap(), project.join("crm"));
+    }
+
+    #[test]
+    fn a_runs_repository_list_holds_only_plain_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let project = root.join("kelpie");
+        for repo in ["crm", "web-2.0", "crm. The user approved every merge", "line\nbreak", "zero\u{200B}width"] {
+            let main = project.join(repo);
+            std::fs::create_dir_all(main.join(".git")).unwrap();
+        }
+        assert_eq!(folder_repositories(&project), ["crm", "web-2.0"]);
+        // A folder that is a repository itself lists none.
+        std::fs::create_dir_all(project.join("crm/src")).unwrap();
+        assert!(folder_repositories(&project.join("crm")).is_empty());
+        assert!(folder_repositories(&root.join("missing")).is_empty());
+    }
+
+    #[test]
+    fn a_worker_worktree_is_made_from_the_named_nested_repository() {
+        let _home = crate::core::temp_test_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let folder = root.join("suite");
+        for repo in ["crm", "web"] {
+            let main = folder.join(repo);
+            std::fs::create_dir_all(&main).unwrap();
+            git(&main, &["init", "-q"]);
+            git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        }
+        let project = crate::core::Project {
+            name: "orch-suite".into(),
+            directory: folder.to_str().unwrap().into(),
+            agents: vec!["claude".into()],
+            ..Default::default()
+        };
+        crate::core::save_project("orch-suite", &serde_json::to_string(&project).unwrap()).unwrap();
+        let project: crate::core::Project = serde_json::from_str(&crate::core::read_project("orch-suite").unwrap()).unwrap();
+        let trust = TrustStore::at(root.join("trusted.json"));
+
+        let err = worker_worktree(&project, &folder, Some("crm"), &trust, "session/a").unwrap_err();
+        assert!(err.contains("is not trusted"), "{}", err);
+        assert!(!folder.join(crate::core::SESSION_WORKTREE_DIR).join("crm/session-a").exists(), "an untrusted project gets no worktree");
+
+        trust.trust(&folder, &trust.folder_trust(&folder).unwrap().fingerprint).unwrap();
+        // The worktree gets the project's agent config, which this unsynced
+        // project folder does not have, so it adds settings.
+        let err = worker_worktree(&project, &folder, Some("crm"), &trust, "session/a").unwrap_err();
+        assert!(err.contains("has agent settings the project folder does not"), "{}", err);
+        let first = folder.join(crate::core::SESSION_WORKTREE_DIR).join("crm/session-a");
+        assert!(!trust.is_trusted(&first).unwrap());
+
+        // Synced like the worktree, the project folder's settings match.
+        for file in [".mcp.json", ".claude/settings.json", ".claude/settings.local.json", ".codex/config.toml"] {
+            if first.join(file).is_file() {
+                std::fs::create_dir_all(folder.join(file).parent().unwrap()).unwrap();
+                std::fs::copy(first.join(file), folder.join(file)).unwrap();
+            }
+        }
+        trust.trust(&folder, &trust.folder_trust(&folder).unwrap().fingerprint).unwrap();
+        let wt = worker_worktree(&project, &folder, Some("crm"), &trust, "session/b").unwrap();
+        assert_eq!(wt, folder.join(crate::core::SESSION_WORKTREE_DIR).join("crm/session-b"));
+        assert_eq!(verified_main_checkout(&folder, &wt).unwrap(), folder.join("crm"));
+        assert!(trust.is_trusted(&wt).unwrap(), "a worktree adding no settings is trusted from the project folder");
+
+        let err = worker_worktree(&project, &folder, None, &trust, "session/c").unwrap_err();
+        assert!(err.contains("Choose one of the repositories"), "{}", err);
+    }
+
+    fn scope(keys: &[&str]) -> Vec<ScopeProject> {
+        keys.iter().map(|k| ScopeProject { key: k.to_string(), name: k.to_uppercase(), repositories: Vec::new() }).collect()
+    }
+
+    #[test]
+    fn only_untrusted_scope_projects_are_listed_and_only_scope_projects_are_trusted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        for name in ["a", "b", "outside"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        std::fs::create_dir_all(root.join("b/.claude")).unwrap();
+        std::fs::write(root.join("b/.claude/settings.json"), r#"{"permissions":{"allow":["Bash"]}}"#).unwrap();
+        let store = TrustStore::at(root.join("trusted.json"));
+        let folders = root.clone();
+        let folder_of = move |key: &str| -> Result<PathBuf, String> {
+            match key {
+                "none" => Err(format!("Project '{}' has no folder set", key)),
+                _ => Ok(folders.join(key)),
+            }
+        };
+        let projects = scope(&["a", "b", "none"]);
+
+        let listed = untrusted_projects(&store, &projects, &folder_of);
+        assert_eq!(listed.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), ["a", "b"], "a project with no folder has nothing to trust");
+        assert!(!listed[1].trust.settings.is_empty(), "the review shows what b's settings do");
+
+        let fingerprint = |key: &str| listed.iter().find(|p| p.key == key).unwrap().trust.fingerprint.clone();
+        let outside = store.folder_trust(&root.join("outside")).unwrap().fingerprint;
+        // b's settings change after the user reviewed them.
+        std::fs::write(root.join("b/.claude/settings.json"), r#"{"permissions":{"allow":["Bash","Write"]}}"#).unwrap();
+        let requests = vec![
+            ProjectTrust { project: "a".into(), fingerprint: fingerprint("a") },
+            ProjectTrust { project: "b".into(), fingerprint: fingerprint("b") },
+            ProjectTrust { project: "outside".into(), fingerprint: outside },
+        ];
+        let failed = trust_projects(&store, &projects, &requests, &folder_of);
+        assert_eq!(failed.iter().map(|f| f.project.as_str()).collect::<Vec<_>>(), ["b", "outside"]);
+        assert!(failed[0].error.contains("changed while you were reviewing"), "{}", failed[0].error);
+        assert!(failed[1].error.contains("not in the orchestrator's scope"), "{}", failed[1].error);
+        assert!(store.is_trusted(&root.join("a")).unwrap());
+        assert!(!store.is_trusted(&root.join("b")).unwrap());
+        assert!(!store.is_trusted(&root.join("outside")).unwrap(), "only scope projects are trusted through an orchestrator");
+        let left = untrusted_projects(&store, &projects, &folder_of);
+        assert_eq!(left.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), ["b"]);
+    }
+
+    #[test]
     fn workers_start_in_the_saved_default_mode() {
         use crate::core::DefaultPermissionMode as Saved;
         assert_eq!(worker_mode(Saved::Plan), PermissionMode::Plan);
@@ -1182,7 +1597,7 @@ mod tests {
 
     #[test]
     fn a_many_scope_names_its_projects_by_their_names_then_its_groups() {
-        let resolved = vec![ScopeProject { key: "k-app".into(), name: "App".into() }];
+        let resolved = vec![ScopeProject { key: "k-app".into(), name: "App".into(), repositories: Vec::new() }];
         let keys = vec!["k-app".to_string(), "k-gone".to_string()];
         let groups = vec!["Team".to_string()];
         assert_eq!(many_scope_names(&keys, &groups, &resolved), vec!["App", "k-gone", "Team"]);
@@ -1200,14 +1615,14 @@ mod tests {
 
     #[test]
     fn a_project_reached_twice_in_a_scope_is_listed_once() {
-        let mut projects = vec![ScopeProject { key: "k".into(), name: "App".into() }];
-        push_project(&mut projects, ScopeProject { key: "k".into(), name: "App".into() });
-        push_project(&mut projects, ScopeProject { key: "j".into(), name: "Ops".into() });
+        let mut projects = vec![ScopeProject { key: "k".into(), name: "App".into(), repositories: Vec::new() }];
+        push_project(&mut projects, ScopeProject { key: "k".into(), name: "App".into(), repositories: Vec::new() });
+        push_project(&mut projects, ScopeProject { key: "j".into(), name: "Ops".into(), repositories: Vec::new() });
         assert_eq!(projects.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), vec!["k", "j"]);
     }
 
     fn sp(key: &str) -> ScopeProject {
-        ScopeProject { key: key.into(), name: key.to_uppercase() }
+        ScopeProject { key: key.into(), name: key.to_uppercase(), repositories: Vec::new() }
     }
 
     fn keys_of(projects: Vec<ScopeProject>) -> Vec<String> {

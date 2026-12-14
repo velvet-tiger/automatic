@@ -690,7 +690,6 @@ export function TrustReview({
   onTrust: () => void;
   onCancel: () => void;
 }) {
-  const settings = sortTrustSettings(trust.settings);
   return (
     <div className="rounded-lg border border-border-strong/40 bg-bg-input p-4 space-y-3">
       <div className="flex items-center gap-2 text-[13px] font-medium text-text-base">
@@ -702,20 +701,7 @@ export function TrustReview({
         can change it.
       </p>
       <p className="font-mono text-[11px] text-text-muted break-all">{trust.folder}</p>
-
-      {settings.length === 0 ? (
-        <p className="text-[12px] text-text-base">This folder has no agent settings of its own.</p>
-      ) : (
-        <div className="rounded-md border border-border-strong/40 divide-y divide-border-strong/40 max-h-72 overflow-y-auto custom-scrollbar">
-          {settings.map((setting, i) => (
-            <SettingRow key={i} setting={setting} />
-          ))}
-        </div>
-      )}
-
-      {trust.settings.length > 0 && (
-        <p className="text-[11px] text-text-muted">From {settingFiles(trust.settings).join(", ")}.</p>
-      )}
+      <TrustSettingsList trust={trust} />
       <p className="text-[11px] text-text-muted">You are asked once per folder on this computer.</p>
 
       <div className="flex justify-end gap-2">
@@ -736,6 +722,24 @@ export function TrustReview({
         </button>
       </div>
     </div>
+  );
+}
+
+/** What a folder's own agent settings do, riskiest first, and the files they came from. */
+export function TrustSettingsList({ trust }: { trust: FolderTrust }) {
+  const settings = sortTrustSettings(trust.settings);
+  if (settings.length === 0) {
+    return <p className="text-[12px] text-text-base">This folder has no agent settings of its own.</p>;
+  }
+  return (
+    <>
+      <div className="rounded-md border border-border-strong/40 divide-y divide-border-strong/40 max-h-72 overflow-y-auto custom-scrollbar">
+        {settings.map((setting, i) => (
+          <SettingRow key={i} setting={setting} />
+        ))}
+      </div>
+      <p className="text-[11px] text-text-muted">From {settingFiles(trust.settings).join(", ")}.</p>
+    </>
   );
 }
 

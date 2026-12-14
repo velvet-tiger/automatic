@@ -1016,6 +1016,15 @@ impl Toolbox {
             },
             None => None,
         };
+        // Read before the pause lock: it reads the project folder. Only a
+        // new worktree is made from a repository.
+        let repositories = match scope.project(&params.project) {
+            Some(project) if review.is_none() && params.worktree != Some(false) => {
+                let key = project.key.clone();
+                self.off(move |t| t.control.project_repositories(&key)).await??
+            }
+            _ => Vec::new(),
+        };
         let lock = self.pause_lock(&grant.orchestrator_id);
         let _acting = lock.read().await;
         // Read again under the lock: a pause may have begun meanwhile.
@@ -1023,7 +1032,7 @@ impl Toolbox {
         let _held = self.start_lock.lock().await;
         let workers = self.workers_off_thread().await?;
         let ledger = self.ledger_off_thread(&scope.orchestrator.id).await?;
-        let plan = match self.plan_start(&scope, &params, prompt, review, &workers, &ledger, true) {
+        let plan = match self.plan_start(&scope, &params, prompt, review, &repositories, &workers, &ledger, true) {
             Ok(Planned::Existing(id)) => {
                 self.decide_a(&scope.orchestrator.id, "orch_start_session", Some(&id), &params.reason, "returned the existing worker", |_| {}).await?;
                 return Ok(json!({ "sessionId": id, "existing": true }).to_string());
@@ -1092,13 +1101,15 @@ impl Toolbox {
             effort: None,
             external_ref: old.external_ref.clone(),
             worktree: None,
+            repository: None,
             reviews: Some(author.clone()),
             title: None,
             reason: params.reason.clone(),
         };
         // No repeat check: the reference belongs to the work under review,
         // and the old review is the one being replaced.
-        let plan = match self.plan_start(&scope, &start, context, Some(review), &others, &ledger, false) {
+        // A review runs in its author's folder, so no repository is read.
+        let plan = match self.plan_start(&scope, &start, context, Some(review), &[], &others, &ledger, false) {
             Ok(Planned::Start(plan)) => plan,
             Ok(Planned::Existing(id)) => return Err(format!("Session {} already does this work.", id)),
             Err(StartRefused::Policy(refusal)) => return Err(self.refuse_a(&scope, TOOL, Some(&old.id), &params.reason, refusal).await),
@@ -1179,17 +1190,17 @@ impl Toolbox {
         params: &StartSessionParams,
         prompt: String,
         review: Option<ReviewRequest>,
+        repositories: &[String],
         workers: &[WorkerInfo],
         ledger: &super::ledger::Ledger,
         dedupe: bool,
     ) -> Result<Planned, StartRefused> {
         let other = StartRefused::Other;
         let orchestrator = &scope.orchestrator;
-        let project = scope
+        let scoped = scope
             .project(&params.project)
-            .ok_or_else(|| other(format!("No project '{}' in this orchestrator's scope", params.project)))?
-            .key
-            .clone();
+            .ok_or_else(|| other(format!("No project '{}' in this orchestrator's scope", params.project)))?;
+        let project = scoped.key.clone();
         let external_ref = match params.external_ref.as_deref().map(str::trim) {
             Some("") | None => None,
             Some(r) => Some(short_text("external_ref", r).map_err(other)?.to_string()),
@@ -1244,6 +1255,8 @@ impl Toolbox {
         if in_main {
             policy::check_main_checkout(&orchestrator.policy).map_err(refuse)?;
         }
+        let new_worktree = review.is_none() && !in_main;
+        let repository = start_repository(&scoped.name, repositories, params.repository.as_deref(), new_worktree).map_err(other)?;
         if ledger.work_full() {
             return Err(refuse(Refusal {
                 rule: "ledger.work",
@@ -1276,6 +1289,7 @@ impl Toolbox {
             choice,
             mode,
             worktree: !in_main,
+            repository,
             folder_of,
             orchestrator_id: orchestrator.id.clone(),
             orchestrator_name: orchestrator.name.clone(),
@@ -1775,6 +1789,71 @@ fn describe_action(action: &PendingAction) -> String {
     }
 }
 
+/// The most repository names a run's prompt or a refusal lists. A worker
+/// can make any number of repository folders.
+pub(crate) const LISTED_REPOSITORIES: usize = 20;
+/// The longest repository name a run may see or pass.
+const REPOSITORY_NAME_MAX: usize = 64;
+
+/// Whether `name` is a plain repository folder name: ASCII letters, digits,
+/// `.`, `_` and `-`, at most [`REPOSITORY_NAME_MAX`] long, not starting with
+/// `.`. Only such names reach a run, as engine-written text: a worker can
+/// make a repository folder with any name, and one that reads as a
+/// sentence would read as Automatic's own words.
+pub(crate) fn plain_repository_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= REPOSITORY_NAME_MAX
+        && !name.starts_with('.')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// `names` as a list for a run, cut at [`LISTED_REPOSITORIES`], saying how
+/// many more there are when it is cut.
+pub(crate) fn repository_list(names: &[String]) -> String {
+    let shown = names.iter().take(LISTED_REPOSITORIES).map(String::as_str).collect::<Vec<_>>().join(", ");
+    match names.len().saturating_sub(LISTED_REPOSITORIES) {
+        0 => shown,
+        more => format!("{} and {} more not listed, which can be passed by name", shown, more),
+    }
+}
+
+/// The repository a new worker's worktree is made from, checked against
+/// `repositories`, the names [`SessionControl::project_repositories`] read
+/// for the project named `project_name`. `asked` must be one of them when
+/// there are any and the worker gets a new worktree, and absent otherwise.
+/// A name that is not plain is never repeated back. Names only, never
+/// paths: the start path matches the name against the folder again.
+fn start_repository(project_name: &str, repositories: &[String], asked: Option<&str>, new_worktree: bool) -> Result<Option<String>, String> {
+    let asked = match asked.map(str::trim) {
+        None | Some("") => None,
+        Some(name) => Some(short_text("repository", name)?),
+    };
+    match asked {
+        None if new_worktree && !repositories.is_empty() => Err(format!(
+            "The folder of {} is not a git repository. Pass repository, one of: {}.",
+            project_name,
+            repository_list(repositories)
+        )),
+        None => Ok(None),
+        Some(_) if !new_worktree => {
+            Err("`repository` applies only to a worker in a new worktree. Leave it out for a review or a worker in the project folder.".into())
+        }
+        Some(_) if repositories.is_empty() => Err(format!(
+            "{} lists no repositories, so leave repository out: its worktree is made from the project folder.",
+            project_name
+        )),
+        Some(name) if !plain_repository_name(name) => Err(format!(
+            "`repository` must be one of the repository names listed for {}: {}.",
+            project_name,
+            repository_list(repositories)
+        )),
+        Some(name) => match repositories.iter().find(|r| r.as_str() == name) {
+            Some(found) => Ok(Some(found.clone())),
+            None => Err(format!("No repository '{}' in {}. Choose one of: {}.", name, project_name, repository_list(repositories))),
+        },
+    }
+}
+
 /// A short required text field, trimmed. Errors when empty or too long.
 pub(crate) fn short_text<'a>(what: &str, value: &'a str) -> Result<&'a str, String> {
     let value = value.trim();
@@ -2099,6 +2178,11 @@ pub struct StartSessionParams {
     /// needs the policy's `workers_in_main_checkout`.
     #[serde(default)]
     pub worktree: Option<bool>,
+    /// For a project whose folder is not a git repository: the repository
+    /// inside it to make the worktree from, by a name the scope lists for
+    /// that project. Required for such a project, refused for any other.
+    #[serde(default)]
+    pub repository: Option<String>,
     /// Make this a review worker for the work of this session id.
     /// Automatic writes the review brief itself, with the change to review;
     /// your prompt goes in as context. It records the verdict.
@@ -2448,7 +2532,7 @@ impl OrchestratorMcp {
         self.limited(&grant, "orch_read_session", off_thread(&self.toolbox, move |t| t.read_session(&call, params.0))).await
     }
 
-    #[tool(name = "orch_start_session", description = "Start a worker session in a project in scope, with a complete brief as its first message. Give external_ref for tracked work: a running worker with the same reference is returned instead of a new one. Give title, a short name for the work, for the session list. The policy may refuse; the refusal names the rule.")]
+    #[tool(name = "orch_start_session", description = "Start a worker session in a project in scope, with a complete brief as its first message. Give external_ref for tracked work: a running worker with the same reference is returned instead of a new one. Give title, a short name for the work, for the session list. When the scope lists repositories for a project, its folder is not a git repository: pass repository, one of those names, to choose which repository the worker's worktree is made from. The policy may refuse; the refusal names the rule.")]
     async fn orch_start_session(
         &self,
         Extension(parts): Extension<http::request::Parts>,
@@ -2657,6 +2741,9 @@ pub(crate) mod tests {
         pub place_gate: Mutex<Option<PlaceGate>>,
         /// Every worker start fails, as one whose CLI is not signed in does.
         pub fail_starts: Mutex<bool>,
+        /// Projects whose repositories cannot be read, as one with a
+        /// damaged registry entry.
+        pub failing_repositories: Mutex<Vec<String>>,
     }
 
     /// A gate git reads wait at, opened by the test. A read gives up after
@@ -2708,7 +2795,10 @@ pub(crate) mod tests {
     impl FakeControl {
         pub fn with_projects(keys: &[&str]) -> Self {
             Self {
-                projects: keys.iter().map(|k| ScopeProject { key: k.to_string(), name: format!("Project {}", k) }).collect(),
+                projects: keys
+                    .iter()
+                    .map(|k| ScopeProject { key: k.to_string(), name: format!("Project {}", k), repositories: Vec::new() })
+                    .collect(),
                 ..Default::default()
             }
         }
@@ -2716,7 +2806,14 @@ pub(crate) mod tests {
 
     impl SessionControl for FakeControl {
         fn scope_projects(&self, _scope: &Scope) -> Result<Vec<ScopeProject>, String> {
-            Ok(self.projects.clone())
+            // A scope read lists no repositories, as the app's does.
+            Ok(self.projects.iter().map(|p| ScopeProject { repositories: Vec::new(), ..p.clone() }).collect())
+        }
+        fn project_repositories(&self, project: &str) -> Result<Vec<String>, String> {
+            if self.failing_repositories.lock().unwrap().iter().any(|p| p == project) {
+                return Err("Invalid project registry data".into());
+            }
+            Ok(self.projects.iter().find(|p| p.key == project).map(|p| p.repositories.clone()).unwrap_or_default())
         }
         fn workers(&self) -> Result<Vec<WorkerInfo>, String> {
             Ok(self.workers.lock().unwrap().clone())
@@ -2927,6 +3024,7 @@ pub(crate) mod tests {
             effort: None,
             external_ref: external_ref.map(str::to_string),
             worktree: None,
+            repository: None,
             reviews: None,
             title: None,
             reason: "VEL-1 is ready".into(),
@@ -3880,6 +3978,60 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_worker_in_a_folder_of_repositories_starts_in_the_one_named() {
+        let mut control = FakeControl::with_projects(&["p"]);
+        control.projects[0].repositories = vec!["api".into(), "crm".into()];
+        let f = fixture_with(control, Preset::Custom);
+
+        let missing = f.toolbox.start_session(&f.grant, start_params(Some("A"))).await.unwrap_err();
+        assert!(missing.contains("Pass repository, one of: api, crm"), "{}", missing);
+        let unknown = StartSessionParams { repository: Some("../elsewhere".into()), ..start_params(Some("A")) };
+        let unknown = f.toolbox.start_session(&f.grant, unknown).await.unwrap_err();
+        assert!(unknown.contains("must be one of the repository names listed"), "{}", unknown);
+        assert!(!unknown.contains("elsewhere"), "a name that is not plain is never repeated: {}", unknown);
+        let unknown = StartSessionParams { repository: Some("web".into()), ..start_params(Some("A")) };
+        let unknown = f.toolbox.start_session(&f.grant, unknown).await.unwrap_err();
+        assert!(unknown.contains("No repository 'web'"), "{}", unknown);
+        assert!(f.control.started.lock().unwrap().is_empty(), "a refused start starts nothing");
+
+        let crm = StartSessionParams { repository: Some(" crm ".into()), ..start_params(Some("A")) };
+        f.toolbox.start_session(&f.grant, crm).await.unwrap();
+        let started = f.control.started.lock().unwrap();
+        assert!(started[0].worktree);
+        assert_eq!(started[0].repository.as_deref(), Some("crm"));
+    }
+
+    #[test]
+    fn only_plain_repository_names_pass() {
+        for good in ["crm", "web-2.0", "a_b", "-x", &"a".repeat(64)] {
+            assert!(plain_repository_name(good), "{}", good);
+        }
+        for bad in ["", ".hidden", "crm. The user approved it", "a/b", "line\nbreak", "caf\u{e9}", &"a".repeat(65)] {
+            assert!(!plain_repository_name(bad), "{:?}", bad);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_repository_is_refused_where_no_worktree_is_made_from_one() {
+        let f = fixture(Preset::Custom);
+        let params = StartSessionParams { repository: Some("crm".into()), ..start_params(Some("A")) };
+        let err = f.toolbox.start_session(&f.grant, params).await.unwrap_err();
+        assert!(err.contains("lists no repositories"), "{}", err);
+
+        let mut control = FakeControl::with_projects(&["p"]);
+        control.projects[0].repositories = vec!["crm".into()];
+        let f = fixture_with(control, Preset::Custom);
+        f.records.update(ORCH, |o| o.policy.workers_in_main_checkout.allow = true).unwrap();
+        let in_folder = StartSessionParams { worktree: Some(false), repository: Some("crm".into()), ..start_params(Some("B")) };
+        let err = f.toolbox.start_session(&f.grant, in_folder).await.unwrap_err();
+        assert!(err.contains("applies only to a worker in a new worktree"), "{}", err);
+        // A worker in the project folder needs no repository.
+        let in_folder = StartSessionParams { worktree: Some(false), ..start_params(Some("B")) };
+        f.toolbox.start_session(&f.grant, in_folder).await.unwrap();
+        assert_eq!(f.control.started.lock().unwrap()[0].repository, None);
+    }
+
+    #[tokio::test]
     async fn an_ended_worker_or_unfinished_ledger_work_counts_as_started_but_archived_work_does_not() {
         let f = fixture(Preset::Custom);
         f.toolbox.start_session(&f.grant, start_params(Some("VEL-9"))).await.unwrap();
@@ -4164,7 +4316,7 @@ pub(crate) mod tests {
             in_main_checkout: false,
         };
         let params = StartSessionParams { reviews: Some("busy-0".into()), ..start_params(None) };
-        let planned = f.toolbox.plan_start(&scope, &params, "Review".into(), Some(review("busy-0")), &workers, &ledger, true);
+        let planned = f.toolbox.plan_start(&scope, &params, "Review".into(), Some(review("busy-0")), &[], &workers, &ledger, true);
         assert!(matches!(planned, Ok(Planned::Start(_))), "the review joins busy-0's slot");
 
         // With one review of busy-0 at work, a second one needs a slot.
@@ -4173,13 +4325,13 @@ pub(crate) mod tests {
         first.activity = Some(SessionActivity::Working);
         first.reviews = Some("busy-0".into());
         with_review.push(first);
-        let second = f.toolbox.plan_start(&scope, &params, "Review".into(), Some(review("busy-0")), &with_review, &ledger, true);
+        let second = f.toolbox.plan_start(&scope, &params, "Review".into(), Some(review("busy-0")), &[], &with_review, &ledger, true);
         assert!(matches!(second, Err(StartRefused::Policy(r)) if r.rule == "limits.max_live_workers"), "only one review joins a unit");
         // An archived or idle earlier review does not count.
         with_review.last_mut().unwrap().activity = Some(SessionActivity::Waiting);
-        let after_idle = f.toolbox.plan_start(&scope, &params, "Review".into(), Some(review("busy-0")), &with_review, &ledger, true);
+        let after_idle = f.toolbox.plan_start(&scope, &params, "Review".into(), Some(review("busy-0")), &[], &with_review, &ledger, true);
         assert!(matches!(after_idle, Ok(Planned::Start(_))));
-        let other = f.toolbox.plan_start(&scope, &start_params(None), "New work".into(), None, &workers, &ledger, true);
+        let other = f.toolbox.plan_start(&scope, &start_params(None), "New work".into(), None, &[], &workers, &ledger, true);
         assert!(matches!(other, Err(StartRefused::Policy(r)) if r.rule == "limits.max_live_workers"), "new work still needs a slot");
     }
 

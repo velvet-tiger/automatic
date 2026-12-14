@@ -6,7 +6,7 @@
  * automatic-meta/general/plans/orchestrators/plan.md.
  */
 import { invoke } from "@tauri-apps/api/core";
-import type { AgentId, PermissionMode, SessionSummary } from "./agentSessions";
+import type { AgentId, FolderTrust, PermissionMode, SessionSummary } from "./agentSessions";
 
 /** The window event sent when an orchestrator's state changes. Its payload is the orchestrator id. */
 export const ORCHESTRATOR_CHANGED_EVENT = "orchestrator-changed";
@@ -412,9 +412,52 @@ export function plainText(text: string): string {
 export interface ScopeProject {
   key: string;
   name: string;
+  /** When the project folder is not a git repository: the repositories inside it. Missing otherwise. */
+  repositories?: string[];
 }
 
 /** The projects in `scope`, for the per-project check commands. */
 export async function scopeProjects(scope: OrchestratorScope): Promise<ScopeProject[]> {
   return (await invoke<ScopeProject[] | undefined>("orchestrator_scope_projects", { scope })) ?? [];
+}
+
+/** A project in an orchestrator's scope whose folder is not trusted, so no worker starts there. */
+export interface UntrustedProject {
+  key: string;
+  name: string;
+  trust: FolderTrust;
+}
+
+/** A project that was not trusted, and why. */
+export interface TrustFailure {
+  project: string;
+  error: string;
+}
+
+/** The projects in orchestrator `id`'s scope whose folders are not trusted, with what each folder's settings do. */
+export async function untrustedProjects(id: string): Promise<UntrustedProject[]> {
+  return (await invoke<UntrustedProject[] | undefined>("orchestrator_untrusted_projects", { id })) ?? [];
+}
+
+/**
+ * Trust the folders of `projects`, each with the fingerprint the user
+ * reviewed. Only projects in orchestrator `id`'s scope are trusted. Returns
+ * the ones that were not, and why.
+ */
+export async function trustScopeProjects(id: string, projects: UntrustedProject[]): Promise<TrustFailure[]> {
+  const requests = projects.map((p) => ({ project: p.key, fingerprint: p.trust.fingerprint }));
+  return (await invoke<TrustFailure[] | undefined>("orchestrator_trust_projects", { id, projects: requests })) ?? [];
+}
+
+/** The notice for untrusted projects in scope, such as "Workers cannot start in 2 projects until you trust their folders." */
+export function untrustedNotice(count: number): string {
+  return count === 1
+    ? "Workers cannot start in 1 project until you trust its folder."
+    : `Workers cannot start in ${count} projects until you trust their folders.`;
+}
+
+/** The trust button's label: "Trust all" when every listed project is chosen, else how many. */
+export function trustButtonLabel(chosen: number, listed: number): string {
+  if (chosen === listed) return "Trust all";
+  return chosen === 1 ? "Trust 1 project" : `Trust ${chosen} projects`;
 }
