@@ -1370,21 +1370,37 @@ fn has_unpushed_submodule(git: &WorktreeGit) -> Result<bool, String> {
 /// Whether a submodule repository in the `modules` folder of a git folder,
 /// at any depth, has a commit that no remote-tracking ref holds. A
 /// submodule's name can hold `/`, so a folder that is not a repository is
-/// searched below. Links are not followed. No such folder is fine.
+/// searched below. No such folder is fine.
+///
+/// Links are never followed, so a link cannot make the walk loop. A link
+/// where a folder should be, or a tree deeper than [`MAX_WALK_DEPTH`],
+/// counts as unpushed: the worktree is kept rather than removed on a guess.
 fn has_unpushed_module(install: &GitInstall, modules: &Path) -> Result<bool, String> {
-    let entries = match fs::read_dir(modules) {
-        Ok(entries) => entries,
+    has_unpushed_module_at(install, modules, 0)
+}
+
+fn has_unpushed_module_at(install: &GitInstall, modules: &Path, depth: usize) -> Result<bool, String> {
+    match fs::symlink_metadata(modules) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(format!("Cannot list {}: {}", modules.display(), e)),
-    };
+        Err(e) => return Err(format!("Cannot read {}: {}", modules.display(), e)),
+        Ok(meta) if !meta.file_type().is_dir() => return Ok(true),
+        Ok(_) if depth > MAX_WALK_DEPTH => return Ok(true),
+        Ok(_) => {}
+    }
+    let entries = fs::read_dir(modules).map_err(|e| format!("Cannot list {}: {}", modules.display(), e))?;
     for entry in entries {
         let path = entry.map_err(|e| format!("Cannot list {}: {}", modules.display(), e))?.path();
-        if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_dir()) {
+        let meta = fs::symlink_metadata(&path).map_err(|e| format!("Cannot read {}: {}", path.display(), e))?;
+        if meta.file_type().is_symlink() {
+            return Ok(true);
+        }
+        if !meta.file_type().is_dir() {
             continue;
         }
-        let is_repository = path.join("HEAD").is_file() && path.join("objects").is_dir();
-        if !is_repository {
-            if has_unpushed_module(install, &path)? {
+        let is_file = |name: &str| fs::symlink_metadata(path.join(name)).is_ok_and(|m| m.file_type().is_file());
+        let is_dir = |name: &str| fs::symlink_metadata(path.join(name)).is_ok_and(|m| m.file_type().is_dir());
+        if !(is_file("HEAD") && is_dir("objects")) {
+            if has_unpushed_module_at(install, &path, depth + 1)? {
                 return Ok(true);
             }
             continue;
@@ -1396,7 +1412,7 @@ fn has_unpushed_module(install: &GitInstall, modules: &Path) -> Result<bool, Str
                 .args(["rev-list", "--max-count=1", "--all", "--not", "--remotes"]),
             "check a submodule for commits that are not pushed",
         )?;
-        if !unpushed.stdout.is_empty() || has_unpushed_module(install, &path.join("modules"))? {
+        if !unpushed.stdout.is_empty() || has_unpushed_module_at(install, &path.join("modules"), depth + 1)? {
             return Ok(true);
         }
     }
@@ -1584,30 +1600,45 @@ fn worktree_git_dir(folder: &Path) -> Option<PathBuf> {
     fs::canonicalize(folder.join(target)).ok()
 }
 
-/// Record `written` (paths the sync reported) as the files Automatic's sync
-/// manages in the linked worktree `folder`, relative to it, so a later
-/// dirty check can tell Automatic's files from the user's. Replaces the
-/// earlier record, so a file sync no longer writes counts as the user's
-/// again. A reported folder (a skill) is recorded as the files in it now,
-/// so a file added to it later is the user's.
+/// Record the files Automatic's sync manages in the linked worktree
+/// `folder`, relative to it, so a later dirty check can tell Automatic's
+/// files from the user's: `written` (paths this sync reported) plus every
+/// earlier entry still on disk. Writers report a file only when they change
+/// it, so a file this sync left as it was is still Automatic's. A file sync
+/// deleted drops out, so if the user makes it again it is theirs. A
+/// reported folder (a skill) is recorded as the files in it now, so a file
+/// added to it later is the user's.
 fn record_written(folder: &Path, written: &[String]) -> Result<(), String> {
     let dir = worktree_git_dir(folder).ok_or_else(|| format!("{} has no git folder of its own", folder.display()))?;
     let mut files = Vec::new();
     for path in written {
         let path = Path::new(path);
         let path = if path.is_absolute() { path.to_path_buf() } else { folder.join(path) };
-        files_at(&path, &mut files)?;
+        files_at(&path, &mut files, 0)?;
     }
-    let lines: BTreeSet<String> =
+    let mut lines: BTreeSet<String> =
         files.iter().filter_map(|path| core::git_activity::relative_slash_path(folder, path)).collect();
+    lines.extend(
+        recorded_written(folder)
+            .into_iter()
+            .filter(|rel| fs::symlink_metadata(folder.join(rel)).is_ok()),
+    );
     let file = dir.join(REVIEW_WRITTEN_FILE);
     write_git_dir_file(&file, &lines.into_iter().collect::<Vec<_>>().join("\n"))
 }
 
+/// How deep [`files_at`] and [`has_unpushed_module`] look below where they
+/// start. Deeper than any real skill folder or submodule nesting.
+const MAX_WALK_DEPTH: usize = 32;
+
 /// Add `path` to `files` when it is a file or a link, or every file and
 /// link below it when it is a folder. Links are not followed. A path that
-/// is gone adds nothing.
-fn files_at(path: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+/// is gone adds nothing. `depth` is how far below the first `path` this
+/// is; past [`MAX_WALK_DEPTH`] it fails, so nothing is recorded on a guess.
+fn files_at(path: &Path, files: &mut Vec<PathBuf>, depth: usize) -> Result<(), String> {
+    if depth > MAX_WALK_DEPTH {
+        return Err(format!("{} is nested too deep to record", path.display()));
+    }
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
@@ -1620,7 +1651,7 @@ fn files_at(path: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
     let entries = fs::read_dir(path).map_err(|e| format!("Cannot list {}: {}", path.display(), e))?;
     for entry in entries {
         let entry = entry.map_err(|e| format!("Cannot list {}: {}", path.display(), e))?;
-        files_at(&entry.path(), files)?;
+        files_at(&entry.path(), files, depth + 1)?;
     }
     Ok(())
 }
@@ -4885,6 +4916,74 @@ mod tests {
         assert!(folder.join("CLAUDE.md").is_file());
         let listed = Command::new("git").args(["worktree", "list", "--porcelain"]).current_dir(&f.main).output().unwrap();
         assert!(String::from_utf8_lossy(&listed.stdout).contains("branch refs/heads/feature"), "another record was pruned");
+    }
+
+    /// A session worktree of project `name` whose library rule `house-style`
+    /// sync writes as a file of its own, synced twice more with nothing
+    /// changed, as a project sync does to live worktrees.
+    fn resynced_rule_worktree(name: &str, manage_gitignore: bool) -> (Fixture, Project, PathBuf) {
+        core::save_rule("house-style", "House style", "Use tabs.\n").expect("save rule");
+        let f = fixture_with(name, &[], |p| {
+            p.manage_gitignore = manage_gitignore;
+            p.rules_folder = Some(true);
+            p.file_rules.insert("CLAUDE.md".into(), vec!["house-style".into()]);
+        });
+        let project = load_project(name);
+        let folder = PathBuf::from(create_session_worktree(&project, None, "session/x").expect("create").folder);
+        let first = recorded_written(&folder);
+        assert!(first.iter().any(|path| path.contains("house-style")), "no rule file was written: {first:?}");
+        for _ in 0..2 {
+            sync_linked_worktree(&folder).expect("sync again");
+        }
+        assert_eq!(recorded_written(&folder), first, "a file sync still manages fell out of the record");
+        (f, project, folder)
+    }
+
+    #[test]
+    fn a_worktree_synced_again_with_nothing_changed_is_still_removed() {
+        let _home = core::temp_test_home();
+        for (name, manage_gitignore) in [("wt-resync-ignored", true), ("wt-resync-untracked", false)] {
+            let (_f, project, folder) = resynced_rule_worktree(name, manage_gitignore);
+
+            let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+
+            assert_eq!(removal.worktree, WorktreeRemoval::Removed, "{name}: {:?}", removal.problem);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_looping_link_in_the_modules_folder_keeps_the_worktree() {
+        let _home = core::temp_test_home();
+        let (_f, project, folder) = removal_fixture("wt-remove-module-loop");
+        let modules = worktree_git_dir(&folder).unwrap().join("modules");
+        fs::create_dir_all(modules.join("x")).unwrap();
+        std::os::unix::fs::symlink("..", modules.join("x/modules")).unwrap();
+
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+
+        assert_eq!(removal.worktree, WorktreeRemoval::KeptUnpushedSubmodule, "{:?}", removal.problem);
+        assert!(folder.is_dir());
+
+        // A link in place of the whole modules folder counts too.
+        fs::remove_dir_all(&modules).unwrap();
+        std::os::unix::fs::symlink(".", &modules).unwrap();
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        assert_eq!(removal.worktree, WorktreeRemoval::KeptUnpushedSubmodule, "{:?}", removal.problem);
+    }
+
+    #[test]
+    fn a_module_tree_past_the_depth_limit_keeps_the_worktree() {
+        let _home = core::temp_test_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut deep = tmp.path().join("modules");
+        for _ in 0..=MAX_WALK_DEPTH + 1 {
+            deep = deep.join("n");
+        }
+        fs::create_dir_all(&deep).unwrap();
+        let install = git_guard::git_install().expect("git");
+        assert_eq!(has_unpushed_module(install, &tmp.path().join("modules")), Ok(true));
+        assert_eq!(has_unpushed_module(install, &tmp.path().join("missing")), Ok(false));
     }
 }
 
