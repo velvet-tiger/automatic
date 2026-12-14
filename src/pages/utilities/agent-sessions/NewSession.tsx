@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { AlertCircle, Copy, Folder, GitBranch, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { AlertCircle, Copy, Folder, FolderGit2, GitBranch, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
 import {
   canStartWith,
   checkAttachments,
@@ -60,9 +60,6 @@ const WHERE_OPTIONS: { value: Where; label: string }[] = [
   { value: "worktree", label: "New worktree" },
 ];
 
-/** The short text the context line shows for each place. */
-const WHERE_SHORT: Record<Where, string> = { project: "Local", worktree: "Worktree" };
-
 const NO_CHOICE: ModelChoice = { model: null, effort: null };
 
 export interface ProjectOption {
@@ -76,7 +73,10 @@ export interface ProjectOption {
 }
 
 /**
- * A new chat: an empty pane with the message box at the bottom. The first
+ * A new chat: a heading that names the project, with the message box below
+ * it in the middle of the pane. The project name in the heading picks the
+ * project. Below the box, one row holds where the session runs (and the
+ * worktree's branch) and the permission mode. The first
  * message starts a session in the chosen project with the chosen agent,
  * then sends the message. The first session in a folder asks the user to
  * trust it first, and keeps the message until they do. Files dropped here
@@ -463,11 +463,32 @@ export default function NewSession({
   const projectName = projects.find((p) => p.key === chosenProject)?.name ?? chosenProject;
 
   return (
-    <div ref={dropZone} className="relative flex-1 flex flex-col min-w-0">
+    <div ref={dropZone} className="relative flex-1 flex flex-col min-w-0 min-h-0">
       <DropOverlay active={dragOver} />
-      <div className="flex-1" />
-      <div className="px-6 pb-5 shrink-0">
-        <div className="max-w-[760px] mx-auto space-y-3">
+      <div className="flex-1 flex flex-col overflow-y-auto custom-scrollbar px-6 py-8">
+        {/* my-auto centres the content, and lets it scroll when a trust review makes it tall. */}
+        <div className="w-full max-w-[760px] mx-auto my-auto space-y-4">
+          <h1 className="flex flex-wrap items-center justify-center gap-x-1.5 px-2 pb-4 text-center text-[28px] leading-tight font-semibold tracking-tight text-text-base">
+            {projects.length === 0 ? (
+              "Add a project with a folder to start a session"
+            ) : (
+              <>
+                <span>What should we build in</span>
+                <span className="flex min-w-0 items-center">
+                  <FooterSelect
+                    label="Project"
+                    size="heading"
+                    value={chosenProject}
+                    options={projects.map((p) => ({ value: p.key, label: p.name }))}
+                    onChange={chooseProject}
+                    disabled={locked}
+                  />
+                  <span>?</span>
+                </span>
+              </>
+            )}
+          </h1>
+
           {setup?.message && (
             <SetupNotice setup={setup} checking={checking} onRecheck={() => void recheck()} />
           )}
@@ -481,109 +502,25 @@ export default function NewSession({
             />
           )}
 
-          {error && (
-            <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
-              <AlertCircle size={14} className="mt-0.5 shrink-0" />
-              <span className="break-words">{error}</span>
-            </div>
-          )}
+          {error && <Problem tone="danger">{error}</Problem>}
 
-          <div className="flex items-center gap-1 min-w-0 text-[12px] text-text-muted">
-            {projects.length === 0 ? (
-              <span className="px-1.5 py-1">No projects with a folder</span>
-            ) : (
-              <FooterSelect
-                label="Project"
-                icon={<Folder size={13} className="shrink-0" />}
-                value={chosenProject}
-                options={projects.map((p) => ({ value: p.key, label: p.name }))}
-                onChange={chooseProject}
-                disabled={locked}
-              />
-            )}
-            <FooterSelect
-              label="Where"
-              icon={<GitBranch size={13} className="shrink-0" />}
-              value={where}
-              display={WHERE_SHORT[where]}
-              options={WHERE_OPTIONS}
-              onChange={chooseWhere}
-              disabled={locked}
-              className="shrink-0"
-            />
-          </div>
-
-          {inWorktree && repositoriesError[chosenProject] && (
-            <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
-              <AlertCircle size={14} className="mt-0.5 shrink-0" />
-              <span className="break-words">
-                Could not check the project folder for git repositories: {repositoriesError[chosenProject]}
-              </span>
-            </div>
-          )}
-
-          {inWorktree && repositoryChoices !== null && repositoryChoices.length === 0 && (
-            <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-warning">
-              <AlertCircle size={14} className="mt-0.5 shrink-0" />
-              <span>
-                This project folder is not a git repository and has none inside it, so a session cannot run in a
-                worktree. Choose Project folder instead.
-              </span>
-            </div>
-          )}
-
-          {inWorktree && repositoryChoices !== null && chosenRepository !== null && (
-            <div className="flex items-center gap-2 rounded-md border border-border-strong/40 bg-bg-input px-3 py-1 text-[12px]">
-              <span className="text-text-muted shrink-0">Repository</span>
-              <FooterSelect
-                label="Repository"
-                icon={<Folder size={13} className="shrink-0" />}
-                value={chosenRepository}
-                options={repositoryChoices.map((r) => ({ value: r, label: r }))}
-                onChange={chooseRepository}
-                disabled={locked}
-              />
-            </div>
-          )}
-
-          {inWorktree && (
-            <label className="flex items-center gap-2 rounded-md border border-border-strong/40 bg-bg-input px-3 py-2 text-[12px]">
-              <GitBranch size={13} className="shrink-0 text-text-muted" />
-              <span className="text-text-muted shrink-0">New branch</span>
-              <input
-                value={branch}
-                onChange={(e) => chooseBranch(e.target.value)}
-                disabled={locked}
-                spellCheck={false}
-                aria-label="New branch"
-                className="flex-1 min-w-0 bg-transparent font-mono text-[12px] text-text-base outline-none disabled:opacity-60"
-              />
-              {worktree && (
-                <span className="truncate text-[11px] text-text-muted" title={worktree.folder}>
-                  Created
-                </span>
-              )}
-            </label>
-          )}
-
-          <Composer
-            value={text}
-            onChange={setText}
-            onSubmit={() => void send()}
-            placeholder="Describe a task or ask a question"
-            canSend={canSend}
-            busy={busy}
-            attachments={attachments}
-            onAttach={canAttach ? attach : undefined}
-            onRemoveAttachment={
-              locked
-                ? undefined
-                : (path) => updateDraft(chosenProject, (d) => ({ ...d, files: d.files.filter((f) => f !== path) }))
-            }
-            onSkills={locked || chosenProject === "" ? undefined : () => setSkillsOpen(true)}
-            right={
-              <>
-                <ModeSelect value={mode} onChange={pickMode} disabled={locked} />
+          <div>
+            <Composer
+              value={text}
+              onChange={setText}
+              onSubmit={() => void send()}
+              placeholder="Describe a task or ask a question"
+              canSend={canSend}
+              busy={busy}
+              attachments={attachments}
+              onAttach={canAttach ? attach : undefined}
+              onRemoveAttachment={
+                locked
+                  ? undefined
+                  : (path) => updateDraft(chosenProject, (d) => ({ ...d, files: d.files.filter((f) => f !== path) }))
+              }
+              onSkills={locked || chosenProject === "" ? undefined : () => setSkillsOpen(true)}
+              right={
                 <ModelPicker
                   agents={agents.map((a) => ({ agent: a.agent, label: a.label }))}
                   agent={agent}
@@ -595,9 +532,73 @@ export default function NewSession({
                   reportedModel={cliDefault.model}
                   defaultEffort={cliDefault.effort}
                 />
-              </>
-            }
-          />
+              }
+            />
+
+            <div className="flex items-center gap-2 min-w-0 px-2 pt-2 text-[12px] text-text-muted">
+              <div className="flex items-center gap-1 min-w-0">
+                <FooterSelect
+                  label="Where"
+                  icon={
+                    inWorktree ? (
+                      <FolderGit2 size={13} className="shrink-0" />
+                    ) : (
+                      <Folder size={13} className="shrink-0" />
+                    )
+                  }
+                  value={where}
+                  options={WHERE_OPTIONS}
+                  onChange={chooseWhere}
+                  disabled={locked}
+                  className="shrink-0"
+                />
+                {inWorktree && repositoryChoices !== null && chosenRepository !== null && (
+                  <FooterSelect
+                    label="Repository"
+                    icon={<Folder size={13} className="shrink-0" />}
+                    value={chosenRepository}
+                    options={repositoryChoices.map((r) => ({ value: r, label: r }))}
+                    onChange={chooseRepository}
+                    disabled={locked}
+                  />
+                )}
+                {inWorktree && (
+                  <label
+                    title={worktree ? `Created at ${worktree.folder}` : "The new branch the worktree is made on"}
+                    className="flex items-center gap-1.5 min-w-0 px-1.5 py-1 rounded-md hover:bg-surface-hover focus-within:bg-surface-hover"
+                  >
+                    <GitBranch size={13} className="shrink-0" />
+                    <input
+                      value={branch}
+                      onChange={(e) => chooseBranch(e.target.value)}
+                      disabled={locked}
+                      spellCheck={false}
+                      aria-label="New branch"
+                      size={Math.max(branch.length, 12)}
+                      className="min-w-0 bg-transparent font-mono text-[12px] text-text-base outline-none disabled:opacity-60"
+                    />
+                    {worktree && <span className="shrink-0 text-[11px]">Created</span>}
+                  </label>
+                )}
+              </div>
+              <div className="ml-auto flex items-center min-w-0">
+                <ModeSelect value={mode} onChange={pickMode} disabled={locked} />
+              </div>
+            </div>
+          </div>
+
+          {inWorktree && repositoriesError[chosenProject] && (
+            <Problem tone="danger">
+              Could not check the project folder for git repositories: {repositoriesError[chosenProject]}
+            </Problem>
+          )}
+
+          {inWorktree && repositoryChoices !== null && repositoryChoices.length === 0 && (
+            <Problem tone="warning">
+              This project folder is not a git repository and has none inside it, so a session cannot run in a
+              worktree. Choose Project folder instead.
+            </Problem>
+          )}
         </div>
       </div>
       {skillsOpen && (
@@ -612,6 +613,21 @@ export default function NewSession({
           onClose={() => setSkillsOpen(false)}
         />
       )}
+    </div>
+  );
+}
+
+const PROBLEM_TONE_CLASS: Record<"danger" | "warning", string> = {
+  danger: "border-danger/30 bg-danger/10 text-danger",
+  warning: "border-warning/40 bg-warning/10 text-warning",
+};
+
+/** A boxed error or warning line for the new session screen. */
+function Problem({ tone, children }: { tone: "danger" | "warning"; children: ReactNode }) {
+  return (
+    <div className={`flex items-start gap-2 rounded-md border px-3 py-2 text-[12px] ${PROBLEM_TONE_CLASS[tone]}`}>
+      <AlertCircle size={14} className="mt-0.5 shrink-0" />
+      <span className="break-words">{children}</span>
     </div>
   );
 }
