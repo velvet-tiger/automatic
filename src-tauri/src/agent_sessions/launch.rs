@@ -111,7 +111,7 @@ pub fn launch_spec(
             args.push(mode.claude().into());
             // Sent on resume too: Claude does not keep it with the session.
             args.push("--append-system-prompt".into());
-            args.push(instructions::QUESTION_INSTRUCTIONS.into());
+            args.push(instructions::SESSION_INSTRUCTIONS.into());
             if let Some(model) = &choice.model {
                 args.push("--model".into());
                 args.push(model.clone());
@@ -329,7 +329,7 @@ mod tests {
         for id in [None, Some(resume)] {
             let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), id, &ModelChoice::default(), PermissionMode::Ask).unwrap();
             let at = spec.args.iter().position(|a| a == "--append-system-prompt").expect("the flag is passed");
-            assert_eq!(spec.args[at + 1], instructions::QUESTION_INSTRUCTIONS);
+            assert_eq!(spec.args[at + 1], instructions::SESSION_INSTRUCTIONS);
         }
     }
 
