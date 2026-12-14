@@ -297,12 +297,41 @@ describe("TerminalPanel", () => {
     const box = screen.getByLabelText("Command");
     expect(box).toHaveAttribute("dir", "ltr");
     expect(box.className).toContain("overflow-auto");
-    expect(box.className).toContain("max-h-24");
+    expect(box.className).toContain("max-h-40");
     expect(box.style.unicodeBidi).toBe("isolate");
     // The buttons come after the command text.
     const strip = screen.getByRole("group", { name: "Run this command?" });
     const order = [...strip.querySelectorAll("pre, button")].map((el) => el.tagName);
     expect(order).toEqual(["PRE", "BUTTON", "BUTTON"]);
+  });
+
+  it("keeps Run off until the user scrolls to the end of a command taller than its box", async () => {
+    // jsdom has no layout, so the box's size is set by hand.
+    const sizes = { scrollHeight: 400, clientHeight: 160 };
+    const spies = (["scrollHeight", "clientHeight"] as const).map((key) =>
+      vi.spyOn(HTMLElement.prototype, key, "get").mockImplementation(function (this: HTMLElement) {
+        return this.tagName === "PRE" ? sizes[key] : 0;
+      }),
+    );
+    try {
+      renderPanel("ls -la");
+      fireEvent.click(screen.getByRole("button", { name: "offer" }));
+      const run = screen.getByRole("button", { name: "Run" });
+      expect(screen.getByText("Scroll to the end of the command to run it.")).toBeInTheDocument();
+      // The arming delay passes, but the hidden end still blocks Run.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+      });
+      expect(run).toBeDisabled();
+
+      const box = screen.getByLabelText("Command");
+      box.scrollTop = 240;
+      fireEvent.scroll(box);
+      expect(run).toBeEnabled();
+      expect(screen.queryByText("Scroll to the end of the command to run it.")).toBeNull();
+    } finally {
+      spies.forEach((spy) => spy.mockRestore());
+    }
   });
 
   it("refuses a padded command before showing it", async () => {

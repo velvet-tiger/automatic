@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { AlertCircle, ChevronDown, Play, Plus, SquareTerminal, X } from "lucide-react";
 import { describeExit, isTerminalShortcut } from "../../lib/terminal";
 import { useTerminal, type PendingConfirm, type TerminalTab } from "./TerminalContext";
@@ -108,6 +108,11 @@ function HeightHandle({
   );
 }
 
+/** Whether `el` shows its last line. A box with nothing hidden counts as scrolled to the end. */
+function scrolledToEnd(el: HTMLElement): boolean {
+  return el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+}
+
 /** How long the strip's Run button stays inactive after the strip appears. */
 export const RUN_ARM_DELAY_MS = 500;
 
@@ -117,13 +122,21 @@ export const RUN_ARM_DELAY_MS = 500;
  * command box scrolls and is isolated left to right, so no text can hide
  * part of the command, and the buttons come after all of it. Run waits
  * {@link RUN_ARM_DELAY_MS} before it works, so a double click on the
- * chat's Run button cannot land on it as the panel opens.
+ * chat's Run button cannot land on it as the panel opens. When the command
+ * is taller than its box, Run also waits until the user has scrolled to the
+ * end, so no part of the command runs unseen.
  */
 function ConfirmStrip({ confirm, onAnswer }: { confirm: PendingConfirm; onAnswer: (run: boolean) => void }) {
   const [armed, setArmed] = useState(false);
+  const [seenEnd, setSeenEnd] = useState(true);
+  const box = useRef<HTMLPreElement>(null);
   useEffect(() => {
     const timer = setTimeout(() => setArmed(true), RUN_ARM_DELAY_MS);
     return () => clearTimeout(timer);
+  }, []);
+  // Checked before paint, so Run never shows as ready over a clipped command.
+  useLayoutEffect(() => {
+    if (box.current) setSeenEnd(scrolledToEnd(box.current));
   }, []);
   return (
     <div role="group" aria-label="Run this command?" className="flex flex-col gap-1.5 px-3 py-2 border-b border-border-strong/40 bg-bg-sidebar">
@@ -135,14 +148,19 @@ function ConfirmStrip({ confirm, onAnswer }: { confirm: PendingConfirm; onAnswer
         ?
       </p>
       <pre
+        ref={box}
         dir="ltr"
         aria-label="Command"
+        onScroll={(e) => {
+          if (scrolledToEnd(e.currentTarget)) setSeenEnd(true);
+        }}
         style={{ unicodeBidi: "isolate" }}
-        className="max-h-24 overflow-auto custom-scrollbar rounded border border-border-strong/40 bg-bg-input px-2 py-1 font-mono text-[12px] text-text-base whitespace-pre-wrap break-all"
+        className="max-h-40 overflow-auto custom-scrollbar rounded border border-border-strong/40 bg-bg-input px-2 py-1 font-mono text-[12px] text-text-base whitespace-pre-wrap break-all"
       >
         {confirm.command}
       </pre>
       <div className="flex items-center justify-end gap-2">
+        {!seenEnd && <p className="mr-auto text-[11px] text-text-muted">Scroll to the end of the command to run it.</p>}
         <button
           onClick={() => onAnswer(false)}
           className="h-[26px] px-2.5 rounded-md text-[12px] text-text-muted hover:bg-surface-hover hover:text-text-base"
@@ -151,7 +169,7 @@ function ConfirmStrip({ confirm, onAnswer }: { confirm: PendingConfirm; onAnswer
         </button>
         <button
           onClick={() => onAnswer(true)}
-          disabled={!armed}
+          disabled={!armed || !seenEnd}
           className="flex items-center gap-1.5 h-[26px] px-2.5 rounded-md text-[12px] font-medium bg-brand hover:bg-brand-hover text-white disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <Play size={12} />

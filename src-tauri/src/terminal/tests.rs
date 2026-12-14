@@ -499,6 +499,15 @@ fn a_failing_command_reports_its_status() {
 
 #[cfg(unix)]
 #[test]
+fn a_command_killed_by_a_signal_reports_the_signal() {
+    // Covers the signal branch of the non-reaping wait.
+    let (_, exit) = run_to_exit("kill -TERM $$");
+    assert_eq!(exit.exit_code, None, "{:?}", exit);
+    assert!(exit.signal.is_some(), "{:?}", exit);
+}
+
+#[cfg(unix)]
+#[test]
 fn quotes_and_dollars_reach_the_shell_intact() {
     let (output, _) = run_to_exit("printf '[%s]' \"a b\" '$HOME'");
     assert!(output.contains("[a b][$HOME]"), "{:?}", output);
@@ -624,10 +633,15 @@ fn closing_kills_a_job_that_ignores_the_hang_up() {
     let registry = TerminalRegistry::default();
     let dir = tempfile::tempdir().unwrap();
     let events = Arc::new(Collected::default());
-    // The job ignores SIGHUP, and the command itself ends at once.
+    // The job ignores SIGHUP, and the command itself ends at once. The shell
+    // waits until the job has set its trap: a shell that exits first sends
+    // its hang-up before the trap exists, and the job dies early.
     let id = registry
         .open_with(
-            &sh_running("(trap '' HUP; exec sleep 30) & echo job=$!; exit 0"),
+            &sh_running(
+                "(trap '' HUP; : > trapped; exec sleep 30) & \
+                 while [ ! -e trapped ]; do sleep 0.01; done; echo job=$!; exit 0",
+            ),
             dir.path(),
             pty_size(80, 24).unwrap(),
             events.clone(),
