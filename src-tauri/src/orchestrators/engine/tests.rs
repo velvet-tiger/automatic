@@ -634,3 +634,62 @@ fn the_users_own_sessions_get_no_work_state() {
     assert!(outcome.moves.is_empty());
     assert!(!f._dir.path().join("work").join(format!("{}.json", AUTHOR)).exists(), "no file for the user's session");
 }
+
+#[test]
+fn a_refresh_reads_git_before_it_takes_the_work_state_lock() {
+    let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+    f.control.workers.lock().unwrap().push(my_worker(AUTHOR, "p"));
+    f.control.places.lock().unwrap().insert(AUTHOR.into(), fake_place(Readiness::NotReady));
+    let gate = crate::orchestrators::tools::tests::PlaceGate::default();
+    *f.control.place_gate.lock().unwrap() = Some(gate.clone());
+    let engine = Arc::new(engine(&f));
+    let refreshing = {
+        let engine = Arc::clone(&engine);
+        std::thread::spawn(move || engine.refresh(AUTHOR, &mut Outcome::default()))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    // The refresh waits on git now. A review start's write to the same
+    // session's state must not wait for it.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let writer = Arc::clone(&engine);
+    std::thread::spawn(move || tx.send(writer.expect_review(AUTHOR, REVIEWER, "h1")).unwrap());
+    let written = rx.recv_timeout(std::time::Duration::from_secs(2));
+    gate.open();
+    written.expect("the write waited on git").unwrap();
+    refreshing.join().unwrap().unwrap();
+    assert_eq!(engine.work.read(AUTHOR).unwrap().stage, Some(Stage::Waiting));
+}
+
+#[test]
+fn a_worker_whose_cli_ended_with_nothing_committed_stalls() {
+    let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+    let ended = WorkerInfo { running: false, activity: None, active_since: None, updated_at: "2026-12-12T10:00:00Z".into(), ..my_worker(AUTHOR, "p") };
+    f.control.workers.lock().unwrap().push(ended);
+    f.control.places.lock().unwrap().insert(AUTHOR.into(), fake_place(Readiness::NotReady));
+    let engine = engine(&f);
+    assert_eq!(stalled_ids(&engine, &f, "2026-12-12T10:30:00Z"), vec![AUTHOR.to_string()]);
+    let rendered = crate::orchestrators::work_list::render(
+        &f.records.load(ORCH).unwrap(),
+        &f.ledgers.read(ORCH).unwrap(),
+        &f.control.workers.lock().unwrap(),
+        &Default::default(),
+        |_: &str| None,
+        "2026-12-12T10:30:00Z",
+    );
+    assert!(rendered.contains("(ended with no finished work since 2026-12-12T10:00:00Z)"), "{}", rendered);
+    assert!(stalled_ids(&engine, &f, "2026-12-12T11:00:00Z").is_empty(), "once per stall");
+}
+
+#[test]
+fn an_unreadable_work_place_counts_as_unfinished_and_a_finished_worker_is_read_once() {
+    let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+    // No work place for the author: git cannot be read.
+    f.control.workers.lock().unwrap().extend([idle_since_ten(AUTHOR), idle_since_ten(REVIEWER)]);
+    f.control.places.lock().unwrap().insert(REVIEWER.into(), fake_place(Readiness::Ready { head: "h1".into() }));
+    let engine = engine(&f);
+    assert_eq!(stalled_ids(&engine, &f, "2026-12-12T10:30:00Z"), vec![AUTHOR.to_string()]);
+    // The finished worker is not read again: with its work place gone it
+    // would count as unfinished, and it does not stall.
+    f.control.places.lock().unwrap().clear();
+    assert!(stalled_ids(&engine, &f, "2026-12-12T10:31:00Z").is_empty());
+}

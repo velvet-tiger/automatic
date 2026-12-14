@@ -546,20 +546,24 @@ impl Ledger {
             out.push_str(&format!("- and {} more finished. orch_list_sessions lists them.\n", finished_left));
         }
         out.push_str("\n### Stalled\n");
-        // Still stalled: idle, with no activity since the engine noticed.
-        let stalled: Vec<&WorkRow> =
-            work.iter().filter(|w| w.status == WorkStatus::Idle && self.stall_seen(&w.session_id, &w.since)).collect();
+        // Still stalled: idle or ended, with no activity since the engine
+        // noticed.
+        let stalled: Vec<&WorkRow> = work
+            .iter()
+            .filter(|w| matches!(w.status, WorkStatus::Idle | WorkStatus::Ended) && self.stall_seen(&w.session_id, &w.since))
+            .collect();
         if stalled.is_empty() {
             out.push_str("None.\n");
         }
         for w in stalled {
             let reference = w.external_ref.as_deref().map(|r| format!(" [{}]", row_text(r))).unwrap_or_default();
             out.push_str(&format!(
-                "- session {}{} in project {}: {} (idle with no finished work since {})\n",
+                "- session {}{} in project {}: {} ({} with no finished work since {})\n",
                 w.session_id,
                 reference,
                 w.project,
                 row_text(&w.title),
+                if w.status == WorkStatus::Ended { "ended" } else { "idle" },
                 w.since
             ));
         }
@@ -596,13 +600,15 @@ impl Ledger {
     }
 }
 
-/// What the worker on `row` is doing, in words. A hold by another
-/// orchestrator names it.
+/// What the worker on `row` is doing, in words. An `orch_hold` by another
+/// orchestrator names it; a pause hold reads as one, whoever paused.
 fn status_words(row: &WorkRow) -> String {
-    match (&row.held_by, &row.held_by_name) {
-        (Some(_), Some(name)) => format!("held by orchestrator {:?}", name),
-        (Some(_), None) => "held by another orchestrator".to_string(),
-        _ => row.status.words().to_string(),
+    if row.status != WorkStatus::HeldByOrchestrator || row.held_by.is_none() {
+        return row.status.words().to_string();
+    }
+    match &row.held_by_name {
+        Some(name) => format!("held by orchestrator {:?}", name),
+        None => "held by another orchestrator".to_string(),
     }
 }
 
@@ -899,12 +905,16 @@ mod tests {
             row("s2", WorkStatus::Idle),
             // Working now.
             row("s3", WorkStatus::Working),
+            // Its CLI ended with nothing committed.
+            row("s4", WorkStatus::Ended),
         ];
+        ledger.remember_stall(stall("s4", "2026-12-12T10:00:00Z"));
         let text = ledger.render("2026-12-12T12:00:00Z", "running", &rows);
         let section = &text[text.find("### Stalled").unwrap()..text.find("### Waiting on the user").unwrap()];
         assert_eq!(
             section,
-            "### Stalled\n- session s1 [VEL-2] in project proj: Fix (idle with no finished work since 2026-12-12T10:00:00Z)\n\n"
+            "### Stalled\n- session s1 [VEL-2] in project proj: Fix (idle with no finished work since 2026-12-12T10:00:00Z)\n\
+             - session s4 in project proj: Fix (ended with no finished work since 2026-12-12T10:00:00Z)\n\n"
         );
         assert!(Ledger::default().render("t", "running", &rows).contains("### Stalled\nNone.\n"));
     }
@@ -955,6 +965,9 @@ mod tests {
         assert!(text.contains("s1 in project proj: Fix (held by orchestrator \"Reviewer\\n- x\", since"), "{}", text);
         assert!(text.contains("s2 in project proj: Fix (held by another orchestrator, since"), "{}", text);
         assert!(text.contains("s3 in project proj: Fix (held by an orchestrator, since"), "{}", text);
+        let paused = WorkRow { held_by: Some("o2".into()), held_by_name: Some("Reviewer".into()), ..row("s4", WorkStatus::HeldByPause) };
+        let text = Ledger::default().render("t", "running", &[paused]);
+        assert!(text.contains("s4 in project proj: Fix (held by the user's pause, since"), "{}", text);
     }
 
     #[test]

@@ -211,9 +211,22 @@ impl WorkStore {
         Self { dir, locks: Arc::default() }
     }
 
-    /// Session `session_id`'s lock.
-    fn lock_of(&self, session_id: &str) -> Arc<Mutex<()>> {
-        Arc::clone(self.locks.lock().unwrap().entry(session_id.to_string()).or_default())
+    /// Run `work` under session `session_id`'s lock. The lock is dropped
+    /// from the map once no one else holds or waits for it, so the map
+    /// keeps only the sessions in use.
+    fn locked<T>(&self, session_id: &str, work: impl FnOnce() -> T) -> T {
+        let lock = Arc::clone(self.locks.lock().unwrap().entry(session_id.to_string()).or_default());
+        let result = {
+            let _held = lock.lock().unwrap();
+            work()
+        };
+        let mut locks = self.locks.lock().unwrap();
+        // The map's copy and this one: no one else can reach it without
+        // the map's lock, which is held here.
+        if Arc::strong_count(&lock) == 2 {
+            locks.remove(session_id);
+        }
+        result
     }
 
     /// `<automatic dir>/orchestrators/work`.
@@ -237,34 +250,25 @@ impl WorkStore {
 
     /// Session `session_id`'s work state. A missing file is an empty state.
     pub fn read(&self, session_id: &str) -> Result<WorkState, String> {
-        let lock = self.lock_of(session_id);
-        let _held = lock.lock().unwrap();
-        self.read_unlocked(session_id)
+        self.locked(session_id, || self.read_unlocked(session_id))
     }
 
     /// Change session `session_id`'s work state with a change that can
     /// fail, under its lock. Nothing is saved when it fails.
     pub fn try_update<T>(&self, session_id: &str, change: impl FnOnce(&mut WorkState) -> Result<T, String>) -> Result<T, String> {
-        let lock = self.lock_of(session_id);
-        let _held = lock.lock().unwrap();
-        let mut state = self.read_unlocked(session_id)?;
-        let result = change(&mut state)?;
-        let text = serde_json::to_string_pretty(&state).map_err(|e| format!("Could not encode the work state: {}", e))?;
-        fs::create_dir_all(&self.dir).map_err(|e| format!("Could not create {}: {}", self.dir.display(), e))?;
-        write_atomic(&self.path(session_id)?, &text)?;
-        Ok(result)
+        self.locked(session_id, || {
+            let mut state = self.read_unlocked(session_id)?;
+            let result = change(&mut state)?;
+            let text = serde_json::to_string_pretty(&state).map_err(|e| format!("Could not encode the work state: {}", e))?;
+            fs::create_dir_all(&self.dir).map_err(|e| format!("Could not create {}: {}", self.dir.display(), e))?;
+            write_atomic(&self.path(session_id)?, &text)?;
+            Ok(result)
+        })
     }
 
     /// Change session `session_id`'s work state and save it.
     pub fn update<T>(&self, session_id: &str, change: impl FnOnce(&mut WorkState) -> T) -> Result<T, String> {
-        let lock = self.lock_of(session_id);
-        let _held = lock.lock().unwrap();
-        let mut state = self.read_unlocked(session_id)?;
-        let result = change(&mut state);
-        let text = serde_json::to_string_pretty(&state).map_err(|e| format!("Could not encode the work state: {}", e))?;
-        fs::create_dir_all(&self.dir).map_err(|e| format!("Could not create {}: {}", self.dir.display(), e))?;
-        write_atomic(&self.path(session_id)?, &text)?;
-        Ok(result)
+        self.try_update(session_id, |state| Ok(change(state)))
     }
 }
 
@@ -289,6 +293,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(store.read(OTHER).unwrap().stage, Some(Stage::Working));
+        assert!(store.locks.lock().unwrap().is_empty(), "no lock is kept for a session no one uses");
     }
 
     fn ready(head: &str) -> Readiness {

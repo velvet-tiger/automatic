@@ -799,7 +799,7 @@ impl Toolbox {
         let orchestrator = self.records.load(&grant.orchestrator_id)?;
         let ledger = self.ledgers.read(&orchestrator.id)?;
         let workers = self.control.workers()?;
-        let stages = self.engine.stages(&workers);
+        let stages = self.engine.stages_of(&orchestrator.id, &workers);
         let name = |id: &str| self.records.load(id).ok().map(|o| o.name);
         Ok(fence("ledger", &work_list::render(&orchestrator, &ledger, &workers, &stages, name, &self.now())))
     }
@@ -809,7 +809,7 @@ impl Toolbox {
     pub fn work_list(&self, id: &str) -> Result<Vec<work_list::WorkRow>, String> {
         let ledger = self.ledgers.read(id)?;
         let workers = self.control.workers()?;
-        let mut rows = work_list::work_rows(id, &workers, &ledger, &self.engine.stages(&workers));
+        let mut rows = work_list::work_rows(id, &workers, &ledger, &self.engine.stages_of(id, &workers));
         work_list::name_holders(&mut rows, |holder| self.records.load(holder).ok().map(|o| o.name));
         Ok(rows)
     }

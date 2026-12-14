@@ -17,7 +17,7 @@
 //! runtime. Messages to workers are returned, not sent, so the async
 //! caller sends them and the logic stays testable.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -37,6 +37,9 @@ use super::work::{
     VERDICT_INSTRUCTION,
 };
 
+/// Workers a stall look remembers as finished. Past it the memory starts
+/// again, which costs one more git read each.
+const FOUND_FINISHED_CAP: usize = 2_000;
 /// The diff a review brief carries, in bytes.
 const REVIEW_DIFF_BYTES: usize = 60_000;
 
@@ -123,6 +126,9 @@ pub struct Engine {
     /// Hears each orchestrator whose ledger the engine wrote, so open
     /// views read it again.
     on_change: Arc<dyn Fn(&str) + Send + Sync>,
+    /// Workers a stall look found with finished work, by session and last
+    /// activity time, so the next look does not read git for them again.
+    found_finished: Mutex<HashSet<(String, String)>>,
 }
 
 fn now() -> String {
@@ -149,6 +155,25 @@ fn review_stage(worker: &WorkerInfo) -> Stage {
     }
 }
 
+/// What a worker that is not a review or archived does, for its stage. A
+/// held worker's CLI has ended, but its work still waits.
+fn effective_activity(worker: &WorkerInfo) -> Option<SessionActivity> {
+    if worker.on_hold { Some(SessionActivity::Waiting) } else { worker.activity }
+}
+
+/// What a worker's stage reads from git, or `None` when its stage does not
+/// depend on git: a review, an archived worker, or one mid-turn or asking.
+/// Two reads with the same input can share one git read.
+fn git_input(worker: &WorkerInfo) -> Option<Option<SessionActivity>> {
+    if worker.reviews.is_some() || worker.archived {
+        return None;
+    }
+    match effective_activity(worker) {
+        Some(SessionActivity::Working | SessionActivity::Question | SessionActivity::NeedsApproval) => None,
+        activity => Some(activity),
+    }
+}
+
 fn mid_turn(worker: &WorkerInfo) -> bool {
     worker.activity == Some(SessionActivity::Working)
 }
@@ -161,7 +186,7 @@ impl Engine {
         work: WorkStore,
         on_change: Arc<dyn Fn(&str) + Send + Sync>,
     ) -> Self {
-        Self { control, records, ledgers, work, on_change }
+        Self { control, records, ledgers, work, on_change, found_finished: Mutex::default() }
     }
 
     pub fn work(&self) -> &WorkStore {
@@ -224,14 +249,23 @@ impl Engine {
     /// worker's stage follows what it does, with no git state, and makes no
     /// stage move: the verdict moves its author's work.
     ///
-    /// The whole step, from reading what the worker does to writing the
-    /// ledgers, runs under the work store's lock, so two refreshes of one
-    /// worker never interleave and a stale one cannot write last.
+    /// The step from reading the worker's state to writing the ledgers
+    /// runs under the session's work state lock, so two refreshes of one
+    /// worker never interleave and a stale one cannot write last. Git is
+    /// read before the lock is taken, so a slow repository never holds up
+    /// what waits for that lock, such as a review start. Under the lock the
+    /// worker is read again; if it did anything since, so the git state
+    /// read may be stale, git is read again there.
     pub fn refresh(&self, session_id: &str, outcome: &mut Outcome) -> Result<(), String> {
+        let before = self.worker(session_id)?;
         // Checked first, so the user's own sessions get no work state file.
-        if self.worker(session_id)?.orchestrator_id.is_none() {
+        if before.orchestrator_id.is_none() {
             return Ok(());
         }
+        let read_early = match git_input(&before) {
+            Some(_) => Some(self.control.work_place(session_id)?.readiness),
+            None => None,
+        };
         let orchestrators: Vec<String> = self.records.list()?.into_iter().map(|o| o.id).collect();
         let mut written = Vec::new();
         let moved = self.work.try_update(session_id, |s| {
@@ -241,12 +275,13 @@ impl Engine {
             } else if worker.archived {
                 if s.merged.is_some() || s.stage == Some(Stage::Done) { Stage::Done } else { Stage::Ended }
             } else {
-                // A held worker's CLI has ended, but its work still waits.
-                let activity = if worker.on_hold { Some(SessionActivity::Waiting) } else { worker.activity };
-                // Git is read only when the stage depends on it.
-                let readiness = match activity {
-                    Some(SessionActivity::Working | SessionActivity::Question | SessionActivity::NeedsApproval) => Readiness::NotReady,
-                    _ => self.control.work_place(session_id)?.readiness,
+                let activity = effective_activity(&worker);
+                let readiness = match (git_input(&worker), &read_early) {
+                    (None, _) => Readiness::NotReady,
+                    (Some(now), Some(early)) if git_input(&before) == Some(now) && worker.last_activity() == before.last_activity() => {
+                        early.clone()
+                    }
+                    (Some(_), _) => self.control.work_place(session_id)?.readiness,
                 };
                 stage_for(activity, &readiness, s)
             };
@@ -290,16 +325,17 @@ impl Engine {
         Ok(outcome)
     }
 
-    /// The stage of each of `workers` an orchestrator started, as the
-    /// engine last worked it out, from its work state. The one record of
-    /// stages for every orchestrator, so a worker handed to another
-    /// orchestrator, or one its ledger lost, still shows review, merge
-    /// queue or done. A worker with no stage yet, or whose state cannot be
-    /// read, is left out. Blocks on files.
+    /// The stage of each of `workers` an orchestrator started that is not
+    /// archived, as the engine last worked it out, from its work state.
+    /// The one record of stages for every orchestrator, so a worker handed
+    /// to another orchestrator, or one its ledger lost, still shows review,
+    /// merge queue or done. A worker with no stage yet, or whose state
+    /// cannot be read, is left out. Callers pass only the workers they
+    /// list. Blocks on files.
     pub fn stages(&self, workers: &[WorkerInfo]) -> Stages {
         workers
             .iter()
-            .filter(|w| w.orchestrator_id.is_some())
+            .filter(|w| w.orchestrator_id.is_some() && !w.archived)
             .filter_map(|w| match self.work.read(&w.id) {
                 Ok(state) => state.stage.map(|stage| (w.id.clone(), stage)),
                 Err(e) => {
@@ -310,28 +346,50 @@ impl Engine {
             .collect()
     }
 
+    /// [`Engine::stages`] for the workers `orchestrator_id` started.
+    pub fn stages_of(&self, orchestrator_id: &str, workers: &[WorkerInfo]) -> Stages {
+        let own: Vec<WorkerInfo> = workers.iter().filter(|w| w.orchestrator_id.as_deref() == Some(orchestrator_id)).cloned().collect();
+        self.stages(&own)
+    }
+
     /// Workers `orchestrator` started that stalled as of `now`, and that it
-    /// was not woken about yet. A worker stalls when the Work list shows it
-    /// idle (running, its turn finished, no open question or approval, no
-    /// background task, and no review, merge or merged stage) with no
-    /// activity for `limits.stall_minutes`, and it has no finished work:
-    /// nothing committed and unmerged or merged, or, for a review, no
-    /// verdict yet. Each is remembered in the ledger under its last
-    /// activity time, so a stall wakes the orchestrator once. Blocks on git
-    /// and files.
+    /// was not woken about yet. A worker stalls when it has had no activity
+    /// for `limits.stall_minutes`, has no finished work (nothing committed
+    /// and unmerged or merged, or, for a review, no verdict yet), and the
+    /// Work list shows it either idle (running, its turn finished, no open
+    /// question or approval, no background task, no review, merge or
+    /// merged stage) or ended (its CLI exited without a hold or an
+    /// archive). A work place that cannot be read counts as no finished
+    /// work. Each stall is remembered in the ledger under the worker's last
+    /// activity time, so it wakes the orchestrator once; a worker found
+    /// finished is remembered in memory the same way, so git is read at
+    /// most once per quiet spell. Blocks on git and files.
     pub fn new_stalls(&self, orchestrator: &Orchestrator, workers: &[WorkerInfo], now: chrono::DateTime<chrono::Utc>) -> Result<Vec<WorkRow>, String> {
         let ledger = self.ledgers.read(&orchestrator.id)?;
         let cutoff = now - chrono::Duration::minutes(i64::from(orchestrator.policy.limits.stall_minutes));
         let mut stalled = Vec::new();
-        for row in work_rows(&orchestrator.id, workers, &ledger, &self.stages(workers)) {
-            let idle_too_long = super::ledger::parse_time(&row.since).is_some_and(|since| since <= cutoff);
-            if row.status != WorkStatus::Idle || !idle_too_long || ledger.stall_seen(&row.session_id, &row.since) {
+        for row in work_rows(&orchestrator.id, workers, &ledger, &self.stages_of(&orchestrator.id, workers)) {
+            let quiet_too_long = super::ledger::parse_time(&row.since).is_some_and(|since| since <= cutoff);
+            let key = (row.session_id.clone(), row.since.clone());
+            if !matches!(row.status, WorkStatus::Idle | WorkStatus::Ended)
+                || !quiet_too_long
+                || ledger.stall_seen(&row.session_id, &row.since)
+                || self.found_finished.lock().unwrap().contains(&key)
+            {
                 continue;
             }
-            match self.has_finished_work(&row) {
-                Ok(true) => {}
-                Ok(false) => stalled.push(row),
-                Err(e) => eprintln!("[automatic] could not tell whether session {} stalled: {}", row.session_id, e),
+            let finished = self.has_finished_work(&row).unwrap_or_else(|e| {
+                eprintln!("[automatic] could not read the work of session {}, so it counts as unfinished: {}", row.session_id, e);
+                false
+            });
+            if finished {
+                let mut found = self.found_finished.lock().unwrap();
+                if found.len() >= FOUND_FINISHED_CAP {
+                    found.clear();
+                }
+                found.insert(key);
+            } else {
+                stalled.push(row);
             }
         }
         if stalled.is_empty() {
