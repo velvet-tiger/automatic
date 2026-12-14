@@ -46,6 +46,7 @@ pub mod spawn_safe;
 pub use plugins::build::features;
 pub mod recommendations;
 pub mod sync;
+pub mod terminal;
 
 mod commands;
 
@@ -65,6 +66,7 @@ pub fn run() {
         .manage(agent_sessions::registry::SessionRegistry::default())
         .manage(agent_sessions::attachments::OfferedFiles::default())
         .manage(orchestrators::Hub::default())
+        .manage(terminal::TerminalRegistry::default())
         .setup(|app| {
             // ── Deep-link handler ────────────────────────────���────────────
             // Listens for automatic:// URLs from the OS and emits a Tauri
@@ -603,6 +605,11 @@ pub fn run() {
             orchestrator_set_focused_session,
             agent_session_notification_permission,
             agent_session_open_notification_settings,
+            terminal_open,
+            terminal_write,
+            terminal_resize,
+            terminal_close,
+            terminal_list,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -657,13 +664,14 @@ fn handle_run_event(app_handle: &tauri::AppHandle, event: tauri::RunEvent) {
     end_agent_sessions_on_exit(app_handle, &event);
 }
 
-/// Agent CLIs run in process groups of their own, so they would outlive
-/// the app. Signal them as it exits.
+/// Agent CLIs and terminal panel shells run in process groups of their
+/// own, so they would outlive the app. Signal them as it exits.
 fn end_agent_sessions_on_exit(app_handle: &tauri::AppHandle, event: &tauri::RunEvent) {
     if let tauri::RunEvent::Exit = event {
         use tauri::Manager;
         app_handle
             .state::<agent_sessions::registry::SessionRegistry>()
             .terminate_all();
+        app_handle.state::<terminal::TerminalRegistry>().close_all();
     }
 }
