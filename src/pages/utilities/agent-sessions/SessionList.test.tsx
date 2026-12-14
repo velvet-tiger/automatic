@@ -279,7 +279,15 @@ describe("SessionList linked orchestrator work", () => {
     expect(headings(container)).toEqual(["Working", "Earlier"]);
     expect(rowOrder(container)).toEqual([FIX, `^${REVIEW}`, NOTES]);
     const nested = container.querySelector(`[data-session-row="${REVIEW}"]`)!;
-    expect(nested.querySelector("[aria-hidden]")).not.toBeNull();
+    expect(nested.querySelector("[data-connector]")).not.toBeNull();
+    expect(nested.textContent).toContain("Claude Code · reviewing this work");
+    for (const id of [FIX, NOTES]) {
+      const top = container.querySelector(`[data-session-row="${id}"]`)!;
+      expect(top.querySelector("[data-connector]")).toBeNull();
+      expect(top.querySelector("[data-reviewing]")).toBeNull();
+    }
+    // Staged work shows the Working dot, as its heading does.
+    expect(container.querySelector(`[data-session-row="${FIX}"] [data-session-state]`)?.getAttribute("data-session-state")).toBe("working");
   });
 
   it("lists a reviewer on its own when its author is archived", async () => {
@@ -290,6 +298,8 @@ describe("SessionList linked orchestrator work", () => {
     await screen.findByText("Review: Fix the build");
     expect(rowOrder(container)).toEqual([REVIEW]);
     expect(headings(container)).toEqual(["Working"]);
+    expect(container.querySelector("[data-connector]")).toBeNull();
+    expect(container.querySelector("[data-reviewing]")).toBeNull();
   });
 
   it("shows the work's reference before its title, and its stage after the project pill", async () => {

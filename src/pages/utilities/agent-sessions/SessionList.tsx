@@ -63,8 +63,11 @@ type RowOptions = {
 /** The heading of the sessions the user started, grouped by orchestrator. */
 const STARTED_BY_YOU = "Started by you";
 
-/** The heading of an orchestrator that no longer exists, grouped by orchestrator. */
-const UNKNOWN_ORCHESTRATOR = "Removed orchestrator";
+/** The heading of the sessions of orchestrators that no longer exist, grouped by orchestrator. */
+const REMOVED_ORCHESTRATORS = "Removed orchestrators";
+
+/** The words after the agent on a review session nested under its author. */
+const REVIEWING = "reviewing this work";
 
 /** The confirm button's words for each action. */
 const CONFIRM_LABEL: Record<SessionAction, string> = {
@@ -272,6 +275,7 @@ export default function SessionList() {
           <SessionStatus session={session}>
             {agentLabel(session.agent)}
             {showVia && via(session)}
+            {nested && <span data-reviewing> · {REVIEWING}</span>}
           </SessionStatus>
         </div>
       ) : (
@@ -289,6 +293,7 @@ export default function SessionList() {
           <SessionStatus session={session}>
             {agentLabel(session.agent)}
             {showVia && via(session)}
+            {nested && <span data-reviewing> · {REVIEWING}</span>}
             {showProject && (
               <>
                 {" "}
@@ -307,6 +312,7 @@ export default function SessionList() {
       {nested && (
         <span
           aria-hidden
+          data-connector
           className="pointer-events-none absolute left-0.5 -top-1 h-[18px] w-2 border-l border-b border-border-strong rounded-bl-md"
         />
       )}
@@ -404,16 +410,21 @@ export default function SessionList() {
             </div>
           ))
         : byOrchestrator
-          ? groupSessionsByOrchestrator(listed.top).map((group) => (
-              <div key={group.orchestratorId ?? ""} data-orchestrator-group={group.orchestratorId ?? ""}>
+          ? groupSessionsByOrchestrator(listed.top, orchestratorName).map((group) => (
+              <div
+                key={group.kind === "orchestrator" ? group.orchestratorId : group.kind}
+                data-orchestrator-group={group.kind === "orchestrator" ? group.orchestratorId : group.kind}
+              >
                 <p
                   className={`px-3 mb-1 truncate text-[10px] font-semibold uppercase tracking-wider ${
-                    group.orchestratorId === null ? "text-text-muted" : "text-brand"
+                    group.kind === "orchestrator" ? "text-brand" : "text-text-muted"
                   }`}
                 >
-                  {group.orchestratorId === null
-                    ? STARTED_BY_YOU
-                    : (orchestratorName(group.orchestratorId) ?? UNKNOWN_ORCHESTRATOR)}
+                  {group.kind === "orchestrator"
+                    ? group.name
+                    : group.kind === "removed"
+                      ? REMOVED_ORCHESTRATORS
+                      : STARTED_BY_YOU}
                 </p>
                 <ul className="space-y-0.5">
                   {rows(group.sessions, listed.reviewersOf, { showProject: true, showVia: false })}

@@ -202,10 +202,11 @@ describe("OrchestratorList", () => {
       reviews: worker.id,
     };
     const mine: SessionSummary = { ...worker, id: "7b1c0f2e-9a4d-4c3e-8f21-5d6e7a8b9c0d", title: "My own work", orchestratorId: null };
+    const gone = (id: string, title: string): SessionSummary => ({ ...worker, id, title, orchestratorId: `deleted-${id}` });
     mockInvoke({
       agent_session_list_agents: [ready],
       get_project_summaries: [{ name: "App", local_key: "key-app", directory: "/work/app" }],
-      agent_session_list: [mine, review, worker],
+      agent_session_list: [mine, review, worker, gone("g1", "Left behind"), gone("g2", "Also left")],
       orchestrator_list: [orchestrator({})],
     });
     const { container } = render(
@@ -225,6 +226,7 @@ describe("OrchestratorList", () => {
     await waitFor(() =>
       expect(groups()).toEqual([
         ["Question helper", ["Fix the build", "Review: Fix the build"]],
+        ["Removed orchestrators", ["Left behind", "Also left"]],
         ["Started by you", ["My own work"]],
       ]),
     );

@@ -492,16 +492,9 @@ impl Hub {
         let grants = Arc::new(Grants::default());
         let (inputs, receiver) = mpsc::unbounded_channel();
         let stage_inputs = inputs.clone();
-        let stage_changed = Arc::clone(&on_change);
-        let stage_sink: StageSink = Arc::new(move |moved: engine::StageMove| {
-            // The worker's stage shows in its orchestrator's Work tab and in
-            // the session list, which reload on a change.
-            let started_by = moved.started_by.clone();
+        let stage_sink: StageSink = Arc::new(move |moved| {
             if stage_inputs.send(Input::Stage(moved)).is_err() {
                 eprintln!("[automatic] the orchestrator router has stopped");
-            }
-            if let Some(id) = started_by {
-                stage_changed(&id);
             }
         });
         let message_inputs = inputs.clone();

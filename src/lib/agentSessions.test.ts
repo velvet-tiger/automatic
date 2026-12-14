@@ -947,24 +947,51 @@ describe("orchestrated work in the session list", () => {
     expect(ids(groups.earlier)).toEqual(["ended"]);
   });
 
+  it("gives staged work the Working state everywhere: dot, counts and project ranking", () => {
+    const staged = session("staged", { workStage: "review" });
+    expect(sessionState(staged)).toBe("working");
+    expect(sessionDotState(staged)).toBe("working");
+    expect(sessionState(session("queued", { workStage: "mergeQueue" }))).toBe("working");
+    expect(sessionState(session("merged", { workStage: "done" }))).toBe("waiting");
+    expect(sessionState(session("asks", { workStage: "review", activity: "needsApproval" }))).toBe("needsYou");
+    expect(countSessions([staged, session("idle")])).toEqual({ needsYou: 0, working: 1, waiting: 1, total: 2 });
+    const ranked = groupSessionsByProject(
+      [session("a", { project: "k1", workStage: "review" }), session("b", { project: "k2" })],
+      (key) => key,
+    );
+    expect(ranked.map((g) => [g.project, g.state])).toEqual([
+      ["k2", "waiting"],
+      ["k1", "working"],
+    ]);
+  });
+
   it("labels each stage for its badge", () => {
     expect(WORK_STAGE_LABELS).toEqual({ review: "In review", mergeQueue: "Ready to merge", done: "Merged" });
   });
 
-  it("groups by orchestrator in first-seen order, then the user's own sessions", () => {
-    const groups = groupSessionsByOrchestrator([
-      session("mine-1"),
-      session("b-1", { orchestratorId: "b" }),
-      session("a-1", { orchestratorId: "a" }),
-      session("b-2", { orchestratorId: "b" }),
-      session("mine-2", { orchestratorId: null }),
+  it("groups by orchestrator in first-seen order, then removed orchestrators together, then the user's own", () => {
+    const names: Record<string, string> = { a: "Alpha", b: "Beta" };
+    const groups = groupSessionsByOrchestrator(
+      [
+        session("mine-1"),
+        session("b-1", { orchestratorId: "b" }),
+        session("gone-1", { orchestratorId: "gone-1" }),
+        session("a-1", { orchestratorId: "a" }),
+        session("b-2", { orchestratorId: "b" }),
+        session("gone-2", { orchestratorId: "gone-2" }),
+        session("mine-2", { orchestratorId: null }),
+      ],
+      (id) => names[id] ?? null,
+    );
+    expect(groups.map((g) => [g.kind, g.kind === "orchestrator" ? g.name : null, ids(g.sessions)])).toEqual([
+      ["orchestrator", "Beta", ["b-1", "b-2"]],
+      ["orchestrator", "Alpha", ["a-1"]],
+      ["removed", null, ["gone-1", "gone-2"]],
+      ["user", null, ["mine-1", "mine-2"]],
     ]);
-    expect(groups.map((g) => [g.orchestratorId, ids(g.sessions)])).toEqual([
-      ["b", ["b-1", "b-2"]],
-      ["a", ["a-1"]],
-      [null, ["mine-1", "mine-2"]],
+    expect(groupSessionsByOrchestrator([session("x", { orchestratorId: "a" })], (id) => names[id] ?? null).map((g) => g.kind)).toEqual([
+      "orchestrator",
     ]);
-    expect(groupSessionsByOrchestrator([session("x", { orchestratorId: "a" })]).map((g) => g.orchestratorId)).toEqual(["a"]);
   });
 
   it("nests a reviewer under its author, and leaves an orphan reviewer on its own", () => {

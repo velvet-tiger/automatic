@@ -615,7 +615,7 @@ export interface SessionSummary {
   /** For an orchestrator's worker: its work stage when it waits for a
    * review or a merge, or was merged. Null or missing otherwise, and while
    * the orchestrator service is not running. */
-  workStage?: WorkStage | null;
+  workStage?: SessionWorkStage | null;
   /** The git work state the last Next Step check found. Null or missing until a check has run. */
   workState?: NextStepState | null;
   /** The user's complete mark: true, or false for not complete. Null or missing follows the work state. */
@@ -629,10 +629,10 @@ export type SessionActivity = "question" | "needsApproval" | "working" | "waitin
  * The work stages the session list shows for an orchestrator's worker. The
  * matching `WorkStatus` values in `orchestrators/work_list.rs`.
  */
-export type WorkStage = "review" | "mergeQueue" | "done";
+export type SessionWorkStage = "review" | "mergeQueue" | "done";
 
 /** The badge each work stage shows on a session row. */
-export const WORK_STAGE_LABELS: Record<WorkStage, string> = {
+export const WORK_STAGE_LABELS: Record<SessionWorkStage, string> = {
   review: "In review",
   mergeQueue: "Ready to merge",
   done: "Merged",
@@ -640,9 +640,11 @@ export const WORK_STAGE_LABELS: Record<WorkStage, string> = {
 
 /**
  * Whether a session's work waits on review or a merge, not on the user. Its
- * orchestrator moves it on, so the list shows it as working.
+ * orchestrator moves it on, so `sessionState` counts it as working.
+ * `waits_on_orchestrator` in `orchestrators/work_list.rs` is the same rule,
+ * for the pinned orchestrators' worker counts.
  */
-export function waitsOnOrchestrator(session: SessionSummary): boolean {
+export function isStagedWork(session: SessionSummary): boolean {
   return session.workStage === "review" || session.workStage === "mergeQueue";
 }
 
@@ -665,11 +667,16 @@ export interface SessionGroups {
 /** What a running session is doing. The session list and the project column both rank by it. */
 export type SessionState = "needsYou" | "waiting" | "working";
 
-/** The state of a running session, or null when the session has ended. */
+/**
+ * The state of a running session, or null when the session has ended. Work
+ * that waits on review or a merge (see `isStagedWork`) is working: its
+ * orchestrator moves it on, not the user. Every dot, count and grouping
+ * reads the state from here, so they agree.
+ */
 export function sessionState(session: SessionSummary): SessionState | null {
   if (!session.running) return null;
   if (session.activity === "question" || session.activity === "needsApproval") return "needsYou";
-  if (session.activity === "working") return "working";
+  if (session.activity === "working" || isStagedWork(session)) return "working";
   return "waiting";
 }
 
@@ -693,10 +700,8 @@ export function isCompleteSession(session: SessionSummary): boolean {
 }
 
 /**
- * Sort sessions into groups. A held session goes to On hold whatever it is
- * doing, because the user put it there. A running session whose work waits
- * on review or a merge goes to Working, unless it needs the user: its
- * orchestrator moves it on, not the user. A session that is not running and
+ * Sort sessions into groups by `sessionState`. A held session goes to On
+ * hold whatever it is doing, because the user put it there. A session that is not running and
  * is complete goes to Complete, and the rest that are not running go to
  * Earlier. Each group keeps the order it was given.
  */
@@ -708,8 +713,7 @@ export function groupSessions(sessions: SessionSummary[]): SessionGroups {
       continue;
     }
     const state = sessionState(session);
-    if (state === "waiting" && waitsOnOrchestrator(session)) groups.working.push(session);
-    else if (state !== null) groups[state].push(session);
+    if (state !== null) groups[state].push(session);
     else if (isCompleteSession(session)) groups.complete.push(session);
     else groups.earlier.push(session);
   }
@@ -873,20 +877,29 @@ export function groupSessionsByProject(
   return groups.sort((a, b) => rank(a.state) - rank(b.state) || a.name.localeCompare(b.name));
 }
 
-/** One orchestrator's sessions, or the user's own, in the list grouped by orchestrator. */
-export interface OrchestratorSessionGroup {
-  /** The orchestrator's id, or null for the sessions the user started. */
-  orchestratorId: string | null;
-  sessions: SessionSummary[];
-}
+/**
+ * One group in the list grouped by orchestrator: one orchestrator's
+ * sessions, the sessions of orchestrators that no longer exist, or the
+ * sessions the user started.
+ */
+export type OrchestratorSessionGroup =
+  | { kind: "orchestrator"; orchestratorId: string; name: string; sessions: SessionSummary[] }
+  | { kind: "removed"; sessions: SessionSummary[] }
+  | { kind: "user"; sessions: SessionSummary[] };
 
 /**
  * Sort sessions into one group per orchestrator, in the order each first
- * appears, then one group of the sessions the user started. Each group keeps
- * the order the sessions were given. Groups with no sessions are left out.
+ * appears, named by `orchestratorName`. The sessions of every orchestrator
+ * it does not know, such as a deleted one, share one group after those.
+ * The sessions the user started come last. Each group keeps the order the
+ * sessions were given. Groups with no sessions are left out.
  */
-export function groupSessionsByOrchestrator(sessions: SessionSummary[]): OrchestratorSessionGroup[] {
-  const byOrchestrator = new Map<string, SessionSummary[]>();
+export function groupSessionsByOrchestrator(
+  sessions: SessionSummary[],
+  orchestratorName: (id: string) => string | null,
+): OrchestratorSessionGroup[] {
+  const known = new Map<string, { name: string; sessions: SessionSummary[] }>();
+  const removed: SessionSummary[] = [];
   const own: SessionSummary[] = [];
   for (const session of sessions) {
     const id = session.orchestratorId ?? null;
@@ -894,15 +907,23 @@ export function groupSessionsByOrchestrator(sessions: SessionSummary[]): Orchest
       own.push(session);
       continue;
     }
-    const list = byOrchestrator.get(id);
-    if (list) list.push(session);
-    else byOrchestrator.set(id, [session]);
+    const group = known.get(id);
+    if (group) {
+      group.sessions.push(session);
+      continue;
+    }
+    const name = orchestratorName(id);
+    if (name === null) removed.push(session);
+    else known.set(id, { name, sessions: [session] });
   }
-  const groups: OrchestratorSessionGroup[] = [...byOrchestrator].map(([orchestratorId, list]) => ({
+  const groups: OrchestratorSessionGroup[] = [...known].map(([orchestratorId, g]) => ({
+    kind: "orchestrator",
     orchestratorId,
-    sessions: list,
+    name: g.name,
+    sessions: g.sessions,
   }));
-  if (own.length > 0) groups.push({ orchestratorId: null, sessions: own });
+  if (removed.length > 0) groups.push({ kind: "removed", sessions: removed });
+  if (own.length > 0) groups.push({ kind: "user", sessions: own });
   return groups;
 }
 

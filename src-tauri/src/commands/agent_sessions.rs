@@ -824,17 +824,33 @@ pub async fn agent_session_list(sessions: State<'_, SessionRegistry>, hub: State
     let running = hub.running();
     tauri::async_runtime::spawn_blocking(move || {
         let records = store.list_records()?;
-        let stages = match running {
-            Some(running) => {
-                let orchestrated = records.iter().filter(|r| r.orchestrator_id.is_some()).cloned();
-                running.session_stages(&super::orchestrators::workers_from(orchestrated, &live))
-            }
-            None => HashMap::new(),
-        };
+        let stages = work_stages(&records, &live, running.as_deref().map(|r| move |w: &[_]| r.session_stages(w)));
         Ok(summaries(records, live, &stages))
     })
     .await
     .map_err(|e| format!("could not list the sessions: {}", e))?
+}
+
+/// Each worker's stage for the session list, by session id, from
+/// `stages_of`, which the orchestrator service gives while it runs. Only
+/// the workers orchestrators started in `records` are passed to it, with
+/// what each running one is doing from `live`. With no service, no session
+/// has a stage.
+fn work_stages<F>(
+    records: &[SessionRecord],
+    live: &HashMap<String, registry::LiveActivity>,
+    stages_of: Option<F>,
+) -> HashMap<String, WorkStatus>
+where
+    F: FnOnce(&[crate::orchestrators::control::WorkerInfo]) -> HashMap<String, WorkStatus>,
+{
+    match stages_of {
+        Some(stages_of) => {
+            let orchestrated = records.iter().filter(|r| r.orchestrator_id.is_some()).cloned();
+            stages_of(&super::orchestrators::workers_from(orchestrated, live))
+        }
+        None => HashMap::new(),
+    }
 }
 
 /// The session list from saved `records`, with what each running session
@@ -1751,6 +1767,25 @@ mod tests {
         assert_eq!(json.len(), 2, "the run shows in its orchestrator's view only");
         assert_eq!((json[0]["id"].as_str(), json[0]["workStage"].as_str()), (Some("worker"), Some("mergeQueue")));
         assert_eq!((json[1]["id"].as_str(), &json[1]["workStage"]), (Some("mine"), &serde_json::Value::Null));
+    }
+
+    #[test]
+    fn stages_come_from_the_service_for_orchestrators_workers_only() {
+        let record = |id: &str| SessionRecord::new(id, AgentKind::Claude, "proj", "/work/proj", &ModelChoice::default(), PermissionMode::Ask, "t0");
+        let records = vec![SessionRecord { orchestrator_id: Some("orch".into()), ..record("worker") }, record("mine")];
+        let none: Option<fn(&[crate::orchestrators::control::WorkerInfo]) -> HashMap<String, WorkStatus>> = None;
+        assert!(work_stages(&records, &HashMap::new(), none).is_empty(), "no service, no stages");
+        let seen = std::cell::RefCell::new(Vec::new());
+        let stages = work_stages(
+            &records,
+            &HashMap::new(),
+            Some(|workers: &[crate::orchestrators::control::WorkerInfo]| {
+                seen.borrow_mut().extend(workers.iter().map(|w| w.id.clone()));
+                HashMap::from([("worker".to_string(), WorkStatus::Review)])
+            }),
+        );
+        assert_eq!(*seen.borrow(), vec!["worker".to_string()], "the user's own session is not a worker");
+        assert_eq!(stages.get("worker"), Some(&WorkStatus::Review));
     }
 
     #[tokio::test]

@@ -190,6 +190,14 @@ pub fn listed_stage(status: WorkStatus) -> Option<WorkStatus> {
     matches!(status, WorkStatus::Review | WorkStatus::MergeQueue | WorkStatus::Done).then_some(status)
 }
 
+/// Whether a running worker whose turn finished waits on its orchestrator,
+/// not on the user: its listed `stage` (see [`listed_stage`]) is review or
+/// the merge queue. Lists count it as working. `isStagedWork` in
+/// `src/lib/agentSessions.ts` is the same rule.
+pub fn waits_on_orchestrator(stage: Option<WorkStatus>) -> bool {
+    matches!(stage, Some(WorkStatus::Review | WorkStatus::MergeQueue))
+}
+
 /// The stage the session list shows for each of `workers` that has one
 /// (see [`listed_stage`]), by session id. Each worker's status comes from
 /// its orchestrator's Work list (see [`work_rows`]), joined with that
@@ -367,6 +375,14 @@ mod tests {
         for status in [WorkStatus::Working, WorkStatus::Question, WorkStatus::Idle, WorkStatus::HeldByUser, WorkStatus::Ended] {
             assert_eq!(listed_stage(status), None, "{:?}", status);
         }
+    }
+
+    #[test]
+    fn only_review_and_the_merge_queue_wait_on_the_orchestrator() {
+        assert!(waits_on_orchestrator(Some(WorkStatus::Review)));
+        assert!(waits_on_orchestrator(Some(WorkStatus::MergeQueue)));
+        assert!(!waits_on_orchestrator(Some(WorkStatus::Done)));
+        assert!(!waits_on_orchestrator(None));
     }
 
     #[test]
