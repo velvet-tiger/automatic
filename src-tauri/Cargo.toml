@@ -113,12 +113,12 @@ linux-keyutils-keyring-store = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = "1.1"
-windows-sys = { version = "0.59", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_Console",
     "Win32_UI_WindowsAndMessaging",
 ] }
-winreg = "0.55"
+winreg = "0.56"
 
 # Session alerts on macOS go through UNUserNotificationCenter, which can ask
 # for permission and report whether macOS allows them. See
