@@ -21,7 +21,11 @@ import {
   countSessions,
   draftAnswers,
   groupSessions,
+  groupSessionsByOrchestrator,
   groupSessionsByProject,
+  linkedSessionIds,
+  nestReviewers,
+  WORK_STAGE_LABELS,
   isCompleteSession,
   projectPillClass,
   saveGrouping,
@@ -905,6 +909,82 @@ describe("session groups", () => {
     expect(attentionLabel("needsApproval")).toBe("Approval needed");
     expect(attentionLabel("working")).toBeNull();
     expect(attentionLabel(null)).toBeNull();
+  });
+});
+
+describe("orchestrated work in the session list", () => {
+  const session = (id: string, over: Partial<SessionSummary> = {}): SessionSummary => ({
+    id,
+    agent: "claude",
+    project: "k1",
+    folder: "/k1",
+    title: id,
+    agentSessionId: null,
+    startedAt: "2026-12-07T00:00:00Z",
+    updatedAt: "2026-12-07T00:00:00Z",
+    running: true,
+    activity: "waiting",
+    activitySince: "2026-12-07T00:00:00Z",
+    backgroundTasks: 0,
+    ...over,
+  });
+  const ids = (list: SessionSummary[]) => list.map((s) => s.id);
+
+  it("lists work waiting on review or a merge as working, unless it needs the user or is held", () => {
+    const groups = groupSessions([
+      session("in-review", { workStage: "review" }),
+      session("queued", { workStage: "mergeQueue" }),
+      session("merged-idle", { workStage: "done" }),
+      session("asks", { workStage: "review", activity: "question" }),
+      session("held", { workStage: "mergeQueue", onHold: true }),
+      session("ended", { workStage: "review", running: false, activity: null }),
+      session("idle"),
+    ]);
+    expect(ids(groups.working)).toEqual(["in-review", "queued"]);
+    expect(ids(groups.waiting)).toEqual(["merged-idle", "idle"]);
+    expect(ids(groups.needsYou)).toEqual(["asks"]);
+    expect(ids(groups.onHold)).toEqual(["held"]);
+    expect(ids(groups.earlier)).toEqual(["ended"]);
+  });
+
+  it("labels each stage for its badge", () => {
+    expect(WORK_STAGE_LABELS).toEqual({ review: "In review", mergeQueue: "Ready to merge", done: "Merged" });
+  });
+
+  it("groups by orchestrator in first-seen order, then the user's own sessions", () => {
+    const groups = groupSessionsByOrchestrator([
+      session("mine-1"),
+      session("b-1", { orchestratorId: "b" }),
+      session("a-1", { orchestratorId: "a" }),
+      session("b-2", { orchestratorId: "b" }),
+      session("mine-2", { orchestratorId: null }),
+    ]);
+    expect(groups.map((g) => [g.orchestratorId, ids(g.sessions)])).toEqual([
+      ["b", ["b-1", "b-2"]],
+      ["a", ["a-1"]],
+      [null, ["mine-1", "mine-2"]],
+    ]);
+    expect(groupSessionsByOrchestrator([session("x", { orchestratorId: "a" })]).map((g) => g.orchestratorId)).toEqual(["a"]);
+  });
+
+  it("nests a reviewer under its author, and leaves an orphan reviewer on its own", () => {
+    const { top, reviewersOf } = nestReviewers([
+      session("review-1", { reviews: "author" }),
+      session("author"),
+      session("orphan", { reviews: "archived-author" }),
+      session("review-2", { reviews: "author" }),
+      session("self", { reviews: "self" }),
+    ]);
+    expect(ids(top)).toEqual(["author", "orphan", "self"]);
+    expect(ids(reviewersOf.get("author") ?? [])).toEqual(["review-1", "review-2"]);
+    expect(reviewersOf.has("archived-author")).toBe(false);
+  });
+
+  it("links an author with every reviewer of its work, from either end", () => {
+    const list = [session("author"), session("r1", { reviews: "author" }), session("r2", { reviews: "author" }), session("other")];
+    expect([...linkedSessionIds(list[0]!, list)].sort()).toEqual(["author", "r1", "r2"]);
+    expect([...linkedSessionIds(list[1]!, list)].sort()).toEqual(["author", "r1", "r2"]);
+    expect([...linkedSessionIds(list[3]!, list)]).toEqual(["other"]);
   });
 });
 

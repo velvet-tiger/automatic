@@ -193,6 +193,47 @@ describe("OrchestratorList", () => {
     expect(section.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it("groups by orchestrator when chosen: its name over its work, then the user's own, without via", async () => {
+    localStorage.clear();
+    const review: SessionSummary = {
+      ...worker,
+      id: "5c3d2e1f-0a9b-4c8d-b7e6-f5a4b3c2d1e0",
+      title: "Review: Fix the build",
+      reviews: worker.id,
+    };
+    const mine: SessionSummary = { ...worker, id: "7b1c0f2e-9a4d-4c3e-8f21-5d6e7a8b9c0d", title: "My own work", orchestratorId: null };
+    mockInvoke({
+      agent_session_list_agents: [ready],
+      get_project_summaries: [{ name: "App", local_key: "key-app", directory: "/work/app" }],
+      agent_session_list: [mine, review, worker],
+      orchestrator_list: [orchestrator({})],
+    });
+    const { container } = render(
+      <AgentSessionsProvider active project={null}>
+        <SessionList />
+      </AgentSessionsProvider>,
+    );
+    await screen.findByText("My own work");
+    await screen.findByText("Question helper");
+    fireEvent.click(screen.getByRole("button", { name: "Group by" }));
+    fireEvent.click(screen.getByRole("option", { name: "Orchestrator" }));
+    const groups = () =>
+      Array.from(container.querySelectorAll("[data-orchestrator-group]")).map((g) => [
+        g.querySelector("p")?.textContent,
+        Array.from(g.querySelectorAll("[data-session-row]")).map((li) => li.querySelector(".truncate")?.textContent),
+      ]);
+    await waitFor(() =>
+      expect(groups()).toEqual([
+        ["Question helper", ["Fix the build", "Review: Fix the build"]],
+        ["Started by you", ["My own work"]],
+      ]),
+    );
+    expect(container.querySelector("[data-via-orchestrator]")).toBeNull();
+    expect(localStorage.getItem("automatic.agentSessions.grouping")).toBe("orchestrator");
+    // The choice is remembered; the other tests here list by status.
+    localStorage.clear();
+  });
+
   it("tags a session an orchestrator started with its name", async () => {
     const { container } = renderList([orchestrator({})]);
     await screen.findByText("Fix the build");

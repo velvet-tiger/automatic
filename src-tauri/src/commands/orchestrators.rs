@@ -61,6 +61,46 @@ fn record_project_key(ident: &str) -> String {
     }
 }
 
+/// The workers in saved session `records`, with what each running one
+/// is doing from `live`, keyed by session id. Orchestrator runs are left
+/// out: they are not workers. Resolves each project's key once.
+pub(crate) fn workers_from(
+    records: impl IntoIterator<Item = SessionRecord>,
+    live: &std::collections::HashMap<String, crate::agent_sessions::registry::LiveActivity>,
+) -> Vec<WorkerInfo> {
+    let mut keys: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    records
+        .into_iter()
+        .filter(|r| r.orchestrator_run.is_none())
+        .map(|r| {
+            let project = keys.entry(r.project.clone()).or_insert_with(|| record_project_key(&r.project)).clone();
+            let live = live.get(&r.id);
+            let activity = live.map(|a| a.state);
+            WorkerInfo {
+                running: activity.is_some(),
+                activity,
+                background_tasks: live.map_or(0, |a| a.background_tasks),
+                project,
+                title: r.title,
+                agent: r.agent,
+                on_hold: r.on_hold,
+                archived: r.archived,
+                orchestrator_id: r.orchestrator_id,
+                external_ref: r.external_ref,
+                branch: r.worktree_branch,
+                updated_at: r.updated_at,
+                active_since: live.map(|a| a.since.clone()),
+                permission_mode: r.permission_mode,
+                reviews: r.reviews,
+                held_by: r.held_by,
+                hold_reason: r.hold_reason,
+                held_with: r.held_with,
+                id: r.id,
+            }
+        })
+        .collect()
+}
+
 fn transcripts() -> Result<TranscriptStore, String> {
     TranscriptStore::default_location()
 }
@@ -176,38 +216,7 @@ impl SessionControl for AppControl {
 
     fn workers(&self) -> Result<Vec<WorkerInfo>, String> {
         let live = self.sessions().activities();
-        let records = transcripts()?.list_records()?;
-        let mut keys: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        Ok(records
-            .into_iter()
-            .filter(|r| r.orchestrator_run.is_none())
-            .map(|r| {
-                let project = keys.entry(r.project.clone()).or_insert_with(|| record_project_key(&r.project)).clone();
-                let live = live.get(&r.id);
-                let activity = live.map(|a| a.state);
-                WorkerInfo {
-                    running: activity.is_some(),
-                    activity,
-                    background_tasks: live.map_or(0, |a| a.background_tasks),
-                    project,
-                    title: r.title,
-                    agent: r.agent,
-                    on_hold: r.on_hold,
-                    archived: r.archived,
-                    orchestrator_id: r.orchestrator_id,
-                    external_ref: r.external_ref,
-                    branch: r.worktree_branch,
-                    updated_at: r.updated_at,
-                    active_since: live.map(|a| a.since.clone()),
-                    permission_mode: r.permission_mode,
-                    reviews: r.reviews,
-                    held_by: r.held_by,
-                    hold_reason: r.hold_reason,
-                    held_with: r.held_with,
-                    id: r.id,
-                }
-            })
-            .collect())
+        Ok(workers_from(transcripts()?.list_records()?, &live))
     }
 
     fn transcript(&self, session_id: &str) -> Result<Vec<SessionEvent>, String> {
@@ -249,6 +258,7 @@ impl SessionControl for AppControl {
             record.orchestrator_id = Some(start.orchestrator_id.clone());
             record.external_ref = start.external_ref.clone();
             record.reviews = start.reviews.clone();
+            record.title = Some(start.title.clone());
             sessions_cmd::launch(&self.app, &self.sessions(), record, None, Vec::new()).await?;
             self.hub().notice(
                 &id,

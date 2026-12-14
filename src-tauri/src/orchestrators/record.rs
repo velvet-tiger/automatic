@@ -290,7 +290,7 @@ Each time you wake:\n\
 issues in a Todo state assigned to this team). Use only the task manager's own tools for this.\n\
 3. For each ready task that has no worker yet, write a complete brief: the goal, the relevant files or \
 links, what done means, and how to check it. Start a worker with orch_start_session, passing the task's \
-id as external_ref so it is never started twice. Each worker gets a git worktree of its own, so its work \
+id as external_ref so it is never started twice, and a short title for the session list. Each worker gets a git worktree of its own, so its work \
 reaches the main checkout only through review and merge. Tell it to commit its work on its branch.\n\
 4. When a worker finishes, read it with orch_read_session. Update the task in the task manager if your \
 instructions say so.\n\

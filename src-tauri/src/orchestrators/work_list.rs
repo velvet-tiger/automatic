@@ -183,6 +183,27 @@ pub fn work_rows(orchestrator_id: &str, workers: &[WorkerInfo], ledger: &Ledger,
     rows
 }
 
+/// The stage the session list shows for a worker with `status`: review,
+/// merge queue or done. `None` for any other status, which the session
+/// list shows from the session's own activity.
+pub fn listed_stage(status: WorkStatus) -> Option<WorkStatus> {
+    matches!(status, WorkStatus::Review | WorkStatus::MergeQueue | WorkStatus::Done).then_some(status)
+}
+
+/// The stage the session list shows for each of `workers` that has one
+/// (see [`listed_stage`]), by session id. Each worker's status comes from
+/// its orchestrator's Work list (see [`work_rows`]), joined with that
+/// orchestrator's ledger from `ledgers`, keyed by orchestrator id, and the
+/// engine's `stages`. A worker whose orchestrator has no entry in
+/// `ledgers`, such as one that was deleted, has no stage.
+pub fn session_stages(workers: &[WorkerInfo], ledgers: &HashMap<String, Ledger>, stages: &Stages) -> HashMap<String, WorkStatus> {
+    ledgers
+        .iter()
+        .flat_map(|(id, ledger)| work_rows(id, workers, ledger, stages))
+        .filter_map(|row| listed_stage(row.status).map(|stage| (row.session_id, stage)))
+        .collect()
+}
+
 /// Fill in the name of each row's holding orchestrator from `name`, which
 /// gives an orchestrator's name by id, or `None` for one that is gone.
 pub fn name_holders(rows: &mut [WorkRow], name: impl Fn(&str) -> Option<String>) {
@@ -336,6 +357,45 @@ mod tests {
         assert_eq!(holder("mine"), (None, None), "its own hold needs no name");
         assert_eq!(holder("theirs"), (Some("other-orch".into()), Some("Reviewer".into())));
         assert_eq!(holder("gone"), (Some("deleted-orch".into()), None));
+    }
+
+    #[test]
+    fn only_review_merge_queue_and_done_are_listed_stages() {
+        for status in [WorkStatus::Review, WorkStatus::MergeQueue, WorkStatus::Done] {
+            assert_eq!(listed_stage(status), Some(status));
+        }
+        for status in [WorkStatus::Working, WorkStatus::Question, WorkStatus::Idle, WorkStatus::HeldByUser, WorkStatus::Ended] {
+            assert_eq!(listed_stage(status), None, "{:?}", status);
+        }
+    }
+
+    #[test]
+    fn session_stages_join_each_worker_with_its_own_orchestrators_ledger() {
+        let in_review = my_worker("in-review", "p");
+        let mut queued = my_worker("queued", "p");
+        queued.running = false;
+        queued.activity = None;
+        let mut asking = my_worker("asking", "p");
+        asking.activity = Some(SessionActivity::Question);
+        let merged = WorkerInfo { running: false, activity: None, ..my_worker("merged", "p") };
+        let orphan = WorkerInfo { orchestrator_id: Some("deleted-orch".into()), ..my_worker("orphan", "p") };
+        let archived = WorkerInfo { archived: true, ..my_worker("archived", "p") };
+        let users = worker("users", "p");
+        let mut ledger = Ledger::default();
+        ledger.upsert_work(item("in-review", Stage::Review));
+        ledger.upsert_work(item("asking", Stage::Review));
+        ledger.upsert_work(item("orphan", Stage::Review));
+        ledger.upsert_work(item("archived", Stage::Review));
+        let stages: Stages = [("queued".to_string(), Stage::MergeQueue), ("merged".to_string(), Stage::Done)].into();
+        let ledgers: HashMap<String, Ledger> = [(ORCH.to_string(), ledger)].into();
+        let found = session_stages(&[in_review, queued, asking, merged, orphan, archived, users], &ledgers, &stages);
+        let expected: HashMap<String, WorkStatus> = [
+            ("in-review".to_string(), WorkStatus::Review),
+            ("queued".to_string(), WorkStatus::MergeQueue),
+            ("merged".to_string(), WorkStatus::Done),
+        ]
+        .into();
+        assert_eq!(found, expected, "live state wins, and a gone orchestrator, an archive or the user's session has no stage");
     }
 
     #[test]

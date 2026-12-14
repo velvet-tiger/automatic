@@ -4,6 +4,7 @@
 // frontend as one `agent-session-event` with `{ sessionId, seq, event }`, and
 // is saved to the session's transcript first.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -29,6 +30,7 @@ use crate::agent_sessions::transcript::{self, Recorder, SavedEvent, SessionRecor
 use crate::agent_sessions::trust::{FolderTrust, TrustStore};
 use crate::agent_sessions::AgentKind;
 use crate::orchestrators::control::RunAccess;
+use crate::orchestrators::work_list::WorkStatus;
 use crate::orchestrators::{Hub, SessionOrigin};
 use crate::desktop_notifications;
 use crate::sync::{CreatedWorktree, SessionRepositories};
@@ -61,6 +63,10 @@ pub struct SessionSummary {
     /// Open background tasks that are not subagents, such as shell
     /// commands. 0 when it is not running.
     background_tasks: usize,
+    /// For an orchestrator's worker: its stage when it waits for a review
+    /// or a merge, or was merged. `None` otherwise, and whenever the
+    /// orchestrator service is not running.
+    work_stage: Option<WorkStatus>,
 }
 
 impl SessionSummary {
@@ -72,6 +78,7 @@ impl SessionSummary {
             background_tasks: activity.as_ref().map_or(0, |a| a.background_tasks),
             activity_since: activity.map(|a| a.since),
             record,
+            work_stage: None,
         }
     }
 }
@@ -807,22 +814,47 @@ fn project_label(record: &SessionRecord) -> String {
 
 /// Every saved session, most recently used first, and whether each is
 /// running now.
+///
+/// Each orchestrator's worker carries its work stage (see
+/// [`SessionSummary::work_stage`]) while the orchestrator service runs.
 #[tauri::command]
-pub async fn agent_session_list(sessions: State<'_, SessionRegistry>) -> Result<Vec<SessionSummary>, String> {
-    let mut live = sessions.activities();
+pub async fn agent_session_list(sessions: State<'_, SessionRegistry>, hub: State<'_, Hub>) -> Result<Vec<SessionSummary>, String> {
+    let live = sessions.activities();
     let store = TranscriptStore::default_location()?;
-    let records = tauri::async_runtime::spawn_blocking(move || store.list_records())
-        .await
-        .map_err(|e| format!("could not list the sessions: {}", e))??;
-    Ok(records
+    let running = hub.running();
+    tauri::async_runtime::spawn_blocking(move || {
+        let records = store.list_records()?;
+        let stages = match running {
+            Some(running) => {
+                let orchestrated = records.iter().filter(|r| r.orchestrator_id.is_some()).cloned();
+                running.session_stages(&super::orchestrators::workers_from(orchestrated, &live))
+            }
+            None => HashMap::new(),
+        };
+        Ok(summaries(records, live, &stages))
+    })
+    .await
+    .map_err(|e| format!("could not list the sessions: {}", e))?
+}
+
+/// The session list from saved `records`, with what each running session
+/// is doing from `live` and each worker's stage from `stages`, both keyed
+/// by session id. Orchestrator runs are left out: they show in their
+/// orchestrator's view.
+fn summaries(
+    records: Vec<SessionRecord>,
+    mut live: HashMap<String, registry::LiveActivity>,
+    stages: &HashMap<String, WorkStatus>,
+) -> Vec<SessionSummary> {
+    records
         .into_iter()
-        // Runs show in their orchestrator's view, not in the session list.
         .filter(|record| record.orchestrator_run.is_none())
         .map(|record| {
             let activity = live.remove(&record.id);
-            SessionSummary::new(record, activity)
+            let work_stage = stages.get(&record.id).copied();
+            SessionSummary { work_stage, ..SessionSummary::new(record, activity) }
         })
-        .collect())
+        .collect()
 }
 
 /// How long archiving or deleting waits for a running session to stop.
@@ -1706,6 +1738,19 @@ mod tests {
         assert!(!registry.is_running(ID));
         // A session that is not running has nothing to stop.
         stop_before_change(&registry, "7b1c0f2e-9a4d-4c3e-8f21-5d6e7a8b9c0d").await.unwrap();
+    }
+
+    #[test]
+    fn the_list_carries_each_workers_stage_and_leaves_out_runs() {
+        let record = |id: &str| SessionRecord::new(id, AgentKind::Claude, "proj", "/work/proj", &ModelChoice::default(), PermissionMode::Ask, "t0");
+        let worker = SessionRecord { orchestrator_id: Some("orch".into()), ..record("worker") };
+        let run = SessionRecord { orchestrator_run: Some("orch".into()), ..record("run") };
+        let stages: HashMap<String, WorkStatus> = [("worker".to_string(), WorkStatus::MergeQueue)].into();
+        let listed = summaries(vec![worker, record("mine"), run], HashMap::new(), &stages);
+        let json: Vec<serde_json::Value> = listed.iter().map(|s| serde_json::to_value(s).unwrap()).collect();
+        assert_eq!(json.len(), 2, "the run shows in its orchestrator's view only");
+        assert_eq!((json[0]["id"].as_str(), json[0]["workStage"].as_str()), (Some("worker"), Some("mergeQueue")));
+        assert_eq!((json[1]["id"].as_str(), &json[1]["workStage"]), (Some("mine"), &serde_json::Value::Null));
     }
 
     #[tokio::test]

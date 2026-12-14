@@ -376,6 +376,12 @@ impl Running {
         self.toolbox.work_list(id)
     }
 
+    /// The stage the session list shows for each of `workers` that has
+    /// one. See [`tools::Toolbox::session_stages`]. Blocks.
+    pub fn session_stages(&self, workers: &[WorkerInfo]) -> HashMap<String, work_list::WorkStatus> {
+        self.toolbox.session_stages(workers)
+    }
+
     /// Pass one input to the router. A router that has stopped is logged:
     /// it only stops when the app does.
     pub fn send(&self, input: Input) {
@@ -486,9 +492,16 @@ impl Hub {
         let grants = Arc::new(Grants::default());
         let (inputs, receiver) = mpsc::unbounded_channel();
         let stage_inputs = inputs.clone();
-        let stage_sink: StageSink = Arc::new(move |moved| {
+        let stage_changed = Arc::clone(&on_change);
+        let stage_sink: StageSink = Arc::new(move |moved: engine::StageMove| {
+            // The worker's stage shows in its orchestrator's Work tab and in
+            // the session list, which reload on a change.
+            let started_by = moved.started_by.clone();
             if stage_inputs.send(Input::Stage(moved)).is_err() {
                 eprintln!("[automatic] the orchestrator router has stopped");
+            }
+            if let Some(id) = started_by {
+                stage_changed(&id);
             }
         });
         let message_inputs = inputs.clone();
