@@ -445,7 +445,7 @@ fn scope_line(project: &ScopeProject) -> String {
         "- {} (key {}). Its folder is not a git repository. Repositories in it: {}. Pass one as repository to orch_start_session.\n",
         project.name,
         project.key,
-        project.repositories.join(", ")
+        super::tools::repository_list(&project.repositories)
     )
 }
 
@@ -1026,7 +1026,11 @@ impl Router {
         let read = tokio::task::spawn_blocking(move || {
             let workers = control.workers()?;
             let stages = engine.map(|e| e.stages_of(&read_id, &workers)).unwrap_or_default();
-            Ok::<_, String>((ledgers.read(&read_id)?, control.scope_projects(&scope)?, workers, stages))
+            let mut projects = control.scope_projects(&scope)?;
+            for project in &mut projects {
+                project.repositories = control.project_repositories(&project.key)?;
+            }
+            Ok::<_, String>((ledgers.read(&read_id)?, projects, workers, stages))
         })
         .await
         .map_err(|e| format!("Reading the orchestrator stopped before it finished: {}", e))
@@ -1152,6 +1156,18 @@ mod tests {
         let line = scope_line(&nested);
         assert!(line.starts_with("- Kelpie (key k2). Its folder is not a git repository."), "{}", line);
         assert!(line.contains("Repositories in it: kelpie-crm, kelpie-web. Pass one as repository to orch_start_session."), "{}", line);
+    }
+
+    #[test]
+    fn a_long_repository_list_is_cut_and_says_so() {
+        let many = ScopeProject {
+            key: "k".into(),
+            name: "Many".into(),
+            repositories: (0..25).map(|n| format!("r{:02}", n)).collect(),
+        };
+        let line = scope_line(&many);
+        assert!(line.contains("r19 and 5 more not listed"), "{}", line);
+        assert!(!line.contains("r20"), "{}", line);
     }
 
     fn live(busy: bool, started: Instant) -> LiveRun {

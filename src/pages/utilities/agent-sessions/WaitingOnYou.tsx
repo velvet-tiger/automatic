@@ -52,7 +52,8 @@ export default function WaitingOnYou({
 }) {
   const [sending, setSending] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  if (approvals.length === 0) return null;
+  const trustRow = untrusted > 0 && onReviewTrust !== undefined;
+  if (approvals.length === 0 && !trustRow) return null;
 
   const choose = async (approval: Approval, option: string) => {
     const version = itemVersion(approval);
@@ -77,7 +78,7 @@ export default function WaitingOnYou({
         Waiting on you
       </h2>
       <ul className="max-h-56 overflow-y-auto custom-scrollbar divide-y divide-border-strong/30">
-        {untrusted > 0 && onReviewTrust && (
+        {trustRow && (
           <li className="px-3 py-2 flex items-start gap-2">
             <span className="flex-1 min-w-0 text-text-base">{untrustedNotice(untrusted)}</span>
             <button

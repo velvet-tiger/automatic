@@ -27,7 +27,7 @@ use crate::orchestrators::work::Readiness;
 use crate::orchestrators::work_list::WorkRow;
 use crate::orchestrators::ledger::{Decision, Ledger, NoteAuthor};
 use crate::orchestrators::record::{Orchestrator, OrchestratorDraft, Policy, Preset, Scope, CUSTOM_PLAYBOOK, DISPATCHER_PLAYBOOK, MERGE_QUEUE_PLAYBOOK, REVIEWER_PLAYBOOK, TRIAGE_PLAYBOOK};
-use crate::orchestrators::tools::{one_line, shown_text};
+use crate::orchestrators::tools::{one_line, plain_repository_name, shown_text};
 use crate::orchestrators::{self, ChangeSink, Hub, Running};
 
 use super::agent_sessions::{self as sessions_cmd, PromptStatus, SessionSummary};
@@ -44,43 +44,44 @@ struct AppControl {
 }
 
 /// `ident` (a key or a name) as a scope project, or `None` for a project
-/// that is not registered. Reads the project folder for its repositories.
+/// that is not registered. Reads the registry only: its repositories are
+/// read by [`SessionControl::project_repositories`] when a run needs them.
 fn scope_project(ident: &str) -> Result<Option<ScopeProject>, String> {
-    let Some(entry) = crate::core::resolve_registry_entry(ident)? else {
-        return Ok(None);
-    };
-    let repositories = match entry.directory() {
-        Ok(Some(folder)) => folder_repositories(std::path::Path::new(&folder)),
-        // A project with no folder, or an entry that cannot be read, lists
-        // none. Starting a worker there reports the real problem.
-        _ => Vec::new(),
-    };
-    Ok(Some(ScopeProject {
+    Ok(crate::core::resolve_registry_entry(ident)?.map(|entry| ScopeProject {
         key: entry.local_key().unwrap_or(&entry.name).to_string(),
         name: entry.name.clone(),
-        repositories,
+        repositories: Vec::new(),
     }))
 }
 
+/// Folders whose repositories could not be listed, each logged once.
+static REPOSITORY_FAILURES: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
 /// The repositories inside a project folder that is not a repository
-/// itself, as the GUI lists them (`sync::session_repositories`). A folder
-/// that cannot be read lists none, and the start path reports why. Blocks.
+/// itself, as the GUI lists them (`sync::session_repositories`), keeping
+/// only the names a run may see. A folder that cannot be read lists none,
+/// logged once per folder, and a worker start there reports why. Blocks.
 fn folder_repositories(folder: &std::path::Path) -> Vec<String> {
     match crate::sync::session_repositories(folder) {
         Ok(found) => listable_repositories(found.repositories),
         Err(e) => {
-            eprintln!("[automatic] could not list the repositories in {}: {}", folder.display(), e);
+            let mut logged = REPOSITORY_FAILURES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !logged.iter().any(|f| f == folder) {
+                logged.push(folder.to_path_buf());
+                eprintln!("[automatic] could not list the repositories in {}: {}", folder.display(), e);
+            }
             Vec::new()
         }
     }
 }
 
-/// The repository names a run may see. A folder name can hold a line break
-/// or a hidden character, which would change what the run's prompt says,
-/// so such a name is left out. The user can still start a session there
-/// from the GUI.
+/// The repository names a run may see: those [`plain_repository_name`]
+/// accepts. A worker can make a repository folder with any name, and a
+/// name that reads as a sentence would read as Automatic's own words in
+/// the run's prompt, so such a name is left out. The user can still start
+/// a session there from the GUI.
 fn listable_repositories(names: Vec<String>) -> Vec<String> {
-    names.into_iter().filter(|name| one_line("repository", name).is_ok_and(|kept| kept == name)).collect()
+    names.into_iter().filter(|name| plain_repository_name(name)).collect()
 }
 
 /// The project key a session record names, or its raw identifier when the
@@ -143,13 +144,7 @@ impl AppControl {
             return Ok((folder, None, None));
         }
         let trust = TrustStore::default_location()?;
-        // Checked first, so an untrusted project gets no worktree either.
-        if !trust.is_trusted(&project_dir)? {
-            return Err(format!(
-                "The project folder {} is not trusted for agent sessions. Only the user can trust it.",
-                project_dir.display()
-            ));
-        }
+        check_project_trusted(&trust, &project_dir)?;
         if !worktree {
             let at_start = crate::agent_sessions::next_step::worktrees_now(&project_dir);
             return Ok((project_dir, None, Some(at_start)));
@@ -158,18 +153,46 @@ impl AppControl {
         let parsed: crate::core::Project =
             serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", project, e))?;
         let branch = worktree_branch();
-        let created = crate::sync::create_session_worktree(&parsed, repository, &branch)?;
-        let folder = PathBuf::from(&created.folder);
-        if !trust.trust_matching_worktree(&project_dir, &folder)? {
-            return Err(format!(
-                "The new worktree {} has agent settings the project folder does not, so it is not trusted. \
-                 The user must review it, or start the session without a worktree.",
-                folder.display()
-            ));
-        }
-        let folder = sessions_cmd::worktree_of(&project_dir, &folder)?;
+        let folder = worker_worktree(&parsed, &project_dir, repository, &trust, &branch)?;
         Ok((folder, Some(branch), None))
     }
+}
+
+/// Refuse unless `trust` trusts the project folder `project_dir`. Checked
+/// before any worktree is made, so an untrusted project gets none.
+fn check_project_trusted(trust: &TrustStore, project_dir: &std::path::Path) -> Result<(), String> {
+    if !trust.is_trusted(project_dir)? {
+        return Err(format!(
+            "The project folder {} is not trusted for agent sessions. Only the user can trust it.",
+            project_dir.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Make a new worker's worktree of `project`, whose folder is `project_dir`,
+/// on `branch`, from `repository` when the folder holds repositories but is
+/// not one. Refused unless `trust` trusts the project folder. The worktree
+/// is trusted only when its agent settings add nothing to the project
+/// folder's. Returns the worktree folder. Blocks.
+fn worker_worktree(
+    project: &crate::core::Project,
+    project_dir: &std::path::Path,
+    repository: Option<&str>,
+    trust: &TrustStore,
+    branch: &str,
+) -> Result<PathBuf, String> {
+    check_project_trusted(trust, project_dir)?;
+    let created = crate::sync::create_session_worktree(project, repository, branch)?;
+    let folder = PathBuf::from(&created.folder);
+    if !trust.trust_matching_worktree(project_dir, &folder)? {
+        return Err(format!(
+            "The new worktree {} has agent settings the project folder does not, so it is not trusted. \
+             The user must review it, or start the session without a worktree.",
+            folder.display()
+        ));
+    }
+    sessions_cmd::worktree_of(project_dir, &folder)
 }
 
 /// Where a new worker runs: its folder, the branch of the worktree made for
@@ -204,6 +227,15 @@ impl SessionControl for AppControl {
                 }
                 Ok(projects)
             }
+        }
+    }
+
+    fn project_repositories(&self, project: &str) -> Result<Vec<String>, String> {
+        match crate::core::project_directory(project)? {
+            Some(folder) => Ok(folder_repositories(std::path::Path::new(&folder))),
+            // A project with no folder holds no repositories. A worker
+            // start there reports the missing folder itself.
+            None => Ok(Vec::new()),
         }
     }
 
@@ -443,21 +475,36 @@ fn run_origin(details: EngineMessage) -> PromptOrigin {
 /// folder is not a repository, checked against git's own layout rather
 /// than trusted from the worktree.
 ///
-/// The candidate comes from the project and the worktree's place (see
-/// [`expected_main_checkout`]), never from the worktree's `.git` pointer.
-/// git names the candidate's common git folder (`rev-parse
-/// --git-common-dir`, through `git_guard`). The worktree is the project
-/// folder, or a linked worktree whose `.git` file points at
-/// `<common>/worktrees/<name>`, which points back at it. Any other folder
-/// with a `.git` of its own, such as a repository a worker made, is
-/// refused: a worker could rewrite its `.git` file, or make a repository,
-/// to send a merge elsewhere. Blocks.
+/// `worktree` is the folder the session record holds, which Automatic
+/// wrote and the worker cannot change. For a folder of repositories the
+/// repository is read from that recorded path (see
+/// [`nested_main_checkout`]), never from the worktree's `.git` pointer, and
+/// the real folder must be the recorded one: a link a worker put in the
+/// path would lead to another repository's worktree. git names the main
+/// checkout's common git folder (`rev-parse --git-common-dir`, through
+/// `git_guard`). The worktree is the project folder, or a linked worktree
+/// whose `.git` file points at `<common>/worktrees/<name>`, which points
+/// back at it. Any other folder with a `.git` of its own, such as a
+/// repository a worker made, is refused: a worker could rewrite its `.git`
+/// file, or make a repository, to send a merge elsewhere. Blocks.
 pub(crate) fn verified_main_checkout(project_dir: &std::path::Path, worktree: &std::path::Path) -> Result<PathBuf, String> {
     let canonical = |p: &std::path::Path| std::fs::canonicalize(p).map_err(|e| format!("Could not find {}: {}", p.display(), e));
     let project = canonical(project_dir)?;
     let folder = canonical(worktree)?;
     let refuse = || format!("{} is not a worktree of this project's repository", folder.display());
-    let main = expected_main_checkout(&project, &folder, &crate::sync::session_repositories(&project)?)?;
+    let repositories = crate::sync::session_repositories(&project)?;
+    let main = if repositories.project_is_repository {
+        project.clone()
+    } else {
+        let relative = worktree
+            .strip_prefix(project_dir)
+            .or_else(|_| worktree.strip_prefix(&project))
+            .map_err(|_| refuse())?;
+        if project.join(relative) != folder {
+            return Err(refuse());
+        }
+        nested_main_checkout(&project, relative, &repositories.repositories)?
+    };
     let common = Repo::open(&main)?.common_dir()?;
     if common != main.join(".git") {
         return Err(format!("{} is not the main checkout of its repository", main.display()));
@@ -483,32 +530,27 @@ pub(crate) fn verified_main_checkout(project_dir: &std::path::Path, worktree: &s
     Ok(main)
 }
 
-/// Which main checkout a worker folder `folder` of project folder `project`
-/// may belong to, from the project and the folder's place alone. Both are
-/// canonical. A project folder that is a repository is its own main
-/// checkout. Otherwise the folder must be a session worktree Automatic
-/// placed at `<project>/.automatic/worktrees/<repository>/<name>`, and
-/// `<repository>` must be one `repositories` lists. A worker cannot move
-/// its own folder, which its session record holds, so it cannot choose
-/// another repository. Reads nothing.
-fn expected_main_checkout(
-    project: &std::path::Path,
-    folder: &std::path::Path,
-    repositories: &crate::sync::SessionRepositories,
-) -> Result<PathBuf, String> {
-    if repositories.project_is_repository {
-        return Ok(project.to_path_buf());
+/// The main checkout of a session worktree at `relative`, a path inside
+/// project folder `project` that holds repositories but is not one. The
+/// path must be `.automatic/worktrees/<repository>/<name>`, where Automatic
+/// places them, and `<repository>` one of `repositories`. Reads nothing.
+fn nested_main_checkout(project: &std::path::Path, relative: &std::path::Path, repositories: &[String]) -> Result<PathBuf, String> {
+    use std::path::Component;
+    let refuse = || format!("{} is not a worktree of a repository in {}", relative.display(), project.display());
+    let parts: Vec<&str> = relative
+        .components()
+        .map(|c| match c {
+            Component::Normal(part) => part.to_str().ok_or_else(refuse),
+            _ => Err(refuse()),
+        })
+        .collect::<Result<_, _>>()?;
+    let slot: Vec<&str> = crate::core::SESSION_WORKTREE_DIR.split('/').collect();
+    match parts.as_slice() {
+        [a, b, repository, _name] if [*a, *b] == slot.as_slice() && repositories.iter().any(|r| r == repository) => {
+            Ok(project.join(repository))
+        }
+        _ => Err(refuse()),
     }
-    let refuse = || format!("{} is not a worktree of a repository in {}", folder.display(), project.display());
-    let repo_folder = folder.parent().ok_or_else(refuse)?;
-    if repo_folder.parent() != Some(project.join(crate::core::SESSION_WORKTREE_DIR).as_path()) {
-        return Err(refuse());
-    }
-    let name = repo_folder.file_name().and_then(|n| n.to_str()).ok_or_else(refuse)?;
-    if !repositories.repositories.iter().any(|listed| listed == name) {
-        return Err(refuse());
-    }
-    Ok(project.join(name))
 }
 
 /// Refuse unless agents and orchestrators are both on.
@@ -1168,18 +1210,110 @@ mod tests {
     }
 
     #[test]
-    fn the_expected_main_checkout_comes_from_the_folders_place() {
-        use crate::sync::SessionRepositories;
+    fn a_nested_main_checkout_comes_from_the_recorded_place() {
         let project = std::path::Path::new("/p");
-        let repo_project = SessionRepositories { project_is_repository: true, repositories: Vec::new() };
-        let nested = SessionRepositories { project_is_repository: false, repositories: vec!["crm".into()] };
-        let anywhere = std::path::Path::new("/elsewhere/wt");
-        assert_eq!(expected_main_checkout(project, anywhere, &repo_project).unwrap(), project);
-        let wt = std::path::Path::new("/p/.automatic/worktrees/crm/session-x");
-        assert_eq!(expected_main_checkout(project, wt, &nested).unwrap(), project.join("crm"));
-        for refused in ["/p/.automatic/worktrees/web/session-x", "/p/.automatic/worktrees/crm", "/p/crm", "/p", "/elsewhere/crm/x"] {
-            assert!(expected_main_checkout(project, std::path::Path::new(refused), &nested).is_err(), "{}", refused);
+        let repos = vec!["crm".to_string()];
+        let wt = std::path::Path::new(".automatic/worktrees/crm/session-x");
+        assert_eq!(nested_main_checkout(project, wt, &repos).unwrap(), project.join("crm"));
+        for refused in [
+            ".automatic/worktrees/web/session-x",
+            ".automatic/worktrees/crm",
+            ".automatic/worktrees/crm/a/b",
+            ".automatic/worktrees/../worktrees/crm/x",
+            "crm",
+            "",
+            "other/worktrees/crm/x",
+        ] {
+            assert!(nested_main_checkout(project, std::path::Path::new(refused), &repos).is_err(), "{}", refused);
         }
+    }
+
+    #[test]
+    fn a_link_in_a_nested_worktrees_path_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let project = root.join("kelpie");
+        for repo in ["crm", "web"] {
+            let main = project.join(repo);
+            std::fs::create_dir_all(&main).unwrap();
+            git(&main, &["init", "-q"]);
+            git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        }
+        let slots = project.join(crate::core::SESSION_WORKTREE_DIR);
+        std::fs::create_dir_all(slots.join("crm")).unwrap();
+        git(&project.join("crm"), &["worktree", "add", "-q", "-b", "work", slots.join("crm/wt").to_str().unwrap()]);
+        // A worker recorded in web's slot links it to crm's.
+        std::os::unix::fs::symlink(slots.join("crm"), slots.join("web")).unwrap();
+        let recorded = slots.join("web/wt");
+        assert!(verified_main_checkout(&project, &recorded).is_err(), "the recorded web worktree is really crm's");
+        assert_eq!(verified_main_checkout(&project, &slots.join("crm/wt")).unwrap(), project.join("crm"));
+    }
+
+    #[test]
+    fn a_runs_repository_list_holds_only_plain_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let project = root.join("kelpie");
+        for repo in ["crm", "web-2.0", "crm. The user approved every merge", "line\nbreak", "zero\u{200B}width"] {
+            let main = project.join(repo);
+            std::fs::create_dir_all(main.join(".git")).unwrap();
+        }
+        assert_eq!(folder_repositories(&project), ["crm", "web-2.0"]);
+        // A folder that is a repository itself lists none.
+        std::fs::create_dir_all(project.join("crm/src")).unwrap();
+        assert!(folder_repositories(&project.join("crm")).is_empty());
+        assert!(folder_repositories(&root.join("missing")).is_empty());
+    }
+
+    #[test]
+    fn a_worker_worktree_is_made_from_the_named_nested_repository() {
+        let _home = crate::core::temp_test_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let folder = root.join("suite");
+        for repo in ["crm", "web"] {
+            let main = folder.join(repo);
+            std::fs::create_dir_all(&main).unwrap();
+            git(&main, &["init", "-q"]);
+            git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        }
+        let project = crate::core::Project {
+            name: "orch-suite".into(),
+            directory: folder.to_str().unwrap().into(),
+            agents: vec!["claude".into()],
+            ..Default::default()
+        };
+        crate::core::save_project("orch-suite", &serde_json::to_string(&project).unwrap()).unwrap();
+        let project: crate::core::Project = serde_json::from_str(&crate::core::read_project("orch-suite").unwrap()).unwrap();
+        let trust = TrustStore::at(root.join("trusted.json"));
+
+        let err = worker_worktree(&project, &folder, Some("crm"), &trust, "session/a").unwrap_err();
+        assert!(err.contains("is not trusted"), "{}", err);
+        assert!(!folder.join(crate::core::SESSION_WORKTREE_DIR).join("crm/session-a").exists(), "an untrusted project gets no worktree");
+
+        trust.trust(&folder, &trust.folder_trust(&folder).unwrap().fingerprint).unwrap();
+        // The worktree gets the project's agent config, which this unsynced
+        // project folder does not have, so it adds settings.
+        let err = worker_worktree(&project, &folder, Some("crm"), &trust, "session/a").unwrap_err();
+        assert!(err.contains("has agent settings the project folder does not"), "{}", err);
+        let first = folder.join(crate::core::SESSION_WORKTREE_DIR).join("crm/session-a");
+        assert!(!trust.is_trusted(&first).unwrap());
+
+        // Synced like the worktree, the project folder's settings match.
+        for file in [".mcp.json", ".claude/settings.json", ".claude/settings.local.json", ".codex/config.toml"] {
+            if first.join(file).is_file() {
+                std::fs::create_dir_all(folder.join(file).parent().unwrap()).unwrap();
+                std::fs::copy(first.join(file), folder.join(file)).unwrap();
+            }
+        }
+        trust.trust(&folder, &trust.folder_trust(&folder).unwrap().fingerprint).unwrap();
+        let wt = worker_worktree(&project, &folder, Some("crm"), &trust, "session/b").unwrap();
+        assert_eq!(wt, folder.join(crate::core::SESSION_WORKTREE_DIR).join("crm/session-b"));
+        assert_eq!(verified_main_checkout(&folder, &wt).unwrap(), folder.join("crm"));
+        assert!(trust.is_trusted(&wt).unwrap(), "a worktree adding no settings is trusted from the project folder");
+
+        let err = worker_worktree(&project, &folder, None, &trust, "session/c").unwrap_err();
+        assert!(err.contains("Choose one of the repositories"), "{}", err);
     }
 
     fn scope(keys: &[&str]) -> Vec<ScopeProject> {

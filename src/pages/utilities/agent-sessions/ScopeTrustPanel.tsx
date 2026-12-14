@@ -7,9 +7,15 @@ import { TrustSettingsList } from "./NewSession";
  * Review and trust the folders of an orchestrator's scope projects that are
  * not trusted, all at once. Each project shows its folder and what the
  * folder's own agent settings would do. Every project starts chosen. The
- * user can leave one out, then trusts the rest with one button. A project
- * whose settings changed since the list was read is refused on its own and
- * shows why, in `failures`.
+ * user can leave one out, then trusts the rest with one button.
+ *
+ * The fingerprints shown when the panel opened are the ones reviewed.
+ * `projects` is read again while it is open, so a project whose settings
+ * changed since, or one listed later, is marked changed and left out until
+ * the user checks it again, which reviews what it shows now. A trust only
+ * ever sends a fingerprint the user saw. A project whose settings changed
+ * on disk after that is refused by the backend and shows why, in
+ * `failures`.
  */
 export default function ScopeTrustPanel({
   projects,
@@ -26,14 +32,30 @@ export default function ScopeTrustPanel({
   onClose: () => void;
 }) {
   const [skipped, setSkipped] = useState<Set<string>>(new Set());
-  const chosen = projects.filter((p) => !skipped.has(p.key));
-  const toggle = (key: string) =>
+  // Project key to the fingerprint the user reviewed.
+  const [reviewed, setReviewed] = useState<Map<string, string>>(
+    () => new Map(projects.map((p) => [p.key, p.trust.fingerprint])),
+  );
+  const changed = (p: UntrustedProject) => reviewed.get(p.key) !== p.trust.fingerprint;
+  const chosen = projects.filter((p) => !skipped.has(p.key) && !changed(p));
+  const toggle = (project: UntrustedProject) => {
+    if (changed(project)) {
+      // Checking a changed project reviews what it shows now.
+      setReviewed((current) => new Map(current).set(project.key, project.trust.fingerprint));
+      setSkipped((current) => {
+        const next = new Set(current);
+        next.delete(project.key);
+        return next;
+      });
+      return;
+    }
     setSkipped((current) => {
       const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
+      if (next.has(project.key)) next.delete(project.key);
+      else next.add(project.key);
       return next;
     });
+  };
 
   return (
     <section
@@ -54,18 +76,24 @@ export default function ScopeTrustPanel({
         <ul className="space-y-3 max-h-[50vh] overflow-y-auto custom-scrollbar">
           {projects.map((project) => {
             const failure = failures.find((f) => f.project === project.key);
+            const isChanged = changed(project);
             return (
               <li key={project.key} className="rounded-md border border-border-strong/40 p-3 space-y-2">
                 <label className="flex items-center gap-2 text-[13px] text-text-base">
                   <input
                     type="checkbox"
-                    checked={!skipped.has(project.key)}
-                    onChange={() => toggle(project.key)}
+                    checked={!isChanged && !skipped.has(project.key)}
+                    onChange={() => toggle(project)}
                     disabled={busy}
                     className="accent-brand"
                   />
                   {project.name}
                 </label>
+                {isChanged && (
+                  <p className="text-warning">
+                    Its settings changed after you opened this list. Check them again, then tick it to trust it.
+                  </p>
+                )}
                 <p className="font-mono text-[11px] text-text-muted break-all">{project.trust.folder}</p>
                 <TrustSettingsList trust={project.trust} />
                 {failure && (

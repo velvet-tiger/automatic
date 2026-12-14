@@ -141,4 +141,14 @@ describe("WaitingOnYou", () => {
     );
     expect(screen.queryByRole("button", { name: "Review and trust" })).toBeNull();
   });
+
+  it("shows the trust row with nothing else waiting", () => {
+    const onReviewTrust = vi.fn();
+    render(
+      <WaitingOnYou approvals={[]} paused={false} sent={{}} onChoose={vi.fn()} onApprove={vi.fn()} onDismiss={vi.fn()} untrusted={2} onReviewTrust={onReviewTrust} />,
+    );
+    expect(screen.getByRole("region", { name: "Waiting on you" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Review and trust" }));
+    expect(onReviewTrust).toHaveBeenCalledOnce();
+  });
 });

@@ -217,10 +217,12 @@ export default function OrchestratorView({
     }
   };
 
-  const openTrust = () => {
+  // The list is read before the panel opens, so the panel's reviewed
+  // fingerprints are the ones it first shows.
+  const openTrust = async () => {
     setTrustFailures([]);
+    await refreshTrust();
     setTrustOpen(true);
-    void refreshTrust();
   };
 
   const pauseOrResume = (pausing: boolean) => {
@@ -257,7 +259,7 @@ export default function OrchestratorView({
       onDismiss={(key) => act(() => dismissApproval(id, key))}
       onOpenSession={(sessionId) => void open(sessionId)}
       untrusted={untrusted.length}
-      onReviewTrust={openTrust}
+      onReviewTrust={() => void openTrust()}
     />
   );
 
@@ -335,7 +337,7 @@ export default function OrchestratorView({
           <div className="flex items-center gap-2 px-5 py-2 text-[12px] text-text-base border-b border-border-strong/40 bg-warning/5">
             <ShieldAlert size={14} className="shrink-0 text-warning" aria-hidden="true" />
             <span className="flex-1 min-w-0">{untrustedNotice(untrusted.length)}</span>
-            <button type="button" onClick={openTrust} className="shrink-0 text-[12px] text-brand hover:underline">
+            <button type="button" onClick={() => void openTrust()} className="shrink-0 text-[12px] text-brand hover:underline">
               Review and trust
             </button>
           </div>
