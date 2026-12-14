@@ -125,7 +125,7 @@ fn a_worktree_shows_its_branch_commits_and_uncommitted_work() {
     fs::write(folder.join("a.txt"), "one\nTWO\nthree\n").unwrap();
     fs::write(folder.join("new.txt"), "n1\nn2\n").unwrap();
 
-    let changes = read_changes(&folder, true, None, &project(&root)).unwrap();
+    let changes = read_changes(&folder, true, None, None, &project(&root)).unwrap();
     assert!(changes.available);
     assert_eq!(changes.base_kind, BaseKind::ForkPoint);
     assert_eq!(changes.main_branch.as_deref(), Some("main"));
@@ -134,6 +134,8 @@ fn a_worktree_shows_its_branch_commits_and_uncommitted_work() {
         vec![("a.txt", ChangeKind::Modified), ("b.txt", ChangeKind::Added), ("new.txt", ChangeKind::Untracked)]
     );
     assert_eq!(changes.files[2].insertions, Some(2));
+    let committed: Vec<bool> = changes.files.iter().map(|f| f.committed).collect();
+    assert_eq!(committed, vec![false, true, false]);
     assert_eq!((changes.insertions, changes.deletions), (4, 1));
 
     let diff = read_file_diff(&folder, true, None, &project(&root), "a.txt").unwrap();
@@ -152,7 +154,7 @@ fn a_project_session_shows_what_changed_since_it_started() {
     fs::write(root.join("c.txt"), "c\n").unwrap();
     git(&root, &["add", "c.txt"]);
 
-    let changes = read_changes(&root, false, Some(&start), &project(&root)).unwrap();
+    let changes = read_changes(&root, false, Some(&start), None, &project(&root)).unwrap();
     assert_eq!(changes.base_kind, BaseKind::SessionStart);
     assert_eq!(changes.base.as_deref(), Some(&start[..SHORT_HASH]));
     assert_eq!(paths(&changes), vec![("a.txt", ChangeKind::Modified), ("c.txt", ChangeKind::Added)]);
@@ -166,14 +168,14 @@ fn without_a_start_commit_only_uncommitted_work_shows() {
     fs::write(root.join("d.txt"), "d\n").unwrap();
 
     // A record saved before the start commit was kept.
-    let legacy = read_changes(&root, false, None, &project(&root)).unwrap();
+    let legacy = read_changes(&root, false, None, None, &project(&root)).unwrap();
     assert_eq!(legacy.base_kind, BaseKind::Head);
     assert_eq!(paths(&legacy), vec![("d.txt", ChangeKind::Untracked)]);
 
     // A start commit the repository no longer has, or one that is not a hash.
-    let gone = read_changes(&root, false, Some(&"0".repeat(40)), &project(&root)).unwrap();
+    let gone = read_changes(&root, false, Some(&"0".repeat(40)), None, &project(&root)).unwrap();
     assert_eq!(gone.base_kind, BaseKind::Head);
-    let junk = read_changes(&root, false, Some("--output=/tmp/x"), &project(&root)).unwrap();
+    let junk = read_changes(&root, false, Some("--output=/tmp/x"), None, &project(&root)).unwrap();
     assert_eq!(junk.base_kind, BaseKind::Head);
 }
 
@@ -197,7 +199,7 @@ fn binary_large_and_linked_untracked_files_are_not_shown() {
     fs::write(root.join("bin.dat"), b"a\0b").unwrap();
     fs::write(root.join("big.txt"), "x\n".repeat((MAX_UNTRACKED_BYTES as usize / 2) + 1)).unwrap();
     let project = project(&root);
-    let changes = read_changes(&root, false, None, &project).unwrap();
+    let changes = read_changes(&root, false, None, None, &project).unwrap();
     assert!(changes.files.iter().all(|f| f.insertions.is_none()));
     assert_eq!(read_file_diff(&root, false, None, &project, "bin.dat").unwrap().body, DiffBody::Binary);
     assert_eq!(read_file_diff(&root, false, None, &project, "big.txt").unwrap().body, DiffBody::TooLarge);
@@ -215,10 +217,10 @@ fn binary_large_and_linked_untracked_files_are_not_shown() {
 #[test]
 fn a_folder_that_is_not_a_repository_is_unavailable() {
     let dir = tempfile::tempdir().unwrap();
-    let changes = read_changes(dir.path(), false, None, &project(dir.path())).unwrap();
+    let changes = read_changes(dir.path(), false, None, None, &project(dir.path())).unwrap();
     assert!(!changes.available);
     let missing = dir.path().join("gone");
-    assert!(!read_changes(&missing, true, None, &project(dir.path())).unwrap().available);
+    assert!(!read_changes(&missing, true, None, None, &project(dir.path())).unwrap().available);
 }
 
 #[test]
@@ -227,7 +229,7 @@ fn a_repository_with_no_commits_lists_untracked_files() {
     let root = fs::canonicalize(dir.path()).unwrap();
     git(&root, &["init", "-q", "-b", "main"]);
     fs::write(root.join("first.txt"), "1\n").unwrap();
-    let changes = read_changes(&root, false, None, &project(&root)).unwrap();
+    let changes = read_changes(&root, false, None, None, &project(&root)).unwrap();
     assert_eq!(changes.base_kind, BaseKind::NoCommits);
     assert_eq!(paths(&changes), vec![("first.txt", ChangeKind::Untracked)]);
     assert_eq!(head_now(&root), None);
@@ -237,4 +239,44 @@ fn a_repository_with_no_commits_lists_untracked_files() {
 fn head_now_reads_the_current_commit() {
     let (_dir, root) = repo();
     assert_eq!(head_now(&root), Some(git(&root, &["rev-parse", "HEAD"])));
+}
+
+#[test]
+fn committed_and_uncommitted_files_are_told_apart() {
+    let (_dir, root) = repo();
+    // The user's own edits, before the session starts.
+    fs::write(root.join("todo.txt"), "mine\n").unwrap();
+    fs::write(root.join("edited.txt"), "x\n").unwrap();
+    git(&root, &["add", "edited.txt"]);
+    git(&root, &["commit", "-q", "-m", "edited"]);
+    let start_after = git(&root, &["rev-parse", "HEAD"]);
+    fs::write(root.join("edited.txt"), "user\n").unwrap();
+    let project = project(&root);
+    let install = git_install().unwrap();
+    let guarded = GuardedGit::open(install, &root, PURPOSE).unwrap();
+    let at_start = crate::agent_sessions::before_session::read_dirty(&guarded, &root, &project).unwrap().unwrap();
+
+    // The session commits one file, and edits one of the user's files.
+    fs::write(root.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+    git(&root, &["commit", "-q", "-m", "session", "--", "a.txt"]);
+    fs::write(root.join("new.txt"), "n\n").unwrap();
+
+    let changes = read_changes(&root, false, Some(&start_after), Some(&at_start), &project).unwrap();
+    let flags: Vec<(&str, bool, bool)> =
+        changes.files.iter().map(|f| (f.path.as_str(), f.committed, f.before_session)).collect();
+    assert_eq!(
+        flags,
+        vec![("a.txt", true, false), ("edited.txt", false, true), ("new.txt", false, false), ("todo.txt", false, true)]
+    );
+    assert_eq!(changes.head.as_deref(), Some(&git(&root, &["rev-parse", "HEAD"])[..SHORT_HASH]));
+
+    // The session edits a file the user had changed: it is the session's now.
+    fs::write(root.join("todo.txt"), "mine\nand the session's\n").unwrap();
+    let changes = read_changes(&root, false, Some(&start_after), Some(&at_start), &project).unwrap();
+    let todo = changes.files.iter().find(|f| f.path == "todo.txt").unwrap();
+    assert!(!todo.committed && !todo.before_session);
+
+    // Without the record, nothing is marked as before the session.
+    let legacy = read_changes(&root, false, Some(&start_after), None, &project).unwrap();
+    assert!(legacy.files.iter().all(|f| !f.before_session));
 }

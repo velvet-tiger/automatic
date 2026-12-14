@@ -11,7 +11,6 @@ use std::path::Path;
 use std::process::Output;
 use std::time::Duration;
 
-use crate::core::git_activity::count_status_entries;
 use crate::core::git_guard::{
     check_git_reads_repo_config, check_git_supports, git_command, parse_repo_config, GitInstall, RepoConfig,
     REPO_CONFIG_ARGS,
@@ -98,31 +97,85 @@ impl<'a> GuardedGit<'a> {
     }
 
     /// The files in this folder a commit would pick up as the session's
-    /// work. Untracked files at `agent_config` paths are left out: they are
-    /// the agent config Automatic writes into every checkout, and a project
-    /// that does not ignore them always has them. Tracked changes there
-    /// still count, since a commit would include them. Untracked files are
-    /// counted one by one, so a folder holding only agent config adds
-    /// nothing.
-    pub(crate) fn uncommitted_work(&self, agent_config: &[String]) -> Result<usize, String> {
+    /// work, relative to the folder, sorted. Untracked files at
+    /// `agent_config` paths are left out: they are the agent config
+    /// Automatic writes into every checkout, and a project that does not
+    /// ignore them always has them. Tracked changes there still count, since
+    /// a commit would include them. Untracked files are listed one by one,
+    /// so a folder holding only agent config adds nothing.
+    pub(crate) fn uncommitted_paths(&self, agent_config: &[String]) -> Result<Vec<String>, String> {
         let excluded = exclude_pathspecs(agent_config);
         let mut outside = STATUS_ARGS.to_vec();
         outside.extend(["--untracked-files=all", "--", "."]);
         outside.extend(excluded.iter().map(String::as_str));
-        let mut count = self.status_entries(&outside)?;
-        if agent_config.is_empty() {
-            return Ok(count);
+        let mut paths = parse_status_paths(&self.run_ok(&outside, "status")?.stdout);
+        if !agent_config.is_empty() {
+            let included: Vec<String> = agent_config.iter().map(|p| format!(":(literal){p}")).collect();
+            let mut tracked = STATUS_ARGS.to_vec();
+            tracked.extend(["--untracked-files=no", "--"]);
+            tracked.extend(included.iter().map(String::as_str));
+            paths.extend(parse_status_paths(&self.run_ok(&tracked, "status")?.stdout));
         }
-        let included: Vec<String> = agent_config.iter().map(|p| format!(":(literal){p}")).collect();
-        let mut tracked = STATUS_ARGS.to_vec();
-        tracked.extend(["--untracked-files=no", "--"]);
-        tracked.extend(included.iter().map(String::as_str));
-        count += self.status_entries(&tracked)?;
-        Ok(count)
+        // `git status` names paths from the top of the repository. The
+        // other reads name them from this folder, as the diff's
+        // `--relative` does.
+        let prefix = self.folder_prefix()?;
+        let mut relative: Vec<String> = paths
+            .into_iter()
+            .map(|path| path.strip_prefix(prefix.as_str()).map(str::to_string).unwrap_or(path))
+            .collect();
+        relative.sort();
+        relative.dedup();
+        Ok(relative)
     }
 
-    fn status_entries(&self, args: &[&str]) -> Result<usize, String> {
-        Ok(count_status_entries(&self.run_ok(args, "status")?.stdout))
+    /// This folder's path inside the repository, with a trailing `/`.
+    /// Empty at the top of the repository.
+    fn folder_prefix(&self) -> Result<String, String> {
+        let output = self.run_ok(&["rev-parse", "--show-prefix"], "rev-parse")?;
+        Ok(String::from_utf8_lossy(&output.stdout).trim_end_matches(['\n', '\r']).to_string())
+    }
+
+    /// The git blob hash of each file in `paths`, relative to this folder,
+    /// in order. The repository's filters are not applied, so the hash is
+    /// of the bytes on disk. Each path must be a regular file.
+    pub(crate) fn hash_files(&self, paths: &[&str]) -> Result<Vec<String>, String> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut args = vec!["hash-object", "--no-filters", "--"];
+        args.extend(paths);
+        let output = self.run_ok(&args, "hash-object")?;
+        let hashes: Vec<String> = String::from_utf8_lossy(&output.stdout).lines().map(str::to_string).collect();
+        if hashes.len() != paths.len() {
+            return Err(format!(
+                "git hash-object in {} returned {} hashes for {} files",
+                self.dir.display(),
+                hashes.len(),
+                paths.len()
+            ));
+        }
+        Ok(hashes)
+    }
+
+    /// The commits HEAD has that commit `start` does not, when `start` is
+    /// still in HEAD's history. `None` when the repository no longer has
+    /// `start`, or HEAD moved somewhere `start` is not an ancestor of, such
+    /// as another branch.
+    pub(crate) fn commits_since(&self, start: &str) -> Result<Option<u64>, String> {
+        if !self.has_commit(start)? {
+            return Ok(None);
+        }
+        let output = self.run(&["merge-base", "--is-ancestor", start, "HEAD"], "merge-base")?;
+        // Exit 1 means "not an ancestor"; anything else is a failure.
+        match output.status.code() {
+            Some(0) => {}
+            Some(1) => return Ok(None),
+            _ => return Err(self.failure("merge-base", &output)),
+        }
+        let range = format!("{start}..HEAD");
+        let output = self.run_ok(&["rev-list", "--count", &range], "rev-list")?;
+        Ok(String::from_utf8_lossy(&output.stdout).trim().parse().ok())
     }
 
     /// Whether the repository has local branch `name`.
@@ -207,6 +260,16 @@ impl<'a> GuardedGit<'a> {
         Ok(self.run_ok(&args, "diff")?.stdout)
     }
 
+    /// `git diff --name-only -z` from commit `base` to the working tree:
+    /// the tracked files with changes not in `base`, staged or not.
+    pub(crate) fn diff_name_only(&self, base: &str) -> Result<Vec<u8>, String> {
+        let base = checked_hash(base)?;
+        let mut args = vec!["diff", "--name-only", "-z"];
+        args.extend(DIFF_ARGS);
+        args.extend([base, "--"]);
+        Ok(self.run_ok(&args, "diff")?.stdout)
+    }
+
     /// The unified patch for one tracked `path`, from commit `base` to the
     /// working tree. `path` is matched literally, never as a pattern.
     pub(crate) fn diff_patch(&self, base: &str, path: &str) -> Result<Vec<u8>, String> {
@@ -227,6 +290,35 @@ impl<'a> GuardedGit<'a> {
         args.extend(excluded.iter().map(String::as_str));
         Ok(self.run_ok(&args, "ls-files")?.stdout)
     }
+}
+
+/// The paths in `git status --porcelain=v2 -z` output: changed, staged,
+/// conflicted and untracked entries. A rename or copy gives its new path.
+/// Paths are as git prints them, from the top of the repository.
+fn parse_status_paths(output: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(output);
+    let mut records = text.split('\0').filter(|r| !r.is_empty());
+    let mut paths = Vec::new();
+    while let Some(record) = records.next() {
+        // Fields before the path: `1` has 8, `2` has 9, `u` has 10.
+        let path = match record.as_bytes().first() {
+            Some(b'1') => record.splitn(9, ' ').nth(8),
+            Some(b'2') => {
+                let path = record.splitn(10, ' ').nth(9);
+                // The original path follows as its own record.
+                records.next();
+                path
+            }
+            Some(b'u') => record.splitn(11, ' ').nth(10),
+            Some(b'?') => record.strip_prefix("? "),
+            // Headers, and `!` (ignored), which is not a change.
+            _ => None,
+        };
+        if let Some(path) = path.filter(|p| !p.is_empty()) {
+            paths.push(path.to_string());
+        }
+    }
+    paths
 }
 
 /// `:(exclude,literal)` pathspecs for `paths`.
@@ -262,5 +354,23 @@ mod tests {
         assert!(!is_commit_hash("--output=/tmp/x"));
         assert!(!is_commit_hash(&"a".repeat(39)));
         assert!(checked_hash("main").is_err());
+    }
+
+    #[test]
+    fn status_paths_name_each_entry_once() {
+        let h = "a".repeat(40);
+        let output = format!(
+            "# branch.oid {h}\0\
+1 .M N... 100644 100644 100644 {h} {h} src/a b.rs\0\
+2 R. N... 100644 100644 100644 {h} {h} R100 new.rs\0old.rs\0\
+u UU N... 100644 100644 100644 100644 {h} {h} {h} both.rs\0\
+? notes/new file.md\0\
+! ignored.log\0"
+        );
+        assert_eq!(
+            parse_status_paths(output.as_bytes()),
+            vec!["src/a b.rs", "new.rs", "both.rs", "notes/new file.md"]
+        );
+        assert!(parse_status_paths(b"").is_empty());
     }
 }

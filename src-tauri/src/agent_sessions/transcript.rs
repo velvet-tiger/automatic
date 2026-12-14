@@ -130,6 +130,16 @@ pub struct SessionRecord {
     /// commits.
     #[serde(default)]
     pub head_at_start: Option<String>,
+    /// The uncommitted files in the session folder when the session
+    /// started, each with a fingerprint of its content, so the Next Step bar
+    /// and the Changes view can tell the user's earlier edits from the
+    /// session's work. `None` in records saved before it existed, and when
+    /// there were more than [`MAX_DIRTY_FILES`]: every uncommitted file then
+    /// counts as the session's.
+    ///
+    /// [`MAX_DIRTY_FILES`]: crate::agent_sessions::before_session::MAX_DIRTY_FILES
+    #[serde(default)]
+    pub dirty_at_start: Option<crate::agent_sessions::before_session::FileFingerprints>,
     /// The work state the last Next Step check found. `None` until a check
     /// has run, and in records saved before the field existed.
     #[serde(default)]
@@ -360,6 +370,7 @@ impl SessionRecord {
             hold_reason: None,
             held_with: None,
             head_at_start: None,
+            dirty_at_start: None,
             work_state: None,
             complete_override: None,
         }
@@ -588,6 +599,7 @@ mod tests {
             hold_reason: None,
             held_with: None,
             head_at_start: None,
+            dirty_at_start: None,
             work_state: None,
             complete_override: None,
         }

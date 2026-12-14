@@ -10,6 +10,10 @@
 //! - A record saved before that commit was kept, or whose commit is gone,
 //!   shows uncommitted and untracked files only, and says so.
 //!
+//! Each file says whether its change is all in commits, and whether it was
+//! already uncommitted when the session started and is unchanged since
+//! (see [`before_session`](super::before_session)).
+//!
 //! The list and each file's diff are separate reads, so no single git call
 //! returns an unbounded patch. A file is diffed only when the list holds
 //! it, which also keeps the page from naming an arbitrary path to read.
@@ -17,13 +21,14 @@
 //! Read-only. Git runs through [`guarded_git`](super::guarded_git); parsing
 //! is pure and tested without git.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::agent_sessions::before_session::{before_session_paths, FileFingerprints};
 use crate::agent_sessions::guarded_git::{is_commit_hash, GuardedGit};
 use crate::agent_sessions::next_step::agent_config_paths;
 use crate::agent_sessions::transcript::SessionRecord;
@@ -66,6 +71,20 @@ pub struct ChangedFile {
     /// `None` for a binary file, or an untracked file too large to count.
     pub insertions: Option<u64>,
     pub deletions: Option<u64>,
+    /// The file has no uncommitted difference from HEAD: its whole change
+    /// since the base is in commits.
+    pub committed: bool,
+    /// The file was already uncommitted when the session started, and the
+    /// session has not changed it. Always false when the session has no
+    /// record of the files that were uncommitted.
+    pub before_session: bool,
+}
+
+impl ChangedFile {
+    /// A file as git lists it, before [`mark_files`] sets its flags.
+    fn listed(path: String, kind: ChangeKind, insertions: Option<u64>, deletions: Option<u64>) -> Self {
+        Self { path, kind, insertions, deletions, committed: false, before_session: false }
+    }
 }
 
 /// What the changes are measured from.
@@ -106,6 +125,8 @@ pub struct SessionChanges {
     pub base: Option<String>,
     /// The branch a worktree's fork point is measured against.
     pub main_branch: Option<String>,
+    /// The short hash of the HEAD commit. `None` with no commits.
+    pub head: Option<String>,
     /// Sorted by path.
     pub files: Vec<ChangedFile>,
     /// True when [`MAX_FILES`] cut the list short.
@@ -123,6 +144,7 @@ impl SessionChanges {
             base_kind: BaseKind::Head,
             base: None,
             main_branch: None,
+            head: None,
             files: Vec::new(),
             truncated: false,
             insertions: 0,
@@ -207,6 +229,7 @@ pub fn session_changes(record: &SessionRecord) -> Result<SessionChanges, String>
         Path::new(&record.folder),
         record.worktree_branch.is_some(),
         record.head_at_start.as_deref(),
+        record.dirty_at_start.as_ref(),
         &project,
     )
 }
@@ -227,10 +250,13 @@ pub fn session_file_diff(record: &SessionRecord, path: &str) -> Result<FileDiff,
 
 // ── Reading ───────────────────────────────────────────────────────────────────
 
+/// `dirty_at_start` is the record of the files that were uncommitted when
+/// the session started, when there is one.
 fn read_changes(
     folder: &Path,
     in_worktree: bool,
     head_at_start: Option<&str>,
+    dirty_at_start: Option<&FileFingerprints>,
     project: &Project,
 ) -> Result<SessionChanges, String> {
     let Some((git, base)) = open_with_base(folder, in_worktree, head_at_start)? else {
@@ -245,6 +271,8 @@ fn read_changes(
         file.insertions = count_untracked_lines(folder, &file.path);
         file.deletions = file.insertions.map(|_| 0);
     }
+    let head = git.head_commit()?;
+    mark_files(&git, folder, head.as_deref(), dirty_at_start, &mut files)?;
     Ok(SessionChanges {
         available: true,
         folder: folder.to_string_lossy().into_owned(),
@@ -252,6 +280,7 @@ fn read_changes(
         base_kind: base.kind,
         base: base.hash.as_ref().map(|h| h.chars().take(SHORT_HASH).collect()),
         main_branch: base.main_branch.clone(),
+        head: head.map(|h| h.chars().take(SHORT_HASH).collect()),
         insertions: files.iter().filter_map(|f| f.insertions).sum(),
         deletions: files.iter().filter_map(|f| f.deletions).sum(),
         files,
@@ -340,11 +369,37 @@ fn list_files(git: &GuardedGit, base: &Base, folder: &Path, project: &Project) -
         None => Vec::new(),
     };
     for path in split_nul(&git.untracked_files(&agent_config_paths(folder, project))?) {
-        files.push(ChangedFile { path, kind: ChangeKind::Untracked, insertions: None, deletions: None });
+        files.push(ChangedFile::listed(path, ChangeKind::Untracked, None, None));
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     files.dedup_by(|a, b| a.path == b.path);
     Ok(files)
+}
+
+/// Set each file's `committed` and `before_session` flags. A file is
+/// committed when it differs from `head` in nothing: no staged, unstaged or
+/// untracked change. Only a file that is not committed can be from before
+/// the session.
+fn mark_files(
+    git: &GuardedGit,
+    folder: &Path,
+    head: Option<&str>,
+    dirty_at_start: Option<&FileFingerprints>,
+    files: &mut [ChangedFile],
+) -> Result<(), String> {
+    let uncommitted: BTreeSet<String> = match head {
+        Some(hash) => split_nul(&git.diff_name_only(hash)?).into_iter().collect(),
+        None => BTreeSet::new(),
+    };
+    for file in files.iter_mut() {
+        file.committed = file.kind != ChangeKind::Untracked && head.is_some() && !uncommitted.contains(&file.path);
+    }
+    let pending: Vec<String> = files.iter().filter(|f| !f.committed).map(|f| f.path.clone()).collect();
+    let before = before_session_paths(git, folder, dirty_at_start, &pending)?;
+    for file in files.iter_mut() {
+        file.before_session = !file.committed && before.contains(&file.path);
+    }
+    Ok(())
 }
 
 /// The lines of untracked `path`, or `None` when it is binary, too large, a
@@ -455,7 +510,7 @@ fn merge_tracked(
         .map(|(kind, path)| {
             // A conflicted file has no numstat line; show it without counts.
             let (insertions, deletions) = counts.get(path).copied().unwrap_or((None, None));
-            ChangedFile { path: path.clone(), kind: *kind, insertions, deletions }
+            ChangedFile::listed(path.clone(), *kind, insertions, deletions)
         })
         .collect()
 }

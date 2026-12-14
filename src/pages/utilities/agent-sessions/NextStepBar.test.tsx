@@ -6,7 +6,7 @@
  * this harness renders.
  */
 import { invokeMock, mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SessionPanel from "./SessionPanel";
 import { EMPTY_SESSION, type SessionSummary, type SessionView } from "../../../lib/agentSessions";
@@ -41,7 +41,9 @@ const unmerged = {
   branch: "fix/scroll",
   mainBranch: "main",
   uncommittedFiles: 0,
+  beforeSessionFiles: [],
   aheadOfMain: 1,
+  sessionCommits: null,
   head: "50a2b9ea",
 };
 
@@ -88,7 +90,7 @@ describe("Next Step bar", () => {
     const onSend = vi.fn(() => Promise.resolve(true));
     renderPanel(ended, { onSend });
     const merge = await screen.findByRole("button", { name: /Merge to main/ });
-    expect(screen.getByText(/1 commit not in main · 50a2b9ea on fix\/scroll/)).toBeInTheDocument();
+    expect(screen.getByText("1 commit not in main")).toBeInTheDocument();
     expect(invokeMock).toHaveBeenCalledWith("agent_session_next_step", { sessionId: "s1" });
 
     fireEvent.change(screen.getByLabelText("Message"), { target: { value: "half typed" } });
@@ -119,12 +121,62 @@ describe("Next Step bar", () => {
     expect(onSend).toHaveBeenCalledWith(expect.stringContaining("Delete the worktree /work/app/.claude/worktrees/scroll"), []);
   });
 
-  it("puts the cursor in the message box for Rework", async () => {
+  it("offers Merge and Explain changes, and no Review or Rework", async () => {
+    const onSend = vi.fn(() => Promise.resolve(true));
+    renderPanel(ended, { onSend });
+    fireEvent.click(await screen.findByRole("button", { name: "Explain changes" }));
+    expect(onSend).toHaveBeenCalledWith(expect.stringContaining("Do not change any files."), []);
+    expect(screen.queryByRole("button", { name: "Review" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Rework" })).not.toBeInTheDocument();
+  });
+
+  it("opens the Changes panel from the uncommitted file count", async () => {
+    mockInvoke({
+      agent_session_models: [],
+      agent_session_next_step: { ...unmerged, state: "uncommitted", uncommittedFiles: 2, aheadOfMain: 0 },
+      agent_session_changes: {
+        available: true,
+        folder: "/work/app",
+        inWorktree: false,
+        baseKind: "head",
+        base: "abc1234",
+        mainBranch: null,
+        head: "abc1234",
+        files: [],
+        truncated: false,
+        insertions: 0,
+        deletions: 0,
+      },
+    });
     renderPanel(ended);
-    fireEvent.click(await screen.findByRole("button", { name: "Rework" }));
-    const box = screen.getByLabelText("Message");
-    expect(box).toHaveValue("Change: ");
-    expect(box).toHaveFocus();
+    const count = await screen.findByRole("button", { name: "2 files" });
+    expect(screen.getByRole("button", { name: "Commit" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Explain changes" })).toBeInTheDocument();
+    expect(screen.queryByRole("complementary", { name: "Session details" })).not.toBeInTheDocument();
+    fireEvent.click(count);
+    const sidebar = await screen.findByRole("complementary", { name: "Session details" });
+    expect(within(sidebar).getByRole("region", { name: "Changes" })).toBeInTheDocument();
+  });
+
+  it("shows work done on main as a quiet note with Archive chat", async () => {
+    mockInvoke({
+      agent_session_models: [],
+      agent_session_next_step: {
+        ...unmerged,
+        state: "clean",
+        inWorktree: false,
+        folder: "/work/app",
+        branch: "main",
+        aheadOfMain: 0,
+        sessionCommits: 1,
+        beforeSessionFiles: [".gitignore"],
+      },
+    });
+    renderPanel(ended);
+    expect(await screen.findByText("Done · 1 commit in main")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Archive chat/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Commit" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Hide until the next reply" })).not.toBeInTheDocument();
   });
 
   it("archives a clean session in the app", async () => {

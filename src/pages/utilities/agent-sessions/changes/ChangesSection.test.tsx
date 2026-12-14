@@ -7,7 +7,15 @@ import { invokeMock, mockInvoke, resetInvokeMock } from "../../../../test/tauriM
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import ChangesSection from "./ChangesSection";
-import { baseLine, parseFileDiff, parseSessionChanges, splitPath, type SessionChanges } from "./changes";
+import {
+  baseLine,
+  BEFORE_SESSION_TITLE,
+  groupFiles,
+  parseFileDiff,
+  parseSessionChanges,
+  splitPath,
+  type SessionChanges,
+} from "./changes";
 
 const changes: SessionChanges = {
   available: true,
@@ -16,10 +24,11 @@ const changes: SessionChanges = {
   baseKind: "forkPoint",
   base: "50a2b9ea",
   mainBranch: "main",
+  head: "f3975ab3",
   files: [
-    { path: "src/app.ts", kind: "modified", insertions: 3, deletions: 1 },
-    { path: "logo.png", kind: "added", insertions: null, deletions: null },
-    { path: "notes.md", kind: "untracked", insertions: 2, deletions: 0 },
+    { path: "src/app.ts", kind: "modified", insertions: 3, deletions: 1, committed: true, beforeSession: false },
+    { path: "logo.png", kind: "added", insertions: null, deletions: null, committed: false, beforeSession: false },
+    { path: "notes.md", kind: "untracked", insertions: 2, deletions: 0, committed: false, beforeSession: false },
   ],
   truncated: false,
   insertions: 5,
@@ -57,6 +66,33 @@ describe("ChangesSection", () => {
     expect(screen.getByText("logo.png")).toBeTruthy();
     expect(screen.getByText("bin")).toBeTruthy();
     expect(screen.getByText("+5")).toBeTruthy();
+  });
+
+  it("groups committed and uncommitted files, and tags files from before the session", async () => {
+    const withEarlier: SessionChanges = {
+      ...changes,
+      files: [
+        ...changes.files,
+        { path: ".gitignore", kind: "modified", insertions: 1, deletions: 0, committed: false, beforeSession: true },
+      ],
+    };
+    mockInvoke({ agent_session_changes: withEarlier });
+    render(<ChangesSection sessionId="s1" turnActive={false} />);
+    const committed = await screen.findByRole("region", { name: "Committed · f3975ab3" });
+    const pending = screen.getByRole("region", { name: "Not committed" });
+    expect(within(committed).getByText("app.ts")).toBeTruthy();
+    expect(within(committed).queryByText("notes.md")).toBeNull();
+    expect(within(pending).getByText("notes.md")).toBeTruthy();
+    const tag = within(pending).getByText("before session");
+    expect(tag.getAttribute("title")).toBe(BEFORE_SESSION_TITLE);
+    expect(screen.getAllByText("before session")).toHaveLength(1);
+  });
+
+  it("leaves out an empty group", async () => {
+    mockInvoke({ agent_session_changes: { ...changes, files: [changes.files[2]] } });
+    render(<ChangesSection sessionId="s1" turnActive={false} />);
+    await screen.findByRole("region", { name: "Not committed" });
+    expect(screen.queryByText(/^Committed/)).toBeNull();
   });
 
   it("opens one file's diff and closes it again", async () => {
@@ -115,6 +151,12 @@ describe("changes replies", () => {
     expect(() => parseSessionChanges({ ...changes, baseKind: "elsewhere" })).toThrow("no known base");
     expect(() => parseSessionChanges({ ...changes, files: [{ path: "a", kind: "renamed" }] })).toThrow("change kind");
     expect(() => parseSessionChanges({ ...changes, insertions: -1 })).toThrow("not a count");
+    const { committed: _committed, ...noFlag } = changes.files[0];
+    expect(() => parseSessionChanges({ ...changes, files: [noFlag] })).toThrow("committed flag");
+    expect(() => parseSessionChanges({ ...changes, files: [{ ...changes.files[0], beforeSession: "yes" }] })).toThrow(
+      "before session flag",
+    );
+    expect(() => parseSessionChanges({ ...changes, head: 3 })).toThrow("head commit");
     expect(parseFileDiff(appDiff).body.type).toBe("text");
     expect(() => parseFileDiff({ ...appDiff, body: { type: "image" } })).toThrow("no known body type");
   });
@@ -123,6 +165,14 @@ describe("changes replies", () => {
     expect(baseLine({ ...changes, baseKind: "sessionStart", base: "abc" })).toBe("Since the session started (abc)");
     expect(baseLine({ ...changes, baseKind: "head" })).toMatch(/^Uncommitted changes only/);
     expect(baseLine({ ...changes, baseKind: "noCommits", base: null })).toMatch(/^New files only/);
+  });
+
+  it("groups files by whether they are committed, in list order", () => {
+    expect(groupFiles(changes).map((g) => [g.heading, g.files.map((f) => f.path)])).toEqual([
+      ["Committed · f3975ab3", ["src/app.ts"]],
+      ["Not committed", ["logo.png", "notes.md"]],
+    ]);
+    expect(groupFiles({ ...changes, files: [] })).toEqual([]);
   });
 
   it("splits a path into folder and name", () => {

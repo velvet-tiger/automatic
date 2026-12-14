@@ -9,16 +9,22 @@
 //! worktree and branch have both been removed is finished, and gets a
 //! quiet note that offers to archive the chat.
 //!
+//! Files that were already uncommitted when the session started, and that
+//! the session has not changed, are not the session's work. The bar leaves
+//! them out of its count (see [`before_session`]).
+//!
 //! Read-only. Every git call goes through [`git_guard`], because the
 //! repository can be one the user downloaded. Deciding the state is pure
 //! ([`classify`], [`new_worktrees`]), so tests reach it without git.
 //!
 //! [`git_guard`]: crate::core::git_guard
+//! [`before_session`]: crate::agent_sessions::before_session
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::agent_sessions::before_session::{before_session_paths, split_before_session, FileFingerprints};
 use crate::agent_sessions::guarded_git::GuardedGit;
 use crate::agent_sessions::transcript::SessionRecord;
 use crate::core::git_activity::{read_git_activity, GitActivity};
@@ -67,9 +73,19 @@ pub struct NextStep {
     pub branch: Option<String>,
     /// The branch work merges into. `None` when there is none to find.
     pub main_branch: Option<String>,
+    /// Uncommitted files that are the session's work. Files listed in
+    /// `before_session_files` are not counted.
     pub uncommitted_files: usize,
+    /// Uncommitted files that were already uncommitted when the session
+    /// started and that the session has not changed, relative to `folder`.
+    /// Empty when the session has no record of them.
+    pub before_session_files: Vec<String>,
     /// Commits on `branch` that `main_branch` does not have.
     pub ahead_of_main: Option<u64>,
+    /// Commits made since the session started, in the session folder.
+    /// `None` in a worktree, which has `ahead_of_main` instead, and when the
+    /// starting commit is unknown or no longer in HEAD's history.
+    pub session_commits: Option<u64>,
     /// The start of the HEAD commit's hash.
     pub head: Option<String>,
 }
@@ -83,10 +99,24 @@ impl NextStep {
             branch: None,
             main_branch: None,
             uncommitted_files: 0,
+            before_session_files: Vec::new(),
             ahead_of_main: None,
+            session_commits: None,
             head: None,
         }
     }
+}
+
+/// What a session's record says about where it started, for the folder the
+/// bar reads.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StartRecord<'a> {
+    /// The commit HEAD was on. Given only for the session folder outside a
+    /// worktree, where the session's commits are counted from it.
+    pub head: Option<&'a str>,
+    /// The files that were uncommitted. Given only when the bar reads the
+    /// session folder, which is where they were recorded.
+    pub dirty: Option<&'a FileFingerprints>,
 }
 
 /// What [`classify`] decides from.
@@ -195,15 +225,19 @@ pub fn session_next_step(record: &SessionRecord) -> Result<NextStep, String> {
     let ident = crate::core::canonical_project_ident(&record.project)?;
     let project = crate::agent_sessions::rail::read_project(&ident)?;
     let session_folder = PathBuf::from(&record.folder);
+    let dirty = record.dirty_at_start.as_ref();
     if let Some(branch) = &record.worktree_branch {
         if !session_folder.exists() {
             return removed_worktree_step(&session_folder, branch, &project);
         }
-        return read_next_step(&session_folder, true, &project);
+        return read_next_step(&session_folder, true, &project, StartRecord { head: None, dirty });
     }
     match newest_new_worktree(record, &session_folder, &project)? {
-        Some(worktree) => read_next_step(&worktree, true, &project),
-        None => read_next_step(&session_folder, false, &project),
+        Some(worktree) => read_next_step(&worktree, true, &project, StartRecord::default()),
+        None => {
+            let start = StartRecord { head: record.head_at_start.as_deref(), dirty };
+            read_next_step(&session_folder, false, &project, start)
+        }
     }
 }
 
@@ -266,8 +300,9 @@ pub(crate) fn agent_config_paths(folder: &Path, project: &Project) -> Vec<String
         .collect()
 }
 
-/// The state of `folder`.
-fn read_next_step(folder: &Path, in_worktree: bool, project: &Project) -> Result<NextStep, String> {
+/// The state of `folder`. `start` is what the session's record says about
+/// where it started.
+fn read_next_step(folder: &Path, in_worktree: bool, project: &Project, start: StartRecord) -> Result<NextStep, String> {
     let Some(activity) = read_git_activity(folder, project)? else {
         return Ok(NextStep::none(folder, in_worktree));
     };
@@ -275,7 +310,13 @@ fn read_next_step(folder: &Path, in_worktree: bool, project: &Project) -> Result
         return Ok(NextStep::none(folder, in_worktree));
     };
     let git = GuardedGit::open(install, folder, PURPOSE)?;
-    let uncommitted_files = git.uncommitted_work(&agent_config_paths(folder, project))?;
+    let uncommitted = git.uncommitted_paths(&agent_config_paths(folder, project))?;
+    let before = before_session_paths(&git, folder, start.dirty, &uncommitted)?;
+    let (session_files, before_session_files) = split_before_session(uncommitted, &before);
+    let session_commits = match (start.head, activity.repo.has_commits) {
+        (Some(head), true) if !in_worktree => git.commits_since(head)?,
+        _ => None,
+    };
     let main_branch = git.main_branch()?;
     let ahead_of_main = match (&main_branch, activity.repo.has_commits) {
         (Some(main), true) => git.ahead_of(main)?,
@@ -291,11 +332,18 @@ fn read_next_step(folder: &Path, in_worktree: bool, project: &Project) -> Result
         folder,
         in_worktree,
         &activity,
-        uncommitted_files,
+        Counts { session_files: session_files.len(), before_session_files, ahead_of_main, session_commits },
         main_branch,
-        ahead_of_main,
         branch_moved,
     ))
+}
+
+/// What [`read_next_step`] counted, for [`next_step_from`].
+struct Counts {
+    session_files: usize,
+    before_session_files: Vec<String>,
+    ahead_of_main: Option<u64>,
+    session_commits: Option<u64>,
 }
 
 /// Combine what git reported into the reply.
@@ -303,12 +351,12 @@ fn next_step_from(
     folder: &Path,
     in_worktree: bool,
     activity: &GitActivity,
-    uncommitted_files: usize,
+    counts: Counts,
     main_branch: Option<String>,
-    ahead_of_main: Option<u64>,
     branch_moved: bool,
 ) -> NextStep {
     let repo = &activity.repo;
+    let Counts { session_files: uncommitted_files, before_session_files, ahead_of_main, session_commits } = counts;
     let state = classify(&Facts {
         has_commits: repo.has_commits,
         uncommitted_files,
@@ -325,7 +373,9 @@ fn next_step_from(
         branch: repo.branch.clone(),
         main_branch,
         uncommitted_files,
+        before_session_files,
         ahead_of_main,
+        session_commits,
         head: activity.commits.first().map(|c| c.hash.chars().take(SHORT_HASH).collect()),
     }
 }
@@ -564,26 +614,26 @@ mod tests {
         let p = project(&root);
         let wt = worktree(&root, "fix/scroll");
 
-        let step = read_next_step(&wt, true, &p).unwrap();
+        let step = read_next_step(&wt, true, &p, StartRecord::default()).unwrap();
         assert_eq!(step.state, NextStepState::Untouched);
         assert_eq!(step.main_branch.as_deref(), Some("main"));
 
 
         std::fs::write(wt.join("b.txt"), "b").unwrap();
-        let step = read_next_step(&wt, true, &p).unwrap();
+        let step = read_next_step(&wt, true, &p, StartRecord::default()).unwrap();
         assert_eq!((step.state, step.uncommitted_files), (NextStepState::Uncommitted, 1));
 
         git(&wt, &["add", "."]);
         git(&wt, &["commit", "-q", "-m", "b"]);
-        let step = read_next_step(&wt, true, &p).unwrap();
+        let step = read_next_step(&wt, true, &p, StartRecord::default()).unwrap();
         assert_eq!((step.state, step.ahead_of_main), (NextStepState::Unmerged, Some(1)));
         assert_eq!(step.branch.as_deref(), Some("fix/scroll"));
         assert_eq!(step.head.as_ref().map(String::len), Some(SHORT_HASH));
 
         git(&root, &["merge", "-q", "--ff-only", "fix/scroll"]);
-        let step = read_next_step(&wt, true, &p).unwrap();
+        let step = read_next_step(&wt, true, &p, StartRecord::default()).unwrap();
         assert_eq!(step.state, NextStepState::Merged);
-        assert_eq!(read_next_step(&root, false, &p).unwrap().state, NextStepState::Clean);
+        assert_eq!(read_next_step(&root, false, &p, StartRecord::default()).unwrap().state, NextStepState::Clean);
     }
 
     /// A project with Claude Code, whose config the repository does not
@@ -629,7 +679,7 @@ mod tests {
         let p = claude_project(&root);
         let wt = plain_worktree(&root, "fix/scroll");
         write_agent_config(&wt);
-        let step = read_next_step(&wt, true, &p).unwrap();
+        let step = read_next_step(&wt, true, &p, StartRecord::default()).unwrap();
         assert_eq!((step.state, step.uncommitted_files), (NextStepState::Untouched, 0));
 
         // Files beside the config still count, one by one, as does an agent
@@ -637,7 +687,7 @@ mod tests {
         std::fs::create_dir_all(wt.join("src")).unwrap();
         std::fs::write(wt.join("src/b.txt"), "b").unwrap();
         std::fs::write(wt.join("AGENTS.md"), "# Codex").unwrap();
-        let step = read_next_step(&wt, true, &p).unwrap();
+        let step = read_next_step(&wt, true, &p, StartRecord::default()).unwrap();
         assert_eq!((step.state, step.uncommitted_files), (NextStepState::Uncommitted, 2));
     }
 
@@ -651,7 +701,7 @@ mod tests {
         git(&root, &["worktree", "add", "-q", "--detach", &folder.to_string_lossy()]);
         let wt = std::fs::canonicalize(folder).unwrap();
         write_agent_config(&wt);
-        let step = read_next_step(&wt, true, &claude_project(&root)).unwrap();
+        let step = read_next_step(&wt, true, &claude_project(&root), StartRecord::default()).unwrap();
         assert_eq!((step.state, step.uncommitted_files), (NextStepState::None, 0));
     }
 
@@ -665,10 +715,86 @@ mod tests {
         git(&root, &["add", "CLAUDE.md"]);
         git(&root, &["commit", "-q", "-m", "agent"]);
         let p = claude_project(&root);
-        assert_eq!(read_next_step(&root, false, &p).unwrap().uncommitted_files, 0);
+        assert_eq!(read_next_step(&root, false, &p, StartRecord::default()).unwrap().uncommitted_files, 0);
         std::fs::write(root.join("CLAUDE.md"), "# Edited").unwrap();
-        let step = read_next_step(&root, false, &p).unwrap();
+        let step = read_next_step(&root, false, &p, StartRecord::default()).unwrap();
         assert_eq!((step.state, step.uncommitted_files), (NextStepState::Uncommitted, 1));
+    }
+
+    fn head(dir: &Path) -> String {
+        let output = Command::new("git").args(["rev-parse", "HEAD"]).current_dir(dir).output().unwrap();
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    fn dirty(dir: &Path, p: &Project) -> FileFingerprints {
+        let git = GuardedGit::open(git_install().unwrap(), dir, PURPOSE).unwrap();
+        crate::agent_sessions::before_session::read_dirty(&git, dir, p).unwrap().unwrap()
+    }
+
+    #[test]
+    fn files_uncommitted_before_the_session_are_not_its_work() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let (_tmp, root) = repo();
+        let p = project(&root);
+        // The user's own edits, before the session starts.
+        std::fs::write(root.join(".gitignore"), ".claude/\ntarget/\n").unwrap();
+        std::fs::write(root.join("todo.txt"), "mine").unwrap();
+        let at_start = dirty(&root, &p);
+        let start_head = head(&root);
+        let start = StartRecord { head: Some(&start_head), dirty: Some(&at_start) };
+
+        // The session commits its work on main.
+        std::fs::write(root.join("b.txt"), "b").unwrap();
+        git(&root, &["add", "b.txt"]);
+        git(&root, &["commit", "-q", "-m", "b"]);
+        let step = read_next_step(&root, false, &p, start).unwrap();
+        assert_eq!((step.state, step.uncommitted_files), (NextStepState::Clean, 0));
+        assert_eq!(step.before_session_files, vec![".gitignore", "todo.txt"]);
+        assert_eq!(step.session_commits, Some(1));
+
+        // Without the record, every uncommitted file counts, as before.
+        let legacy = StartRecord { head: Some(&start_head), dirty: None };
+        let step = read_next_step(&root, false, &p, legacy).unwrap();
+        assert_eq!((step.state, step.uncommitted_files), (NextStepState::Uncommitted, 2));
+
+        // The session edits one of the user's files: that one is its work.
+        std::fs::write(root.join("todo.txt"), "mine, and the session's").unwrap();
+        let step = read_next_step(&root, false, &p, start).unwrap();
+        assert_eq!((step.state, step.uncommitted_files), (NextStepState::Uncommitted, 1));
+        assert_eq!(step.before_session_files, vec![".gitignore"]);
+    }
+
+    #[test]
+    fn session_commits_count_only_from_a_start_still_in_history() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let (_tmp, root) = repo();
+        let p = project(&root);
+        let start_head = head(&root);
+        let start = StartRecord { head: Some(&start_head), dirty: None };
+        assert_eq!(read_next_step(&root, false, &p, start).unwrap().session_commits, Some(0));
+        for name in ["b", "c"] {
+            std::fs::write(root.join(name), name).unwrap();
+            git(&root, &["add", name]);
+            git(&root, &["commit", "-q", "-m", name]);
+        }
+        assert_eq!(read_next_step(&root, false, &p, start).unwrap().session_commits, Some(2));
+
+        // A start commit HEAD no longer has in its history, or one that is gone.
+        git(&root, &["checkout", "-q", "--orphan", "other"]);
+        git(&root, &["commit", "-q", "-m", "other"]);
+        assert_eq!(read_next_step(&root, false, &p, start).unwrap().session_commits, None);
+        let gone = "0".repeat(40);
+        let start = StartRecord { head: Some(&gone), dirty: None };
+        assert_eq!(read_next_step(&root, false, &p, start).unwrap().session_commits, None);
+
+        // A worktree is measured against main instead.
+        let wt = worktree(&root, "fix/scroll");
+        let start = StartRecord { head: Some(&start_head), dirty: None };
+        assert_eq!(read_next_step(&wt, true, &p, start).unwrap().session_commits, None);
     }
 
     #[test]
@@ -682,7 +808,7 @@ mod tests {
         std::fs::write(root.join("m.txt"), "m").unwrap();
         git(&root, &["add", "m.txt"]);
         git(&root, &["commit", "-q", "-m", "m"]);
-        assert_eq!(read_next_step(&wt, true, &p).unwrap().state, NextStepState::Untouched);
+        assert_eq!(read_next_step(&wt, true, &p, StartRecord::default()).unwrap().state, NextStepState::Untouched);
     }
 
     #[test]
@@ -707,7 +833,7 @@ mod tests {
     #[test]
     fn a_folder_outside_a_repository_has_no_bar() {
         let tmp = tempfile::tempdir().unwrap();
-        let step = read_next_step(tmp.path(), false, &project(tmp.path())).unwrap();
+        let step = read_next_step(tmp.path(), false, &project(tmp.path()), StartRecord::default()).unwrap();
         assert_eq!(step.state, NextStepState::None);
     }
 
@@ -718,7 +844,7 @@ mod tests {
         }
         let (_tmp, root) = repo();
         git(&root, &["branch", "-m", "main", "master"]);
-        let step = read_next_step(&root, false, &project(&root)).unwrap();
+        let step = read_next_step(&root, false, &project(&root), StartRecord::default()).unwrap();
         assert_eq!((step.state, step.main_branch.as_deref()), (NextStepState::Clean, Some("master")));
     }
 

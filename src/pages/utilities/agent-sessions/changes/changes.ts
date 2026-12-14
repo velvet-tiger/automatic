@@ -14,6 +14,10 @@ export interface ChangedFile {
   /** Null for a binary file, or an untracked file too large to count. */
   insertions: number | null;
   deletions: number | null;
+  /** The file has no uncommitted difference from HEAD: its whole change is in commits. */
+  committed: boolean;
+  /** The file was already uncommitted when the session started, and the session has not changed it. */
+  beforeSession: boolean;
 }
 
 export interface SessionChanges {
@@ -24,6 +28,8 @@ export interface SessionChanges {
   baseKind: BaseKind;
   base: string | null;
   mainBranch: string | null;
+  /** The short hash of the HEAD commit. Null with no commits. */
+  head: string | null;
   files: ChangedFile[];
   truncated: boolean;
   insertions: number;
@@ -83,6 +89,11 @@ function countOrNull(value: unknown, what: string): number | null {
   return value === null || value === undefined ? null : count(value, what);
 }
 
+function flag(value: unknown, what: string): boolean {
+  if (typeof value !== "boolean") throw new Error(`The changes reply's ${what} flag is missing.`);
+  return value;
+}
+
 function parseFile(value: unknown): ChangedFile {
   if (!isRecord(value)) throw new Error("A changed file in the reply is not an object.");
   return {
@@ -90,6 +101,8 @@ function parseFile(value: unknown): ChangedFile {
     kind: oneOf(value.kind, CHANGE_KINDS, "change kind"),
     insertions: countOrNull(value.insertions, "added line count"),
     deletions: countOrNull(value.deletions, "removed line count"),
+    committed: flag(value.committed, "committed"),
+    beforeSession: flag(value.beforeSession, "before session"),
   };
 }
 
@@ -107,6 +120,7 @@ export function parseSessionChanges(value: unknown): SessionChanges {
     baseKind: oneOf(value.baseKind, BASE_KINDS, "base"),
     base: textOrNull(value.base, "base commit"),
     mainBranch: textOrNull(value.mainBranch, "main branch"),
+    head: textOrNull(value.head, "head commit"),
     files: value.files.map(parseFile),
     truncated: value.truncated,
     insertions: count(value.insertions, "added line total"),
@@ -189,6 +203,31 @@ export function baseLine(changes: SessionChanges): string {
       return "New files only. The repository has no commits yet.";
   }
 }
+
+/** A group of files in the list, with its heading. */
+export interface FileGroup {
+  heading: string;
+  files: ChangedFile[];
+}
+
+/**
+ * The files in two groups: committed, then not committed. An empty group
+ * is left out. Each keeps the list's order.
+ */
+export function groupFiles(changes: SessionChanges): FileGroup[] {
+  const committed = changes.files.filter((f) => f.committed);
+  const pending = changes.files.filter((f) => !f.committed);
+  const groups: FileGroup[] = [];
+  if (committed.length > 0) {
+    groups.push({ heading: changes.head ? `Committed · ${changes.head}` : "Committed", files: committed });
+  }
+  if (pending.length > 0) groups.push({ heading: "Not committed", files: pending });
+  return groups;
+}
+
+/** The tooltip on a file from before the session. */
+export const BEFORE_SESSION_TITLE =
+  "This file was already uncommitted when the session started, and the session has not changed it.";
 
 /** The folder part and the file name of `path`, for a row that truncates the folder. */
 export function splitPath(path: string): { folder: string; name: string } {

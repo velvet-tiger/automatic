@@ -70,7 +70,7 @@ import VerbositySelect from "./VerbositySelect";
 import { useFileDrop } from "./useFileDrop";
 import { useFollowLatest } from "./useFollowLatest";
 import NextStepBar, { useNextStep } from "./NextStepBar";
-import { nextStepActions, REWORK_PREFIX, type NextStepAction } from "./nextStep";
+import { nextStepActions, type NextStepAction } from "./nextStep";
 import { appendToMessage, quoteText, type ProjectEditorTab } from "../../../lib/contextRail";
 import ColumnResizeHandle from "../../../components/ColumnResizeHandle";
 import ContextRail from "./rail/ContextRail";
@@ -268,7 +268,6 @@ export default function SessionPanel({
   // waiting on the user. Closing it hides it until the next turn. A
   // background subagent is still changing the work, so the bar waits for it:
   // its buttons could delete the subagent's worktree or archive the chat.
-  const [focusRequest, setFocusRequest] = useState(0);
   const [nextStepHidden, setNextStepHidden] = useState(false);
   const subagentsRunning = runningSubagents(view.entries);
   const nextStepWanted =
@@ -306,10 +305,6 @@ export default function SessionPanel({
         // Sent on its own: what the user typed or attached stays in the box.
         jumpToLatest();
         void onSend(action.message, []);
-        return;
-      case "rework":
-        setInput((current) => (current.trim() === "" ? REWORK_PREFIX : current));
-        setFocusRequest((n) => n + 1);
         return;
       case "archive":
         onArchive();
@@ -441,6 +436,7 @@ export default function SessionPanel({
                   actions={nextActions}
                   sessionFolder={session.folder}
                   onRun={runNextStep}
+                  onOpenSidebar={openSidebar}
                   onClose={() => setNextStepHidden(true)}
                 />
               )}
@@ -486,7 +482,6 @@ export default function SessionPanel({
               value={input}
               onChange={setInput}
               onSubmit={() => send()}
-              focusRequest={focusRequest}
               disabled={!running}
               canSend={canSend}
               attachments={attachments}
