@@ -449,6 +449,26 @@ fn scope_line(project: &ScopeProject) -> String {
     )
 }
 
+/// Projects whose repositories could not be read at a run start, each
+/// logged once.
+static REPOSITORY_READ_FAILURES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// The repositories a new run's scope lists for `project`. One project
+/// whose registry entry cannot be read must not stop every run of its
+/// orchestrator, so a failure lists none here, logged once per project.
+/// `orch_start_session` reads them again and reports the error for the
+/// project it starts in. Blocks on the folder.
+fn run_start_repositories(control: &dyn SessionControl, project: &str) -> Vec<String> {
+    control.project_repositories(project).unwrap_or_else(|e| {
+        let mut logged = REPOSITORY_READ_FAILURES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !logged.iter().any(|p| p == project) {
+            logged.push(project.to_string());
+            eprintln!("[automatic] could not read the repositories of project {}: {}", project, e);
+        }
+        Vec::new()
+    })
+}
+
 /// A message to a live run with the events since its last one.
 pub fn events_message(events: &[OrchEvent]) -> String {
     format!("## New events\n{}", render_events(events))
@@ -1028,7 +1048,7 @@ impl Router {
             let stages = engine.map(|e| e.stages_of(&read_id, &workers)).unwrap_or_default();
             let mut projects = control.scope_projects(&scope)?;
             for project in &mut projects {
-                project.repositories = control.project_repositories(&project.key)?;
+                project.repositories = run_start_repositories(control.as_ref(), &project.key);
             }
             Ok::<_, String>((ledgers.read(&read_id)?, projects, workers, stages))
         })
@@ -1266,6 +1286,25 @@ mod tests {
             .unwrap(),
             at: "2026-12-12T10:00:00Z".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn a_run_lists_each_scope_projects_repositories_and_starts_when_one_cannot_be_read() {
+        let mut control = FakeControl::with_projects(&["p", "broken"]);
+        control.projects[0].repositories = vec!["crm".into(), "web".into()];
+        control.projects[1].repositories = vec!["never-shown".into()];
+        *control.failing_repositories.lock().unwrap() = vec!["broken".into()];
+        let f = fixture_with(control, Preset::Triage);
+        let (mut router, _) = router(&f);
+        let t0 = Instant::now();
+        router.take(question_input("r1"), t0);
+        router.tick(t0 + Duration::from_secs(31)).await;
+        let runs = f.control.runs.lock().unwrap();
+        assert_eq!(runs.len(), 1, "a project whose repositories cannot be read does not stop the run");
+        let message = &runs[0].first_message;
+        assert!(message.contains("- Project p (key p). Its folder is not a git repository. Repositories in it: crm, web."), "{}", message);
+        assert!(message.contains("- Project broken (key broken)\n"), "{}", message);
+        assert!(!message.contains("never-shown"), "{}", message);
     }
 
     #[tokio::test]

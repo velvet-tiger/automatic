@@ -2643,6 +2643,9 @@ pub(crate) mod tests {
         pub place_gate: Mutex<Option<PlaceGate>>,
         /// Every worker start fails, as one whose CLI is not signed in does.
         pub fail_starts: Mutex<bool>,
+        /// Projects whose repositories cannot be read, as one with a
+        /// damaged registry entry.
+        pub failing_repositories: Mutex<Vec<String>>,
     }
 
     /// A gate git reads wait at, opened by the test. A read gives up after
@@ -2709,6 +2712,9 @@ pub(crate) mod tests {
             Ok(self.projects.iter().map(|p| ScopeProject { repositories: Vec::new(), ..p.clone() }).collect())
         }
         fn project_repositories(&self, project: &str) -> Result<Vec<String>, String> {
+            if self.failing_repositories.lock().unwrap().iter().any(|p| p == project) {
+                return Err("Invalid project registry data".into());
+            }
             Ok(self.projects.iter().find(|p| p.key == project).map(|p| p.repositories.clone()).unwrap_or_default())
         }
         fn workers(&self) -> Result<Vec<WorkerInfo>, String> {
