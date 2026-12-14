@@ -360,19 +360,22 @@ impl ClaudeProtocol {
             return Vec::new();
         };
         // `tool_use_result` belongs to the message, not to one block. With
-        // two results for known subagents in one message, nothing says which
-        // one the model and totals belong to, so the update is skipped. A
-        // message with one such result is unambiguous, even beside other
-        // results, because only an `Agent` result carries `resolvedModel`.
-        let known: Vec<String> = content_blocks(message)
-            .filter(|block| str_at(block, "type") == Some("tool_result"))
-            .filter_map(|block| self.subagent_tool_calls.get(str_at(block, "tool_use_id")?).cloned())
-            .collect();
-        let [task_id] = known.as_slice() else {
+        // two or more results in one message, nothing says which one the
+        // model and totals belong to, so the update is skipped. That holds
+        // even when only one result is a known subagent's: the other may be
+        // an `Agent` call whose `task_started` this session never mapped.
+        let results: Vec<&Value> =
+            content_blocks(message).filter(|block| str_at(block, "type") == Some("tool_result")).collect();
+        let [block] = results.as_slice() else {
             return Vec::new();
         };
-        let mut change = SubagentChange::new(task_id.clone());
-        change.status = self.subagent_status.get(task_id).copied().unwrap_or(SubagentStatus::Running);
+        let Some(task_id) = str_at(block, "tool_use_id").and_then(|id| self.subagent_tool_calls.get(id)).cloned()
+        else {
+            return Vec::new();
+        };
+        let status = self.subagent_status.get(&task_id).copied().unwrap_or(SubagentStatus::Running);
+        let mut change = SubagentChange::new(task_id);
+        change.status = status;
         change.model = Some(model);
         change.usage = usage_from(result, "totalTokens", "totalToolUseCount");
         vec![self.report_subagent(change)]
@@ -2460,7 +2463,7 @@ mod tests {
     }
 
     #[test]
-    fn a_subagent_result_beside_an_unrelated_result_still_names_its_model() {
+    fn a_subagent_result_beside_another_result_names_no_model() {
         let mut claude = started_subagent("a1", "t1");
         let mixed = json!({
             "type": "user",
@@ -2472,11 +2475,7 @@ mod tests {
             "tool_use_result": { "resolvedModel": "claude-haiku-5-5", "totalTokens": 900, "totalToolUseCount": 3 },
         });
         let events = claude.on_message(&mixed).events;
-        assert!(matches!(
-            events.last(),
-            Some(SessionEvent::SubagentUpdated { subagent_id, model: Some(m), usage: Some(_), .. })
-                if subagent_id == "a1" && m == "claude-haiku-5-5"
-        ));
+        assert!(!events.iter().any(|e| matches!(e, SessionEvent::SubagentUpdated { model: Some(_), .. })));
     }
 
     /// The session's activity after each event of a recorded run.
