@@ -29,6 +29,12 @@ vi.mock("../../utilities/AgentSessions", () => ({
   ),
 }));
 
+/** The project the session provider shows, as App last passed it. */
+const provider = vi.hoisted(() => ({ projectFilter: "key-a" as string | null }));
+vi.mock("../../utilities/agent-sessions/AgentSessionsProvider", () => ({
+  useAgentSessions: () => ({ projectFilter: provider.projectFilter }),
+}));
+
 import ProjectAreas from "./ProjectAreas";
 
 const running = (over: Partial<SessionSummary>): SessionSummary => ({
@@ -78,6 +84,17 @@ describe("ProjectAreas", () => {
     resetSessionColumnWidthsForTests();
     resetAgentSessionsEnabledForTests();
     sessions = [];
+    provider.projectFilter = "key-a";
+  });
+
+  it("shows no session list while the provider still shows the previous project", async () => {
+    await setAgents(true);
+    provider.projectFilter = "key-b";
+    renderAreas({ area: "sessions" });
+    expect(screen.getByRole("group", { name: "Project area" })).toBeInTheDocument();
+    expect(screen.queryByTestId("sessions-pane")).toBeNull();
+    expect(screen.queryByTestId("session-list")).toBeNull();
+    expect(screen.getByTestId("settings-area")).not.toBeVisible();
   });
 
   it("shows Settings with a switcher while agents are on, and asks for Sessions on click", async () => {

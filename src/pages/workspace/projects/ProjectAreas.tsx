@@ -5,6 +5,7 @@ import type { ProjectEditorTab } from "../../../lib/contextRail";
 import { shownArea, type ProjectArea } from "../../../lib/projectAreas";
 import { newSessionBlockedReason } from "../../../lib/workspaceSessions";
 import AgentSessions from "../../utilities/AgentSessions";
+import { useAgentSessions } from "../../utilities/agent-sessions/AgentSessionsProvider";
 import SessionListLayout from "../../utilities/agent-sessions/SessionListLayout";
 import AreaSwitcher from "./AreaSwitcher";
 import { ProjectEditor } from "./editor/ProjectEditor";
@@ -53,6 +54,7 @@ export default function ProjectAreas({
   editorProps,
 }: ProjectAreasProps) {
   const setting = useAgentSessionsEnabled();
+  const { projectFilter } = useAgentSessions();
   // The wizard has no Sessions area.
   const agentsEnabled = projectKey === null ? false : setting;
   const shown = shownArea(area, agentsEnabled);
@@ -66,8 +68,14 @@ export default function ProjectAreas({
   const switcher =
     agentsEnabled === true ? <AreaSwitcher area={shown} onChange={(next) => onOpenArea(next)} sessionState={state} /> : null;
 
+  // The provider takes the open project from App, which hears of it after
+  // this project opens. Until then its list and open session are the
+  // previous project's, so the area stays empty rather than show them.
   const sessionsArea =
     shown === "sessions" && agentsEnabled === true ? (
+      projectFilter !== projectKey ? (
+        <div className="h-full" />
+      ) : (
       <SessionListLayout>
         {/* Screen readers only. The page shows no title row. */}
         <h1 className="sr-only">{projectName}</h1>
@@ -78,6 +86,7 @@ export default function ProjectAreas({
           />
         </div>
       </SessionListLayout>
+      )
     ) : undefined;
 
   return (
