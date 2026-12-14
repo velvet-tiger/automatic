@@ -145,6 +145,12 @@ pub struct Settings {
     /// user turns it on in Settings > Workspace.
     #[serde(default)]
     pub agent_sessions_auto_archive_complete: bool,
+    /// Whether archiving a session by hand also removes the worktree
+    /// Automatic made for it, when nothing in it can be lost, and deletes
+    /// its branch when the branch is merged. On by default; the user turns
+    /// it off in Settings > Workspace.
+    #[serde(default = "default_archive_removes_worktree")]
+    pub agent_sessions_archive_removes_worktree: bool,
     /// Whether a system notification tells the user when an agent session
     /// finishes a turn or waits for them, while Automatic is in the
     /// background. On by default.
@@ -374,6 +380,10 @@ fn default_session_notifications_enabled() -> bool {
     true
 }
 
+fn default_archive_removes_worktree() -> bool {
+    true
+}
+
 impl Settings {
     /// Whether orchestrators run. They need agent sessions on as well, so
     /// turning agents off also stops every orchestrator.
@@ -408,6 +418,7 @@ impl Default for Settings {
             agent_sessions_enabled: false,
             orchestrators_enabled: false,
             agent_sessions_auto_archive_complete: false,
+            agent_sessions_archive_removes_worktree: true,
             session_notifications_enabled: true,
             agent_session_defaults: SessionDefaults::default(),
         }
@@ -1170,6 +1181,21 @@ mod tests {
         s.agent_sessions_auto_archive_complete = true;
         write_at(dir.path(), &s).expect("write");
         assert!(read_at(dir.path()).expect("read").agent_sessions_auto_archive_complete);
+    }
+
+    #[test]
+    fn archiving_removes_the_session_worktree_until_the_user_turns_it_off() {
+        let dir = tmp();
+        // A settings.json from before the setting has no such field.
+        let raw = r#"{"sync_mode":"symlink","agent_sessions_enabled":true}"#;
+        fs::write(settings_path(dir.path()), raw).expect("write legacy");
+        assert!(read_at(dir.path()).expect("read").agent_sessions_archive_removes_worktree);
+
+        let mut s = Settings::default();
+        assert!(s.agent_sessions_archive_removes_worktree);
+        s.agent_sessions_archive_removes_worktree = false;
+        write_at(dir.path(), &s).expect("write");
+        assert!(!read_at(dir.path()).expect("read").agent_sessions_archive_removes_worktree);
     }
 
     #[test]

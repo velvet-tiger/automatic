@@ -844,16 +844,111 @@ async fn stop_before_change(sessions: &SessionRegistry, session_id: &str) -> Res
 /// running one is refused: the live session writes its own copy of the
 /// record back, which would undo the change. An orchestrator's worker then
 /// has its work stage worked out again.
+///
+/// Archiving also removes the worktree Automatic made for the session when
+/// the user's setting allows it and nothing in it can be lost (see
+/// [`remove_archived_worktree`]). Returns what happened to the worktree, or
+/// `None` when archiving left it alone. A worktree that could not be removed
+/// never fails the archive.
 #[tauri::command]
 pub async fn agent_session_set_archived(
     sessions: State<'_, SessionRegistry>,
     hub: State<'_, Hub>,
     session_id: String,
     archived: bool,
-) -> Result<(), String> {
+) -> Result<Option<ArchiveCleanup>, String> {
     set_archived(&sessions, &session_id, archived).await?;
     hub.refresh_work(&session_id);
-    Ok(())
+    if !archived {
+        return Ok(None);
+    }
+    Ok(remove_archived_worktree(&sessions, &session_id).await)
+}
+
+/// What archiving did with a session's worktree and branch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveCleanup {
+    /// The worktree folder.
+    folder: String,
+    /// The session's branch.
+    branch_name: String,
+    #[serde(flatten)]
+    removal: crate::sync::SessionWorktreeRemoval,
+}
+
+/// The branch of the worktree archiving may remove for `record`, or `None`
+/// when it must leave the folder alone: the setting is off, the session runs
+/// in a folder Automatic did not make for it, or an orchestrator runs or
+/// directs it. An orchestrator archives its workers itself and keeps their
+/// worktrees.
+fn removable_worktree_branch(record: &SessionRecord, setting_on: bool) -> Option<&str> {
+    if !setting_on || record.orchestrator_run.is_some() || record.orchestrator_id.is_some() {
+        return None;
+    }
+    record.worktree_branch.as_deref()
+}
+
+/// Whether another session that is not archived, or is still running, uses
+/// `record`'s folder, so removing it would pull it out from under that one.
+fn folder_in_use(record: &SessionRecord, others: &[SessionRecord], is_running: impl Fn(&str) -> bool) -> bool {
+    others
+        .iter()
+        .any(|other| other.id != record.id && other.folder == record.folder && (!other.archived || is_running(&other.id)))
+}
+
+/// After archiving session `session_id` by hand, remove the worktree
+/// Automatic made for it, and its branch when merged, through
+/// [`crate::sync::remove_session_worktree`]. A removed worktree's trust
+/// entry goes too; resume makes the worktree again and trusts it as new.
+/// Returns `None` when archiving leaves the worktree alone.
+async fn remove_archived_worktree(sessions: &SessionRegistry, session_id: &str) -> Option<ArchiveCleanup> {
+    let record = match load_saved_record(session_id).await {
+        Ok(record) => record,
+        Err(e) => {
+            // Nothing was removed, so nothing is lost. The archive stands.
+            eprintln!("[automatic] could not read archived session {} to remove its worktree: {}", session_id, e);
+            return None;
+        }
+    };
+    let setting = crate::core::read_settings().map(|s| s.agent_sessions_archive_removes_worktree);
+    let setting_on = *setting.as_ref().unwrap_or(&true);
+    let branch = removable_worktree_branch(&record, setting_on)?.to_string();
+    let cleanup = |removal| ArchiveCleanup { folder: record.folder.clone(), branch_name: branch.clone(), removal };
+    if let Err(e) = setting {
+        let problem = format!("Could not read your settings: {}", e);
+        return Some(cleanup(crate::sync::SessionWorktreeRemoval::failed(problem)));
+    }
+    let others = match TranscriptStore::default_location().and_then(|store| store.list_records()) {
+        Ok(others) => others,
+        Err(e) => return Some(cleanup(crate::sync::SessionWorktreeRemoval::failed(e))),
+    };
+    if folder_in_use(&record, &others, |id| sessions.is_running(id)) {
+        return Some(cleanup(crate::sync::SessionWorktreeRemoval {
+            worktree: crate::sync::WorktreeRemoval::KeptInUse,
+            branch: crate::sync::BranchRemoval::KeptWithWorktree,
+            problem: None,
+        }));
+    }
+    let (project, folder, wt_branch) = (record.project.clone(), PathBuf::from(&record.folder), branch.clone());
+    let removed = tauri::async_runtime::spawn_blocking(move || {
+        let raw = crate::core::read_project(&project)?;
+        let parsed: crate::core::Project =
+            serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", project, e))?;
+        let mut removal = crate::sync::remove_session_worktree(&parsed, &folder, &wt_branch);
+        if removal.worktree == crate::sync::WorktreeRemoval::Removed {
+            // A stale entry would trust a later worktree made at this path.
+            if let Err(e) = TrustStore::default_location().and_then(|trust| trust.forget(&folder)) {
+                let problem = format!("Automatic could not forget that you trusted this folder: {}", e);
+                removal.problem = Some(removal.problem.map_or(problem.clone(), |p| format!("{} {}", p, problem)));
+            }
+        }
+        Ok::<_, String>(removal)
+    })
+    .await
+    .map_err(|e| format!("could not remove the worktree: {}", e))
+    .and_then(|r| r);
+    Some(cleanup(removed.unwrap_or_else(crate::sync::SessionWorktreeRemoval::failed)))
 }
 
 /// The archive change behind [`agent_session_set_archived`]. Stops a running
@@ -1688,5 +1783,63 @@ mod tests {
         // The repository's own project accepts both, as before.
         assert!(worktree_of(&crm, &session).is_ok());
         assert!(worktree_of(&crm, &elsewhere).is_ok());
+    }
+
+    fn worktree_record(id: &str, folder: &str) -> SessionRecord {
+        let mut record =
+            SessionRecord::new(id, AgentKind::Claude, "proj", folder, &ModelChoice::default(), PermissionMode::Ask, "t0");
+        record.worktree_branch = Some("session/x".into());
+        record
+    }
+
+    #[test]
+    fn archiving_removes_only_a_worktree_automatic_made_for_the_users_own_session() {
+        let record = worktree_record(ID, "/work/proj/.automatic/worktrees/session-x");
+        assert_eq!(removable_worktree_branch(&record, true), Some("session/x"));
+        assert_eq!(removable_worktree_branch(&record, false), None, "the setting is off");
+        let in_project = SessionRecord { worktree_branch: None, ..record.clone() };
+        assert_eq!(removable_worktree_branch(&in_project, true), None);
+        let worker = SessionRecord { orchestrator_id: Some("o1".into()), ..record.clone() };
+        assert_eq!(removable_worktree_branch(&worker, true), None);
+        let run = SessionRecord { orchestrator_run: Some("o1".into()), ..record };
+        assert_eq!(removable_worktree_branch(&run, true), None);
+    }
+
+    #[test]
+    fn a_worktree_another_live_session_uses_is_in_use() {
+        let folder = "/work/proj/.automatic/worktrees/session-x";
+        let record = worktree_record(ID, folder);
+        let other = worktree_record("other", folder);
+        let not_running = |_: &str| false;
+        assert!(!folder_in_use(&record, &[record.clone()], not_running), "the session itself does not count");
+        assert!(folder_in_use(&record, &[other.clone()], not_running));
+        let archived = SessionRecord { archived: true, ..other.clone() };
+        assert!(!folder_in_use(&record, &[archived.clone()], not_running));
+        assert!(folder_in_use(&record, &[archived], |id| id == "other"), "an archived session still running counts");
+        let elsewhere = worktree_record("other", "/work/proj/.automatic/worktrees/session-y");
+        assert!(!folder_in_use(&record, &[elsewhere], not_running));
+    }
+
+    #[test]
+    fn the_archive_cleanup_reaches_the_gui_as_one_flat_object() {
+        let cleanup = ArchiveCleanup {
+            folder: "/w/session-x".into(),
+            branch_name: "session/x".into(),
+            removal: crate::sync::SessionWorktreeRemoval {
+                worktree: crate::sync::WorktreeRemoval::KeptChanges,
+                branch: crate::sync::BranchRemoval::KeptWithWorktree,
+                problem: None,
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&cleanup).unwrap(),
+            serde_json::json!({
+                "folder": "/w/session-x",
+                "branchName": "session/x",
+                "worktree": "kept_changes",
+                "branch": "kept_with_worktree",
+                "problem": null,
+            })
+        );
     }
 }
