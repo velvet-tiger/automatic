@@ -236,3 +236,29 @@ describe("MarkdownPreview inline text", () => {
     expect(Array.from(container.querySelectorAll("td")).map((td) => td.textContent)).toEqual(["1", "2"]);
   });
 });
+
+describe("MarkdownPreview Run button", () => {
+  it("offers Run on shell blocks only, and only when given a handler", () => {
+    const content = "```bash\nnpm test\n```\n\n```ts\nconst x = 1;\n```";
+    const { unmount } = render(<MarkdownPreview content={content} codeBlockActions />);
+    expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
+    unmount();
+
+    const onRunCommand = vi.fn();
+    render(<MarkdownPreview content={content} codeBlockActions onRunCommand={onRunCommand} />);
+    const run = screen.getAllByRole("button", { name: "Run" });
+    expect(run).toHaveLength(1);
+
+    fireEvent.click(run[0]);
+    expect(onRunCommand).toHaveBeenCalledWith("npm test");
+  });
+
+  it("runs a console block's commands without their prompts", () => {
+    const onRunCommand = vi.fn();
+    const content = "```console\n$ npm install\nadded 3 packages\n$ npm test\n```";
+    render(<MarkdownPreview content={content} codeBlockActions onRunCommand={onRunCommand} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+    expect(onRunCommand).toHaveBeenCalledWith("npm install\nnpm test");
+  });
+});

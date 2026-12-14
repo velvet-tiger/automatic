@@ -2,9 +2,7 @@ import type { ReactNode } from "react";
 import { AlertCircle } from "lucide-react";
 import {
   cancelTurn,
-  compactInstructionsRefusal,
   compactSession,
-  isCompactCommand,
   respondPermission,
   answerQuestion,
   resumeSession,
@@ -30,6 +28,9 @@ import NewOrchestrator from "./agent-sessions/NewOrchestrator";
 import NewSession from "./agent-sessions/NewSession";
 import OrchestratorView from "./agent-sessions/OrchestratorView";
 import SessionPanel from "./agent-sessions/SessionPanel";
+import { sendFromComposer } from "./agent-sessions/composerSend";
+import { sessionTerminal } from "./agent-sessions/sessionTerminal";
+import { useOptionalTerminal } from "../../components/terminal/TerminalContext";
 import type { EngineLinks } from "./agent-sessions/EngineMessageCard";
 
 /**
@@ -98,6 +99,7 @@ export default function AgentSessions({
       : projects.filter((p) => p.key === projectFilter);
 
   const startLayers = useSessionStartLayers();
+  const terminal = useOptionalTerminal();
 
   // Automatic's messages to an orchestrator run name workers by id; the chat names them by title.
   const engineLinks: EngineLinks = {
@@ -119,31 +121,17 @@ export default function AgentSessions({
       view={feed.view}
       loading={!feed.loaded}
       error={sessionError}
-      onSend={async (text, attachments) => {
-        setSessionError(null);
-        const refusal = compactInstructionsRefusal(feed.view.agent ?? openSession.agent, text);
-        if (refusal !== null) {
-          setSessionError(refusal);
-          return false;
-        }
-        try {
-          // `/compact` compacts the conversation, whichever agent
-          // runs. It is not sent as a message.
-          if (isCompactCommand(text, attachments.length)) {
-            if ((await compactSession(openSession.id)) === "pending") setSessionError(PROMPT_PENDING_NOTICE);
-            return true;
-          }
-          // A pending message may still arrive, so it is not offered
-          // for sending again.
-          if ((await sendPrompt(openSession.id, text, attachments)) === "pending") {
-            setSessionError(PROMPT_PENDING_NOTICE);
-          }
-          return true;
-        } catch (e: unknown) {
-          setSessionError(String(e));
-          return false;
-        }
-      }}
+      onSend={(text, attachments) =>
+        sendFromComposer(text, attachments, {
+          agent: feed.view.agent ?? openSession.agent,
+          sendPrompt: (message, files) => sendPrompt(openSession.id, message, files),
+          compact: () => compactSession(openSession.id),
+          runInTerminal: terminal
+            ? (command) => terminal.sendToSession({ ...sessionTerminal(openSession), text: command, submit: true })
+            : null,
+          setError: setSessionError,
+        })
+      }
       onRestartTurn={() =>
         act(async () => {
           if ((await restartTurn(openSession.id)) === "pending") setSessionError(PROMPT_PENDING_NOTICE);
