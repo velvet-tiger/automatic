@@ -29,6 +29,7 @@ import {
   isArchivedSession,
   mostUrgentState,
   SESSION_GROUPS,
+  sessionDotState,
   sessionState,
   toggleChoice,
   typeOther,
@@ -869,6 +870,15 @@ describe("session groups", () => {
     expect(sessionState(session("approve", true, "needsApproval"))).toBe("needsYou");
     expect(sessionState(session("busy", true, "working"))).toBe("working");
     expect(sessionState(session("idle", true, "waiting"))).toBe("waiting");
+  });
+
+  it("gives the dot the session's state, or On hold when the user held it", () => {
+    expect(sessionDotState(session("busy", true, "working"))).toBe("working");
+    expect(sessionDotState(session("ask", true, "question"))).toBe("needsYou");
+    expect(sessionDotState(session("idle", true, "waiting"))).toBe("waiting");
+    expect(sessionDotState(session("ended", false, null))).toBeNull();
+    expect(sessionDotState({ ...session("held", true, "working"), onHold: true })).toBe("onHold");
+    expect(sessionDotState({ ...session("held-ended", false, null), onHold: true })).toBe("onHold");
   });
 
   it("picks the most urgent state, with waiting above working", () => {

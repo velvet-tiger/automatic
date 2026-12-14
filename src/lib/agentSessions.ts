@@ -633,6 +633,15 @@ export function sessionState(session: SessionSummary): SessionState | null {
 }
 
 /**
+ * The state a session's dot shows. A held session shows On hold whatever it
+ * is doing, because the user set it. Otherwise this is `sessionState`. The
+ * session row and the open session's title both use it, so their dots match.
+ */
+export function sessionDotState(session: SessionSummary): SessionState | "onHold" | null {
+  return session.onHold === true ? "onHold" : sessionState(session);
+}
+
+/**
  * Whether a session counts as complete: the user's mark when there is one,
  * else a detected work state of merged or finished. Mirrors
  * `SessionRecord::is_complete` in the backend.

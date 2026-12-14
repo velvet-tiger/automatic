@@ -1,7 +1,7 @@
 import {
   attentionLabel,
   backgroundTasksLabel,
-  sessionState,
+  sessionDotState,
   whenLabel,
   type SessionSummary,
 } from "../../../lib/agentSessions";
@@ -26,7 +26,7 @@ export default function SessionStatus({ session, children }: { session: SessionS
   const held = session.onHold === true;
   const attention = session.running && !held ? attentionLabel(session.activity) : null;
   const background = held ? null : backgroundTasksLabel(session);
-  const state = held ? "onHold" : sessionState(session);
+  const state = sessionDotState(session);
   const when = !session.running
     ? whenLabel(session.updatedAt)
     : session.activity === "waiting" && session.activitySince

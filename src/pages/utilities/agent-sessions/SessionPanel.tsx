@@ -45,6 +45,7 @@ import {
   type ModelChoice,
   type PendingPermission,
   type PermissionMode,
+  sessionDotState,
   type SessionSummary,
   type SessionView,
   type ToolEntryStatus,
@@ -53,6 +54,7 @@ import {
 } from "../../../lib/agentSessions";
 import { useSessionStartLayers } from "../../../lib/sessionDefaultsSetting";
 import SessionTitleInput from "./SessionTitleInput";
+import SessionDot from "./SessionDot";
 import EngineMessageCard, { OrchestratorMessageCard, type EngineLinks } from "./EngineMessageCard";
 import UserBubble from "./UserBubble";
 import ModelPicker, { useAgentModels } from "./ModelPicker";
@@ -173,6 +175,7 @@ export default function SessionPanel({
   const conversationRef = useRef<HTMLDivElement>(null);
   const { following, onScroll, onWheel, onKeyDown, follow, jumpToLatest } = useFollowLatest(conversationRef);
   const running = session.running && !view.exited;
+  const dotState = sessionDotState(session);
   const attach = (paths: string[]) => setAttachments((current) => addAttachments(current, paths));
   const dragOver = useFileDrop(dropZone, attach, running);
   const turnRunning = running && view.turnActive;
@@ -329,7 +332,11 @@ export default function SessionPanel({
         <DropOverlay active={dragOver} />
         {/* ── Title line ── */}
         <div className="px-5 py-2 flex items-center gap-2 shrink-0 text-[13px]">
-          {running && <span className="text-success text-[10px]">●</span>}
+          {running && dotState !== null && (
+            <span className="text-[10px]">
+              <SessionDot state={dotState} />
+            </span>
+          )}
           {renaming ? (
             <SessionTitleInput
               title={session.title}
