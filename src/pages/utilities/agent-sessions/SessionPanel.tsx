@@ -136,7 +136,7 @@ export default function SessionPanel({
   onSend: (text: string, attachments: string[]) => Promise<boolean>;
   /** Type a reply's shell command into the session's terminal, without Enter.
    * Returns why it was refused, or null. Undefined hides the Run buttons. */
-  onRunCommand?: (command: string) => string | null;
+  onRunCommand?: (command: string) => Promise<string | null>;
   onCancel: () => void;
   /** Compact the conversation, from the sidebar's Usage section. */
   onCompact: () => void;
@@ -632,7 +632,7 @@ function Entry({
   entry: TranscriptEntry;
   engineLinks?: EngineLinks;
   /** Type a reply's shell command into the session's terminal. Undefined hides the Run buttons. */
-  onRunCommand?: (command: string) => string | null;
+  onRunCommand?: (command: string) => Promise<string | null>;
 }) {
   switch (entry.kind) {
     case "user":

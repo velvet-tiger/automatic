@@ -7,7 +7,7 @@ function deps(overrides: Partial<ComposerSendDeps> = {}) {
     agent: "claude" as const,
     sendPrompt: vi.fn().mockResolvedValue("sent"),
     compact: vi.fn().mockResolvedValue("sent"),
-    runInTerminal: vi.fn().mockReturnValue(null),
+    runInTerminal: vi.fn().mockResolvedValue(null),
     setError: vi.fn(),
     ...overrides,
   };
@@ -39,7 +39,7 @@ describe("sendFromComposer", () => {
   });
 
   it("shows the terminal's refusal and keeps the message", async () => {
-    const d = deps({ runInTerminal: vi.fn().mockReturnValue("Not on Windows.") });
+    const d = deps({ runInTerminal: vi.fn().mockResolvedValue("Not on Windows.") });
     expect(await sendFromComposer("!ls", [], d)).toBe(false);
     expect(d.setError).toHaveBeenLastCalledWith("Not on Windows.");
     expect(d.sendPrompt).not.toHaveBeenCalled();

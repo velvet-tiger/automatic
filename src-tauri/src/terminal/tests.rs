@@ -412,3 +412,68 @@ fn close_does_not_wait_on_a_shell_that_stops_reading() {
         || registry.running_threads() == 0,
     );
 }
+
+#[test]
+fn chat_input_types_or_submits_one_clean_line() {
+    use super::registry::{chat_input, CLEAR_INPUT_LINE};
+    assert_eq!(chat_input("ls -la", false).unwrap(), "ls -la");
+    #[cfg(unix)]
+    assert_eq!(
+        chat_input("npm test", true).unwrap(),
+        format!("{}npm test\r", CLEAR_INPUT_LINE)
+    );
+    assert!(chat_input("ls\nrm -rf x", false).is_err());
+    assert!(chat_input("ls\u{1b}[201~", false).is_err());
+    assert!(chat_input("  ", true).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn chat_input_is_refused_while_another_program_has_the_foreground() {
+    let registry = TerminalRegistry::default();
+    let dir = tempfile::tempdir().unwrap();
+    let events = Arc::new(Collected::default());
+    let id = registry
+        .open_with(
+            &plain_sh(),
+            dir.path(),
+            pty_size(120, 24).unwrap(),
+            events.clone(),
+        )
+        .unwrap();
+
+    // At the idle prompt the shell has the foreground.
+    wait_until(
+        Duration::from_secs(10),
+        "the shell to take chat input",
+        || registry.write_from_chat(&id, "echo idle-ok", false).is_ok(),
+    );
+
+    // `cat` reads the terminal in the foreground, as vim would.
+    registry.write(&id, "\u{15}cat\n").unwrap();
+    wait_until(
+        Duration::from_secs(10),
+        "cat to take the foreground",
+        || registry.write_from_chat(&id, "ggdGZZ", false).is_err(),
+    );
+    let refusal = registry.write_from_chat(&id, "npm test", true).unwrap_err();
+    assert!(
+        refusal.contains("Another program is running"),
+        "{}",
+        refusal
+    );
+
+    // Enter ends any text typed before cat had the foreground, then Ctrl+D
+    // ends cat, and the shell takes the foreground again.
+    registry.write(&id, "\n\u{4}").unwrap();
+    wait_until(
+        Duration::from_secs(10),
+        "the shell to take the foreground back",
+        || registry.write_from_chat(&id, "echo back", false).is_ok(),
+    );
+
+    registry.close(&id).unwrap();
+    wait_until(Duration::from_secs(10), "the threads to stop", || {
+        registry.running_threads() == 0
+    });
+}

@@ -1,17 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  canSubmitFromChat,
-  CLEAR_INPUT_LINE,
   closeTerminal,
   sanitizeTerminalText,
-  SUBMIT_UNSUPPORTED,
   clampTerminalHeight,
   listTerminals,
   onTerminalExit,
   onTerminalOutput,
   openTerminal,
   parseTerminalHeight,
-  writeTerminal,
+  writeFromChat,
   TERMINAL_HEIGHT_STORAGE_KEY,
   type TerminalExit,
 } from "../../lib/terminal";
@@ -73,16 +70,21 @@ export interface TerminalState {
   focusTab: (key: string) => void;
   /**
    * Run or type `text` in the session's tab, opening the tab when it has
-   * none or its shell ended. Shows the panel and focuses the tab. Returns
-   * why the command was refused, or null when it was queued. Text with
+   * none or its shell ended. Shows the panel and focuses the tab. Resolves
+   * to why the command was refused, or null once it was written. Text with
    * more than one line is refused, since each newline would run a line.
+   * The backend also refuses while another program, such as vim, is in
+   * the terminal's foreground, and refuses a submit on Windows.
    */
-  sendToSession: (command: SessionCommand) => string | null;
+  sendToSession: (command: SessionCommand) => Promise<string | null>;
   /** Connect a view to the terminal `terminalId`. Returns the disconnect. */
   attachSink: (terminalId: string, sink: TerminalSink) => () => void;
 }
 
 const TerminalContext = createContext<TerminalState | null>(null);
+
+/** Why a queued command was not sent: its shell ended first. */
+const SHELL_ENDED = "The terminal's shell ended before the command was sent.";
 
 /** Output kept for a terminal with no view yet, at most this many characters. */
 const MAX_BUFFERED_OUTPUT = 1_000_000;
@@ -91,7 +93,12 @@ const MAX_BUFFERED_OUTPUT = 1_000_000;
 const START_COLS = 100;
 const START_ROWS = 24;
 
-type PendingAction = { submit: boolean; text: string };
+type PendingAction = {
+  submit: boolean;
+  text: string;
+  /** Called once: with why the command was refused, or null once it was written. */
+  settle: (refusal: string | null) => void;
+};
 
 function folderName(folder: string | null): string {
   if (folder === null) return "Home";
@@ -163,13 +170,18 @@ export function TerminalProvider({
     const terminalId = tab.terminalId;
     pending.current.delete(key);
     for (const action of queue) {
-      // A submit first empties the line, so nothing typed earlier joins the command.
-      const data = action.submit ? `${CLEAR_INPUT_LINE}${action.text}\r` : action.text;
-      // The shell keeps running, so the failure shows in its screen rather than replacing it.
-      writeTerminal(terminalId, data).catch((e: unknown) =>
-        sinks.current.get(terminalId)?.write(`\r\n[Could not send the command: ${String(e)}]\r\n`),
+      writeFromChat(terminalId, action.text, action.submit).then(
+        () => action.settle(null),
+        (e: unknown) => action.settle(String(e)),
       );
     }
+  }, []);
+
+  /** Refuse every command still queued for a tab, with `reason`. */
+  const dropPending = useCallback((key: string, reason: string) => {
+    const queue = pending.current.get(key);
+    pending.current.delete(key);
+    for (const action of queue ?? []) action.settle(reason);
   }, []);
 
   const flushTerminal = useCallback((terminalId: string) => {
@@ -198,8 +210,12 @@ export function TerminalProvider({
       onTerminalExit(({ id, exitCode, signal }) => {
         const tab = tabsRef.current.find((t) => t.terminalId === id);
         // A shell can end before its tab learns its id. startShell applies it then.
-        if (tab) patchTab(tab.key, { exit: { exitCode, signal } });
-        else earlyExits.current.set(id, { exitCode, signal });
+        if (tab) {
+          patchTab(tab.key, { exit: { exitCode, signal } });
+          dropPending(tab.key, SHELL_ENDED);
+        } else {
+          earlyExits.current.set(id, { exitCode, signal });
+        }
       }),
     ];
     // Shells left by an earlier page load have no tab, and would run unseen.
@@ -218,7 +234,7 @@ export function TerminalProvider({
       disposed = true;
       for (const unlisten of unlisteners) void unlisten.then((stop) => stop());
     };
-  }, [flushTerminal, patchTab]);
+  }, [dropPending, flushTerminal, patchTab]);
 
   const startShell = useCallback(async (key: string, cwd: string | null) => {
     try {
@@ -233,10 +249,12 @@ export function TerminalProvider({
       earlyExits.current.delete(terminalId);
       patchTab(key, { terminalId, exit });
       if (exit === null) flush(key);
+      else dropPending(key, SHELL_ENDED);
     } catch (e: unknown) {
       patchTab(key, { error: String(e) });
+      dropPending(key, `The terminal could not start: ${String(e)}`);
     }
-  }, [flush, patchTab]);
+  }, [dropPending, flush, patchTab]);
 
   const focusTab = useCallback((key: string) => {
     setActiveKey(key);
@@ -273,7 +291,7 @@ export function TerminalProvider({
     const index = tabsRef.current.findIndex((t) => t.key === key);
     if (index < 0) return;
     const tab = tabsRef.current[index];
-    pending.current.delete(key);
+    dropPending(key, "The terminal was closed before the command was sent.");
     if (tab.terminalId !== null) dropTerminal(tab.terminalId);
     updateTabs((prev) => prev.filter((t) => t.key !== key));
     const rest = tabsRef.current;
@@ -283,7 +301,7 @@ export function TerminalProvider({
       return;
     }
     setActiveKey((current) => (current === key ? rest[Math.min(index, rest.length - 1)].key : current));
-  }, [dropTerminal, updateTabs]);
+  }, [dropPending, dropTerminal, updateTabs]);
 
   const show = useCallback(() => {
     setIsOpen(true);
@@ -309,11 +327,10 @@ export function TerminalProvider({
     }
   }, []);
 
-  const sendToSession = useCallback((command: SessionCommand): string | null => {
+  const sendToSession = useCallback((command: SessionCommand): Promise<string | null> => {
     const text = sanitizeTerminalText(command.text).trim();
-    if (text === "") return "There is no command to send to the terminal.";
-    if (text.includes("\n")) return "Only a single-line command can be sent to the terminal.";
-    if (command.submit && !canSubmitFromChat()) return SUBMIT_UNSUPPORTED;
+    if (text === "") return Promise.resolve("There is no command to send to the terminal.");
+    if (text.includes("\n")) return Promise.resolve("Only a single-line command can be sent to the terminal.");
     setIsOpen(true);
     let tab = tabsRef.current.find((t) => t.sessionId === command.sessionId);
     if (tab && (tab.exit !== null || tab.error !== null)) {
@@ -323,12 +340,14 @@ export function TerminalProvider({
       setIsOpen(true);
     }
     const key = tab ? tab.key : addTab(command.folder, command.title, command.sessionId);
-    const queue = pending.current.get(key) ?? [];
-    queue.push({ submit: command.submit, text });
-    pending.current.set(key, queue);
+    const result = new Promise<string | null>((settle) => {
+      const queue = pending.current.get(key) ?? [];
+      queue.push({ submit: command.submit, text, settle });
+      pending.current.set(key, queue);
+    });
     focusTab(key);
     flush(key);
-    return null;
+    return result;
   }, [addTab, closeTab, flush, focusTab]);
 
   const attachSink = useCallback((terminalId: string, sink: TerminalSink) => {

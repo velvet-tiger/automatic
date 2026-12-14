@@ -8,7 +8,6 @@ import { invokeMock, mockInvoke, resetInvokeMock } from "../../test/tauriMock";
 import { listen } from "@tauri-apps/api/event";
 import { TerminalProvider, useTerminal } from "./TerminalContext";
 import TerminalPanel, { TerminalToggleButton, useTerminalShortcut } from "./TerminalPanel";
-import { SUBMIT_UNSUPPORTED } from "../../lib/terminal";
 
 /** What each stand-in view's sink received, as [terminal id, data]. */
 const sinkWrites = vi.hoisted(() => [] as [string, string][]);
@@ -35,13 +34,18 @@ function Shortcut() {
   return null;
 }
 
-/** The last refusal sendToSession returned. */
-let lastRefusal: string | null = null;
+/** What the last sendToSession resolved to: a refusal, null for written, or "pending". */
+let lastRefusal: string | null = "pending";
 
 function SendButton({ text = "npm test", submit = true }: { text?: string; submit?: boolean }) {
   const { sendToSession } = useTerminal();
   return (
-    <button onClick={() => (lastRefusal = sendToSession({ sessionId: "s1", folder: "/work/tree", title: "Fix tests", text, submit }))}>
+    <button
+      onClick={() => {
+        lastRefusal = "pending";
+        void sendToSession({ sessionId: "s1", folder: "/work/tree", title: "Fix tests", text, submit }).then((r) => (lastRefusal = r));
+      }}
+    >
       {submit ? "send" : "type"}
     </button>
   );
@@ -66,6 +70,7 @@ function panel(): HTMLElement {
   return section;
 }
 const calls = (command: string) => invokeMock.mock.calls.filter(([cmd]) => cmd === command);
+const chatWrites = () => calls("terminal_write_from_chat");
 
 /** The handler the provider registered for a backend event. */
 function handlerFor(event: string): Handler {
@@ -80,8 +85,7 @@ describe("TerminalPanel", () => {
     vi.mocked(listen).mockClear();
     localStorage.clear();
     sinkWrites.length = 0;
-    lastRefusal = null;
-    Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (Macintosh)", configurable: true });
+    lastRefusal = "pending";
     let next = 0;
     mockInvoke({ terminal_list: [], terminal_open: () => `term-${++next}` });
   });
@@ -132,18 +136,19 @@ describe("TerminalPanel", () => {
     await screen.findByTestId("view-term-1");
     expect(calls("terminal_open")).toEqual([["terminal_open", { cwd: "/work/tree", cols: 100, rows: 24 }]]);
     expect(screen.getByRole("tab", { name: "Fix tests" })).toHaveAttribute("aria-selected", "true");
-    expect(calls("terminal_write")).toHaveLength(0);
+    expect(chatWrites()).toHaveLength(0);
+    expect(lastRefusal).toBe("pending");
 
     // The shell's first output (its prompt) means it can take input.
     act(() => handlerFor("terminal-output")({ payload: { id: "term-1", data: "$ " } }));
-    // The input line is emptied first, so nothing already typed joins the command.
     await waitFor(() =>
-      expect(calls("terminal_write")).toEqual([["terminal_write", { id: "term-1", data: "\u0005\u0015npm test\r" }]]),
+      expect(chatWrites()).toEqual([["terminal_write_from_chat", { id: "term-1", text: "npm test", submit: true }]]),
     );
+    await waitFor(() => expect(lastRefusal).toBeNull());
 
     // A second command reuses the tab.
     fireEvent.click(screen.getByRole("button", { name: "send" }));
-    await waitFor(() => expect(calls("terminal_write")).toHaveLength(2));
+    await waitFor(() => expect(chatWrites()).toHaveLength(2));
     expect(calls("terminal_open")).toHaveLength(1);
   });
 
@@ -153,12 +158,14 @@ describe("TerminalPanel", () => {
     await screen.findByTestId("view-term-1");
 
     act(() => handlerFor("terminal-output")({ payload: { id: "term-1", data: "$ " } }));
-    await waitFor(() => expect(calls("terminal_write")).toEqual([["terminal_write", { id: "term-1", data: "ls -la" }]]));
+    await waitFor(() =>
+      expect(chatWrites()).toEqual([["terminal_write_from_chat", { id: "term-1", text: "ls -la", submit: false }]]),
+    );
     expect(sinkWrites).toEqual([["term-1", "$ "]]);
-    expect(lastRefusal).toBeNull();
+    await waitFor(() => expect(lastRefusal).toBeNull());
   });
 
-  it("refuses multi-line text without opening a terminal", () => {
+  it("refuses multi-line text without opening a terminal", async () => {
     render(
       <TerminalProvider defaultFolder={async () => null}>
         <SendButton text={"npm install\nnpm test"} submit={false} />
@@ -166,17 +173,24 @@ describe("TerminalPanel", () => {
       </TerminalProvider>,
     );
     fireEvent.click(screen.getByRole("button", { name: "type" }));
-    expect(lastRefusal).toBe("Only a single-line command can be sent to the terminal.");
+    await waitFor(() => expect(lastRefusal).toBe("Only a single-line command can be sent to the terminal."));
     expect(calls("terminal_open")).toHaveLength(0);
     expect(panel()).toHaveAttribute("aria-hidden", "true");
   });
 
-  it("refuses to submit on Windows, where the input line cannot be emptied", () => {
-    Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (Windows NT 10.0)", configurable: true });
+  it("passes on the backend's refusal, such as another program in the foreground", async () => {
+    const busy = "Another program is running in this terminal. Finish or quit it, then try again.";
+    let next = 0;
+    mockInvoke({
+      terminal_list: [],
+      terminal_open: () => `term-${++next}`,
+      terminal_write_from_chat: () => Promise.reject(busy),
+    });
     renderPanel();
-    fireEvent.click(screen.getByRole("button", { name: "send" }));
-    expect(lastRefusal).toBe(SUBMIT_UNSUPPORTED);
-    expect(calls("terminal_open")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "type" }));
+    await screen.findByTestId("view-term-1");
+    act(() => handlerFor("terminal-output")({ payload: { id: "term-1", data: "$ " } }));
+    await waitFor(() => expect(lastRefusal).toBe(busy));
   });
 
   it("marks a tab whose shell ended, and opens a new shell in the same folder for the next command", async () => {
@@ -207,7 +221,8 @@ describe("TerminalPanel", () => {
     await act(async () => resolveOpen("term-9"));
 
     expect(await screen.findByTestId("view-term-9")).toHaveAttribute("data-exit", "Shell exited with status 127.");
-    // The command was not sent to the dead shell.
-    expect(calls("terminal_write")).toHaveLength(0);
+    // The command was not sent to the dead shell, and the caller learns why.
+    expect(chatWrites()).toHaveLength(0);
+    await waitFor(() => expect(lastRefusal).toBe("The terminal's shell ended before the command was sent."));
   });
 });

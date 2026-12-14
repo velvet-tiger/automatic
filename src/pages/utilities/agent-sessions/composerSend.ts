@@ -15,7 +15,7 @@ export interface ComposerSendDeps {
   compact: () => Promise<PromptStatus>;
   /** Run `command` in the session's terminal tab, returning why it was refused, or null.
    * Null when the app has no terminal panel. */
-  runInTerminal: ((command: string) => string | null) | null;
+  runInTerminal: ((command: string) => Promise<string | null>) | null;
   /** Show `message` under the chat, or clear it with null. */
   setError: (message: string | null) => void;
 }
@@ -38,7 +38,7 @@ export async function sendFromComposer(text: string, attachments: string[], deps
       deps.setError("The terminal panel is not available here.");
       return false;
     }
-    const refusal = deps.runInTerminal(bang.command);
+    const refusal = await deps.runInTerminal(bang.command);
     if (refusal !== null) {
       deps.setError(refusal);
       return false;

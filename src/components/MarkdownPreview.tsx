@@ -21,7 +21,7 @@ import { isRunnableShellLang, shellBlockCommand } from "../lib/terminal";
  * `onRunCommand`, with `codeBlockActions`, also adds a Run button to shell
  * blocks. It receives the block's one-line command, cleaned and without
  * `console` prompts (see `shellBlockCommand`), and returns why it refused
- * the command, or null.
+ * the command, or null once it was typed.
  */
 export function MarkdownPreview({
   content,
@@ -32,7 +32,7 @@ export function MarkdownPreview({
   content: string;
   className?: string;
   codeBlockActions?: boolean;
-  onRunCommand?: (command: string) => string | null;
+  onRunCommand?: (command: string) => Promise<string | null>;
 }) {
   return (
     <div className={className ?? "px-6 py-5"}>
@@ -50,7 +50,7 @@ export function MarkdownPreview({
 }
 
 /** The Run button's handler for the blocks of one preview. The components are shared, so it travels by context. */
-const RunCommandContext = createContext<((command: string) => string | null) | null>(null);
+const RunCommandContext = createContext<((command: string) => Promise<string | null>) | null>(null);
 
 /** What the Run button says about a block that cannot be typed into a terminal. */
 export const MULTILINE_RUN_REFUSAL =
@@ -265,8 +265,9 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
                   show({ kind: "error", message: MULTILINE_RUN_REFUSAL });
                   return;
                 }
-                const refusal = runCommand(block.command);
-                if (refusal !== null) show({ kind: "error", message: refusal });
+                void runCommand(block.command).then((refusal) => {
+                  if (refusal !== null) show({ kind: "error", message: refusal });
+                });
               }}
               className={buttonClass}
               title={

@@ -244,7 +244,7 @@ describe("MarkdownPreview Run button", () => {
     expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
     unmount();
 
-    const onRunCommand = vi.fn().mockReturnValue(null);
+    const onRunCommand = vi.fn().mockResolvedValue(null);
     render(<MarkdownPreview content={content} codeBlockActions onRunCommand={onRunCommand} />);
     const run = screen.getAllByRole("button", { name: "Run" });
     expect(run).toHaveLength(1);
@@ -255,7 +255,7 @@ describe("MarkdownPreview Run button", () => {
   });
 
   it("runs a console block's command without its prompt and output", () => {
-    const onRunCommand = vi.fn().mockReturnValue(null);
+    const onRunCommand = vi.fn().mockResolvedValue(null);
     const content = "```console\n$ npm test\n> app@1.0.0 test\nok\n```";
     render(<MarkdownPreview content={content} codeBlockActions onRunCommand={onRunCommand} />);
 
@@ -265,7 +265,7 @@ describe("MarkdownPreview Run button", () => {
   });
 
   it("never sends a multi-line block, and says why", () => {
-    const onRunCommand = vi.fn().mockReturnValue(null);
+    const onRunCommand = vi.fn().mockResolvedValue(null);
     render(<MarkdownPreview content={"```bash\nnpm install\nnpm test\n```"} codeBlockActions onRunCommand={onRunCommand} />);
 
     const run = screen.getByRole("button", { name: "Run" });
@@ -275,10 +275,10 @@ describe("MarkdownPreview Run button", () => {
     expect(screen.getByText(MULTILINE_RUN_REFUSAL)).toBeTruthy();
   });
 
-  it("shows the terminal's refusal", () => {
-    const onRunCommand = vi.fn().mockReturnValue("Not here.");
+  it("shows the terminal's refusal", async () => {
+    const onRunCommand = vi.fn().mockResolvedValue("Another program is running in this terminal.");
     render(<MarkdownPreview content={"```sh\nls\n```"} codeBlockActions onRunCommand={onRunCommand} />);
     fireEvent.click(screen.getByRole("button", { name: "Run" }));
-    expect(screen.getByText("Not here.")).toBeTruthy();
+    expect(await screen.findByText("Another program is running in this terminal.")).toBeTruthy();
   });
 });

@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  canSubmitFromChat,
-  CLEAR_INPUT_LINE,
   clampTerminalHeight,
   sanitizeTerminalText,
   DEFAULT_TERMINAL_HEIGHT,
@@ -84,6 +82,18 @@ describe("shell code blocks", () => {
     });
   });
 
+  it("reads apostrophes inside double quotes and escaped quotes as the shell does", () => {
+    expect(shellBlockCommand("console", "$ git commit -m \"it's done\"\n[main 1a2b3c] it's done")).toEqual({
+      kind: "line",
+      command: "git commit -m \"it's done\"",
+    });
+    expect(shellBlockCommand("bash", "git commit -m \"it's done\"")).toEqual({ kind: "line", command: "git commit -m \"it's done\"" });
+    expect(shellBlockCommand("console", "$ echo don\\'t\nok")).toEqual({ kind: "line", command: "echo don\\'t" });
+    expect(shellBlockCommand("console", "$ echo \"say \\\"hi\\\"\"\nok")).toEqual({ kind: "line", command: "echo \"say \\\"hi\\\"\"" });
+    // A backslash inside single quotes is literal, so the quote still closes.
+    expect(shellBlockCommand("console", "$ echo 'a\\'\nok")).toEqual({ kind: "line", command: "echo 'a\\'" });
+  });
+
   it("does not take output that starts with > for a continuation", () => {
     expect(shellBlockCommand("console", "$ npm test\n> app@1.0.0 test\n> vitest run\nok")).toEqual({
       kind: "line",
@@ -102,18 +112,6 @@ describe("shell code blocks", () => {
     expect(sanitizeTerminalText(hostile)).toBe("echo hi[201~evil\n");
     expect(sanitizeTerminalText("a\tb\r\nc")).toBe("a\tb\nc");
     expect(shellBlockCommand("bash", "ls\u001b[201~; rm -rf x")).toEqual({ kind: "line", command: "ls[201~; rm -rf x" });
-  });
-});
-
-describe("commands from chat", () => {
-  it("empties the input line with Ctrl+E then Ctrl+U", () => {
-    expect(CLEAR_INPUT_LINE).toBe("\u0005\u0015");
-  });
-
-  it("refuses to submit on Windows only", () => {
-    expect(canSubmitFromChat("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")).toBe(true);
-    expect(canSubmitFromChat("Mozilla/5.0 (X11; Linux x86_64)")).toBe(true);
-    expect(canSubmitFromChat("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).toBe(false);
   });
 });
 

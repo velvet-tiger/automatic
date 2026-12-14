@@ -607,6 +607,7 @@ pub fn run() {
             agent_session_open_notification_settings,
             terminal_open,
             terminal_write,
+            terminal_write_from_chat,
             terminal_resize,
             terminal_close,
             terminal_list,

@@ -48,6 +48,18 @@ export function resizeTerminal(id: string, cols: number, rows: number): Promise<
   return invoke<void>("terminal_resize", { id, cols, rows });
 }
 
+/**
+ * Type a command from chat into the terminal `id`: `text` alone for the
+ * user to review, or with `submit` after emptying the input line and
+ * followed by Enter. `text` must be one clean line (see
+ * {@link sanitizeTerminalText}). The backend refuses while another
+ * program is in the terminal's foreground, and refuses a submit on
+ * Windows; the promise rejects with the reason.
+ */
+export function writeFromChat(id: string, text: string, submit: boolean): Promise<void> {
+  return invoke<void>("terminal_write_from_chat", { id, text, submit });
+}
+
 /** End the terminal `id`'s shell. */
 export function closeTerminal(id: string): Promise<void> {
   return invoke<void>("terminal_close", { id });
@@ -131,20 +143,47 @@ const CONSOLE_PROMPT = /^\s*\$ /;
 /** The shell's continuation prompt (PS2), which it prints at the start of a line. */
 const CONTINUATION_PROMPT = /^> /;
 
-/** Whether `line` ends with a backslash that escapes the newline after it. */
-function endsWithContinuation(line: string): boolean {
-  const trailing = /\\+$/.exec(line);
-  return trailing !== null && trailing[0].length % 2 === 1;
+/** Where a shell's quoting stands at the end of some text. */
+interface QuoteState {
+  /** Inside single or double quotes that are not closed. */
+  open: boolean;
+  /** The text ends with a backslash that escapes whatever comes next, such as a newline. */
+  trailingEscape: boolean;
+}
+
+/**
+ * Read `text` the way a POSIX shell reads quotes. Inside single quotes
+ * every character is literal up to the next `'`. Elsewhere a backslash
+ * escapes the next character, so `\'` and `\"` do not open or close
+ * quotes. Inside double quotes `'` is an ordinary character.
+ */
+function scanQuotes(text: string): QuoteState {
+  let single = false;
+  let double = false;
+  let escaped = false;
+  for (const c of text) {
+    if (single) {
+      if (c === "'") single = false;
+    } else if (escaped) {
+      escaped = false;
+    } else if (c === "\\") {
+      escaped = true;
+    } else if (c === "'" && !double) {
+      single = true;
+    } else if (c === '"') {
+      double = !double;
+    }
+  }
+  return { open: single || double, trailingEscape: escaped };
 }
 
 /** Whether `command`, as typed so far, needs another line before the shell runs it. */
 function isIncomplete(command: string, heredoc: string | null): boolean {
   if (heredoc !== null) return true;
+  const state = scanQuotes(command);
+  if (state.open || state.trailingEscape) return true;
   const lastLine = command.slice(command.lastIndexOf("\n") + 1);
-  if (endsWithContinuation(lastLine) || /(\|\||&&|\|)\s*$/.test(lastLine)) return true;
-  const singles = command.match(/'/g)?.length ?? 0;
-  const doubles = command.match(/"/g)?.length ?? 0;
-  return singles % 2 === 1 || doubles % 2 === 1;
+  return /(\|\||&&|\|)\s*$/.test(lastLine);
 }
 
 /** The delimiter of a here-document that `line` opens, such as `EOF` in `cat <<'EOF'`. */
@@ -188,24 +227,35 @@ function consoleCommands(code: string): string {
 
 /**
  * `text` with each backslash-newline removed, which is exactly how the
- * shell reads a line continuation. A continuation inside single quotes,
- * where the shell keeps the backslash and the newline, is left alone.
+ * shell reads a line continuation. Inside single quotes the shell keeps
+ * the backslash and the newline, so they are kept there too.
  */
 function joinContinuations(text: string): string {
-  const lines = text.split("\n");
-  const joined: string[] = [];
-  let current = lines[0];
-  for (const next of lines.slice(1)) {
-    const insideSingleQuotes = (current.match(/'/g)?.length ?? 0) % 2 === 1;
-    if (endsWithContinuation(current) && !insideSingleQuotes) {
-      current = current.slice(0, -1) + next;
+  let out = "";
+  let single = false;
+  let double = false;
+  const chars = [...text];
+  for (let i = 0; i < chars.length; i += 1) {
+    const c = chars[i];
+    if (single) {
+      if (c === "'") single = false;
+      out += c;
+    } else if (c === "\\") {
+      const next = chars[i + 1];
+      if (next === "\n") {
+        // A line continuation: both characters go.
+        i += 1;
+      } else {
+        out += c + (next ?? "");
+        i += 1;
+      }
     } else {
-      joined.push(current);
-      current = next;
+      if (c === "'" && !double) single = true;
+      else if (c === '"') double = !double;
+      out += c;
     }
   }
-  joined.push(current);
-  return joined.join("\n");
+  return out;
 }
 
 /** What a shell code block's Run button can do with it. */
@@ -230,27 +280,6 @@ export function shellBlockCommand(lang: string, code: string): ShellBlock {
   if (text.trim() === "") return { kind: "empty" };
   return text.includes("\n") ? { kind: "multiline", text } : { kind: "line", command: text.trim() };
 }
-
-/**
- * Bytes that empty the shell's input line before a command from chat, so
- * nothing already typed or pasted joins it. Ctrl+E moves to the end of the
- * line and Ctrl+U deletes back to its start in zsh, bash and fish. In a
- * shell with no line editor, such as sh, the terminal's own line discipline
- * treats Ctrl+U as "kill line", which also removes the Ctrl+E.
- */
-export const CLEAR_INPUT_LINE = "\x05\x15";
-
-/**
- * Whether a command from chat can be submitted here. Windows shells
- * (cmd.exe, PowerShell) have no key that reliably empties the input line.
- */
-export function canSubmitFromChat(userAgent: string = navigator.userAgent): boolean {
-  return !userAgent.includes("Windows");
-}
-
-/** Why a command from chat was refused on Windows. */
-export const SUBMIT_UNSUPPORTED =
-  "Running a ! command from chat is not available on Windows, because the terminal cannot clear what is already typed in the shell. Type the command in the terminal instead.";
 
 // ── Panel ─────────────────────────────────────────────────────────────────────
 

@@ -74,6 +74,20 @@ pub fn terminal_write(
     registry.write(&id, &data)
 }
 
+/// Type a command from chat into the terminal `id`: `text` alone, or with
+/// `submit` after emptying the input line and followed by Enter. Refused
+/// while another program is in the terminal's foreground. Synchronous for
+/// the same ordering reason as `terminal_write`.
+#[tauri::command]
+pub fn terminal_write_from_chat(
+    registry: State<'_, TerminalRegistry>,
+    id: String,
+    text: String,
+    submit: bool,
+) -> Result<(), String> {
+    registry.write_from_chat(&id, &text, submit)
+}
+
 /// Tell the terminal `id` its size changed.
 #[tauri::command]
 pub fn terminal_resize(

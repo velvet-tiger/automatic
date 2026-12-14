@@ -13,7 +13,7 @@ import type SessionPanel from "./agent-sessions/SessionPanel";
 type PanelProps = ComponentProps<typeof SessionPanel>;
 
 const captured = vi.hoisted(() => ({ props: null as PanelProps | null }));
-const sendToSession = vi.hoisted(() => vi.fn<(command: unknown) => string | null>());
+const sendToSession = vi.hoisted(() => vi.fn<(command: unknown) => Promise<string | null>>());
 
 vi.mock("./agent-sessions/SessionPanel", () => ({
   default: (props: PanelProps) => {
@@ -80,7 +80,7 @@ describe("AgentSessions terminal wiring", () => {
     resetInvokeMock();
     mockInvoke({});
     sendToSession.mockReset();
-    sendToSession.mockReturnValue(null);
+    sendToSession.mockResolvedValue(null);
     captured.props = null;
   });
 
@@ -97,11 +97,11 @@ describe("AgentSessions terminal wiring", () => {
     expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "agent_session_prompt")).toHaveLength(0);
   });
 
-  it("types a reply's Run command into the session's tab without Enter", () => {
+  it("types a reply's Run command into the session's tab without Enter", async () => {
     render(<AgentSessions onOpenSettings={() => {}} />);
     const run = panelProps().onRunCommand;
     if (!run) throw new Error("the Run handler is missing");
-    expect(run("ls -la")).toBeNull();
+    expect(await run("ls -la")).toBeNull();
     expect(sendToSession).toHaveBeenCalledWith({
       sessionId: "s1",
       folder: "/work/tree-s1",
