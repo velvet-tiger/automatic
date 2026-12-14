@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertCircle, Workflow } from "lucide-react";
 import { FooterSelect } from "../../../components/FooterSelect";
 import { modeLabel, PERMISSION_MODES, type AgentId, type ModelChoice, type PermissionMode } from "../../../lib/agentSessions";
@@ -39,13 +39,22 @@ const PRESETS: { value: OrchestratorPreset; label: string; blurb: string }[] = [
   { value: "custom", label: "Custom", blurb: "Your own instructions. Every session event wakes it." },
 ];
 
-/** The projects a form starts with: the saved scope's, or the open project for a new orchestrator. */
-function startProjects(initial: Orchestrator | null, projectFilter: string | null): string[] {
-  if (initial === null) return projectFilter ? [projectFilter] : [];
+/** The projects a form starts with: the saved scope's. A new orchestrator starts with none. */
+function startProjects(initial: Orchestrator | null): string[] {
+  if (initial === null) return [];
   const { scope } = initial;
   if (scope.kind === "project") return [scope.key];
   if (scope.kind === "many") return scope.projects;
   return [];
+}
+
+/**
+ * The starting MCP servers after a scope change: the scope's servers the
+ * user did not remove, then the servers the user added in this form.
+ */
+function startingMcpServers(fromScope: string[], added: ReadonlySet<string>, removed: ReadonlySet<string>): string[] {
+  const kept = fromScope.filter((server) => !removed.has(server));
+  return [...new Set([...kept, ...added])];
 }
 
 /** The groups a form starts with: the saved scope's. */
@@ -78,8 +87,14 @@ export default function NewOrchestrator({
 }) {
   const { agents, projects, projectFilter, orchestrators } = useAgentSessions();
   const [name, setName] = useState(initial?.name ?? "");
-  const [scopeProjectsChosen, setScopeProjectsChosen] = useState<string[]>(() => startProjects(initial, projectFilter));
+  const [scopeProjectsChosen, setScopeProjectsChosen] = useState<string[]>(() => startProjects(initial));
   const [scopeGroupsChosen, setScopeGroupsChosen] = useState<string[]>(() => startGroups(initial));
+  // The MCP servers the user added or removed here. A scope change re-reads
+  // the starting servers, and must keep those choices.
+  const addedMcp = useRef<Set<string>>(new Set());
+  const removedMcp = useRef<Set<string>>(new Set());
+  // A new orchestrator starts in the sidebar's project, once it is seeded.
+  const filterSeeded = useRef(initial !== null);
   const [groups, setGroups] = useState<string[]>([]);
   const [preset, setPreset] = useState<OrchestratorPreset>(initial?.preset ?? "triage");
   const [playbook, setPlaybook] = useState(initial?.playbook ?? "");
@@ -143,7 +158,7 @@ export default function NewOrchestrator({
     setScopeLoading((n) => n + 1);
     scopeMcpServers(scopeDraft)
       .then((servers) => {
-        if (current) setMcpServers(servers);
+        if (current) setMcpServers(startingMcpServers(servers, addedMcp.current, removedMcp.current));
       })
       .catch((e: unknown) => setError(`Could not read the project's MCP servers: ${String(e)}`))
       .finally(() => setScopeLoading((n) => n - 1));
@@ -175,6 +190,15 @@ export default function NewOrchestrator({
   }
 
   const projectOptions = projects.filter((p) => !p.readOnly).map((p) => ({ value: p.key, label: p.name }));
+
+  // The sidebar's project seeds a new orchestrator only once the form knows
+  // it is a project the user can pick. Projects load after the first render.
+  const filterIsOption = projectFilter !== null && projectOptions.some((o) => o.value === projectFilter);
+  useEffect(() => {
+    if (filterSeeded.current || projectFilter === null || !filterIsOption) return;
+    filterSeeded.current = true;
+    setScopeProjectsChosen((chosen) => (chosen.length === 0 ? [projectFilter] : chosen));
+  }, [filterIsOption, projectFilter]);
   const ready =
     name.trim() !== "" && !scopeEmpty && playbook.trim() !== "" && policy !== null && !saving && scopeLoading === 0;
 
@@ -497,8 +521,19 @@ export default function NewOrchestrator({
           emptyMessage="No MCP servers. Add one, such as your task manager, for the orchestrator to use."
           servers={mcpServers}
           availableServers={libraryServers}
-          onAdd={(server) => setMcpServers((list) => (list.includes(server) ? list : [...list, server]))}
-          onRemove={(index) => setMcpServers((list) => list.filter((_, i) => i !== index))}
+          onAdd={(server) => {
+            addedMcp.current.add(server);
+            removedMcp.current.delete(server);
+            setMcpServers((list) => (list.includes(server) ? list : [...list, server]));
+          }}
+          onRemove={(index) => {
+            const server = mcpServers[index];
+            if (server !== undefined) {
+              addedMcp.current.delete(server);
+              removedMcp.current.add(server);
+            }
+            setMcpServers((list) => list.filter((_, i) => i !== index));
+          }}
           showRemoveButtonAlways
         />
 

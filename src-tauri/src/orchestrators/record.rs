@@ -427,8 +427,7 @@ impl Orchestrator {
     pub fn edited(&self, draft: OrchestratorDraft) -> Result<Self, String> {
         let name = checked_name(&draft.name)?;
         let playbook = checked_playbook(&draft.playbook)?;
-        let scope = normalised_scope(draft.scope);
-        check_scope(&scope)?;
+        let scope = checked_scope(draft.scope)?;
         let choice = ModelChoice { model: draft.model.clone(), effort: draft.effort.clone() };
         choice.check(draft.agent)?;
         let policy = draft.policy.clone().checked()?;
@@ -551,6 +550,14 @@ fn checked_playbook(raw: &str) -> Result<String, String> {
         return Err(format!("A playbook can be at most {} characters", PLAYBOOK_CHARS));
     }
     Ok(playbook.to_string())
+}
+
+/// A scope the user chose, normalised and checked. Every command that takes
+/// a scope from the webview goes through this before it resolves the scope.
+pub fn checked_scope(scope: Scope) -> Result<Scope, String> {
+    let scope = normalised_scope(scope);
+    check_scope(&scope)?;
+    Ok(scope)
 }
 
 /// A `Many` scope with its names trimmed, and blanks and repeats dropped.
@@ -1094,5 +1101,16 @@ mod tests {
         assert!(err.contains("at most 50 projects"), "{}", err);
         let err = Orchestrator::create(ID, many(vec![], names(51)), "t0").unwrap_err();
         assert!(err.contains("at most 50 groups"), "{}", err);
+    }
+
+    #[test]
+    fn a_scope_is_normalised_and_checked_before_a_command_resolves_it() {
+        let scope = checked_scope(Scope::Many { projects: vec![" a ".into(), "a".into()], groups: vec![] }).unwrap();
+        assert_eq!(scope, Scope::Many { projects: vec!["a".into()], groups: vec![] });
+        assert!(checked_scope(Scope::Many { projects: vec![], groups: vec![" ".into()] }).is_err());
+        let over = Scope::Many { projects: (0..51).map(|i| format!("p{}", i)).collect(), groups: vec![] };
+        assert!(checked_scope(over).is_err());
+        assert_eq!(checked_scope(Scope::Project { key: "k".into() }).unwrap(), Scope::Project { key: "k".into() });
+        assert!(checked_scope(Scope::Group { name: " ".into() }).is_err());
     }
 }
