@@ -65,8 +65,9 @@ pub const TOOLS_SERVER: &str = "automatic_orchestrator";
 /// acts on sessions, not code, and needs no project's hooks or settings.
 /// That folder is not in the trust store, so it is checked here instead: it
 /// must be an orchestrator run folder Automatic made, and hold no agent
-/// settings of any kind. The run asks before any tool other than the
-/// orchestrator tools.
+/// settings of any kind. The run starts in `mode`, the orchestrator's
+/// [`record::Policy::run_mode`]. The orchestrator tools never ask; other
+/// tools ask as `mode` says. Allow all is refused.
 ///
 /// The run also gets the library MCP servers named in `mcp_servers`, as a
 /// project sync would write them (OAuth servers become `mcp-proxy` stubs).
@@ -78,10 +79,15 @@ pub fn run_launch_spec(
     kind: AgentKind,
     folder: &Path,
     choice: &ModelChoice,
+    mode: PermissionMode,
     access: &control::RunAccess,
     mcp_servers: &[String],
     run_id: &str,
 ) -> Result<LaunchSpec, String> {
+    // A saved policy never holds Allow all; a record edited by hand could.
+    if mode == PermissionMode::AllowAll {
+        return Err("The orchestrator's mode is Allow all, which orchestrators never run in. Change it in its settings.".into());
+    }
     let root = OrchestratorStore::default_location()?;
     let id = folder
         .parent()
@@ -111,7 +117,7 @@ pub fn run_launch_spec(
     servers.extend(library_servers(mcp_servers)?);
     let program = crate::agent_sessions::setup::ready_program(kind)?;
     let private = root.private_file(id, run_id)?;
-    launch::launch_spec(kind, program, folder, None, choice, PermissionMode::Ask)?.with_extra_servers(kind, &servers, |text| {
+    launch::launch_spec(kind, program, folder, None, choice, mode)?.with_extra_servers(kind, &servers, |text| {
         record::write_private(&private, text)?;
         Ok(private.clone())
     })

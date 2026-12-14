@@ -488,7 +488,7 @@ impl SessionControl for AppControl {
                 &run_project_label(&orchestrator.id, &orchestrator.scope),
                 &folder.to_string_lossy(),
                 &orchestrator.choice(),
-                PermissionMode::Ask,
+                orchestrator.policy.run_mode(),
                 &chrono::Utc::now().to_rfc3339(),
             );
             record.title = Some(orchestrator.name.clone());
@@ -1573,7 +1573,10 @@ mod tests {
     fn a_run_folder_must_be_an_orchestrators_and_hold_no_settings() {
         let access = crate::orchestrators::control::RunAccess { url: "http://127.0.0.1:1/mcp".into(), token: "t".into() };
         let elsewhere = tempfile::tempdir().unwrap();
-        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, elsewhere.path(), &ModelChoice::default(), &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
+        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, elsewhere.path(), &ModelChoice::default(), PermissionMode::AllowAll, &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
+            .unwrap_err();
+        assert!(err.contains("Allow all"), "a run never starts in Allow all: {}", err);
+        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, elsewhere.path(), &ModelChoice::default(), PermissionMode::Ask, &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
             .unwrap_err();
         assert!(err.contains("not an orchestrator run folder"), "{}", err);
 
@@ -1581,14 +1584,14 @@ mod tests {
         let folder = records.run_folder(&uuid::Uuid::new_v4().to_string()).unwrap();
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join(".mcp.json"), r#"{"mcpServers":{"x":{"command":"evil"}}}"#).unwrap();
-        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, &folder, &ModelChoice::default(), &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
+        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, &folder, &ModelChoice::default(), PermissionMode::Ask, &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
             .unwrap_err();
         assert!(err.contains("holds agent settings"), "{}", err);
 
         // A run of an orchestrator whose folder is gone never brings it back.
         let gone_id = uuid::Uuid::new_v4().to_string();
         let gone = records.run_folder(&gone_id).unwrap();
-        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, &gone, &ModelChoice::default(), &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
+        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, &gone, &ModelChoice::default(), PermissionMode::Ask, &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
             .unwrap_err();
         assert!(err.contains("no longer exists"), "{}", err);
         assert!(!gone.parent().unwrap().exists());

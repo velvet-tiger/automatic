@@ -219,6 +219,17 @@ impl Policy {
         }
     }
 
+    /// The mode the orchestrator's own run starts in: the mode its workers
+    /// start in, so one setting covers both. Plan becomes Ask, because a run
+    /// in Plan could not act. Allow all passes through unchanged, so
+    /// [`super::run_launch_spec`] refuses a record edited by hand to hold it.
+    pub fn run_mode(&self) -> PermissionMode {
+        match self.worker_permission_mode {
+            PermissionMode::Plan => PermissionMode::Ask,
+            mode => mode,
+        }
+    }
+
     /// Refuse a limit of zero, which would make every start fail and look
     /// like a broken orchestrator, and Allow all for workers, which would
     /// let an orchestrator act with no approvals at all.
@@ -992,6 +1003,15 @@ mod tests {
         store.delete(ID).unwrap();
         assert!(write_private(&file, "{}").is_err(), "a late write is refused");
         assert!(!dir.path().join(ID).exists(), "and brings nothing back");
+    }
+
+    #[test]
+    fn a_run_starts_in_its_workers_mode_except_plan() {
+        let run_mode = |mode| Policy::for_preset(Preset::Custom, mode).run_mode();
+        assert_eq!(run_mode(PermissionMode::Auto), PermissionMode::Auto);
+        assert_eq!(run_mode(PermissionMode::AcceptEdits), PermissionMode::AcceptEdits);
+        assert_eq!(run_mode(PermissionMode::Ask), PermissionMode::Ask);
+        assert_eq!(run_mode(PermissionMode::Plan), PermissionMode::Ask, "a run in Plan could not act");
     }
 
     #[test]
