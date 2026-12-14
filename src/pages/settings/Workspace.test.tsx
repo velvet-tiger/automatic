@@ -257,6 +257,34 @@ describe("SettingsWorkspace", () => {
     await waitFor(() => expect(box.checked).toBe(true));
   });
 
+  it("turns off removing the worktree on archive, on until the user does, and keeps every other setting", async () => {
+    let stored: Record<string, unknown> = { sync_mode: "copy", agent_sessions_enabled: true };
+    mockInvoke({
+      read_settings: () => stored,
+      write_settings: (args: InvokeArgs) => {
+        stored = (args as { settings: Record<string, unknown> }).settings;
+        return null;
+      },
+      agent_session_models: [],
+      agent_session_notification_permission: "allowed",
+    });
+    await act(() => loadAgentSessionsEnabled());
+    render(<SettingsWorkspace />);
+
+    const box = (await screen.findByRole("checkbox", { name: /Remove the worktree when archiving/ })) as HTMLInputElement;
+    await waitFor(() => expect(box.disabled).toBe(false));
+    expect(box.checked).toBe(true);
+    expect(screen.getByText(/Its branch is deleted if merged/)).toBeTruthy();
+    fireEvent.click(box);
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    expect(stored).toEqual({
+      sync_mode: "copy",
+      agent_sessions_enabled: true,
+      agent_sessions_archive_removes_worktree: false,
+    });
+    await waitFor(() => expect(box.checked).toBe(false));
+  });
+
   it("stays off until the setting is read", () => {
     render(<SettingsWorkspace />);
     expect((screen.getByRole("checkbox") as HTMLInputElement).disabled).toBe(true);

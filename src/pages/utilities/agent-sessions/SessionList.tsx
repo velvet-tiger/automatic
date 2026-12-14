@@ -54,6 +54,16 @@ const CONFIRM_LABEL: Record<SessionAction, string> = {
 };
 
 /**
+ * The line beside a row's confirm button. Archiving a session with a worktree
+ * says the worktree may go too. The setting decides that, so this says "may".
+ */
+function confirmNote(session: SessionSummary, action: SessionAction): string {
+  if (!session.running) return "Are you sure?";
+  if (action === "archive" && session.worktreeBranch) return "Stops the session first. Its worktree may also be removed.";
+  return "Stops the session first.";
+}
+
+/**
  * The session list in a project's Sessions area: a button to start a session, then the saved
  * sessions grouped by what they need: the ones waiting on the user first,
  * then working, waiting for a message, held, complete, and the rest. Selecting one opens it
@@ -241,7 +251,7 @@ export default function SessionList() {
       )}
       {pending?.sessionId === session.id && (
         <div className="flex items-center gap-2 px-3 pb-1.5 text-[11px]">
-          <span className="text-text-muted">{session.running ? "Stops the session first." : "Are you sure?"}</span>
+          <span className="text-text-muted">{confirmNote(session, pending.action)}</span>
           <button
             onClick={() => void runAction(session, pending.action)}
             className="px-2 py-0.5 font-medium text-white bg-danger hover:bg-danger-hover rounded transition-colors"

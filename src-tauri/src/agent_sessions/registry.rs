@@ -110,8 +110,10 @@ pub fn recording_sink(recorder: Arc<Recorder>, emit: Emit) -> EventSink {
     })
 }
 
-/// The live sessions, by Automatic's session id. Held in Tauri state.
-#[derive(Default)]
+/// The live sessions, by Automatic's session id. Held in Tauri state. A
+/// clone shares the same live sessions, for work that runs on another
+/// thread.
+#[derive(Default, Clone)]
 pub struct SessionRegistry {
     sessions: Arc<Mutex<HashMap<String, SessionHandle>>>,
     /// Set by [`SessionRegistry::terminate_all`]. Once it is set, a

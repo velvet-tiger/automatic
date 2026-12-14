@@ -8,6 +8,8 @@ import {
   listSessions,
   loadTranscript,
   newFeed,
+  ArchiveCleanupUnreadable,
+  archiveCleanupMessage,
   setSessionArchived,
   renameSession,
   setSessionComplete,
@@ -57,6 +59,12 @@ export interface AgentSessionsState {
   /** A failure in the open session. */
   sessionError: string | null;
   setSessionError: (message: string | null) => void;
+  /**
+   * What archiving did with the session's worktree and branch, in words, or
+   * null. Cleared by the next archive, and when the user opens a session or
+   * the new-session form.
+   */
+  notice: string | null;
   refreshAgents: () => Promise<void>;
   refreshSessions: () => Promise<void>;
   /** Open a session: follow its live events, then read what was saved. */
@@ -152,6 +160,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
   const [feed, setFeed] = useState<SessionFeed | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [draft, setDraft] = useState<SessionDraft | null>(null);
   const [orchestrators, setOrchestrators] = useState<OrchestratorSummary[]>([]);
@@ -333,6 +342,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     async (sessionId: string) => {
       setOrchestratorId(null);
       setCreatingOrchestrator(false);
+      setNotice(null);
       await loadFeed(sessionId);
     },
     [loadFeed],
@@ -341,6 +351,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
   const showNew = useCallback(() => {
     openId.current = null;
     setSessionError(null);
+    setNotice(null);
     setFeed(null);
     setOrchestratorId(null);
     setCreatingOrchestrator(false);
@@ -455,10 +466,16 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
   const setArchived = useCallback(
     async (sessionId: string, archived: boolean) => {
       setSessionError(null);
+      setNotice(null);
       try {
-        await setSessionArchived(sessionId, archived);
+        const cleanup = await setSessionArchived(sessionId, archived);
+        setNotice(archiveCleanupMessage(cleanup));
       } catch (e: unknown) {
-        setSessionError(`Could not ${archived ? "archive" : "unarchive"} the session: ${String(e)}`);
+        if (e instanceof ArchiveCleanupUnreadable) {
+          setNotice(`The session was ${archived ? "archived" : "unarchived"}, but Automatic could not tell what happened to its worktree.`);
+        } else {
+          setSessionError(`Could not ${archived ? "archive" : "unarchive"} the session: ${String(e)}`);
+        }
       }
       await refreshSessions();
     },
@@ -528,6 +545,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     error,
     sessionError,
     setSessionError,
+    notice,
     refreshAgents,
     refreshSessions,
     open,

@@ -88,6 +88,9 @@ import {
   parseSessionDefaults,
   resolveStart,
   type SessionDefaults,
+  archiveCleanupMessage,
+  parseArchiveCleanup,
+  type ArchiveCleanup,
 } from "./agentSessions";
 
 function replay(events: SessionEvent[], start: SessionView = EMPTY_SESSION): SessionView {
@@ -1497,5 +1500,165 @@ describe("details sidebar width", () => {
     expect(savedDetailsSidebarWidth()).toBe(DETAILS_SIDEBAR_DEFAULT_WIDTH);
     localStorage.setItem("automatic.agentSessions.detailsSidebarWidth", "99999");
     expect(savedDetailsSidebarWidth()).toBe(DETAILS_SIDEBAR_MAX);
+  });
+});
+
+describe("archive cleanup", () => {
+  const cleanup = (over: Partial<ArchiveCleanup> = {}): ArchiveCleanup => ({
+    folder: "/work/app/.automatic/worktrees/session-x",
+    branchName: "session/x",
+    worktree: "removed",
+    branch: "deleted",
+    problem: null,
+    ...over,
+  });
+
+  const wire = {
+    folder: "/work/app/.automatic/worktrees/session-x",
+    branchName: "session/x",
+    worktree: "kept_changes",
+    branch: "kept_with_worktree",
+    problem: null,
+  };
+
+  it("reads the flat object the backend sends", () => {
+    expect(parseArchiveCleanup(wire)).toEqual(cleanup({ worktree: "kept_changes", branch: "kept_with_worktree" }));
+  });
+
+  it("reads null as archiving that left the worktree alone", () => {
+    expect(parseArchiveCleanup(null)).toBeNull();
+  });
+
+  it("accepts every worktree and branch outcome, and a problem", () => {
+    const worktrees = [
+      "removed",
+      "already_gone",
+      "kept_changes",
+      "kept_off_branch",
+      "kept_unpushed_submodule",
+      "kept_nested_repository",
+      "gone_kept_unpushed_submodule",
+      "kept_in_use",
+      "failed",
+    ] as const;
+    const branches = ["deleted", "already_gone", "kept_unmerged", "kept_with_worktree", "failed"] as const;
+    for (const worktree of worktrees) {
+      for (const branch of branches) {
+        expect(parseArchiveCleanup({ ...wire, worktree, branch, problem: "git said no" })).toEqual(
+          cleanup({ worktree, branch, problem: "git said no" }),
+        );
+      }
+    }
+  });
+
+  it("rejects an unknown worktree or branch outcome", () => {
+    expect(() => parseArchiveCleanup({ ...wire, worktree: "wiped" })).toThrow(/unknown worktree outcome wiped/);
+    expect(() => parseArchiveCleanup({ ...wire, branch: "gone" })).toThrow(/unknown branch outcome gone/);
+  });
+
+  it("rejects a value that is not an object, a missing folder, or a problem that is not text", () => {
+    expect(() => parseArchiveCleanup("removed")).toThrow(/not an object/);
+    expect(() => parseArchiveCleanup({ ...wire, folder: undefined })).toThrow(/no folder or branch name/);
+    expect(() => parseArchiveCleanup({ ...wire, problem: 3 })).toThrow(/not text/);
+  });
+});
+
+describe("archive cleanup message", () => {
+  const REMOVED = "Removed the worktree. Files git ignores in it, such as build output, went with it.";
+  const cleanup = (over: Partial<ArchiveCleanup>): ArchiveCleanup => ({
+    folder: "/work/app/.automatic/worktrees/session-x",
+    branchName: "session/x",
+    worktree: "removed",
+    branch: "deleted",
+    problem: null,
+    ...over,
+  });
+
+  it("says nothing when archiving left the worktree alone", () => {
+    expect(archiveCleanupMessage(null)).toBeNull();
+  });
+
+  it("says the worktree and branch went", () => {
+    expect(archiveCleanupMessage(cleanup({}))).toBe(`${REMOVED} Deleted branch session/x.`);
+  });
+
+  it("says the worktree went and the branch was kept because it is not merged", () => {
+    expect(archiveCleanupMessage(cleanup({ branch: "kept_unmerged" }))).toBe(
+      `${REMOVED} Kept branch session/x because it is not merged.`,
+    );
+  });
+
+  it("says the worktree was kept because it has changes", () => {
+    expect(archiveCleanupMessage(cleanup({ worktree: "kept_changes", branch: "kept_with_worktree" }))).toBe(
+      "Kept the worktree because it has changes that are not committed.",
+    );
+  });
+
+  it("says the worktree was kept because it is off its branch", () => {
+    expect(archiveCleanupMessage(cleanup({ worktree: "kept_off_branch", branch: "kept_with_worktree" }))).toBe(
+      "Kept the worktree because it is not on the session's branch.",
+    );
+  });
+
+  it("says the worktree was kept because another session uses it", () => {
+    expect(archiveCleanupMessage(cleanup({ worktree: "kept_in_use", branch: "kept_with_worktree" }))).toBe(
+      "Kept the worktree because a session still uses it.",
+    );
+  });
+
+  it("says the worktree was kept because a submodule has commits that are not pushed", () => {
+    expect(archiveCleanupMessage(cleanup({ worktree: "kept_unpushed_submodule", branch: "kept_with_worktree" }))).toBe(
+      "Kept the worktree because a submodule in it has commits that are not pushed.",
+    );
+  });
+
+  it("says the worktree was kept because an ignored folder holds a repository", () => {
+    expect(archiveCleanupMessage(cleanup({ worktree: "kept_nested_repository", branch: "kept_with_worktree" }))).toBe(
+      "Kept the worktree because it holds another git repository in a folder git ignores.",
+    );
+  });
+
+  it("says git's record of a gone worktree was kept for a submodule's commits", () => {
+    expect(archiveCleanupMessage(cleanup({ worktree: "gone_kept_unpushed_submodule", branch: "kept_with_worktree" }))).toBe(
+      "The worktree folder was already gone. Kept git's record of it because a submodule in it has commits that are not pushed.",
+    );
+  });
+
+  it("says the branch was kept when another worktree has it checked out", () => {
+    expect(archiveCleanupMessage(cleanup({ branch: "kept_with_worktree" }))).toBe(
+      `${REMOVED} Kept branch session/x because another worktree has it checked out.`,
+    );
+  });
+
+  it("says the worktree was kept, and why, when removing it failed", () => {
+    expect(archiveCleanupMessage(cleanup({ worktree: "failed", branch: "kept_with_worktree", problem: "git refused" }))).toBe(
+      "Kept the worktree because removing it failed. git refused.",
+    );
+  });
+
+  it("keeps a problem's own full stop", () => {
+    expect(archiveCleanupMessage(cleanup({ worktree: "failed", branch: "kept_with_worktree", problem: "Try again." }))).toBe(
+      "Kept the worktree because removing it failed. Try again.",
+    );
+  });
+
+  it("says the branch could not be deleted after the worktree went", () => {
+    expect(archiveCleanupMessage(cleanup({ branch: "failed", problem: "branch is checked out" }))).toBe(
+      `${REMOVED} Could not delete branch session/x. branch is checked out.`,
+    );
+  });
+
+  it("says a problem after a removal that did not work", () => {
+    expect(archiveCleanupMessage(cleanup({ problem: "Automatic could not forget that you trusted this folder" }))).toBe(
+      `${REMOVED} Deleted branch session/x. Automatic could not forget that you trusted this folder.`,
+    );
+  });
+
+  it("says the branch was deleted when the worktree was already gone", () => {
+    expect(archiveCleanupMessage(cleanup({ worktree: "already_gone" }))).toBe("Deleted branch session/x.");
+  });
+
+  it("says nothing when the worktree and branch were already gone", () => {
+    expect(archiveCleanupMessage(cleanup({ worktree: "already_gone", branch: "already_gone" }))).toBeNull();
   });
 });

@@ -962,8 +962,46 @@ pub(crate) fn read_checked_repo_config(
     dir: &Path,
     purpose: &str,
 ) -> Result<RepoConfig, String> {
+    read_checked_config(install, dir, purpose, false)
+}
+
+/// [`read_checked_repo_config`] for the git folder `dir` read as a bare
+/// repository, with [`isolated_bare_git_command`]. A submodule repository
+/// inside a worktree's git folder names a working folder that may be gone,
+/// and git refuses to start in it unless told the repository is bare.
+pub(crate) fn read_checked_bare_repo_config(
+    install: &GitInstall,
+    dir: &Path,
+    purpose: &str,
+) -> Result<RepoConfig, String> {
+    read_checked_config(install, dir, purpose, true)
+}
+
+/// [`isolated_git_command`] that reads the git folder `dir` as a bare
+/// repository, so git never looks for its working folder. For reads only.
+pub(crate) fn isolated_bare_git_command(
+    git: &GitInstall,
+    dir: &Path,
+    config: &RepoConfig,
+) -> Result<Command, String> {
+    let mut command = isolated_git_command(git, dir, config)?;
+    command.arg("--bare");
+    Ok(command)
+}
+
+fn read_checked_config(
+    install: &GitInstall,
+    dir: &Path,
+    purpose: &str,
+    bare: bool,
+) -> Result<RepoConfig, String> {
     check_git_reads_repo_config(install.version, purpose)?;
-    let output = isolated_git_command(install, dir, &RepoConfig::default())?
+    let mut command = if bare {
+        isolated_bare_git_command(install, dir, &RepoConfig::default())?
+    } else {
+        isolated_git_command(install, dir, &RepoConfig::default())?
+    };
+    let output = command
         .args(REPO_CONFIG_ARGS)
         .output()
         .map_err(|e| format!("Cannot run git in {}: {}", dir.display(), e))?;

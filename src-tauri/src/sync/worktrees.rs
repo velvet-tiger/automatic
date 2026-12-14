@@ -452,10 +452,7 @@ fn create_review_worktree_with(
         }
     }
     added?;
-    let (folder, written) = finish_session_worktree_with_files(project, &folder, &mut warnings)?;
-    if let Err(e) = record_written(&folder, &written) {
-        warnings.push(format!("A later review of this pull request may not be able to replace this one: {}", e));
-    }
+    let folder = finish_session_worktree(project, &folder, &mut warnings)?;
     Ok(CreatedWorktree {
         folder: folder.to_string_lossy().into_owned(),
         branch,
@@ -525,7 +522,7 @@ fn clear_earlier_review(
         if resolve_commit(&old, "HEAD")? != start {
             return Err(kept(place));
         }
-        if has_own_changes(&old, &canonical, project)? {
+        if has_own_changes(&old, &canonical, project, &ignored_paths(&old)?)? {
             return Err(kept(place));
         }
         run_ok(
@@ -543,26 +540,75 @@ fn clear_earlier_review(
 }
 
 /// Whether the worktree `folder` holds changes of the user's: any change to
-/// a tracked file, or an untracked file outside the agent config Automatic
-/// copied in.
-fn has_own_changes(git: &WorktreeGit, folder: &Path, project: &Project) -> Result<bool, String> {
+/// a tracked file, a submodule that moved or has changes of its own, an
+/// untracked file other than the files Automatic's sync recorded writing
+/// there (see [`record_written`]), or an ignored file in one of `project`'s
+/// agent config folders that sync did not record. `ignored` is what
+/// [`ignored_paths`] lists for the worktree. Submodules are always checked,
+/// whatever the repository's config says to ignore.
+fn has_own_changes(git: &WorktreeGit, folder: &Path, project: &Project, ignored: &[String]) -> Result<bool, String> {
     let tracked = run_ok(
-        git.command()?.args(["status", "--porcelain", "--untracked-files=no"]),
-        "check the earlier review for changes",
+        git.command()?.args(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"]),
+        "check the worktree for changes",
     )?;
     if !tracked.stdout.is_empty() {
         return Ok(true);
     }
-    let mut ours = core::git_activity::agent_config_paths(folder, project);
-    ours.extend(recorded_written(folder));
-    let excluded: Vec<String> = ours.into_iter().map(|rel| format!(":(exclude,literal){rel}")).collect();
+    // Only the files sync wrote, not whole agent folders: a user's or an
+    // agent's own new file in `.claude/skills` is still theirs.
+    let ours = recorded_written(folder);
+    let excluded: Vec<String> = ours.iter().map(|rel| format!(":(exclude,literal){rel}")).collect();
     let untracked = run_ok(
         git.command()?
-            .args(["status", "--porcelain", "--untracked-files=all", "--", "."])
+            .args(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none", "--", "."])
             .args(&excluded),
-        "check the earlier review for new files",
+        "check the worktree for new files",
     )?;
-    Ok(!untracked.stdout.is_empty())
+    if !untracked.stdout.is_empty() {
+        return Ok(true);
+    }
+    // A managed `.gitignore` hides the agent config folders (skills,
+    // sub-agents, commands), so a new file there is ignored, and
+    // `git worktree remove --force` deletes it. Sync's fixed files, such as
+    // `CLAUDE.md`, are not checked: sync reports them only when it changes
+    // them, so the record cannot list them.
+    let agent_folders: Vec<String> = core::git_activity::agent_config_paths(folder, project)
+        .into_iter()
+        .filter(|rel| fs::symlink_metadata(folder.join(rel)).is_ok_and(|meta| meta.file_type().is_dir()))
+        .collect();
+    Ok(unrecorded_agent_files(ignored, &agent_folders, &ours))
+}
+
+/// Whether an `ignored` path lies in one of the `agent_paths` folders and
+/// is not among the `recorded` files sync wrote. All paths are
+/// relative to the worktree, with `/` separators.
+fn unrecorded_agent_files(ignored: &[String], agent_paths: &[String], recorded: &[String]) -> bool {
+    let recorded: HashSet<&str> = recorded.iter().map(String::as_str).collect();
+    ignored.iter().any(|path| {
+        let path = path.trim_end_matches('/');
+        let in_agent_config = agent_paths
+            .iter()
+            .any(|agent| path == agent || path.strip_prefix(agent.as_str()).is_some_and(|rest| rest.starts_with('/')));
+        in_agent_config && !recorded.contains(path)
+    })
+}
+
+/// The paths git ignores in the checkout `git` runs in, relative to it.
+/// With every untracked file listed, git shows ignored files one by one,
+/// and a repository or linked worktree as its folder, ending in `/`. A name
+/// that is not UTF-8 is shown with replacement characters, so it matches no
+/// recorded file.
+fn ignored_paths(git: &WorktreeGit) -> Result<Vec<String>, String> {
+    let output = run_ok(
+        git.command()?.args(["status", "--porcelain", "-z", "--ignored=traditional", "--untracked-files=all"]),
+        "check the worktree's ignored files",
+    )?;
+    Ok(output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| entry.strip_prefix(b"!! "))
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect())
 }
 
 /// Run `command` and fail with git's message when it fails. `what` ends
@@ -825,11 +871,15 @@ pub struct RestoredWorktree {
 /// new `branch` from the main checkout's `HEAD`. Then the project's agent
 /// config is copied in.
 ///
-/// Runs `git worktree prune` first, since git still lists a worktree whose
-/// folder was deleted by hand, and refuses to check its branch out again.
+/// Clears git's record of the old worktree at `folder` first, since git
+/// still lists a worktree whose folder was deleted by hand, and refuses to
+/// check its branch out again. Only that record goes (see
+/// [`forget_missing_worktree`]).
 ///
 /// Refused for a read-only project, a folder that is not that path, a
-/// folder that exists, and a branch checked out in another worktree.
+/// folder that exists, a branch checked out in another worktree, and an old
+/// record that holds a submodule with commits that are not pushed, which is
+/// kept.
 pub fn restore_session_worktree(
     project: &Project,
     folder: &Path,
@@ -861,15 +911,14 @@ pub fn restore_session_worktree(
 
     let mut warnings = Vec::new();
     hide_session_worktrees(&root, &main, &mut warnings);
-    let prune = git
-        .command()?
-        .args(["worktree", "prune"])
-        .output()
-        .map_err(|e| format!("Cannot run git in {}: {}", main.display(), e))?;
-    if !prune.status.success() {
+    // Only this folder's record goes, never another stale one, and never
+    // one that holds a submodule's commits that are not pushed.
+    if !forget_missing_worktree(git.install, &main, folder)? {
         return Err(format!(
-            "git could not clear the removed worktree: {}",
-            String::from_utf8_lossy(&prune.stderr).trim()
+            "git's record of the old worktree {} holds a submodule with commits that are not pushed, \
+             so Automatic did not make the worktree again. Push or save those commits, then remove \
+             the record with `git worktree prune`.",
+            folder.display()
         ));
     }
     let branch_recreated = !has_local_branch(&git, &branch)?;
@@ -922,6 +971,541 @@ fn has_local_branch(git: &WorktreeGit, branch: &str) -> Result<bool, String> {
         _ => Err(format!(
             "git could not check for the branch {}: {}",
             branch,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+/// What [`remove_session_worktree`] did with a session's worktree folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorktreeRemoval {
+    /// Removed. It had no uncommitted changes. Files git ignores, such as
+    /// build output, went with it.
+    Removed,
+    /// The folder was already gone.
+    AlreadyGone,
+    /// Kept: it has uncommitted changes, or untracked files that are not
+    /// the agent config Automatic copied in.
+    KeptChanges,
+    /// Kept: its HEAD is not on the session's branch, so it may hold
+    /// commits that no branch has.
+    KeptOffBranch,
+    /// Kept: a submodule in it has commits that are not pushed. git keeps a
+    /// linked worktree's submodule repositories inside the worktree's own
+    /// git folder, so removing the worktree deletes them.
+    KeptUnpushedSubmodule,
+    /// Kept: a folder git ignores in it is a git repository or worktree of
+    /// its own, whose work no branch of this repository holds.
+    KeptNestedRepository,
+    /// The folder was already gone, but git's record of it was kept: a
+    /// submodule repository inside that record has commits that are not
+    /// pushed.
+    GoneKeptUnpushedSubmodule,
+    /// Kept: another session that is not archived runs in it.
+    KeptInUse,
+    /// Kept: a check or the removal failed. `problem` says why.
+    Failed,
+}
+
+/// What [`remove_session_worktree`] did with a session's branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BranchRemoval {
+    /// Deleted. The main branch has all of its commits.
+    Deleted,
+    /// The branch was already gone.
+    AlreadyGone,
+    /// Kept: it has commits the main branch does not have, or the
+    /// repository has no main branch to compare it with.
+    KeptUnmerged,
+    /// Kept, because a worktree has it checked out: the session's worktree
+    /// that was kept, or another one.
+    KeptWithWorktree,
+    /// Kept: deleting it failed. `problem` says why.
+    Failed,
+}
+
+/// The outcome of [`remove_session_worktree`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionWorktreeRemoval {
+    pub worktree: WorktreeRemoval,
+    pub branch: BranchRemoval,
+    /// What went wrong, for the user: git's or Automatic's reason when
+    /// `worktree` or `branch` is `Failed`, or a step after a removal that
+    /// did not work.
+    pub problem: Option<String>,
+}
+
+impl SessionWorktreeRemoval {
+    /// Nothing was removed, because `problem` stopped it first.
+    pub fn failed(problem: String) -> Self {
+        Self {
+            worktree: WorktreeRemoval::Failed,
+            branch: BranchRemoval::KeptWithWorktree,
+            problem: Some(problem),
+        }
+    }
+}
+
+/// What git says about a session worktree and its branch, for
+/// [`plan_session_worktree_removal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SessionWorktreeFacts {
+    folder_exists: bool,
+    /// Uncommitted changes, including changed or dirty submodules, or
+    /// untracked files Automatic's sync did not write. Ignored files do not
+    /// count.
+    has_changes: bool,
+    /// An ignored path is or holds a git repository or linked worktree.
+    nested_repository: bool,
+    /// A submodule repository, at any depth, has commits no remote-tracking
+    /// ref holds. For a folder already gone, one in git's record of it.
+    unpushed_submodule: bool,
+    /// The worktree's HEAD is the session's branch.
+    on_branch: bool,
+    branch_exists: bool,
+    /// The main branch has every commit of the session's branch. False when
+    /// there is no main branch, or the session's branch is the main branch.
+    branch_merged: bool,
+}
+
+/// What to do with a session worktree and its branch, so that nothing can
+/// be lost: the worktree goes only when it is clean and on its branch, and
+/// the branch only when its worktree went and it is merged.
+fn plan_session_worktree_removal(facts: SessionWorktreeFacts) -> (WorktreeRemoval, BranchRemoval) {
+    let worktree = if !facts.folder_exists && facts.unpushed_submodule {
+        WorktreeRemoval::GoneKeptUnpushedSubmodule
+    } else if !facts.folder_exists {
+        WorktreeRemoval::AlreadyGone
+    } else if facts.has_changes {
+        WorktreeRemoval::KeptChanges
+    } else if facts.nested_repository {
+        WorktreeRemoval::KeptNestedRepository
+    } else if facts.unpushed_submodule {
+        WorktreeRemoval::KeptUnpushedSubmodule
+    } else if !facts.on_branch {
+        WorktreeRemoval::KeptOffBranch
+    } else {
+        WorktreeRemoval::Removed
+    };
+    let branch = if !facts.branch_exists {
+        BranchRemoval::AlreadyGone
+    } else if !matches!(worktree, WorktreeRemoval::Removed | WorktreeRemoval::AlreadyGone) {
+        BranchRemoval::KeptWithWorktree
+    } else if facts.branch_merged {
+        BranchRemoval::Deleted
+    } else {
+        BranchRemoval::KeptUnmerged
+    };
+    (worktree, branch)
+}
+
+/// Remove the session worktree `folder` that [`create_session_worktree`] or
+/// [`create_review_worktree`] made on `branch`, when nothing in it can be
+/// lost, then delete `branch` when the main branch has all its commits.
+/// See [`plan_session_worktree_removal`] for what is kept.
+///
+/// `in_use` is asked right before the removal, after every check, whether a
+/// session now runs in the folder. When it says yes, the worktree is kept.
+///
+/// Never fails: a refusal or a git error comes back as
+/// [`WorktreeRemoval::Failed`] or [`BranchRemoval::Failed`] with the reason,
+/// and what could be kept is kept. Refused for a read-only project and for a
+/// folder that is not that branch's session worktree path, so the project
+/// folder and worktrees made by anything else are never touched.
+///
+/// The worktree is removed with `git worktree remove --force`, run from the
+/// main checkout, because a worktree holding a submodule is refused without
+/// it. The checks before it cover the submodules and ignored repositories.
+pub fn remove_session_worktree(
+    project: &Project,
+    folder: &Path,
+    branch: &str,
+    in_use: &dyn Fn() -> bool,
+) -> SessionWorktreeRemoval {
+    match try_remove_session_worktree(project, folder, branch, in_use) {
+        Ok(removal) => removal,
+        Err(problem) => SessionWorktreeRemoval::failed(problem),
+    }
+}
+
+fn try_remove_session_worktree(
+    project: &Project,
+    folder: &Path,
+    branch: &str,
+    in_use: &dyn Fn() -> bool,
+) -> Result<SessionWorktreeRemoval, String> {
+    core::ensure_project_writable(project)?;
+    let root = fs::canonicalize(&project.directory)
+        .map_err(|e| format!("Cannot resolve the project folder {}: {}", project.directory, e))?;
+    let repository = session_worktree_repository(&root, folder)?;
+    let (main, worktrees_dir) = session_repository(&root, repository.as_deref())?;
+    let git = WorktreeGit::open(&main, git_guard::git_install())?;
+    let branch = checked_branch_name(&git, branch)?;
+    if folder != worktrees_dir.join(worktree_folder_name(&branch)?) {
+        return Err(format!(
+            "{} is not the session worktree of branch {}",
+            folder.display(),
+            branch
+        ));
+    }
+    if let Some(reason) = project_write_refusal(&root, folder) {
+        return Err(format!("Cannot remove the worktree: {}", reason));
+    }
+
+    let folder_exists = fs::symlink_metadata(folder).is_ok();
+    // git still lists a worktree whose folder was deleted by hand, and a
+    // branch checked out there must not be deleted.
+    let record_kept = !folder_exists && !forget_missing_worktree(git.install, &main, folder)?;
+    // The commit the merged check saw. The branch is deleted only while it
+    // still points there, so a commit added since is never lost.
+    let branch_commit = local_branch_commit(&git, &branch)?;
+    let branch_merged = match &branch_commit {
+        Some(commit) => merged_into_main(&git, &branch, commit)?,
+        None => false,
+    };
+    // Checked last, so the removal follows the clean check closely.
+    let state = if folder_exists {
+        worktree_state(project, &git, &main, folder, &branch)?
+    } else {
+        CheckoutState { unpushed_submodule: record_kept, ..CheckoutState::default() }
+    };
+    let (worktree, branch_plan) = plan_session_worktree_removal(SessionWorktreeFacts {
+        folder_exists,
+        has_changes: state.has_changes,
+        nested_repository: state.nested_repository,
+        unpushed_submodule: state.unpushed_submodule,
+        on_branch: state.on_branch,
+        branch_exists: branch_commit.is_some(),
+        branch_merged,
+    });
+
+    if worktree == WorktreeRemoval::Removed {
+        if in_use() {
+            return Ok(SessionWorktreeRemoval {
+                worktree: WorktreeRemoval::KeptInUse,
+                branch: BranchRemoval::KeptWithWorktree,
+                problem: None,
+            });
+        }
+        run_ok(
+            git.hookless_command()?.args(["worktree", "remove", "--force", "--"]).arg(folder),
+            "remove the session worktree",
+        )?;
+    }
+    let mut removal = SessionWorktreeRemoval { worktree, branch: branch_plan, problem: None };
+    if let (BranchRemoval::Deleted, Some(commit)) = (branch_plan, &branch_commit) {
+        match delete_session_branch(&git, &branch, commit) {
+            Ok(true) => {}
+            Ok(false) => removal.branch = BranchRemoval::KeptWithWorktree,
+            Err(e) => {
+                removal.branch = BranchRemoval::Failed;
+                removal.problem = Some(e);
+            }
+        }
+    }
+    Ok(removal)
+}
+
+/// Delete local branch `branch`, only while it still points at `commit`.
+/// `update-ref` does not check worktrees, so a branch any worktree has
+/// checked out is left alone: returns false. Merged was checked against the
+/// main branch, which need not be the branch the main checkout is on, so
+/// `branch -d` would be wrong.
+fn delete_session_branch(git: &WorktreeGit, branch: &str, commit: &str) -> Result<bool, String> {
+    let listed = run_ok(git.command()?.args(["worktree", "list", "--porcelain"]), "list the worktrees")?;
+    let checked_out = format!("branch refs/heads/{}", branch);
+    if String::from_utf8_lossy(&listed.stdout).lines().any(|line| line == checked_out) {
+        return Ok(false);
+    }
+    run_ok(
+        git.hookless_command()?.args(["update-ref", "-d"]).arg(format!("refs/heads/{}", branch)).arg(commit),
+        "delete the session branch",
+    )?;
+    Ok(true)
+}
+
+/// Remove git's record of the linked worktree `folder` of the main checkout
+/// `main`, after its folder was deleted by hand. Only the record whose
+/// `gitdir` names `folder` goes: other stale records are the user's to
+/// prune. A locked record is refused, as `git worktree prune` would keep it.
+/// A record holding a submodule repository with commits that are not
+/// pushed is kept: returns false. No record is fine.
+fn forget_missing_worktree(install: &GitInstall, main: &Path, folder: &Path) -> Result<bool, String> {
+    let common = core::git_common_dir(main)
+        .ok_or_else(|| format!("Cannot find the git folder of {}", main.display()))?;
+    let records = match fs::read_dir(common.join("worktrees")) {
+        Ok(records) => records,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(format!("Cannot list the worktrees of {}: {}", main.display(), e)),
+    };
+    for record in records {
+        let record = record.map_err(|e| format!("Cannot list the worktrees of {}: {}", main.display(), e))?.path();
+        let is_dir = fs::symlink_metadata(&record).is_ok_and(|meta| meta.file_type().is_dir());
+        let Some(raw) = fs::read_to_string(record.join("gitdir")).ok().filter(|_| is_dir) else {
+            continue;
+        };
+        // Newer git can write the path relative to the record.
+        let dot_git = lexically_normal(&record.join(raw.trim()));
+        if dot_git.parent() != Some(folder) {
+            continue;
+        }
+        if record.join("locked").exists() {
+            return Err(format!(
+                "git keeps a lock on the record of the removed worktree {}, so Automatic left it and the branch alone",
+                folder.display()
+            ));
+        }
+        if has_unpushed_module(install, &record.join("modules"))? {
+            return Ok(false);
+        }
+        fs::remove_dir_all(&record)
+            .map_err(|e| format!("Cannot clear git's record of the removed worktree {}: {}", folder.display(), e))?;
+    }
+    Ok(true)
+}
+
+/// `path` with `.` and `..` worked out from the text alone, for a path
+/// whose folders may no longer exist.
+fn lexically_normal(path: &Path) -> PathBuf {
+    let mut normal = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normal.pop();
+            }
+            other => normal.push(other),
+        }
+    }
+    normal
+}
+
+/// What [`worktree_state`] found in a session worktree. The default is a
+/// worktree with nothing in it, off its branch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct CheckoutState {
+    has_changes: bool,
+    nested_repository: bool,
+    unpushed_submodule: bool,
+    on_branch: bool,
+}
+
+/// What the session worktree `folder` of the main checkout `main` holds
+/// that removing it could lose, and whether its HEAD is `branch`. Refuses a
+/// folder that is not a linked worktree of `main`.
+fn worktree_state(
+    project: &Project,
+    git: &WorktreeGit,
+    main: &Path,
+    folder: &Path,
+    branch: &str,
+) -> Result<CheckoutState, String> {
+    let canonical = fs::canonicalize(folder).map_err(|e| format!("Cannot resolve {}: {}", folder.display(), e))?;
+    let main = fs::canonicalize(main).map_err(|e| format!("Cannot resolve {}: {}", main.display(), e))?;
+    if canonical != folder || main_checkout_of(&canonical).ok() != Some(main) {
+        return Err(format!("{} is not a worktree of {}", folder.display(), git.worktree.display()));
+    }
+    let own = WorktreeGit::open(&canonical, Some(git.install))?;
+    let ignored = ignored_paths(&own)?;
+    let has_changes = has_own_changes(&own, &canonical, project, &ignored)?;
+    let nested_repository = ignored.iter().any(|path| is_repository_entry(path));
+    let admin = worktree_git_dir(&canonical)
+        .ok_or_else(|| format!("{} has no git folder of its own", canonical.display()))?;
+    // The index finds submodules with a `.git` of their own in the folder;
+    // the record's `modules` folder also finds ones deinitialized or removed
+    // from the index, whose repositories still go with the worktree.
+    let unpushed_submodule = has_unpushed_submodule(&own)? || has_unpushed_module(git.install, &admin.join("modules"))?;
+    let head = own
+        .command()?
+        .args(["symbolic-ref", "--quiet", "HEAD"])
+        .output()
+        .map_err(|e| format!("Cannot run git: {}", e))?;
+    // Exit 1 means a detached HEAD.
+    let on_branch = match head.status.code() {
+        Some(0) => String::from_utf8_lossy(&head.stdout).trim() == format!("refs/heads/{}", branch),
+        Some(1) => false,
+        _ => {
+            return Err(format!(
+                "git could not read the worktree's branch: {}",
+                String::from_utf8_lossy(&head.stderr).trim()
+            ))
+        }
+    };
+    Ok(CheckoutState { has_changes, nested_repository, unpushed_submodule, on_branch })
+}
+
+/// Whether an entry [`ignored_paths`] lists is a git repository or linked
+/// worktree, or a stray `.git`. `git worktree remove --force` deletes
+/// ignored files, and work in such a repository is on none of this
+/// repository's branches.
+fn is_repository_entry(path: &str) -> bool {
+    path.ends_with('/') || path == ".git" || path.ends_with("/.git")
+}
+
+/// Whether an initialized submodule of the checkout `git` runs in, at any
+/// depth, has a commit that no remote-tracking ref holds: on its HEAD, a
+/// branch, a tag or the stash. A submodule that was never initialized has
+/// nothing of its own.
+fn has_unpushed_submodule(git: &WorktreeGit) -> Result<bool, String> {
+    for path in gitlinks(git)? {
+        let submodule = git.worktree.join(&path);
+        if fs::symlink_metadata(submodule.join(".git")).is_err() {
+            continue;
+        }
+        let own = WorktreeGit::open(&submodule, Some(git.install))?;
+        let unpushed = run_ok(
+            own.command()?.args(["rev-list", "--max-count=1", "--all", "--not", "--remotes"]),
+            "check a submodule for commits that are not pushed",
+        )?;
+        if !unpushed.stdout.is_empty() || has_unpushed_submodule(&own)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether a submodule repository in the `modules` folder of a git folder,
+/// at any depth, has a commit that no remote-tracking ref holds. A
+/// submodule's name can hold `/`, so a folder that is not a repository is
+/// searched below. No such folder is fine.
+///
+/// Links are never followed, so a link cannot make the walk loop. A link
+/// where a folder should be, or a tree deeper than [`MAX_WALK_DEPTH`],
+/// counts as unpushed: the worktree is kept rather than removed on a guess.
+fn has_unpushed_module(install: &GitInstall, modules: &Path) -> Result<bool, String> {
+    has_unpushed_module_at(install, modules, 0)
+}
+
+fn has_unpushed_module_at(install: &GitInstall, modules: &Path, depth: usize) -> Result<bool, String> {
+    match fs::symlink_metadata(modules) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("Cannot read {}: {}", modules.display(), e)),
+        Ok(meta) if !meta.file_type().is_dir() => return Ok(true),
+        Ok(_) if depth > MAX_WALK_DEPTH => return Ok(true),
+        Ok(_) => {}
+    }
+    let entries = fs::read_dir(modules).map_err(|e| format!("Cannot list {}: {}", modules.display(), e))?;
+    for entry in entries {
+        let path = entry.map_err(|e| format!("Cannot list {}: {}", modules.display(), e))?.path();
+        let meta = fs::symlink_metadata(&path).map_err(|e| format!("Cannot read {}: {}", path.display(), e))?;
+        if meta.file_type().is_symlink() {
+            return Ok(true);
+        }
+        if !meta.file_type().is_dir() {
+            continue;
+        }
+        let is_file = |name: &str| fs::symlink_metadata(path.join(name)).is_ok_and(|m| m.file_type().is_file());
+        let is_dir = |name: &str| fs::symlink_metadata(path.join(name)).is_ok_and(|m| m.file_type().is_dir());
+        if !(is_file("HEAD") && is_dir("objects")) {
+            if has_unpushed_module_at(install, &path, depth + 1)? {
+                return Ok(true);
+            }
+            continue;
+        }
+        // Read as bare: its working folder may be gone with the worktree.
+        let config = git_guard::read_checked_bare_repo_config(install, &path, GIT_PURPOSE)?;
+        let unpushed = run_ok(
+            git_guard::isolated_bare_git_command(install, &path, &config)?
+                .args(["rev-list", "--max-count=1", "--all", "--not", "--remotes"]),
+            "check a submodule for commits that are not pushed",
+        )?;
+        if !unpushed.stdout.is_empty() || has_unpushed_module_at(install, &path.join("modules"), depth + 1)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The submodule paths the index of the checkout `git` runs in holds,
+/// relative to it.
+fn gitlinks(git: &WorktreeGit) -> Result<Vec<String>, String> {
+    let output = run_ok(git.command()?.args(["ls-files", "-z", "--stage"]), "list the submodules")?;
+    let mut paths = Vec::new();
+    for entry in output.stdout.split(|byte| *byte == 0).filter(|entry| !entry.is_empty()) {
+        let entry = std::str::from_utf8(entry)
+            .map_err(|_| format!("{} holds a path that is not UTF-8", git.worktree.display()))?;
+        if let Some((meta, path)) = entry.split_once('\t') {
+            if meta.starts_with("160000 ") {
+                paths.push(path.to_string());
+            }
+        }
+    }
+    paths.dedup();
+    Ok(paths)
+}
+
+/// Branches taken as the main branch, in order, after the one `origin/HEAD`
+/// names. The same order as the Next Step bar's `GuardedGit::main_branch`.
+const MAIN_BRANCH_NAMES: [&str; 2] = ["main", "master"];
+
+/// The branch work merges into: the one `origin/HEAD` names, else `main`,
+/// else `master`, whichever exists locally first.
+fn main_branch(git: &WorktreeGit) -> Result<Option<String>, String> {
+    let origin = git
+        .command()?
+        .args(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])
+        .output()
+        .map_err(|e| format!("Cannot run git: {}", e))?;
+    let from_origin = origin
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&origin.stdout).trim().to_string())
+        .and_then(|name| name.strip_prefix("origin/").map(str::to_string))
+        .filter(|name| !name.is_empty());
+    for name in from_origin.iter().map(String::as_str).chain(MAIN_BRANCH_NAMES) {
+        if has_local_branch(git, name)? {
+            return Ok(Some(name.to_string()));
+        }
+    }
+    Ok(None)
+}
+
+/// The commit local branch `branch` points at, or `None` when there is no
+/// such branch.
+fn local_branch_commit(git: &WorktreeGit, branch: &str) -> Result<Option<String>, String> {
+    let output = git
+        .command()?
+        .args(["rev-parse", "--verify", "--quiet"])
+        .arg(format!("refs/heads/{}^{{commit}}", branch))
+        .output()
+        .map_err(|e| format!("Cannot run git: {}", e))?;
+    match output.status.code() {
+        Some(0) => Ok(Some(String::from_utf8_lossy(&output.stdout).trim().to_string())),
+        Some(1) => Ok(None),
+        _ => Err(format!(
+            "git could not check for the branch {}: {}",
+            branch,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+/// Whether the main branch has `commit`, the head of local branch `branch`.
+/// False when there is no main branch, or `branch` is the main branch.
+fn merged_into_main(git: &WorktreeGit, branch: &str, commit: &str) -> Result<bool, String> {
+    let Some(main) = main_branch(git)? else {
+        return Ok(false);
+    };
+    if main == branch {
+        return Ok(false);
+    }
+    let output = git
+        .command()?
+        .args(["merge-base", "--is-ancestor", commit])
+        .arg(format!("refs/heads/{}", main))
+        .output()
+        .map_err(|e| format!("Cannot run git: {}", e))?;
+    // Exit 1 means "not an ancestor"; anything else is a failure.
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(format!(
+            "git could not compare the branch {} with {}: {}",
+            branch,
+            main,
             String::from_utf8_lossy(&output.stderr).trim()
         )),
     }
@@ -986,23 +1570,11 @@ fn finish_session_worktree(
     folder: &Path,
     warnings: &mut Vec<String>,
 ) -> Result<PathBuf, String> {
-    finish_session_worktree_with_files(project, folder, warnings).map(|(folder, _)| folder)
-}
-
-/// [`finish_session_worktree`], also returning the files the sync wrote,
-/// as it reports them.
-fn finish_session_worktree_with_files(
-    project: &Project,
-    folder: &Path,
-    warnings: &mut Vec<String>,
-) -> Result<(PathBuf, Vec<String>), String> {
     let folder = fs::canonicalize(folder)
         .map_err(|e| format!("Cannot resolve the new worktree {}: {}", folder.display(), e))?;
-    let mut written = Vec::new();
     match sync_worktree_for(project, &folder, git_guard::git_install()) {
         Ok(result) => {
             warnings.extend(result.problems());
-            written = result.written;
             if let Err(e) = mark_synced(&folder) {
                 warnings.push(e);
             }
@@ -1012,10 +1584,10 @@ fn finish_session_worktree_with_files(
             e
         )),
     }
-    Ok((folder, written))
+    Ok(folder)
 }
 
-/// The file, in a review worktree's own git folder, that lists the files
+/// The file, in a linked worktree's own git folder, that lists the files
 /// Automatic's sync wrote into it. git removes that folder with the
 /// worktree, and never shows or commits it.
 const REVIEW_WRITTEN_FILE: &str = "automatic-synced-files";
@@ -1028,21 +1600,60 @@ fn worktree_git_dir(folder: &Path) -> Option<PathBuf> {
     fs::canonicalize(folder.join(target)).ok()
 }
 
-/// Record `written` (paths the sync reported) for the review worktree
+/// Record the files Automatic's sync manages in the linked worktree
 /// `folder`, relative to it, so a later dirty check can tell Automatic's
-/// files from the user's.
+/// files from the user's: `written` (paths this sync reported) plus every
+/// earlier entry still on disk. Writers report a file only when they change
+/// it, so a file this sync left as it was is still Automatic's. A file sync
+/// deleted drops out, so if the user makes it again it is theirs. A
+/// reported folder (a skill) is recorded as the files in it now, so a file
+/// added to it later is the user's.
 fn record_written(folder: &Path, written: &[String]) -> Result<(), String> {
     let dir = worktree_git_dir(folder).ok_or_else(|| format!("{} has no git folder of its own", folder.display()))?;
-    let lines: Vec<String> = written
-        .iter()
-        .filter_map(|path| {
-            let path = Path::new(path);
-            let path = if path.is_absolute() { path.to_path_buf() } else { folder.join(path) };
-            core::git_activity::relative_slash_path(folder, &path)
-        })
-        .collect();
+    let mut files = Vec::new();
+    for path in written {
+        let path = Path::new(path);
+        let path = if path.is_absolute() { path.to_path_buf() } else { folder.join(path) };
+        files_at(&path, &mut files, 0)?;
+    }
+    let mut lines: BTreeSet<String> =
+        files.iter().filter_map(|path| core::git_activity::relative_slash_path(folder, path)).collect();
+    lines.extend(
+        recorded_written(folder)
+            .into_iter()
+            .filter(|rel| fs::symlink_metadata(folder.join(rel)).is_ok()),
+    );
     let file = dir.join(REVIEW_WRITTEN_FILE);
-    write_git_dir_file(&file, &lines.join("\n"))
+    write_git_dir_file(&file, &lines.into_iter().collect::<Vec<_>>().join("\n"))
+}
+
+/// How deep [`files_at`] and [`has_unpushed_module`] look below where they
+/// start. Deeper than any real skill folder or submodule nesting.
+const MAX_WALK_DEPTH: usize = 32;
+
+/// Add `path` to `files` when it is a file or a link, or every file and
+/// link below it when it is a folder. Links are not followed. A path that
+/// is gone adds nothing. `depth` is how far below the first `path` this
+/// is; past [`MAX_WALK_DEPTH`] it fails, so nothing is recorded on a guess.
+fn files_at(path: &Path, files: &mut Vec<PathBuf>, depth: usize) -> Result<(), String> {
+    if depth > MAX_WALK_DEPTH {
+        return Err(format!("{} is nested too deep to record", path.display()));
+    }
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("Cannot read {}: {}", path.display(), e)),
+    };
+    if !meta.file_type().is_dir() {
+        files.push(path.to_path_buf());
+        return Ok(());
+    }
+    let entries = fs::read_dir(path).map_err(|e| format!("Cannot list {}: {}", path.display(), e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Cannot list {}: {}", path.display(), e))?;
+        files_at(&entry.path(), files, depth + 1)?;
+    }
+    Ok(())
 }
 
 /// The paths [`record_written`] kept for `folder`. None recorded is empty.
@@ -1538,6 +2149,11 @@ fn sync_worktree_for(
         .into_iter()
         .filter(|path| !kept.contains(Path::new(path)))
         .collect();
+    if let Err(e) = record_written(worktree, &result.written) {
+        result.warnings.push(format!(
+            "Automatic could not record the files it wrote, so it may keep this worktree when its session is archived: {e}"
+        ));
+    }
 
     if copy.manage_gitignore {
         match exclude_managed_paths(worktree, &copy) {
@@ -3731,4 +4347,643 @@ mod tests {
         assert!(err.contains("changed after you opened it"), "{err}");
         assert!(resolve_commit(&repo, &refs.head).is_err());
     }
+
+    fn facts() -> SessionWorktreeFacts {
+        SessionWorktreeFacts {
+            folder_exists: true,
+            has_changes: false,
+            nested_repository: false,
+            unpushed_submodule: false,
+            on_branch: true,
+            branch_exists: true,
+            branch_merged: true,
+        }
+    }
+
+    #[test]
+    fn only_a_clean_worktree_on_its_branch_is_removed() {
+        use BranchRemoval as B;
+        use WorktreeRemoval as W;
+        let plan = plan_session_worktree_removal;
+        assert_eq!(plan(facts()), (W::Removed, B::Deleted));
+        assert_eq!(plan(SessionWorktreeFacts { branch_merged: false, ..facts() }), (W::Removed, B::KeptUnmerged));
+        assert_eq!(plan(SessionWorktreeFacts { has_changes: true, ..facts() }), (W::KeptChanges, B::KeptWithWorktree));
+        assert_eq!(plan(SessionWorktreeFacts { on_branch: false, ..facts() }), (W::KeptOffBranch, B::KeptWithWorktree));
+        let nested = SessionWorktreeFacts { nested_repository: true, ..facts() };
+        assert_eq!(plan(nested), (W::KeptNestedRepository, B::KeptWithWorktree));
+        let unpushed = SessionWorktreeFacts { unpushed_submodule: true, ..facts() };
+        assert_eq!(plan(unpushed), (W::KeptUnpushedSubmodule, B::KeptWithWorktree));
+        // Changes win over the branch, since they are what the user loses.
+        let both = SessionWorktreeFacts { has_changes: true, on_branch: false, ..facts() };
+        assert_eq!(plan(both), (W::KeptChanges, B::KeptWithWorktree));
+        let gone = SessionWorktreeFacts { folder_exists: false, on_branch: false, ..facts() };
+        assert_eq!(plan(gone), (W::AlreadyGone, B::Deleted));
+        assert_eq!(plan(SessionWorktreeFacts { branch_merged: false, ..gone }), (W::AlreadyGone, B::KeptUnmerged));
+        assert_eq!(plan(SessionWorktreeFacts { branch_exists: false, branch_merged: false, ..gone }), (W::AlreadyGone, B::AlreadyGone));
+        assert_eq!(plan(SessionWorktreeFacts { branch_exists: false, branch_merged: false, ..facts() }), (W::Removed, B::AlreadyGone));
+    }
+
+    fn has_branch(main: &Path, branch: &str) -> bool {
+        Command::new("git")
+            .args(["rev-parse", "--verify", "--quiet", &format!("refs/heads/{}", branch)])
+            .current_dir(main)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .expect("run git")
+            .status
+            .success()
+    }
+
+    /// A registered project with a session worktree on `session/x`.
+    fn removal_fixture(name: &str) -> (Fixture, Project, PathBuf) {
+        let f = fixture(name);
+        let project = load_project(name);
+        let created = create_session_worktree(&project, None, "session/x").expect("create");
+        (f, project, PathBuf::from(created.folder))
+    }
+
+    #[test]
+    fn a_clean_merged_session_worktree_and_its_branch_are_removed() {
+        let _home = core::temp_test_home();
+        let (f, project, folder) = removal_fixture("wt-remove-clean");
+        // Agent config and ignored files are not the user's work.
+        assert!(folder.join(".mcp.json").is_file(), "the config was not copied");
+        fs::create_dir_all(folder.join("target")).unwrap();
+        fs::write(folder.join("target/build.log"), "built\n").unwrap();
+
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+
+        assert_eq!(removal, SessionWorktreeRemoval { worktree: WorktreeRemoval::Removed, branch: BranchRemoval::Deleted, problem: None });
+        assert!(!folder.exists());
+        assert!(!has_branch(&f.main, "session/x"));
+        assert!(!status(&f.main).contains("worktrees"), "{}", status(&f.main));
+    }
+
+    #[test]
+    fn an_unmerged_branch_is_kept_and_its_worktree_can_come_back() {
+        let _home = core::temp_test_home();
+        let (f, project, folder) = removal_fixture("wt-remove-unmerged");
+        commit_file(&folder, "work.txt", "work\n");
+        let head = head_of(&folder);
+
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+
+        assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::Removed, BranchRemoval::KeptUnmerged));
+        assert!(!folder.exists());
+        assert_eq!(branch_head(&f.main, "session/x"), head);
+        let restored = restore_session_worktree(&project, &folder, "session/x").expect("restore");
+        assert!(!restored.branch_recreated);
+        assert_eq!(read(&folder.join("work.txt")), "work\n");
+    }
+
+    #[test]
+    fn a_branch_merged_into_main_is_deleted() {
+        let _home = core::temp_test_home();
+        let (f, project, folder) = removal_fixture("wt-remove-merged");
+        commit_file(&folder, "work.txt", "work\n");
+        git(&f.main, &["merge", "-q", "--no-edit", "session/x"]);
+
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+
+        assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::Removed, BranchRemoval::Deleted));
+        assert!(!has_branch(&f.main, "session/x"));
+    }
+
+    #[test]
+    fn a_worktree_with_tracked_changes_or_new_files_is_kept() {
+        let _home = core::temp_test_home();
+        let (f, project, folder) = removal_fixture("wt-remove-dirty");
+        fs::write(folder.join("CLAUDE.md"), "# Edited\n").unwrap();
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::KeptChanges, BranchRemoval::KeptWithWorktree));
+        assert_eq!(read(&folder.join("CLAUDE.md")), "# Edited\n");
+
+        git(&folder, &["checkout", "--", "CLAUDE.md"]);
+        fs::write(folder.join("notes.txt"), "mine\n").unwrap();
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        assert_eq!(removal.worktree, WorktreeRemoval::KeptChanges);
+        assert!(folder.join("notes.txt").is_file());
+        assert!(has_branch(&f.main, "session/x"));
+    }
+
+    #[test]
+    fn a_worktree_off_its_branch_is_kept() {
+        let _home = core::temp_test_home();
+        let (f, project, folder) = removal_fixture("wt-remove-detached");
+        git(&folder, &["checkout", "-q", "--detach"]);
+        commit_file(&folder, "loose.txt", "loose\n");
+
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+
+        assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::KeptOffBranch, BranchRemoval::KeptWithWorktree));
+        assert!(folder.join("loose.txt").is_file());
+        assert!(has_branch(&f.main, "session/x"));
+    }
+
+    #[test]
+    fn a_worktree_already_gone_has_its_merged_branch_deleted() {
+        let _home = core::temp_test_home();
+        let (f, project, folder) = removal_fixture("wt-remove-gone");
+        remove_folder(&folder);
+
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+
+        assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::AlreadyGone, BranchRemoval::Deleted));
+        assert!(!has_branch(&f.main, "session/x"));
+        // Nothing left: both already gone.
+        let again = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        assert_eq!((again.worktree, again.branch), (WorktreeRemoval::AlreadyGone, BranchRemoval::AlreadyGone));
+    }
+
+    /// A registered project whose repository has the submodule `lib`, and a
+    /// session worktree on `session/x` with the submodule initialized.
+    fn submodule_fixture(name: &str) -> (tempfile::TempDir, Fixture, Project, PathBuf) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let lib = fs::canonicalize(tmp.path()).unwrap().join("lib");
+        fs::create_dir_all(&lib).unwrap();
+        git(&lib, &["init", "-q"]);
+        commit_file(&lib, "README.md", "lib\n");
+        let f = fixture(name);
+        git(&f.main, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", lib.to_str().unwrap(), "lib"]);
+        git(&f.main, &["commit", "-q", "-m", "add lib"]);
+        let project = load_project(name);
+        let created = create_session_worktree(&project, None, "session/x").expect("create");
+        let folder = PathBuf::from(created.folder);
+        git(&folder, &["-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init"]);
+        (tmp, f, project, folder)
+    }
+
+    #[test]
+    fn a_worktree_with_a_changed_submodule_is_kept() {
+        let _home = core::temp_test_home();
+        let (_tmp, _f, project, folder) = submodule_fixture("wt-remove-submodule");
+
+        // A new file inside the submodule.
+        fs::write(folder.join("lib/notes.txt"), "mine\n").unwrap();
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        assert_eq!(removal.worktree, WorktreeRemoval::KeptChanges);
+
+        // An edit inside the submodule.
+        fs::remove_file(folder.join("lib/notes.txt")).unwrap();
+        fs::write(folder.join("lib/README.md"), "edited\n").unwrap();
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        assert_eq!(removal.worktree, WorktreeRemoval::KeptChanges);
+        assert_eq!(read(&folder.join("lib/README.md")), "edited\n");
+
+        // A clean submodule does not stop the removal.
+        git(&folder.join("lib"), &["checkout", "--", "README.md"]);
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        assert_eq!(removal.worktree, WorktreeRemoval::Removed, "{:?}", removal.problem);
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn only_a_session_worktree_at_its_own_path_of_a_writable_project_is_removed() {
+        let _home = core::temp_test_home();
+        let (f, project, folder) = removal_fixture("wt-remove-refused");
+
+        // A worktree made by something else, and the project folder.
+        for other in [&f.worktree, &f.main] {
+            let removal = remove_session_worktree(&project, other, "feature", &|| false);
+            assert_eq!(removal.worktree, WorktreeRemoval::Failed);
+            assert!(removal.problem.is_some());
+            assert!(other.exists());
+        }
+        // The right path for another branch.
+        let removal = remove_session_worktree(&project, &folder, "session/y", &|| false);
+        assert_eq!(removal.worktree, WorktreeRemoval::Failed);
+        assert!(folder.exists());
+
+        core::set_project_read_only("wt-remove-refused", true).expect("read-only");
+        let project = load_project("wt-remove-refused");
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        assert_eq!(removal.worktree, WorktreeRemoval::Failed);
+        assert!(folder.exists());
+        assert!(has_branch(&f.main, "session/x"));
+    }
+
+    #[test]
+    fn a_review_worktree_is_removed_and_its_unmerged_branch_kept() {
+        let _home = core::temp_test_home();
+        let (f, project, slug, _) = review_fixture("wt-remove-review");
+        // The pull request's head is a commit main does not have.
+        git(&f.main, &["checkout", "-q", "-b", "pr"]);
+        let pr_head = commit_file(&f.main, "pr.txt", "pr\n");
+        git(&f.main, &["checkout", "-q", "main"]);
+        let pull = PullRequestCheckout { repo: &slug, number: 7, head_oid: &pr_head, base_ref: "main" };
+        let created = create_review_worktree_with(&project, None, pull, fake_fetch(pr_head.clone())).expect("create");
+        let folder = PathBuf::from(&created.folder);
+
+        let removal = remove_session_worktree(&project, &folder, &created.branch, &|| false);
+
+        assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::Removed, BranchRemoval::KeptUnmerged));
+        assert!(!folder.exists());
+        assert!(has_branch(&f.main, "review/pr-7"));
+    }
+
+    #[test]
+    fn a_dirty_submodule_counts_even_when_the_repository_ignores_it() {
+        let _home = core::temp_test_home();
+        let (_tmp, _f, project, folder) = submodule_fixture("wt-remove-submodule-ignored");
+        git(&folder, &["config", "submodule.lib.ignore", "all"]);
+        fs::write(folder.join("lib/README.md"), "edited\n").unwrap();
+
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+
+        assert_eq!(removal.worktree, WorktreeRemoval::KeptChanges, "{:?}", removal.problem);
+        assert_eq!(read(&folder.join("lib/README.md")), "edited\n");
+    }
+
+    #[test]
+    fn a_worktree_whose_submodule_has_commits_that_are_not_pushed_is_kept() {
+        let _home = core::temp_test_home();
+        let (_tmp, _f, project, folder) = submodule_fixture("wt-remove-submodule-unpushed");
+        // The session commits in the submodule and records the new commit
+        // in the worktree, so nothing shows as changed.
+        let sub = folder.join("lib");
+        git(&sub, &["checkout", "-q", "-b", "work"]);
+        let sub_commit = commit_file(&sub, "work.txt", "work\n");
+        git(&folder, &["add", "lib"]);
+        git(&folder, &["commit", "-q", "-m", "bump lib"]);
+        assert_eq!(status(&folder), "");
+
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+
+        assert_eq!(
+            (removal.worktree, removal.branch),
+            (WorktreeRemoval::KeptUnpushedSubmodule, BranchRemoval::KeptWithWorktree),
+            "{:?}",
+            removal.problem
+        );
+        assert_eq!(head_of(&sub), sub_commit);
+
+        // A detached commit only the submodule's HEAD holds counts too.
+        git(&sub, &["checkout", "-q", "--detach"]);
+        git(&sub, &["branch", "-q", "-D", "work"]);
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        assert_eq!(removal.worktree, WorktreeRemoval::KeptUnpushedSubmodule);
+    }
+
+    #[test]
+    fn a_worktree_holding_a_repository_in_an_ignored_folder_is_kept() {
+        let _home = core::temp_test_home();
+        let (_f, project, folder) = removal_fixture("wt-remove-nested");
+        // `target/` is ignored by the branch's `.gitignore`.
+        let nested = folder.join("target/scratch");
+        fs::create_dir_all(&nested).unwrap();
+        git(&nested, &["init", "-q"]);
+        fs::write(nested.join("draft.txt"), "draft\n").unwrap();
+
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+
+        assert_eq!(removal.worktree, WorktreeRemoval::KeptNestedRepository, "{:?}", removal.problem);
+        assert!(nested.join("draft.txt").is_file());
+
+        // A linked worktree in an ignored folder counts too.
+        fs::remove_dir_all(&nested).unwrap();
+        git(&folder, &["worktree", "add", "-q", "-b", "inner", "target/inner"]);
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        assert_eq!(removal.worktree, WorktreeRemoval::KeptNestedRepository, "{:?}", removal.problem);
+        assert!(folder.join("target/inner").is_dir());
+    }
+
+    #[test]
+    fn only_the_files_sync_wrote_are_not_the_users() {
+        let _home = core::temp_test_home();
+        // Without a managed .gitignore, the synced files show as untracked.
+        let _f = fixture_with("wt-remove-own-files", &[], |p| p.manage_gitignore = false);
+        let project = load_project("wt-remove-own-files");
+        let folder = PathBuf::from(create_session_worktree(&project, None, "session/x").expect("create").folder);
+        assert!(!recorded_written(&folder).is_empty(), "the sync recorded nothing");
+        let skill = folder.join(".claude/skills/mine/SKILL.md");
+        fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        fs::write(&skill, "mine\n").unwrap();
+
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        assert_eq!(removal.worktree, WorktreeRemoval::KeptChanges, "{:?}", removal.problem);
+        assert!(skill.is_file());
+
+        fs::remove_dir_all(folder.join(".claude/skills/mine")).unwrap();
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        assert_eq!(removal.worktree, WorktreeRemoval::Removed, "{:?}", removal.problem);
+    }
+
+    #[test]
+    fn a_worktree_a_session_starts_in_during_the_checks_is_kept() {
+        let _home = core::temp_test_home();
+        let (f, project, folder) = removal_fixture("wt-remove-in-use");
+
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| true);
+
+        assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::KeptInUse, BranchRemoval::KeptWithWorktree));
+        assert!(folder.is_dir());
+        assert!(has_branch(&f.main, "session/x"));
+    }
+
+    #[test]
+    fn a_branch_is_deleted_only_at_the_commit_that_was_checked_and_when_nothing_has_it_checked_out() {
+        let _home = core::temp_test_home();
+        let (f, _project, folder) = removal_fixture("wt-remove-branch-race");
+        let checked = head_of(&folder);
+        commit_file(&folder, "later.txt", "later\n");
+        git(&f.main, &["worktree", "remove", "--force", folder.to_str().unwrap()]);
+        let git = WorktreeGit::open(&f.main, git_guard::git_install()).unwrap();
+
+        assert!(delete_session_branch(&git, "session/x", &checked).is_err(), "a moved branch was deleted");
+        assert!(has_branch(&f.main, "session/x"));
+
+        // The fixture's own worktree has `feature` checked out.
+        let feature = local_branch_commit(&git, "feature").unwrap().unwrap();
+        assert_eq!(delete_session_branch(&git, "feature", &feature), Ok(false));
+        assert!(has_branch(&f.main, "feature"));
+    }
+
+    #[test]
+    fn a_removed_folder_clears_only_its_own_worktree_record() {
+        let _home = core::temp_test_home();
+        let (f, project, folder) = removal_fixture("wt-remove-own-record");
+        // Another worktree whose folder was deleted by hand too.
+        remove_folder(&f.worktree);
+        remove_folder(&folder);
+
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+
+        assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::AlreadyGone, BranchRemoval::Deleted), "{:?}", removal.problem);
+        let listed = Command::new("git").args(["worktree", "list", "--porcelain"]).current_dir(&f.main).output().unwrap();
+        let listed = String::from_utf8_lossy(&listed.stdout);
+        assert!(listed.contains("branch refs/heads/feature"), "{listed}");
+        assert!(!listed.contains("session/x"), "{listed}");
+    }
+
+    #[test]
+    fn a_session_worktree_of_a_nested_repository_is_removed() {
+        let _home = core::temp_test_home();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = folder_of_repositories(&tmp, "wt-remove-suite");
+        let project = load_project("wt-remove-suite");
+        let crm = root.join("crm");
+        git(&root.join("web"), &["worktree", "add", "-q", "-b", "other", "../../elsewhere"]);
+        let folder = PathBuf::from(create_session_worktree(&project, Some("crm"), "session/x").expect("create").folder);
+
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+
+        assert_eq!((removal.worktree, removal.branch), (WorktreeRemoval::Removed, BranchRemoval::Deleted), "{:?}", removal.problem);
+        assert!(!folder.exists());
+        assert!(!has_branch(&crm, "session/x"));
+        assert_eq!(linked_worktrees(&crm), Vec::<PathBuf>::new());
+        assert_eq!(linked_worktrees(&root.join("web")).len(), 1, "another repository's worktree was touched");
+        assert!(crm.join(".git").is_dir());
+    }
+
+    /// [`submodule_fixture`], with a commit in the worktree's submodule that
+    /// no remote has. Returns the commit too.
+    fn unpushed_submodule_fixture(name: &str) -> (tempfile::TempDir, Fixture, Project, PathBuf, String) {
+        let (tmp, f, project, folder) = submodule_fixture(name);
+        let sub = folder.join("lib");
+        git(&sub, &["checkout", "-q", "-b", "work"]);
+        let commit = commit_file(&sub, "work.txt", "work\n");
+        (tmp, f, project, folder, commit)
+    }
+
+    #[test]
+    fn a_deinitialized_submodule_with_commits_that_are_not_pushed_keeps_the_worktree() {
+        let _home = core::temp_test_home();
+        let (_tmp, _f, project, folder, _) = unpushed_submodule_fixture("wt-remove-submodule-deinit");
+        git(&folder, &["submodule", "deinit", "-q", "-f", "lib"]);
+        assert!(!folder.join("lib/.git").exists());
+
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+
+        assert_eq!(removal.worktree, WorktreeRemoval::KeptUnpushedSubmodule, "{:?}", removal.problem);
+        assert!(folder.is_dir());
+    }
+
+    #[test]
+    fn a_submodule_removed_from_the_index_with_commits_that_are_not_pushed_keeps_the_worktree() {
+        let _home = core::temp_test_home();
+        let (_tmp, _f, project, folder, _) = unpushed_submodule_fixture("wt-remove-submodule-rm");
+        git(&folder, &["rm", "-q", "-f", "lib"]);
+        git(&folder, &["commit", "-q", "-m", "drop lib"]);
+        assert_eq!(status(&folder), "");
+
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+
+        assert_eq!(removal.worktree, WorktreeRemoval::KeptUnpushedSubmodule, "{:?}", removal.problem);
+        assert!(folder.is_dir());
+    }
+
+    #[test]
+    fn a_gone_worktree_keeps_its_record_while_a_submodule_in_it_has_commits_that_are_not_pushed() {
+        let _home = core::temp_test_home();
+        let (_tmp, f, project, folder, commit) = unpushed_submodule_fixture("wt-remove-submodule-gone");
+        let record = worktree_git_dir(&folder).unwrap();
+        remove_folder(&folder);
+
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+
+        assert_eq!(
+            (removal.worktree, removal.branch),
+            (WorktreeRemoval::GoneKeptUnpushedSubmodule, BranchRemoval::KeptWithWorktree),
+            "{:?}",
+            removal.problem
+        );
+        assert!(record.join("modules/lib").is_dir());
+        assert_eq!(read(&record.join("modules/lib/refs/heads/work")).trim(), commit);
+        assert!(has_branch(&f.main, "session/x"));
+    }
+
+    /// A registered project whose library skill `helper` sync copies into a
+    /// session worktree on `session/x`, with a managed `.gitignore`.
+    fn skill_fixture(name: &str) -> (Fixture, Project, PathBuf) {
+        core::save_skill("helper", "---\nname: helper\ndescription: Helps.\n---\n# Helper\n").expect("save skill");
+        let f = fixture_with(name, &[], |p| p.skills = vec!["helper".into()]);
+        let project = load_project(name);
+        let folder = PathBuf::from(create_session_worktree(&project, None, "session/x").expect("create").folder);
+        assert!(folder.join(".claude/skills/helper/SKILL.md").exists(), "the skill was not copied");
+        (f, project, folder)
+    }
+
+    #[test]
+    fn a_new_file_in_an_ignored_agent_folder_keeps_the_worktree() {
+        let _home = core::temp_test_home();
+        let (_f, project, folder) = skill_fixture("wt-remove-new-skill");
+        assert!(recorded_written(&folder).contains(&".claude/skills/helper/SKILL.md".to_string()), "{:?}", recorded_written(&folder));
+        // A skill of the user's own, hidden by the managed .gitignore.
+        let mine = folder.join(".claude/skills/mine/SKILL.md");
+        fs::create_dir_all(mine.parent().unwrap()).unwrap();
+        fs::write(&mine, "mine\n").unwrap();
+        assert!(!status(&folder).contains("mine"), "the folder is not ignored");
+
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        assert_eq!(removal.worktree, WorktreeRemoval::KeptChanges, "{:?}", removal.problem);
+        assert!(mine.is_file());
+
+        // Ordinary ignored build output does not keep it.
+        fs::remove_dir_all(mine.parent().unwrap()).unwrap();
+        fs::create_dir_all(folder.join("target")).unwrap();
+        fs::write(folder.join("target/out.o"), "built\n").unwrap();
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        assert_eq!(removal.worktree, WorktreeRemoval::Removed, "{:?}", removal.problem);
+    }
+
+    #[test]
+    fn a_new_file_in_a_folder_sync_wrote_keeps_the_worktree() {
+        let _home = core::temp_test_home();
+        let (_f, project, folder) = skill_fixture("wt-remove-skill-file");
+        let notes = folder.join(".claude/skills/helper/notes.md");
+        fs::write(&notes, "notes\n").unwrap();
+
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+
+        assert_eq!(removal.worktree, WorktreeRemoval::KeptChanges, "{:?}", removal.problem);
+        assert!(notes.is_file());
+    }
+
+    #[test]
+    fn each_sync_replaces_the_record_of_the_files_it_wrote() {
+        let _home = core::temp_test_home();
+        let (_f, _project, folder) = skill_fixture("wt-remove-record-replaced");
+        let skill = ".claude/skills/helper/SKILL.md";
+        let has_skill = |folder: &Path| recorded_written(folder).iter().any(|path| path.contains("skills/helper"));
+
+        // A sync that still writes the skill keeps it recorded.
+        sync_linked_worktree(&folder).expect("sync again");
+        assert!(has_skill(&folder), "{:?}", recorded_written(&folder));
+
+        // Once the project drops the skill, it is no longer Automatic's.
+        let mut project = load_project("wt-remove-record-replaced");
+        project.skills.clear();
+        core::save_project("wt-remove-record-replaced", &serde_json::to_string(&project).unwrap()).unwrap();
+        sync_linked_worktree(&folder).expect("sync without the skill");
+        assert!(!has_skill(&folder), "{:?}", recorded_written(&folder));
+        let recreated = folder.join(skill);
+        let skill_dir = recreated.parent().unwrap();
+        match fs::symlink_metadata(skill_dir) {
+            Ok(meta) if meta.file_type().is_dir() => fs::remove_dir_all(skill_dir).unwrap(),
+            Ok(_) => fs::remove_file(skill_dir).unwrap(),
+            Err(_) => {}
+        }
+        fs::create_dir_all(skill_dir).unwrap();
+        fs::write(&recreated, "mine now\n").unwrap();
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        assert_eq!(removal.worktree, WorktreeRemoval::KeptChanges, "{:?}", removal.problem);
+    }
+
+    #[test]
+    fn only_ignored_files_in_agent_folders_that_sync_did_not_record_count() {
+        let agent = vec![".claude/skills".to_string(), ".agents".to_string()];
+        let recorded = vec![".claude/skills/a/SKILL.md".to_string()];
+        let check = |ignored: &[&str]| {
+            let ignored: Vec<String> = ignored.iter().map(|p| p.to_string()).collect();
+            unrecorded_agent_files(&ignored, &agent, &recorded)
+        };
+        assert!(!check(&[".claude/skills/a/SKILL.md", "target/x", "node_modules/y"]));
+        assert!(check(&[".claude/skills/a/notes.md"]));
+        assert!(check(&[".agents/x"]));
+        assert!(!check(&[".claude/skillsx/y", ".agentsfoo"]), "a name sharing a prefix is not inside");
+    }
+
+    #[test]
+    fn restoring_keeps_an_old_record_that_holds_unpushed_submodule_commits() {
+        let _home = core::temp_test_home();
+        let (_tmp, f, project, folder, commit) = unpushed_submodule_fixture("wt-restore-submodule-kept");
+        let record = worktree_git_dir(&folder).unwrap();
+        remove_folder(&folder);
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        assert_eq!(removal.worktree, WorktreeRemoval::GoneKeptUnpushedSubmodule, "{:?}", removal.problem);
+        // Another stale record, which restore must leave alone too.
+        remove_folder(&f.worktree);
+
+        let err = restore_session_worktree(&project, &folder, "session/x").unwrap_err();
+
+        assert!(err.contains("not pushed"), "{err}");
+        assert_eq!(read(&record.join("modules/lib/refs/heads/work")).trim(), commit);
+        let listed = Command::new("git").args(["worktree", "list", "--porcelain"]).current_dir(&f.main).output().unwrap();
+        assert!(String::from_utf8_lossy(&listed.stdout).contains("branch refs/heads/feature"));
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn restoring_clears_only_its_own_old_record() {
+        let _home = core::temp_test_home();
+        let (f, project, folder) = removal_fixture("wt-restore-own-record");
+        remove_folder(&f.worktree);
+        remove_folder(&folder);
+
+        restore_session_worktree(&project, &folder, "session/x").expect("restore");
+
+        assert!(folder.join("CLAUDE.md").is_file());
+        let listed = Command::new("git").args(["worktree", "list", "--porcelain"]).current_dir(&f.main).output().unwrap();
+        assert!(String::from_utf8_lossy(&listed.stdout).contains("branch refs/heads/feature"), "another record was pruned");
+    }
+
+    /// A session worktree of project `name` whose library rule `house-style`
+    /// sync writes as a file of its own, synced twice more with nothing
+    /// changed, as a project sync does to live worktrees.
+    fn resynced_rule_worktree(name: &str, manage_gitignore: bool) -> (Fixture, Project, PathBuf) {
+        core::save_rule("house-style", "House style", "Use tabs.\n").expect("save rule");
+        let f = fixture_with(name, &[], |p| {
+            p.manage_gitignore = manage_gitignore;
+            p.rules_folder = Some(true);
+            p.file_rules.insert("CLAUDE.md".into(), vec!["house-style".into()]);
+        });
+        let project = load_project(name);
+        let folder = PathBuf::from(create_session_worktree(&project, None, "session/x").expect("create").folder);
+        let first = recorded_written(&folder);
+        assert!(first.iter().any(|path| path.contains("house-style")), "no rule file was written: {first:?}");
+        for _ in 0..2 {
+            sync_linked_worktree(&folder).expect("sync again");
+        }
+        assert_eq!(recorded_written(&folder), first, "a file sync still manages fell out of the record");
+        (f, project, folder)
+    }
+
+    #[test]
+    fn a_worktree_synced_again_with_nothing_changed_is_still_removed() {
+        let _home = core::temp_test_home();
+        for (name, manage_gitignore) in [("wt-resync-ignored", true), ("wt-resync-untracked", false)] {
+            let (_f, project, folder) = resynced_rule_worktree(name, manage_gitignore);
+
+            let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+
+            assert_eq!(removal.worktree, WorktreeRemoval::Removed, "{name}: {:?}", removal.problem);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_looping_link_in_the_modules_folder_keeps_the_worktree() {
+        let _home = core::temp_test_home();
+        let (_f, project, folder) = removal_fixture("wt-remove-module-loop");
+        let modules = worktree_git_dir(&folder).unwrap().join("modules");
+        fs::create_dir_all(modules.join("x")).unwrap();
+        std::os::unix::fs::symlink("..", modules.join("x/modules")).unwrap();
+
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+
+        assert_eq!(removal.worktree, WorktreeRemoval::KeptUnpushedSubmodule, "{:?}", removal.problem);
+        assert!(folder.is_dir());
+
+        // A link in place of the whole modules folder counts too.
+        fs::remove_dir_all(&modules).unwrap();
+        std::os::unix::fs::symlink(".", &modules).unwrap();
+        let removal = remove_session_worktree(&project, &folder, "session/x", &|| false);
+        assert_eq!(removal.worktree, WorktreeRemoval::KeptUnpushedSubmodule, "{:?}", removal.problem);
+    }
+
+    #[test]
+    fn a_module_tree_past_the_depth_limit_keeps_the_worktree() {
+        let _home = core::temp_test_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut deep = tmp.path().join("modules");
+        for _ in 0..=MAX_WALK_DEPTH + 1 {
+            deep = deep.join("n");
+        }
+        fs::create_dir_all(&deep).unwrap();
+        let install = git_guard::git_install().expect("git");
+        assert_eq!(has_unpushed_module(install, &tmp.path().join("modules")), Ok(true));
+        assert_eq!(has_unpushed_module(install, &tmp.path().join("missing")), Ok(false));
+    }
 }
+
