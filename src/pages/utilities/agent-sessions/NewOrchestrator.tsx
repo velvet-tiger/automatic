@@ -444,10 +444,10 @@ export default function NewOrchestrator({
                 </div>
               )}
               <div className="flex items-center gap-2 text-[12px] text-text-muted">
-                <span>Sessions it starts use</span>
+                <span>It and the sessions it starts use</span>
                 <div className="rounded-md border border-border-strong/40 bg-bg-input text-text-base">
                   <FooterSelect
-                    label="Permission mode for its sessions"
+                    label="Permission mode for it and its sessions"
                     value={policy.workerPermissionMode}
                     options={WORKER_MODES}
                     onChange={(mode: PermissionMode) => setPolicy({ ...policy, workerPermissionMode: mode })}

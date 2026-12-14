@@ -667,7 +667,15 @@ async fn launch_with(
     let (spec, recorder) = tauri::async_runtime::spawn_blocking(move || {
         let spec = match &run {
             Some((access, servers)) => {
-                crate::orchestrators::run_launch_spec(kind, Path::new(&record.folder), &record.choice(), access, servers, &record.id)?
+                crate::orchestrators::run_launch_spec(
+                    kind,
+                    Path::new(&record.folder),
+                    &record.choice(),
+                    record.permission_mode,
+                    access,
+                    servers,
+                    &record.id,
+                )?
             }
             None => registry::prepare_launch(kind, Path::new(&record.folder), &trust, resume.as_deref(), &record.choice(), record.permission_mode)?,
         };

@@ -65,8 +65,11 @@ pub const TOOLS_SERVER: &str = "automatic_orchestrator";
 /// acts on sessions, not code, and needs no project's hooks or settings.
 /// That folder is not in the trust store, so it is checked here instead: it
 /// must be an orchestrator run folder Automatic made, and hold no agent
-/// settings of any kind. The run asks before any tool other than the
-/// orchestrator tools.
+/// settings of any kind. The run starts in `mode`, the orchestrator's
+/// [`record::Policy::run_mode`]. The orchestrator tools never ask; other
+/// tools ask as `mode` says. Claude loads no settings from the run folder,
+/// so a file the run writes there cannot widen it
+/// ([`isolate_run_settings`]). Allow all is refused.
 ///
 /// The run also gets the library MCP servers named in `mcp_servers`, as a
 /// project sync would write them (OAuth servers become `mcp-proxy` stubs).
@@ -78,10 +81,15 @@ pub fn run_launch_spec(
     kind: AgentKind,
     folder: &Path,
     choice: &ModelChoice,
+    mode: PermissionMode,
     access: &control::RunAccess,
     mcp_servers: &[String],
     run_id: &str,
 ) -> Result<LaunchSpec, String> {
+    // A saved policy never holds Allow all; a record edited by hand could.
+    if mode == PermissionMode::AllowAll {
+        return Err("The orchestrator's mode is Allow all, which orchestrators never run in. Change it in its settings.".into());
+    }
     let root = OrchestratorStore::default_location()?;
     let id = folder
         .parent()
@@ -111,10 +119,39 @@ pub fn run_launch_spec(
     servers.extend(library_servers(mcp_servers)?);
     let program = crate::agent_sessions::setup::ready_program(kind)?;
     let private = root.private_file(id, run_id)?;
-    launch::launch_spec(kind, program, folder, None, choice, PermissionMode::Ask)?.with_extra_servers(kind, &servers, |text| {
+    let spec = isolate_run_settings(kind, launch::launch_spec(kind, program, folder, None, choice, mode)?)?;
+    spec.with_extra_servers(kind, &servers, |text| {
         record::write_private(&private, text)?;
         Ok(private.clone())
     })
+}
+
+/// `spec` with Claude told to load no settings from the run folder: only
+/// the user's settings (`--setting-sources user`) and only the MCP servers
+/// Automatic passes (`--strict-mcp-config`). Claude then also skips the
+/// run folder's `CLAUDE.md`.
+///
+/// Why: [`run_launch_spec`] refuses agent settings in the run folder only
+/// at launch, and Claude can load some settings, such as hooks and allow
+/// rules, while a session runs. A run in Auto or Accept edits can write
+/// files without asking, by its file tools or its shell, under any letter
+/// case the file system folds. Ignoring the folder makes every such write
+/// harmless, where path rules would have to catch each route. Codex needs
+/// nothing here: it reads its config only at start, and the next launch
+/// refuses a run folder that holds one.
+fn isolate_run_settings(kind: AgentKind, mut spec: LaunchSpec) -> Result<LaunchSpec, String> {
+    if kind != AgentKind::Claude {
+        return Ok(spec);
+    }
+    let at = spec
+        .args
+        .iter()
+        .position(|a| a == "--setting-sources")
+        .ok_or("The Claude launch has no --setting-sources to narrow")?;
+    let value = spec.args.get_mut(at + 1).ok_or("The Claude launch's --setting-sources has no value")?;
+    *value = "user".into();
+    spec.args.push("--strict-mcp-config".into());
+    Ok(spec)
 }
 
 /// Remove run `run_id`'s private MCP config, if it has one.
@@ -916,6 +953,19 @@ fn read_beta_setting() -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_claude_run_loads_no_settings_from_its_folder() {
+        let args = |kind| {
+            let spec = launch::launch_spec(kind, PathBuf::from("agent"), Path::new("/run"), None, &ModelChoice::default(), PermissionMode::Auto).unwrap();
+            isolate_run_settings(kind, spec).unwrap().args.join(" ")
+        };
+        let claude = args(AgentKind::Claude);
+        assert!(claude.contains("--setting-sources user "), "{}", claude);
+        assert!(!claude.contains("project"), "{}", claude);
+        assert!(claude.ends_with("--strict-mcp-config"), "{}", claude);
+        assert!(!args(AgentKind::Codex).contains("--strict-mcp-config"));
+    }
 
     fn limit(label: &str, percent: f64, window: u64, model: Option<&str>) -> crate::agent_sessions::usage::UsageLimit {
         crate::agent_sessions::usage::UsageLimit {
