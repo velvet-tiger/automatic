@@ -308,6 +308,23 @@ export function shellBlockCommand(lang: string, code: string): ShellBlock {
   return text.includes("\n") ? { kind: "multiline", text } : { kind: "line", command: text.trim() };
 }
 
+/**
+ * What a code block fenced as `lang` offers to Run, or null for no Run
+ * button. A shell-fenced block always offers Run (see
+ * {@link shellBlockCommand}). Agents often leave a command block
+ * unfenced, so a block with no language offers Run too, but only when it
+ * is one line that {@link checkChatCommand} accepts. An unfenced block of
+ * several lines is more often output or file text than commands, so it
+ * gets no button. Run only shows the command in the terminal panel; it
+ * starts after the user confirms there.
+ */
+export function runnableBlockCommand(lang: string, code: string): ShellBlock | null {
+  if (isRunnableShellLang(lang)) return shellBlockCommand(lang, code);
+  if (lang.trim() !== "") return null;
+  const block = shellBlockCommand(lang, code);
+  return block.kind === "line" && checkChatCommand(block.command).ok ? block : null;
+}
+
 /** The longest command a chat may run. Mirrors `MAX_CHAT_COMMAND` in `terminal/shell.rs`. */
 export const MAX_CHAT_COMMAND = 500;
 

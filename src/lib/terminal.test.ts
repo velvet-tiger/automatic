@@ -11,6 +11,7 @@ import {
   MIN_TERMINAL_HEIGHT,
   parseBangCommand,
   parseTerminalHeight,
+  runnableBlockCommand,
   shellBlockCommand,
 } from "./terminal";
 
@@ -46,6 +47,23 @@ describe("shell code blocks", () => {
     for (const lang of ["", "ts", "powershell", "text"]) {
       expect(isRunnableShellLang(lang)).toBe(false);
     }
+  });
+
+  it("offers Run on an unfenced block only when it is one clean command line", () => {
+    const cd = "cd /Users/me/app/.automatic/worktrees/session-1 && npm run tauri dev";
+    expect(runnableBlockCommand("", `${cd}\n`)).toEqual({ kind: "line", command: cd });
+    expect(runnableBlockCommand("", "docker run \\\n  -it img")).toEqual({ kind: "line", command: "docker run   -it img" });
+    // Several lines in an unfenced block are more often output than commands.
+    expect(runnableBlockCommand("", "npm install\nnpm test")).toBeNull();
+    expect(runnableBlockCommand("", "\n")).toBeNull();
+    // A line the chat could not run gets no button rather than a refusal.
+    expect(runnableBlockCommand("", "> app@1.0.0 test")).toBeNull();
+    expect(runnableBlockCommand("", "café")).toBeNull();
+    expect(runnableBlockCommand("", "a".repeat(501))).toBeNull();
+    // Another language keeps its block plain, and a shell block keeps its multi-line refusal.
+    expect(runnableBlockCommand("ts", "npm test")).toBeNull();
+    expect(runnableBlockCommand("text", "npm test")).toBeNull();
+    expect(runnableBlockCommand("bash", "npm install\nnpm test")).toEqual({ kind: "multiline", text: "npm install\nnpm test" });
   });
 
   it("gives one line to type, never with a newline", () => {
