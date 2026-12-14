@@ -753,6 +753,20 @@ mod tests {
     use crate::core::with_test_home;
 
     #[test]
+    fn code_challenge_matches_the_rfc_7636_vector() {
+        // The challenge goes to the authorization server, so its encoding is fixed.
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        assert_eq!(generate_code_challenge(verifier), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+    }
+
+    #[test]
+    fn code_verifier_is_32_random_bytes_as_43_url_safe_characters() {
+        let verifier = generate_code_verifier();
+        assert_eq!(verifier.len(), 43);
+        assert!(verifier.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+    }
+
+    #[test]
     fn sign_in_is_refused_at_a_url_that_is_not_the_saved_one() {
         let home = tempfile::tempdir().expect("tempdir");
         with_test_home(home.path().to_path_buf(), || {

@@ -744,6 +744,16 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn settings_fingerprint_matches_the_pinned_digest() {
+        // Trust records hold this fingerprint, so a changed digest would
+        // revoke trust for every folder the user has approved.
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".claude")).unwrap();
+        fs::write(dir.path().join(".claude").join("settings.json"), "{\"hooks\":{}}").unwrap();
+        assert_eq!(settings_fingerprint(dir.path()), "e82a1c92b748e42d3528ac0a739dc4deb01d0f7b147c8abf4f5c24f530a8a34c");
+    }
+
     fn details(found: &[RepoSetting]) -> Vec<(SettingKind, &str)> {
         found.iter().map(|s| (s.kind, s.detail.as_str())).collect()
     }

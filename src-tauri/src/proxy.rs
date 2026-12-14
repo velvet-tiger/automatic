@@ -1230,6 +1230,15 @@ mod tests {
     const OTHER_URL: &str = "https://other.example/mcp";
     const CREDENTIALS: &str = r#"{"refresh_token":"refresh"}"#;
 
+    #[test]
+    fn oauth_entry_names_match_the_pinned_url_hash() {
+        // The keychain entry names hold the OAuth secrets. A changed name
+        // would orphan them.
+        let entries = oauth_entries("github", URL).unwrap();
+        assert_eq!(entries.token, "mcp_oauth_token_github/7a930d27a3f5c4643da88c179444484068237d328d99eae2f4cfe1939416d3cf");
+        assert_eq!(entries.credentials, "mcp_oauth_creds_github/7a930d27a3f5c4643da88c179444484068237d328d99eae2f4cfe1939416d3cf");
+    }
+
     fn entries(server: &str, url: &str) -> OAuthEntries {
         oauth_entries(server, url).expect("a url")
     }

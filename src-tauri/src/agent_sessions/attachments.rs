@@ -571,6 +571,8 @@ mod tests {
         let image = copies[2].image.as_ref().unwrap();
         assert_eq!(image.media_type, "image/png");
         assert_eq!(STANDARD.decode(&image.data).unwrap(), PNG);
+        // Standard base64, as the Claude image block takes it.
+        assert_eq!(image.data, "iVBORw0KGgpyZXN0");
     }
 
     #[test]
