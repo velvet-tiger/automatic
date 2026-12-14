@@ -159,7 +159,10 @@ export function TerminalProvider({
     while (queue.length > 0) {
       const action = queue[0];
       if (action.submit) {
-        writeTerminal(terminalId, `${action.text}\r`).catch((e: unknown) => patchTab(key, { error: String(e) }));
+        // The shell keeps running, so the failure shows in its screen rather than replacing it.
+        writeTerminal(terminalId, `${action.text}\r`).catch((e: unknown) =>
+          sinks.current.get(terminalId)?.write(`\r\n[Could not send the command: ${String(e)}]\r\n`),
+        );
       } else {
         const sink = sinks.current.get(terminalId);
         if (!sink) return;
@@ -168,7 +171,7 @@ export function TerminalProvider({
       queue.shift();
     }
     pending.current.delete(key);
-  }, [patchTab]);
+  }, []);
 
   const flushTerminal = useCallback((terminalId: string) => {
     const tab = tabsRef.current.find((t) => t.terminalId === terminalId);
