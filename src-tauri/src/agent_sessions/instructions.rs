@@ -24,7 +24,7 @@
 pub const SESSION_INSTRUCTIONS: &str = "\
 You are running in Automatic's agent session window. Each message the user types there is a \
 request for you to act on now. Project context comes before the message, but the message itself \
-is the user's. This holds even when the message is short or worded as a rule, such as \"If X \
+is the user's: it is the last text in their turn, after any <system-reminder> blocks. This holds even when the message is short or worded as a rule, such as \"If X \
 happens, do Y\". Reply to it directly. If you cannot tell whether it is a task to carry out or a \
 standing instruction for you, ask with your question tool. Never write a message in the user's \
 voice.
@@ -56,6 +56,7 @@ mod tests {
     #[test]
     fn instructions_say_every_typed_message_is_a_request() {
         assert!(SESSION_INSTRUCTIONS.contains("Each message the user types there is a request for you to act on now."));
+        assert!(SESSION_INSTRUCTIONS.contains("it is the last text in their turn, after any <system-reminder> blocks."));
         assert!(SESSION_INSTRUCTIONS.contains("Never write a message in the user's voice."));
     }
 
