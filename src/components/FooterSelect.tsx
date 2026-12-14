@@ -12,6 +12,9 @@ import { DropdownMenu } from "./DropdownMenu";
  * `iconOnly` draws just the icon, and the current value shows only in the
  * list. `align="end"` lines the list up with the picker's right edge, which
  * keeps it inside the box for pickers at the right of the footer.
+ * `size="heading"` draws the value as part of a heading: it takes the
+ * heading's text size, with a dotted underline and a larger chevron. The
+ * list keeps its normal size.
  *
  * Enter, Space or Arrow Down opens the list with the current choice focused.
  * Arrow keys, Home and End move between choices. Enter or Space picks one.
@@ -28,6 +31,7 @@ export function FooterSelect<T extends string>({
   display,
   className = "",
   align = "start",
+  size = "default",
 }: {
   /** Accessible name, such as "Project". Also the tooltip when `iconOnly`. */
   label: string;
@@ -45,7 +49,10 @@ export function FooterSelect<T extends string>({
   className?: string;
   /** The edge of the picker the list lines up with. */
   align?: "start" | "end";
+  /** "heading" fits the picker into a line of heading text. */
+  size?: "default" | "heading";
 }) {
+  const heading = size === "heading";
   const [open, setOpen] = useState(false);
   const isOpen = open && !disabled;
   const rootRef = useRef<HTMLDivElement>(null);
@@ -121,19 +128,22 @@ export function FooterSelect<T extends string>({
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
         onKeyDown={onTriggerKeyDown}
-        className={`flex max-w-full min-w-0 items-center gap-1.5 px-1.5 py-1 rounded-md cursor-pointer transition-colors hover:bg-surface-hover hover:text-text-base focus-visible:bg-surface-hover focus-visible:text-text-base disabled:cursor-default ${
+        className={`flex max-w-full min-w-0 items-center ${heading ? "gap-1 px-1 rounded-lg" : "gap-1.5 px-1.5 py-1 rounded-md"} cursor-pointer transition-colors hover:bg-surface-hover hover:text-text-base focus-visible:bg-surface-hover focus-visible:text-text-base disabled:cursor-default ${
           isOpen ? "bg-surface-hover text-text-base" : ""
         }`}
       >
         {icon}
         {!iconOnly && (
           <>
-            <span id={valueId} className="truncate">
+            <span
+              id={valueId}
+              className={`truncate ${heading ? "underline decoration-dotted decoration-2 decoration-text-muted/50 underline-offset-[6px]" : ""}`}
+            >
               {current}
             </span>
             <ChevronDown
-              size={12}
-              className={`shrink-0 transition-transform ${isOpen ? "rotate-180" : ""}`}
+              size={heading ? 18 : 12}
+              className={`shrink-0 transition-transform ${heading ? "text-text-muted" : ""} ${isOpen ? "rotate-180" : ""}`}
               aria-hidden="true"
             />
           </>
@@ -141,7 +151,7 @@ export function FooterSelect<T extends string>({
       </button>
       {isOpen && (
         <DropdownMenu
-          className={`absolute ${align === "end" ? "right-0" : "left-0"} z-50 min-w-44 max-w-72 max-h-72 overflow-y-auto py-1 rounded-md bg-bg-input border border-border-strong/40 shadow-lg custom-scrollbar`}
+          className={`absolute ${align === "end" ? "right-0" : "left-0"} z-50 min-w-44 max-w-72 max-h-72 overflow-y-auto py-1 rounded-md font-normal tracking-normal leading-normal bg-bg-input border border-border-strong/40 shadow-lg custom-scrollbar`}
         >
           <div ref={listRef} role="listbox" aria-label={label} onKeyDown={onListKeyDown} className="flex flex-col">
             {options.map((o) => {

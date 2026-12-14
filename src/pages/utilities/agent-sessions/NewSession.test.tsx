@@ -71,7 +71,7 @@ describe("NewSession defaults", () => {
     renderScreen();
     await waitFor(() => expect(modelButton()).toHaveAccessibleDescription(/^Claude/));
     expect(modeButton()).toHaveTextContent("Ask");
-    expect(whereButton()).toHaveTextContent("Local");
+    expect(whereButton()).toHaveTextContent("Project folder");
   });
 
   it("starts with the saved agent, model, effort, mode and Where", async () => {
@@ -79,7 +79,7 @@ describe("NewSession defaults", () => {
     renderScreen();
     await waitFor(() => expect(modelButton()).toHaveAccessibleDescription("Codex GPT High"));
     expect(modeButton()).toHaveTextContent("Plan");
-    expect(whereButton()).toHaveTextContent("Worktree");
+    expect(whereButton()).toHaveTextContent("New worktree");
   });
 
   it("lets the project's last pick win over the defaults", async () => {
@@ -108,7 +108,7 @@ describe("NewSession defaults", () => {
     await act(async () => answer({ agent_session_defaults: DEFAULTS }));
 
     // The mode and the agent it was picked with stay. Where was not touched, so it follows the default.
-    await waitFor(() => expect(whereButton()).toHaveTextContent("Worktree"));
+    await waitFor(() => expect(whereButton()).toHaveTextContent("New worktree"));
     expect(modeButton()).toHaveTextContent("Accept edits");
     expect(modelButton()).toHaveAccessibleDescription(/^Claude/);
   });
@@ -117,7 +117,7 @@ describe("NewSession defaults", () => {
     mockScreen(() => ({ agent_session_defaults: DEFAULTS }), { projectIsRepository: false, repositories: [] });
     renderScreen();
     await waitFor(() => expect(modelButton()).toHaveAccessibleDescription(/^Codex/));
-    await waitFor(() => expect(whereButton()).toHaveTextContent("Local"));
+    await waitFor(() => expect(whereButton()).toHaveTextContent("Project folder"));
     expect(screen.queryByText(/is not a git repository and has none inside it/)).toBeNull();
   });
 
@@ -127,7 +127,7 @@ describe("NewSession defaults", () => {
     fireEvent.click(whereButton());
     fireEvent.click(within(screen.getByRole("listbox", { name: "Where" })).getByRole("option", { name: /New worktree/ }));
     expect(await screen.findByText(/is not a git repository and has none inside it/)).toBeTruthy();
-    expect(whereButton()).toHaveTextContent("Worktree");
+    expect(whereButton()).toHaveTextContent("New worktree");
   });
 });
 
