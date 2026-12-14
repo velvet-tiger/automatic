@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import ColumnResizeHandle from "../../../components/ColumnResizeHandle";
 import { clampSessionListWidth } from "../../../lib/sessionColumns";
 import { useSessionColumnWidths } from "../../../lib/useSessionColumnWidths";
+import { useOptionalRightPanel } from "../../../components/rightPanel/RightPanelContext";
 import SessionList from "./SessionList";
 
 /**
@@ -9,22 +10,29 @@ import SessionList from "./SessionList";
  * chat pane). A project's Sessions area and All sessions put it under their
  * top bar, so the bar spans the list as well and the area switcher stays put
  * when the user changes area. The list shows the provider's project filter.
+ * While the right panel is open, the list narrows to keep the chat pane at
+ * its minimum. The saved width is kept, so it comes back when the panel
+ * closes.
  */
 export default function SessionListLayout({ children }: { children: ReactNode }) {
   const [widths, setWidths] = useSessionColumnWidths();
+  const rightPanel = useOptionalRightPanel();
+  const panelWidth = rightPanel?.isOpen ? rightPanel.shownWidth : 0;
+  const clampList = (width: number) => clampSessionListWidth(width, widths.projects, window.innerWidth - panelWidth);
+  const listWidth = panelWidth > 0 ? clampList(widths.sessions) : widths.sessions;
   return (
     <div className="flex h-full min-h-0">
       <div
         data-testid="session-list-column"
         className="shrink-0 overflow-y-auto custom-scrollbar border-r border-border-strong/40 bg-bg-input py-3 px-3"
-        style={{ width: widths.sessions }}
+        style={{ width: listWidth }}
       >
         <SessionList />
       </div>
       <ColumnResizeHandle
         label="Resize the session list"
-        width={widths.sessions}
-        clamp={(width) => clampSessionListWidth(width, widths.projects, window.innerWidth)}
+        width={listWidth}
+        clamp={clampList}
         onChange={(sessions) => setWidths((prev) => ({ ...prev, sessions }))}
       />
       <div className="flex min-w-0 flex-1 flex-col">{children}</div>

@@ -4,6 +4,7 @@ import {
   maxRightPanelWidth,
   parseRightPanelOpen,
   parseRightPanelWidth,
+  shownRightPanelWidth,
   RIGHT_PANEL_OPEN_STORAGE_KEY,
   RIGHT_PANEL_WIDTH_STORAGE_KEY,
   type RightPanelSurfaceId,
@@ -11,15 +12,22 @@ import {
 
 export interface RightPanelState {
   isOpen: boolean;
-  /** The panel width in pixels. */
+  /** The width the user chose, in pixels. Saved between launches. */
   width: number;
+  /**
+   * The width the panel shows at: `width`, narrowed when the room beside
+   * the sidebars is too small for it.
+   */
+  shownWidth: number;
   /** The surface the panel shows, or null for the picker. */
   surface: RightPanelSurfaceId | null;
   show: () => void;
   hide: () => void;
   toggle: () => void;
-  /** Set the panel width, during a drag. Kept between the minimum and the room the window leaves. */
+  /** Set the panel width, during a drag. Kept between the minimum and the room the layout leaves. */
   setWidth: (width: number) => void;
+  /** Report the pixels the main content and the panel share. The panel measures them. */
+  setAvailableWidth: (available: number) => void;
   /** Save the current width, when a drag or key press ends. */
   saveWidth: () => void;
   /** Show `id` in the panel. */
@@ -59,6 +67,9 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
   const [width, setWidthState] = useState(() => readStored(RIGHT_PANEL_WIDTH_STORAGE_KEY, parseRightPanelWidth));
   const [surface, setSurface] = useState<RightPanelSurfaceId | null>(null);
   const widthRef = useRef(width);
+  // Until the panel measures the layout, the window width stands in for it.
+  const [available, setAvailable] = useState(() => window.innerWidth);
+  const availableRef = useRef(available);
 
   const setOpen = useCallback((open: boolean) => {
     setIsOpen(open);
@@ -70,10 +81,17 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
   const toggle = useCallback(() => setOpen(!isOpen), [isOpen, setOpen]);
 
   const setWidth = useCallback((next: number) => {
-    const clamped = clampRightPanelWidth(next, maxRightPanelWidth(window.innerWidth));
+    const clamped = clampRightPanelWidth(next, maxRightPanelWidth(availableRef.current));
     widthRef.current = clamped;
     setWidthState(clamped);
   }, []);
+
+  const setAvailableWidth = useCallback((next: number) => {
+    availableRef.current = next;
+    setAvailable(next);
+  }, []);
+
+  const shownWidth = shownRightPanelWidth(width, available);
 
   const saveWidth = useCallback(() => writeStored(RIGHT_PANEL_WIDTH_STORAGE_KEY, String(widthRef.current)), []);
 
@@ -81,8 +99,8 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
   const closeSurface = useCallback(() => setSurface(null), []);
 
   const value = useMemo<RightPanelState>(
-    () => ({ isOpen, width, surface, show, hide, toggle, setWidth, saveWidth, openSurface, closeSurface }),
-    [isOpen, width, surface, show, hide, toggle, setWidth, saveWidth, openSurface, closeSurface],
+    () => ({ isOpen, width, shownWidth, surface, show, hide, toggle, setWidth, setAvailableWidth, saveWidth, openSurface, closeSurface }),
+    [isOpen, width, shownWidth, surface, show, hide, toggle, setWidth, setAvailableWidth, saveWidth, openSurface, closeSurface],
   );
 
   return <RightPanelContext.Provider value={value}>{children}</RightPanelContext.Provider>;
@@ -93,4 +111,9 @@ export function useRightPanel(): RightPanelState {
   const state = useContext(RightPanelContext);
   if (!state) throw new Error("useRightPanel must be used inside a RightPanelProvider");
   return state;
+}
+
+/** The right panel's state, or null outside a RightPanelProvider. */
+export function useOptionalRightPanel(): RightPanelState | null {
+  return useContext(RightPanelContext);
 }

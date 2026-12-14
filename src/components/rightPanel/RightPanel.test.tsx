@@ -3,12 +3,14 @@
  * state and the Changes section are stand-ins, so the tests need no
  * running session.
  */
-import { describe, it, expect, beforeEach, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { useRef } from "react";
 import { invokeMock, mockInvoke, resetInvokeMock } from "../../test/tauriMock";
 import { listen } from "@tauri-apps/api/event";
 import { TerminalProvider, useTerminal } from "../terminal/TerminalContext";
-import { RIGHT_PANEL_SHORTCUT_LABEL } from "../../lib/rightPanel";
+import { MIN_MAIN_CONTENT_WIDTH, MIN_RIGHT_PANEL_WIDTH, RIGHT_PANEL_SHORTCUT_LABEL } from "../../lib/rightPanel";
+import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../lib/agentSessionsSetting";
 import { RightPanelProvider, useRightPanel } from "./RightPanelContext";
 import RightPanel, { RightPanelToggleButton, useRightPanelShortcut } from "./RightPanel";
 
@@ -34,8 +36,34 @@ function Shortcut() {
 }
 
 function TerminalState() {
-  const { isOpen } = useTerminal();
-  return <div data-testid="terminal" data-open={String(isOpen)} />;
+  const { isOpen, activeKey, focusRequest } = useTerminal();
+  return (
+    <div
+      data-testid="terminal"
+      data-open={String(isOpen)}
+      data-active={activeKey ?? ""}
+      data-focus={focusRequest ? `${focusRequest.key}#${focusRequest.nonce}` : ""}
+    />
+  );
+}
+
+/**
+ * The room the main content and the panel share. jsdom lays nothing out, so
+ * the stand-in layout reports it through the row's and main's edges.
+ */
+let room = 1200;
+
+let rectSpy: { mockRestore: () => void } | null = null;
+
+/** The main content and the panel, side by side as App places them. */
+function Layout() {
+  const mainRef = useRef<HTMLElement>(null);
+  return (
+    <div data-testid="row">
+      <main ref={mainRef} />
+      <RightPanel besideRef={mainRef} />
+    </div>
+  );
 }
 
 function renderPanel() {
@@ -45,7 +73,7 @@ function renderPanel() {
         <Shortcut />
         <RightPanelToggleButton />
         <TerminalState />
-        <RightPanel />
+        <Layout />
       </RightPanelProvider>
     </TerminalProvider>,
   );
@@ -69,14 +97,26 @@ function openPanel() {
 }
 
 describe("RightPanel", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     resetInvokeMock();
     vi.mocked(listen).mockClear();
     localStorage.clear();
     sessionsState.feed = null;
     sessionsState.sessions = [];
+    room = 1200;
+    // The row holds a 100px sidebar, then the main content and the panel.
+    rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.tagName === "MAIN") return DOMRect.fromRect({ x: 100, width: 0 });
+      if (this.dataset.testid === "row") return DOMRect.fromRect({ x: 0, width: 100 + room });
+      return DOMRect.fromRect({ width: 0 });
+    });
     let next = 0;
-    mockInvoke({ terminal_list: [], terminal_open: () => `term-${++next}` });
+    mockInvoke({ terminal_list: [], terminal_open: () => `term-${++next}`, read_settings: { agent_sessions_enabled: true } });
+    await loadAgentSessionsEnabled();
+  });
+
+  afterEach(() => {
+    rectSpy?.mockRestore();
   });
 
   it("shows and hides on the toggle button, and keeps the open state", () => {
@@ -172,6 +212,49 @@ describe("RightPanel", () => {
     expect(screen.getByTestId("changes")).toHaveAttribute("data-turn", "false");
   });
 
+  it("reports no running turn for an exited session", () => {
+    sessionsState.feed = { sessionId: "s-1", view: { exited: true, turnActive: true } };
+    sessionsState.sessions = [{ id: "s-1", running: true }];
+    renderPanel();
+    openPanel();
+    fireEvent.click(screen.getByRole("button", { name: /Changes/ }));
+    expect(screen.getByTestId("changes")).toHaveAttribute("data-turn", "false");
+  });
+
+  it("reports no running turn for a session missing from the list", () => {
+    sessionsState.feed = { sessionId: "s-1", view: { exited: false, turnActive: true } };
+    sessionsState.sessions = [];
+    renderPanel();
+    openPanel();
+    fireEvent.click(screen.getByRole("button", { name: /Changes/ }));
+    expect(screen.getByTestId("changes")).toHaveAttribute("data-turn", "false");
+  });
+
+  it("focuses the existing terminal tab from the Terminal row, without opening another shell", async () => {
+    renderPanel();
+    openPanel();
+    const row = () => screen.getByRole("button", { name: /Terminal/ });
+    fireEvent.keyDown(row(), { key: "t" });
+    const terminal = screen.getByTestId("terminal");
+    await vi.waitFor(() => expect(terminal.getAttribute("data-active")).not.toBe(""));
+    const first = terminal.getAttribute("data-focus");
+
+    fireEvent.click(row());
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "terminal_open")).toHaveLength(1);
+    const focus = terminal.getAttribute("data-focus") ?? "";
+    expect(focus).not.toBe(first);
+    expect(focus.split("#")[0]).toBe(terminal.getAttribute("data-active"));
+  });
+
+  it("hides Changes while agents are off", () => {
+    resetAgentSessionsEnabledForTests();
+    renderPanel();
+    openPanel();
+    expect(screen.queryByRole("button", { name: /Changes/ })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("button", { name: /Terminal/ }), { key: "d" });
+    expect(screen.getByRole("heading", { name: "Open a surface" })).toBeInTheDocument();
+  });
+
   it("resizes from its left edge and saves the width after a key press", () => {
     renderPanel();
     openPanel();
@@ -197,5 +280,51 @@ describe("RightPanel", () => {
 
     fireEvent.pointerUp(handle, { pointerId: 1, clientX: 560 });
     expect(localStorage.getItem("automatic.rightPanelWidth")).toBe(String(start + 40));
+  });
+
+  it("stops a drag at the room the main content leaves", () => {
+    renderPanel();
+    openPanel();
+    const handle = screen.getByRole("separator", { name: "Resize the right panel" });
+    const max = 1200 - MIN_MAIN_CONTENT_WIDTH;
+
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 600 });
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 0 });
+    expect(Number(handle.getAttribute("aria-valuenow"))).toBe(max);
+    fireEvent.pointerUp(handle, { pointerId: 1, clientX: 0 });
+    expect(localStorage.getItem("automatic.rightPanelWidth")).toBe(String(max));
+    expect(panel().style.width).toBe(`${max}px`);
+  });
+
+  it("stops the arrow keys at the minimum width", () => {
+    renderPanel();
+    openPanel();
+    const handle = screen.getByRole("separator", { name: "Resize the right panel" });
+    for (let i = 0; i < 20; i++) fireEvent.keyDown(handle, { key: "ArrowRight" });
+    expect(Number(handle.getAttribute("aria-valuenow"))).toBe(MIN_RIGHT_PANEL_WIDTH);
+    expect(localStorage.getItem("automatic.rightPanelWidth")).toBe(String(MIN_RIGHT_PANEL_WIDTH));
+  });
+
+  it("shows a saved width too wide for the room narrower, and keeps the saved width for a wider window", () => {
+    localStorage.setItem("automatic.rightPanelOpen", "true");
+    localStorage.setItem("automatic.rightPanelWidth", "900");
+    renderPanel();
+    const max = 1200 - MIN_MAIN_CONTENT_WIDTH;
+    expect(panel().style.width).toBe(`${max}px`);
+    expect(localStorage.getItem("automatic.rightPanelWidth")).toBe("900");
+
+    // The window grows, so the room does.
+    room = 1700;
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(panel().style.width).toBe("900px");
+  });
+
+  it("never takes more than the room beside the sidebars", () => {
+    localStorage.setItem("automatic.rightPanelOpen", "true");
+    room = 200;
+    renderPanel();
+    expect(panel().style.width).toBe("200px");
   });
 });

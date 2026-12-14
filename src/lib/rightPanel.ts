@@ -1,6 +1,8 @@
 // The right panel: an app-wide panel docked on the right of every screen.
 // Pure helpers only, so they can be tested without rendering.
 
+import { CHAT_PANE_MIN, SESSION_LIST_MIN } from "./sessionColumns";
+
 /** Where the panel's open state is kept between launches. */
 export const RIGHT_PANEL_OPEN_STORAGE_KEY = "automatic.rightPanelOpen";
 
@@ -10,8 +12,12 @@ export const RIGHT_PANEL_WIDTH_STORAGE_KEY = "automatic.rightPanelWidth";
 export const DEFAULT_RIGHT_PANEL_WIDTH = 360;
 export const MIN_RIGHT_PANEL_WIDTH = 260;
 
-/** The width the main content keeps when the panel is as wide as it can be. */
-export const MIN_MAIN_CONTENT_WIDTH = 480;
+/**
+ * The width the main content keeps beside the panel: room for the session
+ * list at its narrowest and the chat pane at its narrowest, so the Sessions
+ * screen stays usable with the panel at its widest.
+ */
+export const MIN_MAIN_CONTENT_WIDTH = SESSION_LIST_MIN + CHAT_PANE_MIN;
 
 /** `width`, kept between the minimum and `maxWidth`. */
 export function clampRightPanelWidth(width: number, maxWidth: number): number {
@@ -19,9 +25,23 @@ export function clampRightPanelWidth(width: number, maxWidth: number): number {
   return Math.round(Math.min(max, Math.max(MIN_RIGHT_PANEL_WIDTH, width)));
 }
 
-/** The widest the panel may be in a window `windowWidth` wide. */
-export function maxRightPanelWidth(windowWidth: number): number {
-  return windowWidth - MIN_MAIN_CONTENT_WIDTH;
+/**
+ * The widest the panel may be when the main content and the panel share
+ * `available` pixels: the room beside the sidebar and project tree.
+ */
+export function maxRightPanelWidth(available: number): number {
+  return available - MIN_MAIN_CONTENT_WIDTH;
+}
+
+/**
+ * The width the panel shows at, for the width the user chose. It leaves the
+ * main content its minimum where it can, and never takes more than all of
+ * `available`, so the panel's own buttons stay on screen. The chosen width
+ * is kept as it is, so it comes back when the window grows.
+ */
+export function shownRightPanelWidth(preferred: number, available: number): number {
+  const shown = clampRightPanelWidth(preferred, maxRightPanelWidth(available));
+  return Math.min(shown, Math.max(0, Math.floor(available)));
 }
 
 /** A saved panel width, or the default when nothing valid was saved. */

@@ -1,13 +1,12 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { FileDiff, PanelRight, PanelRightClose, Plus, SquareTerminal, type LucideIcon } from "lucide-react";
 import ColumnResizeHandle from "../ColumnResizeHandle";
 import { useTerminal } from "../terminal/TerminalContext";
 import { useAgentSessions } from "../../pages/utilities/agent-sessions/AgentSessionsProvider";
 import ChangesSection from "../../pages/utilities/agent-sessions/changes/ChangesSection";
+import { useAgentSessionsEnabled } from "../../lib/agentSessionsSetting";
 import {
-  clampRightPanelWidth,
   isRightPanelShortcut,
-  maxRightPanelWidth,
   RIGHT_PANEL_SHORTCUT_LABEL,
   RIGHT_PANEL_SURFACES,
   surfaceForKey,
@@ -57,8 +56,14 @@ export function useRightPanelShortcut(toggle: () => void): void {
   }, [toggle]);
 }
 
-/** The list of surfaces the panel can show. Each row's letter opens it while focus is in the list. */
+/**
+ * The list of surfaces the panel can show. Each row's letter opens it while
+ * focus is in the list. Changes shows only while agents are on, since only
+ * an agent session has changes to show.
+ */
 function Picker({ onPick, focusNonce }: { onPick: (surface: RightPanelSurface) => void; focusNonce: number }) {
+  const agentsOn = useAgentSessionsEnabled() === true;
+  const surfaces = RIGHT_PANEL_SURFACES.filter((s) => s.id !== "changes" || agentsOn);
   const first = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (focusNonce > 0) first.current?.focus();
@@ -66,7 +71,7 @@ function Picker({ onPick, focusNonce }: { onPick: (surface: RightPanelSurface) =
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const surface = surfaceForKey(event);
-    if (!surface) return;
+    if (!surface || !surfaces.includes(surface)) return;
     event.preventDefault();
     onPick(surface);
   };
@@ -77,7 +82,7 @@ function Picker({ onPick, focusNonce }: { onPick: (surface: RightPanelSurface) =
         Open a surface
       </h2>
       <ul aria-labelledby="right-panel-picker" className="flex w-full max-w-[240px] flex-col gap-0.5">
-        {RIGHT_PANEL_SURFACES.map((surface, index) => {
+        {surfaces.map((surface, index) => {
           const Icon = SURFACE_ICON[surface.id];
           return (
             <li key={surface.id}>
@@ -111,7 +116,7 @@ function ChangesSurface() {
   // The same rule as the session's own Changes section: a turn runs only while the session does.
   const turnActive = session !== undefined && session.running && !feed.view.exited && feed.view.turnActive;
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
+    <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar px-2.5 py-3 text-[12px]">
       <ChangesSection key={feed.sessionId} sessionId={feed.sessionId} turnActive={turnActive} />
     </div>
   );
@@ -121,9 +126,14 @@ function ChangesSurface() {
  * The right panel, docked on the right of every screen. It opens on a
  * picker of surfaces, and its left edge sets its width. A closed panel
  * keeps its surface, so it shows again where the user left it.
+ *
+ * `besideRef` is the main content to its left. The panel measures the room
+ * the two share, so it never squeezes the main content below its minimum.
+ * Without it, the window width stands in for that room.
  */
-export default function RightPanel() {
-  const { isOpen, width, surface, hide, setWidth, saveWidth, openSurface, closeSurface } = useRightPanel();
+export default function RightPanel({ besideRef }: { besideRef?: RefObject<HTMLElement | null> }) {
+  const { isOpen, shownWidth, surface, hide, setWidth, setAvailableWidth, saveWidth, openSurface, closeSurface } = useRightPanel();
+  const asideRef = useRef<HTMLElement>(null);
   const terminal = useTerminal();
   const [dragging, setDragging] = useState(false);
   const draggingRef = useRef(false);
@@ -136,6 +146,30 @@ export default function RightPanel() {
     if (isOpen && !wasOpen.current && surface === null) setFocusNonce((n) => n + 1);
     wasOpen.current = isOpen;
   }, [isOpen, surface]);
+
+  useLayoutEffect(() => {
+    const aside = asideRef.current;
+    const beside = besideRef?.current ?? null;
+    const row = aside?.parentElement ?? null;
+    if (!aside) return;
+    const measure = () => {
+      // The room runs from the main content's left edge to the row's right
+      // edge. Unlike the two widths, the edges hold even when a panel too
+      // wide for the row squeezes the main content to nothing.
+      const room = beside && row ? row.getBoundingClientRect().right - beside.getBoundingClientRect().left : window.innerWidth;
+      setAvailableWidth(Math.round(room));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    // The main content resizes when a sidebar does, and the row when the window does.
+    if (beside) observer?.observe(beside);
+    if (row) observer?.observe(row);
+    return () => {
+      window.removeEventListener("resize", measure);
+      observer?.disconnect();
+    };
+  }, [besideRef, setAvailableWidth]);
 
   const pick = (picked: RightPanelSurface) => {
     if (picked.id === "terminal") {
@@ -160,9 +194,10 @@ export default function RightPanel() {
       {isOpen && (
         <ColumnResizeHandle
           label="Resize the right panel"
-          width={width}
+          width={shownWidth}
           grows="left"
-          clamp={(next) => clampRightPanelWidth(next, maxRightPanelWidth(window.innerWidth))}
+          // setWidth clamps against the measured room.
+          clamp={(next) => next}
           onChange={(next) => {
             setWidth(next);
             // A drag saves once, when it ends. A key press saves at once.
@@ -183,10 +218,11 @@ export default function RightPanel() {
         className={`relative flex-shrink-0 flex flex-col bg-bg-input overflow-hidden ${
           isOpen ? "border-l border-border-strong/40" : ""
         } ${dragging ? "" : "transition-[width] duration-200 ease-out"}`}
-        style={{ width: isOpen ? width : 0 }}
+        ref={asideRef}
+        style={{ width: isOpen ? shownWidth : 0 }}
       >
         {/* A fixed width keeps the content from reflowing while the panel slides. */}
-        <div className="flex flex-1 min-h-0 flex-col" style={{ width }}>
+        <div className="flex flex-1 min-h-0 flex-col" style={{ width: shownWidth }}>
           <div className="flex items-center gap-1 h-9 px-2 border-b border-border-strong/40 select-none">
             <button
               onClick={backToPicker}

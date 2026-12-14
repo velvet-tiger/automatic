@@ -8,6 +8,7 @@ import {
   MIN_RIGHT_PANEL_WIDTH,
   parseRightPanelOpen,
   parseRightPanelWidth,
+  shownRightPanelWidth,
   surfaceForKey,
 } from "./rightPanel";
 
@@ -24,6 +25,22 @@ describe("clampRightPanelWidth", () => {
 
   it("leaves the main content its room", () => {
     expect(maxRightPanelWidth(1400)).toBe(1400 - MIN_MAIN_CONTENT_WIDTH);
+  });
+});
+
+describe("shownRightPanelWidth", () => {
+  it("shows the chosen width when there is room", () => {
+    expect(shownRightPanelWidth(400, 1400)).toBe(400);
+  });
+
+  it("narrows to leave the main content its minimum", () => {
+    expect(shownRightPanelWidth(900, 1200)).toBe(1200 - MIN_MAIN_CONTENT_WIDTH);
+  });
+
+  it("keeps its minimum while it fits, and never takes more than all the room", () => {
+    expect(shownRightPanelWidth(400, 700)).toBe(MIN_RIGHT_PANEL_WIDTH);
+    expect(shownRightPanelWidth(400, 200)).toBe(200);
+    expect(shownRightPanelWidth(400, -10)).toBe(0);
   });
 });
 

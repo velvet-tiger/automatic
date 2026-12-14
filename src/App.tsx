@@ -165,6 +165,8 @@ function App() {
   // null until settings.json is read.
   const agentSessionsEnabled = useAgentSessionsEnabled();
   const maildevEnabled = usePlugin("maildev");
+  // The right panel measures the room it shares with the main content.
+  const mainRef = useRef<HTMLElement>(null);
   const githubPrsEnabled = usePlugin("github_prs");
 
   // ── Active tab + section state ───────────────────────────────────────────
@@ -873,7 +875,7 @@ function App() {
       )}
 
       {/* ── Main Content ────────────────────────────────────────────────── */}
-      <main className="flex-1 flex flex-col min-w-0">
+      <main ref={mainRef} className="flex-1 flex flex-col min-w-0">
 
         <SettingsFileBanner onReset={checkWizard} />
 
@@ -1144,7 +1146,7 @@ function App() {
           )}
         </div>
       </main>
-      <RightPanel />
+      <RightPanel besideRef={mainRef} />
       <TaskLog />
     </div>{/* end sidebar+main flex wrapper */}
       <TerminalPanel />
