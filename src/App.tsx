@@ -54,6 +54,8 @@ import WorkspaceSidebar from "./components/WorkspaceSidebar";
 import { TerminalProvider, useTerminal } from "./components/terminal/TerminalContext";
 import { TerminalToggleButton, useTerminalShortcut } from "./components/terminal/TerminalPanel";
 import { TerminalDock, TerminalDockProvider } from "./components/terminal/TerminalDock";
+import { RightPanelProvider, useRightPanel } from "./components/rightPanel/RightPanelContext";
+import RightPanel, { RightPanelToggleButton, useRightPanelShortcut } from "./components/rightPanel/RightPanel";
 import { loadProjectSummaries, projectKeyOf } from "./lib/projectIdentity";
 import { shellFolderFor } from "./lib/terminal";
 import ColumnResizeHandle from "./components/ColumnResizeHandle";
@@ -152,11 +154,20 @@ function TerminalShortcut() {
   return null;
 }
 
+/** Toggles the right panel on its shortcut. Rendered inside RightPanelProvider. */
+function RightPanelShortcut() {
+  const { toggle } = useRightPanel();
+  useRightPanelShortcut(toggle);
+  return null;
+}
+
 function App() {
   const devServersEnabled = usePlugin("dev-servers");
   // null until settings.json is read.
   const agentSessionsEnabled = useAgentSessionsEnabled();
   const maildevEnabled = usePlugin("maildev");
+  // The right panel measures the room it shares with the main content.
+  const mainRef = useRef<HTMLElement>(null);
   const githubPrsEnabled = usePlugin("github_prs");
 
   // ── Active tab + section state ───────────────────────────────────────────
@@ -643,6 +654,8 @@ function App() {
       project={allSessionsShown ? null : activeProjectKey}
       scope={sessionScopeKeys}
     >
+    <RightPanelProvider>
+    <RightPanelShortcut />
     <AnalyticsBootstrap />
     <Snowfall />
     <NewSessionShortcut enabled={sessionsColumnShown} />
@@ -737,6 +750,7 @@ function App() {
           )}
           <SnowButton />
           <TerminalToggleButton />
+          <RightPanelToggleButton />
           <TaskLogToggleButton />
           {flag("cloud_sync") && (
             <button
@@ -863,7 +877,7 @@ function App() {
       )}
 
       {/* ── Main Content ────────────────────────────────────────────────── */}
-      <main className="flex-1 flex flex-col min-w-0">
+      <main ref={mainRef} className="flex-1 flex flex-col min-w-0">
 
         <SettingsFileBanner onReset={checkWizard} />
 
@@ -1135,9 +1149,11 @@ function App() {
         </div>
         <TerminalDock kind="main" />
       </main>
+      <RightPanel besideRef={mainRef} />
       <TaskLog />
     </div>{/* end sidebar+main flex wrapper */}
     </div>
+    </RightPanelProvider>
     </AgentSessionsProvider>
     </TerminalDockProvider>
     </TerminalProvider>
