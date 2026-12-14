@@ -32,7 +32,13 @@ pub enum Scope {
     Project { key: String },
     /// Every member project of one group, by group name.
     Group { name: String },
+    /// Any mix of projects and groups. Projects are keys, as in `Project`,
+    /// and groups are names, as in `Group`.
+    Many { projects: Vec<String>, groups: Vec<String> },
 }
+
+/// The most projects, and the most groups, one orchestrator may work in.
+const MAX_SCOPE_ENTRIES: usize = 50;
 
 /// The playbook an orchestrator started from. It decides which events wake
 /// a run. The playbook text stays editable either way.
@@ -421,7 +427,8 @@ impl Orchestrator {
     pub fn edited(&self, draft: OrchestratorDraft) -> Result<Self, String> {
         let name = checked_name(&draft.name)?;
         let playbook = checked_playbook(&draft.playbook)?;
-        check_scope(&draft.scope)?;
+        let scope = normalised_scope(draft.scope);
+        check_scope(&scope)?;
         let choice = ModelChoice { model: draft.model.clone(), effort: draft.effort.clone() };
         choice.check(draft.agent)?;
         let policy = draft.policy.clone().checked()?;
@@ -444,7 +451,7 @@ impl Orchestrator {
             schedule_minutes: draft.schedule_minutes,
             name,
             playbook,
-            scope: draft.scope,
+            scope,
             preset: draft.preset,
             agent: draft.agent,
             model: draft.model,
@@ -546,13 +553,56 @@ fn checked_playbook(raw: &str) -> Result<String, String> {
     Ok(playbook.to_string())
 }
 
+/// A `Many` scope with its names trimmed, and blanks and repeats dropped.
+/// The first spelling of a repeated name is kept. Other scopes pass through.
+fn normalised_scope(scope: Scope) -> Scope {
+    match scope {
+        Scope::Many { projects, groups } => Scope::Many {
+            projects: distinct_names(projects),
+            groups: distinct_names(groups),
+        },
+        other => other,
+    }
+}
+
+/// Names trimmed, with blanks and repeats left out, in their first order.
+fn distinct_names(names: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in names {
+        let name = name.trim().to_string();
+        if !name.is_empty() && !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// Refuse a scope with nothing in it, and a `Many` scope with too many
+/// entries. Expects a scope that went through [`normalised_scope`].
 fn check_scope(scope: &Scope) -> Result<(), String> {
-    let (value, what) = match scope {
-        Scope::Project { key } => (key, "project"),
-        Scope::Group { name } => (name, "group"),
-    };
+    match scope {
+        Scope::Project { key } => check_one_scope_name(key, "project"),
+        Scope::Group { name } => check_one_scope_name(name, "group"),
+        Scope::Many { projects, groups } => check_many_scope(projects, groups),
+    }
+}
+
+fn check_one_scope_name(value: &str, what: &str) -> Result<(), String> {
     if value.trim().is_empty() {
         return Err(format!("Choose a {} for the orchestrator", what));
+    }
+    Ok(())
+}
+
+fn check_many_scope(projects: &[String], groups: &[String]) -> Result<(), String> {
+    if projects.is_empty() && groups.is_empty() {
+        return Err("Choose a project or a group for the orchestrator".into());
+    }
+    if projects.len() > MAX_SCOPE_ENTRIES {
+        return Err(format!("An orchestrator can work in at most {} projects", MAX_SCOPE_ENTRIES));
+    }
+    if groups.len() > MAX_SCOPE_ENTRIES {
+        return Err(format!("An orchestrator can work in at most {} groups", MAX_SCOPE_ENTRIES));
     }
     Ok(())
 }
@@ -991,5 +1041,58 @@ mod tests {
         assert_eq!(json["scope"], serde_json::json!({ "kind": "project", "key": "proj" }));
         assert_eq!(json["policy"]["limits"]["maxLiveWorkers"], 4);
         assert_eq!(json["preset"], "triage");
+    }
+
+    #[test]
+    fn project_and_group_scopes_saved_before_many_still_load() {
+        let project: Scope = serde_json::from_str(r#"{"kind":"project","key":"p"}"#).unwrap();
+        assert_eq!(project, Scope::Project { key: "p".into() });
+        let group: Scope = serde_json::from_str(r#"{"kind":"group","name":"Team"}"#).unwrap();
+        assert_eq!(group, Scope::Group { name: "Team".into() });
+    }
+
+    #[test]
+    fn a_many_scope_round_trips_in_the_shape_the_frontend_sends() {
+        let scope = Scope::Many { projects: vec!["a".into()], groups: vec!["Team".into()] };
+        let json = serde_json::to_value(&scope).unwrap();
+        assert_eq!(json, serde_json::json!({ "kind": "many", "projects": ["a"], "groups": ["Team"] }));
+        let back: Scope = serde_json::from_value(json).unwrap();
+        assert_eq!(back, scope);
+    }
+
+    #[test]
+    fn a_many_scope_drops_blank_and_repeated_names_when_saved() {
+        let scope = Scope::Many {
+            projects: vec!["  a ".into(), "a".into(), "".into(), "  ".into(), "b".into()],
+            groups: vec![" Team".into(), "Team ".into()],
+        };
+        let o = Orchestrator::create(ID, OrchestratorDraft { scope, ..draft() }, "t0").unwrap();
+        assert_eq!(o.scope, Scope::Many { projects: vec!["a".into(), "b".into()], groups: vec!["Team".into()] });
+    }
+
+    #[test]
+    fn a_many_scope_needs_at_least_one_entry() {
+        let blank = Scope::Many { projects: vec![" ".into()], groups: vec!["".into()] };
+        let err = Orchestrator::create(ID, OrchestratorDraft { scope: blank, ..draft() }, "t0").unwrap_err();
+        assert!(err.contains("Choose a project or a group"), "{}", err);
+        let one_group = Scope::Many { projects: vec![], groups: vec!["Team".into()] };
+        assert!(Orchestrator::create(ID, OrchestratorDraft { scope: one_group, ..draft() }, "t0").is_ok());
+    }
+
+    #[test]
+    fn a_many_scope_is_capped_at_fifty_of_each_kind_after_repeats_go() {
+        let names = |n: usize| (0..n).map(|i| format!("name-{}", i)).collect::<Vec<String>>();
+        let many = |projects: Vec<String>, groups: Vec<String>| OrchestratorDraft {
+            scope: Scope::Many { projects, groups },
+            ..draft()
+        };
+        assert!(Orchestrator::create(ID, many(names(50), vec![]), "t0").is_ok());
+        assert!(Orchestrator::create(ID, many(vec![], names(50)), "t0").is_ok());
+        let repeated: Vec<String> = names(50).into_iter().chain(names(50)).collect();
+        assert!(Orchestrator::create(ID, many(repeated, vec![]), "t0").is_ok(), "repeats do not count");
+        let err = Orchestrator::create(ID, many(names(51), vec![]), "t0").unwrap_err();
+        assert!(err.contains("at most 50 projects"), "{}", err);
+        let err = Orchestrator::create(ID, many(vec![], names(51)), "t0").unwrap_err();
+        assert!(err.contains("at most 50 groups"), "{}", err);
     }
 }

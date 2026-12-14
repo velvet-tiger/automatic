@@ -1,6 +1,7 @@
 /**
- * The form for a new orchestrator: a name, a project or group, a playbook
- * that starts from a preset and stays editable, the agent, and the rules.
+ * The form for a new orchestrator: a name, the projects and groups it works
+ * in, a playbook that starts from a preset and stays editable, the agent,
+ * and the rules.
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
@@ -28,6 +29,18 @@ const policy = (custom: boolean) => ({
   workersInMainCheckout: { allow: false },
 });
 
+/** Whether the scope the form sent includes the App project. */
+function scopeHoldsApp(args: InvokeArgs): boolean {
+  const scope = args?.scope as { kind: string; projects: string[] };
+  return scope.kind === "many" && scope.projects.includes("key-app");
+}
+
+/** Add a project to the scope, from the picker's list. */
+async function addProject(name: string) {
+  fireEvent.click(screen.getByRole("button", { name: "Add a project or group" }));
+  fireEvent.click(await screen.findByRole("option", { name }));
+}
+
 function renderForm(extra: Record<string, unknown> = {}) {
   const onSaved = vi.fn();
   mockInvoke({
@@ -37,10 +50,8 @@ function renderForm(extra: Record<string, unknown> = {}) {
     get_project_summaries: [{ name: "App", local_key: "key-app", directory: "/work/app" }],
     list_groups: ["Team"],
     list_mcp_server_configs: ["linear", "github"],
-    orchestrator_scope_projects: (args: InvokeArgs) =>
-      (args?.scope as { kind: string }).kind === "project" ? [{ key: "key-app", name: "App" }] : [],
-    orchestrator_scope_mcp_servers: (args: InvokeArgs) =>
-      (args?.scope as { kind: string }).kind === "project" ? ["github"] : [],
+    orchestrator_scope_projects: (args: InvokeArgs) => (scopeHoldsApp(args) ? [{ key: "key-app", name: "App" }] : []),
+    orchestrator_scope_mcp_servers: (args: InvokeArgs) => (scopeHoldsApp(args) ? ["github"] : []),
     orchestrator_preset: (args: InvokeArgs) =>
       (args?.preset as OrchestratorPreset) === "triage"
         ? { playbook: "You are a triage orchestrator.", policy: policy(false) }
@@ -114,8 +125,7 @@ describe("NewOrchestrator", () => {
     expect((create as HTMLButtonElement).disabled).toBe(true);
 
     fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "  Helper " } });
-    fireEvent.click(screen.getByRole("button", { name: "Project" }));
-    fireEvent.click(await screen.findByRole("option", { name: "App" }));
+    await addProject("App");
     fireEvent.change(playbook, { target: { value: "Answer only database questions." } });
     await waitFor(() => expect((create as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(create);
@@ -123,7 +133,7 @@ describe("NewOrchestrator", () => {
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
     expect(draftSent()).toMatchObject({
       name: "Helper",
-      scope: { kind: "project", key: "key-app" },
+      scope: { kind: "many", projects: ["key-app"], groups: [] },
       preset: "triage",
       playbook: "Answer only database questions.",
       agent: "claude",
@@ -147,8 +157,7 @@ describe("NewOrchestrator", () => {
     fireEvent.click(screen.getByLabelText("Answer questions in sessions you started yourself"));
 
     fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Helper" } });
-    fireEvent.click(screen.getByRole("button", { name: "Project" }));
-    fireEvent.click(await screen.findByRole("option", { name: "App" }));
+    await addProject("App");
     await clickCreate();
     await waitFor(() => expect(draftSent()).toBeTruthy());
     expect(draftSent()).toMatchObject({
@@ -164,8 +173,7 @@ describe("NewOrchestrator", () => {
     await waitFor(() => expect((screen.getByLabelText("Minutes between wakes") as HTMLInputElement).value).toBe("30"));
     fireEvent.change(screen.getByLabelText("Minutes between wakes"), { target: { value: "15" } });
     fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Dispatcher" } });
-    fireEvent.click(screen.getByRole("button", { name: "Project" }));
-    fireEvent.click(await screen.findByRole("option", { name: "App" }));
+    await addProject("App");
     await clickCreate();
     await waitFor(() => expect(draftSent()).toBeTruthy());
     expect(draftSent()).toMatchObject({ preset: "dispatcher", scheduleMinutes: 15 });
@@ -176,8 +184,7 @@ describe("NewOrchestrator", () => {
     await screen.findByLabelText("Playbook instructions");
     fireEvent.click(screen.getByRole("radio", { name: "Merge queue" }));
     fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Queue" } });
-    fireEvent.click(screen.getByRole("button", { name: "Project" }));
-    fireEvent.click(await screen.findByRole("option", { name: "App" }));
+    await addProject("App");
     fireEvent.change(await screen.findByLabelText("Check command for App"), { target: { value: "make check" } });
     fireEvent.click(screen.getByLabelText("Merge approved work with passing checks, without asking"));
     fireEvent.change(screen.getByLabelText("Branches it may merge into"), { target: { value: "main, release" } });
@@ -195,8 +202,7 @@ describe("NewOrchestrator", () => {
     await screen.findByLabelText("Playbook instructions");
     fireEvent.click(screen.getByRole("radio", { name: "Merge queue" }));
     fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Queue" } });
-    fireEvent.click(screen.getByRole("button", { name: "Project" }));
-    fireEvent.click(await screen.findByRole("option", { name: "App" }));
+    await addProject("App");
     fireEvent.click(screen.getByLabelText("Merge approved work with passing checks, without asking"));
     const targets = screen.getByLabelText("Branches it may merge into") as HTMLInputElement;
     fireEvent.change(targets, { target: { value: "main, " } });
@@ -234,8 +240,7 @@ describe("NewOrchestrator", () => {
     );
     expect((screen.getByLabelText("Start new sessions") as HTMLInputElement).checked).toBe(true);
 
-    fireEvent.click(screen.getByRole("radio", { name: "A group" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Group" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add a project or group" }));
     fireEvent.click(await screen.findByRole("option", { name: "Team" }));
     fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Dispatcher" } });
     fireEvent.change(screen.getByLabelText("Sessions working at once, at most"), { target: { value: "2" } });
@@ -248,7 +253,7 @@ describe("NewOrchestrator", () => {
 
     await waitFor(() => expect(draftSent()).toBeTruthy());
     expect(draftSent()).toMatchObject({
-      scope: { kind: "group", name: "Team" },
+      scope: { kind: "many", projects: [], groups: ["Team"] },
       preset: "custom",
       policy: { limits: { maxLiveWorkers: 2, stallMinutes: 45 }, startSession: { allow: true } },
     });
@@ -267,8 +272,7 @@ describe("NewOrchestrator", () => {
     fireEvent.change(screen.getByLabelText("Messages to orchestrators per hour, at most"), { target: { value: "5" } });
 
     fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Dispatcher" } });
-    fireEvent.click(screen.getByRole("button", { name: "Project" }));
-    fireEvent.click(await screen.findByRole("option", { name: "App" }));
+    await addProject("App");
     await clickCreate();
     await waitFor(() => expect(draftSent()).toBeTruthy());
     expect(draftSent()).toMatchObject({ policy: { messageOrchestrators: ["orch-r"], limits: { maxMessagesPerHour: 5 } } });
@@ -318,9 +322,51 @@ describe("NewOrchestrator", () => {
     });
     await screen.findByLabelText("Playbook instructions");
     fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Helper" } });
-    fireEvent.click(screen.getByRole("button", { name: "Project" }));
-    fireEvent.click(await screen.findByRole("option", { name: "App" }));
+    await addProject("App");
     await clickCreate();
     expect((await screen.findByRole("alert")).textContent).toContain("Each limit must be at least 1");
+  });
+
+  it("saves every chosen project and group as one scope", async () => {
+    renderForm();
+    await screen.findByLabelText("Playbook instructions");
+    fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Mixed" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add a project or group" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Team" }));
+    await addProject("App");
+    await clickCreate();
+    await waitFor(() => expect(draftSent()).toBeTruthy());
+    expect(draftSent()).toMatchObject({ scope: { kind: "many", projects: ["key-app"], groups: ["Team"] } });
+  });
+
+  it("when editing, shows the saved projects and groups and sends them back", async () => {
+    const self = { ...summary("orch-self", "Mixed"), scope: { kind: "many" as const, projects: ["key-app"], groups: ["Team"] } };
+    mockInvoke({
+      agent_session_list_agents: [ready],
+      agent_session_models: [],
+      get_project_summaries: [{ name: "App", local_key: "key-app", directory: "/work/app" }],
+      list_groups: ["Team"],
+      list_mcp_server_configs: [],
+      orchestrator_list: [self],
+      orchestrator_scope_projects: [{ key: "key-app", name: "App" }],
+      orchestrator_update: (args: InvokeArgs) => ({ ...(args?.draft as object), id: "orch-self", paused: false, createdAt: "t" }),
+    });
+    const onSaved = vi.fn();
+    render(
+      <AgentSessionsProvider active>
+        <NewOrchestrator initial={{ ...self, policy: { ...self.policy, workerPermissionMode: "acceptEdits" } }} onSaved={onSaved} />
+      </AgentSessionsProvider>,
+    );
+    const chosen = await screen.findByRole("list", { name: "Projects and groups it works in" });
+    expect(chosen.textContent).toContain("App");
+    expect(chosen.textContent).toContain("Team");
+
+    const save = screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    await waitFor(() => expect(save.disabled).toBe(false));
+    fireEvent.click(save);
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    const call = invokeMock.mock.calls.find(([cmd]) => cmd === "orchestrator_update");
+    const draft = (call?.[1] as { draft: { scope: unknown } }).draft;
+    expect(draft.scope).toEqual({ kind: "many", projects: ["key-app"], groups: ["Team"] });
   });
 });

@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { AlertCircle, FolderOpen, Users, Workflow } from "lucide-react";
+import { AlertCircle, Workflow } from "lucide-react";
 import { FooterSelect } from "../../../components/FooterSelect";
 import { modeLabel, PERMISSION_MODES, type AgentId, type ModelChoice, type PermissionMode } from "../../../lib/agentSessions";
 import { McpSelector } from "../../../components/McpSelector";
@@ -22,8 +22,7 @@ import {
 import { useAgentSessions } from "./AgentSessionsProvider";
 import ModelPicker, { useAgentModels } from "./ModelPicker";
 import MayMessagePicker from "./MayMessagePicker";
-
-type ScopeKind = "project" | "group";
+import ScopePicker from "./ScopePicker";
 
 /** The modes an orchestrator's sessions may start in. Allow all is never offered. */
 const WORKER_MODES = PERMISSION_MODES.filter((m) => m !== "allowAll").map((m) => ({ value: m, label: modeLabel(m) }));
@@ -40,14 +39,33 @@ const PRESETS: { value: OrchestratorPreset; label: string; blurb: string }[] = [
   { value: "custom", label: "Custom", blurb: "Your own instructions. Every session event wakes it." },
 ];
 
+/** The projects a form starts with: the saved scope's, or the open project for a new orchestrator. */
+function startProjects(initial: Orchestrator | null, projectFilter: string | null): string[] {
+  if (initial === null) return projectFilter ? [projectFilter] : [];
+  const { scope } = initial;
+  if (scope.kind === "project") return [scope.key];
+  if (scope.kind === "many") return scope.projects;
+  return [];
+}
+
+/** The groups a form starts with: the saved scope's. */
+function startGroups(initial: Orchestrator | null): string[] {
+  if (initial === null) return [];
+  const { scope } = initial;
+  if (scope.kind === "group") return [scope.name];
+  if (scope.kind === "many") return scope.groups;
+  return [];
+}
+
 /**
  * The form for a new orchestrator, or for editing one (`initial`). The user
- * names it, picks a project or a group for it to work in, picks a playbook
- * (Triage or Custom) and can edit its text, picks the agent and model its
- * runs use, and sets what it may do. No ids or paths show.
+ * names it, picks any mix of projects and groups for it to work in, picks a
+ * playbook and can edit its text, picks the agent and model its runs use,
+ * and sets what it may do. No ids or paths show.
  *
- * Picking a playbook fills in its text and rules. In edit mode the saved
- * text and rules stay until the user picks a playbook.
+ * The scope is always saved as a `many` scope: the chosen projects and the
+ * chosen groups. Picking a playbook fills in its text and rules. In edit
+ * mode the saved text and rules stay until the user picks a playbook.
  */
 export default function NewOrchestrator({
   initial = null,
@@ -60,11 +78,8 @@ export default function NewOrchestrator({
 }) {
   const { agents, projects, projectFilter, orchestrators } = useAgentSessions();
   const [name, setName] = useState(initial?.name ?? "");
-  const [scopeKind, setScopeKind] = useState<ScopeKind>(initial?.scope.kind ?? "project");
-  const [project, setProject] = useState<string>(
-    initial?.scope.kind === "project" ? initial.scope.key : (projectFilter ?? ""),
-  );
-  const [group, setGroup] = useState<string>(initial?.scope.kind === "group" ? initial.scope.name : "");
+  const [scopeProjectsChosen, setScopeProjectsChosen] = useState<string[]>(() => startProjects(initial, projectFilter));
+  const [scopeGroupsChosen, setScopeGroupsChosen] = useState<string[]>(() => startGroups(initial));
   const [groups, setGroups] = useState<string[]>([]);
   const [preset, setPreset] = useState<OrchestratorPreset>(initial?.preset ?? "triage");
   const [playbook, setPlaybook] = useState(initial?.playbook ?? "");
@@ -94,20 +109,20 @@ export default function NewOrchestrator({
       .catch((e: unknown) => setError(`Could not list the MCP servers: ${String(e)}`));
   }, []);
 
-  // A new orchestrator starts with its scope's MCP servers: the project's
-  // selected ones, or none for a group. Editing keeps the saved list.
-  const scopeKey = scopeKind === "project" ? `p:${project}` : `g:${group}`;
+  // Both lists are in the key, so a change to either one reloads the scope.
+  const scopeKey = JSON.stringify([scopeProjectsChosen, scopeGroupsChosen]);
+  const scopeEmpty = scopeProjectsChosen.length === 0 && scopeGroupsChosen.length === 0;
+  const scopeDraft = { kind: "many" as const, projects: scopeProjectsChosen, groups: scopeGroupsChosen };
 
   // The projects in scope, for a check command each.
   useEffect(() => {
-    const scope = scopeKind === "project" ? { kind: "project" as const, key: project } : { kind: "group" as const, name: group };
-    if ((scope.kind === "project" ? project : group) === "") {
+    if (scopeEmpty) {
       setInScope([]);
       return;
     }
     let current = true;
     setScopeLoading((n) => n + 1);
-    scopeProjects(scope)
+    scopeProjects(scopeDraft)
       .then((list) => {
         if (current) setInScope(list);
       })
@@ -116,17 +131,17 @@ export default function NewOrchestrator({
     return () => {
       current = false;
     };
-    // The scope key covers the kind, project and group.
+    // The scope key covers both lists.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeKey]);
 
+  // A new orchestrator starts with its scope's MCP servers: the selected
+  // projects' servers, or none for groups alone. Editing keeps the saved list.
   useEffect(() => {
-    if (initial !== null) return;
-    const scope = scopeKind === "project" ? { kind: "project" as const, key: project } : { kind: "group" as const, name: group };
-    if ((scope.kind === "project" ? project : group) === "") return;
+    if (initial !== null || scopeEmpty) return;
     let current = true;
     setScopeLoading((n) => n + 1);
-    scopeMcpServers(scope)
+    scopeMcpServers(scopeDraft)
       .then((servers) => {
         if (current) setMcpServers(servers);
       })
@@ -135,7 +150,7 @@ export default function NewOrchestrator({
     return () => {
       current = false;
     };
-    // The scope key covers the kind, project and group.
+    // The scope key covers both lists.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeKey]);
 
@@ -160,17 +175,15 @@ export default function NewOrchestrator({
   }
 
   const projectOptions = projects.filter((p) => !p.readOnly).map((p) => ({ value: p.key, label: p.name }));
-  const groupOptions = groups.map((g) => ({ value: g, label: g }));
-  const scopeValue = scopeKind === "project" ? project : group;
   const ready =
-    name.trim() !== "" && scopeValue !== "" && playbook.trim() !== "" && policy !== null && !saving && scopeLoading === 0;
+    name.trim() !== "" && !scopeEmpty && playbook.trim() !== "" && policy !== null && !saving && scopeLoading === 0;
 
   const save = async () => {
     if (!ready || policy === null) return;
     const targets = parseTargets(targetsText);
     const draft: OrchestratorDraft = {
       name: name.trim(),
-      scope: scopeKind === "project" ? { kind: "project", key: project } : { kind: "group", name: group },
+      scope: scopeDraft,
       playbook,
       preset,
       agent,
@@ -242,39 +255,16 @@ export default function NewOrchestrator({
         </Field>
 
         <Field label="Works in">
-          <div className="flex items-center gap-2">
-            <Segmented
-              label="Works in"
-              value={scopeKind}
-              options={[
-                { value: "project", label: "A project" },
-                { value: "group", label: "A group" },
-              ]}
-              onChange={(next) => setScopeKind(next as ScopeKind)}
-            />
-            <div className="min-w-0 flex-1 rounded-md border border-border-strong/40 bg-bg-input text-[13px] text-text-base">
-              {scopeKind === "project" ? (
-                <FooterSelect
-                  label="Project"
-                  icon={<FolderOpen size={13} aria-hidden="true" />}
-                  value={project}
-                  display={project === "" ? "Choose a project" : undefined}
-                  options={projectOptions}
-                  onChange={setProject}
-                />
-              ) : (
-                <FooterSelect
-                  label="Group"
-                  icon={<Users size={13} aria-hidden="true" />}
-                  value={group}
-                  display={group === "" ? (groups.length === 0 ? "No groups yet" : "Choose a group") : undefined}
-                  options={groupOptions}
-                  onChange={setGroup}
-                  disabled={groups.length === 0}
-                />
-              )}
-            </div>
-          </div>
+          <ScopePicker
+            projects={projectOptions}
+            groups={groups}
+            selectedProjects={scopeProjectsChosen}
+            selectedGroups={scopeGroupsChosen}
+            onChange={(nextProjects, nextGroups) => {
+              setScopeProjectsChosen(nextProjects);
+              setScopeGroupsChosen(nextGroups);
+            }}
+          />
         </Field>
 
         <Field label="Playbook">

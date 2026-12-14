@@ -52,6 +52,27 @@ fn scope_project(ident: &str) -> Result<Option<ScopeProject>, String> {
     }))
 }
 
+/// The registered member projects of group `name`, without repeats.
+fn group_projects(name: &str) -> Result<Vec<ScopeProject>, String> {
+    let raw = crate::core::read_group(name)?;
+    let group: crate::core::ProjectGroup =
+        serde_json::from_str(&raw).map_err(|e| format!("Group '{}' could not be read: {}", name, e))?;
+    let mut projects = Vec::new();
+    for member in &group.projects {
+        if let Some(project) = scope_project(member)? {
+            push_project(&mut projects, project);
+        }
+    }
+    Ok(projects)
+}
+
+/// Add `project` to `projects` unless its key is already there.
+fn push_project(projects: &mut Vec<ScopeProject>, project: ScopeProject) {
+    if !projects.iter().any(|p| p.key == project.key) {
+        projects.push(project);
+    }
+}
+
 /// The project key a session record names, or its raw identifier when the
 /// project is no longer registered.
 fn record_project_key(ident: &str) -> String {
@@ -157,19 +178,20 @@ impl SessionControl for AppControl {
             Scope::Project { key } => {
                 Ok(scope_project(key)?.into_iter().collect())
             }
-            Scope::Group { name } => {
-                let raw = crate::core::read_group(name)?;
-                let group: crate::core::ProjectGroup =
-                    serde_json::from_str(&raw).map_err(|e| format!("Group '{}' could not be read: {}", name, e))?;
-                let mut projects = Vec::new();
-                for member in &group.projects {
-                    if let Some(project) = scope_project(member)? {
-                        if !projects.iter().any(|p: &ScopeProject| p.key == project.key) {
-                            projects.push(project);
-                        }
+            Scope::Group { name } => group_projects(name),
+            Scope::Many { projects, groups } => {
+                let mut out = Vec::new();
+                for key in projects {
+                    if let Some(project) = scope_project(key)? {
+                        push_project(&mut out, project);
                     }
                 }
-                Ok(projects)
+                for name in groups {
+                    for project in group_projects(name)? {
+                        push_project(&mut out, project);
+                    }
+                }
+                Ok(out)
             }
         }
     }
@@ -358,9 +380,12 @@ impl SessionControl for AppControl {
             let orchestrator = &start.orchestrator;
             let records = crate::orchestrators::record::OrchestratorStore::default_location()?;
             let folder = records.run_folder(&orchestrator.id)?;
+            // A run has no single project, so it is labelled by its orchestrator.
+            // The label is only a record field: runs are left out of worker lists.
             let project = match &orchestrator.scope {
                 Scope::Project { key } => key.clone(),
                 Scope::Group { name } => format!("group:{}", name),
+                Scope::Many { .. } => format!("orchestrator:{}", orchestrator.id),
             };
             let mut record = SessionRecord::new(
                 &start.run_id,
@@ -498,6 +523,28 @@ pub struct OrchestratorSummary {
     run: Option<SessionSummary>,
 }
 
+/// The names a `Many` scope shows, projects first, then groups. A chosen
+/// project shows its name when it resolved, and its key when it did not.
+fn many_scope_names(keys: &[String], groups: &[String], resolved: &[ScopeProject]) -> Vec<String> {
+    let projects = keys.iter().map(|key| {
+        resolved.iter().find(|p| &p.key == key).map_or_else(|| key.clone(), |p| p.name.clone())
+    });
+    projects.chain(groups.iter().cloned()).collect()
+}
+
+/// The most names a scope label lists before it counts the rest.
+const SCOPE_LABEL_NAMES: usize = 2;
+
+/// A label for a scope with several choices: the first two names joined by
+/// ", ", then " +N more" when there are more.
+fn many_scope_label(names: &[String]) -> String {
+    let shown = names.iter().take(SCOPE_LABEL_NAMES).cloned().collect::<Vec<_>>().join(", ");
+    match names.len().saturating_sub(SCOPE_LABEL_NAMES) {
+        0 => shown,
+        more => format!("{} +{} more", shown, more),
+    }
+}
+
 fn summarise(
     orchestrator: Orchestrator,
     control: &dyn SessionControl,
@@ -512,6 +559,7 @@ fn summarise(
     let scope_name = match &orchestrator.scope {
         Scope::Project { key } => projects.first().map(|p| p.name.clone()).unwrap_or_else(|| key.clone()),
         Scope::Group { name } => name.clone(),
+        Scope::Many { projects: keys, groups } => many_scope_label(&many_scope_names(keys, groups, &projects)),
     };
     let mut counts = WorkerCounts::default();
     for w in workers.iter().filter(|w| w.orchestrator_id.as_deref() == Some(orchestrator.id.as_str())) {
@@ -619,20 +667,37 @@ fn worker_mode(saved: crate::core::DefaultPermissionMode) -> PermissionMode {
     }
 }
 
-/// The MCP servers a new orchestrator for `scope` starts with: the scope
-/// project's selected servers. A group starts with none.
+/// The MCP servers a new orchestrator for `scope` starts with: the selected
+/// servers of its projects, in order, without repeats. A group adds none.
 #[tauri::command]
 pub async fn orchestrator_scope_mcp_servers(scope: Scope) -> Result<Vec<String>, String> {
     check_enabled()?;
-    let Scope::Project { key } = scope else { return Ok(Vec::new()) };
+    let keys = match scope {
+        Scope::Project { key } => vec![key],
+        Scope::Many { projects, .. } => projects,
+        Scope::Group { .. } => return Ok(Vec::new()),
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        let raw = crate::core::read_project(&key)?;
-        let project: crate::core::Project =
-            serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", key, e))?;
-        Ok(project.enabled_mcp_servers().into_iter().filter(|n| n != "automatic").collect())
+        let mut servers: Vec<String> = Vec::new();
+        for key in &keys {
+            for name in project_mcp_servers(key)? {
+                if !servers.contains(&name) {
+                    servers.push(name);
+                }
+            }
+        }
+        Ok(servers)
     })
     .await
     .map_err(|e| format!("could not read the project's MCP servers: {}", e))?
+}
+
+/// The MCP servers `key` has selected, without the Automatic server itself.
+fn project_mcp_servers(key: &str) -> Result<Vec<String>, String> {
+    let raw = crate::core::read_project(key)?;
+    let project: crate::core::Project =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", key, e))?;
+    Ok(project.enabled_mcp_servers().into_iter().filter(|n| n != "automatic").collect())
 }
 
 /// The projects in `scope`, for the per-project check commands in the form.
@@ -1007,5 +1072,31 @@ mod tests {
         assert!(err.contains("no longer exists"), "{}", err);
         assert!(!gone.parent().unwrap().exists());
         std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_many_scope_names_its_projects_by_their_names_then_its_groups() {
+        let resolved = vec![ScopeProject { key: "k-app".into(), name: "App".into() }];
+        let keys = vec!["k-app".to_string(), "k-gone".to_string()];
+        let groups = vec!["Team".to_string()];
+        assert_eq!(many_scope_names(&keys, &groups, &resolved), vec!["App", "k-gone", "Team"]);
+    }
+
+    #[test]
+    fn a_many_scope_label_lists_two_names_and_counts_the_rest() {
+        let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        assert_eq!(many_scope_label(&names(&[])), "");
+        assert_eq!(many_scope_label(&names(&["App"])), "App");
+        assert_eq!(many_scope_label(&names(&["App", "Team"])), "App, Team");
+        assert_eq!(many_scope_label(&names(&["App", "Team", "Ops"])), "App, Team +1 more");
+        assert_eq!(many_scope_label(&names(&["A", "B", "C", "D", "E"])), "A, B +3 more");
+    }
+
+    #[test]
+    fn a_project_reached_twice_in_a_scope_is_listed_once() {
+        let mut projects = vec![ScopeProject { key: "k".into(), name: "App".into() }];
+        push_project(&mut projects, ScopeProject { key: "k".into(), name: "App".into() });
+        push_project(&mut projects, ScopeProject { key: "j".into(), name: "Ops".into() });
+        assert_eq!(projects.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), vec!["k", "j"]);
     }
 }
