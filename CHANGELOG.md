@@ -4,9 +4,50 @@ All notable changes to Automatic are documented here.
 
 ## [Unreleased]
 
+## [1.52.0] - 2026-12-15
+
+### Added
+
+- Orchestrators are agents that run other agent sessions for you. They work across projects and groups, start workers, review their work, run your check command and merge it. They ask you in one place before acting where their policy requires it. Turn on Enable orchestrators in Settings > Workspace. It is off by default.
+- A Pull Requests page lists your GitHub pull requests with checks, reviews and diffs. You can review, merge, or start an agent review in a new worktree. Turn it on under Integrations.
+- A terminal panel opens at the bottom of every screen from the top bar or Ctrl+`. In a session, a message that starts with `!` runs as a command, and shell blocks in replies have a Run button.
+- A Changes panel lists the files a session changed, with a diff for each. It tells them apart from files that were uncommitted before the session started.
+- The Skills list runs library skills as well as project skills.
+- Type `/compact` or press Compact now to compact a session.
+- Rename a session from its right-click menu, or double-click its title.
+- Resume a session whose worktree was removed. Automatic makes the worktree again.
+- Sessions retry a turn that fails on a connection error, rate limit or server error.
+- Sessions whose work is merged or finished show as Complete. You can also mark them by hand and archive finished ones automatically.
+- A session list row says Waiting on background task while a command runs after a turn.
+- The subagent panel shows each subagent's model, token count and tool uses.
+- You can send attached files or images with no message text.
+- Project cards show session status and have a Sessions button.
+- Worktrees made while Automatic is closed get the project's agent config when Claude Code starts in them.
+
+### Changed
+
+- Projects and Workspace are one section. Each project, group and the front page switches between Sessions and Settings.
+- Archiving a session now removes its worktree when it has no changes. Turn this off in Settings.
+- Usage moved into the Context Rail, and you can pin it to the sidebar. Rail chips hide their labels unless you turn on Show labels.
+- The session details sidebar can be resized.
+- On macOS, session alerts use macOS notifications, and Automatic tells you when they are blocked.
+- The Projects page opens faster when you have many projects.
+- Dependencies are updated, including Vite, reqwest, the encryption crates and the credential store.
+
 ### Fixed
 
-- Markdown in agent sessions, skills and other previews now renders code blocks and lists nested inside list items. Words with underscores, such as `MY_ENV_VAR`, keep their underscores. Code inside bold text shows as code, and placeholders such as `<path>` show as text. Images show as links and are never loaded.
+- Markdown in agent sessions, skills and other previews now renders links, and code blocks and lists nested inside list items. Words with underscores, such as `MY_ENV_VAR`, keep their underscores. Code inside bold text shows as code, and placeholders such as `<path>` show as text. Images show as links and are never loaded.
+- New session worktrees no longer ask for trust only because they lack the main checkout's allowed tools.
+- A short first message worded as a rule is now treated as a request.
+- A session no longer hangs while checking the agent CLI's version or sign-in.
+- The chat stays put when you scroll up, even near the bottom.
+- Codex shows skill descriptions to the model again.
+- Junie MCP servers keep their timeout settings.
+- One changed rule no longer marks every row on the Rules page as out of date.
+- Cline projects no longer report a drift error caused by an old `.clinerules` snapshot.
+- Syncing a worktree no longer leaves untracked `.gitignore` or `.worktreeinclude` files behind.
+- Stopping timed-out sessions and checks works on systems without a `kill` program, such as NixOS.
+- Dropdown menus near the left edge are no longer cut off.
 
 ## [1.51.0] - 2026-12-12
 
