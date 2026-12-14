@@ -144,6 +144,12 @@ impl WorkState {
     pub fn checks_passed(&self, head: &str) -> bool {
         self.checks.as_ref().is_some_and(|c| c.passed && c.head == head)
     }
+
+    /// Checks do not hold `head` back: they passed on it, or none are
+    /// required because the user set no check command for the project.
+    pub fn checks_clear(&self, head: &str, checks_required: bool) -> bool {
+        !checks_required || self.checks_passed(head)
+    }
 }
 
 /// Where a worker's branch stands in git.
@@ -166,10 +172,11 @@ pub enum Readiness {
 ///   commit after a merge reopens the work.
 /// - Nothing committed to merge: waiting, or ended when not running.
 /// - Ready, but its head conflicts with the target: back with the author.
-/// - Ready, approved and checked on this head: merge queue.
+/// - Ready, approved and checked on this head: merge queue. With
+///   `checks_required` false (no check command), approval is enough.
 /// - Ready, with changes requested on this head: back with the author.
 /// - Ready otherwise: review.
-pub fn stage_for(activity: Option<SessionActivity>, readiness: &Readiness, state: &WorkState) -> Stage {
+pub fn stage_for(activity: Option<SessionActivity>, readiness: &Readiness, state: &WorkState, checks_required: bool) -> Stage {
     match activity {
         Some(SessionActivity::Working) => return Stage::Working,
         Some(SessionActivity::Question | SessionActivity::NeedsApproval) => return Stage::Question,
@@ -187,7 +194,7 @@ pub fn stage_for(activity: Option<SessionActivity>, readiness: &Readiness, state
     if state.conflict.as_ref().is_some_and(|c| &c.head == head) {
         return Stage::Waiting;
     }
-    if state.approved(head) && state.checks_passed(head) {
+    if state.approved(head) && state.checks_clear(head, checks_required) {
         return Stage::MergeQueue;
     }
     if state.review.as_ref().is_some_and(|r| r.verdict == Verdict::ChangesRequested && &r.head == head) {
@@ -334,34 +341,48 @@ mod tests {
         use SessionActivity::*;
         let waiting = Some(Waiting);
         let mut state = WorkState::default();
-        assert_eq!(stage_for(Some(Working), &Readiness::NotReady, &state), Stage::Working);
-        assert_eq!(stage_for(Some(Question), &ready("h1"), &state), Stage::Question);
-        assert_eq!(stage_for(waiting, &Readiness::NotReady, &state), Stage::Waiting);
-        assert_eq!(stage_for(None, &Readiness::NotReady, &state), Stage::Ended, "ended with nothing to merge");
-        assert_eq!(stage_for(waiting, &ready("h1"), &state), Stage::Review, "a turn ended with the branch ready");
-        assert_eq!(stage_for(None, &ready("h1"), &state), Stage::Review, "an ended session's work still needs review");
+        assert_eq!(stage_for(Some(Working), &Readiness::NotReady, &state, true), Stage::Working);
+        assert_eq!(stage_for(Some(Question), &ready("h1"), &state, true), Stage::Question);
+        assert_eq!(stage_for(waiting, &Readiness::NotReady, &state, true), Stage::Waiting);
+        assert_eq!(stage_for(None, &Readiness::NotReady, &state, true), Stage::Ended, "ended with nothing to merge");
+        assert_eq!(stage_for(waiting, &ready("h1"), &state, true), Stage::Review, "a turn ended with the branch ready");
+        assert_eq!(stage_for(None, &ready("h1"), &state, true), Stage::Review, "an ended session's work still needs review");
 
         state.review = review(Verdict::Approved, "h1");
-        assert_eq!(stage_for(waiting, &ready("h1"), &state), Stage::Review, "checks have not passed yet");
+        assert_eq!(stage_for(waiting, &ready("h1"), &state, true), Stage::Review, "checks have not passed yet");
         state.checks = checks(true, "h1");
-        assert_eq!(stage_for(waiting, &ready("h1"), &state), Stage::MergeQueue);
-        assert_eq!(stage_for(waiting, &ready("h2"), &state), Stage::Review, "a new commit needs a new review");
+        assert_eq!(stage_for(waiting, &ready("h1"), &state, true), Stage::MergeQueue);
+        assert_eq!(stage_for(waiting, &ready("h2"), &state, true), Stage::Review, "a new commit needs a new review");
 
         state.checks = checks(false, "h1");
-        assert_eq!(stage_for(waiting, &ready("h1"), &state), Stage::Review, "failing checks keep it out of the queue");
+        assert_eq!(stage_for(waiting, &ready("h1"), &state, true), Stage::Review, "failing checks keep it out of the queue");
 
         state.review = review(Verdict::ChangesRequested, "h1");
-        assert_eq!(stage_for(waiting, &ready("h1"), &state), Stage::Waiting, "back with the author");
+        assert_eq!(stage_for(waiting, &ready("h1"), &state, true), Stage::Waiting, "back with the author");
 
         state.conflict = Some(Conflict { head: "h1".into(), target: "main".into(), files: vec![], at: "t".into() });
         state.review = review(Verdict::Approved, "h1");
         state.checks = checks(true, "h1");
-        assert_eq!(stage_for(waiting, &ready("h1"), &state), Stage::Waiting, "a conflict goes back to the author");
+        assert_eq!(stage_for(waiting, &ready("h1"), &state, true), Stage::Waiting, "a conflict goes back to the author");
 
         state.merged = Some(Merged { into: "main".into(), commit: "m".into(), head: "h1".into(), at: "t".into() });
-        assert_eq!(stage_for(waiting, &ready("h1"), &state), Stage::Done);
-        assert_eq!(stage_for(waiting, &ready("h3"), &state), Stage::Review, "a commit after the merge reopens the work");
-        assert_eq!(stage_for(None, &Readiness::Merged, &WorkState::default()), Stage::Done);
+        assert_eq!(stage_for(waiting, &ready("h1"), &state, true), Stage::Done);
+        assert_eq!(stage_for(waiting, &ready("h3"), &state, true), Stage::Review, "a commit after the merge reopens the work");
+        assert_eq!(stage_for(None, &Readiness::Merged, &WorkState::default(), true), Stage::Done);
+    }
+
+    #[test]
+    fn approved_work_skips_checks_when_none_are_required() {
+        let waiting = Some(SessionActivity::Waiting);
+        let mut state = WorkState::default();
+        assert_eq!(stage_for(waiting, &ready("h1"), &state, false), Stage::Review, "still needs a review");
+        state.review = review(Verdict::Approved, "h1");
+        assert_eq!(stage_for(waiting, &ready("h1"), &state, false), Stage::MergeQueue, "no check command");
+        assert_eq!(stage_for(waiting, &ready("h1"), &state, true), Stage::Review, "a check command needs a run");
+        state.checks = checks(false, "h1");
+        assert_eq!(stage_for(waiting, &ready("h1"), &state, true), Stage::Review, "failing checks hold it back");
+        assert!(state.checks_clear("h1", false));
+        assert!(!state.checks_clear("h1", true));
     }
 
     #[test]

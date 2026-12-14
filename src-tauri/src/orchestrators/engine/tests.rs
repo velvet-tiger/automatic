@@ -317,6 +317,28 @@ fn a_worker_on_the_target_or_with_nothing_committed_is_never_merged() {
 }
 
 #[test]
+fn checks_hold_a_merge_back_only_when_the_project_has_a_check_command() {
+    if git_missing() {
+        return;
+    }
+    let (f, engine, _tmp, main, _wt) = queue_with_repo();
+    engine.work.update(AUTHOR, |s| s.checks = None).unwrap();
+    let o = f.records.load(ORCH).unwrap();
+    let (result, _) = engine.merge(&o, &the_worker(&f, AUTHOR));
+    assert!(matches!(result, Err(Refused::Policy(r)) if r.rule == "merge.when.checks"), "a check command needs a passing run");
+
+    let mut o = f.records.load(ORCH).unwrap();
+    o.check_commands.clear();
+    f.records.save(&o).unwrap();
+    let mut outcome = Outcome::default();
+    engine.refresh(AUTHOR, &mut outcome).unwrap();
+    assert_eq!(engine.work.read(AUTHOR).unwrap().stage, Some(Stage::MergeQueue), "approved work with no check command is queued");
+    let (result, _) = engine.merge(&o, &the_worker(&f, AUTHOR));
+    assert_eq!(result.unwrap(), "Merged work into main.");
+    assert!(git(&main, &["log", "--oneline", "-1"]).contains("Merge work"));
+}
+
+#[test]
 fn a_dirty_main_checkout_or_a_missing_approval_is_refused() {
     if git_missing() {
         return;

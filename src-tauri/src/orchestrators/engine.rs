@@ -206,6 +206,20 @@ impl Engine {
         worker.orchestrator_id.as_deref().and_then(|id| self.records.load(id).ok())
     }
 
+    /// Whether `worker`'s work needs passing checks before it can merge.
+    /// The user leaves a project's check command empty to skip checks, so
+    /// checks apply only when `caller` (if any) or the author set one. An
+    /// author that no longer exists counts as having set one: its settings
+    /// are unknown, so the stricter rule holds.
+    fn checks_required(&self, caller: Option<&Orchestrator>, worker: &WorkerInfo) -> bool {
+        let sets_one = |o: &Orchestrator| o.check_commands.contains_key(&worker.project);
+        let by_author = match worker.orchestrator_id {
+            Some(_) => self.author_of(worker).as_ref().is_none_or(sets_one),
+            None => false,
+        };
+        by_author || caller.is_some_and(sets_one)
+    }
+
     /// Who owns `worker`, for orchestrator `caller`.
     pub fn owner(&self, caller: &str, worker: &WorkerInfo) -> Owner {
         let hand_off = self.author_of(worker).map(|o| o.policy.hand_off_to).unwrap_or_default();
@@ -292,7 +306,7 @@ impl Engine {
                     }
                     (Some(_), _) => self.control.work_place(session_id)?.readiness,
                 };
-                stage_for(activity, &readiness, s)
+                stage_for(activity, &readiness, s, self.checks_required(None, &worker))
             };
             let changed = s.stage != Some(stage) && worker.reviews.is_none();
             s.stage = Some(stage);
@@ -530,7 +544,7 @@ impl Engine {
             .check_commands
             .get(&worker.project)
             .cloned()
-            .ok_or_else(|| "No check command is set for this project. Ask the user to set one in the orchestrator's settings.".into())
+            .ok_or_else(|| "No check command is set for this project, so checks are skipped. Approved work can merge without them.".into())
     }
 
     /// Run `orchestrator`'s check command for `worker`'s project in its
@@ -638,7 +652,7 @@ impl Engine {
         let head = main.branch_head(&branch).map_err(other)?;
         let state = self.work.read(&worker.id).map_err(other)?;
         facts.approved = state.approved(&head);
-        facts.checks_passed = state.checks_passed(&head);
+        facts.checks_passed = state.checks_clear(&head, self.checks_required(Some(caller), worker));
         Ok(MergePlan { main, place, branch, target, head, facts })
     }
 
