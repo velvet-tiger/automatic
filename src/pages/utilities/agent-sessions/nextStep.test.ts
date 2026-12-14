@@ -221,6 +221,14 @@ describe("nextStepSummary", () => {
     expect(line({ ...onMain, sessionCommits: null })).toBe("Nothing to commit · 50a2b9ea on main");
   });
 
+  it("says an older session's work on main is done, with no record of earlier files", () => {
+    // The backend sends sessionCommits from the start commit alone, and an
+    // empty beforeSessionFiles when the session has no record of them.
+    const older = { state: "clean", inWorktree: false, folder: SESSION, branch: "main", sessionCommits: 2 } as const;
+    expect(line({ ...older, beforeSessionFiles: [] })).toBe("Done · 2 commits in main");
+    expect(nextStepActions(step({ ...older, beforeSessionFiles: [] }))?.quiet).toBe(true);
+  });
+
   it("keeps the other states' lines, with the worktree relative to the session", () => {
     expect(line({ state: "merged" })).toBe("Merged into main · 50a2b9ea on fix/scroll · worktree .claude/worktrees/scroll");
     expect(line({ state: "untouched" })).toBe("This worktree has not changed and can be deleted at any time.");

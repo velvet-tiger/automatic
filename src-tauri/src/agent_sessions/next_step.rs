@@ -804,6 +804,28 @@ mod tests {
         assert_eq!((step.uncommitted_files, step.session_commits), (0, None));
     }
 
+    /// A session saved before the uncommitted-file record existed still
+    /// counts its commits, so committed work on main shows as done.
+    #[test]
+    fn an_older_session_without_the_file_record_still_counts_its_commits() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let (_tmp, root) = repo();
+        let p = project(&root);
+        let mut saved = record(&root, Some(Vec::new()));
+        saved.head_at_start = Some(head(&root));
+        assert_eq!(saved.dirty_at_start, None);
+        std::fs::write(root.join("b.txt"), "b").unwrap();
+        git(&root, &["add", "b.txt"]);
+        git(&root, &["commit", "-q", "-m", "b"]);
+
+        let step = next_step_for(&saved, &p).unwrap();
+        assert_eq!((step.state, step.branch.as_deref()), (NextStepState::Clean, Some("main")));
+        assert_eq!(step.session_commits, Some(1));
+        assert!(step.before_session_files.is_empty());
+    }
+
     #[test]
     fn session_commits_count_only_from_a_start_still_in_history() {
         if !crate::core::git_guard::git_available() {
