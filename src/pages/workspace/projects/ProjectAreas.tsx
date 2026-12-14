@@ -13,7 +13,7 @@ import AreaSwitcher from "./AreaSwitcher";
 import { ProjectEditor } from "./editor/ProjectEditor";
 
 /** The editor props ProjectAreas passes through. It sets the switcher and the Sessions link itself. */
-type EditorProps = Omit<ComponentProps<typeof ProjectEditor>, "topBarAccessory" | "onShowAgentSessions">;
+type EditorProps = Omit<ComponentProps<typeof ProjectEditor>, "topBarAccessory" | "areaContent" | "serversAreaShown" | "onShowAgentSessions">;
 
 interface ProjectAreasProps {
   /** The open project's local_key, or null in the new project wizard, which has no areas. */
@@ -128,6 +128,7 @@ export default function ProjectAreas({
         {...editorProps}
         topBarAccessory={switcher}
         areaContent={sessionsArea ?? serversArea}
+        serversAreaShown={serversArea !== undefined}
         onShowAgentSessions={agentsEnabled === true ? () => onOpenArea("sessions") : undefined}
       />
     </div>

@@ -10,8 +10,8 @@ import type { SessionSummary } from "../../../lib/agentSessions";
 // The editor and the session pane have their own tests. Here the editor keeps its top bar
 // and swaps its body for `areaContent`, as the real one does.
 vi.mock("./editor/ProjectEditor", () => ({
-  ProjectEditor: ({ topBarAccessory, areaContent }: { topBarAccessory?: ReactNode; areaContent?: ReactNode }) => (
-    <div>
+  ProjectEditor: ({ topBarAccessory, areaContent, serversAreaShown }: { topBarAccessory?: ReactNode; areaContent?: ReactNode; serversAreaShown?: boolean }) => (
+    <div data-servers-area-shown={String(serversAreaShown === true)} data-testid="editor">
       <div data-testid="editor-top-bar">
         {topBarAccessory}
         <button type="button">Rebuild</button>
@@ -207,6 +207,8 @@ describe("ProjectAreas", () => {
     renderAreas({ area: "servers" });
     expect(screen.getByTestId("servers-pane")).toHaveTextContent("key-a /a");
     expect(screen.getByTestId("settings-area")).not.toBeVisible();
+    // The editor's own Servers tool tab leaves its panel out meanwhile.
+    expect(screen.getByTestId("editor")).toHaveAttribute("data-servers-area-shown", "true");
     const switcher = screen.getByRole("group", { name: "Project area" });
     expect(within(switcher).getByRole("button", { name: "Servers" })).toHaveAttribute("aria-pressed", "true");
   });
@@ -223,6 +225,7 @@ describe("ProjectAreas", () => {
     const onOpenArea = renderAreas({ area: "servers" });
     expect(screen.getByTestId("settings-area")).toBeVisible();
     expect(screen.queryByTestId("servers-pane")).toBeNull();
+    expect(screen.getByTestId("editor")).toHaveAttribute("data-servers-area-shown", "false");
     const switcher = screen.getByRole("group", { name: "Project area" });
     expect(within(switcher).queryByRole("button", { name: "Servers" })).toBeNull();
     expect(within(switcher).getByRole("button", { name: "Settings" })).toHaveAttribute("aria-pressed", "true");
