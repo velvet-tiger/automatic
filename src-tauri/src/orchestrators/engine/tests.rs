@@ -177,6 +177,22 @@ fn every_ledger_write_by_the_engine_tells_the_open_view() {
 }
 
 #[test]
+fn a_stage_move_tells_the_workers_orchestrator_once_even_when_its_ledger_lost_the_work() {
+    let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+    f.control.workers.lock().unwrap().push(my_worker(AUTHOR, "p"));
+    f.control.places.lock().unwrap().insert(AUTHOR.into(), fake_place(Readiness::Ready { head: "h1".into() }));
+    let (engine, heard) = engine_heard(&f);
+    let mut outcome = Outcome::default();
+    engine.refresh(AUTHOR, &mut outcome).unwrap();
+    assert_eq!(outcome.moves.len(), 1, "the work moved to review");
+    assert!(f.ledgers.read(ORCH).unwrap().work.is_empty(), "no ledger tracks it");
+    assert_eq!(*heard.lock().unwrap(), vec![ORCH.to_string()]);
+    heard.lock().unwrap().clear();
+    engine.refresh(AUTHOR, &mut Outcome::default()).unwrap();
+    assert!(heard.lock().unwrap().is_empty(), "no move, nothing to hear");
+}
+
+#[test]
 fn refresh_works_the_stage_out_from_the_state_under_the_lock() {
     let (_f, engine) = review_fixture();
     // A state written between reads is the one refresh uses.

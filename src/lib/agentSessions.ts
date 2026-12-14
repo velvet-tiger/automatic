@@ -610,6 +610,12 @@ export interface SessionSummary {
   orchestratorId?: string | null;
   /** The orchestrator's reference for the work, such as a task id. */
   externalRef?: string | null;
+  /** For a review worker: the id of the session whose work it reviews. */
+  reviews?: string | null;
+  /** For an orchestrator's worker: its work stage when it waits for a
+   * review or a merge, or was merged. Null or missing otherwise, and while
+   * the orchestrator service is not running. */
+  workStage?: SessionWorkStage | null;
   /** The git work state the last Next Step check found. Null or missing until a check has run. */
   workState?: NextStepState | null;
   /** The user's complete mark: true, or false for not complete. Null or missing follows the work state. */
@@ -618,6 +624,29 @@ export interface SessionSummary {
 
 /** What a running session is doing. Mirrors `SessionActivity` in `activity.rs`. */
 export type SessionActivity = "question" | "needsApproval" | "working" | "waiting";
+
+/**
+ * The work stages the session list shows for an orchestrator's worker. The
+ * matching `WorkStatus` values in `orchestrators/work_list.rs`.
+ */
+export type SessionWorkStage = "review" | "mergeQueue" | "done";
+
+/** The badge each work stage shows on a session row. */
+export const WORK_STAGE_LABELS: Record<SessionWorkStage, string> = {
+  review: "In review",
+  mergeQueue: "Ready to merge",
+  done: "Merged",
+};
+
+/**
+ * Whether a session's work waits on review or a merge, not on the user. Its
+ * orchestrator moves it on, so `sessionState` counts it as working.
+ * `waits_on_orchestrator` in `orchestrators/work_list.rs` is the same rule,
+ * for the pinned orchestrators' worker counts.
+ */
+export function isStagedWork(session: SessionSummary): boolean {
+  return session.workStage === "review" || session.workStage === "mergeQueue";
+}
 
 /** The session list, grouped by what each session needs from the user. */
 export interface SessionGroups {
@@ -638,11 +667,16 @@ export interface SessionGroups {
 /** What a running session is doing. The session list and the project column both rank by it. */
 export type SessionState = "needsYou" | "waiting" | "working";
 
-/** The state of a running session, or null when the session has ended. */
+/**
+ * The state of a running session, or null when the session has ended. Work
+ * that waits on review or a merge (see `isStagedWork`) is working: its
+ * orchestrator moves it on, not the user. Every dot, count and grouping
+ * reads the state from here, so they agree.
+ */
 export function sessionState(session: SessionSummary): SessionState | null {
   if (!session.running) return null;
   if (session.activity === "question" || session.activity === "needsApproval") return "needsYou";
-  if (session.activity === "working") return "working";
+  if (session.activity === "working" || isStagedWork(session)) return "working";
   return "waiting";
 }
 
@@ -666,8 +700,8 @@ export function isCompleteSession(session: SessionSummary): boolean {
 }
 
 /**
- * Sort sessions into groups. A held session goes to On hold whatever it is
- * doing, because the user put it there. A session that is not running and
+ * Sort sessions into groups by `sessionState`. A held session goes to On
+ * hold whatever it is doing, because the user put it there. A session that is not running and
  * is complete goes to Complete, and the rest that are not running go to
  * Earlier. Each group keeps the order it was given.
  */
@@ -767,12 +801,16 @@ export const SESSION_GROUPS: readonly { key: keyof SessionGroups; title: string 
 ];
 
 /** How the All projects session list groups its sessions. */
-export type SessionGrouping = "status" | "project";
+export type SessionGrouping = "status" | "project" | "orchestrator";
 
-/** The groupings the session list offers, in menu order, with their labels. */
+/**
+ * The groupings the session list offers, in menu order, with their labels.
+ * The list offers Orchestrator only while orchestrators are on.
+ */
 export const SESSION_GROUPINGS: readonly { value: SessionGrouping; label: string }[] = [
   { value: "status", label: "Status" },
   { value: "project", label: "Project" },
+  { value: "orchestrator", label: "Orchestrator" },
 ];
 
 const DEFAULT_GROUPING: SessionGrouping = "status";
@@ -837,6 +875,104 @@ export function groupSessionsByProject(
   }));
   const rank = (state: SessionState | null) => (state === null ? URGENCY_ORDER.length : URGENCY_ORDER.indexOf(state));
   return groups.sort((a, b) => rank(a.state) - rank(b.state) || a.name.localeCompare(b.name));
+}
+
+/**
+ * One group in the list grouped by orchestrator: one orchestrator's
+ * sessions, the sessions of orchestrators that no longer exist, or the
+ * sessions the user started.
+ */
+export type OrchestratorSessionGroup =
+  | { kind: "orchestrator"; orchestratorId: string; name: string; sessions: SessionSummary[] }
+  | { kind: "removed"; sessions: SessionSummary[] }
+  | { kind: "user"; sessions: SessionSummary[] };
+
+/**
+ * Sort sessions into one group per orchestrator, in the order each first
+ * appears, named by `orchestratorName`. The sessions of every orchestrator
+ * it does not know, such as a deleted one, share one group after those.
+ * The sessions the user started come last. Each group keeps the order the
+ * sessions were given. Groups with no sessions are left out.
+ */
+export function groupSessionsByOrchestrator(
+  sessions: SessionSummary[],
+  orchestratorName: (id: string) => string | null,
+): OrchestratorSessionGroup[] {
+  const known = new Map<string, { name: string; sessions: SessionSummary[] }>();
+  const removed: SessionSummary[] = [];
+  const own: SessionSummary[] = [];
+  for (const session of sessions) {
+    const id = session.orchestratorId ?? null;
+    if (id === null) {
+      own.push(session);
+      continue;
+    }
+    const group = known.get(id);
+    if (group) {
+      group.sessions.push(session);
+      continue;
+    }
+    const name = orchestratorName(id);
+    if (name === null) removed.push(session);
+    else known.set(id, { name, sessions: [session] });
+  }
+  const groups: OrchestratorSessionGroup[] = [...known].map(([orchestratorId, g]) => ({
+    kind: "orchestrator",
+    orchestratorId,
+    name: g.name,
+    sessions: g.sessions,
+  }));
+  if (removed.length > 0) groups.push({ kind: "removed", sessions: removed });
+  if (own.length > 0) groups.push({ kind: "user", sessions: own });
+  return groups;
+}
+
+/** A session listed in the session list, with the review sessions nested under it. */
+export interface LinkedSession {
+  session: SessionSummary;
+  /** Sessions that review this session's work, in the order they were given. */
+  reviewers: SessionSummary[];
+}
+
+/**
+ * Nest each review session under the session whose work it reviews, when
+ * that session is in `sessions`. A nested reviewer is not listed on its own,
+ * so it goes wherever its author goes, whatever its own status. A reviewer
+ * whose author is not in `sessions`, such as an archived or filtered-out
+ * author, stays a top-level session.
+ */
+export function nestReviewers(sessions: readonly SessionSummary[]): {
+  /** The sessions to list, without the nested reviewers. */
+  top: SessionSummary[];
+  /** The reviewers nested under each listed author, by the author's id. */
+  reviewersOf: Map<string, SessionSummary[]>;
+} {
+  const ids = new Set(sessions.map((s) => s.id));
+  const reviewersOf = new Map<string, SessionSummary[]>();
+  const top: SessionSummary[] = [];
+  for (const session of sessions) {
+    const author = session.reviews;
+    if (typeof author !== "string" || author === session.id || !ids.has(author)) {
+      top.push(session);
+      continue;
+    }
+    const list = reviewersOf.get(author);
+    if (list) list.push(session);
+    else reviewersOf.set(author, [session]);
+  }
+  return { top, reviewersOf };
+}
+
+/**
+ * The ids of the sessions linked to `session` in the list: the author of the
+ * work and every session that reviews it, `session` included. Hovering a row
+ * highlights these.
+ */
+export function linkedSessionIds(session: SessionSummary, sessions: readonly SessionSummary[]): Set<string> {
+  const author = session.reviews ?? session.id;
+  const linked = new Set([author, session.id]);
+  for (const s of sessions) if (s.reviews === author) linked.add(s.id);
+  return linked;
 }
 
 /**

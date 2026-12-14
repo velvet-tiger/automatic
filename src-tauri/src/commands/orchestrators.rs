@@ -121,6 +121,59 @@ fn record_project_key(ident: &str) -> String {
     }
 }
 
+/// The saved record of new worker `id`, started as `start` asks, in the
+/// folder from [`AppControl::worker_folder`], at `now`.
+fn worker_record(id: &str, start: &WorkerStart, (folder, branch, at_start): WorkerFolder, now: &str) -> SessionRecord {
+    let mut record = SessionRecord::new(id, start.agent, &start.project, &folder.to_string_lossy(), &start.choice, start.mode, now);
+    record.worktree_branch = branch;
+    record.worktrees_at_start = at_start;
+    record.orchestrator_id = Some(start.orchestrator_id.clone());
+    record.external_ref = start.external_ref.clone();
+    record.reviews = start.reviews.clone();
+    record.title = Some(start.title.clone());
+    record
+}
+
+/// The workers in saved session `records`, with what each running one
+/// is doing from `live`, keyed by session id. Orchestrator runs are left
+/// out: they are not workers. Resolves each project's key once.
+pub(crate) fn workers_from(
+    records: impl IntoIterator<Item = SessionRecord>,
+    live: &std::collections::HashMap<String, crate::agent_sessions::registry::LiveActivity>,
+) -> Vec<WorkerInfo> {
+    let mut keys: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    records
+        .into_iter()
+        .filter(|r| r.orchestrator_run.is_none())
+        .map(|r| {
+            let project = keys.entry(r.project.clone()).or_insert_with(|| record_project_key(&r.project)).clone();
+            let live = live.get(&r.id);
+            let activity = live.map(|a| a.state);
+            WorkerInfo {
+                running: activity.is_some(),
+                activity,
+                background_tasks: live.map_or(0, |a| a.background_tasks),
+                project,
+                title: r.title,
+                agent: r.agent,
+                on_hold: r.on_hold,
+                archived: r.archived,
+                orchestrator_id: r.orchestrator_id,
+                external_ref: r.external_ref,
+                branch: r.worktree_branch,
+                updated_at: r.updated_at,
+                active_since: live.map(|a| a.since.clone()),
+                permission_mode: r.permission_mode,
+                reviews: r.reviews,
+                held_by: r.held_by,
+                hold_reason: r.hold_reason,
+                held_with: r.held_with,
+                id: r.id,
+            }
+        })
+        .collect()
+}
+
 fn transcripts() -> Result<TranscriptStore, String> {
     TranscriptStore::default_location()
 }
@@ -224,38 +277,7 @@ impl SessionControl for AppControl {
 
     fn workers(&self) -> Result<Vec<WorkerInfo>, String> {
         let live = self.sessions().activities();
-        let records = transcripts()?.list_records()?;
-        let mut keys: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        Ok(records
-            .into_iter()
-            .filter(|r| r.orchestrator_run.is_none())
-            .map(|r| {
-                let project = keys.entry(r.project.clone()).or_insert_with(|| record_project_key(&r.project)).clone();
-                let live = live.get(&r.id);
-                let activity = live.map(|a| a.state);
-                WorkerInfo {
-                    running: activity.is_some(),
-                    activity,
-                    background_tasks: live.map_or(0, |a| a.background_tasks),
-                    project,
-                    title: r.title,
-                    agent: r.agent,
-                    on_hold: r.on_hold,
-                    archived: r.archived,
-                    orchestrator_id: r.orchestrator_id,
-                    external_ref: r.external_ref,
-                    branch: r.worktree_branch,
-                    updated_at: r.updated_at,
-                    active_since: live.map(|a| a.since.clone()),
-                    permission_mode: r.permission_mode,
-                    reviews: r.reviews,
-                    held_by: r.held_by,
-                    hold_reason: r.hold_reason,
-                    held_with: r.held_with,
-                    id: r.id,
-                }
-            })
-            .collect())
+        Ok(workers_from(transcripts()?.list_records()?, &live))
     }
 
     fn transcript(&self, session_id: &str) -> Result<Vec<SessionEvent>, String> {
@@ -283,20 +305,7 @@ impl SessionControl for AppControl {
                 .await
                 .map_err(|e| format!("could not prepare the session folder: {}", e))??;
             let id = uuid::Uuid::new_v4().to_string();
-            let mut record = SessionRecord::new(
-                &id,
-                start.agent,
-                &start.project,
-                &folder.to_string_lossy(),
-                &start.choice,
-                start.mode,
-                &chrono::Utc::now().to_rfc3339(),
-            );
-            record.worktree_branch = branch;
-            record.worktrees_at_start = at_start;
-            record.orchestrator_id = Some(start.orchestrator_id.clone());
-            record.external_ref = start.external_ref.clone();
-            record.reviews = start.reviews.clone();
+            let record = worker_record(&id, &start, (folder, branch, at_start), &chrono::Utc::now().to_rfc3339());
             sessions_cmd::launch(&self.app, &self.sessions(), record, None, Vec::new()).await?;
             self.hub().notice(
                 &id,
@@ -575,10 +584,34 @@ fn many_scope_label(names: &[String]) -> String {
     }
 }
 
+/// How many of the `workers` orchestrator `id` started are doing what.
+/// Work that waits on review or a merge counts as working, by `stages`
+/// (see [`crate::orchestrators::work_list::waits_on_orchestrator`]).
+fn worker_counts(
+    id: &str,
+    workers: &[WorkerInfo],
+    stages: &std::collections::HashMap<String, crate::orchestrators::work_list::WorkStatus>,
+) -> WorkerCounts {
+    use crate::orchestrators::work_list::{status_of, waits_on_orchestrator, WorkStatus};
+    let mut counts = WorkerCounts::default();
+    for w in workers.iter().filter(|w| w.orchestrator_id.as_deref() == Some(id)) {
+        match status_of(w, None) {
+            WorkStatus::Idle if waits_on_orchestrator(stages.get(&w.id).copied()) => counts.working += 1,
+            WorkStatus::Working => counts.working += 1,
+            WorkStatus::Question | WorkStatus::Approval => counts.question += 1,
+            status if status.held() => counts.held += 1,
+            WorkStatus::Ended => {}
+            _ => counts.waiting += 1,
+        }
+    }
+    counts
+}
+
 fn summarise(
     orchestrator: Orchestrator,
     control: &dyn SessionControl,
     workers: &[WorkerInfo],
+    stages: &std::collections::HashMap<String, crate::orchestrators::work_list::WorkStatus>,
     runs: &[(SessionRecord, Option<crate::agent_sessions::registry::LiveActivity>)],
     ledger: &Ledger,
 ) -> OrchestratorSummary {
@@ -591,17 +624,7 @@ fn summarise(
         Scope::Group { name } => name.clone(),
         Scope::Many { projects: keys, groups } => many_scope_label(&many_scope_names(keys, groups, &projects)),
     };
-    let mut counts = WorkerCounts::default();
-    for w in workers.iter().filter(|w| w.orchestrator_id.as_deref() == Some(orchestrator.id.as_str())) {
-        use crate::orchestrators::work_list::{status_of, WorkStatus};
-        match status_of(w, None) {
-            WorkStatus::Working => counts.working += 1,
-            WorkStatus::Question | WorkStatus::Approval => counts.question += 1,
-            status if status.held() => counts.held += 1,
-            WorkStatus::Ended => {}
-            _ => counts.waiting += 1,
-        }
-    }
+    let counts = worker_counts(&orchestrator.id, workers, stages);
     let run = runs
         .iter()
         .find(|(r, live)| live.is_some() && r.orchestrator_run.as_deref() == Some(orchestrator.id.as_str()))
@@ -633,6 +656,7 @@ pub async fn orchestrator_list(app: AppHandle) -> Result<Vec<OrchestratorSummary
     tauri::async_runtime::spawn_blocking(move || {
         let control = running.control.as_ref();
         let workers = control.workers()?;
+        let stages = running.session_stages(&workers);
         let runs: Vec<_> = transcripts()?
             .list_records()?
             .into_iter()
@@ -651,7 +675,7 @@ pub async fn orchestrator_list(app: AppHandle) -> Result<Vec<OrchestratorSummary
                     eprintln!("[automatic] could not read the ledger of orchestrator {}: {}", o.id, e);
                     Ledger::default()
                 });
-                Ok(summarise(o, control, &workers, &runs, &ledger))
+                Ok(summarise(o, control, &workers, &stages, &runs, &ledger))
             })
             .collect()
     })
@@ -974,6 +998,46 @@ fn user_note_decision(key: &str, reason: &str, outcome: &str, at: &str) -> Decis
 mod tests {
     use super::*;
     use crate::agent_sessions::choice::ModelChoice;
+
+    #[test]
+    fn staged_work_counts_as_working_not_waiting() {
+        use crate::orchestrators::tools::tests::{my_worker, ORCH};
+        use crate::orchestrators::work_list::WorkStatus;
+        let workers = [my_worker("in-review", "p"), my_worker("queued", "p"), my_worker("merged", "p"), my_worker("idle", "p")];
+        let stages = std::collections::HashMap::from([
+            ("in-review".to_string(), WorkStatus::Review),
+            ("queued".to_string(), WorkStatus::MergeQueue),
+            ("merged".to_string(), WorkStatus::Done),
+        ]);
+        let counts = worker_counts(ORCH, &workers, &stages);
+        assert_eq!((counts.working, counts.waiting), (2, 2));
+    }
+
+    #[test]
+    fn a_worker_record_keeps_what_its_start_asked_for() {
+        let start = WorkerStart {
+            project: "p".into(),
+            prompt: "Fix it".into(),
+            agent: crate::agent_sessions::AgentKind::Codex,
+            choice: ModelChoice::default(),
+            mode: PermissionMode::AcceptEdits,
+            worktree: true,
+            folder_of: None,
+            orchestrator_id: "orch".into(),
+            orchestrator_name: "Dispatcher".into(),
+            external_ref: Some("VEL-1".into()),
+            reviews: Some("author".into()),
+            title: "Review: Fix the login".into(),
+        };
+        let folder = (PathBuf::from("/work/p-wt"), Some("work".into()), Some(vec!["other".into()]));
+        let record = worker_record("w1", &start, folder, "t0");
+        assert_eq!(record.title.as_deref(), Some("Review: Fix the login"));
+        assert_eq!((record.orchestrator_id.as_deref(), record.external_ref.as_deref()), (Some("orch"), Some("VEL-1")));
+        assert_eq!(record.reviews.as_deref(), Some("author"));
+        assert_eq!((record.folder.as_str(), record.worktree_branch.as_deref()), ("/work/p-wt", Some("work")));
+        assert_eq!(record.worktrees_at_start, Some(vec!["other".to_string()]));
+        assert_eq!((record.agent, record.permission_mode), (crate::agent_sessions::AgentKind::Codex, PermissionMode::AcceptEdits));
+    }
 
     #[test]
     fn run_and_worker_messages_carry_their_sender() {

@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Linked orchestrator sessions in the session list mockup</title>
+  <!--
+    Static design mockup for the session list (2026-12-15).
+    Problem: an orchestrator's author session and the session reviewing it
+    show as two unrelated rows, often in different status sections, titled
+    with their raw prompts.
+    Decisions it shows:
+    - B. Rows are named after the work: the ticket ref (externalRef) and the
+      work item title. A reviewer is titled "Review" and never stands alone.
+    - C. Orchestrated work shows its stage (In review, Ready to merge,
+      Merged) as a badge, and sits in Working instead of Waiting.
+      Waiting holds only sessions that need the user.
+    - A. A reviewer nests under its author (via the worker's `reviews`
+      field), whatever the reviewer's own status.
+    - D. Group by gains "Orchestrator": one heading per orchestrator over its
+      work, and "Started by you" for the rest.
+    - Hovering any row highlights the rows linked to it.
+    Not loaded by the app. Open it in a browser.
+  -->
+  <style>
+    :root {
+      --brand: #6366f1;
+      --bg-base: #232328;
+      --bg-sidebar: #18181b;
+      --bg-input: #2e2e34;
+      --text: #fafafa;
+      --muted: #a1a1aa;
+      --line: rgba(63,63,70,.5);
+      --warning: #f59e0b;
+      --success: #22c55e;
+      --danger: #ef4444;
+      --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: #0c0c0e; color: var(--text); font-family: var(--font); font-size: 13px; }
+    body { display: flex; flex-direction: column; padding: 24px; gap: 16px; }
+    .banner { padding: 12px 16px; border-radius: 10px; background: #151518; border: 1px solid #2a2a30; }
+    .banner h1 { margin: 0; font-size: 14px; font-weight: 600; }
+    .banner p { margin: 4px 0 0; font-size: 12px; color: var(--muted); max-width: 860px; }
+    .cols { display: flex; gap: 24px; align-items: flex-start; }
+    .col h3 { margin: 0 0 8px; font-size: 12px; color: var(--muted); font-weight: 500; }
+
+    .list { width: 320px; background: var(--bg-input); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+    .label { padding: 12px 10px 4px; font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+    .label.waiting { color: var(--success); }
+    .label.working { color: var(--brand); }
+    .orch { display: flex; gap: 8px; padding: 7px 10px; border-radius: 8px; }
+    .orch .ico { color: var(--brand); }
+    .orch .name { font-weight: 500; }
+    .orch .sub { font-size: 11.5px; color: var(--muted); }
+    .grouppick { padding: 8px 10px; color: var(--muted); font-size: 12px; display: flex; gap: 6px; }
+    .grouppick button { background: none; border: 0; color: var(--muted); font: inherit; cursor: pointer; padding: 0 4px; border-radius: 4px; }
+    .grouppick button.on { color: var(--text); background: var(--bg-sidebar); }
+
+    .row { padding: 6px 10px; border-radius: 8px; cursor: default; position: relative; }
+    .row:hover, .row.linked { background: rgba(99,102,241,.10); }
+    .row .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .row .ref { color: var(--muted); font-size: 11.5px; margin-right: 4px; }
+    .row .m { font-size: 11.5px; color: var(--muted); display: flex; align-items: center; gap: 6px; margin-top: 2px; flex-wrap: wrap; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+    .dot.w { background: var(--success); } .dot.r { background: var(--brand); }
+    .proj { padding: 1px 6px; border-radius: 4px; font-size: 11px; color: #f3d0d6; background: #4a2f36; }
+    .proj.b { color: #cfd8f5; background: #2f3a52; } .proj.g { color: #cdeed8; background: #2d4636; }
+    .stage { padding: 1px 6px; border-radius: 4px; font-size: 11px; color: #c4b5fd; background: rgba(139,92,246,.16); }
+
+    /* Nested reviewer */
+    .child { margin-left: 18px; padding-left: 14px; }
+    .child::before { content: ""; position: absolute; left: 2px; top: -4px; height: 18px; width: 9px;
+      border-left: 1px solid #52525b; border-bottom: 1px solid #52525b; border-bottom-left-radius: 6px; }
+    .child .t { font-size: 12.5px; color: #d4d4d8; }
+
+    .notes { max-width: 380px; font-size: 12px; color: var(--muted); line-height: 1.55; }
+    .notes b { color: var(--text); font-weight: 600; }
+    .notes ul { padding-left: 18px; margin: 6px 0; }
+  </style>
+</head>
+<body>
+  <div class="banner">
+    <h1>Linked orchestrator sessions</h1>
+    <p>Left: the list on main today. Right: the proposal. Switch Group by on the right list. Hover a row to highlight the rows linked to it.</p>
+  </div>
+
+  <div class="cols">
+    <div class="col">
+      <h3>Today (main)</h3>
+      <div class="list">
+        <div class="label">Orchestrators</div>
+        <div class="orch"><span class="ico">⧉</span><div><div class="name">Aikido checker</div><div class="sub">1 working</div></div></div>
+        <div class="grouppick">Group by <button class="on">Status</button></div>
+        <div class="label waiting">Waiting</div>
+        <div class="row"><div class="t">Goal: fix the open Aikido dependency issues on …</div><div class="m"><span class="dot w"></span>Claude Code · via Aikido checker <span class="proj">picard</span> · just now</div></div>
+        <div class="row"><div class="t">I need to be able to keep a small library of Capti…</div><div class="m"><span class="dot w"></span>Claude Code <span class="proj g">storybook</span> · just now</div></div>
+        <div class="label working">Working</div>
+        <div class="row"><div class="t">You are reviewing another session's work. You a…</div><div class="m"><span class="dot r"></span>Claude Code · via Aikido checker <span class="proj">picard</span></div></div>
+        <div class="row"><div class="t">Allow multiple projects and/or groups</div><div class="m"><span class="dot r"></span>Claude Code <span class="proj b">automatic-app</span></div></div>
+      </div>
+    </div>
+
+    <div class="col">
+      <h3>Proposed</h3>
+      <div class="list" id="proposed"></div>
+    </div>
+
+    <div class="notes">
+      <p><b>What changes</b></p>
+      <ul>
+        <li><b>Titles</b> come from the work item: ticket ref, then title. The reviewer is "Review", shown under its author.</li>
+        <li><b>Stage replaces Waiting</b> for orchestrated work. The author waits on its reviewer, not on you, so it moves from Waiting to Working and shows its stage as a badge.</li>
+        <li><b>Nesting</b> uses the worker's <code>reviews</code> link. The pair moves as one unit.</li>
+        <li><b>Group by Orchestrator</b> puts each orchestrator's work under its name. Your own sessions go under "Started by you". Rows under an orchestrator heading drop "via".</li>
+      </ul>
+      <p><b>Open questions</b></p>
+      <ul>
+                <li>Should a finished review stay nested (collapsed, with its verdict) until the author merges?</li>
+      </ul>
+    </div>
+  </div>
+
+  <script>
+    // Sample data: the screenshot's sessions, plus a second Aikido item to show a stage.
+    const sessions = [
+      { id: "a1", title: "Fix open Aikido dependency issues", ref: "AIK-12", orch: "Aikido checker", stage: "In review", status: "working", project: ["picard", ""], age: "just now" },
+      { id: "r1", reviews: "a1", status: "working", orch: "Aikido checker" },
+      { id: "a2", title: "Bump lodash past CVE-2026-1182", ref: "AIK-14", orch: "Aikido checker", stage: "Ready to merge", status: "working", project: ["picard", ""], age: "4m" },
+      { id: "u1", title: "I need to be able to keep a small library of Capti…", status: "waiting", project: ["storybook", "g"], age: "just now" },
+      { id: "u2", title: "Allow multiple projects and/or groups", status: "working", project: ["automatic-app", "b"] },
+      { id: "u3", title: "Two issues here. One, the kelpie-crm project is …", status: "working", project: ["automatic-app", "b"] },
+    ];
+    const reviewersOf = (id) => sessions.filter((s) => s.reviews === id);
+    const linkedIds = (s) => {
+      const root = s.reviews ?? s.id;
+      return [root, ...reviewersOf(root).map((r) => r.id)];
+    };
+
+    let grouping = "status";
+
+    function rowHtml(s, { showVia }) {
+      const via = s.orch && showVia ? ` · via ${s.orch}` : "";
+      const stage = s.stage ? ` <span class="stage">${s.stage}</span>` : "";
+      const age = s.age ? ` · ${s.age}` : "";
+      const dot = s.status === "waiting" && !s.stage ? "w" : "r";
+      const ref = s.ref ? `<span class="ref">${s.ref}</span>` : "";
+      let html = `<div class="row" data-id="${s.id}"><div class="t">${ref}${s.title}</div>
+        <div class="m"><span class="dot ${dot}"></span>Claude Code${via} <span class="proj ${s.project[1]}">${s.project[0]}</span>${stage}${age}</div></div>`;
+      for (const r of reviewersOf(s.id)) {
+        html += `<div class="row child" data-id="${r.id}"><div class="t">Review</div>
+          <div class="m"><span class="dot r"></span>Claude Code · reviewing this work</div></div>`;
+      }
+      return html;
+    }
+
+    function render() {
+      const el = document.getElementById("proposed");
+      const tops = sessions.filter((s) => !s.reviews);
+      let html = `<div class="label">Orchestrators</div>
+        <div class="orch"><span class="ico">⧉</span><div><div class="name">Aikido checker</div><div class="sub">2 working</div></div></div>
+        <div class="grouppick">Group by
+          <button data-g="status" class="${grouping === "status" ? "on" : ""}">Status</button>
+          <button data-g="orch" class="${grouping === "orch" ? "on" : ""}">Orchestrator</button></div>`;
+      if (grouping === "status") {
+        const waiting = tops.filter((s) => s.status === "waiting" && !s.stage);
+        const working = tops.filter((s) => s.status === "working" || s.stage);
+        html += `<div class="label waiting">Waiting on you</div>` + waiting.map((s) => rowHtml(s, { showVia: true })).join("");
+        html += `<div class="label working">Working</div>` + working.map((s) => rowHtml(s, { showVia: true })).join("");
+      } else {
+        const orchs = [...new Set(tops.filter((s) => s.orch).map((s) => s.orch))];
+        for (const o of orchs) {
+          html += `<div class="label working">${o}</div>` + tops.filter((s) => s.orch === o).map((s) => rowHtml(s, { showVia: false })).join("");
+        }
+        html += `<div class="label">Started by you</div>` + tops.filter((s) => !s.orch).map((s) => rowHtml(s, { showVia: false })).join("");
+      }
+      el.innerHTML = html;
+      el.querySelectorAll("[data-g]").forEach((b) => b.addEventListener("click", () => { grouping = b.dataset.g; render(); }));
+      el.querySelectorAll(".row").forEach((r) => {
+        const s = sessions.find((x) => x.id === r.dataset.id);
+        const ids = linkedIds(s);
+        r.addEventListener("mouseenter", () => ids.forEach((id) => el.querySelector(`[data-id="${id}"]`)?.classList.add("linked")));
+        r.addEventListener("mouseleave", () => el.querySelectorAll(".linked").forEach((x) => x.classList.remove("linked")));
+      });
+    }
+    render();
+  </script>
+</body>

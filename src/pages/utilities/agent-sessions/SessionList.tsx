@@ -1,10 +1,13 @@
-import { useCallback, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useState, type ReactNode } from "react";
 import { Archive, ArchiveRestore, ChevronDown, ChevronRight, Plus, Trash2 } from "lucide-react";
 import {
   groupSessions,
+  groupSessionsByOrchestrator,
   groupSessionsByProject,
   isArchivedSession,
   isCompleteSession,
+  linkedSessionIds,
+  nestReviewers,
   projectPillClass,
   saveGrouping,
   savedGrouping,
@@ -12,6 +15,7 @@ import {
   sessionsForProjects,
   SESSION_GROUPINGS,
   SESSION_GROUPS,
+  WORK_STAGE_LABELS,
   type SessionGroups,
   type SessionGrouping,
   type SessionSummary,
@@ -45,6 +49,25 @@ const HEADING_TONE: Record<keyof SessionGroups, string> = {
   complete: "text-text-muted",
   earlier: "text-text-muted",
 };
+
+/** How a row shows. */
+type RowOptions = {
+  /** Add the project pill, for rows whose heading does not name the project. */
+  showProject: boolean;
+  /** Add "via <orchestrator>", for rows whose heading does not name the orchestrator. */
+  showVia: boolean;
+  /** A review session drawn under the session whose work it reviews. */
+  nested?: boolean;
+};
+
+/** The heading of the sessions the user started, grouped by orchestrator. */
+const STARTED_BY_YOU = "Started by you";
+
+/** The heading of the sessions of orchestrators that no longer exist, grouped by orchestrator. */
+const REMOVED_ORCHESTRATORS = "Removed orchestrators";
+
+/** The words after the agent on a review session nested under its author. */
+const REVIEWING = "reviewing this work";
 
 /** The confirm button's words for each action. */
 const CONFIRM_LABEL: Record<SessionAction, string> = {
@@ -97,7 +120,14 @@ function confirmNote(session: SessionSummary, action: SessionAction): string {
  * Orchestrators in view are pinned above the list (OrchestratorList). An
  * orchestrator that waits on the user shows that on its own pinned row, the
  * one way in: its items never get rows of their own here. A session an
- * orchestrator started shows "via <name>" after its agent.
+ * orchestrator started shows "via <name>" after its agent, its work's
+ * reference before its title, and its stage (In review, Ready to merge,
+ * Merged) as a badge. A review session sits under the session whose work it
+ * reviews, joined by a connector line, whatever its own status. Its author
+ * being archived or filtered out leaves it a row of its own. Hovering a row
+ * highlights the rows linked to it. While orchestrators are on, Group by
+ * offers Orchestrator: one heading per orchestrator, then "Started by you".
+ * Rows under an orchestrator heading drop "via".
  */
 export default function SessionList() {
   const {
@@ -125,12 +155,18 @@ export default function SessionList() {
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   /** The session whose title is a text box, or null. */
   const [renaming, setRenaming] = useState<string | null>(null);
+  /** The session whose row the pointer is over, or null. */
+  const [hovered, setHovered] = useState<string | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   // While an orchestrator is open, the feed is its run's, which is not in this list.
   const selectedId = orchestratorId === null ? (feed?.sessionId ?? null) : null;
   const newSelected = selectedId === null && orchestratorId === null && !creatingOrchestrator;
   const allProjects = projectFilter === null;
-  const byProject = allProjects && grouping === "project";
+  // A saved Orchestrator grouping falls back to Status while orchestrators are off.
+  const shownGrouping: SessionGrouping = grouping === "orchestrator" && !orchestratorsOn ? "status" : grouping;
+  const groupingOptions = SESSION_GROUPINGS.filter((g) => g.value !== "orchestrator" || orchestratorsOn);
+  const byProject = allProjects && shownGrouping === "project";
+  const byOrchestrator = allProjects && shownGrouping === "orchestrator";
   // A session saved before keys existed names its project, so it is matched by name too.
   const visible =
     projectFilter !== null
@@ -138,9 +174,14 @@ export default function SessionList() {
       : scopeFilter !== null
         ? sessionsForProjects(sessions, scopeFilter, projectName)
         : sessions;
-  const listed = visible.filter((s) => !isArchivedSession(s));
-  const archived = visible.filter(isArchivedSession);
-  const groups = groupSessions(listed);
+  const listed = nestReviewers(visible.filter((s) => !isArchivedSession(s)));
+  const archived = nestReviewers(visible.filter(isArchivedSession));
+  const archivedCount = archived.top.length + [...archived.reviewersOf.values()].reduce((n, r) => n + r.length, 0);
+  const groups = groupSessions(listed.top);
+  const hoveredSession = hovered === null ? undefined : visible.find((s) => s.id === hovered);
+  const linked = hoveredSession ? linkedSessionIds(hoveredSession, visible) : new Set<string>();
+  // A row linked to nothing has nothing to highlight.
+  const highlighted = linked.size > 1 ? linked : new Set<string>();
 
   const chooseGrouping = (next: SessionGrouping) => {
     setGrouping(next);
@@ -175,11 +216,42 @@ export default function SessionList() {
     );
   };
 
-  /** A session row. `showProject` adds the project pill, for rows whose heading does not name the project. */
-  const row = (session: SessionSummary, showProject: boolean) => (
+  /** The stage badge of an orchestrator's worker, or null when it has none. */
+  const stage = (session: SessionSummary) =>
+    session.workStage ? (
+      <>
+        {" "}
+        <span
+          data-work-stage={session.workStage}
+          className="inline-block align-bottom px-1.5 rounded text-[10px] font-medium leading-4 text-brand bg-brand/15"
+        >
+          {WORK_STAGE_LABELS[session.workStage]}
+        </span>
+      </>
+    ) : null;
+
+  /** A row's title: the work's reference in muted text, then the title. */
+  const titleLine = (session: SessionSummary) => (
+    <div className={`${session.reviews ? "text-[12.5px]" : "text-[13px]"} font-medium text-text-base truncate`}>
+      {session.externalRef && (
+        <span data-external-ref className="mr-1 text-[11.5px] font-normal text-text-muted">
+          {session.externalRef}
+        </span>
+      )}
+      {session.title ?? "New session"}
+    </div>
+  );
+
+  /** A session row. */
+  const row = (session: SessionSummary, { showProject, showVia, nested = false }: RowOptions) => (
     <li
       key={session.id}
-      className="group relative"
+      data-session-row={session.id}
+      data-nested={nested ? "true" : undefined}
+      data-linked={highlighted.has(session.id) ? "true" : undefined}
+      className={`group relative ${nested ? "ml-4 pl-3" : ""}`}
+      onMouseEnter={() => setHovered(session.id)}
+      onMouseLeave={() => setHovered((current) => (current === session.id ? null : current))}
       onContextMenu={(event) => {
         if (session.archived) return;
         event.preventDefault();
@@ -202,20 +274,26 @@ export default function SessionList() {
           />
           <SessionStatus session={session}>
             {agentLabel(session.agent)}
-            {via(session)}
+            {showVia && via(session)}
+            {nested && <span data-reviewing> · {REVIEWING}</span>}
           </SessionStatus>
         </div>
       ) : (
         <button
           onClick={() => void open(session.id)}
           className={`w-full text-left px-3 py-1.5 rounded-md transition-colors ${
-            session.id === selectedId ? "bg-bg-sidebar" : "hover:bg-bg-sidebar"
+            session.id === selectedId
+              ? "bg-bg-sidebar"
+              : highlighted.has(session.id)
+                ? "bg-brand/10"
+                : "hover:bg-bg-sidebar"
           }`}
         >
-          <div className="text-[13px] font-medium text-text-base truncate">{session.title ?? "New session"}</div>
+          {titleLine(session)}
           <SessionStatus session={session}>
             {agentLabel(session.agent)}
-            {via(session)}
+            {showVia && via(session)}
+            {nested && <span data-reviewing> · {REVIEWING}</span>}
             {showProject && (
               <>
                 {" "}
@@ -227,8 +305,16 @@ export default function SessionList() {
                 </span>
               </>
             )}
+            {stage(session)}
           </SessionStatus>
         </button>
+      )}
+      {nested && (
+        <span
+          aria-hidden
+          data-connector
+          className="pointer-events-none absolute left-0.5 -top-1 h-[18px] w-2 border-l border-b border-border-strong rounded-bl-md"
+        />
       )}
       {renaming !== session.id && (
         <div className="absolute right-1 top-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
@@ -269,6 +355,24 @@ export default function SessionList() {
     </li>
   );
 
+  /**
+   * A session's row, then the rows of the sessions that review its work,
+   * nested under it. `reviewersOf` comes from `nestReviewers`.
+   */
+  const rows = (
+    list: readonly SessionSummary[],
+    reviewersOf: ReadonlyMap<string, SessionSummary[]>,
+    options: Omit<RowOptions, "nested">,
+  ) =>
+    list.map((session) => (
+      <Fragment key={session.id}>
+        {row(session, options)}
+        {(reviewersOf.get(session.id) ?? []).map((reviewer) =>
+          row(reviewer, { showProject: false, showVia: false, nested: true }),
+        )}
+      </Fragment>
+    ));
+
   const menuSession = menu ? sessions.find((s) => s.id === menu.sessionId) : undefined;
 
   return (
@@ -291,19 +395,43 @@ export default function SessionList() {
       {allProjects && (
         <div className="flex items-center gap-1 px-1.5 text-[11px] text-text-muted">
           <span className="pl-1.5">Group by</span>
-          <FooterSelect label="Group by" value={grouping} options={[...SESSION_GROUPINGS]} onChange={chooseGrouping} />
+          <FooterSelect label="Group by" value={shownGrouping} options={groupingOptions} onChange={chooseGrouping} />
         </div>
       )}
       {byProject
-        ? groupSessionsByProject(listed, projectName).map((group) => (
+        ? groupSessionsByProject(listed.top, projectName).map((group) => (
             <div key={group.project}>
               <p className="px-3 mb-1 truncate text-[10px] font-semibold uppercase tracking-wider text-text-muted">
                 {group.name}
               </p>
-              <ul className="space-y-0.5">{group.sessions.map((s) => row(s, false))}</ul>
+              <ul className="space-y-0.5">
+                {rows(group.sessions, listed.reviewersOf, { showProject: false, showVia: true })}
+              </ul>
             </div>
           ))
-        : SESSION_GROUPS.map(({ key, title }) => {
+        : byOrchestrator
+          ? groupSessionsByOrchestrator(listed.top, orchestratorName).map((group) => (
+              <div
+                key={group.kind === "orchestrator" ? group.orchestratorId : group.kind}
+                data-orchestrator-group={group.kind === "orchestrator" ? group.orchestratorId : group.kind}
+              >
+                <p
+                  className={`px-3 mb-1 truncate text-[10px] font-semibold uppercase tracking-wider ${
+                    group.kind === "orchestrator" ? "text-brand" : "text-text-muted"
+                  }`}
+                >
+                  {group.kind === "orchestrator"
+                    ? group.name
+                    : group.kind === "removed"
+                      ? REMOVED_ORCHESTRATORS
+                      : STARTED_BY_YOU}
+                </p>
+                <ul className="space-y-0.5">
+                  {rows(group.sessions, listed.reviewersOf, { showProject: true, showVia: false })}
+                </ul>
+              </div>
+            ))
+          : SESSION_GROUPS.map(({ key, title }) => {
             const members = groups[key];
             return (
               members.length > 0 && (
@@ -314,13 +442,13 @@ export default function SessionList() {
                     {title}
                   </p>
                   <ul className="space-y-0.5">
-                    {members.map((s) => row(s, allProjects))}
+                    {rows(members, listed.reviewersOf, { showProject: allProjects, showVia: true })}
                   </ul>
                 </div>
               )
             );
           })}
-      {archived.length > 0 && (
+      {archivedCount > 0 && (
         <div>
           <button
             type="button"
@@ -329,9 +457,13 @@ export default function SessionList() {
             className="w-full flex items-center gap-1 px-3 mb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted hover:text-text-base transition-colors"
           >
             {archivedShown ? <ChevronDown size={12} className="shrink-0" /> : <ChevronRight size={12} className="shrink-0" />}
-            Archived ({archived.length})
+            Archived ({archivedCount})
           </button>
-          {archivedShown && <ul className="space-y-0.5">{archived.map((s) => row(s, allProjects))}</ul>}
+          {archivedShown && (
+            <ul className="space-y-0.5">
+              {rows(archived.top, archived.reviewersOf, { showProject: allProjects, showVia: true })}
+            </ul>
+          )}
         </div>
       )}
       {projectFilter !== null && visible.length === 0 && (

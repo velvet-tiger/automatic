@@ -325,7 +325,12 @@ impl Engine {
                 stage,
             }))
         })?;
-        for id in written {
+        // Each orchestrator whose ledger changed hears once. The worker's
+        // own orchestrator hears of a move even when its ledger no longer
+        // tracks the worker, since its Work tab and the session list show
+        // the stage from the work state.
+        let starter = moved.as_ref().and_then(|m| m.started_by.clone()).filter(|id| !written.contains(id));
+        for id in written.into_iter().chain(starter) {
             (self.on_change)(&id);
         }
         outcome.moves.extend(moved);

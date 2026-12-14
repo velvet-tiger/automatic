@@ -137,6 +137,9 @@ pub struct WorkerStart {
     pub external_ref: Option<String>,
     /// For a review worker: the session whose work it reviews.
     pub reviews: Option<String>,
+    /// The session's title in the session list, the same as its work
+    /// item's title.
+    pub title: String,
 }
 
 /// How a run reaches the orchestrator tools.
