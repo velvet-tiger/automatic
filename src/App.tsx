@@ -52,7 +52,8 @@ import WhatsNewModal from "./components/WhatsNewModal";
 import RemoteInstallDialog from "./components/RemoteInstallDialog";
 import WorkspaceSidebar from "./components/WorkspaceSidebar";
 import { TerminalProvider, useTerminal } from "./components/terminal/TerminalContext";
-import TerminalPanel, { TerminalToggleButton, useTerminalShortcut } from "./components/terminal/TerminalPanel";
+import { TerminalToggleButton, useTerminalShortcut } from "./components/terminal/TerminalPanel";
+import { TerminalDock, TerminalDockProvider } from "./components/terminal/TerminalDock";
 import { loadProjectSummaries, projectKeyOf } from "./lib/projectIdentity";
 import { shellFolderFor } from "./lib/terminal";
 import ColumnResizeHandle from "./components/ColumnResizeHandle";
@@ -635,6 +636,7 @@ function App() {
     <TaskLogProvider>
     <ProfileProvider>
     <TerminalProvider defaultFolder={terminalFolder}>
+    <TerminalDockProvider>
     <TerminalShortcut />
     <AgentSessionsProvider
       active={sessionsColumnShown}
@@ -1131,12 +1133,13 @@ function App() {
             </div>
           )}
         </div>
+        <TerminalDock kind="main" />
       </main>
       <TaskLog />
     </div>{/* end sidebar+main flex wrapper */}
-      <TerminalPanel />
     </div>
     </AgentSessionsProvider>
+    </TerminalDockProvider>
     </TerminalProvider>
     </ProfileProvider>
     </TaskLogProvider>

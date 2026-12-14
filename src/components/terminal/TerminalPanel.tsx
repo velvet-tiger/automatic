@@ -210,7 +210,8 @@ function TabButton({ tab, active, onSelect, onClose }: { tab: TerminalTab; activ
 }
 
 /**
- * The terminal panel, docked under every screen. It slides up when shown
+ * The terminal panel. TerminalDockProvider places it in the active dock,
+ * under the main area or a screen's working pane. It slides up when shown
  * and its top edge sets its height. Every tab stays mounted while hidden,
  * so the shells keep their screens.
  */
