@@ -3463,6 +3463,12 @@ export function ProjectEditor({
     }
   };
 
+  // A Sessions or Servers area does not need the project file, so it shows
+  // with the top bar's switcher while SEAM 1 loads the project. The project
+  // load runs autodetection first, which can take a moment. The buttons and
+  // the editor body wait for the project.
+  const areaShownWhileLoading = project === null && areaContent !== undefined && selectedKey !== null && !isCreating;
+
   return (
     <>
     <div className="h-full w-full bg-bg-base overflow-hidden">
@@ -3477,13 +3483,14 @@ export function ProjectEditor({
           </div>
         )}
 
-        {project ? (
+        {project || areaShownWhileLoading ? (
           <div className="flex-1 flex flex-col h-full">
             {/* ── Top action bar: area switcher + buttons ────────── */}
             <div className="h-11 px-4 border-b border-border-strong/40 flex justify-between items-center flex-shrink-0">
               {/* Empty while there is no switcher, which keeps the buttons on the right. */}
               <div className="flex items-center">{topBarAccessory}</div>
 
+              {project && (
               <div className="flex items-center gap-2">
                 {syncStatus && syncStatus !== "syncing" && (
                   <span className={`text-[12px] ${syncStatus.startsWith("Sync failed") ? "text-danger" : "text-success"}`}>
@@ -3669,6 +3676,7 @@ export function ProjectEditor({
                   </button>
                 )}
               </div>
+              )}
             </div>
 
             {/* ── Sync progress bar ──────────────────────────────── */}
@@ -3684,6 +3692,7 @@ export function ProjectEditor({
             )}
 
             {/* The editor body stays mounted under `areaContent`, so unsaved edits and the open tab are kept. */}
+            {project && (
             <div className={areaContent === undefined ? "flex flex-1 min-h-0 flex-col" : "hidden"}>
             {/* ── Project title ───────────────────────────────────── */}
             {!isCreating && (
@@ -4889,6 +4898,7 @@ export function ProjectEditor({
               </div>
             )}
             </div>
+            )}
             {areaContent !== undefined && <div className="flex-1 min-h-0">{areaContent}</div>}
           </div>
         ) : (

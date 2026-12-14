@@ -9,7 +9,10 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mockInvoke, resetInvokeMock, invokeMock, type InvokeArgs } from "../../test/tauriMock";
 import { renderProjects } from "../../test/renderProjects";
 import Projects, { addProjectsToGroup } from "./Projects";
-import { screen, waitFor, act, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, act, fireEvent } from "@testing-library/react";
+import type React from "react";
+import { ProjectEditor } from "./projects/editor/ProjectEditor";
+import { AgentSessionsProvider } from "../utilities/agent-sessions/AgentSessionsProvider";
 import userEvent from "@testing-library/user-event";
 import { clearDriftSweepCache } from "./projects/useDriftSweep";
 import { DRIFT_SWEEP_INTERVAL_MS } from "./projects/driftSweep";
@@ -616,6 +619,102 @@ describe("Projects — characterization", () => {
 
 // Suppress unused warning for fireEvent (kept in import list for future tests)
 void fireEvent;
+
+/** A promise and the function that settles it, for replies the test releases. */
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve: (value: T) => void = () => {};
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+describe("Projects — opening a project on entry", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    localStorage.clear();
+    clearDriftSweepCache();
+  });
+
+  it("does not show the front page while the requested project's list loads", async () => {
+    const list = deferred<unknown>();
+    mockInvoke(baselineRoutes({ get_project_summaries: () => list.promise }));
+    renderProjects({ initialProject: "key-alpha" });
+
+    // Let the mount's effects run while the list is still on its way.
+    await act(async () => {});
+    expect(screen.queryByRole("button", { name: /Add Project/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /alpha/i })).toBeNull();
+
+    await act(async () => list.resolve([summary("alpha")]));
+    expect(await screen.findByRole("heading", { level: 1, name: "alpha" })).toBeInTheDocument();
+  });
+
+  it("falls back to the front page when the requested project is not in the list", async () => {
+    mockInvoke(baselineRoutes({ get_project_summaries: [summary("alpha")] }));
+    renderProjects({ initialProject: "key-gone" });
+    expect(await screen.findByRole("button", { name: /Add Project/i })).toBeInTheDocument();
+    expect(screen.getByText("alpha")).toBeInTheDocument();
+  });
+});
+
+describe("ProjectEditor — an area while the project loads", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    localStorage.clear();
+    clearDriftSweepCache();
+  });
+
+  function renderEditor(areaContent: React.ReactNode) {
+    return render(
+      <AgentSessionsProvider active={false}>
+        <ProjectEditor
+          selectedKey="key-alpha"
+          setSelectedKey={() => {}}
+          isCreating={false}
+          setIsCreating={() => {}}
+          reloadProjects={async () => {}}
+          setProjectDetailsMap={() => {}}
+          setDriftByProject={() => {}}
+          topBarAccessory={<span>Switcher</span>}
+          areaContent={areaContent}
+        />
+      </AgentSessionsProvider>,
+    );
+  }
+
+  it("shows the area and the switcher before the project file is read", async () => {
+    const detected = deferred<string>();
+    mockInvoke(
+      baselineRoutes({
+        get_project_summaries: [summary("alpha")],
+        autodetect_project_dependencies: () => detected.promise,
+      }),
+    );
+    renderEditor(<div data-testid="area">Sessions</div>);
+
+    await act(async () => {});
+    expect(screen.getByTestId("area")).toBeInTheDocument();
+    expect(screen.getByText("Switcher")).toBeInTheDocument();
+    // The project's own actions wait for the project.
+    expect(screen.queryByRole("button", { name: "Remove project" })).toBeNull();
+
+    // The area is not remounted when the project arrives.
+    const area = screen.getByTestId("area");
+    await act(async () => detected.resolve(JSON.stringify(emptyProject("alpha"))));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Remove project" })).toBeInTheDocument());
+    expect(screen.getByTestId("area")).toBe(area);
+  });
+
+  it("still shows nothing while the project loads in its Settings area", async () => {
+    const detected = deferred<string>();
+    mockInvoke(baselineRoutes({ autodetect_project_dependencies: () => detected.promise }));
+    renderEditor(undefined);
+
+    await act(async () => {});
+    expect(screen.queryByText("Switcher")).toBeNull();
+  });
+});
 
 describe("addProjectsToGroup", () => {
   it("names only the new checkouts as joining", async () => {

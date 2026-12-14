@@ -386,6 +386,14 @@ export default function Projects({
   };
 
   // ── Render ───────────────────────────────────────────────────────────────
+  // A project asked to open while the page mounts opens once the list
+  // loads. Until then the page stays empty: the front page would show for
+  // a moment, with its full-width sessions strip, before the project. A
+  // project the loaded list does not have falls back to the front page.
+  if (showingOverview && initialProject && projectsLoading) {
+    return <div className="h-full w-full bg-bg-base" />;
+  }
+
   if (showingOverview) {
     return (
       <div className="h-full w-full bg-bg-base overflow-hidden">
