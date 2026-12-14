@@ -302,3 +302,45 @@ describe("MarkdownPreview Run button", () => {
     await waitFor(() => expect(screen.queryByText("Not now.")).toBeNull());
   });
 });
+
+describe("MarkdownPreview file chips", () => {
+  it("shows a link to a file as a chip with its name and line", async () => {
+    const { container } = render(<MarkdownPreview content="See [the editor](src/pages/Editor.tsx#L22) for it." />);
+
+    const chip = screen.getByTitle("src/pages/Editor.tsx:22");
+    expect(chip.textContent).toBe("Editor.tsx · L22");
+    expect(chip.className).toContain("text-brand");
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(container.textContent).not.toContain("the editor");
+    // Small SVGs are inlined as data URLs, larger ones are bundled files.
+    await waitFor(() => expect(chip.querySelector("img")?.getAttribute("src")).toMatch(/^data:image\/svg\+xml|react_ts\.svg$/));
+    expect(chip.querySelector("img")?.getAttribute("alt")).toBe("");
+  });
+
+  it("keeps a web link as a link", () => {
+    render(<MarkdownPreview content="[docs](https://example.com/guide.md)" />);
+
+    expect(screen.getByRole("link", { name: "docs" }).getAttribute("href")).toBe("https://example.com/guide.md");
+    expect(screen.queryByTitle("https://example.com/guide.md")).toBeNull();
+  });
+
+  it("shows a code span that holds a path as a chip", () => {
+    const { container } = render(<MarkdownPreview content="Edit `src-tauri/src/lib.rs:40-52` next." />);
+
+    expect(screen.getByTitle("src-tauri/src/lib.rs:40-52").textContent).toBe("lib.rs · L40-52");
+    expect(container.querySelector("code")).toBeNull();
+  });
+
+  it.each(["npm test", "1.2.0", "obj.method"])("leaves the code span `%s` as code", (text) => {
+    render(<MarkdownPreview content={`Run \`${text}\` first.`} />);
+
+    expect(screen.getByText(text).tagName).toBe("CODE");
+  });
+
+  it("leaves a path in a fenced block as code", () => {
+    const { container } = render(<MarkdownPreview content={"```\nsrc/App.tsx:42\n```"} />);
+
+    expect(container.querySelector("pre")?.textContent).toContain("src/App.tsx:42");
+    expect(screen.queryByTitle("src/App.tsx:42")).toBeNull();
+  });
+});

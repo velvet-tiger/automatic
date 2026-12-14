@@ -5,8 +5,11 @@ import Markdown, { type Components, type ExtraProps, type Options } from "react-
 import remarkGfm from "remark-gfm";
 import type { Element, ElementContent } from "hast";
 import type { Html } from "mdast";
+import { FileRef } from "./FileRef";
 import { HighlightedCode } from "./HighlightedCode";
 import { handleExternalLinkClick, isOpenableExternalUrl } from "../lib/externalLinks";
+import { isKnownFileName } from "../lib/fileIcons";
+import { parseFileLinkTarget, parseFileRef } from "../lib/fileRefs";
 import { runnableBlockCommand } from "../lib/terminal";
 
 // ── Shared markdown renderer ──────────────────────────────────────────────────
@@ -106,12 +109,29 @@ function ActionCodeBlock({ node }: PreProps) {
   return <CodeBlock lang={lang} code={code} />;
 }
 
-/** A link opens only with a scheme Automatic allows. Others show their label. */
+/**
+ * A link opens only with a scheme Automatic allows. A link to a file shows as
+ * a file chip, named by the file rather than the link text. Others show their
+ * label.
+ */
 function Link({ href, children }: React.ComponentPropsWithoutRef<"a"> & ExtraProps) {
   if (href && isOpenableExternalUrl(href)) {
     return <a href={href} onClick={handleExternalLinkClick(href)} className="text-brand hover:underline">{children}</a>;
   }
+  const fileRef = href ? parseFileLinkTarget(href, isKnownFileName) : null;
+  if (fileRef !== null) return <FileRef fileRef={fileRef} />;
   return <span>{children}</span>;
+}
+
+/**
+ * An inline code span. One that holds only a file path, such as
+ * `src/App.tsx:42`, shows as a file chip. Fenced blocks are drawn by `pre`,
+ * which reads the code from the syntax tree, so they never reach here.
+ */
+function InlineCode({ children }: React.ComponentPropsWithoutRef<"code"> & ExtraProps) {
+  const fileRef = typeof children === "string" ? parseFileRef(children, isKnownFileName) : null;
+  if (fileRef !== null) return <FileRef fileRef={fileRef} />;
+  return <code className="px-1 py-0.5 rounded bg-bg-input text-text-muted font-mono text-[11px]">{children}</code>;
 }
 
 /**
@@ -162,9 +182,7 @@ const COMPONENTS: Components = {
   ),
   strong: ({ children }) => <strong className="font-semibold text-text-base">{children}</strong>,
   em: ({ children }) => <em className="italic text-text-base">{children}</em>,
-  // Fenced blocks are drawn by `pre`, which reads the code from the syntax
-  // tree. So this only styles inline code spans.
-  code: ({ children }) => <code className="px-1 py-0.5 rounded bg-bg-input text-text-muted font-mono text-[11px]">{children}</code>,
+  code: InlineCode,
   pre: PlainCodeBlock,
   a: Link,
   img: Image,

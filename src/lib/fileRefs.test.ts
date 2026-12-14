@@ -1,0 +1,85 @@
+import { describe, expect, it } from "vitest";
+import { isKnownFileName } from "./fileIcons";
+import { lineLabel, parseFileLinkTarget, parseFileRef } from "./fileRefs";
+
+const parse = (text: string) => parseFileRef(text, isKnownFileName);
+
+describe("parseFileRef", () => {
+  it("reads a bare path", () => {
+    expect(parse("src/App.tsx")).toEqual({ path: "src/App.tsx", name: "App.tsx" });
+    expect(parse("README.md")).toEqual({ path: "README.md", name: "README.md" });
+  });
+
+  it("reads a line after a colon, ignoring the column", () => {
+    expect(parse("src/App.tsx:42")).toEqual({ path: "src/App.tsx", name: "App.tsx", line: 42 });
+    expect(parse("src/App.tsx:42:7")).toEqual({ path: "src/App.tsx", name: "App.tsx", line: 42 });
+  });
+
+  it("reads a line range after a colon", () => {
+    expect(parse("src/lib.rs:42-50")).toEqual({ path: "src/lib.rs", name: "lib.rs", line: 42, endLine: 50 });
+  });
+
+  it("reads GitHub-style line anchors", () => {
+    expect(parse("src/App.tsx#L42")).toEqual({ path: "src/App.tsx", name: "App.tsx", line: 42 });
+    expect(parse("src/App.tsx#L42-L50")).toEqual({ path: "src/App.tsx", name: "App.tsx", line: 42, endLine: 50 });
+  });
+
+  it("accepts known file names without an extension", () => {
+    expect(parse("Dockerfile")).toEqual({ path: "Dockerfile", name: "Dockerfile" });
+    expect(parse("build/Makefile:3")).toEqual({ path: "build/Makefile", name: "Makefile", line: 3 });
+  });
+
+  it("accepts absolute and Windows paths", () => {
+    expect(parse("/Users/me/app/src/main.rs")?.name).toBe("main.rs");
+    expect(parse("C:\\work\\app\\main.rs:9")).toEqual({ path: "C:\\work\\app\\main.rs", name: "main.rs", line: 9 });
+  });
+
+  it.each([
+    ["empty", ""],
+    ["http", "http://example.com/a.ts"],
+    ["https", "https://example.com/a.ts"],
+    ["mailto", "mailto:me@example.com"],
+    ["file", "file:///Users/me/a.ts"],
+    ["javascript", "javascript:alert(1)"],
+    ["a scheme on a known extension", "data:a.ts"],
+    ["protocol-relative", "//example.com/a.ts"],
+    ["whitespace", "src/my file.ts"],
+    ["a command", "npm test"],
+    ["a version", "1.2.0"],
+    ["a tagged version", "v2.0"],
+    ["an abbreviation", "e.g."],
+    ["a call", "foo.bar()"],
+    ["a property", "obj.method"],
+    ["dotted words with an unknown extension", "a.b.qqq"],
+    ["a plain word", "Makefiles"],
+    ["a folder", "src/components/"],
+    ["an anchor", "#section"],
+    ["a digits-only extension", "notes.60"],
+    ["line zero", "src/a.ts:0"],
+    ["a backwards range", "src/a.ts:50-42"],
+  ])("rejects %s", (_label, text) => {
+    expect(parse(text)).toBeNull();
+  });
+});
+
+describe("parseFileLinkTarget", () => {
+  it("decodes the target before reading it", () => {
+    expect(parseFileLinkTarget("src/caf%C3%A9.ts#L3", isKnownFileName)).toEqual({ path: "src/café.ts", name: "café.ts", line: 3 });
+  });
+
+  it("rejects a target that does not decode", () => {
+    expect(parseFileLinkTarget("src/a%E0%A4%A.ts", isKnownFileName)).toBeNull();
+  });
+
+  it("rejects an encoded space", () => {
+    expect(parseFileLinkTarget("src/my%20file.ts", isKnownFileName)).toBeNull();
+  });
+});
+
+describe("lineLabel", () => {
+  it("names a line or a range", () => {
+    expect(lineLabel({ path: "a.ts", name: "a.ts" })).toBeNull();
+    expect(lineLabel({ path: "a.ts", name: "a.ts", line: 4 })).toBe("L4");
+    expect(lineLabel({ path: "a.ts", name: "a.ts", line: 4, endLine: 9 })).toBe("L4-9");
+  });
+});
