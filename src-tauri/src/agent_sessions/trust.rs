@@ -225,13 +225,14 @@ pub fn settings_fingerprint(folder: &Path) -> String {
 /// differences are allowed in Claude Code settings files, because
 /// Automatic's own sync makes them (see `core::claude_dirs`):
 /// `permissions.additionalDirectories` entries that the parent's file
-/// also lists or that name the parent itself; a file the parent lacks
-/// that holds nothing else; and a `permissions.allow` list with fewer
-/// entries than the parent's. The sync writes the worktree's
+/// also lists, or that name a folder from [`own_folders`]; a file the
+/// parent lacks that holds nothing else; and a `permissions.allow` list
+/// with fewer entries than the parent's. The sync writes the worktree's
 /// `settings.local.json` afresh, so it never carries the tools the user
 /// allowed in the parent. A file that cannot be read counts as adding
 /// something, so the user reviews it.
 fn worktree_adds_nothing(parent: &Path, worktree: &Path) -> bool {
+    let own = own_folders(parent, worktree);
     let parent_files: BTreeMap<String, PathBuf> = settings_files(parent).into_iter().collect();
     settings_files(worktree).into_iter().all(|(name, path)| {
         let ours = match read_present(&path) {
@@ -246,8 +247,28 @@ fn worktree_adds_nothing(parent: &Path, worktree: &Path) -> bool {
         if theirs.as_deref() == Some(ours.as_slice()) {
             return true;
         }
-        CLAUDE_SETTINGS_FILES.iter().any(|f| name.ends_with(f)) && same_claude_settings(&ours, theirs.as_deref(), parent)
+        CLAUDE_SETTINGS_FILES.iter().any(|f| name.ends_with(f)) && same_claude_settings(&ours, theirs.as_deref(), &own)
     })
+}
+
+/// The folders a worktree's `additionalDirectories` may name without adding
+/// anything to the trusted `parent`: `parent` itself, and the worktree's
+/// main checkout when that is `parent` or a folder inside it. Reads files.
+///
+/// The sync lists a linked worktree's main checkout (see
+/// `core::claude_dirs`). In a project folder that holds several
+/// repositories, that is the repository's checkout inside the project
+/// folder, which a session in the trusted project folder already reaches.
+/// A main checkout outside `parent` is left out, so the user reviews it.
+fn own_folders(parent: &Path, worktree: &Path) -> Vec<String> {
+    let mut own = vec![parent.to_string_lossy().into_owned()];
+    let main = crate::sync::main_checkout_of(worktree).ok().and_then(|main| fs::canonicalize(main).ok());
+    if let (Some(main), Ok(canonical_parent)) = (main, fs::canonicalize(parent)) {
+        if main.starts_with(&canonical_parent) && main != canonical_parent {
+            own.push(main.to_string_lossy().into_owned());
+        }
+    }
+    own
 }
 
 /// The file's bytes, `None` when it does not exist, `Err` when it exists
@@ -262,10 +283,11 @@ fn read_present(path: &Path) -> Result<Option<Vec<u8>>, ()> {
 
 /// Whether the Claude Code settings `ours` match `theirs`, the parent's
 /// (`None` when the parent has no such file), apart from
-/// `additionalDirectories` entries the parent lists or that name `parent`,
-/// and `allow` entries the parent lists. Every other key must match
-/// exactly: a missing `deny` or `defaultMode` could loosen the session.
-fn same_claude_settings(ours: &[u8], theirs: Option<&[u8]>, parent: &Path) -> bool {
+/// `additionalDirectories` entries the parent lists or that are in `own`
+/// (see [`own_folders`]), and `allow` entries the parent lists. Every other
+/// key must match exactly: a missing `deny` or `defaultMode` could loosen
+/// the session.
+fn same_claude_settings(ours: &[u8], theirs: Option<&[u8]>, own: &[String]) -> bool {
     let Ok(mut ours) = serde_json::from_slice::<Value>(ours) else {
         return false;
     };
@@ -285,8 +307,7 @@ fn same_claude_settings(ours: &[u8], theirs: Option<&[u8]>, parent: &Path) -> bo
     else {
         return false;
     };
-    let parent = parent.to_string_lossy();
-    added.iter().all(|d| *d == parent || accepted.contains(d))
+    added.iter().all(|d| own.contains(d) || accepted.contains(d))
         && allowed.iter().all(|rule| parent_allowed.contains(rule))
         && ours == theirs
 }
@@ -1004,6 +1025,72 @@ mod tests {
         let dirs = json!({ "permissions": { "additionalDirectories": [canonical_str(parent.path()), "/sib"] } });
         write(worktree.path(), ".claude/settings.local.json", &dirs.to_string());
         assert!(store.trust_matching_worktree(parent.path(), worktree.path()).unwrap());
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git");
+        assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+    }
+
+    /// A repository with one commit at `repo`, and a linked worktree of it
+    /// at `worktree`. Returns the canonical worktree path.
+    fn repository_worktree(repo: &Path, worktree: &Path) -> PathBuf {
+        fs::create_dir_all(repo).unwrap();
+        git(repo, &["init", "-q", "-b", "main"]);
+        fs::write(repo.join("a.txt"), "a").unwrap();
+        git(repo, &["add", "."]);
+        git(repo, &["commit", "-q", "-m", "init"]);
+        git(repo, &["worktree", "add", "-q", "-b", "work", &worktree.to_string_lossy()]);
+        fs::canonicalize(worktree).unwrap()
+    }
+
+    /// A trusted project folder that is not a repository but holds one, as
+    /// a project of several repositories does. Returns the store, its data
+    /// folder, the project folder and the canonical repository path.
+    fn trusted_folder_of_repositories() -> (TrustStore, tempfile::TempDir, tempfile::TempDir, PathBuf) {
+        let data = tempfile::tempdir().unwrap();
+        let store = TrustStore::at(data.path().join("trusted-folders.json"));
+        let project = tempfile::tempdir().unwrap();
+        let repo = fs::canonicalize(project.path()).unwrap().join("crm");
+        store.trust(project.path(), &settings_fingerprint(project.path())).unwrap();
+        (store, data, project, repo)
+    }
+
+    #[test]
+    fn a_repository_worktree_listing_its_main_checkout_inside_the_project_is_trusted() {
+        let (store, _data, project, repo) = trusted_folder_of_repositories();
+        let worktree = repository_worktree(&repo, &project.path().join(".automatic/worktrees/crm/work"));
+        write(project.path(), ".claude/settings.local.json", r#"{"permissions":{"allow":["Bash(ls)"]}}"#);
+        let dirs = json!({ "permissions": { "additionalDirectories": [repo.to_string_lossy()] } });
+        write(&worktree, ".claude/settings.local.json", &dirs.to_string());
+        assert!(store.trust_matching_worktree(project.path(), &worktree).unwrap());
+    }
+
+    #[test]
+    fn a_repository_worktree_listing_another_folder_in_the_project_is_left_to_the_user() {
+        let (store, _data, project, repo) = trusted_folder_of_repositories();
+        let worktree = repository_worktree(&repo, &project.path().join(".automatic/worktrees/crm/work"));
+        let other = fs::canonicalize(project.path()).unwrap().join("other");
+        fs::create_dir_all(&other).unwrap();
+        let dirs = json!({ "permissions": { "additionalDirectories": [other.to_string_lossy()] } });
+        write(&worktree, ".claude/settings.local.json", &dirs.to_string());
+        assert!(!store.trust_matching_worktree(project.path(), &worktree).unwrap());
+    }
+
+    #[test]
+    fn a_worktree_listing_a_main_checkout_outside_the_project_is_left_to_the_user() {
+        let (store, _data, project, _repo) = trusted_folder_of_repositories();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let repo = fs::canonicalize(elsewhere.path()).unwrap().join("crm");
+        let worktree = repository_worktree(&repo, &project.path().join(".automatic/worktrees/crm/work"));
+        let dirs = json!({ "permissions": { "additionalDirectories": [repo.to_string_lossy()] } });
+        write(&worktree, ".claude/settings.local.json", &dirs.to_string());
+        assert!(!store.trust_matching_worktree(project.path(), &worktree).unwrap());
     }
 
     #[test]
