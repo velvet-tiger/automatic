@@ -2,7 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Circle, FolderGit2, GitPullRequest, Loader2, RefreshCw, XCircle } from "lucide-react";
 import { FooterSelect } from "../../components/FooterSelect";
 import { useAgentSessionsEnabled } from "../../lib/agentSessionsSetting";
-import { ALL_PROJECTS, filterPulls, REASONS, shortAge, toggleReason, type InboxFilter } from "./logic";
+import {
+  ALL_PROJECTS,
+  filterPulls,
+  projectChoices,
+  pullsInScope,
+  REASONS,
+  shortAge,
+  toggleReason,
+  type InboxFilter,
+  type PullScope,
+} from "./logic";
 import PullDetailPane from "./PullDetailPane";
 import {
   clearToken,
@@ -30,9 +40,17 @@ const DECISION_LABEL: Record<ReviewDecision, string | null> = {
  * The Pull Requests page: every open github.com pull request that involves
  * the signed-in user, on the left, and the chosen one's detail on the
  * right. `onOpenSession` shows a project's Sessions area, after "Review
- * with agent" opened the new session.
+ * with agent" opened the new session. `scope` limits the list to pull
+ * requests tagged with its projects, and the project picker to those
+ * projects. A project scope hides the picker. No scope shows everything.
  */
-export default function PullRequests({ onOpenSession }: { onOpenSession: (projectKey: string) => void }) {
+export default function PullRequests({
+  onOpenSession,
+  scope,
+}: {
+  onOpenSession: (projectKey: string) => void;
+  scope?: PullScope;
+}) {
   const [status, setStatus] = useState<GitHubStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [inbox, setInbox] = useState<Inbox | null>(null);
@@ -95,16 +113,21 @@ export default function PullRequests({ onOpenSession }: { onOpenSession: (projec
     };
   }, [signedIn, refresh]);
 
-  const shown = useMemo(() => (inbox ? filterPulls(inbox.pulls, filter) : []), [inbox, filter]);
-
   const projectOptions = useMemo(
     () => [
       { value: ALL_PROJECTS, label: "All projects" },
-      ...(inbox?.projects ?? [])
-        .filter((p, i, all) => all.findIndex((q) => q.key === p.key) === i)
-        .map((p) => ({ value: p.key, label: p.name })),
+      ...projectChoices(inbox?.projects ?? [], scope).map((p) => ({ value: p.key, label: p.name })),
     ],
-    [inbox],
+    [inbox, scope],
+  );
+
+  // A picked project the scope no longer holds, such as after a change of
+  // group, shows every project in scope.
+  const project = projectOptions.some((o) => o.value === filter.project) ? filter.project : ALL_PROJECTS;
+
+  const shown = useMemo(
+    () => (inbox ? filterPulls(pullsInScope(inbox.pulls, scope), { reasons: filter.reasons, project }) : []),
+    [inbox, scope, filter.reasons, project],
   );
 
   if (status === null) {
@@ -163,14 +186,16 @@ export default function PullRequests({ onOpenSession }: { onOpenSession: (projec
               );
             })}
           </div>
-          <FooterSelect
-            label="Project"
-            icon={<FolderGit2 size={12} />}
-            value={filter.project}
-            options={projectOptions}
-            onChange={(project) => setFilter((f) => ({ ...f, project }))}
-            className="text-[12px] text-text-muted"
-          />
+          {scope?.kind !== "project" && (
+            <FooterSelect
+              label="Project"
+              icon={<FolderGit2 size={12} />}
+              value={project}
+              options={projectOptions}
+              onChange={(next) => setFilter((f) => ({ ...f, project: next }))}
+              className="text-[12px] text-text-muted"
+            />
+          )}
         </div>
 
         {error && (

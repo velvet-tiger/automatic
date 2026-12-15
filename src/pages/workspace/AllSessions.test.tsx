@@ -57,6 +57,18 @@ describe("AllSessions", () => {
     expect(onOpenScopeSettings).toHaveBeenCalled();
   });
 
+  it("shows Pull Requests only while it can open the scope's pull requests", () => {
+    const onShowScopePulls = vi.fn();
+    const { unmount } = render(<AllSessions scope={null} onOpenScopeSettings={() => {}} onOpenSettings={() => {}} />);
+    expect(within(screen.getByRole("group", { name: "Workspace area" })).queryByRole("button", { name: "Pull Requests" })).toBeNull();
+    unmount();
+    render(<AllSessions scope={null} onOpenScopeSettings={() => {}} onShowScopePulls={onShowScopePulls} onOpenSettings={() => {}} />);
+    const switcher = screen.getByRole("group", { name: "Workspace area" });
+    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Settings", "Pull Requests"]);
+    fireEvent.click(within(switcher).getByRole("button", { name: "Pull Requests" }));
+    expect(onShowScopePulls).toHaveBeenCalled();
+  });
+
   it("names the group and marks the switcher as the group's", () => {
     render(<AllSessions scope="Aura" onOpenScopeSettings={() => {}} onOpenSettings={() => {}} />);
     expect(screen.getByRole("group", { name: "Group area" })).toBeInTheDocument();

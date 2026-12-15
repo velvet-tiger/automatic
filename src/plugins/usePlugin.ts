@@ -22,6 +22,8 @@ import { invoke } from "@tauri-apps/api/core";
 
 /** All plugin enabled states, keyed by plugin id. */
 const _pluginCache = new Map<string, boolean>();
+/** Whether the first read of plugin state has finished, with or without an error. */
+let _loaded = false;
 /** Components currently subscribed via useSyncExternalStore. */
 const _subscribers = new Set<() => void>();
 
@@ -39,6 +41,7 @@ async function _fetchAndApply(): Promise<void> {
   } catch (e) {
     console.warn("[usePlugin] Failed to load plugin state:", e);
   }
+  _loaded = true;
   _notify();
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent("plugins-updated"));
@@ -65,6 +68,16 @@ function _subscribe(onStoreChange: () => void): () => void {
  */
 export function usePlugin(id: string): boolean {
   return useSyncExternalStore(_subscribe, () => _pluginCache.get(id) ?? false);
+}
+
+/**
+ * Like `usePlugin`, but null until plugin state is first read. Use it when
+ * "off" must not be confused with "not read yet", such as before moving
+ * away from a saved tab the plugin owns. A failed read counts as read, so
+ * every plugin then reads as off.
+ */
+export function usePluginState(id: string): boolean | null {
+  return useSyncExternalStore(_subscribe, () => (_loaded ? (_pluginCache.get(id) ?? false) : null));
 }
 
 /**

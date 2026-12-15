@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ALL_PROJECTS, filterPulls, mergeQuestion, patchLineKind, reviewBaseRef, reviewPrompt, shortAge, toggleReason } from "./logic";
+import { ALL_PROJECTS, filterPulls, projectChoices, pullsInScope, mergeQuestion, patchLineKind, reviewBaseRef, reviewPrompt, shortAge, toggleReason } from "./logic";
 import type { PullSummary } from "./types";
 
 const pull = (over: Partial<PullSummary>): PullSummary => ({
@@ -51,6 +51,42 @@ describe("filterPulls", () => {
   it("toggles reason chips", () => {
     expect(toggleReason([], "authored")).toEqual(["authored"]);
     expect(toggleReason(["authored", "assigned"], "authored")).toEqual(["assigned"]);
+  });
+});
+
+describe("pull request scope", () => {
+  const api = { key: "k-api", name: "API", repository: null, readOnly: false };
+  const docs = { key: "k-docs", name: "Docs", repository: null, readOnly: false };
+  const pulls = [
+    pull({ number: 1, projects: [web] }),
+    pull({ number: 2 }),
+    pull({ number: 3, projects: [api, web] }),
+    pull({ number: 4, projects: [docs] }),
+  ];
+  const numbers = (list: PullSummary[]) => list.map((p) => p.number);
+
+  it("keeps every pull request with no scope", () => {
+    expect(numbers(pullsInScope(pulls, undefined))).toEqual([1, 2, 3, 4]);
+  });
+
+  it("keeps only one project's pull requests with a project scope", () => {
+    expect(numbers(pullsInScope(pulls, { kind: "project", key: "k-web" }))).toEqual([1, 3]);
+    expect(pullsInScope(pulls, { kind: "project", key: "k-none" })).toEqual([]);
+  });
+
+  it("keeps pull requests tagged with any project in a set", () => {
+    expect(numbers(pullsInScope(pulls, { kind: "keys", keys: new Set(["k-api", "k-docs"]) }))).toEqual([3, 4]);
+    expect(pullsInScope(pulls, { kind: "keys", keys: new Set() })).toEqual([]);
+  });
+
+  it("offers each project once, and only projects in scope", () => {
+    const tags = [web, api, web, docs];
+    expect(projectChoices(tags, undefined).map((p) => p.key)).toEqual(["k-web", "k-api", "k-docs"]);
+    expect(projectChoices(tags, { kind: "keys", keys: new Set(["k-docs", "k-web"]) }).map((p) => p.key)).toEqual([
+      "k-web",
+      "k-docs",
+    ]);
+    expect(projectChoices(tags, { kind: "project", key: "k-api" }).map((p) => p.key)).toEqual(["k-api"]);
   });
 });
 

@@ -21,15 +21,17 @@ function scopeTitle(scope: SessionScope): string {
  * sidebar's group filter: null shows every saved session, including those
  * of projects that were removed or are not registered. A group or Other
  * Projects shows only its projects' sessions; the provider applies that
- * filter. The Sessions | Settings switcher sits in the top bar.
- * `onOpenScopeSettings` is its Settings: the Workspace front page, or a
- * group's settings page. `onOpenSettings` opens a session's project in its
+ * filter. The area switcher sits in the top bar. `onOpenScopeSettings` is
+ * its Settings: the Workspace front page, or a group's settings page.
+ * `onShowScopePulls` is its Pull Requests, shown only while it is set (the
+ * GitHub plugin is on). `onOpenSettings` opens a session's project in its
  * Settings area. A session saved under a project name passes that
  * project's key.
  */
-export default function AllSessions({ scope, onOpenScopeSettings, onOpenSettings }: {
+export default function AllSessions({ scope, onOpenScopeSettings, onShowScopePulls, onOpenSettings }: {
   scope: SessionScope;
   onOpenScopeSettings: () => void;
+  onShowScopePulls?: () => void;
   onOpenSettings: (projectKey: string, tab?: ProjectEditorTab) => void;
 }) {
   const { projects, sessions, scopeFilter, projectName } = useAgentSessions();
@@ -44,9 +46,11 @@ export default function AllSessions({ scope, onOpenScopeSettings, onOpenSettings
         <AreaSwitcher
           label={groupScope ? "Group area" : "Workspace area"}
           area="sessions"
+          areas={onShowScopePulls ? ["sessions", "settings", "pulls"] : ["sessions", "settings"]}
           sessionState={state}
           onChange={(next) => {
             if (next === "settings") onOpenScopeSettings();
+            else if (next === "pulls") onShowScopePulls?.();
           }}
         />
       </div>

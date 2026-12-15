@@ -18,7 +18,7 @@ import { ProjectNameLabel } from "./ProjectNameLabel";
 import { useProjectGroups } from "../lib/useProjectGroups";
 import { mostUrgentState, SESSION_GROUPS, type SessionState, type SessionSummary } from "../lib/agentSessions";
 import { sessionStatesByProject } from "../lib/workspaceSessions";
-import { ALL_SESSIONS_TAB } from "../lib/sections";
+import { ALL_PULLS_TAB, ALL_SESSIONS_TAB } from "../lib/sections";
 import SessionDot from "../pages/utilities/agent-sessions/SessionDot";
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -54,6 +54,11 @@ interface WorkspaceSidebarProps {
    * the scope's Sessions view, as picking it from All sessions does.
    */
   projectSessionsShown?: boolean;
+  /**
+   * The open project shows its Pull Requests area. Picking a scope then
+   * opens the scope's Pull Requests view, as picking it from there does.
+   */
+  projectPullsShown?: boolean;
 }
 
 /** Label for the key that adds a dragged project to a group without moving it. */
@@ -110,20 +115,24 @@ function StateMark({ state }: { state: SessionState | null }) {
  * urgent state as a dot, and a collapsed group shows its projects' most
  * urgent state.
  */
-export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToProject, activeGroupFilter, onFilterByGroup, activeProjectKey, sessions = null, projectSessionsShown = false }: WorkspaceSidebarProps) {
+export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToProject, activeGroupFilter, onFilterByGroup, activeProjectKey, sessions = null, projectSessionsShown = false, projectPullsShown = false }: WorkspaceSidebarProps) {
   // ── Project + group data ─────────────────────────────────────────────────
   const { summaries, projects, groups, reload: loadData } = useProjectGroups();
 
-  // View All, a group and Other Projects are scopes. Each has a front page
-  // and a Sessions view (All sessions). Picking a scope from a Sessions view
-  // or a project's Sessions area opens the scope's Sessions view, as picking
-  // a project in a Sessions area keeps Sessions. From anywhere else it opens
-  // the front page, which is the scope's Settings.
+  // View All, a group and Other Projects are scopes. Each has a front page,
+  // a Sessions view (All sessions) and a Pull Requests view. Picking a scope
+  // from a Sessions view or a project's Sessions area opens the scope's
+  // Sessions view, as picking a project in a Sessions area keeps Sessions.
+  // Pull Requests works the same way. From anywhere else it opens the front
+  // page, which is the scope's Settings.
   const sessionsViewShown = activeTab === ALL_SESSIONS_TAB;
-  const scopePageShown = (activeTab === "projects" && !activeProjectKey) || sessionsViewShown;
+  const pullsViewShown = activeTab === ALL_PULLS_TAB;
+  const scopePageShown = (activeTab === "projects" && !activeProjectKey) || sessionsViewShown || pullsViewShown;
   const openScope = (scope: string | null) => {
     onFilterByGroup(scope);
-    onTabClick(sessionsViewShown || projectSessionsShown ? ALL_SESSIONS_TAB : "projects");
+    if (sessionsViewShown || projectSessionsShown) onTabClick(ALL_SESSIONS_TAB);
+    else if (pullsViewShown || projectPullsShown) onTabClick(ALL_PULLS_TAB);
+    else onTabClick("projects");
   };
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => {
     try {

@@ -4,13 +4,14 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { AgentSessionsProvider } from "../../pages/utilities/agent-sessions/AgentSessionsProvider";
 import PullRequests from "./PullRequests";
 import { startsOpen } from "./PullDetailPane";
-import { deferred, detail, inbox, SIGNED_IN, summary } from "./fixtures";
+import { deferred, detail, inbox, SIGNED_IN, summary, TAG } from "./fixtures";
+import type { PullScope } from "./logic";
 import type { Inbox, MergeOutcome } from "./types";
 
-function renderPage() {
+function renderPage(scope?: PullScope) {
   return render(
     <AgentSessionsProvider active={false}>
-      <PullRequests onOpenSession={vi.fn()} />
+      <PullRequests onOpenSession={vi.fn()} scope={scope} />
     </AgentSessionsProvider>,
   );
 }
@@ -110,6 +111,36 @@ describe("switching pull requests", () => {
     fireEvent.click(await screen.findByText("First change"));
     await screen.findByRole("heading", { name: "First change" });
     expect(screen.queryByRole("button", { name: "Merge" })).not.toBeInTheDocument();
+  });
+});
+
+describe("scoped lists", () => {
+  const api = { key: "k-api", name: "API", repository: null, readOnly: false };
+  const docs = { key: "k-docs", name: "Docs", repository: null, readOnly: false };
+  const scopedInbox = (): Inbox => ({
+    pulls: [summary(1, "Web change"), { ...summary(2, "API change"), projects: [api] }, { ...summary(3, "Docs change"), projects: [docs] }],
+    truncated: false,
+    projects: [TAG, api, docs],
+  });
+
+  it("shows only one project's pull requests, with no project picker", async () => {
+    mockInvoke({ github_status: SIGNED_IN, github_inbox: scopedInbox() });
+    renderPage({ kind: "project", key: "k-api" });
+    expect(await screen.findByText("API change")).toBeInTheDocument();
+    expect(screen.queryByText("Web change")).not.toBeInTheDocument();
+    expect(screen.queryByText("Docs change")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Project" })).not.toBeInTheDocument();
+  });
+
+  it("shows a set of projects' pull requests, and offers only those projects", async () => {
+    mockInvoke({ github_status: SIGNED_IN, github_inbox: scopedInbox() });
+    renderPage({ kind: "keys", keys: new Set(["k-web", "k-docs"]) });
+    expect(await screen.findByText("Web change")).toBeInTheDocument();
+    expect(screen.getByText("Docs change")).toBeInTheDocument();
+    expect(screen.queryByText("API change")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Project" }));
+    const options = screen.getAllByRole("option").map((o) => o.textContent);
+    expect(options).toEqual(["All projects", "Web", "Docs"]);
   });
 });
 
