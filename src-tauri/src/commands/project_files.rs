@@ -188,15 +188,13 @@ pub fn adopt_instruction_file(name: &str, filename: &str) -> Result<String, Stri
     let raw = core::read_project(name)?;
     let mut project: core::Project =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid project data: {}", e))?;
+    if core::is_claude_import_target(&project, filename) {
+        return adopt_into_agents_md(&mut project, filename);
+    }
     let touched_files = core::resolve_instruction_target_filenames(&project, filename);
 
     // read_project_file strips managed sections and returns only user content.
-    let mut user_content = core::read_project_file(&project.directory, filename)?;
-    if core::is_claude_import_target(&project, filename) {
-        // Keep the user's added text, not Automatic's import line.  In
-        // unified mode the text is copied into AGENTS.md.
-        user_content = core::without_agents_md_import_line(&user_content);
-    }
+    let user_content = core::read_project_file(&project.directory, filename)?;
 
     // Re-write through the standard path so rules are correctly applied.
     core::save_project_file_for_project(&project, filename, &user_content)?;
@@ -206,6 +204,35 @@ pub fn adopt_instruction_file(name: &str, filename: &str) -> Result<String, Stri
 
     // Return the adopted user content so the frontend can update its editor state.
     Ok(user_content)
+}
+
+/// Adopt the text in a `CLAUDE.md` that imports `AGENTS.md`.  CLAUDE.md
+/// itself can only hold the import, so its text is added to the end of
+/// `AGENTS.md` and Claude still reads it through the import.  In unified
+/// mode the result becomes the shared text of every file.  Returns the new
+/// `AGENTS.md` user content.  Refuses a linked CLAUDE.md before writing.
+fn adopt_into_agents_md(project: &mut core::Project, filename: &str) -> Result<String, String> {
+    let directory = project.directory.clone();
+    if let Some(reason) =
+        core::claude_import_link_refusal(std::path::Path::new(&directory), filename)
+    {
+        return Err(reason);
+    }
+    let kept = core::read_project_file(&directory, filename)?;
+    let agents_md = core::read_project_file(&directory, core::AGENTS_MD)?;
+    let merged = core::append_kept_claude_text(&agents_md, &kept);
+
+    let touched = if project.instruction_mode == "unified" {
+        core::save_project_file_for_project(project, "_unified", &merged)?;
+        core::resolve_instruction_target_filenames(project, "_unified")
+    } else {
+        core::save_project_file_for_project(project, core::AGENTS_MD, &merged)?;
+        // Writes the import line, whatever text it is given.
+        core::save_project_file_for_project(project, filename, &merged)?;
+        vec![core::AGENTS_MD.to_string(), filename.to_string()]
+    };
+    core::record_instruction_hashes_for_filenames(project, &touched);
+    Ok(merged)
 }
 
 /// Overwrite an instruction file with Automatic's stored content (empty user
@@ -387,12 +414,11 @@ pub fn switch_to_unified_mode(name: &str, source_filename: &str) -> Result<(), S
         );
     }
 
-    project.instruction_mode = "unified".to_string();
-    project.updated_at = chrono::Utc::now().to_rfc3339();
-    let updated_json = serde_json::to_string_pretty(&project).map_err(|e| e.to_string())?;
-    core::save_project(name, &updated_json)?;
-
-    if !source_filename.is_empty() {
+    // Read and check the source before the mode changes, so a refused
+    // switch leaves the project as it was.
+    let source_content = if source_filename.is_empty() {
+        None
+    } else {
         let user_content = core::read_project_file(&project.directory, source_filename)?;
         if source_filename != core::AGENTS_MD && core::is_agents_md_import(&user_content) {
             return Err(format!(
@@ -400,6 +426,15 @@ pub fn switch_to_unified_mode(name: &str, source_filename: &str) -> Result<(), S
                  Choose AGENTS.md instead."
             ));
         }
+        Some(user_content)
+    };
+
+    project.instruction_mode = "unified".to_string();
+    project.updated_at = chrono::Utc::now().to_rfc3339();
+    let updated_json = serde_json::to_string_pretty(&project).map_err(|e| e.to_string())?;
+    core::save_project(name, &updated_json)?;
+
+    if let Some(user_content) = source_content {
         let touched = core::resolve_instruction_target_filenames(&project, "_unified");
         core::save_project_file_for_project(&project, "_unified", &user_content)?;
         core::record_instruction_hashes_for_filenames(&mut project, &touched);
@@ -807,5 +842,61 @@ mod tests {
         };
         assert_eq!(imports("CLAUDE.md"), Some(serde_json::json!("AGENTS.md")));
         assert_eq!(imports("AGENTS.md"), Some(serde_json::Value::Null));
+    }
+
+    /// Put `@AGENTS.md` plus a line of the user's own into CLAUDE.md.
+    fn add_text_to_claude_md(dir: &std::path::Path) {
+        std::fs::write(dir.join("CLAUDE.md"), "@AGENTS.md\n\nAlso lint.\n").expect("edit");
+    }
+
+    #[test]
+    fn adopt_in_unified_mode_keeps_agents_md_text_and_the_added_lines() {
+        let _home = crate::core::temp_test_home();
+        let project_dir = tempdir().expect("project dir");
+        let project = saved_import_project(project_dir.path());
+        add_text_to_claude_md(project_dir.path());
+
+        let adopted = adopt_instruction_file(&project.name, "CLAUDE.md").expect("adopt");
+
+        assert_eq!(adopted, "# Shared\n\nAlso lint.\n");
+        let agents = std::fs::read_to_string(project_dir.path().join("AGENTS.md")).unwrap();
+        assert!(agents.starts_with("# Shared\n\nAlso lint."), "{agents:?}");
+        let claude = std::fs::read_to_string(project_dir.path().join("CLAUDE.md")).unwrap();
+        assert_eq!(claude, crate::core::AGENTS_MD_IMPORT);
+    }
+
+    #[test]
+    fn adopt_in_per_agent_mode_moves_the_added_lines_into_agents_md() {
+        let _home = crate::core::temp_test_home();
+        let project_dir = tempdir().expect("project dir");
+        let mut project = saved_import_project(project_dir.path());
+        project.instruction_mode = "per-agent".to_string();
+        let json = serde_json::to_string_pretty(&project).expect("project json");
+        crate::core::save_project(crate::core::project_ident(&project), &json).expect("save");
+        add_text_to_claude_md(project_dir.path());
+
+        let adopted = adopt_instruction_file(&project.name, "CLAUDE.md").expect("adopt");
+
+        assert_eq!(adopted, "# Shared\n\nAlso lint.\n");
+        let agents = std::fs::read_to_string(project_dir.path().join("AGENTS.md")).unwrap();
+        assert!(agents.starts_with("# Shared\n\nAlso lint."), "{agents:?}");
+        let claude = std::fs::read_to_string(project_dir.path().join("CLAUDE.md")).unwrap();
+        assert_eq!(claude, crate::core::AGENTS_MD_IMPORT);
+    }
+
+    #[test]
+    fn a_refused_switch_to_unified_leaves_the_project_per_agent() {
+        let _home = crate::core::temp_test_home();
+        let project_dir = tempdir().expect("project dir");
+        let mut project = saved_import_project(project_dir.path());
+        project.instruction_mode = "per-agent".to_string();
+        let json = serde_json::to_string_pretty(&project).expect("project json");
+        crate::core::save_project(crate::core::project_ident(&project), &json).expect("save");
+
+        assert!(switch_to_unified_mode(&project.name, "CLAUDE.md").is_err());
+
+        let raw = crate::core::read_project(&project.name).expect("read");
+        let stored: Project = serde_json::from_str(&raw).expect("json");
+        assert_eq!(stored.instruction_mode, "per-agent");
     }
 }

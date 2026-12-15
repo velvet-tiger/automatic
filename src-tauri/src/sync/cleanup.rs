@@ -71,6 +71,7 @@ pub fn remove_agent_from_project(
             match agent::from_id(agent_id) {
                 Some(agent_instance) => {
                     refuse_unsafe_agent_paths(agent_instance, &dir)?;
+                    keep_imported_text_in_claude_md(project, &remaining)?;
                     let managed = managed_mcp_servers(project);
                     let plan =
                         agent::plan_agent_removal(agent_instance, &dir, &remaining, &managed)?;
@@ -96,6 +97,40 @@ pub fn remove_agent_from_project(
     }
 
     outcome
+}
+
+/// Write the `AGENTS.md` text into `CLAUDE.md` before a removal ends the
+/// `@AGENTS.md` import.  When the last other agent that uses `AGENTS.md`
+/// goes, Remove deletes `AGENTS.md`.  A `CLAUDE.md` that only imported it
+/// would then import nothing, and the instructions would be lost.
+///
+/// Runs only when the import is in effect now and not after the removal,
+/// and only when `CLAUDE.md` holds just the import line, so text the user
+/// added there is never replaced.  Silent mode is skipped: there sync keeps
+/// its own `AGENTS.md` under `.automatic/silent/`, which removal does not
+/// delete, and the next sync copies it back.
+fn keep_imported_text_in_claude_md(project: &Project, remaining: &[String]) -> Result<(), String> {
+    let after = Project {
+        agents: remaining.to_vec(),
+        ..project.clone()
+    };
+    if project.mode != crate::core::ProjectMode::Normal
+        || !crate::core::claude_imports_agents_md(project)
+        || crate::core::claude_imports_agents_md(&after)
+        || !after.agents.iter().any(|a| a == "claude")
+    {
+        return Ok(());
+    }
+    let claude_file = agent::from_id("claude")
+        .map(|a| a.project_file_name())
+        .unwrap_or("CLAUDE.md");
+    let claude_md = crate::core::read_project_file(&project.directory, claude_file)?;
+    let agents_md = crate::core::read_project_file(&project.directory, crate::core::AGENTS_MD)?;
+    if !crate::core::is_agents_md_import(&claude_md) || agents_md.trim().is_empty() {
+        return Ok(());
+    }
+    // With the import no longer in effect this writes the full text.
+    crate::core::save_project_file_for_project(&after, claude_file, &agents_md)
 }
 
 /// Re-sync the agents left after removing `agent_id`, and commit the
@@ -303,5 +338,41 @@ mod tests {
             assert!(removed.is_err());
             assert_eq!(fs::read_to_string(&global).expect("read"), "{\"hooks\":{}}");
         });
+    }
+
+    #[test]
+    fn removing_the_last_agents_md_agent_keeps_the_imported_text_in_claude_md() {
+        for mode in ["unified", "per-agent"] {
+            with_temp_home(|| {
+                let project_dir = tempdir().unwrap();
+                let root = project_dir.path();
+                fs::write(root.join("AGENTS.md"), "# Shared\n\nUse tabs.\n").unwrap();
+                let mut project = project_in(root, &["claude", "codex"]);
+                project.instruction_mode = mode.to_string();
+                project.agent_options.insert(
+                    "claude".to_string(),
+                    crate::core::AgentOptions {
+                        claude_md_imports_agents_md: true,
+                        ..Default::default()
+                    },
+                );
+                crate::sync::sync_project_without_autodetect(&mut project).expect("sync");
+                assert_eq!(
+                    fs::read_to_string(root.join("CLAUDE.md")).unwrap(),
+                    crate::core::AGENTS_MD_IMPORT
+                );
+
+                remove_agent_from_project(&mut project, "codex", RemovalMode::Remove).unwrap();
+
+                assert!(
+                    !root.join("AGENTS.md").exists(),
+                    "{mode}: AGENTS.md removed"
+                );
+                let claude = fs::read_to_string(root.join("CLAUDE.md")).unwrap();
+                assert!(claude.starts_with("# Shared"), "{mode}: {claude:?}");
+                assert!(claude.contains("Use tabs."), "{mode}: {claude:?}");
+                assert!(!claude.contains("@AGENTS.md"), "{mode}: {claude:?}");
+            });
+        }
     }
 }

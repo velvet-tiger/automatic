@@ -1362,6 +1362,28 @@ fn collect_instruction_file_conflicts(
             continue;
         }
 
+        // While CLAUDE.md imports AGENTS.md, sync refuses to write through a
+        // link, and per-agent sync keeps a CLAUDE.md with text of its own.
+        // Both stay conflicts until the user resolves them.
+        if crate::core::is_claude_import_target(project, &filename) {
+            let linked = crate::core::claude_import_link_refusal(dir, &filename).is_some();
+            let per_agent = project.instruction_mode != "unified";
+            if linked
+                || (per_agent
+                    && !super::engine::import_target_replaceable(
+                        dir,
+                        &filename,
+                        &read_project_text,
+                    ))
+            {
+                file_user_contents.push((filename, disk_user_content));
+                continue;
+            }
+            if per_agent {
+                continue;
+            }
+        }
+
         let snapshot_content =
             crate::core::read_instruction_snapshot(project.directory.as_str(), &filename);
         // A CLAUDE.md that only imports AGENTS.md is in sync: sync reads

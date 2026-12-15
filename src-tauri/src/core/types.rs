@@ -1031,4 +1031,20 @@ mod tests {
         assert!(project.resolved_agents.is_empty());
         assert!(project.resolved_commands.is_empty());
     }
+
+    #[test]
+    fn agent_options_written_before_the_import_option_load_with_it_off() {
+        let json =
+            r#"{"name":"old","agent_options":{"claude":{"claude_rules_in_dot_claude":true}}}"#;
+        let project: Project = serde_json::from_str(json).expect("legacy project");
+        let claude = &project.agent_options["claude"];
+        assert!(claude.claude_rules_in_dot_claude);
+        assert!(!claude.claude_md_imports_agents_md);
+
+        // Settings keep the same struct in `default_agent_options`.
+        let defaults: std::collections::HashMap<String, AgentOptions> =
+            serde_json::from_str(r#"{"claude":{"claude_rules_in_dot_claude":false}}"#)
+                .expect("legacy settings defaults");
+        assert!(!defaults["claude"].claude_md_imports_agents_md);
+    }
 }

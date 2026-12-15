@@ -150,7 +150,12 @@ fn preview_unified(
     targets
         .iter()
         .map(|t| {
+            // Sync never writes the import through a linked CLAUDE.md.
+            let link_refusal = crate::core::is_claude_import_target(project, &t.filename)
+                .then(|| crate::core::claude_import_link_refusal(effective_dir, &t.filename))
+                .flatten();
             let (content, reason) = match &shared {
+                _ if link_refusal.is_some() => (None, link_refusal),
                 Some(user_content) => compose_result(compose_instruction_target(
                     project,
                     &t.agent_id,

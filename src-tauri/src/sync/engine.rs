@@ -1114,6 +1114,13 @@ fn sync_instruction_files_step(
         .map_err(|e| format!("Could not update {}: {}", crate::core::AUTOMATIC_RULES_DIR, e))?;
     written_files.extend(touched);
 
+    // While CLAUDE.md imports AGENTS.md, Claude reads its rules there, so
+    // the rule files Automatic wrote under `.claude/rules/` go.  This runs
+    // even when CLAUDE.md itself is left alone for a conflict.
+    if crate::core::claude_imports_agents_md(project) {
+        written_files.extend(crate::core::sync_rules_to_dot_claude_rules(write_dir, &[])?);
+    }
+
     let mut written_instruction_files = Vec::new();
 
     if unified {
@@ -1289,9 +1296,10 @@ fn agents_md_user_content(dir: &Path, read: InstructionReader) -> Option<String>
 /// sync leaves the file alone.  Sync and the instruction preview both
 /// decide with this.
 ///
-/// - Claude's file, while it imports `AGENTS.md`: the import line, unless the
-///   file holds other text added outside Automatic.  Then it is left alone
-///   and drift reports the conflict, so that text is never lost.
+/// - Claude's file, while it imports `AGENTS.md`: the import line, unless
+///   [`import_target_replaceable`] says the file holds text of its own.
+///   Then it is left alone and drift reports the conflict, so that text is
+///   never lost.
 /// - Claude's file holding only an import Automatic wrote, after the option
 ///   is switched off: the text of `AGENTS.md`, which the import pulled in.
 /// - Any other file: its own user content.
@@ -1306,7 +1314,7 @@ pub(super) fn per_agent_user_content(
     read: InstructionReader,
 ) -> Result<Option<String>, String> {
     if crate::core::is_claude_import_target(project, filename) {
-        let replaceable = import_target_replaceable(dir, project, filename, read);
+        let replaceable = import_target_replaceable(dir, filename, read);
         return Ok(replaceable.then(|| crate::core::AGENTS_MD_IMPORT.to_string()));
     }
     let user_content = read_user(filename)?;
@@ -1324,16 +1332,20 @@ pub(super) fn per_agent_user_content(
     Ok(Some(user_content))
 }
 
-/// Whether sync may replace Claude's file with the `@AGENTS.md` import: it
-/// is missing, empty, already the import, or unchanged since Automatic last
-/// wrote it.  A file Automatic has no record of counts as changed, as in
-/// drift.  A file the reader refuses is never replaced.
-fn import_target_replaceable(
+/// Whether per-agent sync may replace Claude's file with the `@AGENTS.md`
+/// import.  Only text that the import keeps for Claude may go: the file is
+/// missing, empty, already the import, or holds the same text as
+/// `AGENTS.md`.  Any other text is Claude's own, so the file is left alone
+/// and drift reports the conflict.  A file the reader refuses, a link, or a
+/// file that is `AGENTS.md` itself is never replaced.
+pub(super) fn import_target_replaceable(
     dir: &Path,
-    project: &Project,
     filename: &str,
     read: InstructionReader,
 ) -> bool {
+    if crate::core::claude_import_link_refusal(dir, filename).is_some() {
+        return false;
+    }
     let raw = match read(dir, &dir.join(filename)) {
         Ok(Some(raw)) => raw,
         Ok(None) => return true,
@@ -1346,15 +1358,8 @@ fn import_target_replaceable(
     if user_content.trim().is_empty() || crate::core::is_agents_md_import(&user_content) {
         return true;
     }
-    let snapshot = crate::core::read_instruction_snapshot(project.directory.as_str(), filename);
-    instruction_user_content_changed(
-        &raw,
-        project
-            .instruction_file_hashes
-            .get(filename)
-            .map(String::as_str),
-        snapshot.as_deref(),
-    ) == Some(false)
+    agents_md_user_content(dir, read)
+        .is_some_and(|agents_md| agents_md.trim() == user_content.trim())
 }
 
 /// Resolve the library rule list that applies to `filename`, including the
@@ -1546,6 +1551,11 @@ fn sync_instruction_target_file(
     };
 
     if rules_placement(project, agent_id, filename) == RulesPlacement::Imported {
+        // A linked CLAUDE.md is left alone, and drift reports it.
+        if let Some(reason) = crate::core::claude_import_link_refusal(dir, filename) {
+            eprintln!("[automatic] sync: {reason}");
+            return Ok(());
+        }
         // `write_dir` is the Silent folder in Silent mode, so the project
         // root is left alone there.
         for path in crate::core::write_claude_agents_md_import(write_dir, filename)? {
@@ -3533,13 +3543,39 @@ mod claude_import_tests {
         .collect()
     }
 
+    const MANAGED_RULE: &str = "<!-- managed by Automatic — do not edit by hand -->\n\nOld rule.\n";
+
+    /// Put a rule file Automatic wrote, and one the user wrote, into
+    /// `.claude/rules/`.
+    fn seed_claude_rules(dir: &Path) {
+        let rules = dir.join(".claude").join("rules");
+        fs::create_dir_all(&rules).expect("rules dir");
+        fs::write(rules.join("old.md"), MANAGED_RULE).expect("managed rule");
+        fs::write(rules.join("mine.md"), "My rule.\n").expect("user rule");
+    }
+
+    fn assert_claude_rules_pruned(dir: &Path, context: &str) {
+        let rules = dir.join(".claude").join("rules");
+        assert!(
+            !rules.join("old.md").exists(),
+            "{context}: managed rule removed"
+        );
+        assert!(rules.join("mine.md").exists(), "{context}: user rule kept");
+    }
+
     /// Sync once with the option off, so Automatic has a record of both
     /// files, then turn the option on and sync again.
     fn synced_with_import(dir: &Path, mode: &str) -> Project {
-        fs::write(dir.join("CLAUDE.md"), SHARED).expect("seed");
+        synced_with_import_from(dir, mode, SHARED)
+    }
+
+    /// [`synced_with_import`] with `claude_text` in CLAUDE.md to start.
+    fn synced_with_import_from(dir: &Path, mode: &str, claude_text: &str) -> Project {
+        fs::write(dir.join("CLAUDE.md"), claude_text).expect("seed");
         fs::write(dir.join("AGENTS.md"), SHARED).expect("seed");
         let mut project = project_in(dir, &["claude", "codex"], mode);
         sync_project_without_autodetect(&mut project).expect("sync off");
+        seed_claude_rules(dir);
         set_import(&mut project, true);
         sync_project_without_autodetect(&mut project).expect("sync on");
         project
@@ -3560,6 +3596,7 @@ mod claude_import_tests {
                 "{mode}: {agents:?}"
             );
             assert!(conflict_files(&project).is_empty(), "{mode}");
+            assert_claude_rules_pruned(dir.path(), mode);
 
             // A second sync changes nothing and stays quiet.
             let mut again = project.clone();
@@ -3618,7 +3655,9 @@ mod claude_import_tests {
                 );
             }
 
+            seed_claude_rules(dir.path());
             sync_project_without_autodetect(&mut project).expect("sync");
+            assert_claude_rules_pruned(dir.path(), mode);
             assert_eq!(
                 read(dir.path(), "CLAUDE.md"),
                 edited,
@@ -3694,17 +3733,77 @@ mod claude_import_tests {
 
     #[test]
     fn silent_mode_writes_the_import_under_the_silent_folder_only() {
+        for mode in ["unified", "per-agent"] {
+            let _home = crate::core::temp_test_home();
+            let dir = tempfile::tempdir().expect("tempdir");
+            fs::write(dir.path().join("CLAUDE.md"), SHARED).expect("root file");
+            seed_claude_rules(dir.path());
+            let mut project = project_in(dir.path(), &["claude", "codex"], mode);
+            project.mode = ProjectMode::Silent;
+            set_import(&mut project, true);
+
+            sync_project_without_autodetect(&mut project).expect("sync");
+
+            let silent = dir.path().join(".automatic").join("silent");
+            assert_eq!(read(&silent, "CLAUDE.md"), AGENTS_MD_IMPORT, "{mode}");
+            assert_eq!(
+                read(dir.path(), "CLAUDE.md"),
+                SHARED,
+                "{mode}: root file untouched"
+            );
+            assert!(
+                dir.path().join(".claude/rules/old.md").exists(),
+                "{mode}: root rule files untouched"
+            );
+            assert!(
+                !dir.path().join("AGENTS.md").exists(),
+                "{mode}: no root AGENTS.md"
+            );
+        }
+    }
+
+    #[test]
+    fn per_agent_claude_md_with_its_own_text_is_kept_as_a_conflict() {
         let _home = crate::core::temp_test_home();
         let dir = tempfile::tempdir().expect("tempdir");
-        fs::write(dir.path().join("CLAUDE.md"), SHARED).expect("root file");
-        let mut project = project_in(dir.path(), &["claude", "codex"], "unified");
-        project.mode = ProjectMode::Silent;
-        set_import(&mut project, true);
+        let own = "# Claude only\n\nUse the debugger.\n";
+        let project = synced_with_import_from(dir.path(), "per-agent", own);
 
-        sync_project_without_autodetect(&mut project).expect("sync");
+        let claude = read(dir.path(), "CLAUDE.md");
+        assert!(claude.starts_with("# Claude only"), "{claude:?}");
+        assert_eq!(conflict_files(&project), vec!["CLAUDE.md".to_string()]);
+        assert_claude_rules_pruned(dir.path(), "per-agent");
+    }
 
-        let silent = dir.path().join(".automatic").join("silent");
-        assert_eq!(read(&silent, "CLAUDE.md"), AGENTS_MD_IMPORT);
-        assert_eq!(read(dir.path(), "CLAUDE.md"), SHARED, "root file untouched");
+    #[cfg(unix)]
+    #[test]
+    fn a_claude_md_linked_to_agents_md_is_never_written_through() {
+        for mode in ["unified", "per-agent"] {
+            let _home = crate::core::temp_test_home();
+            let dir = tempfile::tempdir().expect("tempdir");
+            fs::write(dir.path().join("AGENTS.md"), SHARED).expect("seed");
+            std::os::unix::fs::symlink("AGENTS.md", dir.path().join("CLAUDE.md")).expect("link");
+            let mut project = project_in(dir.path(), &["claude", "codex"], mode);
+            set_import(&mut project, true);
+
+            sync_project_without_autodetect(&mut project).expect("sync");
+
+            let agents = read(dir.path(), "AGENTS.md");
+            assert!(agents.starts_with("# Shared"), "{mode}: {agents:?}");
+            assert!(!agents.contains("@AGENTS.md"), "{mode}: {agents:?}");
+            assert_eq!(
+                conflict_files(&project),
+                vec!["CLAUDE.md".to_string()],
+                "{mode}"
+            );
+            assert!(
+                crate::core::save_project_file_for_project(&project, "CLAUDE.md", "x").is_err(),
+                "{mode}: an editor save refuses the link"
+            );
+            assert!(
+                read(dir.path(), "AGENTS.md").starts_with("# Shared"),
+                "{mode}"
+            );
+        }
     }
 }

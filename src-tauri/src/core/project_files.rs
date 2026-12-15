@@ -195,6 +195,13 @@ pub fn save_project_file_for_project(
     } else {
         vec![filename.to_string()]
     };
+    if is_agents_md_import(user_content) && target_files.iter().any(|f| f == AGENTS_MD) {
+        // AGENTS.md would import itself, and Claude would lose its text.
+        return Err(format!(
+            "The text is only the @{AGENTS_MD} import line, which cannot be saved into \
+             {AGENTS_MD}. Write the instructions themselves instead."
+        ));
+    }
 
     let mut dot_claude_synced = false;
     let mut cursor_mdc_synced = false;
@@ -445,9 +452,8 @@ pub fn is_agents_md_import(user_content: &str) -> bool {
 }
 
 /// `user_content` without any line that is only the `@AGENTS.md` import.
-/// Used when the user keeps text added to a `CLAUDE.md` that imports
-/// `AGENTS.md`: the import line is Automatic's, so copying it into
-/// `AGENTS.md` would make that file import itself.
+/// The import line is Automatic's, so copying it into `AGENTS.md` would
+/// make that file import itself.
 pub fn without_agents_md_import_line(user_content: &str) -> String {
     let kept: Vec<&str> = user_content
         .lines()
@@ -459,6 +465,18 @@ pub fn without_agents_md_import_line(user_content: &str) -> String {
         String::new()
     } else {
         format!("{}\n", trimmed.trim_end())
+    }
+}
+
+/// `agents_md` with the text a user added to a `CLAUDE.md` that imports
+/// `AGENTS.md` appended to its end.  The import line is dropped from
+/// `claude_md` first.  Used to keep that text when the user adopts it.
+pub fn append_kept_claude_text(agents_md: &str, claude_md: &str) -> String {
+    let kept = without_agents_md_import_line(claude_md);
+    match (agents_md.trim().is_empty(), kept.is_empty()) {
+        (_, true) => agents_md.to_string(),
+        (true, false) => kept,
+        (false, false) => format!("{}\n\n{}", agents_md.trim_end(), kept),
     }
 }
 
@@ -509,10 +527,16 @@ pub fn is_claude_import_target(project: &Project, filename: &str) -> bool {
 ///
 /// `directory` is the folder sync writes to, so in Silent mode it is
 /// `.automatic/silent/` and the project root is never touched.
+///
+/// Refuses, writing nothing, when `filename` is a link or the same file as
+/// `AGENTS.md` (see [`claude_import_link_refusal`]).
 pub fn write_claude_agents_md_import(
     directory: &str,
     filename: &str,
 ) -> Result<Vec<String>, String> {
+    if let Some(reason) = claude_import_link_refusal(std::path::Path::new(directory), filename) {
+        return Err(reason);
+    }
     save_project_file(directory, filename, AGENTS_MD_IMPORT)?;
     let mut touched = vec![PathBuf::from(directory)
         .join(filename)
@@ -520,6 +544,30 @@ pub fn write_claude_agents_md_import(
         .to_string()];
     touched.extend(sync_rules_to_dot_claude_rules(directory, &[])?);
     Ok(touched)
+}
+
+/// Why Automatic may not write the `@AGENTS.md` import into `filename` under
+/// `directory`, or `None` when it may.  A repository can link `CLAUDE.md` to
+/// `AGENTS.md`.  Writing the import through that link would replace the
+/// user's `AGENTS.md` with a line that imports itself.  So a link, or a path
+/// that resolves to the same file as `AGENTS.md`, is refused.
+pub fn claude_import_link_refusal(directory: &std::path::Path, filename: &str) -> Option<String> {
+    let path = directory.join(filename);
+    let is_link = fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink());
+    let same_as_agents_md = match (
+        fs::canonicalize(&path),
+        fs::canonicalize(directory.join(AGENTS_MD)),
+    ) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    (is_link || same_as_agents_md).then(|| {
+        format!(
+            "{filename} is a link, so Automatic will not write the @{AGENTS_MD} import \
+             through it. Replace the link with a plain file, or turn off \
+             \"Point CLAUDE.md at AGENTS.md\"."
+        )
+    })
 }
 
 /// `true` when `filename` holds only the `@AGENTS.md` import that Automatic
@@ -1631,5 +1679,32 @@ mod tests {
         assert!(claude.contains("Write short sentences."));
         assert!(dir.path().join(".claude/rules/team-style.md").exists());
         assert!(!dir.path().join("AGENTS.md").exists());
+    }
+
+    #[test]
+    fn an_import_line_is_never_saved_into_agents_md() {
+        let dir = tmp();
+        let project = make_unified_project(dir.path().to_str().unwrap(), &["claude", "codex"]);
+        assert!(save_project_file_for_project(&project, "_unified", "@AGENTS.md\n").is_err());
+        let per_agent = make_project(dir.path().to_str().unwrap(), &["claude", "codex"]);
+        assert!(save_project_file_for_project(&per_agent, "AGENTS.md", " @AGENTS.md ").is_err());
+        assert!(!dir.path().join("AGENTS.md").exists(), "nothing written");
+        assert!(!dir.path().join("CLAUDE.md").exists(), "nothing written");
+    }
+
+    #[test]
+    fn kept_claude_text_is_added_after_the_agents_md_text() {
+        assert_eq!(
+            append_kept_claude_text("# Shared\n", "@AGENTS.md\n\nAlso lint.\n"),
+            "# Shared\n\nAlso lint.\n"
+        );
+        assert_eq!(
+            append_kept_claude_text("", "@AGENTS.md\nOnly.\n"),
+            "Only.\n"
+        );
+        assert_eq!(
+            append_kept_claude_text("# Shared\n", "@AGENTS.md\n"),
+            "# Shared\n"
+        );
     }
 }
