@@ -630,6 +630,15 @@ pub fn rebuild_instruction_snapshots(project: &Project) {
     if project.directory.is_empty() {
         return;
     }
+    // Snapshots stay under the project folder; the files they mirror are in
+    // the Silent folder in Silent mode.
+    let source_dir = match core::instruction_files_dir(project, false) {
+        Ok(dir) => dir,
+        Err(reason) => {
+            eprintln!("[automatic] not rebuilding instruction snapshots: {reason}");
+            return;
+        }
+    };
 
     let mut seen = HashSet::new();
     for agent_id in &project.agents {
@@ -645,7 +654,7 @@ pub fn rebuild_instruction_snapshots(project: &Project) {
             continue;
         }
 
-        if let Ok(user_content) = core::read_project_file(&project.directory, &filename) {
+        if let Ok(user_content) = core::read_project_file(&source_dir, &filename) {
             let _ = core::save_instruction_snapshot(&project.directory, &filename, &user_content);
         }
     }

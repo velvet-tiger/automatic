@@ -13,7 +13,7 @@ use super::rebuild::agent_file_is_refused;
 use super::helpers::{
     agent_content_notes, automatic_project_env_value, build_selected_servers, build_skill_contents,
     collect_custom_asset_conflicts, collect_mcp_config_notes, conflicting_names,
-    escaped_silent_dir, instruction_user_content_changed, project_mcp_selection,
+    escaped_silent_dir, instruction_user_content_changed, project_mcp_selection, project_write_dir,
     read_project_text, refused_root_mcp_file, user_instruction_content, McpConfigSyncNotes, McpServerNote, MAX_PROJECT_READ_BYTES,
     CustomAssetConflict, CustomAssetKind,
 };
@@ -943,10 +943,7 @@ pub fn check_project_drift(project: &Project) -> Result<DriftReport, String> {
     // In Silent mode all synced files live under .automatic/silent/ rather than
     // the project root.  Drift must be checked there — not against the project
     // root where Automatic has never written anything.
-    let effective_dir = match project.mode {
-        ProjectMode::Silent => dir.join(".automatic").join("silent"),
-        ProjectMode::Normal => dir.clone(),
-    };
+    let effective_dir = project_write_dir(&dir, &project.mode);
     if let Some(reason) = escaped_silent_dir(&dir, &effective_dir) {
         let entry = unreadable_entry(".automatic/silent".to_string(), &reason);
         return Ok(DriftReport {
@@ -1279,10 +1276,7 @@ pub fn collect_instruction_conflicts_pub(
     project: &Project,
     dir: &PathBuf,
 ) -> Vec<InstructionFileConflict> {
-    let effective_dir = match project.mode {
-        ProjectMode::Silent => dir.join(".automatic").join("silent"),
-        ProjectMode::Normal => dir.clone(),
-    };
+    let effective_dir = project_write_dir(dir, &project.mode);
     if let Some(reason) = escaped_silent_dir(dir, &effective_dir) {
         eprintln!("[automatic] drift: {reason}");
         return Vec::new();

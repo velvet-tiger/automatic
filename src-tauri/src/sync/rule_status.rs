@@ -14,9 +14,9 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use super::engine::{resolve_rules_for_target, rules_placement, RulesPlacement};
-use super::helpers::escaped_silent_dir;
+use super::helpers::{escaped_silent_dir, project_write_dir};
 use crate::agent;
-use crate::core::{self, Project, ProjectMode, RuleFileKind};
+use crate::core::{self, Project, RuleFileKind};
 
 /// One instruction file sync writes, and the agent whose rule routing
 /// applies to it.  As in the engine, the first agent listed that uses a file
@@ -86,10 +86,7 @@ fn effective_rules_dir(project: &Project) -> Option<PathBuf> {
     if !dir.is_dir() {
         return None;
     }
-    let effective = match project.mode {
-        ProjectMode::Silent => dir.join(".automatic").join("silent"),
-        ProjectMode::Normal => dir.clone(),
-    };
+    let effective = project_write_dir(&dir, &project.mode);
     escaped_silent_dir(&dir, &effective)
         .is_none()
         .then_some(effective)
@@ -208,6 +205,7 @@ fn configured_file(project: &Project, agent_id: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::ProjectMode;
     use crate::core::{CustomRule, Project};
 
     const RULE: &str = "team-style";
