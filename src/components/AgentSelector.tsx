@@ -33,6 +33,7 @@ export interface AgentInfo {
 export interface AgentOptions {
   claude_rules_in_dot_claude: boolean;
   cursor_rules_in_dot_cursor: boolean;
+  claude_md_imports_agents_md: boolean;
 }
 
 /** Describes one toggleable option for an agent. */
@@ -55,6 +56,15 @@ const AGENT_OPTION_DEFS: Record<string, OptionDef[]> = {
         "Write each rule as an individual .md file under .claude/rules/ instead of injecting " +
         "them into CLAUDE.md. Claude Code loads these files automatically every session.",
     },
+    {
+      key: "claude_md_imports_agents_md",
+      label: "Point CLAUDE.md at AGENTS.md",
+      description:
+        "Write CLAUDE.md as one line, @AGENTS.md, so Claude Code reads the same " +
+        "instructions as your other agents. Automatic replaces the text in CLAUDE.md. " +
+        "Claude then gets its rules through AGENTS.md, not .claude/rules/. " +
+        "This only applies when another selected agent uses AGENTS.md.",
+    },
   ],
   cursor: [
     {
@@ -68,8 +78,12 @@ const AGENT_OPTION_DEFS: Record<string, OptionDef[]> = {
 };
 
 /** Default values for AgentOptions — must match Rust defaults. */
-function defaultOptions(): AgentOptions {
-  return { claude_rules_in_dot_claude: true, cursor_rules_in_dot_cursor: false };
+export function defaultAgentOptions(): AgentOptions {
+  return {
+    claude_rules_in_dot_claude: true,
+    cursor_rules_in_dot_cursor: false,
+    claude_md_imports_agents_md: false,
+  };
 }
 
 interface AgentSelectorProps {
@@ -189,7 +203,7 @@ export function AgentSelector({
           const hasOptions = optionDefs.length > 0 && !!onOptionChange;
           const isExpanded = expandedSettings.has(id);
           const opts: AgentOptions = {
-            ...defaultOptions(),
+            ...defaultAgentOptions(),
             ...(agentOptions?.[id] ?? {}),
           };
           const inheritedFrom = lockedLabel?.(id);

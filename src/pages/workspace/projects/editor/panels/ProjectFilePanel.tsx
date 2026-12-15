@@ -212,6 +212,37 @@ export function ProjectFilePanel(props: ProjectFilePanelProps) {
             const activeFile = projectFiles.find(f => f.filename === activeProjectFile);
             const fileExists = activeFile?.exists ?? false;
 
+            if (activeFile?.imports) {
+              const importedFile = activeFile.imports;
+              const canOpen = projectFiles.some(f => f.filename === importedFile);
+              return (
+                <div className="flex-1 flex flex-col items-center justify-center text-center p-8">
+                  <div className="w-12 h-12 mx-auto mb-4 rounded-full border border-dashed border-border-strong flex items-center justify-center text-text-muted">
+                    <FileText size={20} strokeWidth={1.5} />
+                  </div>
+                  <h3 className="text-[14px] font-medium text-text-base mb-1">
+                    {activeFile.filename} imports {importedFile}
+                  </h3>
+                  <p className="text-[13px] text-text-muted mb-5 max-w-xs">
+                    Automatic writes this file as one line, @{importedFile}. Edit {importedFile} instead.
+                  </p>
+                  {canOpen && (
+                    <button
+                      onClick={async () => {
+                        if (projectFileDirty && !(await ask("Discard unsaved changes?", { title: "Unsaved Changes", kind: "warning" }))) return;
+                        setProjectFileEditing(false);
+                        setActiveProjectFile(importedFile);
+                        if (selectedKey) await loadProjectFileContent(selectedKey, importedFile);
+                      }}
+                      className="px-3 py-1.5 bg-bg-sidebar hover:bg-surface text-text-base text-[12px] font-medium rounded border border-border-strong/40 transition-colors flex items-center gap-1.5"
+                    >
+                      <FileText size={12} /> Open {importedFile}
+                    </button>
+                  )}
+                </div>
+              );
+            }
+
             if (!fileExists && !projectFileEditing) {
               return (
                 <div className="flex-1 flex flex-col items-center justify-center text-center p-8">

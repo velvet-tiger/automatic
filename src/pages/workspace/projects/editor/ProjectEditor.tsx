@@ -3221,11 +3221,13 @@ export function ProjectEditor({
   // ── Instruction file conflict resolution ──────────────────────────────────
 
   /** User chose "Use existing file" — adopt the on-disk content into the editor. */
-  const handleAdoptInstructionFile = async (filename: string, adoptedContent: string) => {
+  const handleAdoptInstructionFile = async (filename: string) => {
     const name = selectedKey;
     if (!name) return;
     try {
-      await invoke("adopt_instruction_file", { name, filename });
+      // The backend returns the text it kept. That can differ from the file
+      // on disk: a CLAUDE.md that imports AGENTS.md loses its import line.
+      const adoptedContent = await invoke<string>("adopt_instruction_file", { name, filename });
       // Update the editor state so it reflects the adopted content.
       if (activeProjectFile === filename || activeProjectFile === "_unified") {
         setProjectFileContent(adoptedContent);
@@ -4904,7 +4906,7 @@ export function ProjectEditor({
       <InstructionConflictModal
         conflict={instructionConflict}
         projectKey={selectedKey}
-        onAdopt={(adopted) => handleAdoptInstructionFile(instructionConflict.filename, adopted)}
+        onAdopt={() => handleAdoptInstructionFile(instructionConflict.filename)}
         onOverwrite={() => handleOverwriteInstructionFile(instructionConflict.filename)}
         onClose={() => setInstructionConflict(null)}
       />

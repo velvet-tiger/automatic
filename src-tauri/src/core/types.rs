@@ -241,6 +241,16 @@ pub struct AgentOptions {
     /// inline rules in `AGENTS.md` remain fully supported by Cursor.
     #[serde(default)]
     pub cursor_rules_in_dot_cursor: bool,
+
+    /// **Claude Code only.**  When `true`, Automatic writes `CLAUDE.md` as a
+    /// single `@AGENTS.md` import instead of copying the instructions into
+    /// it, and stops writing `.claude/rules/`: Claude then reads the rules
+    /// through `AGENTS.md`.  Takes effect only when another selected agent
+    /// uses `AGENTS.md` (see `core::claude_imports_agents_md`).
+    ///
+    /// Defaults to `false`, so existing projects keep a full `CLAUDE.md`.
+    #[serde(default)]
+    pub claude_md_imports_agents_md: bool,
 }
 
 impl Default for AgentOptions {
@@ -248,6 +258,7 @@ impl Default for AgentOptions {
         Self {
             claude_rules_in_dot_claude: true,
             cursor_rules_in_dot_cursor: false,
+            claude_md_imports_agents_md: false,
         }
     }
 }
@@ -1019,5 +1030,21 @@ mod tests {
         assert!(project.resolved_rules.is_empty());
         assert!(project.resolved_agents.is_empty());
         assert!(project.resolved_commands.is_empty());
+    }
+
+    #[test]
+    fn agent_options_written_before_the_import_option_load_with_it_off() {
+        let json =
+            r#"{"name":"old","agent_options":{"claude":{"claude_rules_in_dot_claude":true}}}"#;
+        let project: Project = serde_json::from_str(json).expect("legacy project");
+        let claude = &project.agent_options["claude"];
+        assert!(claude.claude_rules_in_dot_claude);
+        assert!(!claude.claude_md_imports_agents_md);
+
+        // Settings keep the same struct in `default_agent_options`.
+        let defaults: std::collections::HashMap<String, AgentOptions> =
+            serde_json::from_str(r#"{"claude":{"claude_rules_in_dot_claude":false}}"#)
+                .expect("legacy settings defaults");
+        assert!(!defaults["claude"].claude_md_imports_agents_md);
     }
 }

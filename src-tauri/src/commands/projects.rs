@@ -2413,9 +2413,12 @@ pub(crate) fn prune_rule_from_projects(rule_name: &str, progress: &SweepProgress
         },
         |_, project| {
             // Re-inject rules for affected files, skipping any file whose rules
-            // are managed via .claude/rules/ (inline injection must not happen there).
+            // are managed via .claude/rules/ (inline injection must not happen there)
+            // and a CLAUDE.md that only imports AGENTS.md.
             for (filename, rules) in &project.file_rules {
-                if core::project_uses_dot_claude_rules(project, filename) {
+                if core::project_uses_dot_claude_rules(project, filename)
+                    || core::is_claude_import_target(project, filename)
+                {
                     continue;
                 }
                 let _ = core::inject_rules_into_project_file(&project.directory, filename, rules);

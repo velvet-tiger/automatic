@@ -1,6 +1,6 @@
 // Extracted verbatim from ProjectEditor.tsx (Phase 2E — behavior-preserving).
 
-import { AgentSelector } from "../../../../../components/AgentSelector";
+import { AgentSelector, defaultAgentOptions } from "../../../../../components/AgentSelector";
 import type { AgentOptions } from "../../../../../components/AgentSelector";
 import type { AgentInfo, ProfileLockMap, Project } from "../../types";
 
@@ -27,9 +27,9 @@ export function AgentsPanel({ project, setProject, setDirty, availableAgents, pr
         emptyMessage="No agent tools selected. Add tools to enable config sync."
         agentOptions={project.agent_options}
         onOptionChange={(agentId, patch) => {
-          const current: AgentOptions = project.agent_options?.[agentId] ?? {
-            claude_rules_in_dot_claude: true,
-            cursor_rules_in_dot_cursor: false,
+          const current: AgentOptions = {
+            ...defaultAgentOptions(),
+            ...(project.agent_options?.[agentId] ?? {}),
           };
           setProject({
             ...project,
