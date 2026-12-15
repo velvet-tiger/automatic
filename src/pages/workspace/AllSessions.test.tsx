@@ -38,7 +38,7 @@ import AllSessions from "./AllSessions";
 describe("AllSessions", () => {
   it("opens the Settings of a session saved under a project name by that project's key", () => {
     const onOpenSettings = vi.fn();
-    render(<AllSessions scope={null} onOpenScopeSettings={() => {}} onOpenSettings={onOpenSettings} />);
+    render(<AllSessions scope={null} onOpenScopeSettings={() => {}} onShowScopeProjects={() => {}} onOpenSettings={onOpenSettings} />);
     fireEvent.click(screen.getByRole("button", { name: "rail by name" }));
     expect(onOpenSettings).toHaveBeenLastCalledWith("key-docs", "memory");
     fireEvent.click(screen.getByRole("button", { name: "rail by key" }));
@@ -47,7 +47,7 @@ describe("AllSessions", () => {
 
   it("shows the Workspace switcher on Sessions, and Settings leaves for the scope's settings", () => {
     const onOpenScopeSettings = vi.fn();
-    render(<AllSessions scope={null} onOpenScopeSettings={onOpenScopeSettings} onOpenSettings={() => {}} />);
+    render(<AllSessions scope={null} onOpenScopeSettings={onOpenScopeSettings} onShowScopeProjects={() => {}} onOpenSettings={() => {}} />);
     const switcher = screen.getByRole("group", { name: "Workspace area" });
     expect(within(switcher).getByRole("button", { name: "Sessions" })).toHaveAttribute("aria-pressed", "true");
     const heading = screen.getByRole("heading", { name: "All sessions" });
@@ -59,10 +59,10 @@ describe("AllSessions", () => {
 
   it("shows Pull Requests only while it can open the scope's pull requests", () => {
     const onShowScopePulls = vi.fn();
-    const { unmount } = render(<AllSessions scope={null} onOpenScopeSettings={() => {}} onOpenSettings={() => {}} />);
+    const { unmount } = render(<AllSessions scope={null} onOpenScopeSettings={() => {}} onShowScopeProjects={() => {}} onOpenSettings={() => {}} />);
     expect(within(screen.getByRole("group", { name: "Workspace area" })).queryByRole("button", { name: "Pull Requests" })).toBeNull();
     unmount();
-    render(<AllSessions scope={null} onOpenScopeSettings={() => {}} onShowScopePulls={onShowScopePulls} onOpenSettings={() => {}} />);
+    render(<AllSessions scope={null} onOpenScopeSettings={() => {}} onShowScopeProjects={() => {}} onShowScopePulls={onShowScopePulls} onOpenSettings={() => {}} />);
     const switcher = screen.getByRole("group", { name: "Workspace area" });
     expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Settings", "Pull Requests"]);
     fireEvent.click(within(switcher).getByRole("button", { name: "Pull Requests" }));
@@ -70,13 +70,40 @@ describe("AllSessions", () => {
   });
 
   it("names the group and marks the switcher as the group's", () => {
-    render(<AllSessions scope="Aura" onOpenScopeSettings={() => {}} onOpenSettings={() => {}} />);
+    render(<AllSessions scope="Aura" onOpenScopeSettings={() => {}} onShowScopeProjects={() => {}} onOpenSettings={() => {}} />);
     expect(screen.getByRole("group", { name: "Group area" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Aura sessions" })).toBeInTheDocument();
   });
 
+  it("shows a group's Projects between Sessions and Settings, and it opens the group's project list", () => {
+    const onShowScopeProjects = vi.fn();
+    const onOpenScopeSettings = vi.fn();
+    render(
+      <AllSessions
+        scope="Aura"
+        onOpenScopeSettings={onOpenScopeSettings}
+        onShowScopeProjects={onShowScopeProjects}
+        onShowScopePulls={() => {}}
+        onOpenSettings={() => {}}
+      />,
+    );
+    const switcher = screen.getByRole("group", { name: "Group area" });
+    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Projects", "Settings", "Pull Requests"]);
+    fireEvent.click(within(switcher).getByRole("button", { name: "Projects" }));
+    expect(onShowScopeProjects).toHaveBeenCalledTimes(1);
+    expect(onOpenScopeSettings).not.toHaveBeenCalled();
+  });
+
+  it("shows no Projects on the Workspace or Other Projects, whose Settings is the project list", () => {
+    const { unmount } = render(<AllSessions scope={null} onOpenScopeSettings={() => {}} onShowScopeProjects={() => {}} onOpenSettings={() => {}} />);
+    expect(within(screen.getByRole("group", { name: "Workspace area" })).queryByRole("button", { name: "Projects" })).toBeNull();
+    unmount();
+    render(<AllSessions scope="__ungrouped__" onOpenScopeSettings={() => {}} onShowScopeProjects={() => {}} onOpenSettings={() => {}} />);
+    expect(within(screen.getByRole("group", { name: "Workspace area" })).queryByRole("button", { name: "Projects" })).toBeNull();
+  });
+
   it("names Other Projects without calling it a group", () => {
-    render(<AllSessions scope="__ungrouped__" onOpenScopeSettings={() => {}} onOpenSettings={() => {}} />);
+    render(<AllSessions scope="__ungrouped__" onOpenScopeSettings={() => {}} onShowScopeProjects={() => {}} onOpenSettings={() => {}} />);
     expect(screen.getByRole("group", { name: "Workspace area" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Other Projects sessions" })).toBeInTheDocument();
   });
@@ -88,7 +115,7 @@ describe("AllSessions", () => {
     ];
     provider.scopeFilter = new Set(["key-docs"]);
     try {
-      render(<AllSessions scope="Docs group" onOpenScopeSettings={() => {}} onOpenSettings={() => {}} />);
+      render(<AllSessions scope="Docs group" onOpenScopeSettings={() => {}} onShowScopeProjects={() => {}} onOpenSettings={() => {}} />);
       const sessionsButton = within(screen.getByRole("group", { name: "Group area" })).getByRole("button", { name: /Sessions/ });
       expect(sessionsButton).toHaveTextContent("Working");
       expect(sessionsButton).not.toHaveTextContent("Needs you");

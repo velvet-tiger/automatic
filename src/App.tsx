@@ -507,8 +507,10 @@ function App() {
   };
 
   /**
-   * From All sessions or All pull requests to the Workspace front page (its
-   * Settings). The project page mounts on its list: no project is reopened.
+   * From All sessions or All pull requests to the scope's project list: the
+   * Workspace front page (its Settings), or a group's Projects. The group
+   * filter stays. The project page mounts on its list: no project is
+   * reopened.
    */
   const leaveAllSessions = () => {
     projectsPageKeyRef.current = null;
@@ -1063,6 +1065,7 @@ function App() {
               <AllSessions
                 scope={activeGroupFilter}
                 onOpenScopeSettings={openScopeSettings}
+                onShowScopeProjects={leaveAllSessions}
                 onShowScopePulls={githubPrsEnabled ? () => setActiveTabWithSection(ALL_PULLS_TAB) : undefined}
                 onOpenSettings={(projectKey, tab) => openProjectArea(projectKey, "settings", tab)}
               />
@@ -1079,6 +1082,7 @@ function App() {
                 sessions={agentSessionsEnabled === true ? sessionList : null}
                 onShowScopeSessions={agentSessionsEnabled === true ? () => setActiveTabWithSection(ALL_SESSIONS_TAB) : undefined}
                 onOpenScopeSettings={openScopeSettings}
+                onShowScopeProjects={leaveAllSessions}
                 onOpenSession={(projectKey) => openProjectArea(projectKey, "sessions")}
               />
             </div>

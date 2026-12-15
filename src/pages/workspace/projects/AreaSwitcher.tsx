@@ -2,30 +2,35 @@ import { SESSION_GROUPS, type SessionState } from "../../../lib/agentSessions";
 import type { ProjectArea } from "../../../lib/projectAreas";
 import SessionDot from "../../utilities/agent-sessions/SessionDot";
 
-const LABELS: Readonly<Record<ProjectArea, string>> = {
+/**
+ * A button of the switcher. A project's areas, plus Projects: a group's
+ * project list, shown only on a group's pages. Projects is not a
+ * ProjectArea, because a project never opens on it.
+ */
+export type SwitcherArea = ProjectArea | "projects";
+
+const LABELS: Readonly<Record<SwitcherArea, string>> = {
   sessions: "Sessions",
+  projects: "Projects",
   settings: "Settings",
   servers: "Servers",
   pulls: "Pull Requests",
 };
 
-/** The buttons the All and group pages show. */
-const DEFAULT_AREAS: readonly ProjectArea[] = ["sessions", "settings"];
-
 /**
  * The area switcher at the left of the Workspace top bar: an open
  * project's, and the All and group pages'. `areas` are the buttons, in
- * order; the default is Sessions and Settings. `sessionState` is the most
- * urgent state of the running sessions in view. It shows as a dot on
- * Sessions, with its name for screen readers. Null shows no dot.
- * `area` is the pressed button, or null for none (a group's overview,
- * whose Settings is a separate page). `label` names the group of buttons
- * for screen readers.
+ * order. `sessionState` is the most urgent state of the running sessions
+ * in view. It shows as a dot on Sessions, with its name for screen
+ * readers. Null shows no dot. `area` is the pressed button, or null for
+ * none. `label` names the group of buttons for screen readers. `A` is the
+ * kind of button: a project passes ProjectArea, so its `onChange` never
+ * receives Projects.
  */
-export default function AreaSwitcher({ area, areas = DEFAULT_AREAS, onChange, sessionState, label = "Project area" }: {
-  area: ProjectArea | null;
-  areas?: readonly ProjectArea[];
-  onChange: (area: ProjectArea) => void;
+export default function AreaSwitcher<A extends SwitcherArea = ProjectArea>({ area, areas, onChange, sessionState, label = "Project area" }: {
+  area: A | null;
+  areas: readonly A[];
+  onChange: (area: A) => void;
   sessionState: SessionState | null;
   label?: string;
 }) {

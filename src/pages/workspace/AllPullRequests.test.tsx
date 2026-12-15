@@ -44,6 +44,7 @@ describe("AllPullRequests", () => {
         sessions={[]}
         onShowScopeSessions={onShowScopeSessions}
         onOpenScopeSettings={onOpenScopeSettings}
+        onShowScopeProjects={() => {}}
         onOpenSession={() => {}}
       />,
     );
@@ -64,16 +65,38 @@ describe("AllPullRequests", () => {
         scopeKeys={{ status: "ready", keys: new Set(["key-app", "key-docs"]), error: null }}
         sessions={null}
         onOpenScopeSettings={() => {}}
+        onShowScopeProjects={() => {}}
         onOpenSession={() => {}}
       />,
     );
     expect(screen.getByTestId("pulls-pane")).toHaveTextContent(/^key-app,key-docs$/);
     const switcher = screen.getByRole("group", { name: "Group area" });
-    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Settings", "Pull Requests"]);
+    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Projects", "Settings", "Pull Requests"]);
+  });
+
+  it("opens a group's project list from Projects, between Sessions and Settings", () => {
+    const onShowScopeProjects = vi.fn();
+    const onOpenScopeSettings = vi.fn();
+    render(
+      <AllPullRequests
+        scope="Core"
+        scopeKeys={{ status: "ready", keys: new Set(["key-app"]), error: null }}
+        sessions={[]}
+        onShowScopeSessions={() => {}}
+        onOpenScopeSettings={onOpenScopeSettings}
+        onShowScopeProjects={onShowScopeProjects}
+        onOpenSession={() => {}}
+      />,
+    );
+    const switcher = screen.getByRole("group", { name: "Group area" });
+    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Projects", "Settings", "Pull Requests"]);
+    fireEvent.click(within(switcher).getByRole("button", { name: "Projects" }));
+    expect(onShowScopeProjects).toHaveBeenCalledTimes(1);
+    expect(onOpenScopeSettings).not.toHaveBeenCalled();
   });
 
   it("shows a loading notice and no pull requests while the scope's projects are unread", () => {
-    render(<AllPullRequests scope="__ungrouped__" scopeKeys={{ status: "loading" }} sessions={null} onOpenScopeSettings={() => {}} onOpenSession={() => {}} />);
+    render(<AllPullRequests scope="__ungrouped__" scopeKeys={{ status: "loading" }} sessions={null} onOpenScopeSettings={() => {}} onShowScopeProjects={() => {}} onOpenSession={() => {}} />);
     expect(screen.getByTestId("pulls-pane")).toHaveTextContent("none notice:loading");
     expect(screen.getByRole("group", { name: "Workspace area" })).toBeInTheDocument();
   });
@@ -85,6 +108,7 @@ describe("AllPullRequests", () => {
         scopeKeys={{ status: "error", error: "Could not read" }}
         sessions={null}
         onOpenScopeSettings={() => {}}
+        onShowScopeProjects={() => {}}
         onOpenSession={() => {}}
       />,
     );
@@ -99,6 +123,7 @@ describe("AllPullRequests", () => {
         sessions={[running({ id: "a", project: "key-app", activity: "question" }), running({ id: "d", project: "Docs", activity: "working" })]}
         onShowScopeSessions={() => {}}
         onOpenScopeSettings={() => {}}
+        onShowScopeProjects={() => {}}
         onOpenSession={() => {}}
       />,
     );

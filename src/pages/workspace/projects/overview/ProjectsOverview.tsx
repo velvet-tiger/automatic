@@ -7,8 +7,7 @@ import {
   AlertCircle, ChevronDown, FolderOpen, FolderSearch, Layers, LayoutGrid, MessagesSquare, Plus, RefreshCw, Search, Settings, Table2,
 } from "lucide-react";
 import { mostUrgentState, type SessionCounts, type SessionState } from "../../../../lib/agentSessions";
-import AreaSwitcher from "../AreaSwitcher";
-import type { ProjectArea } from "../../../../lib/projectAreas";
+import AreaSwitcher, { type SwitcherArea } from "../AreaSwitcher";
 import SessionDot from "../../../utilities/agent-sessions/SessionDot";
 import { isCheckFailed, isDrifted, isInSync, relativeTime } from "../helpers";
 import type { Project, ProjectDriftState, ProjectSummary } from "../types";
@@ -773,11 +772,14 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
 
   // The area switcher: Sessions (agents on), Settings and Pull Requests
   // (GitHub plugin on). Settings is this page for every project and Other
-  // Projects. A group's Settings is its own page, so on a group's overview
-  // no button is pressed.
+  // Projects. A group's Settings is its own page, so a group's overview is
+  // its Projects button, pressed here. With neither Sessions nor Pull
+  // Requests on, a group shows the Group Settings button and no switcher.
   const realGroup = filterGroup && filterGroup !== "__ungrouped__" ? filterGroup : null;
-  const scopeAreas: ProjectArea[] = [
+  const otherViews = onShowScopeSessions !== undefined || onShowScopePulls !== undefined;
+  const scopeAreas: SwitcherArea[] = [
     ...(onShowScopeSessions ? (["sessions"] as const) : []),
+    ...(realGroup && otherViews ? (["projects"] as const) : []),
     "settings",
     ...(onShowScopePulls ? (["pulls"] as const) : []),
   ];
@@ -790,13 +792,13 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
   const scopeSwitcher = scopeAreas.length > 1 ? (
     <AreaSwitcher
       label={realGroup ? "Group area" : "Workspace area"}
-      area={realGroup ? null : "settings"}
+      area={realGroup ? "projects" : "settings"}
       areas={scopeAreas}
       sessionState={scopeState}
       onChange={(next) => {
         if (next === "sessions") onShowScopeSessions?.();
         else if (next === "pulls") onShowScopePulls?.();
-        else if (realGroup) onOpenGroupSettings?.(realGroup);
+        else if (next === "settings" && realGroup) onOpenGroupSettings?.(realGroup);
       }}
     />
   ) : null;
