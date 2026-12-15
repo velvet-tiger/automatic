@@ -4,6 +4,7 @@ import {
   canStartWith,
   checkAttachments,
   cliDefaultChoice,
+  enabledAgentFor,
   createWorktree,
   defaultWorktreeBranch,
   EMPTY_DRAFT,
@@ -147,9 +148,7 @@ export default function NewSession({
   /** The agents the user left on in Settings > Coding agents. */
   const offered = agents.filter((a) => a.enabled);
   // A default agent that is turned off gives way to the first one that is on.
-  const defaultAgent = offered.some((a) => a.agent === startDefaults.agent)
-    ? startDefaults.agent
-    : (offered[0]?.agent ?? startDefaults.agent);
+  const defaultAgent = enabledAgentFor(agents, startDefaults.agent) ?? startDefaults.agent;
   const agent = pickedAgent ?? defaultAgent;
   const allOff = agents.length > 0 && offered.length === 0;
   const [project, setProject] = useState("");

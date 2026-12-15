@@ -67,7 +67,7 @@ import { usePlugin } from "./plugins/usePlugin";
 import { ClipboardList, Code, Server, ServerCog, LayoutTemplate, Bot, Layers, BookMarked, Library as LibraryIcon, Store, Settings as SettingsIcon, ScrollText, Sparkles, PackageOpen, Puzzle, Lightbulb, List, Wrench, MessagesSquare, Terminal, Webhook, PanelLeft, Star, RefreshCw, Hash, FlaskConical, Mail, GitPullRequest } from "lucide-react";
 import { flag } from "./lib/flags";
 import { useAgentSessionsEnabled } from "./lib/agentSessionsSetting";
-import { OPEN_SETTINGS_PAGE_EVENT, settingsPageIn } from "./lib/settingsNavigation";
+import { useOpenSettingsPageEvents } from "./lib/settingsNavigation";
 import { migrateSavedSection, migrateSavedTab, migrateSidebarStates } from "./lib/savedNavigation";
 import { clampProjectWidth } from "./lib/sessionColumns";
 import { useSessionColumnWidths } from "./lib/useSessionColumnWidths";
@@ -528,16 +528,7 @@ function App() {
   };
 
   // Screens deep in the tree, such as New session, open a Settings page by event.
-  useEffect(() => {
-    const handler = (event: Event) => {
-      const page = settingsPageIn(event);
-      if (page === null) return;
-      setPendingSettingsPage(page);
-      setActiveTab("settings");
-    };
-    window.addEventListener(OPEN_SETTINGS_PAGE_EVENT, handler);
-    return () => window.removeEventListener(OPEN_SETTINGS_PAGE_EVENT, handler);
-  }, []);
+  useOpenSettingsPageEvents(navigateToSettings);
 
   const navigateToSkillStore = (skillId: string) => {
     setPendingSkillStoreId(skillId);

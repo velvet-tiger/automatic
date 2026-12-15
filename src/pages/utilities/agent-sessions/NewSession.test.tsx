@@ -151,11 +151,16 @@ describe("NewSession coding agents", () => {
     expect(within(panel).queryByRole("button", { name: "Codex" })).toBeNull();
   });
 
-  it("says when every agent is off, and links to the settings", async () => {
+  it("says when every agent is off, links to the settings, and cannot start", async () => {
     mockScreen(() => ({ agent_sessions_enabled: true }));
     renderScreen(AGENTS.map((a) => ({ ...a, enabled: false })));
     expect(await screen.findByText(/Every coding agent is turned off/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Open Coding agents settings" })).toBeTruthy();
+    fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Fix the build" } });
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+    // The Skills dialog says why a run cannot start.
+    fireEvent.click(screen.getByRole("button", { name: /Skills/ }));
+    expect(await screen.findByText("This agent is turned off in Settings > Coding agents.")).toBeTruthy();
   });
 
   it("links a setup problem to Settings > Coding agents", async () => {

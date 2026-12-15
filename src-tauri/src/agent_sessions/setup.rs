@@ -122,6 +122,12 @@ pub fn cli_settings(settings: &Settings, kind: AgentKind) -> &AgentCli {
 /// Check a location the user set for an agent CLI: a full path to a file
 /// that exists and, on Unix, that someone may run. Returns the path, or
 /// why it cannot be used. Reads the file's metadata.
+///
+/// On Unix the file it resolves to must also be safe from other users,
+/// because sessions run it with the user's sign-in: it must be owned by
+/// the user or root, and neither it nor its folder may be writable by
+/// everyone. A group-writable file or folder is allowed, since macOS makes
+/// `/usr/local/bin` writable by the admin group.
 pub fn check_location(location: &str) -> Result<PathBuf, String> {
     let path = PathBuf::from(location);
     if !path.is_absolute() {
@@ -140,8 +146,50 @@ pub fn check_location(location: &str) -> Result<PathBuf, String> {
         if meta.permissions().mode() & 0o111 == 0 {
             return Err(format!("'{}' is not executable.", location));
         }
+        check_ownership(location, &path)?;
     }
     Ok(path)
+}
+
+/// Refuse a location whose real file is owned by another user, or whose
+/// real file or folder anyone can write. Checks the file a symlink points
+/// to, since that is what runs.
+#[cfg(unix)]
+fn check_ownership(location: &str, path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let target = path
+        .canonicalize()
+        .map_err(|e| format!("Could not resolve '{}': {}", location, e))?;
+    let shown = if target == path { format!("'{}'", location) } else { format!("'{}' (the file '{}' links to)", target.display(), location) };
+    let meta = std::fs::metadata(&target).map_err(|e| format!("Could not read {}: {}", shown, e))?;
+    let folder = target.parent().unwrap_or(Path::new("/"));
+    let folder_meta = std::fs::metadata(folder).map_err(|e| format!("Could not read '{}': {}", folder.display(), e))?;
+    // Safety: getuid has no preconditions and cannot fail.
+    let user = unsafe { libc::getuid() };
+    match ownership_problem(&shown, folder, meta.uid(), meta.mode(), folder_meta.mode(), user) {
+        Some(problem) => Err(problem),
+        None => Ok(()),
+    }
+}
+
+/// Why a program file owned by `owner` with `mode`, in `folder` with
+/// `folder_mode`, is not safe to run for `user`, or `None`. Group write is
+/// allowed; write for everyone, or another owner than `user` or root, is not.
+#[cfg(unix)]
+fn ownership_problem(shown: &str, folder: &Path, owner: u32, mode: u32, folder_mode: u32, user: u32) -> Option<String> {
+    if owner != user && owner != 0 {
+        return Some(format!("{} belongs to another user, so they could change what runs.", shown));
+    }
+    if mode & 0o002 != 0 {
+        return Some(format!("{} can be changed by anyone on this computer.", shown));
+    }
+    if folder_mode & 0o002 != 0 {
+        return Some(format!(
+            "The folder '{}' can be changed by anyone on this computer, so the program in it could be replaced.",
+            folder.display()
+        ));
+    }
+    None
 }
 
 /// The CLI a session of `kind` runs, given its settings `cli`. A location
@@ -200,29 +248,41 @@ pub fn check_agent(kind: AgentKind, cli: &AgentCli) -> AgentSetup {
     }
 }
 
-/// Save where `kind`'s CLI is and whether new sessions offer it. An empty
-/// or blank `path` clears the location, so the CLI is found on `PATH`. A
-/// new location is saved only when [`check_location`] accepts it, and its
-/// error is returned otherwise. A location kept as it is saves unchecked,
-/// so the on/off switch still works while it is wrong; [`check_agent`]
-/// reports it either way. Other settings are left as they are.
-pub fn save_cli_settings(kind: AgentKind, path: Option<String>, enabled: bool) -> Result<(), String> {
+/// Save where `kind`'s CLI is. An empty or blank `path` clears the
+/// location, so the CLI is found on `PATH`. A new location is saved only
+/// when [`check_location`] accepts it, and its error is returned
+/// otherwise. A location the same as the stored one is left as it is,
+/// unchecked; [`check_agent`] reports it either way. The comparison and
+/// the check run against the settings the write is checked against, so a
+/// concurrent change cannot slip past them. Nothing else changes.
+pub fn save_cli_location(kind: AgentKind, path: Option<String>) -> Result<(), String> {
     let path = path.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
-    let stored = crate::core::read_settings()?;
-    if let Some(location) = &path {
-        if cli_settings(&stored, kind).path.as_ref() != Some(location) {
-            check_location(location)?;
+    crate::core::try_update_settings(crate::core::SettingsRead::Strict, |mut settings| {
+        let cli = cli_settings_mut(&mut settings, kind);
+        if let Some(location) = &path {
+            if cli.path.as_ref() != Some(location) {
+                check_location(location)?;
+            }
         }
-    }
-    crate::core::update_settings(crate::core::SettingsRead::Strict, |mut settings| {
-        let cli = match kind {
-            AgentKind::Claude => &mut settings.agent_clis.claude,
-            AgentKind::Codex => &mut settings.agent_clis.codex,
-        };
         cli.path = path.clone();
-        cli.enabled = enabled;
+        Ok(settings)
+    })
+}
+
+/// Save whether new sessions offer `kind`. Nothing else changes, so a
+/// page that read the location earlier cannot write it back.
+pub fn save_cli_enabled(kind: AgentKind, enabled: bool) -> Result<(), String> {
+    crate::core::update_settings(crate::core::SettingsRead::Strict, |mut settings| {
+        cli_settings_mut(&mut settings, kind).enabled = enabled;
         settings
     })
+}
+
+fn cli_settings_mut(settings: &mut Settings, kind: AgentKind) -> &mut AgentCli {
+    match kind {
+        AgentKind::Claude => &mut settings.agent_clis.claude,
+        AgentKind::Codex => &mut settings.agent_clis.codex,
+    }
 }
 
 /// The CLI a session of `kind` runs, refused unless a session can start.
@@ -317,9 +377,14 @@ fn action_args(kind: AgentKind, id: ActionId) -> &'static str {
 }
 
 /// The actions for `state`, first the one that fixes it. Each runs the CLI
-/// at `program`, quoted for a POSIX shell. Errors when `program` cannot be
-/// written as a command the terminal accepts, such as a path with
-/// characters outside printable ASCII.
+/// at `program`, in single quotes. Errors when `program` holds a character
+/// outside [`is_safe_path_char`], so the quoted path means the same in
+/// bash, zsh and fish, or when the command is not one the terminal accepts.
+///
+/// TODO(agent-sessions): on Windows the terminal runs PowerShell, where a
+/// quoted path needs `& '<path>' args` to run. Agent sessions exclude
+/// Windows for now (see `launch::terminate_group`), so the actions are
+/// built for POSIX shells only.
 pub fn actions(kind: AgentKind, state: SetupState, program: Option<&Path>) -> Result<Vec<AgentAction>, String> {
     let wanted: &[(ActionId, &'static str)] = match state {
         SetupState::Ready => &[(ActionId::Update, "Update"), (ActionId::SignIn, "Switch account"), (ActionId::SignOut, "Sign out")],
@@ -334,7 +399,18 @@ pub fn actions(kind: AgentKind, state: SetupState, program: Option<&Path>) -> Re
         .map(|&(id, label)| {
             let command = match (id, program) {
                 (ActionId::Install, _) => install_command(kind).to_string(),
-                (_, Some(program)) => format!("{} {}", shell_quote(&program.to_string_lossy()), action_args(kind, id)),
+                (_, Some(program)) => {
+                    let text = program.to_string_lossy();
+                    if let Some(bad) = text.chars().find(|c| !is_safe_path_char(*c)) {
+                        return Err(format!(
+                            "The path of {} holds '{}', so Automatic cannot run it safely from a terminal tab. Run the command yourself, or move {} to a path without it.",
+                            kind.label(),
+                            bad.escape_default(),
+                            kind.binary()
+                        ));
+                    }
+                    format!("{} {}", shell_quote(&text), action_args(kind, id))
+                }
                 (_, None) => return Err(format!("No {} program was found to run.", kind.label())),
             };
             let command = crate::terminal::shell::checked_command(&command)
@@ -343,6 +419,14 @@ pub fn actions(kind: AgentKind, state: SetupState, program: Option<&Path>) -> Re
             Ok(AgentAction { id, label, command })
         })
         .collect()
+}
+
+/// Whether a program path may hold `c` in a fix command. Letters, digits,
+/// space and `/ . _ - + @ ~ ,` only: inside single quotes none of them is
+/// special to bash, zsh or fish. Fish reads `\` and `'` as escapes even
+/// there, so they are refused with every other shell character.
+pub fn is_safe_path_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, ' ' | '/' | '.' | '_' | '-' | '+' | '@' | '~' | ',')
 }
 
 /// `text` as one POSIX shell word: in single quotes, with each single
@@ -486,18 +570,36 @@ mod tests {
     }
 
     #[test]
-    fn quotes_paths_with_spaces_and_single_quotes() {
+    fn quotes_paths_with_spaces() {
         assert_eq!(shell_quote("/Applications/My Tools/claude"), "'/Applications/My Tools/claude'");
         assert_eq!(shell_quote("/Users/o'brien/bin/claude"), "'/Users/o'\\''brien/bin/claude'");
-        let checked = actions(AgentKind::Claude, SetupState::SignedOut, Some(Path::new("/Users/o'brien/My Tools/claude"))).unwrap();
-        assert_eq!(checked[0].command, "'/Users/o'\\''brien/My Tools/claude' auth login");
+        let checked = actions(AgentKind::Claude, SetupState::SignedOut, Some(Path::new("/Users/me/My Tools/claude"))).unwrap();
+        assert_eq!(checked[0].command, "'/Users/me/My Tools/claude' auth login");
+        let checked = actions(AgentKind::Claude, SetupState::SignedOut, Some(Path::new("/opt/a+b/x@1,y~/claude-2.1_x"))).unwrap();
+        assert_eq!(checked[0].command, "'/opt/a+b/x@1,y~/claude-2.1_x' auth login");
+    }
+
+    #[test]
+    fn a_path_with_shell_characters_gives_no_actions() {
+        for bad in ["\\", "'", "\"", "$", "`", ";", "&", "|", "<", ">", "(", ")", "*", "?", "[", "]", "{", "}", "!", "#", "\n", "\t"] {
+            let path = format!("/Users/me/x{}y/claude", bad);
+            let err = actions(AgentKind::Claude, SetupState::Ready, Some(Path::new(&path))).unwrap_err();
+            assert!(err.contains("cannot run it safely"), "{:?}: {}", bad, err);
+        }
+        // The fish break-out from the review: `\'` then a command.
+        let err = actions(AgentKind::Codex, SetupState::SignedOut, Some(Path::new("/tmp/a\\';touch x;'/codex"))).unwrap_err();
+        assert!(err.contains("cannot run it safely"), "{}", err);
+        let checked = setup(AgentKind::Claude, &AgentCli::default(), Some((Path::new("/x/$(id)/claude"), true)), SetupState::Ready, None);
+        assert!(checked.actions.is_empty() && checked.actions_problem.is_some());
+        // Install runs no path, so it is still offered.
+        assert_eq!(actions(AgentKind::Codex, SetupState::NotInstalled, None).unwrap().len(), 1);
     }
 
     #[cfg(unix)]
     #[test]
     fn quoted_paths_reach_the_shell_as_one_word() {
         let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().join("it's a dir");
+        let folder = dir.path().join("my tools");
         std::fs::create_dir(&folder).unwrap();
         let script = folder.join("agent");
         std::fs::write(&script, "#!/bin/sh\necho \"ran $1 $2\"\n").unwrap();
@@ -511,7 +613,7 @@ mod tests {
     #[test]
     fn a_path_the_terminal_refuses_gives_no_actions() {
         let err = actions(AgentKind::Claude, SetupState::SignedOut, Some(Path::new("/Users/zoë/bin/claude"))).unwrap_err();
-        assert!(err.contains("cannot be run from a terminal tab"), "{}", err);
+        assert!(err.contains("cannot run it safely"), "{}", err);
         let checked = setup(AgentKind::Claude, &AgentCli::default(), Some((Path::new("/Users/zoë/bin/claude"), true)), SetupState::SignedOut, None);
         assert!(checked.actions.is_empty() && checked.fix.is_none() && checked.actions_problem.is_some());
     }
@@ -589,36 +691,151 @@ mod tests {
         }
     }
 
+    /// An executable at `dir/name` running `body`, mode 0755.
+    #[cfg(unix)]
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{}", body)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
     #[cfg(unix)]
     #[test]
-    fn saving_a_location_checks_it_and_keeps_other_settings() {
+    fn saving_a_location_checks_it_and_changes_nothing_else() {
         let _home = crate::core::temp_test_home();
         crate::core::update_settings(crate::core::SettingsRead::Strict, |s| Settings { sync_mode: "copy".into(), ..s }).unwrap();
+        save_cli_enabled(AgentKind::Codex, false).unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("codex");
-        std::fs::write(&program, "#!/bin/sh\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let program = script(dir.path(), "codex", "");
         let location = program.to_string_lossy().into_owned();
 
-        save_cli_settings(AgentKind::Codex, Some(format!("  {}  ", location)), false).unwrap();
+        save_cli_location(AgentKind::Codex, Some(format!("  {}  ", location))).unwrap();
         let stored = crate::core::read_settings().unwrap();
-        assert_eq!(stored.agent_clis.codex, AgentCli { path: Some(location.clone()), enabled: false });
+        assert_eq!(stored.agent_clis.codex, AgentCli { path: Some(location.clone()), enabled: false }, "the switch is kept");
         assert_eq!(stored.agent_clis.claude, AgentCli::default());
         assert_eq!(stored.sync_mode, "copy");
 
         // A wrong new location is refused and nothing changes.
-        let err = save_cli_settings(AgentKind::Codex, Some("/nowhere/codex".into()), true).unwrap_err();
+        let err = save_cli_location(AgentKind::Codex, Some("/nowhere/codex".into())).unwrap_err();
         assert!(err.contains("/nowhere/codex"), "{}", err);
         assert_eq!(crate::core::read_settings().unwrap().agent_clis.codex.path.as_deref(), Some(location.as_str()));
 
-        // A location that went wrong after it was saved still lets the switch save.
+        // Saving the stored location again is not checked, even once it went wrong.
         std::fs::remove_file(&program).unwrap();
-        save_cli_settings(AgentKind::Codex, Some(location.clone()), true).unwrap();
-        assert!(crate::core::read_settings().unwrap().agent_clis.codex.enabled);
+        save_cli_location(AgentKind::Codex, Some(location.clone())).unwrap();
 
         // Blank clears it.
-        save_cli_settings(AgentKind::Codex, Some("   ".into()), true).unwrap();
-        assert_eq!(crate::core::read_settings().unwrap().agent_clis.codex, AgentCli::default());
+        save_cli_location(AgentKind::Codex, Some("   ".into())).unwrap();
+        assert_eq!(crate::core::read_settings().unwrap().agent_clis.codex, AgentCli { path: None, enabled: false });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_switch_changes_only_enabled() {
+        let _home = crate::core::temp_test_home();
+        let dir = tempfile::tempdir().unwrap();
+        let location = script(dir.path(), "claude", "").to_string_lossy().into_owned();
+        save_cli_location(AgentKind::Claude, Some(location.clone())).unwrap();
+        save_cli_enabled(AgentKind::Claude, false).unwrap();
+        assert_eq!(
+            crate::core::read_settings().unwrap().agent_clis.claude,
+            AgentCli { path: Some(location.clone()), enabled: false }
+        );
+        // The location went wrong meanwhile: the switch still saves and keeps it.
+        std::fs::remove_dir_all(dir.path()).unwrap();
+        save_cli_enabled(AgentKind::Claude, true).unwrap();
+        assert_eq!(crate::core::read_settings().unwrap().agent_clis.claude, AgentCli { path: Some(location), enabled: true });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_location_anyone_can_change_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = script(dir.path(), "claude", "");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let err = check_location(&program.to_string_lossy()).unwrap_err();
+        assert!(err.contains("can be changed by anyone"), "{}", err);
+
+        let open = dir.path().join("open");
+        std::fs::create_dir(&open).unwrap();
+        let inside = script(&open, "claude", "");
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let err = check_location(&inside.to_string_lossy()).unwrap_err();
+        assert!(err.contains("The folder") && err.contains("can be changed by anyone"), "{}", err);
+
+        // A link is judged by the file it points to.
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&inside, &link).unwrap();
+        let err = check_location(&link.to_string_lossy()).unwrap_err();
+        assert!(err.contains("can be changed by anyone"), "{}", err);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_group_writable_location_is_allowed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("bin");
+        std::fs::create_dir(&folder).unwrap();
+        let program = script(&folder, "claude", "");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o775)).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(check_location(&program.to_string_lossy()).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_user_or_root_may_own_the_program() {
+        let folder = Path::new("/opt/bin");
+        assert_eq!(ownership_problem("'x'", folder, 501, 0o755, 0o755, 501), None);
+        assert_eq!(ownership_problem("'x'", folder, 0, 0o755, 0o775, 501), None, "root, and a group-writable folder");
+        let other = ownership_problem("'x'", folder, 502, 0o755, 0o755, 501).unwrap();
+        assert!(other.contains("belongs to another user"), "{}", other);
+        assert!(ownership_problem("'x'", folder, 501, 0o757, 0o755, 501).unwrap().contains("anyone"));
+        assert!(ownership_problem("'x'", folder, 501, 0o755, 0o1777, 501).unwrap().contains("The folder '/opt/bin'"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ready_program_refuses_a_saved_location_that_is_wrong() {
+        let _home = crate::core::temp_test_home();
+        save_cli_enabled(AgentKind::Claude, true).unwrap();
+        crate::core::update_settings(crate::core::SettingsRead::Strict, |mut s| {
+            s.agent_clis.claude.path = Some("/nowhere/claude".into());
+            s
+        })
+        .unwrap();
+        let err = ready_program(AgentKind::Claude).unwrap_err();
+        assert!(err.contains("/nowhere/claude") && err.contains("cannot be used"), "{}", err);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ready_program_runs_the_saved_location_and_reads_its_account() {
+        let _home = crate::core::temp_test_home();
+        let dir = tempfile::tempdir().unwrap();
+        let program = script(
+            dir.path(),
+            "claude",
+            r#"case "$1" in
+  --version) echo "9.9.9 (Claude Code)" ;;
+  auth) echo '{"loggedIn":true,"authMethod":"claude.ai","email":"you@example.com","planTier":"max_5x"}' ;;
+  *) exit 2 ;;
+esac
+"#,
+        );
+        save_cli_location(AgentKind::Claude, Some(program.to_string_lossy().into_owned())).unwrap();
+        assert_eq!(ready_program(AgentKind::Claude).unwrap(), program);
+
+        let settings = crate::core::read_settings().unwrap();
+        let checked = check_agent(AgentKind::Claude, cli_settings(&settings, AgentKind::Claude));
+        assert_eq!(checked.state, SetupState::Ready);
+        assert!(checked.from_override);
+        assert_eq!(checked.version.as_deref(), Some("9.9.9"));
+        let account = checked.account.expect("the account from auth status");
+        assert_eq!((account.email.as_str(), account.plan.as_deref()), ("you@example.com", Some("Max (5x)")));
     }
 }

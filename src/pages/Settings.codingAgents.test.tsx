@@ -59,4 +59,12 @@ describe("Settings > Coding agents", () => {
     renderAt("workspace");
     expect(await screen.findByRole("heading", { name: "Workspace" })).toBeTruthy();
   });
+
+  it("opens Sync instead when a link names Coding agents while agents are off", async () => {
+    mockInvoke({ read_settings: { ...SETTINGS, agent_sessions_enabled: false }, agent_session_list_agents: [] });
+    await act(() => loadAgentSessionsEnabled());
+    renderAt("coding-agents");
+    expect(await screen.findByRole("heading", { name: "Sync" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Coding agents" })).toBeNull();
+  });
 });

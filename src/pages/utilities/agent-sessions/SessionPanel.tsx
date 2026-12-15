@@ -202,9 +202,10 @@ export default function SessionPanel({
   const startLayers = useSessionStartLayers();
   // A switch waits for the agent: no turn, and nothing waiting on the user.
   const canSwitchAgent = running && !view.turnActive && view.permissions.length === 0 && view.questions.length === 0;
-  // The current agent, and the others that can start.
+  // The current agent, and the others that can start and are turned on in
+  // Settings > Coding agents.
   const agentOptions = agents
-    .filter((a) => a.agent === agent || canStartWith(a))
+    .filter((a) => a.agent === agent || (a.enabled && canStartWith(a)))
     .map((a) => ({ agent: a.agent, label: providerLabel(a.agent) }));
 
   const pickAgent = async (next: AgentId) => {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertCircle, Workflow } from "lucide-react";
 import { FooterSelect } from "../../../components/FooterSelect";
-import { modeLabel, PERMISSION_MODES, type AgentId, type ModelChoice, type PermissionMode } from "../../../lib/agentSessions";
+import { enabledAgentFor, modeLabel, PERMISSION_MODES, type AgentId, type ModelChoice, type PermissionMode } from "../../../lib/agentSessions";
 import { McpSelector } from "../../../components/McpSelector";
 import {
   createOrchestrator,
@@ -99,7 +99,14 @@ export default function NewOrchestrator({
   const [preset, setPreset] = useState<OrchestratorPreset>(initial?.preset ?? "triage");
   const [playbook, setPlaybook] = useState(initial?.playbook ?? "");
   const [policy, setPolicy] = useState<OrchestratorPolicy | null>(initial?.policy ?? null);
-  const [agent, setAgent] = useState<AgentId>(initial?.agent ?? "claude");
+  /** The agent picked here. Null: the saved one, or the first agent turned on. */
+  const [pickedAgent, setAgent] = useState<AgentId | null>(initial?.agent ?? null);
+  const agent: AgentId = pickedAgent ?? enabledAgentFor(agents, "claude") ?? "claude";
+  // Agents turned off in Settings > Coding agents are not offered. An
+  // orchestrator that already runs one keeps it listed.
+  const agentOptions = agents
+    .filter((a) => a.enabled || a.agent === agent)
+    .map((a) => ({ agent: a.agent, label: a.label }));
   const [choice, setChoice] = useState<ModelChoice>({ model: initial?.model ?? null, effort: initial?.effort ?? null });
   const [mcpServers, setMcpServers] = useState<string[]>(initial?.mcpServers ?? []);
   const [scheduleMinutes, setScheduleMinutes] = useState<number | null>(initial?.scheduleMinutes ?? null);
@@ -311,7 +318,7 @@ export default function NewOrchestrator({
         <Field label="Agent">
           <div className="inline-flex rounded-md border border-border-strong/40 bg-bg-input text-[12px] text-text-muted">
             <ModelPicker
-              agents={agents.map((a) => ({ agent: a.agent, label: a.label }))}
+              agents={agentOptions}
               agent={agent}
               onAgentChange={(next) => {
                 setAgent(next);

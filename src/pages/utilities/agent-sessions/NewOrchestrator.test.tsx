@@ -4,7 +4,8 @@
  * and the rules.
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { openModelPicker } from "../../../test/footerPickers";
 import { mockInvoke, resetInvokeMock, invokeMock, type InvokeArgs } from "../../../test/tauriMock";
 import { AgentSessionsProvider } from "./AgentSessionsProvider";
 import NewOrchestrator, { parseTargets } from "./NewOrchestrator";
@@ -142,6 +143,21 @@ describe("NewOrchestrator", () => {
       // The project's own MCP servers are the default.
       mcpServers: ["github"],
     });
+  });
+
+  it("leaves a turned-off agent out, and defaults to the first one that is on", async () => {
+    const onSaved = renderForm({
+      agent_session_list_agents: [agentSetup({ enabled: false }), agentSetup({ agent: "codex", label: "Codex" })],
+    });
+    await screen.findByLabelText("Playbook instructions");
+    fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Helper" } });
+    await addProject("App");
+    await openModelPicker();
+    const panel = screen.getByRole("dialog", { name: "Model and effort" });
+    await waitFor(() => expect(within(panel).queryByRole("button", { name: "Claude Code" })).toBeNull());
+    await clickCreate();
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(draftSent().agent).toBe("codex");
   });
 
   it("offers every worker mode but Allow all, and sends the rules the user set", async () => {

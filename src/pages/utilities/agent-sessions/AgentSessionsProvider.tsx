@@ -1,7 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
+  AGENT_CLIS_CHANGED_EVENT,
   AGENT_SESSION_EVENT,
+  announcedAgentClis,
   LIST_CHANGING_EVENTS,
   deleteSession,
   listAgents,
@@ -210,6 +212,17 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     } catch (e: unknown) {
       setError(`Could not check the agent CLIs: ${String(e)}`);
     }
+  }, []);
+
+  // Settings > Coding agents sends the agents each time it checks them or
+  // saves a switch, so New Session never offers an agent turned off there.
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const announced = announcedAgentClis(event);
+      if (announced !== null) setAgents(announced);
+    };
+    window.addEventListener(AGENT_CLIS_CHANGED_EVENT, handler);
+    return () => window.removeEventListener(AGENT_CLIS_CHANGED_EVENT, handler);
   }, []);
 
   // Only projects with a folder can host a session. Read-only ones stay

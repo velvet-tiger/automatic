@@ -106,6 +106,18 @@ export interface AgentSetup {
   account: AgentAccount | null;
 }
 
+/**
+ * `wanted` when it is turned on in Settings > Coding agents, else the first
+ * agent that is, or null when every agent is off. An empty `agents` list,
+ * still loading, gives `wanted`.
+ */
+export function enabledAgentFor(agents: AgentSetup[], wanted: AgentId): AgentId | null {
+  if (agents.length === 0) return wanted;
+  const offered = agents.filter((a) => a.enabled);
+  if (offered.some((a) => a.agent === wanted)) return wanted;
+  return offered[0]?.agent ?? null;
+}
+
 /** Whether a session can start. An API-key login can, with a warning. */
 export function canStartWith(setup: AgentSetup): boolean {
   return setup.state === "ready" || setup.state === "apiKey";
@@ -1108,11 +1120,33 @@ export function agentAccount(agent: AgentId): Promise<AgentAccount | null> {
 }
 
 /**
- * Save where `agent`'s CLI is and whether new sessions offer it. An empty
- * `path` finds the CLI on PATH. Rejects with the reason a location cannot be used.
+ * Save where `agent`'s CLI is. An empty `path` finds the CLI on PATH. Rejects
+ * with the reason a location cannot be used. Leaves the on/off switch as it is.
  */
-export function setAgentCli(agent: AgentId, path: string | null, enabled: boolean): Promise<void> {
-  return invoke<void>("agent_session_set_cli", { agent, path, enabled });
+export function setAgentCliLocation(agent: AgentId, path: string | null): Promise<void> {
+  return invoke<void>("agent_session_set_cli_location", { agent, path });
+}
+
+/** Save whether new sessions offer `agent`. Leaves its location as it is. */
+export function setAgentCliEnabled(agent: AgentId, enabled: boolean): Promise<void> {
+  return invoke<void>("agent_session_set_cli_enabled", { agent, enabled });
+}
+
+/**
+ * The window event Settings > Coding agents sends with the agents' setup
+ * each time it checks them or saves a switch, so lists of agents elsewhere,
+ * such as New Session's, match without running the CLIs again.
+ */
+export const AGENT_CLIS_CHANGED_EVENT = "agent-clis-changed";
+
+/** Send {@link AGENT_CLIS_CHANGED_EVENT} with `agents`. */
+export function announceAgentClis(agents: AgentSetup[]): void {
+  window.dispatchEvent(new CustomEvent<AgentSetup[]>(AGENT_CLIS_CHANGED_EVENT, { detail: agents }));
+}
+
+/** The agents an {@link AGENT_CLIS_CHANGED_EVENT} carries, or null for any other event. */
+export function announcedAgentClis(event: Event): AgentSetup[] | null {
+  return event instanceof CustomEvent && Array.isArray(event.detail) ? (event.detail as AgentSetup[]) : null;
 }
 
 /** Whether `project`'s folder is trusted, and what its settings would do. */

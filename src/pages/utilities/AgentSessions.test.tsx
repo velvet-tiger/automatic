@@ -13,7 +13,7 @@ import SessionList from "./agent-sessions/SessionList";
 import { railRoutes } from "./agent-sessions/rail/railFixtures";
 import type { AgentSetup, FolderTrust, ModelOption, SavedEvent, SessionSummary } from "../../lib/agentSessions";
 import type { Approval, OrchestratorSummary } from "../../lib/orchestrators";
-import { saveEffort, saveModel } from "../../lib/agentSessions";
+import { announceAgentClis, saveEffort, saveModel } from "../../lib/agentSessions";
 import { resetSessionDefaultsForTests } from "../../lib/sessionDefaultsSetting";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../lib/agentSessionsSetting";
 import { loadOrchestratorsEnabled, resetOrchestratorsEnabledForTests, setOrchestratorsEnabled } from "../../lib/orchestratorsSetting";
@@ -119,6 +119,17 @@ describe("AgentSessions", () => {
     await waitFor(() => expect(picker).toHaveTextContent("App"));
     fireEvent.click(picker);
     expect(screen.queryByText("Archive")).toBeNull();
+  });
+
+  it("drops an agent from New Session once Settings > Coding agents turns it off", async () => {
+    mockInvoke(routes());
+    render(page());
+    expect(await agentInPicker("Codex")).toBeTruthy();
+    act(() => announceAgentClis([ready("claude", "Claude Code"), { ...ready("codex", "Codex"), enabled: false }]));
+    const panel = screen.getByRole("dialog", { name: "Model and effort" });
+    await waitFor(() => expect(within(panel).queryByRole("button", { name: "Codex" })).toBeNull());
+    // It came from the event: the CLIs were not checked again.
+    expect(callsTo("agent_session_list_agents")).toHaveLength(1);
   });
 
   it("asks to trust a folder, listing its own settings, before the first session", async () => {
@@ -785,9 +796,13 @@ describe("AgentSessions", () => {
   });
 
   /** Open a running session of Claude with one message and both agents ready. */
-  async function openForSwitch(events: SavedEvent[] = [{ seq: 1, event: { type: "userPrompt", text: "Fix the build" } }]) {
+  async function openForSwitch(
+    events: SavedEvent[] = [{ seq: 1, event: { type: "userPrompt", text: "Fix the build" } }],
+    agents: AgentSetup[] = [ready("claude", "Claude Code"), ready("codex", "Codex")],
+  ) {
     mockInvoke(
       routes({
+        agent_session_list_agents: agents,
         agent_session_list: [summary({ running: true, activity: "waiting", activitySince: "2026-12-07T00:00:00Z" })],
         agent_session_transcript: events,
         agent_session_switch_agent: null,
@@ -862,6 +877,15 @@ describe("AgentSessions", () => {
     await waitFor(() => expect(message).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(shownChoice()).toMatch(/^Claude /));
     expect(callsTo("agent_session_switch_agent")).toHaveLength(0);
+  });
+
+  it("does not offer an agent turned off in Settings > Coding agents", async () => {
+    await openForSwitch(undefined, [ready("claude", "Claude Code"), { ...ready("codex", "Codex"), enabled: false }]);
+    await openModelPicker();
+    const panel = screen.getByRole("dialog", { name: "Model and effort" });
+    expect(within(panel).queryByRole("button", { name: "Codex" })).toBeNull();
+    // The session's own agent stays listed even when it is off.
+    expect(shownChoice()).toMatch(/^Claude /);
   });
 
   it("locks the agent while a turn runs", async () => {

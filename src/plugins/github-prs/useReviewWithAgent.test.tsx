@@ -5,6 +5,7 @@ import { AgentSessionsProvider } from "../../pages/utilities/agent-sessions/Agen
 import { saveMode, savedMode } from "../../lib/agentSessions";
 import { useReviewWithAgent } from "./useReviewWithAgent";
 import { detail, TAG } from "./fixtures";
+import { agentSetup } from "../../test/agentSetup";
 
 const untrusted = { folder: "/w/review-pr-1", trusted: false, settings: [], fingerprint: "fp" };
 
@@ -31,7 +32,7 @@ describe("useReviewWithAgent", () => {
     saveMode(TAG.key, "auto");
     mockInvoke({
       agent_session_create_review_worktree: { folder: untrusted.folder, branch: "review/pr-1", warnings: [], trust: untrusted },
-      agent_session_list_agents: [{ agent: "claude", label: "Claude", state: "ready", version: "1", message: null, fix: null }],
+      agent_session_list_agents: [agentSetup({ label: "Claude" })],
       agent_session_models: [],
       agent_session_start: "session-1",
       agent_session_prompt: "sent",
@@ -59,5 +60,46 @@ describe("useReviewWithAgent", () => {
     expect(prompt.text).toContain("Title: First change");
     // The review's mode is not saved as the project's last pick.
     expect(savedMode(TAG.key)).toBe("auto");
+  });
+
+  /** Route a trusted review worktree and a session start, with `agents`. */
+  function mockTrustedReview(agents: unknown[]) {
+    mockInvoke({
+      agent_session_create_review_worktree: {
+        folder: untrusted.folder,
+        branch: "review/pr-1",
+        warnings: [],
+        trust: { ...untrusted, trusted: true },
+      },
+      agent_session_list_agents: agents,
+      agent_session_models: [],
+      agent_session_start: "session-1",
+      agent_session_prompt: "sent",
+      agent_session_list: [],
+      agent_session_transcript: [],
+    });
+    render(
+      <AgentSessionsProvider active={false}>
+        <Harness />
+      </AgentSessionsProvider>,
+    );
+  }
+
+  it("starts with the first agent turned on when the default is off", async () => {
+    mockTrustedReview([
+      agentSetup({ agent: "claude", label: "Claude", enabled: false }),
+      agentSetup({ agent: "codex", label: "Codex" }),
+    ]);
+    fireEvent.click(screen.getByText("review first"));
+    await waitFor(() => expect(invokeMock.mock.calls.some(([cmd]) => cmd === "agent_session_start")).toBe(true));
+    const start = invokeMock.mock.calls.find(([cmd]) => cmd === "agent_session_start")![1] as Record<string, unknown>;
+    expect(start.agent).toBe("codex");
+  });
+
+  it("refuses when every agent is turned off", async () => {
+    mockTrustedReview([agentSetup({ enabled: false }), agentSetup({ agent: "codex", label: "Codex", enabled: false })]);
+    fireEvent.click(screen.getByText("review first"));
+    expect(await screen.findByText(/Every coding agent is turned off/)).toBeTruthy();
+    expect(invokeMock.mock.calls.some(([cmd]) => cmd === "agent_session_start")).toBe(false);
   });
 });

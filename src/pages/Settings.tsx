@@ -204,6 +204,11 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
     }
     onInitialPageConsumed?.();
   }, [initialPage, onInitialPageConsumed]);
+  // Coding agents shows only while agents are on, so a link to it opens the
+  // first page instead when they are off.
+  useEffect(() => {
+    if (activePage === "coding-agents" && agentSessionsEnabled === false) setActivePage("sync");
+  }, [activePage, agentSessionsEnabled]);
 
   const [settings, setSettings] = useState<AppSettings>({
     sync_mode: "symlink",
@@ -775,7 +780,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
           {activePage === "workspace" && <SettingsWorkspace />}
 
           {/* ── Coding agents page ─────────────────────────────────────── */}
-          {activePage === "coding-agents" && <SettingsCodingAgents />}
+          {activePage === "coding-agents" && agentSessionsEnabled === true && <SettingsCodingAgents />}
 
           {/* ── Plugins page ────────────────────────────────────────────── */}
           {activePage === "plugins" && <SettingsPlugins />}

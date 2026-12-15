@@ -2,11 +2,13 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { homeDir } from "@tauri-apps/api/path";
 import { RefreshCw } from "lucide-react";
 import { AgentIcon } from "../../components/AgentIcon";
-import { useTerminal } from "../../components/terminal/TerminalContext";
+import { useTerminal, type TerminalTab } from "../../components/terminal/TerminalContext";
 import {
   agentAccount,
+  announceAgentClis,
   listAgents,
-  setAgentCli,
+  setAgentCliEnabled,
+  setAgentCliLocation,
   type AgentAccount,
   type AgentAction,
   type AgentId,
@@ -18,6 +20,29 @@ type AccountRead =
   | { status: "loading" }
   | { status: "done"; account: AgentAccount | null }
   | { status: "failed"; error: string };
+
+/**
+ * A fix command started from the page: the tabs that already ran the same
+ * command before it, and once seen, the key of the tab it runs in.
+ */
+interface WatchedCommand {
+  before: Set<string>;
+  tab: string | null;
+}
+
+/**
+ * Whether the watched `command` has ended: its tab has an exit, or the tab
+ * was seen and then closed. Records the tab's key the first time it shows.
+ */
+function commandEnded(watch: WatchedCommand, command: string, tabs: TerminalTab[]): boolean {
+  if (watch.tab === null) {
+    const started = tabs.find((t) => t.command === command && !watch.before.has(t.key));
+    if (started === undefined) return false;
+    watch.tab = started.key;
+  }
+  const tab = tabs.find((t) => t.key === watch.tab);
+  return tab === undefined || tab.exit !== null;
+}
 
 /** How often the "Checked …" text updates. */
 const CHECKED_TICK_MS = 30_000;
@@ -42,8 +67,8 @@ export default function SettingsCodingAgents() {
   /** Increases with each Codex account read, so only the latest one lands. */
   const accountRequest = useRef(0);
   const [toggleError, setToggleError] = useState<string | null>(null);
-  /** Commands started from this page, with the tabs that already ran them before. */
-  const watched = useRef(new Map<string, Set<string>>());
+  /** Commands started from this page, by command. */
+  const watched = useRef(new Map<string, WatchedCommand>());
   const [running, setRunning] = useState<Set<string>>(new Set());
   const [runError, setRunError] = useState<string | null>(null);
 
@@ -52,6 +77,7 @@ export default function SettingsCodingAgents() {
     try {
       const found = await listAgents();
       setAgents(found);
+      announceAgentClis(found);
       setLoadError(null);
       setCheckedAt(Date.now());
       // The account may have changed with the setup, so it is read again when
@@ -94,12 +120,12 @@ export default function SettingsCodingAgents() {
     [],
   );
 
-  // A watched command's tab that ended means the CLI may have changed.
+  // A watched command's tab that ended, or was closed before it ended,
+  // means the CLI may have changed.
   useEffect(() => {
     let ended = false;
-    for (const [command, before] of watched.current) {
-      const done = tabs.some((t) => t.command === command && !before.has(t.key) && t.exit !== null);
-      if (done) {
+    for (const [command, watch] of watched.current) {
+      if (commandEnded(watch, command, tabs)) {
         watched.current.delete(command);
         ended = true;
       }
@@ -112,7 +138,7 @@ export default function SettingsCodingAgents() {
   const run = async (action: AgentAction) => {
     setRunError(null);
     const before = new Set(tabs.filter((t) => t.command === action.command).map((t) => t.key));
-    watched.current.set(action.command, before);
+    watched.current.set(action.command, { before, tab: null });
     setRunning(new Set(watched.current.keys()));
     let problem: string | null;
     try {
@@ -130,8 +156,10 @@ export default function SettingsCodingAgents() {
   const toggle = async (setup: AgentSetup) => {
     setToggleError(null);
     try {
-      await setAgentCli(setup.agent, setup.location, !setup.enabled);
-      setAgents((all) => all?.map((a) => (a.agent === setup.agent ? { ...a, enabled: !setup.enabled } : a)) ?? null);
+      await setAgentCliEnabled(setup.agent, !setup.enabled);
+      const next = (agents ?? []).map((a) => (a.agent === setup.agent ? { ...a, enabled: !setup.enabled } : a));
+      setAgents(next);
+      announceAgentClis(next);
     } catch (e: unknown) {
       setToggleError(`Could not save the setting: ${String(e)}`);
     }
@@ -491,7 +519,7 @@ function LocationField({ setup, onSaved }: { setup: AgentSetup; onSaved: () => v
     inFlight.current = true;
     setSaving(true);
     try {
-      await setAgentCli(setup.agent, next === "" ? null : next, setup.enabled);
+      await setAgentCliLocation(setup.agent, next === "" ? null : next);
       setError(null);
       onSaved();
     } catch (e: unknown) {

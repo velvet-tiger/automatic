@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   canStartWith,
+  enabledAgentFor,
   lastPickLayer,
   listAgents,
   listModels,
@@ -52,8 +53,13 @@ export function useReviewWithAgent(onOpenSession: (projectKey: string) => void) 
   const idOf = (pull: PullDetail) => `${pull.repo}#${pull.number}@${pull.headRefOid}`;
 
   const startIn = async (pull: PullDetail, tag: ProjectTag, worktree: SessionWorktree) => {
-    const agent = resolveStart([lastPickLayer(tag.key), ...layers]).agent;
-    const setup = (await listAgents()).find((a) => a.agent === agent);
+    const agents = await listAgents();
+    // An agent turned off in Settings > Coding agents gives way to the first one that is on.
+    const agent = enabledAgentFor(agents, resolveStart([lastPickLayer(tag.key), ...layers]).agent);
+    if (agent === null) {
+      throw new Error("Every coding agent is turned off. Turn one on in Settings > Coding agents.");
+    }
+    const setup = agents.find((a) => a.agent === agent);
     if (!setup || !canStartWith(setup)) {
       throw new Error(setup?.message ?? `The ${agent} CLI is not ready. Check Agent Sessions for the fix.`);
     }

@@ -120,17 +120,22 @@ pub async fn agent_session_agent_account(agent: String) -> Result<Option<AgentAc
     setup::read_account(kind, program).await
 }
 
-/// Save where `agent`'s CLI is and whether new sessions offer it. See
-/// [`setup::save_cli_settings`].
+/// Save where `agent`'s CLI is. See [`setup::save_cli_location`].
 #[tauri::command]
-pub fn agent_session_set_cli(agent: String, path: Option<String>, enabled: bool) -> Result<(), String> {
+pub fn agent_session_set_cli_location(agent: String, path: Option<String>) -> Result<(), String> {
     let kind = AgentKind::parse(&agent)?;
-    setup::save_cli_settings(kind, path, enabled)?;
+    setup::save_cli_location(kind, path)?;
     if kind == AgentKind::Codex {
         // The list came from the CLI that ran before; the next read asks the new one.
         *CODEX_MODELS.lock().unwrap() = None;
     }
     Ok(())
+}
+
+/// Save whether new sessions offer `agent`. See [`setup::save_cli_enabled`].
+#[tauri::command]
+pub fn agent_session_set_cli_enabled(agent: String, enabled: bool) -> Result<(), String> {
+    setup::save_cli_enabled(AgentKind::parse(&agent)?, enabled)
 }
 
 /// The project's folder. Errors when the project has none.

@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs } from "../../test/tauriMock";
 import { agentSetup } from "../../test/agentSetup";
-import type { AgentSetup } from "../../lib/agentSessions";
+import { AGENT_CLIS_CHANGED_EVENT, type AgentSetup } from "../../lib/agentSessions";
 import type { TerminalTab } from "../../components/terminal/TerminalContext";
 import SettingsCodingAgents from "./CodingAgents";
 
@@ -126,6 +126,55 @@ describe("Settings > Coding agents", () => {
     await waitFor(() => expect(calls("agent_session_list_agents")).toHaveLength(2));
   });
 
+  it("checks again when a command's tab is closed before it ends", async () => {
+    mockAgents([claude()]);
+    const { rerender } = render(<SettingsCodingAgents />);
+    const pane = await screen.findByRole("region", { name: "Claude Code" });
+    const signIn = within(pane).getByRole("button", { name: "Switch account" });
+    fireEvent.click(signIn);
+    await waitFor(() => expect(terminal.runCommand).toHaveBeenCalled());
+    await waitFor(() => expect(signIn).toBeDisabled());
+
+    // The tab starts, and the user closes it with the command still running.
+    terminal.tabs = [
+      { key: "t1", title: "x", cwd: "/Users/you", command: `'${CLAUDE}' auth login`, terminalId: "1", exit: null, error: null },
+    ];
+    rerender(<SettingsCodingAgents />);
+    expect(calls("agent_session_list_agents")).toHaveLength(1);
+    terminal.tabs = [];
+    rerender(<SettingsCodingAgents />);
+    await waitFor(() => expect(calls("agent_session_list_agents")).toHaveLength(2));
+    await waitFor(() => expect(within(detail("Claude Code")).getByRole("button", { name: "Switch account" })).not.toBeDisabled());
+  });
+
+  it("sends the agents to the rest of the app after each check and switch", async () => {
+    mockAgents([claude(), codex()]);
+    const announced: AgentSetup[][] = [];
+    const listener = (e: Event) => announced.push((e as CustomEvent<AgentSetup[]>).detail);
+    window.addEventListener(AGENT_CLIS_CHANGED_EVENT, listener);
+    try {
+      render(<SettingsCodingAgents />);
+      await waitFor(() => expect(announced).toHaveLength(1));
+      expect(announced[0].map((a) => a.enabled)).toEqual([true, true]);
+      fireEvent.click(screen.getByRole("switch", { name: "Offer Codex for new sessions" }));
+      await waitFor(() => expect(announced).toHaveLength(2));
+      expect(announced[1].map((a) => [a.agent, a.enabled])).toEqual([["claude", true], ["codex", false]]);
+    } finally {
+      window.removeEventListener(AGENT_CLIS_CHANGED_EVENT, listener);
+    }
+  });
+
+  it("saves a typed location and then the switch, each sending only its own field", async () => {
+    mockAgents([claude()]);
+    render(<SettingsCodingAgents />);
+    const input = await screen.findByLabelText("Location");
+    fireEvent.change(input, { target: { value: "/opt/tools/claude" } });
+    fireEvent.blur(input);
+    fireEvent.click(screen.getByRole("switch", { name: "Offer Claude Code for new sessions" }));
+    await waitFor(() => expect(calls("agent_session_set_cli_enabled")).toEqual([{ agent: "claude", enabled: false }]));
+    expect(calls("agent_session_set_cli_location")).toEqual([{ agent: "claude", path: "/opt/tools/claude" }]);
+  });
+
   it("shows why a command could not start", async () => {
     mockAgents([claude()]);
     terminal.runCommand.mockResolvedValue("The terminal is busy.");
@@ -143,7 +192,7 @@ describe("Settings > Coding agents", () => {
     fireEvent.change(input, { target: { value: "  /opt/tools/claude  " } });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() =>
-      expect(calls("agent_session_set_cli")).toEqual([{ agent: "claude", path: "/opt/tools/claude", enabled: true }]),
+      expect(calls("agent_session_set_cli_location")).toEqual([{ agent: "claude", path: "/opt/tools/claude" }]),
     );
     await waitFor(() => expect(calls("agent_session_list_agents")).toHaveLength(2));
   });
@@ -151,7 +200,7 @@ describe("Settings > Coding agents", () => {
   it("shows the backend's reason when a location is refused", async () => {
     mockInvoke({
       agent_session_list_agents: () => [claude()],
-      agent_session_set_cli: () => Promise.reject("'/opt/tools/claude' is not executable."),
+      agent_session_set_cli_location: () => Promise.reject("'/opt/tools/claude' is not executable."),
     });
     render(<SettingsCodingAgents />);
     const input = await screen.findByLabelText("Location");
@@ -167,16 +216,17 @@ describe("Settings > Coding agents", () => {
     const input = await screen.findByLabelText("Location");
     fireEvent.change(input, { target: { value: "" } });
     fireEvent.blur(input);
-    await waitFor(() => expect(calls("agent_session_set_cli")).toEqual([{ agent: "claude", path: null, enabled: true }]));
+    await waitFor(() => expect(calls("agent_session_set_cli_location")).toEqual([{ agent: "claude", path: null }]));
   });
 
-  it("turns an agent off for new sessions, keeping its location", async () => {
+  it("turns an agent off for new sessions, sending only the switch", async () => {
     mockAgents([claude(), codex({ location: CODEX, fromOverride: true })]);
     render(<SettingsCodingAgents />);
     const toggle = await screen.findByRole("switch", { name: "Offer Codex for new sessions" });
     expect(toggle).toHaveAttribute("aria-checked", "true");
     fireEvent.click(toggle);
-    await waitFor(() => expect(calls("agent_session_set_cli")).toEqual([{ agent: "codex", path: CODEX, enabled: false }]));
+    await waitFor(() => expect(calls("agent_session_set_cli_enabled")).toEqual([{ agent: "codex", enabled: false }]));
+    expect(calls("agent_session_set_cli_location")).toEqual([]);
     await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "false"));
     expect(screen.getByText("Off. Hidden from new sessions.")).toBeTruthy();
   });

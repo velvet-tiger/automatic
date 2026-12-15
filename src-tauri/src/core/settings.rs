@@ -545,6 +545,13 @@ const SETTINGS_WRITE_TRIES: usize = 3;
 /// Read the settings, apply `edit`, and write the result, unless the file
 /// changed since it was read. Then it reads again and retries, a few times.
 pub fn update_settings(read: SettingsRead, edit: impl Fn(Settings) -> Settings) -> Result<(), String> {
+    try_update_settings(read, |settings| Ok(edit(settings)))
+}
+
+/// [`update_settings`] with an edit that can refuse. The edit sees the
+/// settings the write is checked against, so a check it makes cannot go
+/// stale before the write. An error from it writes nothing and is returned.
+pub fn try_update_settings(read: SettingsRead, edit: impl Fn(Settings) -> Result<Settings, String>) -> Result<(), String> {
     let path = get_automatic_dir()?.join("settings.json");
     for _ in 0..SETTINGS_WRITE_TRIES {
         // Bytes, not text: a file that is not UTF-8 is damaged like any
@@ -560,8 +567,9 @@ pub fn update_settings(read: SettingsRead, edit: impl Fn(Settings) -> Settings) 
             Some(Err(e)) if read == SettingsRead::Strict => return Err(parse_error(&path, &e)),
             Some(Err(_)) => Settings::default(),
         };
+        let edited = edit(stored)?;
         keep_damaged_copy(&path)?;
-        let raw = serde_json::to_string_pretty(&edit(stored)).map_err(|e| e.to_string())?;
+        let raw = serde_json::to_string_pretty(&edited).map_err(|e| e.to_string())?;
         match write_unless_changed(&path, &raw, seen.as_deref())? {
             Written::Yes => return Ok(()),
             Written::Changed => continue,
@@ -1456,5 +1464,15 @@ mod tests {
         let stored = read_settings().expect("read");
         assert_eq!(stored.sync_mode, "copy");
         assert_eq!(stored.agent_clis, clis);
+    }
+
+    #[test]
+    fn a_refused_edit_writes_nothing() {
+        let _home = crate::core::temp_test_home();
+        update_settings(SettingsRead::Strict, |s| Settings { sync_mode: "copy".into(), ..s }).expect("update");
+        let before = fs::read(real_settings_path()).expect("read");
+        let err = try_update_settings(SettingsRead::Strict, |_| Err("no".to_string())).unwrap_err();
+        assert_eq!(err, "no");
+        assert_eq!(fs::read(real_settings_path()).expect("read"), before);
     }
 }

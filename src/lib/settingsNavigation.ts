@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "react";
+
 /**
  * Open a Settings page from anywhere in the app, without passing a
  * navigation callback down through every screen. App listens for the
@@ -16,4 +18,21 @@ export function openSettingsPage(page: string): void {
 export function settingsPageIn(event: Event): string | null {
   if (!(event instanceof CustomEvent)) return null;
   return typeof event.detail === "string" && event.detail !== "" ? event.detail : null;
+}
+
+/**
+ * Call `onOpen` with the page each time something asks to open a Settings
+ * page with {@link openSettingsPage}. App uses it to show Settings.
+ */
+export function useOpenSettingsPageEvents(onOpen: (page: string) => void): void {
+  const latest = useRef(onOpen);
+  latest.current = onOpen;
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const page = settingsPageIn(event);
+      if (page !== null) latest.current(page);
+    };
+    window.addEventListener(OPEN_SETTINGS_PAGE_EVENT, handler);
+    return () => window.removeEventListener(OPEN_SETTINGS_PAGE_EVENT, handler);
+  }, []);
 }
