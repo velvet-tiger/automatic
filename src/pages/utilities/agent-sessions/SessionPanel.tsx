@@ -406,20 +406,13 @@ export default function SessionPanel({
                   each open or closed block with its own entry. Hidden entries
                   are left out before grouping, so they do not split a run of
                   subagents. */}
-              {/* File chips in replies and subagent reports open the session's files. */}
-              <SessionFileRefActions sessionId={session.id}>
-                {groupSubagents(
-                  view.entries
-                    .map((entry, index) => ({ entry, index }))
-                    .filter(({ entry }) => isEntryVisible(entry, verbosity)),
-                ).map((item) =>
-                  item.kind === "subagents" ? (
-                    <SubagentGroup key={item.key} subagents={item.subagents} />
-                  ) : (
-                    <Entry key={item.key} entry={item.entry} engineLinks={engineLinks} onRunCommand={onRunCommand} />
-                  ),
-                )}
-              </SessionFileRefActions>
+              <TranscriptEntries
+                sessionId={session.id}
+                entries={view.entries}
+                verbosity={verbosity}
+                engineLinks={engineLinks}
+                onRunCommand={onRunCommand}
+              />
               {view.permissions.map((permission) => (
                 <PermissionCard
                   key={permission.requestId}
@@ -627,6 +620,34 @@ function WorktreeLabel({ branch, folder }: { branch: string; folder: string }) {
       <GitBranch size={11} className="shrink-0" />
       <span className="truncate">{branch}</span>
     </span>
+  );
+}
+
+/**
+ * The conversation's entries at `verbosity`, with runs of subagents grouped.
+ * File chips in replies and subagent reports open the session's files.
+ */
+export function TranscriptEntries({ sessionId, entries, verbosity, engineLinks, onRunCommand }: {
+  sessionId: string;
+  entries: TranscriptEntry[];
+  verbosity: Verbosity;
+  engineLinks?: EngineLinks;
+  onRunCommand?: (command: string) => Promise<string | null>;
+}) {
+  return (
+    <SessionFileRefActions sessionId={sessionId}>
+      {groupSubagents(
+        entries
+          .map((entry, index) => ({ entry, index }))
+          .filter(({ entry }) => isEntryVisible(entry, verbosity)),
+      ).map((item) =>
+        item.kind === "subagents" ? (
+          <SubagentGroup key={item.key} subagents={item.subagents} />
+        ) : (
+          <Entry key={item.key} entry={item.entry} engineLinks={engineLinks} onRunCommand={onRunCommand} />
+        ),
+      )}
+    </SessionFileRefActions>
   );
 }
 

@@ -1575,13 +1575,16 @@ pub async fn agent_session_changes(
     .map_err(|e| format!("could not read the session's changes: {}", e))?
 }
 
-/// The file a chat file chip names, as an absolute path inside the session's
-/// folder. The folder comes from the saved record, never from the page.
-/// Refuses a path outside the folder, a missing file and an empty path.
-async fn resolve_chip_file(session_id: String, path: String) -> Result<PathBuf, String> {
-    let record = load_saved_record(&session_id).await?;
+/// The file a chat file chip names, inside the session's folder. The folder
+/// comes from the saved record, never from the page. Refuses a path outside
+/// the folder, a missing file and an empty path.
+async fn resolve_chip_file(
+    session_id: String,
+    path: String,
+) -> Result<crate::agent_sessions::file_refs::SessionFile, String> {
+    let store = TranscriptStore::default_location()?;
     tauri::async_runtime::spawn_blocking(move || {
-        crate::agent_sessions::file_refs::resolve_session_file(Path::new(&record.folder), &path)
+        crate::agent_sessions::file_refs::resolve_saved_session_file(&store, &session_id, &path)
     })
     .await
     .map_err(|e| format!("could not find the file: {}", e))?
@@ -1598,12 +1601,27 @@ fn reveal_file(app: &AppHandle, file: &Path) -> Result<(), String> {
         .map_err(|e| format!("The file manager could not show it: {}", e))
 }
 
+/// The app's side effects for a chip's [`crate::core::FileOpenPlan`].
+struct AppFileOpenEffects<'a>(&'a AppHandle);
+
+impl crate::core::FileOpenEffects for AppFileOpenEffects<'_> {
+    fn reveal(&self, file: &Path) -> Result<(), String> {
+        reveal_file(self.0, file)
+    }
+    fn open_folder(&self, editor_id: &str, folder: &Path) -> Result<(), String> {
+        crate::core::open_in_editor(editor_id, &folder.to_string_lossy())
+    }
+    fn run(&self, program: &Path, args: &[std::ffi::OsString]) -> Result<(), String> {
+        crate::core::run_editor_command(program, args)
+    }
+}
+
 /// The absolute path of the file a chat file chip names, for Copy path. See
 /// [`resolve_chip_file`] for what is refused.
 #[tauri::command]
 pub async fn agent_session_resolve_file(session_id: String, path: String) -> Result<String, String> {
-    let file = resolve_chip_file(session_id, path).await?;
-    Ok(file.to_string_lossy().into_owned())
+    let found = resolve_chip_file(session_id, path).await?;
+    Ok(found.file.to_string_lossy().into_owned())
 }
 
 /// Show the file a chat file chip names in the file manager, selected.
@@ -1614,9 +1632,9 @@ pub async fn agent_session_reveal_file(
     session_id: String,
     path: String,
 ) -> Result<String, String> {
-    let file = resolve_chip_file(session_id, path).await?;
-    reveal_file(&app, &file)?;
-    Ok(file.to_string_lossy().into_owned())
+    let found = resolve_chip_file(session_id, path).await?;
+    reveal_file(&app, &found.file)?;
+    Ok(found.file.to_string_lossy().into_owned())
 }
 
 /// Open the file a chat file chip names in an editor from
@@ -1631,24 +1649,16 @@ pub async fn agent_session_open_file(
     line: Option<u32>,
     editor_id: String,
 ) -> Result<String, String> {
-    let file = resolve_chip_file(session_id, path).await?;
-    let opened = file.clone();
-    let plan = tauri::async_runtime::spawn_blocking(move || {
-        crate::core::plan_open_file_here(&editor_id, &opened, line).map(|plan| (editor_id, plan))
+    let found = resolve_chip_file(session_id, path).await?;
+    let (file, folder) = (found.file.clone(), found.folder.clone());
+    let planned = tauri::async_runtime::spawn_blocking(move || {
+        crate::core::plan_open_file_here(&editor_id, &file, &folder, line).map(|plan| (editor_id, plan))
     })
     .await
     .map_err(|e| format!("could not open the file: {}", e))?;
-    let (editor_id, plan) = plan?;
-    match plan {
-        crate::core::FileOpenPlan::Reveal => reveal_file(&app, &file)?,
-        crate::core::FileOpenPlan::Folder(folder) => {
-            crate::core::open_in_editor(&editor_id, &folder.to_string_lossy())?
-        }
-        crate::core::FileOpenPlan::Run { program, args } => {
-            crate::core::run_editor_command(&program, &args)?
-        }
-    }
-    Ok(file.to_string_lossy().into_owned())
+    let (editor_id, plan) = planned?;
+    crate::core::carry_out_file_plan(plan, &editor_id, &found.file, &AppFileOpenEffects(&app))?;
+    Ok(found.file.to_string_lossy().into_owned())
 }
 
 /// The diff of one file a session changed, for the Changes view. The file

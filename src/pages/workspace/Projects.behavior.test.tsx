@@ -141,6 +141,27 @@ describe("Projects — characterization", () => {
     expect(calls.some(([cmd, args]) => cmd === "read_project" && (args as any)?.name === "key-alpha")).toBe(true);
   });
 
+  it("B2a: the Open in menu lists only installed editors, with their icons", async () => {
+    mockInvoke(baselineRoutes({
+      get_project_summaries: [summary("alpha")],
+      check_installed_editors: [
+        { id: "vscode", label: "VS Code", installed: true },
+        { id: "zed", label: "Zed", installed: false },
+      ],
+      get_editor_icon: (args: InvokeArgs) =>
+        args?.editorId === "vscode" ? "data:image/png;base64,AAAA" : Promise.reject("no icon"),
+    }));
+    renderProjects();
+    await userEvent.click(await screen.findByRole("button", { name: /alpha/i }));
+
+    await userEvent.click(await screen.findByRole("button", { name: "Open in editor" }));
+
+    const vscode = await screen.findByRole("button", { name: /VS Code/ });
+    expect(screen.queryByRole("button", { name: /Zed/ })).toBeNull();
+    await waitFor(() => expect(vscode.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,AAAA"));
+    expect(screen.getByRole("button", { name: /Copy path/ })).toBeInTheDocument();
+  });
+
   it("B3: a reset (View All or the Workspace pill) returns to the list and forgets the project", async () => {
     mockInvoke(baselineRoutes({ get_project_summaries: [summary("alpha")] }));
     const { rerender } = renderProjects({ resetKey: 0 });

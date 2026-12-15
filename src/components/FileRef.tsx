@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { Copy } from "lucide-react";
 import { lineLabel, type FileReference } from "../lib/fileRefs";
 import type { EditorInfo } from "../lib/useInstalledEditors";
@@ -20,7 +20,7 @@ export interface FileRefActions {
   reveal: (ref: FileReference) => Promise<string | null>;
   /** Open the file in an editor, at the chip's line when it has one. */
   openInEditor: (ref: FileReference, editorId: string) => Promise<string | null>;
-  /** Copy the file's absolute path. */
+  /** Copy the file's absolute path. Called inside the click, so the copy can start while the user gesture lasts. */
   copyPath: (ref: FileReference) => Promise<string | null>;
 }
 
@@ -34,8 +34,8 @@ const ERROR_SHOWN_MS = 6000;
  * A file chip: the file-type icon, the file name in the link colour, then
  * ` · L42` when the reference has a line. Hovering shows the full path and
  * line. Inside a `FileRefActionsContext`, clicking shows the file in the
- * file manager and right-clicking offers editors and Copy path. Elsewhere,
- * clicking does nothing.
+ * file manager. Right-clicking, the menu key or Shift+F10 offers editors and
+ * Copy path. Elsewhere, clicking does nothing.
  */
 export function FileRef({ fileRef }: { fileRef: FileReference }) {
   const actions = useContext(FileRefActionsContext);
@@ -82,6 +82,15 @@ function ActionableFileRef({ fileRef, actions, title, children }: {
     setMenu({ x: event.clientX, y: event.clientY });
   };
 
+  // The menu key and Shift+F10 open the menu under the chip, for the keyboard.
+  const openMenuFromKey = (event: KeyboardEvent<HTMLButtonElement>) => {
+    const opensMenu = event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey);
+    if (!opensMenu) return;
+    event.preventDefault();
+    const rect = event.currentTarget.getBoundingClientRect();
+    setMenu({ x: rect.left, y: rect.bottom });
+  };
+
   const items: ContextMenuEntry[] = [
     ...actions.editors.map((editor) => ({
       label: editor.label,
@@ -109,6 +118,7 @@ function ActionableFileRef({ fileRef, actions, title, children }: {
         title={title}
         onClick={() => run(actions.reveal(fileRef))}
         onContextMenu={openMenu}
+        onKeyDown={openMenuFromKey}
         className="whitespace-nowrap text-brand cursor-pointer hover:underline"
       >
         {children}

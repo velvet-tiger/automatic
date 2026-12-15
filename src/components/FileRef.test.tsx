@@ -29,7 +29,8 @@ describe("FileRef actions", () => {
     resetInvokeMock();
     mockInvoke({
       check_installed_editors: EDITORS,
-      get_editor_icon: () => Promise.reject("no icon"),
+      get_editor_icon: (args: Record<string, unknown> | undefined) =>
+        args?.editorId === "vscode" ? "data:image/png;base64,AAAA" : Promise.reject("no icon"),
       agent_session_reveal_file: "/work/src/App.tsx",
       agent_session_open_file: "/work/src/App.tsx",
       agent_session_resolve_file: "/work/src/App.tsx",
@@ -62,6 +63,38 @@ describe("FileRef actions", () => {
     const items = () => Array.from(menu.querySelectorAll('[role="menuitem"]')).map((el) => el.textContent);
     await waitFor(() => expect(items()).toEqual(["Finder", "VS Code", "Copy path"]));
     expect(menu.querySelector('[role="separator"]')).not.toBeNull();
+    await waitFor(() =>
+      expect(screen.getByRole("menuitem", { name: /VS Code/ }).querySelector("img")?.getAttribute("src"))
+        .toBe("data:image/png;base64,AAAA"),
+    );
+  });
+
+  it("opens the menu from the keyboard and gives focus back on Escape", async () => {
+    renderInSession();
+    const chip = screen.getByRole("button", { name: /App\.tsx/ });
+    chip.focus();
+
+    fireEvent.keyDown(chip, { key: "F10", shiftKey: true });
+    expect(await screen.findByRole("menu", { name: "File actions" })).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(chip);
+
+    fireEvent.keyDown(chip, { key: "ContextMenu" });
+    expect(await screen.findByRole("menu", { name: "File actions" })).toBeTruthy();
+  });
+
+  it("stays open while the chat scrolls itself, and closes on the wheel", async () => {
+    renderInSession();
+    fireEvent.contextMenu(screen.getByRole("button", { name: /App\.tsx/ }));
+    await screen.findByRole("menu", { name: "File actions" });
+
+    fireEvent.scroll(document);
+    expect(screen.getByRole("menu", { name: "File actions" })).toBeTruthy();
+
+    fireEvent.wheel(document.body);
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("opens the file in the chosen editor at its line", async () => {
@@ -76,6 +109,28 @@ describe("FileRef actions", () => {
       ]),
     );
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("starts the copy inside the click when ClipboardItem exists", async () => {
+    const write = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { write, writeText: vi.fn() }, configurable: true });
+    class FakeClipboardItem {
+      constructor(readonly items: Record<string, Promise<Blob>>) {}
+    }
+    vi.stubGlobal("ClipboardItem", FakeClipboardItem);
+    try {
+      renderInSession();
+      fireEvent.contextMenu(screen.getByRole("button", { name: /App\.tsx/ }));
+
+      fireEvent.click(screen.getByRole("menuitem", { name: /Copy path/ }));
+
+      // Called synchronously, before the path is resolved.
+      expect(write).toHaveBeenCalledTimes(1);
+      const item = write.mock.calls[0][0][0] as FakeClipboardItem;
+      expect(await (await item.items["text/plain"]).text()).toBe("/work/src/App.tsx");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("copies the resolved absolute path", async () => {

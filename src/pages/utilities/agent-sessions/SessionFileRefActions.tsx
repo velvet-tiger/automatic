@@ -1,6 +1,7 @@
 import { useMemo, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { FileRefActionsContext, type FileRefActions } from "../../../components/FileRef";
+import { copyPendingText } from "../../../lib/clipboard";
 import { useInstalledEditors } from "../../../lib/useInstalledEditors";
 
 /** Why an action failed, or null once it worked. Commands reject with a sentence. */
@@ -29,10 +30,7 @@ export default function SessionFileRefActions({ sessionId, children }: {
     openInEditor: (ref, editorId) =>
       failureOf(invoke("agent_session_open_file", { sessionId, path: ref.path, line: ref.line ?? null, editorId })),
     copyPath: (ref) =>
-      failureOf(
-        invoke<string>("agent_session_resolve_file", { sessionId, path: ref.path })
-          .then((absolute) => navigator.clipboard.writeText(absolute)),
-      ),
+      failureOf(copyPendingText(invoke<string>("agent_session_resolve_file", { sessionId, path: ref.path }))),
   }), [editors, iconPaths, sessionId]);
   return <FileRefActionsContext.Provider value={actions}>{children}</FileRefActionsContext.Provider>;
 }
