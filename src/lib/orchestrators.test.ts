@@ -1,6 +1,9 @@
 import { describe, it, expect } from "vitest";
+import { invokeMock, resetInvokeMock } from "../test/tauriMock";
 import {
   actionText,
+  ignoredFoldersText,
+  ignoreScopeProjects,
   orchestratorSummaryLine,
   orchestratorsForView,
   pausedText,
@@ -119,5 +122,26 @@ describe("untrusted scope projects", () => {
     expect(trustButtonLabel(2, 2)).toBe("Trust all");
     expect(trustButtonLabel(1, 2)).toBe("Trust 1 project");
     expect(trustButtonLabel(2, 3)).toBe("Trust 2 projects");
+  });
+
+  it("counts ignored folders in words for the header line", () => {
+    expect(ignoredFoldersText(1)).toBe("1 ignored folder");
+    expect(ignoredFoldersText(2)).toBe("2 ignored folders");
+  });
+
+  it("sends the ignore or stop-ignore request for the orchestrator's keys", async () => {
+    resetInvokeMock();
+    await ignoreScopeProjects("o1", ["kelpie", "portly"], true);
+    expect(invokeMock).toHaveBeenCalledWith("orchestrator_ignore_projects", {
+      id: "o1",
+      projects: ["kelpie", "portly"],
+      ignored: true,
+    });
+    await ignoreScopeProjects("o1", ["kelpie"], false);
+    expect(invokeMock).toHaveBeenLastCalledWith("orchestrator_ignore_projects", {
+      id: "o1",
+      projects: ["kelpie"],
+      ignored: false,
+    });
   });
 });
