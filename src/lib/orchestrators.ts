@@ -426,10 +426,15 @@ export async function scopeProjects(scope: OrchestratorScope): Promise<ScopeProj
   return (await invoke<ScopeProject[] | undefined>("orchestrator_scope_projects", { scope })) ?? [];
 }
 
-/** A project in an orchestrator's scope whose folder is not trusted, so no worker starts there. */
+/**
+ * A project in an orchestrator's scope whose folder is not trusted, so no
+ * worker starts there. `ignored` means the user left it untrusted for this
+ * orchestrator, so the orchestrator does not ask about it again.
+ */
 export interface UntrustedProject {
   key: string;
   name: string;
+  ignored: boolean;
   trust: FolderTrust;
 }
 
@@ -439,9 +444,22 @@ export interface TrustFailure {
   error: string;
 }
 
-/** The projects in orchestrator `id`'s scope whose folders are not trusted, with what each folder's settings do. */
+/**
+ * The projects in orchestrator `id`'s scope whose folders are not trusted,
+ * with what each folder's settings do. Ignored projects are included, with
+ * `ignored` set.
+ */
 export async function untrustedProjects(id: string): Promise<UntrustedProject[]> {
   return (await invoke<UntrustedProject[] | undefined>("orchestrator_untrusted_projects", { id })) ?? [];
+}
+
+/**
+ * Ignore the folders of `keys` for orchestrator `id`, or stop ignoring them
+ * with `ignored` false. Only this orchestrator changes, not the trust store.
+ * Rejects when a key is not in its scope, and then nothing changes.
+ */
+export async function ignoreScopeProjects(id: string, keys: string[], ignored: boolean): Promise<void> {
+  await invoke<void>("orchestrator_ignore_projects", { id, projects: keys, ignored });
 }
 
 /**
@@ -465,4 +483,9 @@ export function untrustedNotice(count: number): string {
 export function trustButtonLabel(chosen: number, listed: number): string {
   if (chosen === listed) return "Trust all";
   return chosen === 1 ? "Trust 1 project" : `Trust ${chosen} projects`;
+}
+
+/** The quiet line for ignored folders, such as "2 ignored folders". */
+export function ignoredFoldersText(count: number): string {
+  return count === 1 ? "1 ignored folder" : `${count} ignored folders`;
 }

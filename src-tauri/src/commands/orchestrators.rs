@@ -7,6 +7,7 @@
 // The endpoint and router start on the first command, or at app start when
 // that is on.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -887,13 +888,16 @@ pub async fn orchestrator_scope_projects(app: AppHandle, scope: Scope) -> Result
 
 /// A project in an orchestrator's scope whose folder is not trusted for
 /// agent sessions, with what the folder's own settings would do. No worker
-/// starts there until the user trusts it.
+/// starts there until the user trusts it, or ignores it: an ignored project
+/// stays untrusted, and the orchestrator stops asking about it.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UntrustedProject {
     /// The project's key, as [`ScopeProject::key`] has it.
     key: String,
     name: String,
+    /// Whether the user chose to ignore this folder for this orchestrator.
+    ignored: bool,
     trust: FolderTrust,
 }
 
@@ -915,13 +919,16 @@ pub struct TrustFailure {
 }
 
 /// The projects in `projects` whose folders `store` does not trust, with
-/// each folder's settings. `folder_of` finds a project's folder. A project
-/// with no folder, or whose folder cannot be read, is left out and logged:
-/// there is nothing to trust, and a worker start there reports the problem
-/// itself. Blocks on the folders.
+/// each folder's settings. A project whose key is in `ignored` is marked
+/// `ignored`, and still listed. Trusted projects are left out whatever
+/// `ignored` says. `folder_of` finds a project's folder. A project with no
+/// folder, or whose folder cannot be read, is left out and logged: there is
+/// nothing to trust, and a worker start there reports the problem itself.
+/// Blocks on the folders.
 fn untrusted_projects(
     store: &TrustStore,
     projects: &[ScopeProject],
+    ignored: &BTreeSet<String>,
     folder_of: &dyn Fn(&str) -> Result<PathBuf, String>,
 ) -> Vec<UntrustedProject> {
     projects
@@ -930,7 +937,12 @@ fn untrusted_projects(
             let trust = folder_of(&project.key).and_then(|folder| store.folder_trust(&folder));
             match trust {
                 Ok(trust) if trust.trusted => None,
-                Ok(trust) => Some(UntrustedProject { key: project.key.clone(), name: project.name.clone(), trust }),
+                Ok(trust) => Some(UntrustedProject {
+                    key: project.key.clone(),
+                    name: project.name.clone(),
+                    ignored: ignored.contains(&project.key),
+                    trust,
+                }),
                 Err(e) => {
                     eprintln!("[automatic] could not read the trust of project {}: {}", project.key, e);
                     None
@@ -966,13 +978,14 @@ fn trust_projects(
 
 /// The projects in orchestrator `id`'s scope whose folders are not trusted,
 /// so its workers cannot start there, with what each folder's settings do.
+/// Ignored ones are included and marked, so the review can show them.
 #[tauri::command]
 pub async fn orchestrator_untrusted_projects(app: AppHandle, id: String) -> Result<Vec<UntrustedProject>, String> {
     let running = running(&app).await?;
     tauri::async_runtime::spawn_blocking(move || {
         let orchestrator = running.records.load(&id)?;
         let projects = running.control.scope_projects(&orchestrator.scope)?;
-        Ok(untrusted_projects(&TrustStore::default_location()?, &projects, &sessions_cmd::project_folder))
+        Ok(untrusted_projects(&TrustStore::default_location()?, &projects, &orchestrator.ignored_projects, &sessions_cmd::project_folder))
     })
     .await
     .map_err(|e| format!("could not check the projects' folders: {}", e))?
@@ -991,6 +1004,41 @@ pub async fn orchestrator_trust_projects(app: AppHandle, id: String, projects: V
     })
     .await
     .map_err(|e| format!("could not trust the folders: {}", e))?
+}
+
+/// Add `keys` to `ignored` (`ignore` true) or remove them (`ignore` false).
+/// Every key must be a project in `projects`, the orchestrator's scope. A
+/// key outside it refuses the whole change, and `ignored` is left as it was.
+fn set_ignored_projects(ignored: &mut BTreeSet<String>, projects: &[ScopeProject], keys: &[String], ignore: bool) -> Result<(), String> {
+    if keys.iter().any(|key| !projects.iter().any(|p| &p.key == key)) {
+        return Err("This project is not in the orchestrator's scope.".to_string());
+    }
+    for key in keys {
+        if ignore {
+            ignored.insert(key.clone());
+        } else {
+            ignored.remove(key);
+        }
+    }
+    Ok(())
+}
+
+/// Ignore the folders of `projects` in orchestrator `id`'s scope, or stop
+/// ignoring them. An ignored folder stays untrusted, no worker starts in
+/// it, and the orchestrator does not ask about it. Only this orchestrator's
+/// record changes, not the trust store. A project outside the scope refuses
+/// the whole request, and nothing changes.
+#[tauri::command]
+pub async fn orchestrator_ignore_projects(app: AppHandle, id: String, projects: Vec<String>, ignored: bool) -> Result<(), String> {
+    let running = running(&app).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let orchestrator = running.records.load(&id)?;
+        let scope = running.control.scope_projects(&orchestrator.scope)?;
+        running.records.try_update(&id, |o| set_ignored_projects(&mut o.ignored_projects, &scope, &projects, ignored))?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("could not change the ignored projects: {}", e))?
 }
 
 /// The session the user has open in the GUI, or none. An orchestrator does
@@ -1519,7 +1567,7 @@ mod tests {
         };
         let projects = scope(&["a", "b", "none"]);
 
-        let listed = untrusted_projects(&store, &projects, &folder_of);
+        let listed = untrusted_projects(&store, &projects, &BTreeSet::new(), &folder_of);
         assert_eq!(listed.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), ["a", "b"], "a project with no folder has nothing to trust");
         assert!(!listed[1].trust.settings.is_empty(), "the review shows what b's settings do");
 
@@ -1539,8 +1587,46 @@ mod tests {
         assert!(store.is_trusted(&root.join("a")).unwrap());
         assert!(!store.is_trusted(&root.join("b")).unwrap());
         assert!(!store.is_trusted(&root.join("outside")).unwrap(), "only scope projects are trusted through an orchestrator");
-        let left = untrusted_projects(&store, &projects, &folder_of);
+        let left = untrusted_projects(&store, &projects, &BTreeSet::new(), &folder_of);
         assert_eq!(left.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), ["b"]);
+    }
+
+    #[test]
+    fn an_ignored_untrusted_project_is_listed_marked_and_a_trusted_one_is_left_out_either_way() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        for name in ["a", "b", "c"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        let store = TrustStore::at(root.join("trusted.json"));
+        let c_fingerprint = store.folder_trust(&root.join("c")).unwrap().fingerprint;
+        store.trust(&root.join("c"), &c_fingerprint).unwrap();
+        let folder_of = move |key: &str| -> Result<PathBuf, String> { Ok(root.join(key)) };
+        let projects = scope(&["a", "b", "c"]);
+        let ignored = BTreeSet::from(["a".to_string(), "c".to_string()]);
+
+        let listed = untrusted_projects(&store, &projects, &ignored, &folder_of);
+        assert_eq!(listed.iter().map(|p| (p.key.as_str(), p.ignored)).collect::<Vec<_>>(), [("a", true), ("b", false)]);
+    }
+
+    #[test]
+    fn ignoring_and_stopping_change_only_the_named_scope_projects() {
+        let projects = scope(&["a", "b"]);
+        let mut ignored = BTreeSet::new();
+        set_ignored_projects(&mut ignored, &projects, &["a".to_string()], true).unwrap();
+        assert_eq!(ignored, BTreeSet::from(["a".to_string()]));
+
+        // One key outside the scope refuses the whole request, even with a valid key beside it.
+        let err = set_ignored_projects(&mut ignored, &projects, &["b".to_string(), "outside".to_string()], true).unwrap_err();
+        assert!(err.contains("not in the orchestrator's scope"), "{}", err);
+        assert_eq!(ignored, BTreeSet::from(["a".to_string()]), "a refused request changes nothing");
+        assert!(set_ignored_projects(&mut ignored, &projects, &["outside".to_string()], false).is_err());
+        assert_eq!(ignored, BTreeSet::from(["a".to_string()]), "a refused stop changes nothing");
+
+        set_ignored_projects(&mut ignored, &projects, &["a".to_string()], false).unwrap();
+        assert!(ignored.is_empty());
+        set_ignored_projects(&mut ignored, &projects, &["b".to_string()], false).unwrap();
+        assert!(ignored.is_empty(), "stopping a project that was never ignored changes nothing");
     }
 
     #[test]

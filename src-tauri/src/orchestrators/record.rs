@@ -4,7 +4,7 @@
 //! The record outlives every run. [`OrchestratorStore`] does the file I/O;
 //! the rest is pure.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -376,6 +376,11 @@ pub struct Orchestrator {
     /// by the user only; `orch_run_checks` runs it in a worker's worktree.
     #[serde(default)]
     pub check_commands: BTreeMap<String, String>,
+    /// Project keys whose folders the user left untrusted. No worker starts
+    /// in them, and the orchestrator does not ask about them. Kept here, not
+    /// in the trust store, so each orchestrator has its own list.
+    #[serde(default)]
+    pub ignored_projects: BTreeSet<String>,
     /// Pause stops the live run, starts no new one and holds the workers
     /// this orchestrator started.
     #[serde(default)]
@@ -426,6 +431,7 @@ impl Orchestrator {
             mcp_servers: Vec::new(),
             schedule_minutes: None,
             check_commands: BTreeMap::new(),
+            ignored_projects: BTreeSet::new(),
             paused: false,
             paused_at: None,
             created_at: now.to_string(),
@@ -969,6 +975,23 @@ mod tests {
         assert_eq!((edited.id.as_str(), edited.created_at.as_str(), edited.paused), (ID, "t0", true));
         assert_eq!(edited.paused_at.as_deref(), Some("t1"));
         assert_eq!(edited.name, "Renamed");
+    }
+
+    #[test]
+    fn an_edit_keeps_the_ignored_projects_and_a_new_orchestrator_has_none() {
+        let mut o = Orchestrator::create(ID, draft(), "t0").unwrap();
+        assert!(o.ignored_projects.is_empty());
+        o.ignored_projects.insert("proj".into());
+        let edited = o.edited(OrchestratorDraft { name: "Renamed".into(), ..draft() }).unwrap();
+        assert_eq!(edited.ignored_projects, BTreeSet::from(["proj".to_string()]));
+    }
+
+    #[test]
+    fn a_record_saved_before_ignored_projects_loads_with_none() {
+        let mut old = serde_json::to_value(Orchestrator::create(ID, draft(), "t0").unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("ignoredProjects");
+        let loaded: Orchestrator = serde_json::from_value(old).unwrap();
+        assert!(loaded.ignored_projects.is_empty());
     }
 
     #[test]

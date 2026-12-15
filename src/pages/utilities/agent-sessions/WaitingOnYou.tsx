@@ -20,10 +20,11 @@ export function itemVersion(approval: Approval): string {
  * with an action, which Automatic words, keeps its
  * Approve button. Dismiss removes an item by hand. A paused orchestrator
  * cannot take an answer, so its options are off. While projects in scope
- * are untrusted, the strip starts with a row that opens the trust review:
- * a start refused for an untrusted folder reaches the user as the run's own
- * escalation text, which is never parsed, so the row is shown for the
- * orchestrator rather than for one item.
+ * have untrusted folders the user has not ignored, the strip starts with a
+ * row that opens the trust review: a start refused for an untrusted folder
+ * reaches the user as the run's own escalation text, which is never parsed,
+ * so the row is shown for the orchestrator rather than for one item. An
+ * ignored folder adds no row.
  */
 export default function WaitingOnYou({
   approvals,
@@ -45,7 +46,7 @@ export default function WaitingOnYou({
   onApprove: (key: string) => void;
   onDismiss: (key: string) => void;
   onOpenSession?: (sessionId: string) => void;
-  /** How many projects in scope have untrusted folders. */
+  /** How many projects in scope have untrusted folders the user has not ignored. */
   untrusted?: number;
   /** Open the review of those folders. */
   onReviewTrust?: () => void;

@@ -334,6 +334,11 @@ struct StartPlan {
 /// Why `orch_restart_review` refuses a review that is working.
 const REVIEW_WORKING: &str = "That review is working now. Wait for its turn to end before you restart it.";
 
+/// What a start in a project whose folder the user left untrusted returns.
+/// It names the user's choice, so the run does not ask about the folder.
+const IGNORED_PROJECT: &str =
+    "The user chose to leave this project's folder untrusted. Do not start workers there, and do not ask the user about it.";
+
 /// What [`Toolbox::plan_start`] decided.
 enum Planned {
     /// Work with this reference already has a worker.
@@ -1201,6 +1206,11 @@ impl Toolbox {
             .project(&params.project)
             .ok_or_else(|| other(format!("No project '{}' in this orchestrator's scope", params.project)))?;
         let project = scoped.key.clone();
+        // Checked before any start is planned, so no worker reaches the
+        // control, and a review of work in that folder is refused too.
+        if orchestrator.ignored_projects.contains(&project) {
+            return Err(other(IGNORED_PROJECT.into()));
+        }
         let external_ref = match params.external_ref.as_deref().map(str::trim) {
             Some("") | None => None,
             Some(r) => Some(short_text("external_ref", r).map_err(other)?.to_string()),
@@ -3265,6 +3275,22 @@ pub(crate) mod tests {
         assert!(f.toolbox.start_session(&f.grant, params).await.unwrap_err().contains("scope"));
         let params = StartSessionParams { reason: " ".into(), ..start_params(None) };
         assert!(f.toolbox.start_session(&f.grant, params).await.unwrap_err().contains("reason"));
+    }
+
+    #[tokio::test]
+    async fn no_worker_starts_in_a_project_the_user_left_untrusted() {
+        let f = fixture_with(FakeControl::with_projects(&["p", "q"]), Preset::Custom);
+        f.records
+            .update(ORCH, |o| {
+                o.ignored_projects.insert("p".into());
+            })
+            .unwrap();
+        let err = f.toolbox.start_session(&f.grant, start_params(Some("A"))).await.unwrap_err();
+        assert_eq!(err, IGNORED_PROJECT);
+        assert!(f.control.started.lock().unwrap().is_empty(), "an ignored folder gets no worker");
+        let elsewhere = StartSessionParams { project: "q".into(), ..start_params(Some("B")) };
+        f.toolbox.start_session(&f.grant, elsewhere).await.unwrap();
+        assert_eq!(f.control.started.lock().unwrap().len(), 1, "other projects still start");
     }
 
     #[tokio::test]
