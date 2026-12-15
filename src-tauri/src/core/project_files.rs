@@ -754,9 +754,16 @@ pub fn compute_instruction_hashes(project: &Project) -> BTreeMap<String, String>
         return hashes;
     }
 
-    // The Silent folder in Silent mode, where sync writes the files.
-    let Ok(dir) = crate::sync::checked_project_write_dir(project, false) else {
-        return hashes;
+    // The Silent folder in Silent mode, where sync writes the files.  A
+    // refused Silent folder keeps the stored hashes, as
+    // [`record_instruction_hashes_for_filenames`] does, so drift still
+    // reports the files.
+    let dir = match crate::sync::checked_project_write_dir(project, false) {
+        Ok(dir) => dir,
+        Err(reason) => {
+            eprintln!("[automatic] keeping the stored instruction hashes: {reason}");
+            return project.instruction_file_hashes.clone();
+        }
     };
     if !dir.exists() {
         return hashes;
@@ -1907,5 +1914,25 @@ mod tests {
         assert!(err.contains("outside the project"), "{err}");
         assert_root_untouched(dir.path());
         assert_eq!(fs::read_dir(outside.path()).expect("outside").count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_silent_folder_keeps_the_stored_hashes() {
+        let dir = tmp();
+        let outside = tmp();
+        fs::write(outside.path().join("CLAUDE.md"), "# Outside\n").expect("outside file");
+        fs::create_dir_all(dir.path().join(".automatic")).expect("mkdir");
+        std::os::unix::fs::symlink(outside.path(), dir.path().join(".automatic/silent"))
+            .expect("link");
+        let mut project =
+            silent_claude_project(dir.path().to_str().unwrap(), &["claude"], "per-agent");
+        project
+            .instruction_file_hashes
+            .insert("CLAUDE.md".to_string(), "stored".to_string());
+
+        let hashes = compute_instruction_hashes(&project);
+
+        assert_eq!(hashes.get("CLAUDE.md").map(String::as_str), Some("stored"));
     }
 }

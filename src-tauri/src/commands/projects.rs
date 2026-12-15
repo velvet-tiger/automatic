@@ -2414,14 +2414,23 @@ pub(crate) fn prune_rule_from_projects(rule_name: &str, progress: &SweepProgress
         |_, project| {
             // Re-inject rules for affected files, skipping any file whose rules
             // are managed via .claude/rules/ (inline injection must not happen there)
-            // and a CLAUDE.md that only imports AGENTS.md.
-            for (filename, rules) in &project.file_rules {
-                if core::project_uses_dot_claude_rules(project, filename)
-                    || core::is_claude_import_target(project, filename)
-                {
-                    continue;
+            // and a CLAUDE.md that only imports AGENTS.md.  The files are the
+            // ones in the Silent folder in Silent mode: the root files are the
+            // user's own there.  A refused Silent folder skips this step, and
+            // the sync below reports it.
+            match core::instruction_files_dir(project, false) {
+                Ok(instruction_dir) => {
+                    for (filename, rules) in &project.file_rules {
+                        if core::project_uses_dot_claude_rules(project, filename)
+                            || core::is_claude_import_target(project, filename)
+                        {
+                            continue;
+                        }
+                        let _ =
+                            core::inject_rules_into_project_file(&instruction_dir, filename, rules);
+                    }
                 }
-                let _ = core::inject_rules_into_project_file(&project.directory, filename, rules);
+                Err(reason) => eprintln!("[automatic] rule removal: {reason}"),
             }
             sync_configured_project(project)
         },
@@ -2572,6 +2581,52 @@ mod sweep_tests {
             let events = recording.events.lock().expect("events");
             assert_eq!(events.last().expect("an event").total, 1);
             assert!(read_fixture("sweep-uses").file_rules.is_empty());
+        });
+    }
+
+    /// VEL-716: in Silent mode the root files are the user's own, so
+    /// removing a rule re-injects the remaining rules into the Silent copy.
+    #[test]
+    fn removing_a_rule_in_silent_mode_leaves_the_root_files_alone() {
+        const ROOT_AGENTS_MD: &str = "# The user's own AGENTS.md\n";
+        const ROOT_CLAUDE_MD: &str = "# The user's own CLAUDE.md\n";
+        const ROOT_MANAGED_RULE: &str =
+            "<!-- managed by Automatic — do not edit by hand -->\n\n# Old managed rule\n";
+        with_home(|home| {
+            core::save_rule("sweep-rule", "Rule", "Removed body.\n").expect("rule");
+            core::save_rule("keep-rule", "Keep", "Kept body.\n").expect("rule");
+            save_fixture("sweep-silent", home);
+            let mut project = read_fixture("sweep-silent");
+            let dir = std::path::PathBuf::from(&project.directory);
+            std::fs::write(dir.join("AGENTS.md"), ROOT_AGENTS_MD).expect("seed AGENTS.md");
+            std::fs::write(dir.join("CLAUDE.md"), ROOT_CLAUDE_MD).expect("seed CLAUDE.md");
+            std::fs::create_dir_all(dir.join(".claude/rules")).expect("rules dir");
+            std::fs::write(dir.join(".claude/rules/stale.md"), ROOT_MANAGED_RULE).expect("seed");
+            project.mode = core::ProjectMode::Silent;
+            project.agents = vec!["claude".to_string(), "codex".to_string()];
+            project.instruction_mode = "per-agent".to_string();
+            project.file_rules.insert(
+                "AGENTS.md".to_string(),
+                vec!["sweep-rule".to_string(), "keep-rule".to_string()],
+            );
+            project.file_rules.insert("CLAUDE.md".to_string(), vec!["sweep-rule".to_string()]);
+            let json = serde_json::to_string_pretty(&project).expect("json");
+            core::save_project("sweep-silent", &json).expect("save");
+            core::save_project_file_for_project(&project, "AGENTS.md", "# Silent\n")
+                .expect("save silent AGENTS.md");
+
+            prune_rule_from_projects("sweep-rule", &SweepProgress::silent());
+
+            let bytes = |rel: &str| std::fs::read(dir.join(rel)).expect(rel);
+            assert_eq!(bytes("AGENTS.md"), ROOT_AGENTS_MD.as_bytes(), "root AGENTS.md changed");
+            assert_eq!(bytes("CLAUDE.md"), ROOT_CLAUDE_MD.as_bytes(), "root CLAUDE.md changed");
+            assert_eq!(bytes(".claude/rules/stale.md"), ROOT_MANAGED_RULE.as_bytes());
+            assert_eq!(std::fs::read_dir(dir.join(".claude/rules")).expect("rules").count(), 1);
+            let silent = std::fs::read_to_string(dir.join(".automatic/silent/AGENTS.md"))
+                .expect("silent AGENTS.md");
+            assert!(silent.contains("# Silent"), "{silent:?}");
+            assert!(silent.contains("Kept body."), "{silent:?}");
+            assert!(!silent.contains("Removed body."), "{silent:?}");
         });
     }
 }
