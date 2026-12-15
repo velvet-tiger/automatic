@@ -485,7 +485,9 @@ impl Toolbox {
         };
         let why_not = match now.reviews {
             Some(_) => Some("it is a review, which takes no messages from orchestrators".to_string()),
-            // The run asked for the resume, so its send rule applies.
+            // The send rule applies after any resume, the run's or the
+            // user's: the prompt wakes the worker as the orchestrator, and
+            // only the engine's own merge and review messages skip it.
             None => why_not_send(self.control.as_ref(), orchestrator, now, &workers, MessageOrigin::Run),
         };
         let failed = match why_not {
@@ -736,8 +738,9 @@ impl Toolbox {
     /// engine's checks and the policies allow. Never pushes. Returns the
     /// tool text, and logs the decision in the caller's ledger.
     ///
-    /// A conflict is sent back to the author as an engine message. The
-    /// text says whether it was sent or held, and why. A sent conflict
+    /// A conflict is sent back to the author as an engine message, once
+    /// per head and target. The text says whether it was sent, held (and
+    /// why), or already sent before. A sent conflict
     /// puts nothing in the user's Waiting on you list. A held one is the
     /// `message:` item [`deliver`] adds, so the conflict is not listed a
     /// second time as a policy refusal. Only a conflict with no message,
@@ -751,7 +754,22 @@ impl Toolbox {
         let (result, outcome) = self.blocking(move |engine| engine.merge(&orchestrator, &worker)).await?;
         let deliveries = self.deliver(outcome).await;
         match result {
-            Err(Refused::Conflict { refusal, target: branch_target }) => {
+            Err(Refused::Conflict { refusal, target: branch_target, already_sent: true }) => {
+                let text = format!(
+                    "Refused by policy rule `{}`: {} Nothing was merged. This conflict was already sent back to the author \
+                     at this head, so it was not sent again. If it could not go then, it waits in the user's Waiting on \
+                     you list. Merge again once the author commits the rebased work on {}.",
+                    refusal.rule, refusal.message, branch_target
+                );
+                let outcome = format!(
+                    "refused by {}: {} Already sent back to the author.",
+                    refusal.rule,
+                    work_list::plain_line(&refusal.message)
+                );
+                self.decide_a(&scope.orchestrator.id, "orch_merge", Some(&target), &params.reason, &outcome, |_| {}).await?;
+                Err(text)
+            }
+            Err(Refused::Conflict { refusal, target: branch_target, already_sent: false }) => {
                 let sent_back = deliveries
                     .into_iter()
                     .find(|d| d.session_id == target && d.origin == MessageOrigin::Engine)

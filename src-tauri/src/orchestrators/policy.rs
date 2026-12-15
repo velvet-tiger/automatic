@@ -259,12 +259,14 @@ pub fn check_answer(policy: &Policy, target: Target) -> Result<(), Refusal> {
 /// Who wrote a message to a worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageOrigin {
-    /// The orchestrator's run, such as through `orch_send`, or a resume
-    /// it asked for.
+    /// The orchestrator's run, through `orch_send`, and the continue
+    /// prompt after any resume, by `orch_resume` or by the user.
     Run,
     /// The engine, for a step that needs no judgement: a merge conflict
-    /// sent back to its author, or a review's requested changes. The run
-    /// chose none of the words.
+    /// sent back to its author, or a review's requested changes. The
+    /// engine writes the fixed text around it, but the message may carry
+    /// model or repository text: the reviewer's findings, or the names of
+    /// conflicting files. That text is always fenced as data and capped.
     Engine,
 }
 
