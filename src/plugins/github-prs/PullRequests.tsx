@@ -229,7 +229,7 @@ export default function PullRequests({
           {scopeNotice?.kind === "loading" && (
             <li className="flex items-center justify-center py-10 text-[12px] text-text-muted">
               <Loader2 size={14} className="animate-spin mr-2" />
-              Reading the group's projects…
+              Reading the projects…
             </li>
           )}
           {scopeNotice?.kind === "error" && (

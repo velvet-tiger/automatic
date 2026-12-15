@@ -205,7 +205,7 @@ describe("scoped lists", () => {
   it("shows the scope's notice in place of the list", async () => {
     mockInvoke({ github_status: SIGNED_IN, github_inbox: scopedInbox() });
     const { rerender } = render(page({ kind: "keys", keys: new Set() }, { kind: "loading" }));
-    expect(await screen.findByText("Reading the group's projects…")).toBeInTheDocument();
+    expect(await screen.findByText("Reading the projects…")).toBeInTheDocument();
     expect(screen.queryByText("No pull requests match.")).not.toBeInTheDocument();
     rerender(page({ kind: "keys", keys: new Set() }, { kind: "error", message: "Could not read the projects" }));
     expect(screen.getByText("Could not read the projects")).toBeInTheDocument();
