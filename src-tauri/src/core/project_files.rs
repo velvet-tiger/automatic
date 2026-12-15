@@ -143,6 +143,23 @@ pub fn save_project_file(directory: &str, filename: &str, content: &str) -> Resu
     crate::sync::write_project_file(&dir, &path, content)
 }
 
+/// The folder that holds `project`'s instruction files, as a string for the
+/// `directory` argument of the read and write helpers here.  This is
+/// `.automatic/silent/` in Silent mode, where sync writes them, and the
+/// project folder otherwise.  Errors when the project has no folder, when
+/// the Silent folder resolves outside the project, or when the path is not
+/// UTF-8.  `create` makes a missing Silent folder.  A project with no
+/// folder gets an empty string, which the helpers here refuse themselves.
+pub fn instruction_files_dir(project: &Project, create: bool) -> Result<String, String> {
+    if project.directory.is_empty() {
+        return Ok(String::new());
+    }
+    let dir = crate::sync::checked_project_write_dir(project, create)?;
+    dir.to_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("Folder '{}' is not valid UTF-8", dir.display()))
+}
+
 // ── Rule-aware project file writes ──────────────────────────────────────────
 
 /// Save user content to the appropriate project instruction file(s), applying
@@ -203,6 +220,12 @@ pub fn save_project_file_for_project(
         ));
     }
 
+    // In Silent mode the agent files live under `.automatic/silent/`, as in
+    // sync, and the project root is never written.  The rules folder, the
+    // index files and the snapshots stay under the real project folder,
+    // where sync keeps them too.
+    let write_dir = &instruction_files_dir(project, true)?;
+
     let mut dot_claude_synced = false;
     let mut cursor_mdc_synced = false;
     let custom_rule_structs: Vec<CustomRule> = project.custom_rules.clone();
@@ -211,7 +234,7 @@ pub fn save_project_file_for_project(
         if is_claude_import_target(project, f) {
             // CLAUDE.md only imports AGENTS.md, whatever was submitted for
             // it.  The rules reach Claude through AGENTS.md.
-            write_claude_agents_md_import(&project.directory, f)?;
+            write_claude_agents_md_import(write_dir, f)?;
             let _ = save_instruction_snapshot(&project.directory, f, AGENTS_MD_IMPORT);
             continue;
         }
@@ -219,9 +242,9 @@ pub fn save_project_file_for_project(
             // Rules folder mode: rule files under .automatic/rules/ and a
             // block that lists them.  This save knows one file's rules
             // only, so it adds files and leaves pruning to sync.
-            save_project_file(&project.directory, f, user_content)?;
+            save_project_file(write_dir, f, user_content)?;
             sync_rules_to_rules_folder(&project.directory, &rules, false)?;
-            inject_rules_folder_into_project_file(&project.directory, f, &rules, &custom_contents)?;
+            inject_rules_folder_into_project_file(write_dir, f, &rules, &custom_contents)?;
         } else if project.instructions_index_mode
             && !project_uses_dot_claude_rules(project, f)
             && !project_uses_cursor_mdc_rules(project, f)
@@ -229,46 +252,46 @@ pub fn save_project_file_for_project(
             // Index mode: write rules to .automatic/instructions/ and inject an
             // index section into the main file instead of inlining rule content.
             // Claude is excluded here — it uses .claude/rules/ via the branch below.
-            save_project_file(&project.directory, f, user_content)?;
+            save_project_file(write_dir, f, user_content)?;
             sync_rules_to_automatic_instructions(
                 &project.directory,
                 &rules,
                 &custom_rule_structs,
                 &std::collections::HashSet::new(),
             )?;
-            inject_index_into_project_file(&project.directory, f, &rules, &custom_rule_structs)?;
+            inject_index_into_project_file(write_dir, f, &rules, &custom_rule_structs)?;
         } else if project_uses_dot_claude_rules(project, f) {
             // Save with custom rules inline — global rules go to .claude/rules/.
             // Custom rules are always injected inline because they don't have a
             // machine name to use as a filename in .claude/rules/.
             save_project_file_with_rules_and_custom(
-                &project.directory,
+                write_dir,
                 f,
                 user_content,
                 &[],
                 &custom_contents,
             )?;
             if !dot_claude_synced {
-                sync_rules_to_dot_claude_rules(&project.directory, &rules)?;
+                sync_rules_to_dot_claude_rules(write_dir, &rules)?;
                 dot_claude_synced = true;
             }
         } else if project_uses_cursor_mdc_rules(project, f) {
             // Save with custom rules inline — global rules go to .cursor/rules/
             // as MDC files.  Custom rules stay inline (no machine name).
             save_project_file_with_rules_and_custom(
-                &project.directory,
+                write_dir,
                 f,
                 user_content,
                 &[],
                 &custom_contents,
             )?;
             if !cursor_mdc_synced && !rules.is_empty() {
-                sync_rules_to_cursor_mdc_rules(&project.directory, &rules)?;
+                sync_rules_to_cursor_mdc_rules(write_dir, &rules)?;
                 cursor_mdc_synced = true;
             }
         } else {
             save_project_file_with_rules_and_custom(
-                &project.directory,
+                write_dir,
                 f,
                 user_content,
                 &rules,
@@ -731,7 +754,10 @@ pub fn compute_instruction_hashes(project: &Project) -> BTreeMap<String, String>
         return hashes;
     }
 
-    let dir = PathBuf::from(&project.directory);
+    // The Silent folder in Silent mode, where sync writes the files.
+    let Ok(dir) = crate::sync::checked_project_write_dir(project, false) else {
+        return hashes;
+    };
     if !dir.exists() {
         return hashes;
     }
@@ -779,6 +805,35 @@ pub fn record_instruction_hashes(project: &mut Project) {
     }
 }
 
+/// Set the stored hash of each of `filenames` that is in `valid_filenames`
+/// from its file in `dir`.  A missing file drops its hash; a refused one
+/// keeps it, so drift still reports the file.
+fn update_instruction_hashes(
+    project: &mut Project,
+    dir: &std::path::Path,
+    filenames: &[String],
+    valid_filenames: &HashSet<String>,
+) {
+    let mut seen = HashSet::new();
+    for filename in filenames {
+        if !seen.insert(filename.clone()) || !valid_filenames.contains(filename) {
+            continue;
+        }
+        match crate::sync::read_project_text(dir, &dir.join(filename)) {
+            Ok(Some(content)) => {
+                project
+                    .instruction_file_hashes
+                    .insert(filename.clone(), compute_content_hash(&content));
+            }
+            Ok(None) => {
+                project.instruction_file_hashes.remove(filename);
+            }
+            // Refused: leave the stored hash, so drift still reports the file.
+            Err(_) => {}
+        }
+    }
+}
+
 /// Update the stored hashes for only the instruction files Automatic just
 /// wrote, leaving unrelated files untouched so unresolved conflicts remain
 /// visible to drift detection. Saved under [`project_ident`].
@@ -795,26 +850,12 @@ pub fn record_instruction_hashes_for_filenames(
         return;
     }
 
-    let dir = PathBuf::from(&project.directory);
-    let mut seen = HashSet::new();
-
-    for filename in filenames {
-        if !seen.insert(filename.clone()) || !valid_filenames.contains(filename) {
-            continue;
-        }
-
-        match crate::sync::read_project_text(&dir, &dir.join(filename)) {
-            Ok(Some(content)) => {
-                project
-                    .instruction_file_hashes
-                    .insert(filename.clone(), compute_content_hash(&content));
-            }
-            Ok(None) => {
-                project.instruction_file_hashes.remove(filename);
-            }
-            // Refused: leave the stored hash, so drift still reports the file.
-            Err(_) => {}
-        }
+    // Hash the files where they were written: the Silent folder in Silent
+    // mode, as sync does.  A refused Silent folder leaves the stored hashes
+    // alone, so drift still reports the files.
+    match crate::sync::checked_project_write_dir(project, false) {
+        Ok(dir) => update_instruction_hashes(project, &dir, filenames, &valid_filenames),
+        Err(reason) => eprintln!("[automatic] not recording instruction hashes: {reason}"),
     }
 
     if let Ok(data) = serde_json::to_string_pretty(project) {
@@ -1706,5 +1747,165 @@ mod tests {
             append_kept_claude_text("# Shared\n", "@AGENTS.md\n"),
             "# Shared\n"
         );
+    }
+
+    // ── VEL-716: Silent mode never writes the root agent files ──────────────
+
+    const ROOT_CLAUDE_MD: &str = "# The user's own CLAUDE.md\n";
+    const ROOT_AGENTS_MD: &str = "# The user's own AGENTS.md\n";
+    const ROOT_USER_RULE: &str = "# A rule the user wrote\n";
+    /// Carries the managed header, so a `.claude/rules/` sync in this
+    /// folder would delete it as stale.
+    const ROOT_MANAGED_RULE: &str =
+        "<!-- managed by Automatic — do not edit by hand -->\n\n# Old managed rule\n";
+
+    /// Seed the project root with files a Silent-mode save must not touch.
+    fn seed_root_files(root: &std::path::Path) {
+        fs::write(root.join("CLAUDE.md"), ROOT_CLAUDE_MD).expect("seed CLAUDE.md");
+        fs::write(root.join("AGENTS.md"), ROOT_AGENTS_MD).expect("seed AGENTS.md");
+        let rules = root.join(".claude/rules");
+        fs::create_dir_all(&rules).expect("seed rules dir");
+        fs::write(rules.join("mine.md"), ROOT_USER_RULE).expect("seed user rule");
+        fs::write(rules.join("stale.md"), ROOT_MANAGED_RULE).expect("seed managed rule");
+    }
+
+    /// Fails unless every seeded root file is byte-for-byte unchanged.
+    fn assert_root_untouched(root: &std::path::Path) {
+        let bytes = |rel: &str| fs::read(root.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"));
+        assert_eq!(bytes("CLAUDE.md"), ROOT_CLAUDE_MD.as_bytes(), "root CLAUDE.md changed");
+        assert_eq!(bytes("AGENTS.md"), ROOT_AGENTS_MD.as_bytes(), "root AGENTS.md changed");
+        assert_eq!(bytes(".claude/rules/mine.md"), ROOT_USER_RULE.as_bytes());
+        assert_eq!(
+            bytes(".claude/rules/stale.md"),
+            ROOT_MANAGED_RULE.as_bytes(),
+            "a root .claude/rules/ file was pruned or rewritten"
+        );
+        let mut names: Vec<String> = fs::read_dir(root.join(".claude/rules"))
+            .expect("rules dir")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["mine.md", "stale.md"], "a root rule file was added");
+    }
+
+    /// A Silent-mode Claude project that keeps its rules in `.claude/rules/`.
+    fn silent_claude_project(dir: &str, agents: &[&str], mode: &str) -> Project {
+        let mut project = make_project(dir, agents);
+        project.mode = ProjectMode::Silent;
+        project.instruction_mode = mode.to_string();
+        project.agent_options.insert(
+            "claude".to_string(),
+            AgentOptions {
+                claude_rules_in_dot_claude: true,
+                ..Default::default()
+            },
+        );
+        project.custom_rules = vec![CustomRule {
+            name: "test-rule".to_string(),
+            content: "Always test your code.".to_string(),
+        }];
+        project
+    }
+
+    #[test]
+    fn silent_per_agent_save_writes_the_silent_folder_only() {
+        let _home = crate::core::temp_test_home();
+        let dir = tmp();
+        seed_root_files(dir.path());
+        let project =
+            silent_claude_project(dir.path().to_str().unwrap(), &["claude", "opencode"], "per-agent");
+
+        save_project_file_for_project(&project, "CLAUDE.md", "# Silent Claude\n").expect("save");
+        save_project_file_for_project(&project, "AGENTS.md", "# Silent Agents\n").expect("save");
+
+        assert_root_untouched(dir.path());
+        let silent = dir.path().join(".automatic/silent");
+        let claude = fs::read_to_string(silent.join("CLAUDE.md")).expect("silent CLAUDE.md");
+        assert!(claude.contains("# Silent Claude"), "{claude:?}");
+        assert!(claude.contains("Always test your code."), "{claude:?}");
+        let agents = fs::read_to_string(silent.join("AGENTS.md")).expect("silent AGENTS.md");
+        assert!(agents.contains("# Silent Agents"), "{agents:?}");
+        // The snapshots stay under the project folder, where sync keeps them.
+        assert_eq!(
+            read_instruction_snapshot(dir.path().to_str().unwrap(), "CLAUDE.md").as_deref(),
+            Some("# Silent Claude\n")
+        );
+    }
+
+    #[test]
+    fn silent_unified_save_writes_the_silent_folder_only() {
+        let _home = crate::core::temp_test_home();
+        let dir = tmp();
+        seed_root_files(dir.path());
+        let project =
+            silent_claude_project(dir.path().to_str().unwrap(), &["claude", "opencode"], "unified");
+
+        save_project_file_for_project(&project, "_unified", "# Shared\n").expect("save");
+
+        assert_root_untouched(dir.path());
+        let silent = dir.path().join(".automatic/silent");
+        for file in ["CLAUDE.md", "AGENTS.md"] {
+            let text = fs::read_to_string(silent.join(file)).expect(file);
+            assert!(text.contains("# Shared"), "{file}: {text:?}");
+        }
+    }
+
+    #[test]
+    fn silent_save_with_claude_importing_agents_md_writes_the_silent_folder_only() {
+        let _home = crate::core::temp_test_home();
+        let dir = tmp();
+        seed_root_files(dir.path());
+        let mut project =
+            silent_claude_project(dir.path().to_str().unwrap(), &["claude", "codex"], "per-agent");
+        project
+            .agent_options
+            .get_mut("claude")
+            .expect("claude options")
+            .claude_md_imports_agents_md = true;
+
+        save_project_file_for_project(&project, "CLAUDE.md", "ignored").expect("save");
+
+        assert_root_untouched(dir.path());
+        let claude = fs::read_to_string(dir.path().join(".automatic/silent/CLAUDE.md"))
+            .expect("silent CLAUDE.md");
+        assert_eq!(claude.trim(), AGENTS_MD_IMPORT.trim());
+    }
+
+    #[test]
+    fn silent_hashes_are_taken_from_the_silent_folder() {
+        let _home = crate::core::temp_test_home();
+        let dir = tmp();
+        seed_root_files(dir.path());
+        let mut project =
+            silent_claude_project(dir.path().to_str().unwrap(), &["claude"], "per-agent");
+        save_project_file_for_project(&project, "CLAUDE.md", "# Silent\n").expect("save");
+
+        record_instruction_hashes_for_filenames(&mut project, &["CLAUDE.md".to_string()]);
+
+        let silent = fs::read_to_string(dir.path().join(".automatic/silent/CLAUDE.md"))
+            .expect("silent CLAUDE.md");
+        let expected = compute_content_hash(&silent);
+        assert_eq!(project.instruction_file_hashes.get("CLAUDE.md"), Some(&expected));
+        assert_eq!(compute_instruction_hashes(&project).get("CLAUDE.md"), Some(&expected));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn silent_save_refuses_a_silent_folder_linked_out_of_the_project() {
+        let _home = crate::core::temp_test_home();
+        let dir = tmp();
+        let outside = tmp();
+        seed_root_files(dir.path());
+        fs::create_dir_all(dir.path().join(".automatic")).expect("mkdir");
+        std::os::unix::fs::symlink(outside.path(), dir.path().join(".automatic/silent"))
+            .expect("link");
+        let project =
+            silent_claude_project(dir.path().to_str().unwrap(), &["claude"], "per-agent");
+
+        let err = save_project_file_for_project(&project, "CLAUDE.md", "# x\n")
+            .expect_err("a linked Silent folder must be refused");
+        assert!(err.contains("outside the project"), "{err}");
+        assert_root_untouched(dir.path());
+        assert_eq!(fs::read_dir(outside.path()).expect("outside").count(), 0);
     }
 }

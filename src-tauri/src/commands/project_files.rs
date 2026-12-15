@@ -14,7 +14,9 @@ pub fn get_project_file_info(name: &str) -> Result<String, String> {
     let project: core::Project =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid project data: {}", e))?;
 
-    let project_dir = std::path::Path::new(&project.directory);
+    // The Silent folder in Silent mode, where the instruction files live.
+    let instruction_dir = core::instruction_files_dir(&project, false)?;
+    let project_dir = std::path::Path::new(&instruction_dir);
 
     // Collect all unique agent filenames and their labels
     let mut files: Vec<serde_json::Value> = Vec::new();
@@ -104,12 +106,16 @@ pub fn read_project_file(name: &str, filename: &str) -> Result<String, String> {
     let project: core::Project =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid project data: {}", e))?;
 
+    // The Silent folder in Silent mode, where sync and the editor keep the
+    // instruction files.  The files in the project root are the user's own.
+    let instruction_dir = core::instruction_files_dir(&project, false)?;
+
     if filename == "_unified" {
         // In unified mode, collect all existing agent files and pick the one
         // with the most recently modified timestamp.  This ensures that if the
         // user edits one file externally, the unified view shows the updated
         // content rather than stale content from an arbitrary first file.
-        let project_dir = std::path::Path::new(&project.directory);
+        let project_dir = std::path::Path::new(&instruction_dir);
         let mut candidates: Vec<(String, std::time::SystemTime)> = Vec::new();
 
         let mut seen = std::collections::HashSet::new();
@@ -123,7 +129,7 @@ pub fn read_project_file(name: &str, filename: &str) -> Result<String, String> {
 
                 let path = project_dir.join(&f);
                 // A CLAUDE.md that only imports AGENTS.md is not the shared text.
-                if path.is_file() && !holds_import_placeholder(&project, &f) {
+                if path.is_file() && !holds_import_placeholder(&project, &instruction_dir, &f) {
                     let mtime = path
                         .metadata()
                         .and_then(|m| m.modified())
@@ -140,16 +146,20 @@ pub fn read_project_file(name: &str, filename: &str) -> Result<String, String> {
         // Pick the most recently modified file so external edits are visible.
         candidates.sort_by(|a, b| b.1.cmp(&a.1));
         let best = &candidates[0].0;
-        core::read_project_file(&project.directory, best)
+        core::read_project_file(&instruction_dir, best)
     } else {
-        core::read_project_file(&project.directory, filename)
+        core::read_project_file(&instruction_dir, filename)
     }
 }
 
-/// `true` when `filename` in `project` holds only an `@AGENTS.md` import
-/// Automatic wrote (see [`core::is_agents_md_import_placeholder`]).
-fn holds_import_placeholder(project: &core::Project, filename: &str) -> bool {
-    let user_content = core::read_project_file(&project.directory, filename).unwrap_or_default();
+/// `true` when `filename` in `instruction_dir` holds only an `@AGENTS.md`
+/// import Automatic wrote (see [`core::is_agents_md_import_placeholder`]).
+fn holds_import_placeholder(
+    project: &core::Project,
+    instruction_dir: &str,
+    filename: &str,
+) -> bool {
+    let user_content = core::read_project_file(instruction_dir, filename).unwrap_or_default();
     let snapshot = core::read_instruction_snapshot(&project.directory, filename);
     core::is_agents_md_import_placeholder(project, filename, &user_content, snapshot.as_deref())
 }
@@ -194,7 +204,10 @@ pub fn adopt_instruction_file(name: &str, filename: &str) -> Result<String, Stri
     let touched_files = core::resolve_instruction_target_filenames(&project, filename);
 
     // read_project_file strips managed sections and returns only user content.
-    let user_content = core::read_project_file(&project.directory, filename)?;
+    // In Silent mode the file is the one in the Silent folder, which the
+    // conflict is about; the save below writes it back there.
+    let instruction_dir = core::instruction_files_dir(&project, false)?;
+    let user_content = core::read_project_file(&instruction_dir, filename)?;
 
     // Re-write through the standard path so rules are correctly applied.
     core::save_project_file_for_project(&project, filename, &user_content)?;
@@ -212,7 +225,7 @@ pub fn adopt_instruction_file(name: &str, filename: &str) -> Result<String, Stri
 /// mode the result becomes the shared text of every file.  Returns the new
 /// `AGENTS.md` user content.  Refuses a linked CLAUDE.md before writing.
 fn adopt_into_agents_md(project: &mut core::Project, filename: &str) -> Result<String, String> {
-    let directory = project.directory.clone();
+    let directory = core::instruction_files_dir(project, false)?;
     if let Some(reason) =
         core::claude_import_link_refusal(std::path::Path::new(&directory), filename)
     {
@@ -316,7 +329,8 @@ pub fn inspect_unified_candidates(name: &str) -> Result<String, String> {
         return serde_json::to_string(&empty).map_err(|e| e.to_string());
     }
 
-    let project_dir = std::path::PathBuf::from(&project.directory);
+    let instruction_dir = core::instruction_files_dir(&project, false)?;
+    let project_dir = std::path::PathBuf::from(&instruction_dir);
     let mut candidates: Vec<UnifiedCandidate> = Vec::new();
 
     for agent_id in &project.agents {
@@ -339,7 +353,7 @@ pub fn inspect_unified_candidates(name: &str) -> Result<String, String> {
         let path = project_dir.join(&filename);
         let exists = path.is_file();
         let user_content = if exists {
-            core::read_project_file(&project.directory, &filename).unwrap_or_default()
+            core::read_project_file(&instruction_dir, &filename).unwrap_or_default()
         } else {
             String::new()
         };
@@ -419,7 +433,8 @@ pub fn switch_to_unified_mode(name: &str, source_filename: &str) -> Result<(), S
     let source_content = if source_filename.is_empty() {
         None
     } else {
-        let user_content = core::read_project_file(&project.directory, source_filename)?;
+        let instruction_dir = core::instruction_files_dir(&project, false)?;
+        let user_content = core::read_project_file(&instruction_dir, source_filename)?;
         if source_filename != core::AGENTS_MD && core::is_agents_md_import(&user_content) {
             return Err(format!(
                 "{source_filename} only imports AGENTS.md, so it cannot be the shared text. \
@@ -493,7 +508,8 @@ pub async fn ai_generate_instruction(name: &str, filename: &str) -> Result<Strin
     };
 
     let existing_content =
-        core::read_project_file(&project.directory, filename).unwrap_or_default();
+        core::read_project_file(&core::instruction_files_dir(&project, false)?, filename)
+            .unwrap_or_default();
     let existing_section = if existing_content.trim().is_empty() {
         String::new()
     } else {
@@ -898,5 +914,151 @@ mod tests {
         let raw = crate::core::read_project(&project.name).expect("read");
         let stored: Project = serde_json::from_str(&raw).expect("json");
         assert_eq!(stored.instruction_mode, "per-agent");
+    }
+
+    // ── VEL-716: Silent mode never writes the root agent files ──────────────
+
+    const ROOT_CLAUDE_MD: &str = "# The user's own CLAUDE.md\n";
+    const ROOT_AGENTS_MD: &str = "# The user's own AGENTS.md\n";
+    const ROOT_MANAGED_RULE: &str =
+        "<!-- managed by Automatic — do not edit by hand -->\n\n# Old managed rule\n";
+
+    /// A registered Silent-mode project with root files it must never touch.
+    fn saved_silent_project(dir: &std::path::Path, agents: &[&str], mode: &str) -> Project {
+        std::fs::write(dir.join("CLAUDE.md"), ROOT_CLAUDE_MD).expect("seed CLAUDE.md");
+        std::fs::write(dir.join("AGENTS.md"), ROOT_AGENTS_MD).expect("seed AGENTS.md");
+        std::fs::create_dir_all(dir.join(".claude/rules")).expect("rules dir");
+        std::fs::write(dir.join(".claude/rules/stale.md"), ROOT_MANAGED_RULE).expect("seed rule");
+        std::fs::create_dir_all(dir.join(".automatic/silent")).expect("silent dir");
+        let mut project = Project {
+            name: "silent-project".to_string(),
+            directory: dir.display().to_string(),
+            agents: agents.iter().map(|a| a.to_string()).collect(),
+            instruction_mode: mode.to_string(),
+            mode: crate::core::ProjectMode::Silent,
+            ..Default::default()
+        };
+        project.agent_options.insert(
+            "claude".to_string(),
+            crate::core::AgentOptions {
+                claude_rules_in_dot_claude: true,
+                ..Default::default()
+            },
+        );
+        let json = serde_json::to_string_pretty(&project).expect("project json");
+        crate::core::save_project(crate::core::project_ident(&project), &json).expect("save");
+        project
+    }
+
+    fn assert_root_untouched(dir: &std::path::Path) {
+        let bytes = |rel: &str| std::fs::read(dir.join(rel)).expect(rel);
+        assert_eq!(bytes("CLAUDE.md"), ROOT_CLAUDE_MD.as_bytes(), "root CLAUDE.md changed");
+        assert_eq!(bytes("AGENTS.md"), ROOT_AGENTS_MD.as_bytes(), "root AGENTS.md changed");
+        assert_eq!(bytes(".claude/rules/stale.md"), ROOT_MANAGED_RULE.as_bytes());
+        assert_eq!(
+            std::fs::read_dir(dir.join(".claude/rules")).expect("rules").count(),
+            1,
+            "a root .claude/rules/ file was added or removed"
+        );
+    }
+
+    fn silent_text(dir: &std::path::Path, file: &str) -> String {
+        std::fs::read_to_string(dir.join(".automatic/silent").join(file)).expect(file)
+    }
+
+    #[test]
+    fn silent_editor_save_and_read_use_the_silent_folder() {
+        let _home = crate::core::temp_test_home();
+        let project_dir = tempdir().expect("project dir");
+        let project = saved_silent_project(project_dir.path(), &["claude", "codex"], "per-agent");
+
+        save_project_file(&project.name, "CLAUDE.md", "# Edited in Automatic\n").expect("save");
+
+        assert_root_untouched(project_dir.path());
+        assert!(silent_text(project_dir.path(), "CLAUDE.md").contains("# Edited in Automatic"));
+        let shown = read_project_file(&project.name, "CLAUDE.md").expect("read");
+        assert_eq!(shown.trim(), "# Edited in Automatic");
+    }
+
+    #[test]
+    fn silent_adopt_reads_and_writes_the_silent_folder() {
+        let _home = crate::core::temp_test_home();
+        let project_dir = tempdir().expect("project dir");
+        let project = saved_silent_project(project_dir.path(), &["claude", "codex"], "per-agent");
+        std::fs::write(
+            project_dir.path().join(".automatic/silent/AGENTS.md"),
+            "# Changed in the Silent folder\n",
+        )
+        .expect("edit silent file");
+
+        let adopted = adopt_instruction_file(&project.name, "AGENTS.md").expect("adopt");
+
+        assert_eq!(adopted.trim(), "# Changed in the Silent folder");
+        assert_root_untouched(project_dir.path());
+        assert!(silent_text(project_dir.path(), "AGENTS.md")
+            .contains("# Changed in the Silent folder"));
+    }
+
+    #[test]
+    fn silent_adopt_into_agents_md_stays_in_the_silent_folder() {
+        let _home = crate::core::temp_test_home();
+        let project_dir = tempdir().expect("project dir");
+        let mut project = saved_silent_project(project_dir.path(), &["claude", "codex"], "unified");
+        project
+            .agent_options
+            .get_mut("claude")
+            .expect("claude options")
+            .claude_md_imports_agents_md = true;
+        let json = serde_json::to_string_pretty(&project).expect("project json");
+        crate::core::save_project(crate::core::project_ident(&project), &json).expect("save");
+        crate::core::save_project_file_for_project(&project, "_unified", "# Shared\n")
+            .expect("save file");
+        std::fs::write(
+            project_dir.path().join(".automatic/silent/CLAUDE.md"),
+            "@AGENTS.md\n\nAlso lint.\n",
+        )
+        .expect("add text to silent CLAUDE.md");
+
+        let merged = adopt_instruction_file(&project.name, "CLAUDE.md").expect("adopt");
+
+        assert!(merged.contains("# Shared") && merged.contains("Also lint."), "{merged:?}");
+        assert_root_untouched(project_dir.path());
+        assert!(silent_text(project_dir.path(), "AGENTS.md").contains("Also lint."));
+        assert_eq!(silent_text(project_dir.path(), "CLAUDE.md").trim(), "@AGENTS.md");
+    }
+
+    #[test]
+    fn silent_switch_to_unified_uses_the_silent_folder() {
+        let _home = crate::core::temp_test_home();
+        let project_dir = tempdir().expect("project dir");
+        let project = saved_silent_project(project_dir.path(), &["claude", "codex"], "per-agent");
+        std::fs::write(
+            project_dir.path().join(".automatic/silent/CLAUDE.md"),
+            "# From the Silent CLAUDE.md\n",
+        )
+        .expect("seed silent CLAUDE.md");
+
+        let raw = inspect_unified_candidates(&project.name).expect("inspect");
+        let inspection: serde_json::Value = serde_json::from_str(&raw).expect("json");
+        let claude = inspection["candidates"]
+            .as_array()
+            .expect("candidates")
+            .iter()
+            .find(|c| c["filename"] == "CLAUDE.md")
+            .expect("CLAUDE.md candidate");
+        assert_eq!(
+            claude["user_content"].as_str().map(str::trim),
+            Some("# From the Silent CLAUDE.md")
+        );
+
+        switch_to_unified_mode(&project.name, "CLAUDE.md").expect("switch");
+
+        assert_root_untouched(project_dir.path());
+        for file in ["CLAUDE.md", "AGENTS.md"] {
+            assert!(
+                silent_text(project_dir.path(), file).contains("# From the Silent CLAUDE.md"),
+                "{file}"
+            );
+        }
     }
 }

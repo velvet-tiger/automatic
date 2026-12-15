@@ -4,14 +4,14 @@ use std::path::{Path, PathBuf};
 
 use crate::agent;
 use crate::core::store_reads::StoreRead;
-use crate::core::{self, Project, ProjectMode};
+use crate::core::{self, Project};
 
 use super::autodetect::{autodetect_inner, AgentAdoption};
 use super::helpers::{
     automatic_project_env_value, build_selected_servers, build_skill_contents, clean_project_file,
     collect_custom_asset_conflicts, conflicting_names, create_project_dir, escaped_silent_dir,
-    instruction_user_content_changed, project_mcp_selection, project_write_refusal,
-    read_project_text, sync_custom_agents, sync_user_agents, user_instruction_content,
+    instruction_user_content_changed, project_mcp_selection, project_write_dir,
+    project_write_refusal, read_project_text, sync_custom_agents, sync_user_agents, user_instruction_content,
     write_project_file, CustomAssetKind,
 };
 
@@ -190,10 +190,7 @@ pub(crate) fn begin_auto_commit(
 /// Every path a sync of `project` may change, relative to its folder.
 fn auto_commit_scope(project: &Project) -> Vec<String> {
     let dir = PathBuf::from(&project.directory);
-    let effective_dir = match project.mode {
-        ProjectMode::Silent => dir.join(".automatic").join("silent"),
-        ProjectMode::Normal => dir.clone(),
-    };
+    let effective_dir = project_write_dir(&dir, &project.mode);
     let mut scope: Vec<String> = fixed_sync_paths(project, &dir, &effective_dir)
         .into_iter()
         .map(|path| path.display().to_string())
@@ -212,10 +209,7 @@ fn auto_commit_scope(project: &Project) -> Vec<String> {
 /// commit after the sync names them too.
 fn instruction_file_paths(project: &Project) -> Vec<String> {
     let dir = PathBuf::from(&project.directory);
-    let effective_dir = match project.mode {
-        ProjectMode::Silent => dir.join(".automatic").join("silent"),
-        ProjectMode::Normal => dir,
-    };
+    let effective_dir = project_write_dir(&dir, &project.mode);
     instruction_targets(project)
         .into_iter()
         .map(|target| effective_dir.join(target.filename).display().to_string())
@@ -284,17 +278,13 @@ fn sync_to_directory_inner(
 
     // In Silent mode all synced files are written under .automatic/silent/
     // instead of the project root, leaving the project tree untouched.
-    let effective_dir = match project.mode {
-        ProjectMode::Silent => {
-            let silent_dir = dir.join(".automatic").join("silent");
-            if let Some(reason) = escaped_silent_dir(&dir, &silent_dir) {
-                return Err(format!("Sync refused: {reason}"));
-            }
-            create_project_dir(&dir, &silent_dir)?;
-            silent_dir
+    let effective_dir = project_write_dir(&dir, &project.mode);
+    if effective_dir != dir {
+        if let Some(reason) = escaped_silent_dir(&dir, &effective_dir) {
+            return Err(format!("Sync refused: {reason}"));
         }
-        ProjectMode::Normal => dir.clone(),
-    };
+        create_project_dir(&dir, &effective_dir)?;
+    }
 
     // Nothing below may write through a committed link out of the project,
     // or block on a FIFO.  Check every fixed path up front, before the
@@ -1721,6 +1711,7 @@ fn record_instruction_state_step(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::ProjectMode;
     use crate::core::{read_project_file, save_project_file_for_project, CustomRule};
     use tempfile::TempDir;
 
@@ -3501,7 +3492,7 @@ mod claude_import_tests {
     //! `CLAUDE.md` written as an `@AGENTS.md` import: sync, drift and the
     //! switch back to a full `CLAUDE.md`.
     use super::*;
-    use crate::core::{AgentOptions, CustomRule, AGENTS_MD_IMPORT};
+    use crate::core::{AgentOptions, CustomRule, ProjectMode, AGENTS_MD_IMPORT};
 
     const SHARED: &str = "# Shared\n\nUse tabs.\n";
 

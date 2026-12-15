@@ -260,6 +260,40 @@ pub(crate) fn write_project_file_or_skip(
     write_project_file(root, path, contents).map(|()| true)
 }
 
+/// The folder that holds a project's agent files: `.automatic/silent/` under
+/// `dir` in Silent mode, and `dir` itself otherwise.  Sync, drift and the
+/// instruction editor all read and write agent files here, so Silent mode
+/// never touches the files in the project root.  Not checked: see
+/// [`checked_project_write_dir`].
+pub(crate) fn project_write_dir(dir: &Path, mode: &crate::core::ProjectMode) -> PathBuf {
+    match mode {
+        crate::core::ProjectMode::Silent => dir.join(".automatic").join("silent"),
+        crate::core::ProjectMode::Normal => dir.to_path_buf(),
+    }
+}
+
+/// [`project_write_dir`] for `project`, refused when the Silent folder
+/// resolves outside the project (see [`escaped_silent_dir`]).  With
+/// `create`, a missing Silent folder is made, through the contained
+/// [`create_project_dir`].  Errors when the project has no folder.
+pub(crate) fn checked_project_write_dir(
+    project: &crate::core::Project,
+    create: bool,
+) -> Result<PathBuf, String> {
+    if project.directory.is_empty() {
+        return Err("Project has no directory configured".into());
+    }
+    let dir = PathBuf::from(&project.directory);
+    let write_dir = project_write_dir(&dir, &project.mode);
+    if let Some(reason) = escaped_silent_dir(&dir, &write_dir) {
+        return Err(format!("Refused to use the Silent mode folder: {reason}"));
+    }
+    if create && write_dir != dir && dir.is_dir() {
+        create_project_dir(&dir, &write_dir)?;
+    }
+    Ok(write_dir)
+}
+
 /// Why the Silent-mode directory `effective_dir` must not be used, or
 /// `None` when it is the project root, absent, or inside the project.
 ///
