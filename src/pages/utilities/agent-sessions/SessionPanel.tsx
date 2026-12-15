@@ -64,6 +64,7 @@ import { confirmContextResend } from "./confirmContextResend";
 import ModeSelect from "./ModeSelect";
 import SessionSidebar from "./SessionSidebar";
 import SkillsModal from "./SkillsModal";
+import SessionFileRefActions from "./SessionFileRefActions";
 import SubagentGroup, { revealSubagent } from "./SubagentGroup";
 import UsageBars from "./UsageBars";
 import VerbositySelect from "./VerbositySelect";
@@ -405,17 +406,20 @@ export default function SessionPanel({
                   each open or closed block with its own entry. Hidden entries
                   are left out before grouping, so they do not split a run of
                   subagents. */}
-              {groupSubagents(
-                view.entries
-                  .map((entry, index) => ({ entry, index }))
-                  .filter(({ entry }) => isEntryVisible(entry, verbosity)),
-              ).map((item) =>
-                item.kind === "subagents" ? (
-                  <SubagentGroup key={item.key} subagents={item.subagents} />
-                ) : (
-                  <Entry key={item.key} entry={item.entry} engineLinks={engineLinks} onRunCommand={onRunCommand} />
-                ),
-              )}
+              {/* File chips in replies and subagent reports open the session's files. */}
+              <SessionFileRefActions sessionId={session.id}>
+                {groupSubagents(
+                  view.entries
+                    .map((entry, index) => ({ entry, index }))
+                    .filter(({ entry }) => isEntryVisible(entry, verbosity)),
+                ).map((item) =>
+                  item.kind === "subagents" ? (
+                    <SubagentGroup key={item.key} subagents={item.subagents} />
+                  ) : (
+                    <Entry key={item.key} entry={item.entry} engineLinks={engineLinks} onRunCommand={onRunCommand} />
+                  ),
+                )}
+              </SessionFileRefActions>
               {view.permissions.map((permission) => (
                 <PermissionCard
                   key={permission.requestId}

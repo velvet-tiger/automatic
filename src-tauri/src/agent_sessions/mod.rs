@@ -47,6 +47,7 @@ pub mod codex;
 pub mod changes;
 pub mod events;
 pub mod extra_mcp;
+pub mod file_refs;
 pub(crate) mod guarded_git;
 pub mod handover;
 pub mod hold;

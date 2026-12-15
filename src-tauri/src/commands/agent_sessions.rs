@@ -1575,6 +1575,82 @@ pub async fn agent_session_changes(
     .map_err(|e| format!("could not read the session's changes: {}", e))?
 }
 
+/// The file a chat file chip names, as an absolute path inside the session's
+/// folder. The folder comes from the saved record, never from the page.
+/// Refuses a path outside the folder, a missing file and an empty path.
+async fn resolve_chip_file(session_id: String, path: String) -> Result<PathBuf, String> {
+    let record = load_saved_record(&session_id).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::agent_sessions::file_refs::resolve_session_file(Path::new(&record.folder), &path)
+    })
+    .await
+    .map_err(|e| format!("could not find the file: {}", e))?
+}
+
+/// Show a file in the file manager with the file selected.
+///
+/// This reveals rather than opens, because opening an app bundle or a
+/// `.command` file would run it.
+fn reveal_file(app: &AppHandle, file: &Path) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .reveal_item_in_dir(file)
+        .map_err(|e| format!("The file manager could not show it: {}", e))
+}
+
+/// The absolute path of the file a chat file chip names, for Copy path. See
+/// [`resolve_chip_file`] for what is refused.
+#[tauri::command]
+pub async fn agent_session_resolve_file(session_id: String, path: String) -> Result<String, String> {
+    let file = resolve_chip_file(session_id, path).await?;
+    Ok(file.to_string_lossy().into_owned())
+}
+
+/// Show the file a chat file chip names in the file manager, selected.
+/// Returns its absolute path. See [`resolve_chip_file`] for what is refused.
+#[tauri::command]
+pub async fn agent_session_reveal_file(
+    app: AppHandle,
+    session_id: String,
+    path: String,
+) -> Result<String, String> {
+    let file = resolve_chip_file(session_id, path).await?;
+    reveal_file(&app, &file)?;
+    Ok(file.to_string_lossy().into_owned())
+}
+
+/// Open the file a chat file chip names in an editor from
+/// `check_installed_editors`, at `line` when the editor can jump to one.
+/// Returns its absolute path. See [`resolve_chip_file`] for what is refused,
+/// and [`crate::core::plan_open_file`] for how each editor opens it.
+#[tauri::command]
+pub async fn agent_session_open_file(
+    app: AppHandle,
+    session_id: String,
+    path: String,
+    line: Option<u32>,
+    editor_id: String,
+) -> Result<String, String> {
+    let file = resolve_chip_file(session_id, path).await?;
+    let opened = file.clone();
+    let plan = tauri::async_runtime::spawn_blocking(move || {
+        crate::core::plan_open_file_here(&editor_id, &opened, line).map(|plan| (editor_id, plan))
+    })
+    .await
+    .map_err(|e| format!("could not open the file: {}", e))?;
+    let (editor_id, plan) = plan?;
+    match plan {
+        crate::core::FileOpenPlan::Reveal => reveal_file(&app, &file)?,
+        crate::core::FileOpenPlan::Folder(folder) => {
+            crate::core::open_in_editor(&editor_id, &folder.to_string_lossy())?
+        }
+        crate::core::FileOpenPlan::Run { program, args } => {
+            crate::core::run_editor_command(&program, &args)?
+        }
+    }
+    Ok(file.to_string_lossy().into_owned())
+}
+
 /// The diff of one file a session changed, for the Changes view. The file
 /// must be one [`agent_session_changes`] lists for the session; any other
 /// path is refused.

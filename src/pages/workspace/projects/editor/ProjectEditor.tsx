@@ -70,6 +70,7 @@ import {
   profileLockMap,
 } from "../helpers";
 import { EditorIcon } from "../EditorIcon";
+import { useInstalledEditors } from "../../../../lib/useInstalledEditors";
 import { DriftDiffModal } from "../modals/DriftDiffModal";
 import { InstructionConflictModal } from "../modals/InstructionConflictModal";
 import { CustomAssetConflictModal } from "../modals/CustomAssetConflictModal";
@@ -950,10 +951,8 @@ export function ProjectEditor({
   const [globalRuleAdding, setGlobalRuleAdding] = useState(false);
   const [globalRuleSearch, setGlobalRuleSearch] = useState("");
 
-  // Editor detection state
-  interface EditorInfo { id: string; label: string; installed: boolean; }
-  const [installedEditors, setInstalledEditors] = useState<EditorInfo[]>([]);
-  const [editorIconPaths, setEditorIconPaths] = useState<Record<string, string>>({});
+  // Installed editors for the "Open in" dropdown.
+  const { editors: installedEditors, iconPaths: editorIconPaths } = useInstalledEditors();
   const [openInDropdownOpen, setOpenInDropdownOpen] = useState(false);
   const openInDropdownRef = useRef<HTMLDivElement>(null);
   const userAgentDropdownRef = useRef<HTMLDivElement>(null);
@@ -974,27 +973,6 @@ export function ProjectEditor({
     invoke<{ active_agent?: string }>("read_settings")
       .then((s) => setActiveAgentLabel(agentIdToLabel(s.active_agent ?? "anthropic")))
       .catch(() => {});
-    // Detect which editors are installed on this machine, then fetch real icons
-    invoke<EditorInfo[]>("check_installed_editors").then((editors) => {
-      setInstalledEditors(editors);
-      // Request icon PNG paths for all known editors (not just installed ones —
-      // we may want fallback icons for installed editors whose .icns is present
-      // regardless of whether the CLI was found).
-      const iconIds = editors.map((e) => e.id);
-      Promise.all(
-        iconIds.map((id) =>
-          invoke<string>("get_editor_icon", { editorId: id })
-            .then((path) => ({ id, path }))
-            .catch(() => null)
-        )
-      ).then((results) => {
-        const paths: Record<string, string> = {};
-        for (const r of results) {
-          if (r) paths[r.id] = r.path;
-        }
-        setEditorIconPaths(paths);
-      });
-    }).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -3563,7 +3541,7 @@ export function ProjectEditor({
                     )}
                     {openInDropdownOpen && (
                       <DropdownMenu className="absolute right-0 w-44 bg-bg-input border border-border-strong/40 rounded-lg shadow-xl z-50 py-1 overflow-hidden">
-                        {installedEditors.filter((e) => e.installed).map((editor) => (
+                        {installedEditors.map((editor) => (
                           <button
                             key={editor.id}
                             onClick={() => handleOpenInEditor(editor.id)}

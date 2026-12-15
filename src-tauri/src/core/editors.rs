@@ -1,3 +1,6 @@
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
 use serde::Serialize;
 
 use super::git_guard::console_free_command;
@@ -282,5 +285,214 @@ fn open_with_cli_or_app(
         None => console_free_command("open")
             .args(["-a", app_name, path])
             .spawn(),
+    }
+}
+
+// ── Open one file ─────────────────────────────────────────────────────────────
+
+/// How to open one file in an editor, worked out before anything runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileOpenPlan {
+    /// Show the file in the file manager, selected. The caller reveals it,
+    /// because `open path` would run an executable file or app bundle.
+    Reveal,
+    /// Open this folder with [`open_in_editor`]. For editors that take only a
+    /// folder, or that would run a file they were given (Terminal).
+    Folder(PathBuf),
+    /// Run `program` with `args`.
+    Run { program: PathBuf, args: Vec<OsString> },
+}
+
+/// How an editor's CLI takes a line number.
+#[derive(Debug, Clone, Copy)]
+enum LineStyle {
+    /// `code -g path:line`
+    GotoFlag,
+    /// `zed path:line`
+    PathSuffix,
+    /// `idea --line N path`
+    LineFlag,
+    /// `mate -l N path`
+    ShortLineFlag,
+    /// The editor has no CLI, so no line.
+    NoLine,
+}
+
+/// The CLI, macOS app name and line style of an editor that opens files.
+/// `None` for an id that is not one of these editors.
+fn file_editor(editor_id: &str) -> Option<(Option<&'static str>, &'static str, LineStyle)> {
+    use LineStyle::*;
+    Some(match editor_id {
+        "codex" => (None, "Codex", NoLine),
+        "antigravity" => (None, "Antigravity", NoLine),
+        "vscode" => (Some("code"), "Visual Studio Code", GotoFlag),
+        "cursor" => (Some("cursor"), "Cursor", GotoFlag),
+        "zed" => (Some("zed"), "Zed", PathSuffix),
+        "textmate" => (Some("mate"), "TextMate", ShortLineFlag),
+        "xcode" => (Some("xed"), "Xcode", ShortLineFlag),
+        "intellij" => (Some("idea"), "IntelliJ IDEA", LineFlag),
+        "phpstorm" => (Some("phpstorm"), "PhpStorm", LineFlag),
+        "webstorm" => (Some("webstorm"), "WebStorm", LineFlag),
+        "pycharm" => (Some("pycharm"), "PyCharm", LineFlag),
+        "rustrover" => (Some("rustrover"), "RustRover", LineFlag),
+        "clion" => (Some("clion"), "CLion", LineFlag),
+        "goland" => (Some("goland"), "GoLand", LineFlag),
+        "datagrip" => (Some("datagrip"), "DataGrip", LineFlag),
+        "rider" => (Some("rider"), "Rider", LineFlag),
+        _ => return None,
+    })
+}
+
+/// The arguments that open `file` with an editor's CLI, at `line` when given.
+fn cli_args(style: LineStyle, file: &Path, line: Option<u32>) -> Vec<OsString> {
+    let Some(line) = line else {
+        return vec![file.as_os_str().to_owned()];
+    };
+    let with_suffix = || {
+        let mut arg = file.as_os_str().to_owned();
+        arg.push(format!(":{}", line));
+        arg
+    };
+    match style {
+        LineStyle::GotoFlag => vec!["-g".into(), with_suffix()],
+        LineStyle::PathSuffix => vec![with_suffix()],
+        LineStyle::LineFlag => vec!["--line".into(), line.to_string().into(), file.into()],
+        LineStyle::ShortLineFlag => vec!["-l".into(), line.to_string().into(), file.into()],
+        LineStyle::NoLine => vec![file.into()],
+    }
+}
+
+/// Work out how `editor_id` opens `file`, an absolute path the caller has
+/// already checked. `is_dir` says whether `file` is a folder. `line` is
+/// used when the editor's CLI is found and takes one. `find_cli` looks a CLI
+/// up on `PATH`. Pure apart from `find_cli`.
+///
+/// Finder reveals the file and never opens it. Terminal and Claude take a
+/// folder, so they get the file's folder. Without the CLI the file opens
+/// with `open -a <App>`, which has no way to pass a line. Refuses an
+/// unknown editor id.
+pub fn plan_open_file(
+    editor_id: &str,
+    file: &Path,
+    is_dir: bool,
+    line: Option<u32>,
+    find_cli: impl Fn(&str) -> Option<PathBuf>,
+) -> Result<FileOpenPlan, String> {
+    match editor_id {
+        "finder" => return Ok(FileOpenPlan::Reveal),
+        "terminal" | "claude" => {
+            let folder = if is_dir { file } else { file.parent().unwrap_or(file) };
+            return Ok(FileOpenPlan::Folder(folder.to_path_buf()));
+        }
+        _ => {}
+    }
+    let (cli, app_name, style) =
+        file_editor(editor_id).ok_or_else(|| format!("Unknown editor id: {}", editor_id))?;
+    if let Some(program) = cli.and_then(find_cli) {
+        return Ok(FileOpenPlan::Run { program, args: cli_args(style, file, line) });
+    }
+    Ok(FileOpenPlan::Run {
+        program: PathBuf::from("open"),
+        args: vec!["-a".into(), app_name.into(), file.into()],
+    })
+}
+
+/// [`plan_open_file`] with CLIs looked up on this machine's `PATH`.
+pub fn plan_open_file_here(
+    editor_id: &str,
+    file: &Path,
+    line: Option<u32>,
+) -> Result<FileOpenPlan, String> {
+    plan_open_file(editor_id, file, file.is_dir(), line, find_binary_on_path)
+}
+
+/// Start `program` with `args`, without waiting for it. For a
+/// [`FileOpenPlan::Run`].
+pub fn run_editor_command(program: &Path, args: &[OsString]) -> Result<(), String> {
+    console_free_command(program)
+        .args(args)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to start {}: {}", program.display(), e))
+}
+
+#[cfg(test)]
+mod file_plan_tests {
+    use super::*;
+
+    const FILE: &str = "/work/project/src/App.tsx";
+
+    fn found(cli: &str) -> Option<PathBuf> {
+        Some(PathBuf::from(format!("/usr/local/bin/{}", cli)))
+    }
+
+    fn missing(_: &str) -> Option<PathBuf> {
+        None
+    }
+
+    fn run(program: &str, args: &[&str]) -> FileOpenPlan {
+        FileOpenPlan::Run {
+            program: PathBuf::from(program),
+            args: args.iter().map(OsString::from).collect(),
+        }
+    }
+
+    fn plan(id: &str, line: Option<u32>, find: fn(&str) -> Option<PathBuf>) -> FileOpenPlan {
+        plan_open_file(id, Path::new(FILE), false, line, find).unwrap()
+    }
+
+    #[test]
+    fn finder_reveals_and_never_opens() {
+        assert_eq!(plan("finder", Some(3), found), FileOpenPlan::Reveal);
+    }
+
+    #[test]
+    fn terminal_and_claude_get_the_files_folder() {
+        let folder = FileOpenPlan::Folder(PathBuf::from("/work/project/src"));
+        assert_eq!(plan("terminal", None, found), folder);
+        assert_eq!(plan("claude", None, found), folder);
+        let dir = plan_open_file("terminal", Path::new("/work/project/src"), true, None, found).unwrap();
+        assert_eq!(dir, folder);
+    }
+
+    #[test]
+    fn vscode_and_cursor_use_goto() {
+        assert_eq!(plan("vscode", Some(42), found), run("/usr/local/bin/code", &["-g", "/work/project/src/App.tsx:42"]));
+        assert_eq!(plan("cursor", Some(7), found), run("/usr/local/bin/cursor", &["-g", "/work/project/src/App.tsx:7"]));
+    }
+
+    #[test]
+    fn zed_takes_a_line_suffix() {
+        assert_eq!(plan("zed", Some(42), found), run("/usr/local/bin/zed", &["/work/project/src/App.tsx:42"]));
+    }
+
+    #[test]
+    fn jetbrains_takes_a_line_flag() {
+        assert_eq!(plan("rustrover", Some(42), found), run("/usr/local/bin/rustrover", &["--line", "42", FILE]));
+        assert_eq!(plan("intellij", Some(1), found), run("/usr/local/bin/idea", &["--line", "1", FILE]));
+    }
+
+    #[test]
+    fn textmate_and_xcode_take_dash_l() {
+        assert_eq!(plan("textmate", Some(9), found), run("/usr/local/bin/mate", &["-l", "9", FILE]));
+        assert_eq!(plan("xcode", Some(9), found), run("/usr/local/bin/xed", &["-l", "9", FILE]));
+    }
+
+    #[test]
+    fn no_line_passes_only_the_file() {
+        assert_eq!(plan("vscode", None, found), run("/usr/local/bin/code", &[FILE]));
+        assert_eq!(plan("zed", None, found), run("/usr/local/bin/zed", &[FILE]));
+    }
+
+    #[test]
+    fn without_the_cli_the_app_opens_the_file_with_no_line() {
+        assert_eq!(plan("vscode", Some(42), missing), run("open", &["-a", "Visual Studio Code", FILE]));
+        assert_eq!(plan("codex", Some(42), found), run("open", &["-a", "Codex", FILE]));
+    }
+
+    #[test]
+    fn unknown_editor_is_refused() {
+        let err = plan_open_file("rm", Path::new(FILE), false, None, found).unwrap_err();
+        assert!(err.contains("Unknown editor id"), "{err}");
     }
 }

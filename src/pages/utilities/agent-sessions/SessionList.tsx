@@ -23,7 +23,7 @@ import {
 import { useAgentSessions } from "./AgentSessionsProvider";
 import { FooterSelect } from "../../../components/FooterSelect";
 import OrchestratorList from "./OrchestratorList";
-import SessionContextMenu from "./SessionContextMenu";
+import ContextMenu from "../../../components/ContextMenu";
 import SessionStatus from "./SessionStatus";
 import SessionTitleInput from "./SessionTitleInput";
 import { NEW_SESSION_SHORTCUT_LABEL } from "./useNewSessionShortcut";
@@ -470,9 +470,10 @@ export default function SessionList() {
         <p className="px-3 text-[12px] text-text-muted">No sessions in this project</p>
       )}
       {menu && menuSession && (
-        <SessionContextMenu
+        <ContextMenu
           x={menu.x}
           y={menu.y}
+          label="Session actions"
           onClose={closeMenu}
           items={[
             {
