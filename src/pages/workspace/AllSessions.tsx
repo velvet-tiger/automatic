@@ -5,7 +5,7 @@ import { sessionProjectKey } from "../../lib/workspaceSessions";
 import AgentSessions from "../utilities/AgentSessions";
 import { useAgentSessions } from "../utilities/agent-sessions/AgentSessionsProvider";
 import SessionListLayout from "../utilities/agent-sessions/SessionListLayout";
-import AreaSwitcher from "./projects/AreaSwitcher";
+import AreaSwitcher, { type SwitcherArea } from "./projects/AreaSwitcher";
 
 /** The heading of the view for `scope`. It is for screen readers; the page shows no visible title. */
 function scopeTitle(scope: SessionScope): string {
@@ -23,14 +23,18 @@ function scopeTitle(scope: SessionScope): string {
  * Projects shows only its projects' sessions; the provider applies that
  * filter. The area switcher sits in the top bar. `onOpenScopeSettings` is
  * its Settings: the Workspace front page, or a group's settings page.
+ * `onShowScopeProjects` is its Projects, shown only for a group: the
+ * group's project list. All and Other Projects have no Projects button,
+ * because their Settings is already their project list.
  * `onShowScopePulls` is its Pull Requests, shown only while it is set (the
  * GitHub plugin is on). `onOpenSettings` opens a session's project in its
  * Settings area. A session saved under a project name passes that
  * project's key.
  */
-export default function AllSessions({ scope, onOpenScopeSettings, onShowScopePulls, onOpenSettings }: {
+export default function AllSessions({ scope, onOpenScopeSettings, onShowScopeProjects, onShowScopePulls, onOpenSettings }: {
   scope: SessionScope;
   onOpenScopeSettings: () => void;
+  onShowScopeProjects: () => void;
   onShowScopePulls?: () => void;
   onOpenSettings: (projectKey: string, tab?: ProjectEditorTab) => void;
 }) {
@@ -40,16 +44,23 @@ export default function AllSessions({ scope, onOpenScopeSettings, onShowScopePul
   const state = mostUrgentState(shown.filter((s) => s.onHold !== true).map(sessionState));
 
   const groupScope = scope !== null && scope !== UNGROUPED_SCOPE;
+  const areas: SwitcherArea[] = [
+    "sessions",
+    ...(groupScope ? (["projects"] as const) : []),
+    "settings",
+    ...(onShowScopePulls ? (["pulls"] as const) : []),
+  ];
   return (
     <div className="flex h-full flex-col bg-bg-base">
       <div className="h-11 px-4 border-b border-border-strong/40 flex items-center flex-shrink-0">
         <AreaSwitcher
           label={groupScope ? "Group area" : "Workspace area"}
           area="sessions"
-          areas={onShowScopePulls ? ["sessions", "settings", "pulls"] : ["sessions", "settings"]}
+          areas={areas}
           sessionState={state}
           onChange={(next) => {
-            if (next === "settings") onOpenScopeSettings();
+            if (next === "projects") onShowScopeProjects();
+            else if (next === "settings") onOpenScopeSettings();
             else if (next === "pulls") onShowScopePulls?.();
           }}
         />

@@ -2,10 +2,9 @@ import { useMemo } from "react";
 import PullRequests from "../../plugins/github-prs/PullRequests";
 import type { PullScope } from "../../plugins/github-prs/logic";
 import { mostUrgentState, sessionState, sessionsForProjects, type SessionSummary } from "../../lib/agentSessions";
-import type { ProjectArea } from "../../lib/projectAreas";
 import { UNGROUPED_SCOPE, type ScopeKeysState, type SessionScope } from "../../lib/sessionScope";
 import { useAgentSessions } from "../utilities/agent-sessions/AgentSessionsProvider";
-import AreaSwitcher from "./projects/AreaSwitcher";
+import AreaSwitcher, { type SwitcherArea } from "./projects/AreaSwitcher";
 
 const NO_KEYS: ReadonlySet<string> = new Set();
 
@@ -21,8 +20,10 @@ const NO_KEYS: ReadonlySet<string> = new Set();
  * only while `onShowScopeSessions` is set (agents are on), with the dot of
  * the scope's most urgent running session from `sessions`.
  * `onOpenScopeSettings` is its Settings: the Workspace front page, or a
- * group's settings page. `onOpenSession` shows a project's Sessions area
- * after "Review with agent" started a session in it.
+ * group's settings page. `onShowScopeProjects` is its Projects, shown
+ * only for a group: the group's project list. `onOpenSession` shows a
+ * project's Sessions area after "Review with agent" started a session in
+ * it.
  */
 export default function AllPullRequests({
   scope,
@@ -30,6 +31,7 @@ export default function AllPullRequests({
   sessions,
   onShowScopeSessions,
   onOpenScopeSettings,
+  onShowScopeProjects,
   onOpenSession,
 }: {
   scope: SessionScope;
@@ -37,6 +39,7 @@ export default function AllPullRequests({
   sessions: readonly SessionSummary[] | null;
   onShowScopeSessions?: () => void;
   onOpenScopeSettings: () => void;
+  onShowScopeProjects: () => void;
   onOpenSession: (projectKey: string) => void;
 }) {
   const { projectName } = useAgentSessions();
@@ -58,8 +61,13 @@ export default function AllPullRequests({
     return mostUrgentState(inScope.filter((s) => s.onHold !== true).map(sessionState));
   }, [sessions, onShowScopeSessions, scopeKeys.status, keys, projectName]);
 
-  const areas: ProjectArea[] = onShowScopeSessions ? ["sessions", "settings", "pulls"] : ["settings", "pulls"];
   const groupScope = scope !== null && scope !== UNGROUPED_SCOPE;
+  const areas: SwitcherArea[] = [
+    ...(onShowScopeSessions ? (["sessions"] as const) : []),
+    ...(groupScope ? (["projects"] as const) : []),
+    "settings",
+    "pulls",
+  ];
   return (
     <div className="flex h-full flex-col bg-bg-base">
       <div className="h-11 px-4 border-b border-border-strong/40 flex items-center flex-shrink-0">
@@ -70,6 +78,7 @@ export default function AllPullRequests({
           sessionState={state}
           onChange={(next) => {
             if (next === "sessions") onShowScopeSessions?.();
+            else if (next === "projects") onShowScopeProjects();
             else if (next === "settings") onOpenScopeSettings();
           }}
         />

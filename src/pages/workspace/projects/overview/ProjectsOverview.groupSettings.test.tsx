@@ -99,6 +99,23 @@ describe("ProjectsOverview Sessions | Settings switcher", () => {
     expect(onOpenGroupSettings).toHaveBeenCalledWith("Velvet Tiger");
   });
 
+  it("shows a group's overview as its Projects, pressed, between Sessions and Settings", () => {
+    const { onOpenGroupSettings, onShowScopeSessions } = renderWithSwitcher("Velvet Tiger");
+    const switcher = screen.getByRole("group", { name: "Group area" });
+    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Projects", "Settings"]);
+    const projects = within(switcher).getByRole("button", { name: "Projects" });
+    expect(projects).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(projects);
+    expect(onOpenGroupSettings).not.toHaveBeenCalled();
+    expect(onShowScopeSessions).not.toHaveBeenCalled();
+  });
+
+  it("shows no Projects on the Workspace page", () => {
+    renderWithSwitcher(null);
+    const switcher = screen.getByRole("group", { name: "Workspace area" });
+    expect(within(switcher).queryByRole("button", { name: "Projects" })).toBeNull();
+  });
+
   it("treats Other Projects like the Workspace page", () => {
     const { onOpenGroupSettings } = renderWithSwitcher("__ungrouped__");
     const switcher = screen.getByRole("group", { name: "Workspace area" });
