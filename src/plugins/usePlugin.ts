@@ -89,6 +89,13 @@ export async function refreshPlugins(): Promise<void> {
   await _fetchAndApply();
 }
 
+/** Test hook: forget the loaded plugin state, so every plugin reads as not loaded. */
+export function resetPluginsForTests(): void {
+  _pluginCache.clear();
+  _loaded = false;
+  _notify();
+}
+
 /**
  * Synchronous snapshot — safe to call outside React components.
  * Returns `false` if not yet loaded or unknown.

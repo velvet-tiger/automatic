@@ -8,6 +8,7 @@ import {
   projectChoices,
   pullsInScope,
   REASONS,
+  scopeId,
   shortAge,
   toggleReason,
   type InboxFilter,
@@ -43,13 +44,18 @@ const DECISION_LABEL: Record<ReviewDecision, string | null> = {
  * with agent" opened the new session. `scope` limits the list to pull
  * requests tagged with its projects, and the project picker to those
  * projects. A project scope hides the picker. No scope shows everything.
+ * A change of scope closes the open pull request. `scopeNotice` shows in
+ * place of the list while the scope's projects are unread, or could not be
+ * read.
  */
 export default function PullRequests({
   onOpenSession,
   scope,
+  scopeNotice,
 }: {
   onOpenSession: (projectKey: string) => void;
   scope?: PullScope;
+  scopeNotice?: { kind: "loading" } | { kind: "error"; message: string };
 }) {
   const [status, setStatus] = useState<GitHubStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -59,6 +65,15 @@ export default function PullRequests({
   const [filter, setFilter] = useState<InboxFilter>({ reasons: [], project: ALL_PROJECTS });
   const [selected, setSelected] = useState<{ repo: string; number: number } | null>(null);
   const agentsEnabled = useAgentSessionsEnabled() === true;
+
+  // The open pull request belongs to the scope it was picked in, so a new
+  // scope (another project or group) closes it.
+  const currentScopeId = scopeId(scope);
+  const [shownScopeId, setShownScopeId] = useState(currentScopeId);
+  if (shownScopeId !== currentScopeId) {
+    setShownScopeId(currentScopeId);
+    setSelected(null);
+  }
 
   const signedIn = status !== null && status.login !== null;
 
@@ -211,16 +226,28 @@ export default function PullRequests({
         )}
 
         <ul className="flex-1 overflow-y-auto custom-scrollbar">
-          {inbox === null && loading && (
+          {scopeNotice?.kind === "loading" && (
+            <li className="flex items-center justify-center py-10 text-[12px] text-text-muted">
+              <Loader2 size={14} className="animate-spin mr-2" />
+              Reading the group's projects…
+            </li>
+          )}
+          {scopeNotice?.kind === "error" && (
+            <li className="flex items-start gap-2 px-4 py-4 text-[12px] text-danger">
+              <AlertCircle size={13} className="mt-0.5 shrink-0" />
+              <span className="break-words">{scopeNotice.message}</span>
+            </li>
+          )}
+          {scopeNotice === undefined && inbox === null && loading && (
             <li className="flex items-center justify-center py-10 text-[12px] text-text-muted">
               <Loader2 size={14} className="animate-spin mr-2" />
               Loading pull requests…
             </li>
           )}
-          {inbox !== null && shown.length === 0 && (
+          {scopeNotice === undefined && inbox !== null && shown.length === 0 && (
             <li className="py-10 text-center text-[12px] text-text-muted">No pull requests match.</li>
           )}
-          {shown.map((pull) => (
+          {scopeNotice === undefined && shown.map((pull) => (
             <PullRow
               key={`${pull.repo}#${pull.number}`}
               pull={pull}
@@ -239,6 +266,7 @@ export default function PullRequests({
           agentsEnabled={agentsEnabled}
           onChanged={() => void refresh()}
           onOpenSession={onOpenSession}
+          scope={scope}
         />
       ) : (
         <div className="flex-1 flex items-center justify-center text-[12px] text-text-muted">

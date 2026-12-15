@@ -73,7 +73,7 @@ import { useSessionColumnWidths } from "./lib/useSessionColumnWidths";
 import { ALL_PULLS_TAB, ALL_SESSIONS_TAB, DEFAULT_TAB, SECTION_LABELS, SECTIONS, knownTabs, sectionForTab, type Section } from "./lib/sections";
 import AllSessions from "./pages/workspace/AllSessions";
 import AllPullRequests from "./pages/workspace/AllPullRequests";
-import { UNGROUPED_SCOPE, useScopeProjectKeys } from "./lib/sessionScope";
+import { UNGROUPED_SCOPE, useScopeProjectKeys, useScopeProjectKeysState } from "./lib/sessionScope";
 import { shownArea, type ProjectArea } from "./lib/projectAreas";
 import { useProjectArea } from "./lib/useProjectArea";
 import type { ProjectEditorTab } from "./lib/contextRail";
@@ -296,8 +296,8 @@ function App() {
 
   /** The projects whose sessions All sessions shows: the group filter's, or null for every project. */
   const sessionScopeKeys = useScopeProjectKeys(allSessionsShown ? activeGroupFilter : null);
-  /** The projects whose pull requests All pull requests shows, or null for every project. */
-  const pullScopeKeys = useScopeProjectKeys(allPullsShown ? activeGroupFilter : null);
+  /** The projects whose pull requests All pull requests shows, with their read state. */
+  const pullScopeKeys = useScopeProjectKeysState(allPullsShown ? activeGroupFilter : null);
 
   /** The project last open on the Projects page, or null for its list. Kept after the page unmounts. */
   const projectsPageKeyRef = useRef<string | null>(null);
@@ -1048,6 +1048,7 @@ function App() {
               <AllPullRequests
                 scope={activeGroupFilter}
                 scopeKeys={pullScopeKeys}
+                sessions={agentSessionsEnabled === true ? sessionList : null}
                 onShowScopeSessions={agentSessionsEnabled === true ? () => setActiveTabWithSection(ALL_SESSIONS_TAB) : undefined}
                 onOpenScopeSettings={openScopeSettings}
                 onOpenSession={(projectKey) => openProjectArea(projectKey, "sessions")}

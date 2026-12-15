@@ -62,6 +62,27 @@ export function projectChoices(tags: readonly ProjectTag[], scope: PullScope | u
   return tags.filter((p, i, all) => all.findIndex((q) => q.key === p.key) === i && projectInScope(p.key, scope));
 }
 
+/**
+ * A text id for `scope`, equal for scopes that hold the same projects, so
+ * a view can tell a real change of scope from a fresh copy of the same one.
+ */
+export function scopeId(scope: PullScope | undefined): string {
+  if (scope === undefined) return "all";
+  if (scope.kind === "project") return `project:${scope.key}`;
+  return `keys:${JSON.stringify([...scope.keys].sort())}`;
+}
+
+/**
+ * The project "Review with agent" starts its session in: the first
+ * writable tag in `scope`, so a project's area reviews in that project.
+ * With none in scope, the first writable tag. Null when every tag is
+ * read-only.
+ */
+export function reviewProject(tags: readonly ProjectTag[], scope: PullScope | undefined): ProjectTag | null {
+  const writable = tags.filter((p) => !p.readOnly);
+  return writable.find((p) => projectInScope(p.key, scope)) ?? writable[0] ?? null;
+}
+
 /** Turn a reason chip on or off. */
 export function toggleReason(reasons: readonly InboxReason[], reason: InboxReason): InboxReason[] {
   return reasons.includes(reason) ? reasons.filter((r) => r !== reason) : [...reasons, reason];

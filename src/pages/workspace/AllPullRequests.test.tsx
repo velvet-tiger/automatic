@@ -1,16 +1,37 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { PullScope } from "../../plugins/github-prs/logic";
+import type { SessionSummary } from "../../lib/agentSessions";
 
 vi.mock("../../plugins/github-prs/PullRequests", () => ({
-  default: ({ scope }: { scope?: PullScope }) => (
+  default: ({ scope, scopeNotice }: { scope?: PullScope; scopeNotice?: { kind: string; message?: string } }) => (
     <div data-testid="pulls-pane">
       {scope === undefined ? "every" : scope.kind === "keys" ? [...scope.keys].join(",") || "none" : scope.key}
+      {scopeNotice && ` notice:${scopeNotice.kind}${scopeNotice.message ? ` ${scopeNotice.message}` : ""}`}
     </div>
   ),
 }));
+vi.mock("../utilities/agent-sessions/AgentSessionsProvider", () => ({
+  useAgentSessions: () => ({ projectName: (key: string) => (key === "key-docs" ? "Docs" : key) }),
+}));
 
 import AllPullRequests from "./AllPullRequests";
+
+const running = (over: Partial<SessionSummary>): SessionSummary => ({
+  id: "s1",
+  agent: "claude",
+  project: "key-app",
+  folder: "/a",
+  title: "Fix",
+  agentSessionId: null,
+  startedAt: "2026-12-01T00:00:00Z",
+  updatedAt: "2026-12-01T00:00:00Z",
+  running: true,
+  activity: "working",
+  activitySince: null,
+  backgroundTasks: 0,
+  ...over,
+});
 
 describe("AllPullRequests", () => {
   it("shows every pull request with no scope, and the switcher with Pull Requests pressed", () => {
@@ -19,13 +40,14 @@ describe("AllPullRequests", () => {
     render(
       <AllPullRequests
         scope={null}
-        scopeKeys={null}
+        scopeKeys={{ status: "all" }}
+        sessions={[]}
         onShowScopeSessions={onShowScopeSessions}
         onOpenScopeSettings={onOpenScopeSettings}
         onOpenSession={() => {}}
       />,
     );
-    expect(screen.getByTestId("pulls-pane")).toHaveTextContent("every");
+    expect(screen.getByTestId("pulls-pane")).toHaveTextContent(/^every$/);
     const switcher = screen.getByRole("group", { name: "Workspace area" });
     expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Settings", "Pull Requests"]);
     expect(within(switcher).getByRole("button", { name: "Pull Requests" })).toHaveAttribute("aria-pressed", "true");
@@ -39,19 +61,49 @@ describe("AllPullRequests", () => {
     render(
       <AllPullRequests
         scope="Core"
-        scopeKeys={new Set(["key-app", "key-docs"])}
+        scopeKeys={{ status: "ready", keys: new Set(["key-app", "key-docs"]), error: null }}
+        sessions={null}
         onOpenScopeSettings={() => {}}
         onOpenSession={() => {}}
       />,
     );
-    expect(screen.getByTestId("pulls-pane")).toHaveTextContent("key-app,key-docs");
+    expect(screen.getByTestId("pulls-pane")).toHaveTextContent(/^key-app,key-docs$/);
     const switcher = screen.getByRole("group", { name: "Group area" });
     expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Settings", "Pull Requests"]);
   });
 
-  it("shows no pull requests for a scope whose projects are not read yet", () => {
-    render(<AllPullRequests scope="__ungrouped__" scopeKeys={new Set()} onOpenScopeSettings={() => {}} onOpenSession={() => {}} />);
-    expect(screen.getByTestId("pulls-pane")).toHaveTextContent("none");
+  it("shows a loading notice and no pull requests while the scope's projects are unread", () => {
+    render(<AllPullRequests scope="__ungrouped__" scopeKeys={{ status: "loading" }} sessions={null} onOpenScopeSettings={() => {}} onOpenSession={() => {}} />);
+    expect(screen.getByTestId("pulls-pane")).toHaveTextContent("none notice:loading");
     expect(screen.getByRole("group", { name: "Workspace area" })).toBeInTheDocument();
+  });
+
+  it("shows the error of a failed read of the scope's projects", () => {
+    render(
+      <AllPullRequests
+        scope="Core"
+        scopeKeys={{ status: "error", error: "Could not read" }}
+        sessions={null}
+        onOpenScopeSettings={() => {}}
+        onOpenSession={() => {}}
+      />,
+    );
+    expect(screen.getByTestId("pulls-pane")).toHaveTextContent("none notice:error Could not read");
+  });
+
+  it("puts the dot of the scope's most urgent running session on Sessions", () => {
+    render(
+      <AllPullRequests
+        scope="Core"
+        scopeKeys={{ status: "ready", keys: new Set(["key-docs"]), error: null }}
+        sessions={[running({ id: "a", project: "key-app", activity: "question" }), running({ id: "d", project: "Docs", activity: "working" })]}
+        onShowScopeSessions={() => {}}
+        onOpenScopeSettings={() => {}}
+        onOpenSession={() => {}}
+      />,
+    );
+    const sessionsButton = within(screen.getByRole("group", { name: "Group area" })).getByRole("button", { name: /Sessions/ });
+    expect(sessionsButton).toHaveTextContent("Working");
+    expect(sessionsButton).not.toHaveTextContent("Needs you");
   });
 });

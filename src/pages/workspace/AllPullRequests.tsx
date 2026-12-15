@@ -1,20 +1,25 @@
 import { useMemo } from "react";
 import PullRequests from "../../plugins/github-prs/PullRequests";
 import type { PullScope } from "../../plugins/github-prs/logic";
+import { mostUrgentState, sessionState, sessionsForProjects, type SessionSummary } from "../../lib/agentSessions";
 import type { ProjectArea } from "../../lib/projectAreas";
-import { UNGROUPED_SCOPE, type SessionScope } from "../../lib/sessionScope";
+import { UNGROUPED_SCOPE, type ScopeKeysState, type SessionScope } from "../../lib/sessionScope";
+import { useAgentSessions } from "../utilities/agent-sessions/AgentSessionsProvider";
 import AreaSwitcher from "./projects/AreaSwitcher";
+
+const NO_KEYS: ReadonlySet<string> = new Set();
 
 /**
  * The Pull Requests area of the Workspace's All, group and Other Projects
  * pages. `scope` is the sidebar's group filter: null shows every pull
  * request, with the project picker. A group or Other Projects shows only
- * pull requests tagged with one of its projects, `scopeKeys`. Those keys
- * are empty until the scope's projects are read, so no pull request
- * outside the scope shows meanwhile.
+ * pull requests tagged with one of its projects, from `scopeKeys`. Until
+ * those are read the list says so, and a failed read shows its error, so
+ * an unread scope never looks empty or shows pull requests outside it.
  *
  * The area switcher sits in the top bar, as on All sessions. Sessions shows
- * only while `onShowScopeSessions` is set (agents are on).
+ * only while `onShowScopeSessions` is set (agents are on), with the dot of
+ * the scope's most urgent running session from `sessions`.
  * `onOpenScopeSettings` is its Settings: the Workspace front page, or a
  * group's settings page. `onOpenSession` shows a project's Sessions area
  * after "Review with agent" started a session in it.
@@ -22,20 +27,37 @@ import AreaSwitcher from "./projects/AreaSwitcher";
 export default function AllPullRequests({
   scope,
   scopeKeys,
+  sessions,
   onShowScopeSessions,
   onOpenScopeSettings,
   onOpenSession,
 }: {
   scope: SessionScope;
-  scopeKeys: ReadonlySet<string> | null;
+  scopeKeys: ScopeKeysState;
+  sessions: readonly SessionSummary[] | null;
   onShowScopeSessions?: () => void;
   onOpenScopeSettings: () => void;
   onOpenSession: (projectKey: string) => void;
 }) {
+  const { projectName } = useAgentSessions();
+  const keys = scopeKeys.status === "ready" ? scopeKeys.keys : NO_KEYS;
   const pullScope = useMemo<PullScope | undefined>(
-    () => (scope === null ? undefined : { kind: "keys", keys: scopeKeys ?? new Set<string>() }),
-    [scope, scopeKeys],
+    () => (scope === null ? undefined : { kind: "keys", keys }),
+    [scope, keys],
   );
+  const notice =
+    scopeKeys.status === "loading"
+      ? ({ kind: "loading" } as const)
+      : scopeKeys.status === "error"
+        ? ({ kind: "error", message: scopeKeys.error } as const)
+        : undefined;
+
+  const state = useMemo(() => {
+    if (sessions === null || onShowScopeSessions === undefined) return null;
+    const inScope = scopeKeys.status === "all" ? sessions : sessionsForProjects(sessions, keys, projectName);
+    return mostUrgentState(inScope.filter((s) => s.onHold !== true).map(sessionState));
+  }, [sessions, onShowScopeSessions, scopeKeys.status, keys, projectName]);
+
   const areas: ProjectArea[] = onShowScopeSessions ? ["sessions", "settings", "pulls"] : ["settings", "pulls"];
   const groupScope = scope !== null && scope !== UNGROUPED_SCOPE;
   return (
@@ -45,7 +67,7 @@ export default function AllPullRequests({
           label={groupScope ? "Group area" : "Workspace area"}
           area="pulls"
           areas={areas}
-          sessionState={null}
+          sessionState={state}
           onChange={(next) => {
             if (next === "sessions") onShowScopeSessions?.();
             else if (next === "settings") onOpenScopeSettings();
@@ -53,7 +75,7 @@ export default function AllPullRequests({
         />
       </div>
       <div className="flex flex-1 min-h-0">
-        <PullRequests scope={pullScope} onOpenSession={onOpenSession} />
+        <PullRequests scope={pullScope} scopeNotice={notice} onOpenSession={onOpenSession} />
       </div>
     </div>
   );
