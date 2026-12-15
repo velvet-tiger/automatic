@@ -379,6 +379,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     setOrchestratorId(id);
     setCreatingOrchestrator(false);
     setSessionError(null);
+    setNotice(null);
   }, []);
 
   const showNewOrchestrator = useCallback(() => {
@@ -387,6 +388,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     setOrchestratorId(null);
     setCreatingOrchestrator(true);
     setSessionError(null);
+    setNotice(null);
   }, []);
 
   // Turning orchestrators off closes an open orchestrator, its form or its
