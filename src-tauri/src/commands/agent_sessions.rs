@@ -25,7 +25,8 @@ use crate::agent_sessions::notice::{notice_for, Notice};
 use crate::agent_sessions::registry::{self, AttentionSink, Emit, SessionRegistry};
 use crate::agent_sessions::restart;
 use crate::agent_sessions::session::SessionCommand;
-use crate::agent_sessions::setup::{self, AgentSetup};
+use crate::agent_sessions::account::AgentAccount;
+use crate::agent_sessions::setup::{self, AgentSetup, ProgramChoice};
 use crate::agent_sessions::transcript::{self, Recorder, SavedEvent, SessionRecord, TranscriptStore};
 use crate::agent_sessions::trust::{FolderTrust, TrustStore};
 use crate::agent_sessions::AgentKind;
@@ -87,9 +88,49 @@ impl SessionSummary {
 /// in, with the command that fixes it when not.
 #[tauri::command]
 pub async fn agent_session_list_agents() -> Result<Vec<AgentSetup>, String> {
-    tauri::async_runtime::spawn_blocking(|| AgentKind::ALL.iter().map(|k| setup::check_agent(*k)).collect())
-        .await
-        .map_err(|e| format!("could not check the agent CLIs: {}", e))
+    let settings = crate::core::read_settings()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        AgentKind::ALL
+            .iter()
+            .map(|k| setup::check_agent(*k, setup::cli_settings(&settings, *k)))
+            .collect()
+    })
+    .await
+    .map_err(|e| format!("could not check the agent CLIs: {}", e))
+}
+
+/// The account `agent`'s CLI is signed in to, or `None` when it is signed
+/// out. Runs the CLI it would run for a session. For Codex this starts its
+/// app-server for about a second, so the GUI asks only when the user opens
+/// Codex in Settings > Coding agents.
+#[tauri::command]
+pub async fn agent_session_agent_account(agent: String) -> Result<Option<AgentAccount>, String> {
+    let kind = AgentKind::parse(&agent)?;
+    let settings = crate::core::read_settings()?;
+    let chosen = tauri::async_runtime::spawn_blocking(move || {
+        setup::choose_program(kind, setup::cli_settings(&settings, kind), crate::core::tools::find_binary_on_path_or_reprobe)
+    })
+    .await
+    .map_err(|e| format!("could not find {}: {}", kind.label(), e))?;
+    let program = match chosen {
+        ProgramChoice::Found { program, .. } => program,
+        ProgramChoice::NotFound => return Err(format!("{} is not installed.", kind.label())),
+        ProgramChoice::Invalid(message) => return Err(message),
+    };
+    setup::read_account(kind, program).await
+}
+
+/// Save where `agent`'s CLI is and whether new sessions offer it. See
+/// [`setup::save_cli_settings`].
+#[tauri::command]
+pub fn agent_session_set_cli(agent: String, path: Option<String>, enabled: bool) -> Result<(), String> {
+    let kind = AgentKind::parse(&agent)?;
+    setup::save_cli_settings(kind, path, enabled)?;
+    if kind == AgentKind::Codex {
+        // The list came from the CLI that ran before; the next read asks the new one.
+        *CODEX_MODELS.lock().unwrap() = None;
+    }
+    Ok(())
 }
 
 /// The project's folder. Errors when the project has none.

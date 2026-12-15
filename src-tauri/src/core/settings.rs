@@ -160,6 +160,46 @@ pub struct Settings {
     /// pick. Set in Settings > Workspace.
     #[serde(default)]
     pub agent_session_defaults: SessionDefaults,
+    /// Where each agent CLI is, and whether new sessions offer it. Set in
+    /// Settings > Coding agents. Only [`update_settings`] changes it, as
+    /// with the writable-folders choices, so a page that read settings
+    /// earlier cannot write back an old location.
+    #[serde(default)]
+    pub agent_clis: AgentClis,
+}
+
+/// The settings for each agent CLI that sessions run. Same ids as
+/// `agent_sessions::AgentKind`.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
+pub struct AgentClis {
+    #[serde(default)]
+    pub claude: AgentCli,
+    #[serde(default)]
+    pub codex: AgentCli,
+}
+
+/// One agent CLI's settings.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct AgentCli {
+    /// The full path of the CLI to run. `None` finds it on the login
+    /// shell's `PATH`. Checked each time it is used, never replaced by a
+    /// `PATH` lookup when it is wrong.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Whether new sessions offer this agent. Existing sessions and
+    /// orchestrators keep running it either way. On by default.
+    #[serde(default = "default_agent_cli_enabled")]
+    pub enabled: bool,
+}
+
+impl Default for AgentCli {
+    fn default() -> Self {
+        Self { path: None, enabled: true }
+    }
+}
+
+fn default_agent_cli_enabled() -> bool {
+    true
 }
 
 /// Where the folders Claude Code may edit for a project are saved.
@@ -421,6 +461,7 @@ impl Default for Settings {
             agent_sessions_archive_removes_worktree: true,
             session_notifications_enabled: true,
             agent_session_defaults: SessionDefaults::default(),
+            agent_clis: AgentClis::default(),
         }
     }
 }
@@ -469,10 +510,13 @@ fn parse_error(path: &Path, e: &serde_json::Error) -> String {
 /// the values on disk: only [`update_settings`] with an explicit edit changes
 /// them (see `core::claude_dirs`). A caller holding settings it read earlier
 /// therefore cannot bring back an agreement the user has since withdrawn.
+/// The agent CLI settings are kept the same way, so an old read cannot bring
+/// back a location the user has since changed.
 pub fn write_settings(settings: &Settings) -> Result<(), String> {
     update_settings(SettingsRead::Strict, |stored| Settings {
         writable_folders_target: stored.writable_folders_target,
         writable_folders_user_consent: stored.writable_folders_user_consent,
+        agent_clis: stored.agent_clis,
         ..settings.clone()
     })
 }
@@ -1361,5 +1405,56 @@ mod tests {
         .expect("partial");
         assert_eq!(partial.agent_session_defaults.claude.model.as_deref(), Some("sonnet"));
         assert_eq!(partial.agent_session_defaults.claude.effort, None);
+    }
+
+    // ── Agent CLIs ────────────────────────────────────────────────────────────
+
+    #[test]
+    fn agent_clis_default_to_path_lookup_and_on() {
+        let dir = tmp();
+        // A settings.json from before Settings > Coding agents has no such field.
+        let raw = r#"{"sync_mode":"symlink","agent_sessions_enabled":true}"#;
+        fs::write(settings_path(dir.path()), raw).expect("write legacy");
+        let loaded = read_at(dir.path()).expect("read").agent_clis;
+        assert_eq!(loaded, AgentClis::default());
+        assert_eq!(loaded.claude, AgentCli { path: None, enabled: true });
+        assert_eq!(loaded.codex, AgentCli { path: None, enabled: true });
+
+        // A partial entry keeps the defaults for what it leaves out.
+        let raw = r#"{"sync_mode":"symlink","agent_clis":{"codex":{"enabled":false}}}"#;
+        fs::write(settings_path(dir.path()), raw).expect("write partial");
+        let loaded = read_at(dir.path()).expect("read").agent_clis;
+        assert_eq!(loaded.claude, AgentCli::default());
+        assert_eq!(loaded.codex, AgentCli { path: None, enabled: false });
+    }
+
+    #[test]
+    fn agent_clis_round_trip() {
+        let dir = tmp();
+        let clis = AgentClis {
+            claude: AgentCli { path: Some("/opt/tools/claude".into()), enabled: true },
+            codex: AgentCli { path: None, enabled: false },
+        };
+        let s = Settings { agent_clis: clis.clone(), ..Settings::default() };
+        write_at(dir.path(), &s).expect("write");
+        assert_eq!(read_at(dir.path()).expect("read").agent_clis, clis);
+        let raw: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(settings_path(dir.path())).expect("read raw")).expect("json");
+        assert_eq!(raw["agent_clis"]["codex"], serde_json::json!({ "enabled": false }), "an unset path is left out");
+    }
+
+    #[test]
+    fn write_settings_keeps_the_stored_agent_clis() {
+        let _home = crate::core::temp_test_home();
+        let clis = AgentClis {
+            claude: AgentCli { path: Some("/opt/tools/claude".into()), enabled: false },
+            codex: AgentCli::default(),
+        };
+        update_settings(SettingsRead::Strict, |s| Settings { agent_clis: clis.clone(), ..s }).expect("update");
+        // A page that read settings before the change writes them back.
+        write_settings(&Settings { sync_mode: "copy".into(), ..Settings::default() }).expect("write");
+        let stored = read_settings().expect("read");
+        assert_eq!(stored.sync_mode, "copy");
+        assert_eq!(stored.agent_clis, clis);
     }
 }

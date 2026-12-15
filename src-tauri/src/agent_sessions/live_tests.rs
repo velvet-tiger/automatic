@@ -319,7 +319,7 @@ async fn live_probe_repo_settings() {
 #[ignore = "runs the real CLIs' version and sign-in checks (no plan quota)"]
 fn live_setup_reports_signed_in_clis_as_ready() {
     for kind in AgentKind::ALL {
-        let setup = super::setup::check_agent(kind);
+        let setup = super::setup::check_agent(kind, &crate::core::AgentCli::default());
         eprintln!("{:?}", setup);
         assert_eq!(setup.state, super::setup::SetupState::Ready, "{:?}", setup);
     }
@@ -369,6 +369,16 @@ async fn codex_lists_its_models() {
     eprintln!("{:#?}", models);
     assert!(!models.is_empty());
     assert!(models.iter().any(|m| !m.efforts.is_empty()));
+}
+
+/// Reading the account uses no plan quota.
+#[tokio::test]
+#[ignore = "runs the real Codex CLI"]
+async fn codex_reads_its_account() {
+    let program = super::setup::ready_program(AgentKind::Codex).expect("Codex is installed and signed in");
+    let account = super::account::read_codex_account(program).await.expect("Codex reads its account");
+    eprintln!("{:#?}", account);
+    assert!(account.is_some(), "a signed-in Codex has an account");
 }
 
 /// Ask the agent to create a file, and check it does so without asking.

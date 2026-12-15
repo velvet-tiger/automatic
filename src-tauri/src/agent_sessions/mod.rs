@@ -14,7 +14,8 @@
 //!   with no I/O: it turns the CLI's messages into [`events::SessionEvent`]s
 //!   and the GUI's commands into messages for the CLI.
 //! - [`launch`] builds and starts the CLI process.
-//! - [`setup`] checks each CLI is installed, new enough and signed in.
+//! - [`setup`] checks each CLI is installed, new enough and signed in,
+//!   and [`account`] reads which account it is signed in to.
 //! - [`transcript`] saves each session's events, for the session list,
 //!   for pages that reattach, and for resume.
 //! - [`usage`] turns each CLI's plan limits and context use into one
@@ -35,6 +36,7 @@
 //! Shown only when the user turns on the beta `agent_sessions_enabled` setting. See
 //! automatic-meta/general/plans/harness/exploration.md for the findings.
 
+pub mod account;
 pub mod activity;
 pub mod attachments;
 pub mod before_session;

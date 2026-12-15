@@ -1,0 +1,198 @@
+//! The account each agent CLI is signed in to, for Settings > Coding agents.
+//!
+//! Claude Code reports it in `claude auth status --json`, which
+//! [`super::setup::check_agent`] already runs. Codex reports it over its
+//! app-server protocol (`account/read`), which [`read_codex_account`] asks
+//! for only when the user opens Codex in Settings, never at session start.
+//! Nothing here reads a CLI's token files.
+//!
+//! The `parse_*` and `*_plan_label` functions are pure.
+
+use std::path::PathBuf;
+
+use serde::Serialize;
+use serde_json::Value;
+
+use super::launch::CLI_CHECK_LIMIT;
+use super::model_list;
+
+/// The account an agent CLI is signed in to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentAccount {
+    pub email: String,
+    /// The organisation or workspace, when the CLI names one.
+    pub organisation: Option<String>,
+    /// The plan, as a label such as "Max (20x)" or "ChatGPT Plus".
+    pub plan: Option<String>,
+    /// When the sign-in expires, as the CLI gives it (ISO 8601).
+    pub expires: Option<String>,
+}
+
+/// The account in `claude auth status --json` output. `None` when it is
+/// signed out, names no email, or is not JSON.
+pub fn parse_claude_account(stdout: &str) -> Option<AgentAccount> {
+    let json: Value = serde_json::from_str(stdout.trim()).ok()?;
+    if json.get("loggedIn").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let text = |key: &str| json.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    Some(AgentAccount {
+        email: text("email")?.to_string(),
+        organisation: text("orgName").map(str::to_string),
+        plan: text("planTier").or_else(|| text("subscriptionType")).map(claude_plan_label),
+        expires: text("loginExpiresAt").map(str::to_string),
+    })
+}
+
+/// The `result` of Codex's `account/read`. `Ok(None)` when it is signed
+/// out or signed in without an email, such as with an API key. An error
+/// when the reply has no `account` field at all.
+pub fn parse_codex_account(result: &Value) -> Result<Option<AgentAccount>, String> {
+    let account = result
+        .get("account")
+        .ok_or_else(|| "Codex's account reply did not say which account it uses".to_string())?;
+    if account.is_null() {
+        return Ok(None);
+    }
+    let text = |key: &str| account.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    let Some(email) = text("email") else {
+        return Ok(None);
+    };
+    Ok(Some(AgentAccount {
+        email: email.to_string(),
+        organisation: text("workspaceName").map(str::to_string),
+        plan: text("planType").map(codex_plan_label),
+        expires: None,
+    }))
+}
+
+/// A label for Claude's `planTier` or `subscriptionType`.
+pub fn claude_plan_label(raw: &str) -> String {
+    match raw {
+        "max_20x" => "Max (20x)".into(),
+        "max_5x" => "Max (5x)".into(),
+        "max" => "Max".into(),
+        "pro" => "Pro".into(),
+        "team" => "Team".into(),
+        "enterprise" => "Enterprise".into(),
+        "free" => "Free".into(),
+        other => title_case(other),
+    }
+}
+
+/// A label for Codex's `planType`.
+pub fn codex_plan_label(raw: &str) -> String {
+    match raw {
+        "plus" => "ChatGPT Plus".into(),
+        "pro" => "ChatGPT Pro".into(),
+        "edu" => "ChatGPT Edu".into(),
+        "team" => "ChatGPT Team".into(),
+        "business" => "ChatGPT Business".into(),
+        "enterprise" => "ChatGPT Enterprise".into(),
+        "free" => "ChatGPT Free".into(),
+        other => title_case(other),
+    }
+}
+
+/// `some_plan-name` as "Some Plan Name", for a plan this code does not know.
+fn title_case(raw: &str) -> String {
+    raw.split(|c: char| c == '_' || c == '-' || c.is_whitespace())
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().chain(chars).collect::<String>(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Ask Codex at `program` which account it is signed in to. Runs
+/// `codex app-server` in the temporary folder for at most
+/// [`CLI_CHECK_LIMIT`], without the API keys sessions remove, and ends it
+/// with every process it started.
+pub async fn read_codex_account(program: PathBuf) -> Result<Option<AgentAccount>, String> {
+    let result = model_list::app_server_call(program, "account/read", CLI_CHECK_LIMIT, "read its account").await?;
+    parse_codex_account(&result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reads_a_claude_plan_account() {
+        let stdout = r#"{"loggedIn":true,"authMethod":"claude.ai","email":"you@example.com","orgName":"Example Org",
+            "orgId":"org-1","subscriptionType":"max","planTier":"max_20x","loginExpiresAt":"2027-01-05T00:00:00Z",
+            "configDirectory":"/Users/you/.claude"}"#;
+        assert_eq!(
+            parse_claude_account(stdout),
+            Some(AgentAccount {
+                email: "you@example.com".into(),
+                organisation: Some("Example Org".into()),
+                plan: Some("Max (20x)".into()),
+                expires: Some("2027-01-05T00:00:00Z".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn a_claude_account_without_a_tier_uses_the_subscription() {
+        let stdout = r#"{"loggedIn":true,"authMethod":"claude.ai","email":"you@example.com","subscriptionType":"pro"}"#;
+        let account = parse_claude_account(stdout).expect("an account");
+        assert_eq!(account.plan.as_deref(), Some("Pro"));
+        assert_eq!((account.organisation, account.expires), (None, None));
+    }
+
+    #[test]
+    fn a_signed_out_or_damaged_claude_status_has_no_account() {
+        assert_eq!(parse_claude_account(r#"{"loggedIn":false,"authMethod":"none"}"#), None);
+        assert_eq!(parse_claude_account(r#"{"loggedIn":true,"authMethod":"console"}"#), None, "no email");
+        assert_eq!(parse_claude_account(r#"{"loggedIn":true,"email":42}"#), None);
+        assert_eq!(parse_claude_account("Not JSON"), None);
+        assert_eq!(parse_claude_account(""), None);
+    }
+
+    #[test]
+    fn reads_a_codex_chatgpt_account() {
+        let result = json!({ "account": { "type": "chatgpt", "email": "you@example.com", "planType": "edu",
+            "workspaceName": "Example Uni" }, "requiresOpenaiAuth": true });
+        assert_eq!(
+            parse_codex_account(&result),
+            Ok(Some(AgentAccount {
+                email: "you@example.com".into(),
+                organisation: Some("Example Uni".into()),
+                plan: Some("ChatGPT Edu".into()),
+                expires: None,
+            }))
+        );
+    }
+
+    #[test]
+    fn a_signed_out_codex_has_no_account() {
+        assert_eq!(parse_codex_account(&json!({ "account": null, "requiresOpenaiAuth": true })), Ok(None));
+        assert_eq!(parse_codex_account(&json!({ "account": { "type": "apiKey" } })), Ok(None));
+    }
+
+    #[test]
+    fn a_damaged_codex_reply_is_an_error() {
+        assert!(parse_codex_account(&json!({})).is_err());
+        assert!(parse_codex_account(&Value::Null).is_err());
+        assert!(parse_codex_account(&json!("account")).is_err());
+    }
+
+    #[test]
+    fn labels_known_and_unknown_plans() {
+        assert_eq!(claude_plan_label("max_5x"), "Max (5x)");
+        assert_eq!(claude_plan_label("enterprise"), "Enterprise");
+        assert_eq!(claude_plan_label("new_tier_x"), "New Tier X");
+        assert_eq!(codex_plan_label("plus"), "ChatGPT Plus");
+        assert_eq!(codex_plan_label("business"), "ChatGPT Business");
+        assert_eq!(codex_plan_label("free"), "ChatGPT Free");
+        assert_eq!(codex_plan_label("some-new_plan"), "Some New Plan");
+    }
+}

@@ -551,6 +551,8 @@ pub fn run() {
             github_submit_review,
             github_merge_pull,
             agent_session_list_agents,
+            agent_session_agent_account,
+            agent_session_set_cli,
             agent_session_models,
             agent_session_default_choice,
             agent_session_start,
