@@ -384,6 +384,40 @@ export function shellFolderFor(selectedKey: string | null, projects: readonly Pr
   return project.directory === "" ? null : project.directory;
 }
 
+/** A saved session's id, project and working folder, as the panel needs them. */
+export interface SessionFolder {
+  id: string;
+  /** The project's local key or name. */
+  project: string;
+  /** The session's worktree, or its project folder. */
+  folder: string;
+  archived?: boolean;
+}
+
+/**
+ * The folder a new shell tab starts in while a session is open: the
+ * session's own folder, so the shell works where the agent does. Archiving
+ * may remove a session's worktree, so an archived session uses its
+ * project's folder from `projectDirectory`. Null when no session is open,
+ * the open one is not in `sessions`, or no folder is known; the caller
+ * then uses {@link shellFolderFor}.
+ *
+ * @param openSessionId the open session's id, or null when none is open
+ * @param sessions the saved sessions
+ * @param projectDirectory the folder of the project a session names, or null
+ */
+export function sessionShellFolder(
+  openSessionId: string | null,
+  sessions: readonly SessionFolder[],
+  projectDirectory: (project: string) => string | null,
+): string | null {
+  if (openSessionId === null) return null;
+  const session = sessions.find((s) => s.id === openSessionId);
+  if (!session) return null;
+  const folder = session.archived === true ? projectDirectory(session.project) : session.folder;
+  return folder === null || folder === "" ? null : folder;
+}
+
 // ── Panel ─────────────────────────────────────────────────────────────────────
 
 /** Where the panel height is kept between launches. */

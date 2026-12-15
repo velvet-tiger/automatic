@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
@@ -57,7 +57,8 @@ import { TerminalDock, TerminalDockProvider } from "./components/terminal/Termin
 import { RightPanelProvider, useRightPanel } from "./components/rightPanel/RightPanelContext";
 import RightPanel, { RightPanelToggleButton, useRightPanelShortcut } from "./components/rightPanel/RightPanel";
 import { loadProjectSummaries, projectKeyOf } from "./lib/projectIdentity";
-import { shellFolderFor } from "./lib/terminal";
+import { sessionShellFolder, shellFolderFor } from "./lib/terminal";
+import { sessionProjectKey } from "./lib/workspaceSessions";
 import ColumnResizeHandle from "./components/ColumnResizeHandle";
 import Featured from "./pages/community/Featured";
 import DevServersOverview from "./plugins/dev-servers/DevServersOverview";
@@ -147,6 +148,23 @@ function NewSessionShortcut({ enabled }: { enabled: boolean }) {
   return null;
 }
 
+/**
+ * Keeps `folderRef` set to the folder a new terminal tab should start in
+ * for the open session, or null when none is open. Rendered inside
+ * AgentSessionsProvider, which TerminalProvider wraps, so the terminal's
+ * folder callback reads the ref instead of the sessions context.
+ */
+function TerminalSessionFolder({ folderRef }: { folderRef: RefObject<string | null> }) {
+  const { feed, sessions, projects, projectDirectory } = useAgentSessions();
+  const openSessionId = feed?.sessionId ?? null;
+  useEffect(() => {
+    folderRef.current = sessionShellFolder(openSessionId, sessions, (project) =>
+      projectDirectory(sessionProjectKey(project, projects)),
+    );
+  }, [folderRef, openSessionId, sessions, projects, projectDirectory]);
+  return null;
+}
+
 /** Toggles the terminal panel on Ctrl+`. Rendered inside TerminalProvider. */
 function TerminalShortcut() {
   const { toggle } = useTerminal();
@@ -226,10 +244,14 @@ function App() {
     projectOpened,
     requestArea,
   } = useProjectArea(projectPageShown, agentSessionsEnabled, devServersEnabled);
-  // A new terminal tab starts in the selected project's folder, read when the tab opens.
+  // A new terminal tab starts in the open session's folder while a sessions
+  // view shows one, else in the selected project's folder. Read when the tab opens.
   const activeProjectKeyRef = useRef(activeProjectKey);
   activeProjectKeyRef.current = activeProjectKey;
+  const sessionFolderRef = useRef<string | null>(null);
+  const sessionsColumnShownRef = useRef(false);
   const terminalFolder = useCallback(async (): Promise<string | null> => {
+    if (sessionsColumnShownRef.current && sessionFolderRef.current !== null) return sessionFolderRef.current;
     const key = activeProjectKeyRef.current;
     if (key === null) return null;
     const projects = (await loadProjectSummaries()).map((summary) => ({ key: projectKeyOf(summary), directory: summary.directory }));
@@ -245,6 +267,7 @@ function App() {
   const allSessionsShown = agentSessionsEnabled === true && activeTab === ALL_SESSIONS_TAB;
   /** A Sessions area or All sessions is in front: the session list shows, under the top bar. */
   const sessionsColumnShown = sessionsAreaShown || allSessionsShown;
+  sessionsColumnShownRef.current = sessionsColumnShown;
   /**
    * Every saved session, read once here: the project tree's dots, the front
    * page strip, the cards and the switcher dot all use it.
@@ -659,6 +682,7 @@ function App() {
     <AnalyticsBootstrap />
     <Snowfall />
     <NewSessionShortcut enabled={sessionsColumnShown} />
+    <TerminalSessionFolder folderRef={sessionFolderRef} />
     {showWizard === true && (
       <FirstRunWizard
         onComplete={handleWizardComplete}

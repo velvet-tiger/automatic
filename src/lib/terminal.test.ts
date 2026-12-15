@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   checkChatCommand,
   shellFolderFor,
+  sessionShellFolder,
   clampTerminalHeight,
   sanitizeTerminalText,
   DEFAULT_TERMINAL_HEIGHT,
@@ -259,5 +260,30 @@ describe("shellFolderFor", () => {
 
   it("says so when the selected project is no longer registered", () => {
     expect(() => shellFolderFor("gone", projects)).toThrow("the project gone is no longer registered");
+  });
+});
+
+describe("sessionShellFolder", () => {
+  const sessions = [
+    { id: "s1", project: "k1", folder: "/work/one/.automatic/worktrees/session-a" },
+    { id: "s2", project: "k2", folder: "/work/two/.automatic/worktrees/session-b", archived: true },
+    { id: "s3", project: "k3", folder: "" },
+  ];
+  const dirs: Record<string, string> = { k1: "/work/one", k2: "/work/two" };
+  const projectDirectory = (project: string) => dirs[project] ?? null;
+
+  it("starts in the open session's own folder, such as its worktree", () => {
+    expect(sessionShellFolder("s1", sessions, projectDirectory)).toBe("/work/one/.automatic/worktrees/session-a");
+  });
+
+  it("starts in the project's folder for an archived session, whose worktree may be gone", () => {
+    expect(sessionShellFolder("s2", sessions, projectDirectory)).toBe("/work/two");
+  });
+
+  it("gives null with no open session, an unknown session, or no folder", () => {
+    expect(sessionShellFolder(null, sessions, projectDirectory)).toBeNull();
+    expect(sessionShellFolder("gone", sessions, projectDirectory)).toBeNull();
+    expect(sessionShellFolder("s3", sessions, projectDirectory)).toBeNull();
+    expect(sessionShellFolder("s2", sessions, () => null)).toBeNull();
   });
 });
