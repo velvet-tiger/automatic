@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ALL_PROJECTS, filterPulls, mergeQuestion, patchLineKind, reviewBaseRef, reviewPrompt, shortAge, toggleReason } from "./logic";
+import { ALL_PROJECTS, filterPulls, projectChoices, pullsInScope, reviewProject, scopeId, mergeQuestion, patchLineKind, reviewBaseRef, reviewPrompt, shortAge, toggleReason } from "./logic";
 import type { PullSummary } from "./types";
 
 const pull = (over: Partial<PullSummary>): PullSummary => ({
@@ -51,6 +51,71 @@ describe("filterPulls", () => {
   it("toggles reason chips", () => {
     expect(toggleReason([], "authored")).toEqual(["authored"]);
     expect(toggleReason(["authored", "assigned"], "authored")).toEqual(["assigned"]);
+  });
+});
+
+describe("pull request scope", () => {
+  const api = { key: "k-api", name: "API", repository: null, readOnly: false };
+  const docs = { key: "k-docs", name: "Docs", repository: null, readOnly: false };
+  const pulls = [
+    pull({ number: 1, projects: [web] }),
+    pull({ number: 2 }),
+    pull({ number: 3, projects: [api, web] }),
+    pull({ number: 4, projects: [docs] }),
+  ];
+  const numbers = (list: PullSummary[]) => list.map((p) => p.number);
+
+  it("keeps every pull request with no scope", () => {
+    expect(numbers(pullsInScope(pulls, undefined))).toEqual([1, 2, 3, 4]);
+  });
+
+  it("keeps only one project's pull requests with a project scope", () => {
+    expect(numbers(pullsInScope(pulls, { kind: "project", key: "k-web" }))).toEqual([1, 3]);
+    expect(pullsInScope(pulls, { kind: "project", key: "k-none" })).toEqual([]);
+  });
+
+  it("keeps pull requests tagged with any project in a set", () => {
+    expect(numbers(pullsInScope(pulls, { kind: "keys", keys: new Set(["k-api", "k-docs"]) }))).toEqual([3, 4]);
+    expect(pullsInScope(pulls, { kind: "keys", keys: new Set() })).toEqual([]);
+  });
+
+  it("offers each project once, and only projects in scope", () => {
+    const tags = [web, api, web, docs];
+    expect(projectChoices(tags, undefined).map((p) => p.key)).toEqual(["k-web", "k-api", "k-docs"]);
+    expect(projectChoices(tags, { kind: "keys", keys: new Set(["k-docs", "k-web"]) }).map((p) => p.key)).toEqual([
+      "k-web",
+      "k-docs",
+    ]);
+    expect(projectChoices(tags, { kind: "project", key: "k-api" }).map((p) => p.key)).toEqual(["k-api"]);
+  });
+});
+
+describe("reviewProject", () => {
+  const a = { key: "k-a", name: "A", repository: null, readOnly: false };
+  const b = { key: "k-b", name: "B", repository: null, readOnly: false };
+  const locked = { key: "k-l", name: "L", repository: null, readOnly: true };
+
+  it("prefers the open project's tag", () => {
+    expect(reviewProject([a, b], { kind: "project", key: "k-b" })).toBe(b);
+  });
+
+  it("prefers a tag inside a set of projects", () => {
+    expect(reviewProject([a, b], { kind: "keys", keys: new Set(["k-b"]) })).toBe(b);
+  });
+
+  it("falls back to the first writable tag", () => {
+    expect(reviewProject([locked, a, b], undefined)).toBe(a);
+    expect(reviewProject([a, b], { kind: "keys", keys: new Set(["k-x"]) })).toBe(a);
+    expect(reviewProject([a, locked], { kind: "project", key: "k-l" })).toBe(a);
+    expect(reviewProject([locked], undefined)).toBeNull();
+  });
+});
+
+describe("scopeId", () => {
+  it("is equal for copies of the same scope and differs between scopes", () => {
+    expect(scopeId(undefined)).toBe("all");
+    expect(scopeId({ kind: "keys", keys: new Set(["b", "a"]) })).toBe(scopeId({ kind: "keys", keys: new Set(["a", "b"]) }));
+    expect(scopeId({ kind: "project", key: "a" })).not.toBe(scopeId({ kind: "project", key: "b" }));
   });
 });
 

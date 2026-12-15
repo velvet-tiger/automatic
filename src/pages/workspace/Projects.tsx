@@ -58,6 +58,8 @@ interface ProjectsProps {
   onShowAllSessions?: () => void;
   /** Opens the Sessions view of the page's scope (`filterGroup`), from the switcher. */
   onShowScopeSessions?: () => void;
+  /** Opens the Pull Requests view of the page's scope (`filterGroup`), from the switcher. Unset while the GitHub plugin is off. */
+  onShowScopePulls?: () => void;
   /** Every saved agent session, read once by the app. Null while not read or while agents are off. */
   sessions?: readonly SessionSummary[] | null;
   /** When set, opens the new project wizard at step 3 with this template pre-selected. */
@@ -112,6 +114,7 @@ export default function Projects({
   onOpenProjectArea,
   onShowAllSessions,
   onShowScopeSessions,
+  onShowScopePulls,
   sessions = null,
   initialCreateWithTemplate = null,
   onInitialCreateWithTemplateConsumed,
@@ -421,6 +424,7 @@ export default function Projects({
           sessionCounts={sessionCounts}
           onShowSessions={cardSessions ? handleShowSessions : undefined}
           onShowScopeSessions={cardSessions ? onShowScopeSessions : undefined}
+          onShowScopePulls={onShowScopePulls}
           sessionsStrip={
             cardSessions && sessions && onShowAllSessions ? (
               <SessionsStrip
@@ -482,6 +486,7 @@ export default function Projects({
       onOpenArea={(area, tab) => {
         if (openKey !== null) onOpenProjectArea?.(openKey, area, tab);
       }}
+      onOpenSession={(key) => onOpenProjectArea?.(key, "sessions")}
       sessions={agentSessionsEnabled === true ? sessions : null}
       editorProps={editorProps}
     />

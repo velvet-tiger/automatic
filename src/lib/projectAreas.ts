@@ -1,13 +1,14 @@
 /**
  * The areas of an open project in the Workspace: Settings (the project
- * editor), Sessions (the project's agent sessions) and Servers (the
- * project's dev servers, from the Dev Servers plugin). Each project opens on
+ * editor), Sessions (the project's agent sessions), Servers (the project's
+ * dev servers, from the Dev Servers plugin) and Pull Requests (the
+ * project's pull requests, from the GitHub plugin). Each project opens on
  * the area the user last used for it. A project never opened before opens
  * on Settings.
  */
 
 /** An area of an open project. */
-export type ProjectArea = "settings" | "sessions" | "servers";
+export type ProjectArea = "settings" | "sessions" | "servers" | "pulls";
 
 /** Where the last area of each project is kept, keyed by local_key. */
 export const LAST_AREAS_STORAGE_KEY = "automatic.projectAreas";
@@ -19,7 +20,7 @@ export const DEFAULT_PROJECT_AREA: ProjectArea = "settings";
 export type LastAreas = Readonly<Record<string, ProjectArea>>;
 
 function isProjectArea(value: unknown): value is ProjectArea {
-  return value === "settings" || value === "sessions" || value === "servers";
+  return value === "settings" || value === "sessions" || value === "servers" || value === "pulls";
 }
 
 /**
@@ -91,18 +92,21 @@ export function areaToOpen(projectKey: string, request: AreaRequest | null, area
 }
 
 /**
- * The area to show. Sessions shows only while agents are on, and Servers
- * only while the Dev Servers plugin is on. Otherwise, or while the agents
- * setting is still loading (null), the project shows Settings. The chosen
- * area is not changed, so it returns once its feature is on.
+ * The area to show. Sessions shows only while agents are on, Servers only
+ * while the Dev Servers plugin is on, and Pull Requests only while the
+ * GitHub plugin is on. Otherwise, or while the agents setting is still
+ * loading (null), the project shows Settings. The chosen area is not
+ * changed, so it returns once its feature is on.
  *
  * @param area the area chosen for the open project
  * @param agentsEnabled the Enable agents setting, or null while it loads
  * @param serversEnabled whether the Dev Servers plugin is on
+ * @param pullsEnabled whether the GitHub plugin is on
  */
-export function shownArea(area: ProjectArea, agentsEnabled: boolean | null, serversEnabled: boolean): ProjectArea {
+export function shownArea(area: ProjectArea, agentsEnabled: boolean | null, serversEnabled: boolean, pullsEnabled: boolean): ProjectArea {
   if (area === "sessions") return agentsEnabled === true ? "sessions" : "settings";
   if (area === "servers") return serversEnabled ? "servers" : "settings";
+  if (area === "pulls") return pullsEnabled ? "pulls" : "settings";
   return "settings";
 }
 

@@ -17,7 +17,7 @@ import { MarkdownPreview } from "../../components/MarkdownPreview";
 import { FooterSelect } from "../../components/FooterSelect";
 import { openExternalUrl } from "../../lib/externalLinks";
 import { TrustReview } from "../../pages/utilities/agent-sessions/NewSession";
-import { MERGE_LABELS, mergeQuestion, patchLineKind, type PatchLineKind } from "./logic";
+import { MERGE_LABELS, mergeQuestion, patchLineKind, reviewProject, type PatchLineKind, type PullScope } from "./logic";
 import {
   loadDetail,
   loadFiles,
@@ -69,7 +69,8 @@ const primary =
  * and Files (each file's diff, collapsible), with Review, Merge, Open on
  * GitHub and Review with agent. `agentsEnabled` shows Review with agent,
  * for a repository that belongs to a project. `onChanged` runs after a
- * review or merge, so the list refreshes.
+ * review or merge, so the list refreshes. With `scope`, Review with agent
+ * starts in a project in scope when the pull request is tagged with one.
  *
  * Mount one per pull request (key it by `repo#number`), so a review, merge
  * or agent run still going when the user picks another pull request can
@@ -81,12 +82,15 @@ export default function PullDetailPane({
   agentsEnabled,
   onChanged,
   onOpenSession,
+  scope,
 }: {
   repo: string;
   number: number;
   agentsEnabled: boolean;
   onChanged: () => void;
   onOpenSession: (projectKey: string) => void;
+  /** The projects the page is limited to. "Review with agent" prefers one of them. */
+  scope?: PullScope;
 }) {
   const [detail, setDetail] = useState<PullDetail | null>(null);
   const [files, setFiles] = useState<PullFiles | null>(null);
@@ -136,7 +140,7 @@ export default function PullDetailPane({
     );
   }
 
-  const agentProject = detail.projects.find((p) => !p.readOnly) ?? null;
+  const agentProject = reviewProject(detail.projects, scope);
   const open = detail.state === "OPEN";
 
   return (

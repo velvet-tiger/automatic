@@ -3,7 +3,7 @@
  * labels, the merge confirmation text, the agent review prompt and diff
  * line classes.
  */
-import type { InboxReason, MergeMethod, PullDetail, PullSummary } from "./types";
+import type { InboxReason, MergeMethod, ProjectTag, PullDetail, PullSummary } from "./types";
 
 /** Reason chips, in display order. */
 export const REASONS: { value: InboxReason; label: string }[] = [
@@ -33,6 +33,54 @@ export function filterPulls(pulls: readonly PullSummary[], filter: InboxFilter):
       (filter.reasons.length === 0 || pull.reasons.some((r) => filter.reasons.includes(r))) &&
       (filter.project === ALL_PROJECTS || pull.projects.some((p) => p.key === filter.project)),
   );
+}
+
+/**
+ * The projects a Pull Requests view is limited to: one project (its
+ * Pull Requests area), or a set of projects (a group or Other Projects).
+ * No scope shows every pull request.
+ */
+export type PullScope = { kind: "project"; key: string } | { kind: "keys"; keys: ReadonlySet<string> };
+
+/** Whether the project `key` is in `scope`. Every project is in no scope. */
+export function projectInScope(key: string, scope: PullScope | undefined): boolean {
+  if (scope === undefined) return true;
+  return scope.kind === "project" ? key === scope.key : scope.keys.has(key);
+}
+
+/** The pull requests tagged with at least one project in `scope`. All of them with no scope. */
+export function pullsInScope(pulls: readonly PullSummary[], scope: PullScope | undefined): PullSummary[] {
+  if (scope === undefined) return [...pulls];
+  return pulls.filter((pull) => pull.projects.some((p) => projectInScope(p.key, scope)));
+}
+
+/**
+ * The project picker's choices: each tagged project in `scope` once, in
+ * the order given.
+ */
+export function projectChoices(tags: readonly ProjectTag[], scope: PullScope | undefined): ProjectTag[] {
+  return tags.filter((p, i, all) => all.findIndex((q) => q.key === p.key) === i && projectInScope(p.key, scope));
+}
+
+/**
+ * A text id for `scope`, equal for scopes that hold the same projects, so
+ * a view can tell a real change of scope from a fresh copy of the same one.
+ */
+export function scopeId(scope: PullScope | undefined): string {
+  if (scope === undefined) return "all";
+  if (scope.kind === "project") return `project:${scope.key}`;
+  return `keys:${JSON.stringify([...scope.keys].sort())}`;
+}
+
+/**
+ * The project "Review with agent" starts its session in: the first
+ * writable tag in `scope`, so a project's area reviews in that project.
+ * With none in scope, the first writable tag. Null when every tag is
+ * read-only.
+ */
+export function reviewProject(tags: readonly ProjectTag[], scope: PullScope | undefined): ProjectTag | null {
+  const writable = tags.filter((p) => !p.readOnly);
+  return writable.find((p) => projectInScope(p.key, scope)) ?? writable[0] ?? null;
 }
 
 /** Turn a reason chip on or off. */

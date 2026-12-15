@@ -5,6 +5,7 @@ import type { ProjectEditorTab } from "../../../lib/contextRail";
 import { shownArea, type ProjectArea } from "../../../lib/projectAreas";
 import { newSessionBlockedReason } from "../../../lib/workspaceSessions";
 import ServersPanel from "../../../plugins/dev-servers/ServersPanel";
+import PullRequests from "../../../plugins/github-prs/PullRequests";
 import { usePlugin } from "../../../plugins/usePlugin";
 import AgentSessions from "../../utilities/AgentSessions";
 import { useAgentSessions } from "../../utilities/agent-sessions/AgentSessionsProvider";
@@ -24,10 +25,16 @@ interface ProjectAreasProps {
   /** The project's folder, where its dev servers run. Null when it has none. */
   directory: string | null;
   readOnly: boolean;
-  /** The area chosen for the project. Sessions shows only while agents are on, Servers only while the Dev Servers plugin is on. */
+  /**
+   * The area chosen for the project. Sessions shows only while agents are
+   * on, Servers only while the Dev Servers plugin is on, and Pull Requests
+   * only while the GitHub plugin is on.
+   */
   area: ProjectArea;
   /** Show `area` for this project. A Settings `tab` opens that editor tab. */
   onOpenArea: (area: ProjectArea, tab?: ProjectEditorTab) => void;
+  /** Show a project's Sessions area, after "Review with agent" started a session in it. */
+  onOpenSession: (projectKey: string) => void;
   /** Every saved session, for the dot on the Sessions button. Null while not read or agents are off. */
   sessions: readonly SessionSummary[] | null;
   editorProps: EditorProps;
@@ -35,19 +42,20 @@ interface ProjectAreasProps {
 
 /**
  * An open project in the Workspace: its Settings area (the project editor),
- * its Sessions area (the project's agent sessions) or its Servers area (the
- * project's dev servers). A switcher beside the title moves between them.
- * Sessions is in it while agents are on, and Servers while the Dev Servers
- * plugin is on. With neither on, or while the agents setting loads and the
- * plugin is off, there is no switcher and Settings shows; the chosen area
- * is kept for when its feature is on. The new project wizard renders here
- * too, Settings only, so the editor keeps its state once the new project
- * saves.
+ * its Sessions area (the project's agent sessions), its Servers area (the
+ * project's dev servers) or its Pull Requests area (the GitHub pull
+ * requests tagged with the project). A switcher beside the title moves
+ * between them. Sessions is in it while agents are on, Servers while the
+ * Dev Servers plugin is on, and Pull Requests while the GitHub plugin is
+ * on. With none on, or while the agents setting loads and both plugins are
+ * off, there is no switcher and Settings shows; the chosen area is kept for
+ * when its feature is on. The new project wizard renders here too,
+ * Settings only, so the editor keeps its state once the new project saves.
  *
- * Sessions and Servers show inside the editor, under its top bar, so the
- * project's actions (sync, rebuild, open in, remove) show in every area.
- * The editor body stays mounted meanwhile, so unsaved edits and the open
- * editor tab are kept.
+ * Sessions, Servers and Pull Requests show inside the editor, under its
+ * top bar, so the project's actions (sync, rebuild, open in, remove) show
+ * in every area. The editor body stays mounted meanwhile, so unsaved edits
+ * and the open editor tab are kept.
  */
 export default function ProjectAreas({
   projectKey,
@@ -57,6 +65,7 @@ export default function ProjectAreas({
   readOnly,
   area,
   onOpenArea,
+  onOpenSession,
   sessions,
   editorProps,
 }: ProjectAreasProps) {
@@ -67,7 +76,10 @@ export default function ProjectAreas({
   const pluginServers = usePlugin("dev-servers");
   // The wizard has no Servers area either.
   const serversEnabled = projectKey !== null && pluginServers;
-  const shown = shownArea(area, agentsEnabled, serversEnabled);
+  const pluginPulls = usePlugin("github_prs");
+  // Nor a Pull Requests area.
+  const pullsEnabled = projectKey !== null && pluginPulls;
+  const shown = shownArea(area, agentsEnabled, serversEnabled, pullsEnabled);
 
   const state = useMemo(() => {
     if (sessions === null || projectKey === null || agentsEnabled !== true) return null;
@@ -80,8 +92,9 @@ export default function ProjectAreas({
     if (agentsEnabled === true) list.push("sessions");
     list.push("settings");
     if (serversEnabled) list.push("servers");
+    if (pullsEnabled) list.push("pulls");
     return list;
-  }, [agentsEnabled, serversEnabled]);
+  }, [agentsEnabled, serversEnabled, pullsEnabled]);
 
   const switcher =
     areas.length > 1 ? (
@@ -98,6 +111,14 @@ export default function ProjectAreas({
         ) : (
           <ServersPanel projectKey={projectKey} projectDirectory={directory} />
         )}
+      </div>
+    ) : undefined;
+
+  const pullsScope = useMemo(() => (projectKey === null ? undefined : { kind: "project" as const, key: projectKey }), [projectKey]);
+  const pullsArea =
+    shown === "pulls" && pullsScope !== undefined ? (
+      <div className="flex h-full overflow-hidden">
+        <PullRequests scope={pullsScope} onOpenSession={onOpenSession} />
       </div>
     ) : undefined;
 
@@ -127,7 +148,7 @@ export default function ProjectAreas({
       <ProjectEditor
         {...editorProps}
         topBarAccessory={switcher}
-        areaContent={sessionsArea ?? serversArea}
+        areaContent={sessionsArea ?? serversArea ?? pullsArea}
         serversAreaShown={serversArea !== undefined}
         onShowAgentSessions={agentsEnabled === true ? () => onOpenArea("sessions") : undefined}
       />

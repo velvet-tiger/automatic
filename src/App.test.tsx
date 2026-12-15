@@ -9,6 +9,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import { mockInvoke, resetInvokeMock } from "./test/tauriMock";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "./lib/agentSessionsSetting";
 import { resetSessionColumnWidthsForTests } from "./lib/useSessionColumnWidths";
+import { refreshPlugins, resetPluginsForTests } from "./plugins/usePlugin";
+import type { ScopeKeysState } from "./lib/sessionScope";
 import { LAST_AREAS_STORAGE_KEY } from "./lib/projectAreas";
 import type { ProjectArea } from "./lib/projectAreas";
 
@@ -26,7 +28,13 @@ vi.mock("./pages/utilities/agent-sessions/AgentSessionsProvider", () => ({
   useAgentSessions: () => ({ showNew: () => {} }),
 }));
 vi.mock("./components/WorkspaceSidebar", () => ({
-  default: ({ onNavigateToProject }: { onNavigateToProject: (key: string) => void }) => {
+  default: ({
+    onNavigateToProject,
+    onFilterByGroup,
+  }: {
+    onNavigateToProject: (key: string) => void;
+    onFilterByGroup: (group: string | null) => void;
+  }) => {
     useEffect(() => {
       tree.mounts += 1;
     }, []);
@@ -34,14 +42,38 @@ vi.mock("./components/WorkspaceSidebar", () => ({
       <div data-testid="tree">
         <button onClick={() => onNavigateToProject("key-a")}>tree key-a</button>
         <button onClick={() => onNavigateToProject("key-b")}>tree key-b</button>
+        <button onClick={() => onFilterByGroup("Core")}>filter Core</button>
       </div>
     );
   },
 }));
 vi.mock("./pages/workspace/AllSessions", () => ({
-  default: ({ onOpenScopeSettings }: { onOpenScopeSettings: () => void }) => (
-    <div data-testid="all-sessions">
+  default: ({ onOpenScopeSettings, onShowScopePulls }: { onOpenScopeSettings: () => void; onShowScopePulls?: () => void }) => (
+    <div data-testid="all-sessions" data-pulls={String(onShowScopePulls !== undefined)}>
       <button onClick={onOpenScopeSettings}>back from all sessions</button>
+      <button onClick={() => onShowScopePulls?.()}>sessions to pulls</button>
+    </div>
+  ),
+}));
+vi.mock("./pages/workspace/AllPullRequests", () => ({
+  default: ({
+    scope,
+    scopeKeys,
+    onOpenScopeSettings,
+    onShowScopeSessions,
+  }: {
+    scope: string | null;
+    scopeKeys: ScopeKeysState;
+    onOpenScopeSettings: () => void;
+    onShowScopeSessions?: () => void;
+  }) => (
+    <div
+      data-testid="all-pulls"
+      data-scope={scope ?? ""}
+      data-keys={scopeKeys.status === "ready" ? [...scopeKeys.keys].join(",") : scopeKeys.status}
+      data-sessions={String(onShowScopeSessions !== undefined)}
+    >
+      <button onClick={onOpenScopeSettings}>back from all pulls</button>
     </div>
   ),
 }));
@@ -53,6 +85,7 @@ vi.mock("./pages/workspace/Projects", () => ({
     projectArea?: ProjectArea;
     onOpenProjectArea?: (key: string, area: ProjectArea) => void;
     onShowAllSessions?: () => void;
+    onShowScopePulls?: () => void;
   }) {
     const [key, setKey] = useState<string | null>(null);
     useEffect(() => {
@@ -66,7 +99,14 @@ vi.mock("./pages/workspace/Projects", () => ({
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [props.initialProject]);
     return (
-      <div data-testid="projects" data-key={key ?? ""} data-area={props.projectArea}>
+      <div
+        data-testid="projects"
+        data-key={key ?? ""}
+        data-area={props.projectArea}
+        data-scope-pulls={String(props.onShowScopePulls !== undefined)}
+      >
+        <button onClick={() => key && props.onOpenProjectArea?.(key, "pulls")}>to pulls</button>
+        <button onClick={() => props.onShowScopePulls?.()}>show scope pulls</button>
         <button onClick={() => key && props.onOpenProjectArea?.(key, "sessions")}>to sessions</button>
         <button onClick={() => key && props.onOpenProjectArea?.(key, "settings")}>to settings</button>
         <button onClick={() => setKey(null)}>to front page</button>
@@ -101,12 +141,25 @@ vi.mock("./lib/analytics", () => ({
 
 import App from "./App";
 
-async function mountApp(agentsEnabled: boolean) {
-  mockInvoke({
+/** Invoke routes for a mounted App: settings, the GitHub plugin, and a group "Core" holding key-a. */
+function appRoutes(agentsEnabled: boolean, pullsEnabled: boolean) {
+  return {
     read_settings: { agent_sessions_enabled: agentsEnabled, wizard_completed: true },
     agent_session_list: [],
-  });
+    list_app_plugins: [{ id: "github_prs", enabled: pullsEnabled }],
+    get_project_summaries: [
+      { name: "a", local_key: "key-a", id: "id-a", directory: "/a" },
+      { name: "b", local_key: "key-b", id: "id-b", directory: "/b" },
+    ],
+    list_groups: ["Core"],
+    read_group: JSON.stringify({ name: "Core", projects: ["key-a"] }),
+  };
+}
+
+async function mountApp(agentsEnabled: boolean, pullsEnabled = false) {
+  mockInvoke(appRoutes(agentsEnabled, pullsEnabled));
   await act(() => loadAgentSessionsEnabled());
+  await act(() => refreshPlugins());
   render(<App />);
   await screen.findByTestId("projects");
 }
@@ -122,6 +175,7 @@ describe("App Workspace navigation", () => {
   beforeEach(() => {
     resetInvokeMock();
     resetAgentSessionsEnabledForTests();
+    resetPluginsForTests();
     localStorage.clear();
     resetSessionColumnWidthsForTests();
     tree.mounts = 0;
@@ -217,5 +271,80 @@ describe("App Workspace navigation", () => {
     localStorage.setItem("automatic.activeTab", "all-sessions");
     await mountApp(false);
     expect(screen.queryByTestId("all-sessions")).toBeNull();
+  });
+
+  it("passes no Pull Requests callbacks while the GitHub plugin is off, and passes them while it is on", async () => {
+    await mountApp(true, false);
+    expect(projects()).toHaveAttribute("data-scope-pulls", "false");
+    fireEvent.click(screen.getByRole("button", { name: "show all" }));
+    expect(await screen.findByTestId("all-sessions")).toHaveAttribute("data-pulls", "false");
+
+    mockInvoke(appRoutes(true, true));
+    await act(() => refreshPlugins());
+    expect(screen.getByTestId("all-sessions")).toHaveAttribute("data-pulls", "true");
+    fireEvent.click(screen.getByRole("button", { name: "sessions to pulls" }));
+    const pulls = await screen.findByTestId("all-pulls");
+    expect(pulls).toHaveAttribute("data-keys", "all");
+    expect(pulls).toHaveAttribute("data-sessions", "true");
+  });
+
+  it("opens All pull requests from the front page and goes back to the front page from its Settings", async () => {
+    await mountApp(false, true);
+    await openFromTree("key-a");
+    fireEvent.click(screen.getByRole("button", { name: "to front page" }));
+    expect(projects()).toHaveAttribute("data-scope-pulls", "true");
+    fireEvent.click(screen.getByRole("button", { name: "show scope pulls" }));
+    const pulls = await screen.findByTestId("all-pulls");
+    expect(pulls).toHaveAttribute("data-sessions", "false");
+    expect(localStorage.getItem("automatic.activeTab")).toBe("all-pulls");
+
+    fireEvent.click(screen.getByRole("button", { name: "back from all pulls" }));
+    await screen.findByTestId("projects");
+    expect(projects()).toHaveAttribute("data-key", "");
+  });
+
+  it("gives All pull requests a group's project keys, after they are read", async () => {
+    await mountApp(false, true);
+    fireEvent.click(screen.getByRole("button", { name: "show scope pulls" }));
+    await screen.findByTestId("all-pulls");
+    fireEvent.click(screen.getByRole("button", { name: "filter Core" }));
+    expect(screen.getByTestId("all-pulls")).toHaveAttribute("data-scope", "Core");
+    await waitFor(() => expect(screen.getByTestId("all-pulls")).toHaveAttribute("data-keys", "key-a"));
+  });
+
+  it("opens the next project from the tree on Pull Requests from a Pull Requests area or All pull requests", async () => {
+    await mountApp(false, true);
+    await openFromTree("key-a");
+    fireEvent.click(screen.getByRole("button", { name: "to pulls" }));
+    expect(projects()).toHaveAttribute("data-area", "pulls");
+    await openFromTree("key-b");
+    expect(projects()).toHaveAttribute("data-area", "pulls");
+
+    fireEvent.click(screen.getByRole("button", { name: "to settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "to front page" }));
+    fireEvent.click(screen.getByRole("button", { name: "show scope pulls" }));
+    await screen.findByTestId("all-pulls");
+    fireEvent.click(screen.getByRole("button", { name: "tree key-a" }));
+    await waitFor(() => expect(projects()).toHaveAttribute("data-key", "key-a"));
+    expect(projects()).toHaveAttribute("data-area", "pulls");
+  });
+
+  it("shows a loading state for a saved All pull requests tab until plugin state loads, without moving", async () => {
+    localStorage.setItem("automatic.activeTab", "all-pulls");
+    mockInvoke(appRoutes(false, true));
+    await act(() => loadAgentSessionsEnabled());
+    render(<App />);
+    expect(screen.getByText("Loading pull requests…")).toBeInTheDocument();
+    expect(localStorage.getItem("automatic.activeTab")).toBe("all-pulls");
+    await act(() => refreshPlugins());
+    expect(await screen.findByTestId("all-pulls")).toBeInTheDocument();
+    expect(screen.queryByText("Loading pull requests…")).toBeNull();
+  });
+
+  it("leaves a saved All pull requests tab for the front page when the GitHub plugin is off", async () => {
+    localStorage.setItem("automatic.activeTab", "all-pulls");
+    await mountApp(true, false);
+    expect(screen.queryByTestId("all-pulls")).toBeNull();
+    await waitFor(() => expect(localStorage.getItem("automatic.activeTab")).toBe("projects"));
   });
 });

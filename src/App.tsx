@@ -64,16 +64,17 @@ import Featured from "./pages/community/Featured";
 import DevServersOverview from "./plugins/dev-servers/DevServersOverview";
 import MaildevOverview from "./plugins/maildev/MaildevOverview";
 import PullRequests from "./plugins/github-prs/PullRequests";
-import { usePlugin } from "./plugins/usePlugin";
+import { usePlugin, usePluginState } from "./plugins/usePlugin";
 import { ClipboardList, Code, Server, ServerCog, LayoutTemplate, Bot, Layers, BookMarked, Library as LibraryIcon, Store, Settings as SettingsIcon, ScrollText, Sparkles, PackageOpen, Puzzle, Lightbulb, List, Wrench, MessagesSquare, Terminal, Webhook, PanelLeft, Star, RefreshCw, Hash, FlaskConical, Mail, GitPullRequest } from "lucide-react";
 import { flag } from "./lib/flags";
 import { useAgentSessionsEnabled } from "./lib/agentSessionsSetting";
 import { migrateSavedSection, migrateSavedTab, migrateSidebarStates } from "./lib/savedNavigation";
 import { clampProjectWidth } from "./lib/sessionColumns";
 import { useSessionColumnWidths } from "./lib/useSessionColumnWidths";
-import { ALL_SESSIONS_TAB, DEFAULT_TAB, SECTION_LABELS, SECTIONS, knownTabs, sectionForTab, type Section } from "./lib/sections";
+import { ALL_PULLS_TAB, ALL_SESSIONS_TAB, DEFAULT_TAB, SECTION_LABELS, SECTIONS, knownTabs, sectionForTab, type Section } from "./lib/sections";
 import AllSessions from "./pages/workspace/AllSessions";
-import { UNGROUPED_SCOPE, useScopeProjectKeys } from "./lib/sessionScope";
+import AllPullRequests from "./pages/workspace/AllPullRequests";
+import { UNGROUPED_SCOPE, useScopeProjectKeys, useScopeProjectKeysState } from "./lib/sessionScope";
 import { shownArea, type ProjectArea } from "./lib/projectAreas";
 import { useProjectArea } from "./lib/useProjectArea";
 import type { ProjectEditorTab } from "./lib/contextRail";
@@ -186,7 +187,9 @@ function App() {
   const maildevEnabled = usePlugin("maildev");
   // The right panel measures the room it shares with the main content.
   const mainRef = useRef<HTMLElement>(null);
-  const githubPrsEnabled = usePlugin("github_prs");
+  // null until plugin state is read.
+  const githubPrsState = usePluginState("github_prs");
+  const githubPrsEnabled = githubPrsState === true;
 
   // ── Active tab + section state ───────────────────────────────────────────
   const [activeTab, setActiveTab] = useState(() => {
@@ -236,14 +239,14 @@ function App() {
 
   const sidebarCollapsed = sidebarBySection[activeSection] ?? false;
 
-  // ── Open project and its area (Settings, Sessions or Servers) ──────────────
+  // ── Open project and its area (Settings, Sessions, Servers or Pull Requests)
   const projectPageShown = activeTab === "projects";
   const {
     openKey: activeProjectKey,
     area: projectArea,
     projectOpened,
     requestArea,
-  } = useProjectArea(projectPageShown, agentSessionsEnabled, devServersEnabled);
+  } = useProjectArea(projectPageShown, agentSessionsEnabled, devServersEnabled, githubPrsEnabled);
   // A new terminal tab starts in the open session's folder while a sessions
   // view shows one, else in the selected project's folder. Read when the tab opens.
   const activeProjectKeyRef = useRef(activeProjectKey);
@@ -262,7 +265,15 @@ function App() {
     agentSessionsEnabled === true &&
     projectPageShown &&
     activeProjectKey !== null &&
-    shownArea(projectArea, agentSessionsEnabled, devServersEnabled) === "sessions";
+    shownArea(projectArea, agentSessionsEnabled, devServersEnabled, githubPrsEnabled) === "sessions";
+  /** A project's Pull Requests area is in front. */
+  const pullsAreaShown =
+    githubPrsEnabled &&
+    projectPageShown &&
+    activeProjectKey !== null &&
+    shownArea(projectArea, agentSessionsEnabled, devServersEnabled, githubPrsEnabled) === "pulls";
+  /** The All pull requests view (every project's, or a group's) is in front. */
+  const allPullsShown = githubPrsEnabled && activeTab === ALL_PULLS_TAB;
   /** The All sessions view (every project's sessions) is in front. */
   const allSessionsShown = agentSessionsEnabled === true && activeTab === ALL_SESSIONS_TAB;
   /** A Sessions area or All sessions is in front: the session list shows, under the top bar. */
@@ -308,6 +319,8 @@ function App() {
 
   /** The projects whose sessions All sessions shows: the group filter's, or null for every project. */
   const sessionScopeKeys = useScopeProjectKeys(allSessionsShown ? activeGroupFilter : null);
+  /** The projects whose pull requests All pull requests shows, with their read state. */
+  const pullScopeKeys = useScopeProjectKeysState(allPullsShown ? activeGroupFilter : null);
 
   /** The project last open on the Projects page, or null for its list. Kept after the page unmounts. */
   const projectsPageKeyRef = useRef<string | null>(null);
@@ -443,6 +456,12 @@ function App() {
     if (agentSessionsEnabled === false && activeTab === ALL_SESSIONS_TAB) setActiveTab("projects");
   }, [agentSessionsEnabled, activeTab]);
 
+  // All pull requests needs the GitHub plugin. Once plugin state reads it
+  // as off, a saved All pull requests tab goes to the front page.
+  useEffect(() => {
+    if (githubPrsState === false && activeTab === ALL_PULLS_TAB) setActiveTab("projects");
+  }, [githubPrsState, activeTab]);
+
   /**
    * The Projects page unmounts when the user leaves it. On the way back it
    * reopens its last project, on that project's last area. A project a
@@ -487,8 +506,8 @@ function App() {
   };
 
   /**
-   * From All sessions to the Workspace front page (its Settings). The
-   * project page mounts on its list: no project is reopened.
+   * From All sessions or All pull requests to the Workspace front page (its
+   * Settings). The project page mounts on its list: no project is reopened.
    */
   const leaveAllSessions = () => {
     projectsPageKeyRef.current = null;
@@ -504,9 +523,20 @@ function App() {
     setActiveTabWithSection(ALL_SESSIONS_TAB);
   };
 
-  /** A project picked in the tree. In a Sessions area the next project opens on Sessions too. */
+  /**
+   * A project picked in the tree. In a Sessions area the next project opens
+   * on Sessions too. From a Pull Requests area or All pull requests it opens
+   * on Pull Requests.
+   */
   const openProjectFromTree = (projectKey: string) => {
-    openProject(projectKey, sessionsAreaShown ? "sessions" : null, null);
+    const area: ProjectArea | null = sessionsAreaShown ? "sessions" : pullsAreaShown || allPullsShown ? "pulls" : null;
+    openProject(projectKey, area, null);
+  };
+
+  /** Settings of the All sessions and All pull requests views: the group's settings page, or the front page. */
+  const openScopeSettings = () => {
+    if (activeGroupFilter !== null && activeGroupFilter !== UNGROUPED_SCOPE) navigateToGroup(activeGroupFilter);
+    else leaveAllSessions();
   };
 
   const navigateToTemplate = (templateName: string) => {
@@ -647,6 +677,7 @@ function App() {
       activeProjectKey={activeProjectKey}
       sessions={agentSessionsEnabled === true ? sessionList : null}
       projectSessionsShown={sessionsAreaShown}
+      projectPullsShown={pullsAreaShown}
     />
   );
 
@@ -931,6 +962,7 @@ function App() {
                 onOpenProjectArea={openProjectArea}
                 onShowAllSessions={showEverySession}
                 onShowScopeSessions={() => setActiveTabWithSection(ALL_SESSIONS_TAB)}
+                onShowScopePulls={githubPrsEnabled ? () => setActiveTabWithSection(ALL_PULLS_TAB) : undefined}
                 sessions={agentSessionsEnabled === true ? sessionList : null}
                 initialCreateWithTemplate={pendingCreateWithTemplate}
                 onInitialCreateWithTemplateConsumed={() => setPendingCreateWithTemplate(null)}
@@ -1026,12 +1058,24 @@ function App() {
             <div className="flex-1 h-full">
               <AllSessions
                 scope={activeGroupFilter}
-                onOpenScopeSettings={() =>
-                  activeGroupFilter !== null && activeGroupFilter !== UNGROUPED_SCOPE
-                    ? navigateToGroup(activeGroupFilter)
-                    : leaveAllSessions()
-                }
+                onOpenScopeSettings={openScopeSettings}
+                onShowScopePulls={githubPrsEnabled ? () => setActiveTabWithSection(ALL_PULLS_TAB) : undefined}
                 onOpenSettings={(projectKey, tab) => openProjectArea(projectKey, "settings", tab)}
+              />
+            </div>
+          )}
+          {activeTab === ALL_PULLS_TAB && githubPrsState === null && (
+            <div className="flex-1 h-full flex items-center justify-center text-[13px] text-text-muted">Loading pull requests…</div>
+          )}
+          {allPullsShown && (
+            <div className="flex-1 h-full">
+              <AllPullRequests
+                scope={activeGroupFilter}
+                scopeKeys={pullScopeKeys}
+                sessions={agentSessionsEnabled === true ? sessionList : null}
+                onShowScopeSessions={agentSessionsEnabled === true ? () => setActiveTabWithSection(ALL_SESSIONS_TAB) : undefined}
+                onOpenScopeSettings={openScopeSettings}
+                onOpenSession={(projectKey) => openProjectArea(projectKey, "sessions")}
               />
             </div>
           )}

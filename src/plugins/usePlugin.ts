@@ -22,6 +22,8 @@ import { invoke } from "@tauri-apps/api/core";
 
 /** All plugin enabled states, keyed by plugin id. */
 const _pluginCache = new Map<string, boolean>();
+/** Whether the first read of plugin state has finished, with or without an error. */
+let _loaded = false;
 /** Components currently subscribed via useSyncExternalStore. */
 const _subscribers = new Set<() => void>();
 
@@ -39,6 +41,7 @@ async function _fetchAndApply(): Promise<void> {
   } catch (e) {
     console.warn("[usePlugin] Failed to load plugin state:", e);
   }
+  _loaded = true;
   _notify();
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent("plugins-updated"));
@@ -68,12 +71,29 @@ export function usePlugin(id: string): boolean {
 }
 
 /**
+ * Like `usePlugin`, but null until plugin state is first read. Use it when
+ * "off" must not be confused with "not read yet", such as before moving
+ * away from a saved tab the plugin owns. A failed read counts as read, so
+ * every plugin then reads as off.
+ */
+export function usePluginState(id: string): boolean | null {
+  return useSyncExternalStore(_subscribe, () => (_loaded ? (_pluginCache.get(id) ?? false) : null));
+}
+
+/**
  * Re-fetch plugin state from the backend and notify every subscribed
  * `usePlugin` consumer. Call this after the user toggles a plugin in
  * Settings so nav items, tool cards, etc. update without an app restart.
  */
 export async function refreshPlugins(): Promise<void> {
   await _fetchAndApply();
+}
+
+/** Test hook: forget the loaded plugin state, so every plugin reads as not loaded. */
+export function resetPluginsForTests(): void {
+  _pluginCache.clear();
+  _loaded = false;
+  _notify();
 }
 
 /**

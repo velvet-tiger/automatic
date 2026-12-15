@@ -29,13 +29,22 @@ export function scopeProjectKeys(scope: string, loaded: LoadedProjectGroups): Re
 const NO_PROJECTS: ReadonlySet<string> = new Set();
 
 /**
- * The keys of the projects in `scope`, read again when a project or group
- * changes. Null when `scope` is null (every project). An empty set until
- * the first read for the scope finishes. A failed read is logged and keeps
- * the last keys.
+ * What is known of a scope's projects: every project (no scope), not read
+ * yet, read, or a failed first read. A failed read after a good one keeps
+ * the keys it had and also carries the error.
  */
-export function useScopeProjectKeys(scope: SessionScope): ReadonlySet<string> | null {
-  const [keys, setKeys] = useState<{ scope: string; keys: ReadonlySet<string> } | null>(null);
+export type ScopeKeysState =
+  | { status: "all" }
+  | { status: "loading" }
+  | { status: "ready"; keys: ReadonlySet<string>; error: string | null }
+  | { status: "error"; error: string };
+
+/**
+ * The keys of the projects in `scope`, with their read state, read again
+ * when a project or group changes. A failed read is logged too.
+ */
+export function useScopeProjectKeysState(scope: SessionScope): ScopeKeysState {
+  const [read, setRead] = useState<{ scope: string; keys: ReadonlySet<string> | null; error: string | null } | null>(null);
 
   useEffect(() => {
     if (scope === null) return;
@@ -43,9 +52,14 @@ export function useScopeProjectKeys(scope: SessionScope): ReadonlySet<string> | 
     const reload = () => {
       loadProjectGroups()
         .then((loaded) => {
-          if (!cancelled) setKeys({ scope, keys: scopeProjectKeys(scope, loaded) });
+          if (!cancelled) setRead({ scope, keys: scopeProjectKeys(scope, loaded), error: null });
         })
-        .catch((err: unknown) => console.warn(`[session-scope] could not read the projects of ${scope}`, err));
+        .catch((err: unknown) => {
+          console.warn(`[session-scope] could not read the projects of ${scope}`, err);
+          if (cancelled) return;
+          const error = `Could not read the projects of this group: ${String(err)}`;
+          setRead((prev) => ({ scope, keys: prev !== null && prev.scope === scope ? prev.keys : null, error }));
+        });
     };
     reload();
     for (const name of PROJECT_GROUP_RELOAD_EVENTS) window.addEventListener(name, reload);
@@ -55,6 +69,20 @@ export function useScopeProjectKeys(scope: SessionScope): ReadonlySet<string> | 
     };
   }, [scope]);
 
-  if (scope === null) return null;
-  return keys !== null && keys.scope === scope ? keys.keys : NO_PROJECTS;
+  if (scope === null) return { status: "all" };
+  if (read === null || read.scope !== scope) return { status: "loading" };
+  if (read.keys !== null) return { status: "ready", keys: read.keys, error: read.error };
+  return read.error !== null ? { status: "error", error: read.error } : { status: "loading" };
+}
+
+/**
+ * The keys of the projects in `scope`, read again when a project or group
+ * changes. Null when `scope` is null (every project). An empty set until
+ * the first read for the scope finishes, or when it fails. A failed later
+ * read is logged and keeps the last keys.
+ */
+export function useScopeProjectKeys(scope: SessionScope): ReadonlySet<string> | null {
+  const state = useScopeProjectKeysState(scope);
+  if (state.status === "all") return null;
+  return state.status === "ready" ? state.keys : NO_PROJECTS;
 }
