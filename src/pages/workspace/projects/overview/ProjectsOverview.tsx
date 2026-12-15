@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { mostUrgentState, type SessionCounts, type SessionState } from "../../../../lib/agentSessions";
 import AreaSwitcher from "../AreaSwitcher";
+import type { ProjectArea } from "../../../../lib/projectAreas";
 import SessionDot from "../../../utilities/agent-sessions/SessionDot";
 import { isCheckFailed, isDrifted, isInSync, relativeTime } from "../helpers";
 import type { Project, ProjectDriftState, ProjectSummary } from "../types";
@@ -75,10 +76,16 @@ interface ProjectsOverviewProps {
   sessionsStrip?: ReactNode;
   /**
    * Opens the Sessions view of this page's scope: every project, the
-   * group, or Other Projects. When set (agents are on), a Sessions |
-   * Settings switcher replaces the Group Settings button.
+   * group, or Other Projects. When set (agents are on), the switcher shows
+   * Sessions. With it or `onShowScopePulls` set, an area switcher replaces
+   * the Group Settings button.
    */
   onShowScopeSessions?: () => void;
+  /**
+   * Opens the Pull Requests view of this page's scope. When set (the
+   * GitHub plugin is on), the switcher shows Pull Requests.
+   */
+  onShowScopePulls?: () => void;
 }
 
 /** The most urgent running state in `counts`, or null when nothing runs. */
@@ -459,7 +466,7 @@ function GroupSectionHeader({
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-export function ProjectsOverview({ projects, summaries, projectsLoading, projectDetails, driftByProject, onSelect, onCreate, onFindProjects, onSyncAll, syncAllStatus, onRefreshChecks, checksRunning = false, lastCheckedAt = null, filterGroup = null, onOpenGroupSettings, sessionCounts, onShowSessions, sessionsStrip, onShowScopeSessions }: ProjectsOverviewProps) {
+export function ProjectsOverview({ projects, summaries, projectsLoading, projectDetails, driftByProject, onSelect, onCreate, onFindProjects, onSyncAll, syncAllStatus, onRefreshChecks, checksRunning = false, lastCheckedAt = null, filterGroup = null, onOpenGroupSettings, sessionCounts, onShowSessions, sessionsStrip, onShowScopeSessions, onShowScopePulls }: ProjectsOverviewProps) {
   const nameByKey = new Map(summaries.map((s) => [projectKeyOf(s), s.name] as const));
   const displayName = (key: string): string => nameByKey.get(key) ?? key;
   const labels = useMemo(() => projectLabels(summaries), [summaries]);
@@ -764,23 +771,31 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
     </div>
   );
 
-  // The Sessions | Settings switcher. Settings is this page for every
-  // project and Other Projects. A group's Settings is its own page, so on a
-  // group's overview neither button is pressed.
+  // The area switcher: Sessions (agents on), Settings and Pull Requests
+  // (GitHub plugin on). Settings is this page for every project and Other
+  // Projects. A group's Settings is its own page, so on a group's overview
+  // no button is pressed.
   const realGroup = filterGroup && filterGroup !== "__ungrouped__" ? filterGroup : null;
+  const scopeAreas: ProjectArea[] = [
+    ...(onShowScopeSessions ? (["sessions"] as const) : []),
+    "settings",
+    ...(onShowScopePulls ? (["pulls"] as const) : []),
+  ];
   const scopeState = onShowScopeSessions
     ? mostUrgentState(baseProjects.map((key) => {
       const counts = sessionCounts?.get(key);
       return counts ? countsState(counts) : null;
     }))
     : null;
-  const scopeSwitcher = onShowScopeSessions ? (
+  const scopeSwitcher = scopeAreas.length > 1 ? (
     <AreaSwitcher
       label={realGroup ? "Group area" : "Workspace area"}
       area={realGroup ? null : "settings"}
+      areas={scopeAreas}
       sessionState={scopeState}
       onChange={(next) => {
-        if (next === "sessions") onShowScopeSessions();
+        if (next === "sessions") onShowScopeSessions?.();
+        else if (next === "pulls") onShowScopePulls?.();
         else if (realGroup) onOpenGroupSettings?.(realGroup);
       }}
     />

@@ -36,6 +36,17 @@ vi.mock("../../../plugins/dev-servers/ServersPanel", () => ({
   ),
 }));
 
+vi.mock("../../../plugins/github-prs/PullRequests", () => ({
+  default: ({ scope, onOpenSession }: { scope?: { kind: string; key?: string }; onOpenSession: (key: string) => void }) => (
+    <div data-testid="pulls-pane">
+      {`${scope?.kind ?? "none"} ${scope?.key ?? ""}`}
+      <button type="button" onClick={() => onOpenSession("key-a")}>
+        Review
+      </button>
+    </div>
+  ),
+}));
+
 /** The project the session provider shows, as App last passed it. */
 const provider = vi.hoisted(() => ({ projectFilter: "key-a" as string | null }));
 vi.mock("../../utilities/agent-sessions/AgentSessionsProvider", () => ({
@@ -60,11 +71,14 @@ const running = (over: Partial<SessionSummary>): SessionSummary => ({
   ...over,
 });
 
-/** Set the Enable agents setting and the Dev Servers plugin, and load both. */
-async function setAgents(enabled: boolean, servers = false) {
+/** Set the Enable agents setting, the Dev Servers plugin and the GitHub plugin, and load them. */
+async function setAgents(enabled: boolean, servers = false, pulls = false) {
   mockInvoke({
     read_settings: { agent_sessions_enabled: enabled },
-    list_app_plugins: [{ id: "dev-servers", enabled: servers }],
+    list_app_plugins: [
+      { id: "dev-servers", enabled: servers },
+      { id: "github_prs", enabled: pulls },
+    ],
   });
   await act(() => loadAgentSessionsEnabled());
   await act(() => refreshPlugins());
@@ -72,8 +86,11 @@ async function setAgents(enabled: boolean, servers = false) {
 
 let sessions: SessionSummary[] | null = [];
 
+let onOpenSession = vi.fn();
+
 function renderAreas(over: Partial<Parameters<typeof ProjectAreas>[0]> = {}) {
   const onOpenArea = vi.fn();
+  onOpenSession = vi.fn();
   render(
     <ProjectAreas
       projectKey="key-a"
@@ -83,6 +100,7 @@ function renderAreas(over: Partial<Parameters<typeof ProjectAreas>[0]> = {}) {
       readOnly={false}
       area="settings"
       onOpenArea={onOpenArea}
+      onOpenSession={onOpenSession}
       sessions={sessions}
       editorProps={{} as Parameters<typeof ProjectAreas>[0]["editorProps"]}
       {...over}
@@ -236,6 +254,45 @@ describe("ProjectAreas", () => {
     await setAgents(false, true);
     renderAreas({ projectKey: null, area: "servers" });
     expect(screen.getByTestId("settings-area")).toBeVisible();
+    expect(screen.queryByRole("group", { name: "Project area" })).toBeNull();
+  });
+
+  it("adds Pull Requests last while the GitHub plugin is on, and asks for it on click", async () => {
+    await setAgents(true, true, true);
+    const onOpenArea = renderAreas();
+    const switcher = screen.getByRole("group", { name: "Project area" });
+    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Settings", "Servers", "Pull Requests"]);
+    fireEvent.click(within(switcher).getByRole("button", { name: "Pull Requests" }));
+    expect(onOpenArea).toHaveBeenCalledWith("pulls");
+  });
+
+  it("shows the project's pull requests in the Pull Requests area, and keeps the editor mounted", async () => {
+    await setAgents(false, false, true);
+    renderAreas({ area: "pulls" });
+    expect(screen.getByTestId("pulls-pane")).toHaveTextContent("project key-a");
+    expect(screen.getByTestId("settings-area")).not.toBeVisible();
+    const switcher = screen.getByRole("group", { name: "Project area" });
+    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Settings", "Pull Requests"]);
+    expect(within(switcher).getByRole("button", { name: "Pull Requests" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(within(screen.getByTestId("pulls-pane")).getByRole("button", { name: "Review" }));
+    expect(onOpenSession).toHaveBeenCalledWith("key-a");
+  });
+
+  it("shows Settings for a saved Pull Requests area while the GitHub plugin is off", async () => {
+    await setAgents(true, false, false);
+    const onOpenArea = renderAreas({ area: "pulls" });
+    expect(screen.getByTestId("settings-area")).toBeVisible();
+    expect(screen.queryByTestId("pulls-pane")).toBeNull();
+    const switcher = screen.getByRole("group", { name: "Project area" });
+    expect(within(switcher).queryByRole("button", { name: "Pull Requests" })).toBeNull();
+    expect(onOpenArea).not.toHaveBeenCalled();
+  });
+
+  it("gives the new project wizard no Pull Requests area", async () => {
+    await setAgents(false, false, true);
+    renderAreas({ projectKey: null, area: "pulls" });
+    expect(screen.getByTestId("settings-area")).toBeVisible();
+    expect(screen.queryByTestId("pulls-pane")).toBeNull();
     expect(screen.queryByRole("group", { name: "Project area" })).toBeNull();
   });
 });

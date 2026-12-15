@@ -111,3 +111,59 @@ describe("ProjectsOverview Sessions | Settings switcher", () => {
     expect(screen.queryByRole("group", { name: "Workspace area" })).toBeNull();
   });
 });
+
+describe("ProjectsOverview Pull Requests in the switcher", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    mockInvoke({
+      list_groups: ["Velvet Tiger"],
+      read_group: JSON.stringify({ name: "Velvet Tiger", projects: [] }),
+    });
+  });
+
+  function renderWithPulls(filterGroup: string | null, withSessions: boolean) {
+    const onOpenGroupSettings = vi.fn();
+    const onShowScopeSessions = vi.fn();
+    const onShowScopePulls = vi.fn();
+    render(
+      <ProjectsOverview
+        projects={[]}
+        summaries={[]}
+        projectsLoading={false}
+        projectDetails={new Map()}
+        driftByProject={{}}
+        onSelect={() => {}}
+        onCreate={() => {}}
+        filterGroup={filterGroup}
+        onOpenGroupSettings={onOpenGroupSettings}
+        onShowScopeSessions={withSessions ? onShowScopeSessions : undefined}
+        onShowScopePulls={onShowScopePulls}
+      />,
+    );
+    return { onOpenGroupSettings, onShowScopeSessions, onShowScopePulls };
+  }
+
+  it("shows Sessions, Settings and Pull Requests, and Pull Requests opens the scope's pull requests", () => {
+    const { onShowScopePulls } = renderWithPulls(null, true);
+    const switcher = screen.getByRole("group", { name: "Workspace area" });
+    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Settings", "Pull Requests"]);
+    fireEvent.click(within(switcher).getByRole("button", { name: "Pull Requests" }));
+    expect(onShowScopePulls).toHaveBeenCalled();
+  });
+
+  it("shows Settings | Pull Requests with agents off", () => {
+    renderWithPulls(null, false);
+    const switcher = screen.getByRole("group", { name: "Workspace area" });
+    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Settings", "Pull Requests"]);
+  });
+
+  it("keeps a group's Settings on its own page with agents off", () => {
+    const { onOpenGroupSettings } = renderWithPulls("Velvet Tiger", false);
+    expect(screen.queryByRole("button", { name: /group settings/i })).toBeNull();
+    const switcher = screen.getByRole("group", { name: "Group area" });
+    const settings = within(switcher).getByRole("button", { name: "Settings" });
+    expect(settings).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(settings);
+    expect(onOpenGroupSettings).toHaveBeenCalledWith("Velvet Tiger");
+  });
+});

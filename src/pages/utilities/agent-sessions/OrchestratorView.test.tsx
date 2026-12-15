@@ -397,6 +397,7 @@ describe("OrchestratorView trust review", () => {
   const project = (key: string, name: string, settings: UntrustedProject["trust"]["settings"] = []): UntrustedProject => ({
     key,
     name,
+    ignored: false,
     trust: { folder: `/work/${key}`, trusted: false, settings, fingerprint: `fp-${key}` },
   });
   const hook = { file: ".claude/settings.json", kind: "hook" as const, detail: "npm run lint", addedByAutomatic: false };
@@ -458,6 +459,99 @@ describe("OrchestratorView trust review", () => {
     render(<OrchestratorView id="o1" runPanel={() => null} />);
     await screen.findByText("A deploy needs you");
     expect(screen.queryByRole("button", { name: "Review and trust" })).toBeNull();
+  });
+
+  it("leaves ignored folders out of the notice and the Waiting on you row", async () => {
+    mockInvoke({
+      orchestrator_ledger: ledger,
+      orchestrator_untrusted_projects: [project("kelpie", "Kelpie"), { ...project("portly", "Portly"), ignored: true }],
+    });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    // The notice bar and the Waiting on you row both say it.
+    await screen.findAllByText("Workers cannot start in 1 project until you trust its folder.");
+    expect(screen.getAllByRole("button", { name: "Review and trust" })).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "1 ignored folder" })).toBeTruthy();
+  });
+
+  it("shows a quiet count instead of the warning when every untrusted folder is ignored", async () => {
+    mockInvoke({
+      orchestrator_ledger: ledger,
+      orchestrator_untrusted_projects: [
+        { ...project("kelpie", "Kelpie"), ignored: true },
+        { ...project("portly", "Portly"), ignored: true },
+      ],
+    });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    await screen.findByRole("button", { name: "2 ignored folders" });
+    expect(screen.queryByText(/Workers cannot start/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Review and trust" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "2 ignored folders" }));
+    const panel = await screen.findByRole("region", { name: "Trust project folders" });
+    expect(within(panel).getByText("Every untrusted folder here is ignored. Workers will not start in them.")).toBeTruthy();
+  });
+
+  it("ignores a folder from the panel and reads the list again", async () => {
+    let left = [project("kelpie", "Kelpie"), project("portly", "Portly")];
+    const ignoreCalls: unknown[] = [];
+    mockInvoke({
+      orchestrator_ledger: ledger,
+      orchestrator_untrusted_projects: () => left,
+      orchestrator_ignore_projects: (args: Record<string, unknown> | undefined) => {
+        ignoreCalls.push(args);
+        left = left.map((p) => (p.key === "kelpie" ? { ...p, ignored: true } : p));
+        return undefined;
+      },
+    });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    fireEvent.click((await screen.findAllByRole("button", { name: "Review and trust" }))[0]);
+    const panel = await screen.findByRole("region", { name: "Trust project folders" });
+    const row = within(panel).getByRole("checkbox", { name: "Kelpie" }).closest("li") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "Ignore" }));
+
+    await waitFor(() => expect(ignoreCalls).toHaveLength(1));
+    expect(ignoreCalls[0]).toEqual({ id: "o1", projects: ["kelpie"], ignored: true });
+    await waitFor(() => expect(within(panel).queryByRole("checkbox", { name: "Kelpie" })).toBeNull());
+    expect(within(panel).getByRole("checkbox", { name: "Portly" })).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "Ignored (1)" })).toBeTruthy();
+  });
+
+  it("disables Trust while an ignore is still saving", async () => {
+    let release!: () => void;
+    const saving = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mockInvoke({
+      orchestrator_ledger: ledger,
+      orchestrator_untrusted_projects: [project("kelpie", "Kelpie"), project("portly", "Portly")],
+      orchestrator_ignore_projects: () => saving,
+    });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    fireEvent.click((await screen.findAllByRole("button", { name: "Review and trust" }))[0]);
+    const panel = await screen.findByRole("region", { name: "Trust project folders" });
+    const row = within(panel).getByRole("checkbox", { name: "Kelpie" }).closest("li") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "Ignore" }));
+
+    const trust = () => within(panel).getByRole("button", { name: /Trust/ }) as HTMLButtonElement;
+    await waitFor(() => expect(trust().disabled).toBe(true));
+    release();
+    await waitFor(() => expect(trust().disabled).toBe(false));
+  });
+
+  it("shows an ignore that fails in the error bar", async () => {
+    mockInvoke({
+      orchestrator_ledger: ledger,
+      orchestrator_untrusted_projects: [project("kelpie", "Kelpie")],
+      orchestrator_ignore_projects: () => {
+        throw new Error("This project is not in the orchestrator's scope.");
+      },
+    });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    fireEvent.click((await screen.findAllByRole("button", { name: "Review and trust" }))[0]);
+    const panel = await screen.findByRole("region", { name: "Trust project folders" });
+    fireEvent.click(within(panel).getByRole("button", { name: "Ignore" }));
+    expect(await screen.findByText(/Could not change the ignored project folders/)).toBeTruthy();
+    expect(within(panel).getByRole("checkbox", { name: "Kelpie" })).toBeTruthy();
   });
 });
 

@@ -608,6 +608,7 @@ pub fn run() {
             orchestrator_scope_projects,
             orchestrator_untrusted_projects,
             orchestrator_trust_projects,
+            orchestrator_ignore_projects,
             orchestrator_set_focused_session,
             agent_session_notification_permission,
             agent_session_open_notification_settings,

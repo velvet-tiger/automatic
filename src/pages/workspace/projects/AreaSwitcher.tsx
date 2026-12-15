@@ -6,6 +6,7 @@ const LABELS: Readonly<Record<ProjectArea, string>> = {
   sessions: "Sessions",
   settings: "Settings",
   servers: "Servers",
+  pulls: "Pull Requests",
 };
 
 /** The buttons the All and group pages show. */

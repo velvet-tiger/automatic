@@ -192,6 +192,10 @@ pub trait SessionControl: Send + Sync {
     /// plain names (see `tools::plain_repository_name`). Empty when the
     /// folder is a repository or holds none. Blocks on the folder.
     fn project_repositories(&self, project: &str) -> Result<Vec<String>, String>;
+    /// Whether the folder of project `project` is trusted for agent
+    /// sessions. A project with no folder is an error. Blocks on the trust
+    /// store.
+    fn project_trusted(&self, project: &str) -> Result<bool, String>;
     /// Every saved worker session. Orchestrator runs are left out.
     fn workers(&self) -> Result<Vec<WorkerInfo>, String>;
     /// A session's saved events, in order.

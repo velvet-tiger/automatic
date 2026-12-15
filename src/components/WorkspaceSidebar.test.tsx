@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { mockInvoke, resetInvokeMock } from "../test/tauriMock";
 import type { SessionSummary } from "../lib/agentSessions";
-import { ALL_SESSIONS_TAB } from "../lib/sections";
+import { ALL_PULLS_TAB, ALL_SESSIONS_TAB } from "../lib/sections";
 import WorkspaceSidebar from "./WorkspaceSidebar";
 
 const running = (id: string, project: string, activity: SessionSummary["activity"]): SessionSummary => ({
@@ -99,7 +99,7 @@ describe("WorkspaceSidebar scopes in the Sessions view", () => {
   function renderOn(
     activeTab: string,
     activeGroupFilter: string | null,
-    open: { projectKey: string; sessionsShown: boolean } | null = null,
+    open: { projectKey: string; sessionsShown: boolean; pullsShown?: boolean } | null = null,
   ) {
     const onTabClick = vi.fn();
     const onFilterByGroup = vi.fn();
@@ -113,6 +113,7 @@ describe("WorkspaceSidebar scopes in the Sessions view", () => {
         activeProjectKey={open?.projectKey ?? null}
         sessions={[]}
         projectSessionsShown={open?.sessionsShown ?? false}
+        projectPullsShown={open?.pullsShown ?? false}
       />,
     );
     return { onTabClick, onFilterByGroup };
@@ -149,6 +150,25 @@ describe("WorkspaceSidebar scopes in the Sessions view", () => {
     const { onTabClick } = renderOn("projects", null, { projectKey: "key-app", sessionsShown: false });
     fireEvent.click(await screen.findByText("View All"));
     expect(onTabClick).toHaveBeenLastCalledWith("projects");
+  });
+
+  it("keeps the Pull Requests view when another scope is picked there", async () => {
+    const { onTabClick, onFilterByGroup } = renderOn(ALL_PULLS_TAB, null);
+    fireEvent.click(await screen.findByText("Core"));
+    expect(onFilterByGroup).toHaveBeenLastCalledWith("Core");
+    expect(onTabClick).toHaveBeenLastCalledWith(ALL_PULLS_TAB);
+  });
+
+  it("opens the scope's Pull Requests view from a project's Pull Requests area", async () => {
+    const { onTabClick } = renderOn("projects", null, { projectKey: "key-app", sessionsShown: false, pullsShown: true });
+    fireEvent.click(await screen.findByText("View All"));
+    expect(onTabClick).toHaveBeenLastCalledWith(ALL_PULLS_TAB);
+  });
+
+  it("highlights the scope the Pull Requests view shows", async () => {
+    renderOn(ALL_PULLS_TAB, "Core");
+    const core = (await screen.findByText("Core")).closest("button")!;
+    expect(core.className).toContain("bg-bg-sidebar text-text-base");
   });
 
   it("highlights the scope the Sessions view shows", async () => {

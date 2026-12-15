@@ -8,6 +8,8 @@ import {
   approveItem,
   deleteOrchestrator,
   dismissApproval,
+  ignoredFoldersText,
+  ignoreScopeProjects,
   plainText,
   loadLedger,
   loadWork,
@@ -57,7 +59,10 @@ const TABS: { id: OrchestratorTab; label: string }[] = [
  * the ledger: the notes it keeps for later runs, and what it did, grouped
  * by run. A paused orchestrator's header says since when. While projects
  * in scope have untrusted folders, a notice under the header, and a row in
- * Waiting on you, open one panel that reviews and trusts them all. The
+ * Waiting on you, open one panel that reviews and trusts them all. Folders
+ * the user ignored do not count there. When every untrusted folder is
+ * ignored, a quiet line in the header counts them and opens the same
+ * panel. Ignoring a folder changes only this orchestrator's record. The
  * view opens on Conversation. Render it with `key={id}`, so another
  * orchestrator opens fresh, with no frame of the last one's tab or ledger.
  */
@@ -97,6 +102,9 @@ export default function OrchestratorView({
   const [untrusted, setUntrusted] = useState<UntrustedProject[]>([]);
   const [trustOpen, setTrustOpen] = useState(false);
   const [trusting, setTrusting] = useState(false);
+  // An ignore or stop-ignoring call in flight, and the list read after it.
+  // The panel is busy meanwhile, so Trust cannot send a stale choice.
+  const [ignoring, setIgnoring] = useState(false);
   const [trustFailures, setTrustFailures] = useState<TrustFailure[]>([]);
 
   const refreshTrust = useCallback(async () => {
@@ -212,11 +220,26 @@ export default function OrchestratorView({
       setTrustFailures(failed);
       const left = await untrustedProjects(id);
       setUntrusted(left);
-      if (failed.length === 0 && left.length === 0) setTrustOpen(false);
+      // Ignored folders still wait, but the user has chosen not to be asked.
+      if (failed.length === 0 && left.every((p) => p.ignored)) setTrustOpen(false);
     } catch (e: unknown) {
       setError(`Could not trust the project folders: ${plainText(String(e))}`);
     } finally {
       setTrusting(false);
+    }
+  };
+
+  // Ignore, or stop ignoring, the folders of `keys`, then read the list again.
+  const ignoreChosen = async (keys: string[], ignored: boolean) => {
+    setIgnoring(true);
+    setError(null);
+    try {
+      await ignoreScopeProjects(id, keys, ignored);
+      setUntrusted(await untrustedProjects(id));
+    } catch (e: unknown) {
+      setError(`Could not change the ignored project folders: ${plainText(String(e))}`);
+    } finally {
+      setIgnoring(false);
     }
   };
 
@@ -254,6 +277,10 @@ export default function OrchestratorView({
     );
   }
 
+  // Untrusted folders the user has not ignored: the ones the warning counts.
+  const active = untrusted.filter((p) => !p.ignored);
+  const ignoredCount = untrusted.length - active.length;
+
   const waiting = (
     <WaitingOnYou
       approvals={ledger?.approvals ?? []}
@@ -266,7 +293,7 @@ export default function OrchestratorView({
       onApprove={(key) => act(() => approveItem(id, key))}
       onDismiss={(key) => act(() => dismissApproval(id, key))}
       onOpenSession={(sessionId) => void open(sessionId)}
-      untrusted={untrusted.length}
+      untrusted={active.length}
       onReviewTrust={() => void openTrust()}
     />
   );
@@ -281,6 +308,15 @@ export default function OrchestratorView({
             {orchestrator.scopeName} · {orchestrator.paused ? pausedText(orchestrator.pausedAt) : orchestratorSummaryLine(orchestrator)}
           </p>
         </div>
+        {ignoredCount > 0 && !trustOpen && (
+          <button
+            type="button"
+            onClick={() => void openTrust()}
+            className="shrink-0 text-[12px] text-text-muted hover:text-text-base hover:underline"
+          >
+            {ignoredFoldersText(ignoredCount)}
+          </button>
+        )}
         {/* Hidden while paused or pausing: Resume comes first. Disabled while a run is live. */}
         {!orchestrator.paused && switching === null && (
           <HeaderButton
@@ -344,17 +380,18 @@ export default function OrchestratorView({
         <div className="px-5 py-3 border-b border-border-strong/40">
           <ScopeTrustPanel
             projects={untrusted}
-            busy={trusting}
+            busy={trusting || ignoring}
             failures={trustFailures}
             onTrust={(chosen) => void trustChosen(chosen)}
+            onIgnore={(keys, ignored) => void ignoreChosen(keys, ignored)}
             onClose={() => setTrustOpen(false)}
           />
         </div>
       ) : (
-        untrusted.length > 0 && (
+        active.length > 0 && (
           <div className="flex items-center gap-2 px-5 py-2 text-[12px] text-text-base border-b border-border-strong/40 bg-warning/5">
             <ShieldAlert size={14} className="shrink-0 text-warning" aria-hidden="true" />
-            <span className="flex-1 min-w-0">{untrustedNotice(untrusted.length)}</span>
+            <span className="flex-1 min-w-0">{untrustedNotice(active.length)}</span>
             <button type="button" onClick={() => void openTrust()} className="shrink-0 text-[12px] text-brand hover:underline">
               Review and trust
             </button>
