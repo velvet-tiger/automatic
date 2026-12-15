@@ -349,7 +349,11 @@ impl Running {
                 }
             });
             match step.await {
-                Ok(Ok(outcome)) => running.toolbox.deliver(outcome).await,
+                Ok(Ok(outcome)) => {
+                    // A held message waits in Needs you, which is all
+                    // this step does with the result.
+                    running.toolbox.deliver(outcome).await;
+                }
                 Ok(Err(e)) => eprintln!("[automatic] could not move the work of session {} on: {}", session_id, e),
                 Err(e) => eprintln!("[automatic] the work step for session {} stopped: {}", session_id, e),
             }

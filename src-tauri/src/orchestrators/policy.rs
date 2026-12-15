@@ -256,12 +256,41 @@ pub fn check_answer(policy: &Policy, target: Target) -> Result<(), Refusal> {
     check_target_mode(target)
 }
 
+/// Who wrote a message to a worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageOrigin {
+    /// The orchestrator's run, such as through `orch_send`, or a resume
+    /// it asked for.
+    Run,
+    /// The engine, for a step that needs no judgement: a merge conflict
+    /// sent back to its author, or a review's requested changes. The run
+    /// chose none of the words.
+    Engine,
+}
+
 /// Whether the orchestrator may send a message to `target`. Messages go
 /// only to sessions it started, whatever `act_on_user_sessions` says.
 pub fn check_send(policy: &Policy, target: Target) -> Result<(), Refusal> {
     if !policy.send_message.allow {
         return Err(Refusal::new("send_message.allow", "This orchestrator may not send messages."));
     }
+    check_send_target(target)
+}
+
+/// [`check_send`] for a message from `origin`. A message the engine wrote
+/// skips only `send_message.allow`: that rule governs what the run says,
+/// and the engine's fixed text is not the run's. Every rule about the
+/// target still applies.
+pub fn check_send_from(policy: &Policy, target: Target, origin: MessageOrigin) -> Result<(), Refusal> {
+    match origin {
+        MessageOrigin::Run => check_send(policy, target),
+        MessageOrigin::Engine => check_send_target(target),
+    }
+}
+
+/// The send rules about the target: only a session the sender started,
+/// and never one in Allow all.
+fn check_send_target(target: Target) -> Result<(), Refusal> {
     if !target.started_by_me {
         return Err(Refusal::new(
             "act_on_user_sessions",
@@ -474,6 +503,18 @@ mod tests {
         let refusal = check_message(&policy, TO, running, 20).unwrap_err();
         assert_eq!(refusal.rule, "limits.max_messages_per_hour");
         assert!(refusal.tool_text().contains("orch_escalate"));
+    }
+
+    #[test]
+    fn engine_messages_skip_only_the_send_rule() {
+        let policy = preset(Preset::Triage);
+        assert!(!policy.send_message.allow);
+        assert_eq!(check_send_from(&policy, MINE, MessageOrigin::Run).unwrap_err().rule, "send_message.allow");
+        assert!(check_send_from(&policy, MINE, MessageOrigin::Engine).is_ok());
+        let users = check_send_from(&policy, USERS, MessageOrigin::Engine).unwrap_err();
+        assert_eq!(users.rule, "act_on_user_sessions");
+        let bypass = Target { started_by_me: true, mode: PermissionMode::AllowAll };
+        assert_eq!(check_send_from(&policy, bypass, MessageOrigin::Engine).unwrap_err().rule, "session.permission_mode");
     }
 
     #[test]

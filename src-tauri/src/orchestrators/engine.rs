@@ -27,7 +27,7 @@ use crate::agent_sessions::events::TurnStop;
 use super::checks::{run_check, CheckRun, CHECK_LIMIT};
 use super::control::{SessionControl, WorkPlace, WorkerInfo};
 use super::ledger::{Decision, LedgerStore, PendingAction, Stage, Stall};
-use super::policy::{self, MergeFacts, Owner, Refusal};
+use super::policy::{self, MergeFacts, MessageOrigin, Owner, Refusal};
 use super::record::{Orchestrator, OrchestratorStore};
 use super::repo::{Rebased, Repo};
 use super::untrusted::fence;
@@ -60,8 +60,9 @@ pub struct StageMove {
     pub stage: Stage,
 }
 
-/// A message the engine wants sent to a worker, as the orchestrator that
-/// started it. The sender's own policy decides whether it goes.
+/// A message to send to a worker, as the orchestrator that started it.
+/// The sender's own policy decides whether it goes, as
+/// [`policy::check_send_from`] reads it for `origin`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
     pub session_id: String,
@@ -70,6 +71,9 @@ pub struct Message {
     pub orchestrator_id: String,
     /// Its name, for the "Sent by" notice.
     pub from: String,
+    /// Who wrote it. Only [`MessageOrigin::Engine`] skips the sender's
+    /// `send_message.allow`, so set it only for text the engine composed.
+    pub origin: MessageOrigin,
 }
 
 /// What a check run that started came to.
@@ -86,6 +90,11 @@ pub enum Checked {
 pub enum Refused {
     /// A policy rule refused. The tool logs it and puts it in Needs you.
     Policy(Refusal),
+    /// The work conflicts with `target`, so `merge.when.conflicts`
+    /// refused. The step's outcome holds the message that sends the
+    /// conflict back to the author, unless the orchestrator that started
+    /// the author no longer exists. The tool says whether it went.
+    Conflict { refusal: Refusal, target: String },
     /// Anything else, such as a dirty main checkout.
     Other(String),
 }
@@ -249,10 +258,12 @@ impl Engine {
         }
     }
 
-    /// A message to `worker`, as its own orchestrator.
+    /// A message the engine composed for `worker`, as its own
+    /// orchestrator, marked [`MessageOrigin::Engine`]. `None` when that
+    /// orchestrator no longer exists. Pure: nothing is sent here.
     fn message_to(&self, worker: &WorkerInfo, text: String) -> Option<Message> {
         let author = self.author_of(worker)?;
-        Some(Message { session_id: worker.id.clone(), text, orchestrator_id: author.id, from: author.name })
+        Some(Message { session_id: worker.id.clone(), text, orchestrator_id: author.id, from: author.name, origin: MessageOrigin::Engine })
     }
 
     /// Work out worker `session_id`'s stage and record it: in its work state
@@ -610,8 +621,9 @@ impl Engine {
 
     /// Merge `worker`'s branch into its target in the main checkout, for
     /// orchestrator `caller`, if the policies and the engine's own checks
-    /// allow. "Already merged" is a success. A conflict is recorded and
-    /// sent back to the author.
+    /// allow. "Already merged" is a success. A conflict is recorded on the
+    /// work, refused as [`Refused::Conflict`], and its message to the
+    /// author is in the returned outcome, for the caller to deliver.
     pub fn merge(&self, caller: &Orchestrator, worker: &WorkerInfo) -> (Result<String, Refused>, Outcome) {
         let mut outcome = Outcome::default();
         // The repository's lock is taken before anything is read, so the
@@ -682,6 +694,7 @@ impl Engine {
             if refusal.rule == "merge.when.conflicts" {
                 let files = plan.facts.conflicts.clone();
                 self.send_back_conflict(worker, &plan.head, &plan.target, files, outcome).map_err(other)?;
+                return Err(Refused::Conflict { refusal, target: plan.target });
             }
             return Err(Refused::Policy(refusal));
         }
@@ -710,6 +723,9 @@ impl Engine {
         Ok(format!("Merged {} into {}.", plan.branch, plan.target))
     }
 
+    /// Record that `worker`'s work at `head` conflicts with `target` in
+    /// `files` (empty when a rebase found it), add the engine's message
+    /// asking the author to rebase to `outcome`, and refresh its stage.
     fn send_back_conflict(&self, worker: &WorkerInfo, head: &str, target: &str, files: Vec<String>, outcome: &mut Outcome) -> Result<(), String> {
         let text = format!(
             "Your branch conflicts with {}{}. Rebase it on {} and resolve the conflicts, then commit.",

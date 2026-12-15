@@ -72,6 +72,7 @@ fn a_verdict_counts_only_from_the_reviewer_started_for_that_head() {
     assert_eq!(outcome.messages[0].session_id, AUTHOR);
     assert_eq!(outcome.messages[0].orchestrator_id, ORCH, "sent as the author's own orchestrator");
     assert!(outcome.messages[0].text.contains("Add a test."));
+    assert_eq!(outcome.messages[0].origin, MessageOrigin::Engine, "the engine wrote it");
     assert!(engine.work.read(AUTHOR).unwrap().pending_review.is_none(), "one verdict per review");
 
     // A second verdict from the same reviewer, with no review pending, is ignored.
@@ -421,12 +422,69 @@ fn a_conflict_is_refused_recorded_and_sent_back_to_the_author() {
     commit(&main, "b.txt", "main\n");
     let o = f.records.load(ORCH).unwrap();
     let (result, outcome) = engine.merge(&o, &the_worker(&f, AUTHOR));
-    assert!(matches!(result, Err(Refused::Policy(r)) if r.rule == "merge.when.conflicts"));
+    assert!(matches!(result, Err(Refused::Conflict { refusal, target }) if refusal.rule == "merge.when.conflicts" && target == "main"));
     assert_eq!(outcome.messages[0].session_id, AUTHOR);
+    assert_eq!(outcome.messages[0].origin, MessageOrigin::Engine, "the engine wrote it");
     assert!(outcome.messages[0].text.contains("b.txt"), "{}", outcome.messages[0].text);
     assert_eq!(outcome.moves.last().unwrap().stage, Stage::Waiting, "back with the author");
     assert!(engine.work.read(AUTHOR).unwrap().conflict.is_some());
     assert_eq!(git(&wt, &["status", "--porcelain"]), "", "nothing was resolved for the author");
+}
+
+/// [`queue_with_repo`] with a conflict on the target, for an orchestrator
+/// that may not send messages.
+fn conflict_with_send_off() -> Option<(Fixture, tempfile::TempDir)> {
+    if git_missing() {
+        return None;
+    }
+    let (f, _engine, tmp, main, _wt) = queue_with_repo();
+    commit(&main, "b.txt", "main\n");
+    f.records.update(ORCH, |o| o.policy.send_message.allow = false).unwrap();
+    Some((f, tmp))
+}
+
+fn merge_params() -> crate::orchestrators::tools::MergeParams {
+    crate::orchestrators::tools::MergeParams { session_id: AUTHOR.into(), reason: "r".into() }
+}
+
+#[tokio::test]
+async fn orch_merge_sends_a_conflict_back_with_send_messages_off_and_says_so() {
+    let Some((f, _tmp)) = conflict_with_send_off() else { return };
+    let text = f.toolbox.merge(&f.grant, merge_params()).await.unwrap_err();
+    assert!(text.contains("sent back to the author, which was asked to rebase on main"), "{}", text);
+    let sent = f.control.sent.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, AUTHOR);
+    assert!(sent[0].1.contains("Rebase it on main"), "{}", sent[0].1);
+    let ledger = f.ledgers.read(ORCH).unwrap();
+    assert!(ledger.approvals.is_empty(), "nothing waits on the user: {:?}", ledger.approvals);
+    let logged = ledger.decisions.iter().find(|d| d.tool == "orch_merge").expect("the refusal is logged");
+    assert!(logged.outcome.contains("merge.when.conflicts") && logged.outcome.contains("Sent back"), "{}", logged.outcome);
+}
+
+#[tokio::test]
+async fn orch_merge_says_why_a_conflict_was_held_and_lists_it_once() {
+    let Some((f, _tmp)) = conflict_with_send_off() else { return };
+    *f.control.viewing.lock().unwrap() = Some(AUTHOR.into());
+    let text = f.toolbox.merge(&f.grant, merge_params()).await.unwrap_err();
+    assert!(text.contains("not sent back to the author. Why: the user has the session open."), "{}", text);
+    assert!(f.control.sent.lock().unwrap().is_empty());
+    let keys: Vec<String> = f.ledgers.read(ORCH).unwrap().approvals.into_iter().map(|a| a.key).collect();
+    assert_eq!(keys, vec![format!("message: {}", AUTHOR)], "one item, not a second policy item");
+}
+
+#[tokio::test]
+async fn review_findings_reach_the_author_with_send_messages_off() {
+    let (f, engine) = review_fixture();
+    f.records.update(ORCH, |o| o.policy.send_message.allow = false).unwrap();
+    f.control.transcripts.lock().unwrap().insert(REVIEWER.into(), reply("Add a test.\nVERDICT: changes_requested"));
+    let outcome = engine.after_turn(REVIEWER, TurnStop::Completed).unwrap();
+    let deliveries = f.toolbox.deliver(outcome).await;
+    assert_eq!(deliveries.len(), 1);
+    assert_eq!(deliveries[0].result, crate::orchestrators::tools::Delivered::Sent);
+    let sent = f.control.sent.lock().unwrap().clone();
+    assert_eq!(sent[0].0, AUTHOR);
+    assert!(sent[0].1.contains("Add a test."), "{}", sent[0].1);
 }
 
 #[test]
