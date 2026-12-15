@@ -375,7 +375,9 @@ describe("NewOrchestrator", () => {
       </AgentSessionsProvider>,
     );
     const chosen = await screen.findByRole("list", { name: "Projects and groups it works in" });
-    expect(chosen.textContent).toContain("App");
+    // The chips show once the saved scope is read; a project's name follows
+    // when the project list loads.
+    await waitFor(() => expect(chosen.textContent).toContain("App"));
     expect(chosen.textContent).toContain("Team");
 
     const save = screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;

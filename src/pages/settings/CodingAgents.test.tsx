@@ -56,6 +56,13 @@ function calls(command: string): InvokeArgs[] {
 
 const detail = (label: string) => screen.getByRole("region", { name: label });
 
+/**
+ * Let every promise the last event started finish, and render the result.
+ * The mocked commands answer at once, so one macrotask is enough; waiting
+ * for it does not depend on how fast the machine is, as a timed wait does.
+ */
+const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+
 describe("Settings > Coding agents", () => {
   beforeEach(() => {
     resetInvokeMock();
@@ -171,7 +178,8 @@ describe("Settings > Coding agents", () => {
     fireEvent.change(input, { target: { value: "/opt/tools/claude" } });
     fireEvent.blur(input);
     fireEvent.click(screen.getByRole("switch", { name: "Offer Claude Code for new sessions" }));
-    await waitFor(() => expect(calls("agent_session_set_cli_enabled")).toEqual([{ agent: "claude", enabled: false }]));
+    await settle();
+    expect(calls("agent_session_set_cli_enabled")).toEqual([{ agent: "claude", enabled: false }]);
     expect(calls("agent_session_set_cli_location")).toEqual([{ agent: "claude", path: "/opt/tools/claude" }]);
   });
 
@@ -181,7 +189,8 @@ describe("Settings > Coding agents", () => {
     render(<SettingsCodingAgents />);
     const pane = await screen.findByRole("region", { name: "Claude Code" });
     fireEvent.click(within(pane).getByRole("button", { name: "Sign out" }));
-    expect(await within(pane).findByText(/Could not run "Sign out": The terminal is busy./)).toBeTruthy();
+    await settle();
+    expect(within(pane).getByText(/Could not run "Sign out": The terminal is busy./)).toBeTruthy();
   });
 
   it("saves a location on Enter and checks again", async () => {
@@ -191,10 +200,9 @@ describe("Settings > Coding agents", () => {
     expect(input.placeholder).toBe(CLAUDE);
     fireEvent.change(input, { target: { value: "  /opt/tools/claude  " } });
     fireEvent.keyDown(input, { key: "Enter" });
-    await waitFor(() =>
-      expect(calls("agent_session_set_cli_location")).toEqual([{ agent: "claude", path: "/opt/tools/claude" }]),
-    );
-    await waitFor(() => expect(calls("agent_session_list_agents")).toHaveLength(2));
+    await settle();
+    expect(calls("agent_session_set_cli_location")).toEqual([{ agent: "claude", path: "/opt/tools/claude" }]);
+    expect(calls("agent_session_list_agents")).toHaveLength(2);
   });
 
   it("shows the backend's reason when a location is refused", async () => {
@@ -206,7 +214,8 @@ describe("Settings > Coding agents", () => {
     const input = await screen.findByLabelText("Location");
     fireEvent.change(input, { target: { value: "/opt/tools/claude" } });
     fireEvent.blur(input);
-    expect(await screen.findByText("'/opt/tools/claude' is not executable.")).toBeTruthy();
+    await settle();
+    expect(screen.getByText("'/opt/tools/claude' is not executable.")).toBeTruthy();
     expect(input).toHaveAttribute("aria-invalid", "true");
   });
 
@@ -216,7 +225,8 @@ describe("Settings > Coding agents", () => {
     const input = await screen.findByLabelText("Location");
     fireEvent.change(input, { target: { value: "" } });
     fireEvent.blur(input);
-    await waitFor(() => expect(calls("agent_session_set_cli_location")).toEqual([{ agent: "claude", path: null }]));
+    await settle();
+    expect(calls("agent_session_set_cli_location")).toEqual([{ agent: "claude", path: null }]);
   });
 
   it("turns an agent off for new sessions, sending only the switch", async () => {
@@ -225,9 +235,10 @@ describe("Settings > Coding agents", () => {
     const toggle = await screen.findByRole("switch", { name: "Offer Codex for new sessions" });
     expect(toggle).toHaveAttribute("aria-checked", "true");
     fireEvent.click(toggle);
-    await waitFor(() => expect(calls("agent_session_set_cli_enabled")).toEqual([{ agent: "codex", enabled: false }]));
+    await settle();
+    expect(calls("agent_session_set_cli_enabled")).toEqual([{ agent: "codex", enabled: false }]);
     expect(calls("agent_session_set_cli_location")).toEqual([]);
-    await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "false"));
+    expect(toggle).toHaveAttribute("aria-checked", "false");
     expect(screen.getByText("Off. Hidden from new sessions.")).toBeTruthy();
   });
 
