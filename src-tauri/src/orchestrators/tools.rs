@@ -307,6 +307,7 @@ pub async fn deliver(
             }
         };
         let Some(reason) = failed else {
+            clear_held_copy(ledgers, on_change, &message.orchestrator_id, &message.session_id, &message.text);
             deliveries.push(Delivery {
                 session_id: message.session_id,
                 origin: message.origin,
@@ -336,6 +337,30 @@ pub async fn deliver(
         stage_sink(moved);
     }
     deliveries
+}
+
+/// Remove the "message was not sent" item for `session_id` from orchestrator
+/// `orchestrator_id`'s Needs you list, once `text` has arrived. Only an item
+/// holding this same text goes: a different held message for the session
+/// still waits for the user. A failed ledger write is logged, so the item
+/// may stay; the message itself has already arrived.
+fn clear_held_copy(ledgers: &LedgerStore, on_change: &(dyn Fn(&str) + Send + Sync), orchestrator_id: &str, session_id: &str, text: &str) {
+    let key = format!("message: {}", session_id);
+    let holds_copy = |l: &super::ledger::Ledger| l.approvals.iter().any(|a| a.key == key && a.detail.as_deref() == Some(text));
+    match ledgers.read(orchestrator_id) {
+        Ok(ledger) if holds_copy(&ledger) => {}
+        Ok(_) => return,
+        Err(e) => {
+            eprintln!("[automatic] could not read the ledger to clear a delivered message: {}", e);
+            return;
+        }
+    }
+    let cleared = ledgers.update(orchestrator_id, |l| Ok(holds_copy(l) && l.resolve_approval(&key)));
+    match cleared {
+        Ok(true) => on_change(orchestrator_id),
+        Ok(false) => {}
+        Err(e) => eprintln!("[automatic] could not clear a delivered message from Needs you: {}", e),
+    }
 }
 
 fn acted(name: &str, action: OrchestratorAction, request_id: Option<String>) -> SessionEvent {

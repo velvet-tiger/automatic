@@ -508,12 +508,15 @@ async fn a_held_conflict_is_tried_again_and_sent_once() {
     assert!(held.contains("held, not sent back to the author. Why: the user has the session open."), "{}", held);
     assert!(f.control.sent.lock().unwrap().is_empty());
     assert!(!engine(&f).work.read(AUTHOR).unwrap().conflict.unwrap().sent, "a held message is not marked sent");
+    let held_key = format!("message: {}", AUTHOR);
+    assert!(f.ledgers.read(ORCH).unwrap().approvals.iter().any(|a| a.key == held_key), "the held message waits in Needs you");
 
     *f.control.viewing.lock().unwrap() = None;
     let retried = f.toolbox.merge(&f.grant, merge_params()).await.unwrap_err();
     assert!(retried.contains("sent back to the author, which was asked to rebase on main"), "{}", retried);
     assert_eq!(f.control.sent.lock().unwrap().len(), 1);
     assert!(engine(&f).work.read(AUTHOR).unwrap().conflict.unwrap().sent);
+    assert!(!f.ledgers.read(ORCH).unwrap().approvals.iter().any(|a| a.key == held_key), "the delivered message leaves Needs you");
 
     let again = f.toolbox.merge(&f.grant, merge_params()).await.unwrap_err();
     assert!(again.contains("already sent back to the author at this head"), "{}", again);
