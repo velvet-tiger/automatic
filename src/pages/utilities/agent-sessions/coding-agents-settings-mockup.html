@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Settings > Coding agents — Design Mockup</title>
+  <!--
+    Static design mockup for a Settings page that shows each agent CLI that
+    sessions run: version, signed-in account, and fixes for each problem.
+    Not loaded by the app. Open the file in a browser.
+
+    The banner toggles switch the scenario (which states each agent is in)
+    and whether the multiple-accounts preview is shown. Click an agent in the
+    list to open it. Action buttons show the terminal tab they would open.
+
+    Named "Coding agents" because Settings > Providers already exists and
+    sets default sync providers for new projects.
+  -->
+  <style>
+    :root {
+      --brand: #6366f1;
+      --brand-hover: #5558e6;
+      --bg-base: #232328;
+      --bg-sidebar: #18181b;
+      --bg-input: #2e2e34;
+      --surface-hover: #3a3a42;
+      --border: rgba(63,63,70,.55);
+      --text: #fafafa;
+      --muted: #a1a1aa;
+      --warning: #f59e0b;
+      --success: #22c55e;
+      --danger: #ef4444;
+      --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; background: #0c0c0e; color: var(--text); font-family: var(--font); }
+    body { display: flex; flex-direction: column; padding: 24px; gap: 16px; }
+    button, input { font-family: inherit; }
+
+    .banner {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+      padding: 12px 16px; border-radius: 10px; background: #151518; border: 1px solid #2a2a30;
+    }
+    .banner h1 { margin: 0; font-size: 14px; font-weight: 600; }
+    .banner p { margin: 4px 0 0; font-size: 12px; color: var(--muted); max-width: 760px; }
+    .controls { display: flex; gap: 10px; flex-wrap: wrap; }
+    .toggle { display: inline-flex; padding: 3px; border-radius: 8px; background: var(--bg-input); border: 1px solid var(--border); }
+    .toggle button { border: 0; background: transparent; color: var(--muted); font-size: 12px; padding: 6px 12px; border-radius: 6px; cursor: pointer; }
+    .toggle button.active { background: var(--bg-sidebar); color: var(--text); }
+
+    /* ── Settings shell ── */
+    .shell {
+      min-height: 680px; display: grid; grid-template-columns: 200px 1fr;
+      border-radius: 12px; overflow: hidden; border: 1px solid var(--border); background: var(--bg-base);
+    }
+    .nav { background: var(--bg-sidebar); border-right: 1px solid var(--border); padding: 12px 8px; font-size: 13px; }
+    .nav .item { padding: 7px 10px; border-radius: 6px; color: var(--muted); }
+    .nav .item small { display: block; font-size: 11px; color: #71717a; margin-top: 1px; }
+    .nav .item.on { background: var(--bg-input); color: var(--text); }
+    .nav .item.new::after { content: "new"; margin-left: 6px; font-size: 9px; text-transform: uppercase; letter-spacing: .06em;
+      padding: 1px 5px; border-radius: 4px; background: rgba(99,102,241,.18); color: #c7c8fb; }
+
+    .page { padding: 24px 28px; min-width: 0; }
+    .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+    .page h2 { margin: 0 0 4px; font-size: 18px; font-weight: 500; }
+    .page .lede { margin: 0; font-size: 13px; color: var(--muted); max-width: 560px; line-height: 1.5; }
+    .head-actions { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); white-space: nowrap; }
+
+    /* ── List + detail card ── */
+    .card { display: grid; grid-template-columns: 300px 1fr; border: 1px solid var(--border); border-radius: 10px;
+      background: var(--bg-input); overflow: hidden; min-height: 520px; }
+    .list { border-right: 1px solid var(--border); display: flex; flex-direction: column; }
+    .row { display: flex; gap: 10px; padding: 12px 14px; border-bottom: 1px solid rgba(63,63,70,.35); cursor: pointer; }
+    .row:hover { background: var(--surface-hover); }
+    .row.on { background: var(--bg-sidebar); }
+    .row.off { opacity: .5; }
+    .row.child { padding-left: 34px; }
+    .logo { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; font-size: 12px; font-weight: 700; flex-shrink: 0; }
+    .logo.claude { background: rgba(217,119,87,.2); color: #e8977a; }
+    .logo.codex { background: rgba(250,250,250,.12); color: #e4e4e7; }
+    .row .body { flex: 1; min-width: 0; }
+    .row .name { font-size: 13px; font-weight: 500; display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
+    .row .ver { font-family: var(--mono); font-size: 11px; color: var(--muted); font-weight: 400; }
+    .row .sub { font-size: 12px; color: var(--muted); margin-top: 3px; display: flex; gap: 6px; align-items: center; }
+    .row .sub span.t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .add { padding: 12px 14px; font-size: 12px; color: var(--muted); cursor: default; }
+    .add.disabled { opacity: .45; }
+
+    .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+    .dot.ready { background: var(--success); }
+    .dot.warn { background: var(--warning); }
+    .dot.bad { background: var(--danger); }
+    .dot.idle { background: #52525b; }
+
+    .sw { width: 30px; height: 17px; border-radius: 9px; background: #52525b; position: relative; flex-shrink: 0; margin-top: 2px; cursor: pointer; }
+    .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: #fff; transition: left .12s; }
+    .sw.on { background: var(--brand); }
+    .sw.on::after { left: 15px; }
+
+    .detail { padding: 18px 22px; min-width: 0; }
+    .d-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+    .d-head h3 { margin: 0; font-size: 16px; font-weight: 500; }
+    .d-head .ver { margin-left: auto; font-family: var(--mono); font-size: 12px; color: var(--muted); }
+
+    .section-label { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 18px 0 8px; }
+    .box { border: 1px solid var(--border); border-radius: 8px; background: var(--bg-base); }
+    .field { display: grid; grid-template-columns: 1fr 260px; gap: 16px; padding: 12px 14px; border-bottom: 1px solid rgba(63,63,70,.35); align-items: center; }
+    .field:last-child { border-bottom: 0; }
+    .field .label { font-size: 13px; }
+    .field .help { font-size: 12px; color: var(--muted); margin-top: 3px; line-height: 1.45; }
+    .input { width: 100%; padding: 7px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-input);
+      color: var(--text); font-size: 12px; font-family: var(--mono); }
+    .input::placeholder { color: #71717a; }
+
+    .status { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+    .status .line { display: flex; gap: 8px; align-items: center; font-size: 13px; }
+    .status .kv { display: grid; grid-template-columns: 110px 1fr; gap: 4px 12px; font-size: 12px; }
+    .status .kv dt { color: var(--muted); }
+    .status .kv dd { margin: 0; }
+    .notice { font-size: 12px; line-height: 1.5; padding: 10px 12px; border-radius: 6px; }
+    .notice.warn { background: rgba(245,158,11,.1); border: 1px solid rgba(245,158,11,.3); color: #fcd34d; }
+    .notice.bad { background: rgba(239,68,68,.1); border: 1px solid rgba(239,68,68,.3); color: #fca5a5; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .btn { font-size: 12px; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-input); color: var(--text); cursor: pointer; }
+    .btn:hover { background: var(--surface-hover); }
+    .btn.primary { background: var(--brand); border-color: var(--brand); }
+    .btn.primary:hover { background: var(--brand-hover); }
+    .btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+    .pill { font-size: 10px; padding: 1px 6px; border-radius: 4px; }
+    .pill.ok { background: rgba(34,197,94,.15); color: var(--success); }
+    .pill.warn { background: rgba(245,158,11,.15); color: var(--warning); }
+    .pill.brand { background: rgba(99,102,241,.18); color: #c7c8fb; }
+
+    .term { margin-top: 10px; border: 1px solid var(--border); border-radius: 8px; background: #0f0f12; font-family: var(--mono);
+      font-size: 11px; color: #d4d4d8; display: none; }
+    .term.show { display: block; }
+    .term .tab { padding: 6px 10px; border-bottom: 1px solid var(--border); color: var(--muted); font-family: var(--font); font-size: 11px; }
+    .term pre { margin: 0; padding: 10px; white-space: pre-wrap; }
+
+    .note { font-size: 12px; color: var(--muted); line-height: 1.5; margin-top: 8px; }
+    .note code, .help code { font-family: var(--mono); font-size: 11px; background: var(--bg-input); padding: 1px 4px; border-radius: 3px; }
+  </style>
+</head>
+<body>
+  <div class="banner">
+    <div>
+      <h1>Settings › Coding agents (mockup)</h1>
+      <p>One place to see whether each agent CLI can run sessions, which account it uses, and the fix for each problem.
+        Fixes run in a terminal tab, so the CLI's own sign-in and update flow stays in charge. "Accounts preview" shows the later multiple-accounts option.</p>
+    </div>
+    <div class="controls">
+      <div class="toggle" id="scenario">
+        <button data-s="healthy" class="active">All ready</button>
+        <button data-s="problems">Problems</button>
+        <button data-s="fresh">Fresh install</button>
+      </div>
+      <div class="toggle" id="accounts">
+        <button data-a="off" class="active">One account</button>
+        <button data-a="on">Accounts preview</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="shell">
+    <nav class="nav">
+      <div class="item">Sync<small>Sync mode &amp; defaults</small></div>
+      <div class="item">Providers<small>Default providers</small></div>
+      <div class="item">Agents<small>API keys for in-app AI</small></div>
+      <div class="item">Appearance<small>Theme &amp; colour scheme</small></div>
+      <div class="item">Workspace<small>Agent sessions (beta)</small></div>
+      <div class="item on new">Coding agents<small>Sign-in, version &amp; path</small></div>
+      <div class="item">Plugins<small>Enable &amp; disable features</small></div>
+    </nav>
+
+    <main class="page">
+      <div class="page-head">
+        <div>
+          <h2>Coding agents</h2>
+          <p class="lede">The CLIs that agent sessions run. Sessions use the account each CLI is signed in to, so they bill your Claude or ChatGPT plan.</p>
+        </div>
+        <div class="head-actions">
+          <button class="btn ghost" id="update-all">Update all</button>
+          <span id="checked">↻ Checked just now</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="list" id="list"></div>
+        <div class="detail" id="detail"></div>
+      </div>
+    </main>
+  </div>
+
+<script>
+  // Sample data only. Emails and paths are placeholders.
+  const SCENARIOS = {
+    healthy: {
+      claude: { state: "ready", version: "2.1.332", latest: "2.1.340", email: "you@example.com", org: "Example Org", plan: "Max (20x)", expires: "5 Jan 2027", path: "/Users/you/.local/bin/claude" },
+      codex:  { state: "ready", version: "0.172.0", latest: "0.172.0", email: "you@example.com", plan: "ChatGPT Plus", path: "/opt/homebrew/bin/codex" },
+    },
+    problems: {
+      claude: { state: "apiKey", version: "2.1.332", latest: "2.1.332", email: "you@example.com", org: "Example Org", plan: "Console (API billing)", path: "/Users/you/.local/bin/claude" },
+      codex:  { state: "tooOld", version: "0.160.2", latest: "0.172.0", path: "/usr/local/bin/codex" },
+    },
+    fresh: {
+      claude: { state: "signedOut", version: "2.1.340", latest: "2.1.340", path: "/Users/you/.local/bin/claude" },
+      codex:  { state: "notInstalled" },
+    },
+  };
+
+  const AGENTS = {
+    claude: { label: "Claude Code", logo: "✳", cls: "claude", home: "~/.claude", homeVar: "CLAUDE_CONFIG_DIR",
+      signIn: "claude auth login", signOut: "claude auth logout", update: "claude update", install: "curl -fsSL https://claude.ai/install.sh | bash" },
+    codex: { label: "Codex", logo: "◎", cls: "codex", home: "~/.codex", homeVar: "CODEX_HOME",
+      signIn: "codex login", signOut: "codex logout", update: "codex update", install: "npm install -g @openai/codex" },
+  };
+
+  const MIN = { claude: "2.1.332", codex: "0.172.0" };
+
+  let scenario = "healthy";
+  let accounts = false;
+  let selected = "claude";
+  const enabled = { claude: true, codex: true, "claude-work": true };
+
+  function rows() {
+    const r = [{ id: "claude", kind: "claude", name: "Claude Code" }];
+    if (accounts) r.push({ id: "claude-work", kind: "claude", name: "Claude Code · Work", child: true });
+    r.push({ id: "codex", kind: "codex", name: "Codex" });
+    return r;
+  }
+
+  function info(row) {
+    const base = SCENARIOS[scenario][row.kind];
+    if (row.id === "claude-work") {
+      return { ...base, state: base.state === "notInstalled" ? "notInstalled" : "ready", email: "you@work.example", org: "Work Team", plan: "Team", expires: "12 Feb 2027" };
+    }
+    return base;
+  }
+
+  function summary(i) {
+    switch (i.state) {
+      case "ready": return { dot: "ready", text: `${i.email} · ${i.plan}` };
+      case "apiKey": return { dot: "warn", text: "API key · bills your API account" };
+      case "signedOut": return { dot: "bad", text: "Not signed in" };
+      case "tooOld": return { dot: "warn", text: "Too old for sessions" };
+      case "notInstalled": return { dot: "bad", text: "Not installed" };
+    }
+  }
+
+  function renderList() {
+    const list = document.getElementById("list");
+    list.innerHTML = "";
+    for (const row of rows()) {
+      const i = info(row);
+      const s = summary(i);
+      const a = AGENTS[row.kind];
+      const update = i.version && i.latest && i.version !== i.latest ? `<span class="pill brand" title="Update available">↑ ${i.latest}</span>` : "";
+      const el = document.createElement("div");
+      el.className = "row" + (row.id === selected ? " on" : "") + (enabled[row.id] ? "" : " off") + (row.child ? " child" : "");
+      el.innerHTML = `
+        <div class="logo ${a.cls}">${a.logo}</div>
+        <div class="body">
+          <div class="name">${row.name} ${i.version ? `<span class="ver">v${i.version}</span>` : ""} ${update}</div>
+          <div class="sub"><span class="dot ${enabled[row.id] ? s.dot : "idle"}"></span><span class="t">${enabled[row.id] ? s.text : "Off · hidden from new sessions"}</span></div>
+        </div>
+        <div class="sw ${enabled[row.id] ? "on" : ""}" data-toggle="${row.id}" title="Offer this agent for new sessions"></div>`;
+      el.addEventListener("click", (e) => {
+        if (e.target.dataset.toggle) { enabled[row.id] = !enabled[row.id]; render(); return; }
+        selected = row.id; render();
+      });
+      list.appendChild(el);
+    }
+    const add = document.createElement("div");
+    add.className = "add" + (accounts ? "" : " disabled");
+    add.textContent = accounts ? "+ Add account" : "+ Add account (later)";
+    list.appendChild(add);
+  }
+
+  function statusBlock(row, i, a) {
+    const cmd = (label, command, primary) =>
+      `<button class="btn ${primary ? "primary" : ""}" data-cmd="${command}" data-label="${label}">${label}</button>`;
+    switch (i.state) {
+      case "ready":
+        return `
+          <div class="line"><span class="dot ready"></span>Signed in with your plan. Sessions can start.</div>
+          <dl class="kv">
+            <dt>Account</dt><dd>${i.email}</dd>
+            ${i.org ? `<dt>Organisation</dt><dd>${i.org}</dd>` : ""}
+            <dt>Plan</dt><dd>${i.plan}</dd>
+            ${i.expires ? `<dt>Sign-in expires</dt><dd>${i.expires}</dd>` : ""}
+          </dl>
+          <div class="actions">
+            ${i.version !== i.latest ? cmd(`Update to ${i.latest}`, a.update, true) : ""}
+            ${cmd("Switch account", a.signIn)}
+            ${cmd("Sign out", a.signOut)}
+            <button class="btn ghost">↻ Recheck</button>
+          </div>`;
+      case "apiKey":
+        return `
+          <div class="notice warn">${a.label} is signed in with an API key. Sessions still start, but they bill your API account, not your plan.</div>
+          <dl class="kv"><dt>Account</dt><dd>${i.email}</dd><dt>Billing</dt><dd>${i.plan}</dd></dl>
+          <div class="actions">${cmd("Sign in with your plan", a.signIn, true)}<button class="btn ghost">↻ Recheck</button></div>`;
+      case "signedOut":
+        return `
+          <div class="notice bad">${a.label} is not signed in. Sessions cannot start.</div>
+          <div class="actions">${cmd("Sign in", a.signIn, true)}<button class="btn ghost">↻ Recheck</button></div>
+          <div class="note">Sign-in opens a terminal tab. Finish it in the browser window the CLI opens, then come back. Automatic rechecks when the tab closes.</div>`;
+      case "tooOld":
+        return `
+          <div class="notice warn">${a.label} ${i.version} is older than ${MIN[row.kind]}, the oldest version sessions were tested with. Sessions cannot start.</div>
+          <div class="actions">${cmd(`Update to ${i.latest}`, a.update, true)}<button class="btn ghost">↻ Recheck</button></div>`;
+      case "notInstalled":
+        return `
+          <div class="notice bad">${a.label} was not found on your PATH. Install it, or set its location under Runtime.</div>
+          <div class="actions">${cmd("Install", a.install, true)}<button class="btn ghost">↻ Recheck</button></div>`;
+    }
+  }
+
+  function renderDetail() {
+    const row = rows().find((r) => r.id === selected) ?? rows()[0];
+    const i = info(row);
+    const a = AGENTS[row.kind];
+    const isWork = row.id === "claude-work";
+    const home = isWork ? "~/.automatic/agent-homes/claude-work" : a.home;
+    document.getElementById("detail").innerHTML = `
+      <div class="d-head">
+        <div class="logo ${a.cls}">${a.logo}</div>
+        <h3>${row.name}</h3>
+        ${i.version ? `<span class="ver">v${i.version}${i.version === i.latest ? ` <span class="pill ok">latest</span>` : ""}</span>` : ""}
+      </div>
+
+      <div class="section-label">Status</div>
+      <div class="box"><div class="status">${statusBlock(row, i, a)}</div></div>
+      <div class="term" id="term"><div class="tab" id="term-tab"></div><pre id="term-body"></pre></div>
+
+      ${accounts ? `
+      <div class="section-label">Account</div>
+      <div class="box">
+        <div class="field">
+          <div><div class="label">Display name</div><div class="help">Shown in the agent picker when you start a session.</div></div>
+          <input class="input" style="font-family:var(--font)" value="${row.name}" />
+        </div>
+        <div class="field">
+          <div><div class="label">Home folder</div>
+            <div class="help">Where this account keeps its sign-in. Set as <code>${a.homeVar}</code>. ${isWork
+              ? "Automatic keeps your skills, rules and MCP servers in step with your main home."
+              : "Your main home. Automatic syncs your library here."}</div></div>
+          <input class="input" value="${home}" ${isWork ? "" : "disabled"} />
+        </div>
+      </div>` : ""}
+
+      <div class="section-label">Runtime</div>
+      <div class="box">
+        <div class="field">
+          <div><div class="label">Location</div>
+            <div class="help">Leave empty to find <code>${row.kind}</code> on your login shell's PATH.${i.path ? ` Found at <code>${i.path}</code>.` : ""}</div></div>
+          <input class="input" placeholder="${i.path ?? "Not found"}" />
+        </div>
+      </div>
+      <div class="note">Sessions remove API keys and base URLs from the CLI's environment, so they always bill your plan. Extra variables are not offered for that reason.</div>
+    `;
+    document.querySelectorAll("[data-cmd]").forEach((b) =>
+      b.addEventListener("click", () => {
+        document.getElementById("term").classList.add("show");
+        document.getElementById("term-tab").textContent = `Terminal · ${b.dataset.label} · ${row.name}`;
+        const env = isWork ? `${a.homeVar}=${home} ` : "";
+        document.getElementById("term-body").textContent = `$ ${env}${b.dataset.cmd}\n…the CLI's own prompts appear here. Automatic rechecks when this tab closes.`;
+      })
+    );
+  }
+
+  function render() { renderList(); renderDetail(); }
+
+  document.querySelectorAll("#scenario button").forEach((b) =>
+    b.addEventListener("click", () => {
+      document.querySelectorAll("#scenario button").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active"); scenario = b.dataset.s; render();
+    })
+  );
+  document.querySelectorAll("#accounts button").forEach((b) =>
+    b.addEventListener("click", () => {
+      document.querySelectorAll("#accounts button").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active"); accounts = b.dataset.a === "on";
+      if (!accounts && selected === "claude-work") selected = "claude";
+      render();
+    })
+  );
+  render();
+</script>
+</body>
+</html>
