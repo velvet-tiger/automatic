@@ -23,7 +23,6 @@
     "_project": [
       "automatic-service",
       "local-git-rules",
-      "local-rules",
       "automatic-choosing-subagents",
       "compact-process",
       "compact-code",
@@ -40,7 +39,8 @@
     "automatic",
     "linear-vt",
     "github",
-    "aikido-security"
+    "aikido-security",
+    "filesystem"
   ],
   "name": "automatic-app",
   "profiles": [
@@ -63,7 +63,10 @@
     "automatic-code-review",
     "automatic-testing",
     "subagent-coding-workflow",
-    "upgrade-dependencies"
+    "upgrade-dependencies",
+    "architecture-md",
+    "automatic-database-design",
+    "automatic-qa-review"
   ],
   "tools": [
     "dev-servers"
