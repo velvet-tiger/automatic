@@ -241,6 +241,16 @@ pub struct AgentOptions {
     /// inline rules in `AGENTS.md` remain fully supported by Cursor.
     #[serde(default)]
     pub cursor_rules_in_dot_cursor: bool,
+
+    /// **Claude Code only.**  When `true`, Automatic writes `CLAUDE.md` as a
+    /// single `@AGENTS.md` import instead of copying the instructions into
+    /// it, and stops writing `.claude/rules/`: Claude then reads the rules
+    /// through `AGENTS.md`.  Takes effect only when another selected agent
+    /// uses `AGENTS.md` (see `core::claude_imports_agents_md`).
+    ///
+    /// Defaults to `false`, so existing projects keep a full `CLAUDE.md`.
+    #[serde(default)]
+    pub claude_md_imports_agents_md: bool,
 }
 
 impl Default for AgentOptions {
@@ -248,6 +258,7 @@ impl Default for AgentOptions {
         Self {
             claude_rules_in_dot_claude: true,
             cursor_rules_in_dot_cursor: false,
+            claude_md_imports_agents_md: false,
         }
     }
 }

@@ -201,6 +201,13 @@ pub fn save_project_file_for_project(
     let custom_rule_structs: Vec<CustomRule> = project.custom_rules.clone();
 
     for f in &target_files {
+        if is_claude_import_target(project, f) {
+            // CLAUDE.md only imports AGENTS.md, whatever was submitted for
+            // it.  The rules reach Claude through AGENTS.md.
+            write_claude_agents_md_import(&project.directory, f)?;
+            let _ = save_instruction_snapshot(&project.directory, f, AGENTS_MD_IMPORT);
+            continue;
+        }
         if project_uses_rules_folder(project, f) {
             // Rules folder mode: rule files under .automatic/rules/ and a
             // block that lists them.  This save knows one file's rules
@@ -395,8 +402,15 @@ pub fn project_uses_rules_folder(project: &Project, key: &str) -> bool {
 /// `key` can be an actual filename (e.g. `"CLAUDE.md"`), `"_unified"`, or
 /// `"_project"`.  The latter two map to all agents — if one of them is
 /// Claude Code with `claude_rules_in_dot_claude` enabled, this returns `true`.
+///
+/// Always `false` while `CLAUDE.md` imports `AGENTS.md` (see
+/// [`claude_imports_agents_md`]): Claude then reads its rules through
+/// `AGENTS.md`.
 pub fn project_uses_dot_claude_rules(project: &Project, key: &str) -> bool {
     if !project.agents.iter().any(|a| a == "claude") {
+        return false;
+    }
+    if claude_imports_agents_md(project) {
         return false;
     }
     let claude_file = agent::from_id("claude")
@@ -413,6 +427,122 @@ pub fn project_uses_dot_claude_rules(project: &Project, key: &str) -> bool {
         .cloned()
         .unwrap_or_default()
         .claude_rules_in_dot_claude
+}
+
+// ── CLAUDE.md imports AGENTS.md ─────────────────────────────────────────────
+
+/// The instruction file Claude Code imports when the option is on.
+pub const AGENTS_MD: &str = "AGENTS.md";
+
+/// The whole text of `CLAUDE.md` while it imports `AGENTS.md`.  Claude Code
+/// expands an `@path` line into the named file's content.
+pub const AGENTS_MD_IMPORT: &str = "@AGENTS.md\n";
+
+/// `true` when `user_content` (an instruction file without Automatic's
+/// managed blocks) is only the `@AGENTS.md` import line.
+pub fn is_agents_md_import(user_content: &str) -> bool {
+    user_content.trim() == AGENTS_MD_IMPORT.trim()
+}
+
+/// `user_content` without any line that is only the `@AGENTS.md` import.
+/// Used when the user keeps text added to a `CLAUDE.md` that imports
+/// `AGENTS.md`: the import line is Automatic's, so copying it into
+/// `AGENTS.md` would make that file import itself.
+pub fn without_agents_md_import_line(user_content: &str) -> String {
+    let kept: Vec<&str> = user_content
+        .lines()
+        .filter(|line| line.trim() != AGENTS_MD_IMPORT.trim())
+        .collect();
+    let joined = kept.join("\n");
+    let trimmed = joined.trim_start_matches('\n');
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", trimmed.trim_end())
+    }
+}
+
+/// Claude Code's instruction file name (`CLAUDE.md`).
+fn claude_file_name() -> &'static str {
+    agent::from_id("claude")
+        .map(|a| a.project_file_name())
+        .unwrap_or("CLAUDE.md")
+}
+
+/// Whether Automatic writes `CLAUDE.md` as an `@AGENTS.md` import for
+/// `project`.  True only when all of these hold:
+///
+/// - Claude Code is one of the project's agents.
+/// - Its `claude_md_imports_agents_md` option is on.
+/// - Another selected agent that takes instructions uses `AGENTS.md`, so
+///   Automatic writes that file.
+///
+/// Otherwise the option has no effect and `CLAUDE.md` is written in full.
+pub fn claude_imports_agents_md(project: &Project) -> bool {
+    if !project.agents.iter().any(|a| a == "claude") {
+        return false;
+    }
+    let option_on = project
+        .agent_options
+        .get("claude")
+        .is_some_and(|o| o.claude_md_imports_agents_md);
+    option_on
+        && project
+            .agents
+            .iter()
+            .filter(|id| id.as_str() != "claude")
+            .filter_map(|id| agent::from_id(id))
+            .any(|a| a.capabilities().instructions && a.project_file_name() == AGENTS_MD)
+}
+
+/// `true` when `filename` is Claude's instruction file and Automatic writes
+/// it as the `@AGENTS.md` import (see [`claude_imports_agents_md`]).
+pub fn is_claude_import_target(project: &Project, filename: &str) -> bool {
+    filename == claude_file_name() && claude_imports_agents_md(project)
+}
+
+/// Write `filename` under `directory` as the `@AGENTS.md` import, and
+/// remove the rule files Automatic wrote under `.claude/rules/`.  The
+/// removal is the same pruning sync runs when a rule leaves the project: it
+/// deletes only files that carry Automatic's managed header.  Returns the
+/// paths written or removed.
+///
+/// `directory` is the folder sync writes to, so in Silent mode it is
+/// `.automatic/silent/` and the project root is never touched.
+pub fn write_claude_agents_md_import(
+    directory: &str,
+    filename: &str,
+) -> Result<Vec<String>, String> {
+    save_project_file(directory, filename, AGENTS_MD_IMPORT)?;
+    let mut touched = vec![PathBuf::from(directory)
+        .join(filename)
+        .display()
+        .to_string()];
+    touched.extend(sync_rules_to_dot_claude_rules(directory, &[])?);
+    Ok(touched)
+}
+
+/// `true` when `filename` holds only the `@AGENTS.md` import that Automatic
+/// wrote, so its text is not the user's instructions and must not be used
+/// as a source or reported as a conflict.  Sync and drift read `AGENTS.md`
+/// instead.
+///
+/// While the option is effective, a pure import in `CLAUDE.md` is always in
+/// sync.  After the option is switched off, it still counts while the
+/// snapshot shows Automatic wrote that import.  Sync then writes the full
+/// text back into `CLAUDE.md` instead of reporting a conflict that would
+/// never clear.  An import the user typed into `CLAUDE.md` themselves has
+/// no such snapshot and is treated as their own text.
+pub fn is_agents_md_import_placeholder(
+    project: &Project,
+    filename: &str,
+    user_content: &str,
+    snapshot: Option<&str>,
+) -> bool {
+    filename == claude_file_name()
+        && project.agents.iter().any(|a| a == "claude")
+        && is_agents_md_import(user_content)
+        && (claude_imports_agents_md(project) || snapshot.is_some_and(is_agents_md_import))
 }
 
 /// Returns `true` if rules for the given project file should be written to
@@ -486,20 +616,27 @@ pub fn resolve_instruction_target_filenames(project: &Project, filename: &str) -
 /// For concrete filenames this is simply the stored snapshot for that file.
 /// For unified requests we prefer the first non-empty snapshot from the
 /// participating files, since unified-mode files should normally share the
-/// same user-authored content.
+/// same user-authored content.  A `CLAUDE.md` snapshot that is only the
+/// `@AGENTS.md` import is skipped when other files take part, so the import
+/// line is never copied into `AGENTS.md`.
 pub fn resolve_instruction_snapshot_content(project: &Project, filename: &str) -> String {
     let target_files = resolve_instruction_target_filenames(project, filename);
+    let shared = target_files.len() > 1;
+    let snapshots: Vec<String> = target_files
+        .iter()
+        .map(|target| read_instruction_snapshot(&project.directory, target).unwrap_or_default())
+        .zip(&target_files)
+        .filter(|(snapshot, target)| {
+            !(shared && is_agents_md_import_placeholder(project, target, snapshot, Some(snapshot)))
+        })
+        .map(|(snapshot, _)| snapshot)
+        .collect();
 
-    for target in &target_files {
-        let snapshot = read_instruction_snapshot(&project.directory, target).unwrap_or_default();
-        if !snapshot.trim().is_empty() {
-            return snapshot;
-        }
-    }
-
-    target_files
-        .first()
-        .and_then(|target| read_instruction_snapshot(&project.directory, target))
+    snapshots
+        .iter()
+        .find(|snapshot| !snapshot.trim().is_empty())
+        .or(snapshots.first())
+        .cloned()
         .unwrap_or_default()
 }
 
@@ -1341,5 +1478,158 @@ mod tests {
 
         assert_eq!(read_instruction_snapshot(directory, "CLAUDE.md"), None);
         assert_eq!(read_instruction_snapshot(directory, "AGENTS.md"), None);
+    }
+
+    // ── CLAUDE.md imports AGENTS.md ─────────────────────────────────────────
+
+    const MANAGED_RULE_HEADER: &str = "<!-- managed by Automatic — do not edit by hand -->\n\n";
+
+    /// A project with the import option on, a library rule, a custom rule,
+    /// an old Automatic rule file and a user rule file in `.claude/rules/`.
+    fn import_project(dir: &std::path::Path, agents: &[&str], mode: &str) -> Project {
+        crate::core::save_rule("team-style", "Team style", "Use short names.").expect("rule");
+        let rules_dir = dir.join(".claude").join("rules");
+        fs::create_dir_all(&rules_dir).expect("rules dir");
+        fs::write(
+            rules_dir.join("old.md"),
+            format!("{MANAGED_RULE_HEADER}Old rule.\n"),
+        )
+        .expect("managed rule");
+        fs::write(rules_dir.join("mine.md"), "My own rule.\n").expect("user rule");
+        let mut project = make_project(dir.to_str().unwrap(), agents);
+        project.instruction_mode = mode.to_string();
+        project
+            .file_rules
+            .insert("_project".to_string(), vec!["team-style".to_string()]);
+        project.custom_rules = vec![CustomRule {
+            name: "house".to_string(),
+            content: "Write short sentences.".to_string(),
+        }];
+        project.agent_options.insert(
+            "claude".to_string(),
+            AgentOptions {
+                claude_md_imports_agents_md: true,
+                ..Default::default()
+            },
+        );
+        project
+    }
+
+    fn assert_claude_imports_agents_md(dir: &std::path::Path) {
+        let claude = fs::read_to_string(dir.join("CLAUDE.md")).expect("read CLAUDE");
+        assert_eq!(claude, AGENTS_MD_IMPORT);
+        let agents = fs::read_to_string(dir.join("AGENTS.md")).expect("read AGENTS");
+        assert!(
+            agents.contains("# Shared"),
+            "AGENTS.md keeps the text: {agents:?}"
+        );
+        assert!(
+            agents.contains("Use short names."),
+            "library rule inline: {agents:?}"
+        );
+        assert!(
+            agents.contains("Write short sentences."),
+            "custom rule inline: {agents:?}"
+        );
+        let rules_dir = dir.join(".claude").join("rules");
+        assert!(
+            !rules_dir.join("old.md").exists(),
+            "Automatic rule files are removed"
+        );
+        assert!(
+            !rules_dir.join("team-style.md").exists(),
+            "no new rule files"
+        );
+        assert!(rules_dir.join("mine.md").exists(), "user rule files stay");
+    }
+
+    #[test]
+    fn import_line_is_recognised_without_surrounding_space() {
+        assert!(is_agents_md_import("@AGENTS.md"));
+        assert!(is_agents_md_import("\n@AGENTS.md\n\n"));
+        assert!(!is_agents_md_import("@AGENTS.md\nMore text."));
+        assert!(!is_agents_md_import(""));
+    }
+
+    #[test]
+    fn the_import_line_is_dropped_from_kept_text() {
+        assert_eq!(
+            without_agents_md_import_line("@AGENTS.md\n\nAlso lint.\n"),
+            "Also lint.\n"
+        );
+        assert_eq!(without_agents_md_import_line("@AGENTS.md\n"), "");
+        assert_eq!(
+            without_agents_md_import_line("Keep @AGENTS.md here\n"),
+            "Keep @AGENTS.md here\n"
+        );
+    }
+
+    #[test]
+    fn import_takes_effect_only_with_another_agents_md_agent() {
+        let dir = tmp();
+        let mut project = make_project(dir.path().to_str().unwrap(), &["claude"]);
+        project.agent_options.insert(
+            "claude".to_string(),
+            AgentOptions {
+                claude_md_imports_agents_md: true,
+                ..Default::default()
+            },
+        );
+        assert!(!claude_imports_agents_md(&project), "Claude alone");
+        project.agents.push("codex".to_string());
+        assert!(claude_imports_agents_md(&project));
+        assert!(is_claude_import_target(&project, "CLAUDE.md"));
+        assert!(!is_claude_import_target(&project, "AGENTS.md"));
+        assert!(!project_uses_dot_claude_rules(&project, "CLAUDE.md"));
+        project.agent_options.clear();
+        assert!(!claude_imports_agents_md(&project), "option off");
+    }
+
+    #[test]
+    fn unified_save_with_import_writes_only_the_import_into_claude_md() {
+        let _home = crate::core::temp_test_home();
+        let dir = tmp();
+        let project = import_project(dir.path(), &["claude", "codex"], "unified");
+
+        save_project_file_for_project(&project, "_unified", "# Shared\n").expect("save");
+
+        assert_claude_imports_agents_md(dir.path());
+        assert_eq!(
+            read_instruction_snapshot(dir.path().to_str().unwrap(), "CLAUDE.md").as_deref(),
+            Some(AGENTS_MD_IMPORT)
+        );
+        assert_eq!(
+            resolve_instruction_snapshot_content(&project, "_unified").trim(),
+            "# Shared",
+            "an overwrite never copies the import line into AGENTS.md"
+        );
+    }
+
+    #[test]
+    fn per_agent_save_with_import_writes_only_the_import_into_claude_md() {
+        let _home = crate::core::temp_test_home();
+        let dir = tmp();
+        let project = import_project(dir.path(), &["claude", "codex"], "per-agent");
+
+        save_project_file_for_project(&project, "AGENTS.md", "# Shared\n").expect("save AGENTS");
+        save_project_file_for_project(&project, "CLAUDE.md", "# Typed into CLAUDE.md\n")
+            .expect("save CLAUDE");
+
+        assert_claude_imports_agents_md(dir.path());
+    }
+
+    #[test]
+    fn import_option_without_another_agents_md_agent_changes_nothing() {
+        let _home = crate::core::temp_test_home();
+        let dir = tmp();
+        let project = import_project(dir.path(), &["claude"], "per-agent");
+
+        save_project_file_for_project(&project, "CLAUDE.md", "# Claude only\n").expect("save");
+
+        let claude = fs::read_to_string(dir.path().join("CLAUDE.md")).expect("read");
+        assert!(claude.starts_with("# Claude only"));
+        assert!(claude.contains("Write short sentences."));
+        assert!(dir.path().join(".claude/rules/team-style.md").exists());
+        assert!(!dir.path().join("AGENTS.md").exists());
     }
 }

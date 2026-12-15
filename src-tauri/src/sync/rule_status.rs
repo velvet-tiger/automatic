@@ -118,6 +118,8 @@ fn target_rule_current(
     match rules_placement(project, &target.agent_id, &target.filename) {
         // The agent's own folder holds the rule, so the file must not repeat it.
         RulesPlacement::AgentRulesDir => !in_file,
+        // The file only imports AGENTS.md, which carries the rule.
+        RulesPlacement::Imported => !in_file,
         RulesPlacement::RulesFolder => {
             core::rules_folder_block_lists(&raw, rule) == (applies && text.is_some()) && !in_file
         }
@@ -278,6 +280,19 @@ mod tests {
             }),
             ("per-agent", |p| p.instruction_mode = "per-agent".into()),
             ("silent", |p| p.mode = ProjectMode::Silent),
+            ("claude-imports-agents-md", |p| {
+                p.agent_options
+                    .entry("claude".into())
+                    .or_default()
+                    .claude_md_imports_agents_md = true;
+            }),
+            ("claude-imports-agents-md-per-agent", |p| {
+                p.instruction_mode = "per-agent".into();
+                p.agent_options
+                    .entry("claude".into())
+                    .or_default()
+                    .claude_md_imports_agents_md = true;
+            }),
         ]
     }
 

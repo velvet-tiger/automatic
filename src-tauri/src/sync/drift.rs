@@ -1364,6 +1364,16 @@ fn collect_instruction_file_conflicts(
 
         let snapshot_content =
             crate::core::read_instruction_snapshot(project.directory.as_str(), &filename);
+        // A CLAUDE.md that only imports AGENTS.md is in sync: sync reads
+        // AGENTS.md instead of it.
+        if crate::core::is_agents_md_import_placeholder(
+            project,
+            &filename,
+            &disk_user_content,
+            snapshot_content.as_deref(),
+        ) {
+            continue;
+        }
         // With no stored hash and no snapshot, Automatic never recorded
         // writing this file, so any user content in it is external.
         let is_externally_modified = instruction_user_content_changed(
@@ -1408,7 +1418,19 @@ fn collect_instruction_file_conflicts(
             }
             // A refused file was already reported by the first pass.
             if let Ok(Some(raw)) = read_project_text(dir, &file_path) {
-                all_contents.push((filename, user_instruction_content(&raw)));
+                let user_content = user_instruction_content(&raw);
+                let snapshot =
+                    crate::core::read_instruction_snapshot(project.directory.as_str(), &filename);
+                // Sync never copies from an import placeholder, so it
+                // cannot be out of step with the other files.
+                if !crate::core::is_agents_md_import_placeholder(
+                    project,
+                    &filename,
+                    &user_content,
+                    snapshot.as_deref(),
+                ) {
+                    all_contents.push((filename, user_content));
+                }
             }
         }
 

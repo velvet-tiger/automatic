@@ -14,8 +14,8 @@ use crate::agent;
 use crate::core::{Project, ProjectMode};
 
 use super::engine::{
-    compose_instruction_target, instruction_targets, resolve_unified_instruction_content,
-    InstructionTarget, LEGACY_INSTRUCTION_MIGRATIONS,
+    compose_instruction_target, instruction_targets, per_agent_user_content,
+    resolve_unified_instruction_content, InstructionTarget, LEGACY_INSTRUCTION_MIGRATIONS,
 };
 use super::helpers::{
     collect_custom_asset_conflicts, conflicting_names, escaped_silent_dir, read_project_text,
@@ -49,6 +49,11 @@ pub struct InstructionPreview {
 /// Unified-mode reason shown when sync will not copy the shared text.
 const UNIFIED_SKIPPED: &str = "The instruction files have different text, or one was edited \
      outside Automatic. Sync leaves them unchanged until you resolve the conflict.";
+
+/// Per-agent reason shown when sync will not replace CLAUDE.md with the
+/// `@AGENTS.md` import.
+const IMPORT_SKIPPED: &str = "This file has text that was added outside Automatic. Sync \
+     leaves it unchanged until you resolve the conflict.";
 
 /// Preview the instruction files the next sync writes for `project`.
 ///
@@ -109,6 +114,7 @@ pub fn preview_instruction_files(project: &Project) -> Result<InstructionPreview
 /// `clean_project_file` has removed any legacy skills section and
 /// `inject_groups_into_project_file` has rewritten it.  Unified mode hashes
 /// this text, so a step that changes it can turn a match into a conflict.
+/// Sync skips the groups step for a `CLAUDE.md` that imports `AGENTS.md`.
 fn read_as_synced(
     project: &Project,
     write_dir: &str,
@@ -116,9 +122,18 @@ fn read_as_synced(
     root: &Path,
     path: &Path,
 ) -> Result<Option<String>, String> {
+    let imported = path
+        .strip_prefix(root)
+        .ok()
+        .and_then(Path::to_str)
+        .is_some_and(|name| crate::core::is_claude_import_target(project, name));
     Ok(read_project_text(root, path)?.map(|raw| {
         let cleaned = strip_legacy_skills_section(&raw).unwrap_or(raw);
-        crate::core::compose_with_groups(&cleaned, &project.name, write_dir, groups)
+        if imported {
+            cleaned
+        } else {
+            crate::core::compose_with_groups(&cleaned, &project.name, write_dir, groups)
+        }
     }))
 }
 
@@ -159,24 +174,30 @@ fn preview_per_agent(
     target: &InstructionTarget,
     skip_custom_rules: &HashSet<String>,
 ) -> InstructionFilePreview {
-    let cleaned_path = effective_dir.join(&target.filename);
-    // Sync cleans only the file at the agent's own path, never the legacy
+    // Sync cleans only the file at an agent's own path, never the legacy
     // Cline path `read_project_file` can fall back to.
-    let prepare = |path: &Path, raw: String| {
-        if path == cleaned_path {
-            strip_legacy_skills_section(&raw).unwrap_or(raw)
-        } else {
-            raw
-        }
+    let read_user = |name: &str| {
+        let cleaned_path = effective_dir.join(name);
+        let prepare = |path: &Path, raw: String| {
+            if path == cleaned_path {
+                strip_legacy_skills_section(&raw).unwrap_or(raw)
+            } else {
+                raw
+            }
+        };
+        crate::core::read_project_file_prepared(write_dir, name, &prepare)
     };
+    let groups = crate::core::joined_groups(project).unwrap_or_default();
+    let read = |root: &Path, path: &Path| read_as_synced(project, write_dir, &groups, root, path);
     let user_content =
-        crate::core::read_project_file_prepared(write_dir, &target.filename, &prepare);
+        per_agent_user_content(effective_dir, project, &target.filename, &read_user, &read);
     let (content, reason) = match user_content {
         // Sync treats an unreadable file as empty and writes over it, but
         // only after its earlier path check refuses links and FIFOs, so it
         // never reaches this step for such a file.
         Err(e) => (None, Some(e)),
-        Ok(user_content) => compose_result(compose_instruction_target(
+        Ok(None) => (None, Some(IMPORT_SKIPPED.to_string())),
+        Ok(Some(user_content)) => compose_result(compose_instruction_target(
             project,
             &target.agent_id,
             &target.filename,
@@ -559,5 +580,80 @@ mod tests {
         }
 
         assert_preview_matches_sync(&synced);
+    }
+
+    fn with_import(mut project: Project) -> Project {
+        project.agent_options.insert(
+            "claude".to_string(),
+            AgentOptions {
+                claude_md_imports_agents_md: true,
+                ..Default::default()
+            },
+        );
+        project
+    }
+
+    #[test]
+    fn preview_equals_sync_when_claude_md_imports_agents_md() {
+        for (mode, silent) in [
+            ("unified", false),
+            ("per-agent", false),
+            ("unified", true),
+            ("per-agent", true),
+        ] {
+            let _home = crate::core::temp_test_home();
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut project = with_import(project_in(dir.path(), &["claude", "codex"]));
+            project.instruction_mode = mode.to_string();
+            if silent {
+                project.mode = ProjectMode::Silent;
+            } else {
+                fs::write(dir.path().join("AGENTS.md"), USER_TEXT).expect("seed");
+            }
+
+            assert_preview_matches_sync(&project);
+            let preview = previewed_files(&project);
+            assert_eq!(preview[0].1, crate::core::AGENTS_MD_IMPORT, "{mode}");
+            assert!(preview[1].1.contains("Write short sentences."), "{mode}");
+        }
+    }
+
+    #[test]
+    fn preview_equals_sync_after_the_import_is_switched_off() {
+        for mode in ["unified", "per-agent"] {
+            let _home = crate::core::temp_test_home();
+            let dir = tempfile::tempdir().expect("tempdir");
+            fs::write(dir.path().join("AGENTS.md"), USER_TEXT).expect("seed");
+            let mut synced = with_import(project_in(dir.path(), &["claude", "codex"]));
+            synced.instruction_mode = mode.to_string();
+            crate::sync::sync_project_without_autodetect(&mut synced).expect("sync on");
+
+            synced.agent_options.clear();
+            assert_preview_matches_sync(&synced);
+            assert!(
+                previewed_files(&synced)[0].1.starts_with("# Project"),
+                "{mode}"
+            );
+        }
+    }
+
+    #[test]
+    fn per_agent_preview_reports_a_claude_md_sync_leaves_alone() {
+        let _home = crate::core::temp_test_home();
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("AGENTS.md"), USER_TEXT).expect("seed");
+        let mut synced = with_import(project_in(dir.path(), &["claude", "codex"]));
+        crate::sync::sync_project_without_autodetect(&mut synced).expect("sync");
+        fs::write(dir.path().join("CLAUDE.md"), "@AGENTS.md\n\nMore.\n").expect("edit");
+
+        let preview = preview_instruction_files(&synced).expect("preview");
+        assert_eq!(preview.files[0].filename, "CLAUDE.md");
+        assert!(preview.files[0].content.is_none());
+        assert_eq!(preview.files[0].reason.as_deref(), Some(IMPORT_SKIPPED));
+        crate::sync::sync_project_without_autodetect(&mut synced).expect("sync again");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("CLAUDE.md")).expect("read"),
+            "@AGENTS.md\n\nMore.\n"
+        );
     }
 }

@@ -4,7 +4,9 @@ use crate::core;
 // ── Project Files ────────────────────────────────────────────────────────────
 
 /// Returns JSON array of unique project file info objects for the project's agents.
-/// Each entry: { filename, agents: ["Claude Code", ...] }
+/// Each entry: { filename, agents: ["Claude Code", ...], exists }.  A file
+/// Automatic writes as an import of another file also has `imports`, the
+/// name of that file (`CLAUDE.md` importing `AGENTS.md`).
 #[tauri::command]
 pub fn get_project_file_info(name: &str) -> Result<String, String> {
     let name = &crate::core::canonical_project_ident(name)?;
@@ -25,11 +27,15 @@ pub fn get_project_file_info(name: &str) -> Result<String, String> {
 
             if !seen_filenames.contains(&filename) {
                 seen_filenames.push(filename.clone());
-                files.push(serde_json::json!({
+                let mut entry = serde_json::json!({
                     "filename": filename,
                     "agents": [a.label()],
                     "exists": exists
-                }));
+                });
+                if core::is_claude_import_target(&project, &filename) {
+                    entry["imports"] = serde_json::json!(core::AGENTS_MD);
+                }
+                files.push(entry);
             } else {
                 // Append agent label to existing entry
                 for file in &mut files {
@@ -116,7 +122,8 @@ pub fn read_project_file(name: &str, filename: &str) -> Result<String, String> {
                 seen.insert(f.clone());
 
                 let path = project_dir.join(&f);
-                if path.is_file() {
+                // A CLAUDE.md that only imports AGENTS.md is not the shared text.
+                if path.is_file() && !holds_import_placeholder(&project, &f) {
                     let mtime = path
                         .metadata()
                         .and_then(|m| m.modified())
@@ -137,6 +144,14 @@ pub fn read_project_file(name: &str, filename: &str) -> Result<String, String> {
     } else {
         core::read_project_file(&project.directory, filename)
     }
+}
+
+/// `true` when `filename` in `project` holds only an `@AGENTS.md` import
+/// Automatic wrote (see [`core::is_agents_md_import_placeholder`]).
+fn holds_import_placeholder(project: &core::Project, filename: &str) -> bool {
+    let user_content = core::read_project_file(&project.directory, filename).unwrap_or_default();
+    let snapshot = core::read_instruction_snapshot(&project.directory, filename);
+    core::is_agents_md_import_placeholder(project, filename, &user_content, snapshot.as_deref())
 }
 
 #[tauri::command(async)]
@@ -176,7 +191,12 @@ pub fn adopt_instruction_file(name: &str, filename: &str) -> Result<String, Stri
     let touched_files = core::resolve_instruction_target_filenames(&project, filename);
 
     // read_project_file strips managed sections and returns only user content.
-    let user_content = core::read_project_file(&project.directory, filename)?;
+    let mut user_content = core::read_project_file(&project.directory, filename)?;
+    if core::is_claude_import_target(&project, filename) {
+        // Keep the user's added text, not Automatic's import line.  In
+        // unified mode the text is copied into AGENTS.md.
+        user_content = core::without_agents_md_import_line(&user_content);
+    }
 
     // Re-write through the standard path so rules are correctly applied.
     core::save_project_file_for_project(&project, filename, &user_content)?;
@@ -296,6 +316,11 @@ pub fn inspect_unified_candidates(name: &str) -> Result<String, String> {
         } else {
             String::new()
         };
+        // CLAUDE.md holding only the `@AGENTS.md` import is not a source:
+        // copying it into AGENTS.md would make AGENTS.md import itself.
+        if filename != core::AGENTS_MD && core::is_agents_md_import(&user_content) {
+            continue;
+        }
         let modified_ms = if exists {
             path.metadata()
                 .and_then(|m| m.modified())
@@ -369,6 +394,12 @@ pub fn switch_to_unified_mode(name: &str, source_filename: &str) -> Result<(), S
 
     if !source_filename.is_empty() {
         let user_content = core::read_project_file(&project.directory, source_filename)?;
+        if source_filename != core::AGENTS_MD && core::is_agents_md_import(&user_content) {
+            return Err(format!(
+                "{source_filename} only imports AGENTS.md, so it cannot be the shared text. \
+                 Choose AGENTS.md instead."
+            ));
+        }
         let touched = core::resolve_instruction_target_filenames(&project, "_unified");
         core::save_project_file_for_project(&project, "_unified", &user_content)?;
         core::record_instruction_hashes_for_filenames(&mut project, &touched);
@@ -707,5 +738,74 @@ mod tests {
             on_disk.contains("Keep this."),
             "restored file should contain the stored user-authored content"
         );
+    }
+
+    /// A saved unified project with Claude and Codex and the import option
+    /// on, after one save of `"# Shared"`.
+    fn saved_import_project(dir: &std::path::Path) -> Project {
+        let mut project = Project {
+            name: "import-project".to_string(),
+            directory: dir.display().to_string(),
+            agents: vec!["claude".to_string(), "codex".to_string()],
+            instruction_mode: "unified".to_string(),
+            ..Default::default()
+        };
+        project.agent_options.insert(
+            "claude".to_string(),
+            crate::core::AgentOptions {
+                claude_md_imports_agents_md: true,
+                ..Default::default()
+            },
+        );
+        let json = serde_json::to_string_pretty(&project).expect("project json");
+        crate::core::save_project(crate::core::project_ident(&project), &json).expect("save");
+        crate::core::save_project_file_for_project(&project, "_unified", "# Shared\n")
+            .expect("save file");
+        project
+    }
+
+    #[test]
+    fn an_import_only_claude_md_is_never_the_unified_text() {
+        let _home = crate::core::temp_test_home();
+        let project_dir = tempdir().expect("project dir");
+        let project = saved_import_project(project_dir.path());
+        // CLAUDE.md is the newest file, so it would win without the check.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(project_dir.path().join("CLAUDE.md"), "@AGENTS.md\n").expect("touch");
+
+        let shared = read_project_file(&project.name, "_unified").expect("read");
+        assert_eq!(shared.trim(), "# Shared");
+
+        let raw = inspect_unified_candidates(&project.name).expect("inspect");
+        let inspection: serde_json::Value = serde_json::from_str(&raw).expect("json");
+        let names: Vec<&str> = inspection["candidates"]
+            .as_array()
+            .expect("candidates")
+            .iter()
+            .filter_map(|c| c["filename"].as_str())
+            .collect();
+        assert_eq!(names, vec!["AGENTS.md"]);
+        assert!(switch_to_unified_mode(&project.name, "CLAUDE.md").is_err());
+    }
+
+    #[test]
+    fn project_file_info_marks_claude_md_as_an_import() {
+        let _home = crate::core::temp_test_home();
+        let project_dir = tempdir().expect("project dir");
+        let mut project = saved_import_project(project_dir.path());
+        project.instruction_mode = "per-agent".to_string();
+        let json = serde_json::to_string_pretty(&project).expect("project json");
+        crate::core::save_project(crate::core::project_ident(&project), &json).expect("save");
+
+        let raw = get_project_file_info(&project.name).expect("info");
+        let files: Vec<serde_json::Value> = serde_json::from_str(&raw).expect("json");
+        let imports = |name: &str| {
+            files
+                .iter()
+                .find(|f| f["filename"] == name)
+                .map(|f| f["imports"].clone())
+        };
+        assert_eq!(imports("CLAUDE.md"), Some(serde_json::json!("AGENTS.md")));
+        assert_eq!(imports("AGENTS.md"), Some(serde_json::Value::Null));
     }
 }

@@ -395,6 +395,9 @@ export interface ProjectFileInfo {
   agents: string[];
   exists: boolean;
   target_files?: string[];
+  /** Set when Automatic writes this file as an import of another file
+   * (CLAUDE.md importing AGENTS.md). The file is then read-only here. */
+  imports?: string;
 }
 
 /** One instruction file in the `preview_instruction_files` result. */

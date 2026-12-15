@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Bot, FolderOpen, AlertCircle, ArrowRight, CheckCircle2, XCircle, Settings2 } from "lucide-react";
 import { ICONS } from "../../lib/icons";
 import { AgentIcon } from "../../components/AgentIcon";
+import { defaultAgentOptions } from "../../components/AgentSelector";
 import type { AgentCapabilities, AgentOptions } from "../../components/AgentSelector";
 import { AssetTable } from "../../components/AssetTable";
 import { AssetDrawer } from "../../components/AssetDrawer";
@@ -42,6 +43,16 @@ const AGENT_OPTION_DEFS: Record<string, AgentOptionDef[]> = {
         "instead of injecting them inline into CLAUDE.md. " +
         "Claude Code loads these files automatically every session.",
       hardDefault: true,
+    },
+    {
+      key: "claude_md_imports_agents_md",
+      label: "Point CLAUDE.md at AGENTS.md",
+      description:
+        "Write CLAUDE.md as one line, @AGENTS.md, so Claude Code reads the same " +
+        "instructions as your other agents. Automatic replaces the text in CLAUDE.md. " +
+        "Claude then gets its rules through AGENTS.md, not .claude/rules/. " +
+        "This only applies when another selected agent uses AGENTS.md.",
+      hardDefault: false,
     },
   ],
   cursor: [
@@ -187,8 +198,7 @@ export default function Providers({ onNavigateToProject }: ProvidersProps = {}) 
     try {
       const raw: any = await invoke("read_settings");
       const existing: AgentOptions = {
-        claude_rules_in_dot_claude: true,
-        cursor_rules_in_dot_cursor: false,
+        ...defaultAgentOptions(),
         ...(raw.default_agent_options?.[agentId] ?? {}),
       };
       const updated = {
