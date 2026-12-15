@@ -87,7 +87,7 @@ export default function ScopeTrustPanel({
       {projects.length === 0 ? (
         <p className="text-text-base">Every project folder in scope is trusted.</p>
       ) : active.length === 0 ? (
-        <p className="text-text-base">You chose to leave every untrusted folder untrusted.</p>
+        <p className="text-text-base">Every untrusted folder here is ignored. Workers will not start in them.</p>
       ) : (
         <ul className="space-y-3 max-h-[50vh] overflow-y-auto custom-scrollbar">
           {active.map((project) => {

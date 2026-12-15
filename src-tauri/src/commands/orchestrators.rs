@@ -341,6 +341,10 @@ impl SessionControl for AppControl {
         }
     }
 
+    fn project_trusted(&self, project: &str) -> Result<bool, String> {
+        TrustStore::default_location()?.is_trusted(&sessions_cmd::project_folder(project)?)
+    }
+
     fn workers(&self) -> Result<Vec<WorkerInfo>, String> {
         let live = self.sessions().activities();
         Ok(workers_from(transcripts()?.list_records()?, &live))

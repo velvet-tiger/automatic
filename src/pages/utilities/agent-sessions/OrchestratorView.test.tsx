@@ -488,7 +488,7 @@ describe("OrchestratorView trust review", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "2 ignored folders" }));
     const panel = await screen.findByRole("region", { name: "Trust project folders" });
-    expect(within(panel).getByText("You chose to leave every untrusted folder untrusted.")).toBeTruthy();
+    expect(within(panel).getByText("Every untrusted folder here is ignored. Workers will not start in them.")).toBeTruthy();
   });
 
   it("ignores a folder from the panel and reads the list again", async () => {
@@ -514,6 +514,28 @@ describe("OrchestratorView trust review", () => {
     await waitFor(() => expect(within(panel).queryByRole("checkbox", { name: "Kelpie" })).toBeNull());
     expect(within(panel).getByRole("checkbox", { name: "Portly" })).toBeTruthy();
     expect(within(panel).getByRole("button", { name: "Ignored (1)" })).toBeTruthy();
+  });
+
+  it("disables Trust while an ignore is still saving", async () => {
+    let release!: () => void;
+    const saving = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mockInvoke({
+      orchestrator_ledger: ledger,
+      orchestrator_untrusted_projects: [project("kelpie", "Kelpie"), project("portly", "Portly")],
+      orchestrator_ignore_projects: () => saving,
+    });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    fireEvent.click((await screen.findAllByRole("button", { name: "Review and trust" }))[0]);
+    const panel = await screen.findByRole("region", { name: "Trust project folders" });
+    const row = within(panel).getByRole("checkbox", { name: "Kelpie" }).closest("li") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "Ignore" }));
+
+    const trust = () => within(panel).getByRole("button", { name: /Trust/ }) as HTMLButtonElement;
+    await waitFor(() => expect(trust().disabled).toBe(true));
+    release();
+    await waitFor(() => expect(trust().disabled).toBe(false));
   });
 
   it("shows an ignore that fails in the error bar", async () => {

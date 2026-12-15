@@ -1037,6 +1037,7 @@ impl Toolbox {
         let _held = self.start_lock.lock().await;
         let workers = self.workers_off_thread().await?;
         let ledger = self.ledger_off_thread(&scope.orchestrator.id).await?;
+        self.refuse_ignored_untrusted_a(&scope, &params.project).await?;
         let plan = match self.plan_start(&scope, &params, prompt, review, &repositories, &workers, &ledger, true) {
             Ok(Planned::Existing(id)) => {
                 self.decide_a(&scope.orchestrator.id, "orch_start_session", Some(&id), &params.reason, "returned the existing worker", |_| {}).await?;
@@ -1114,6 +1115,7 @@ impl Toolbox {
         // No repeat check: the reference belongs to the work under review,
         // and the old review is the one being replaced.
         // A review runs in its author's folder, so no repository is read.
+        self.refuse_ignored_untrusted_a(&scope, &old.project).await?;
         let plan = match self.plan_start(&scope, &start, context, Some(review), &[], &others, &ledger, false) {
             Ok(Planned::Start(plan)) => plan,
             Ok(Planned::Existing(id)) => return Err(format!("Session {} already does this work.", id)),
@@ -1206,11 +1208,6 @@ impl Toolbox {
             .project(&params.project)
             .ok_or_else(|| other(format!("No project '{}' in this orchestrator's scope", params.project)))?;
         let project = scoped.key.clone();
-        // Checked before any start is planned, so no worker reaches the
-        // control, and a review of work in that folder is refused too.
-        if orchestrator.ignored_projects.contains(&project) {
-            return Err(other(IGNORED_PROJECT.into()));
-        }
         let external_ref = match params.external_ref.as_deref().map(str::trim) {
             Some("") | None => None,
             Some(r) => Some(short_text("external_ref", r).map_err(other)?.to_string()),
@@ -1308,6 +1305,25 @@ impl Toolbox {
             title: title.clone(),
         };
         Ok(Planned::Start(Box::new(StartPlan { project, external_ref, start, reviews, title })))
+    }
+
+    /// Refuse a start in `project` when the orchestrator ignores its folder
+    /// and the folder is still untrusted. The run is told the user chose
+    /// that, so it does not ask. A trusted folder passes, even if it is
+    /// ignored: trusting it again lets work resume there. The control is
+    /// asked only for an ignored project, off the async runtime.
+    async fn refuse_ignored_untrusted_a(self: &Arc<Self>, scope: &CallScope, project: &str) -> Result<(), String> {
+        // A project outside the scope is refused by the planner, with its own text.
+        let Some(key) = scope.project(project).map(|p| p.key.clone()) else { return Ok(()) };
+        if !scope.orchestrator.ignored_projects.contains(&key) {
+            return Ok(());
+        }
+        let trusted = self.off(move |t| t.control.project_trusted(&key)).await??;
+        if trusted {
+            Ok(())
+        } else {
+            Err(IGNORED_PROJECT.into())
+        }
     }
 
     /// Start the planned worker and record it, logged as `tool`. Returns
@@ -2754,6 +2770,8 @@ pub(crate) mod tests {
         /// Projects whose repositories cannot be read, as one with a
         /// damaged registry entry.
         pub failing_repositories: Mutex<Vec<String>>,
+        /// Projects whose folders are not trusted. Every other folder is.
+        pub untrusted: Mutex<Vec<String>>,
     }
 
     /// A gate git reads wait at, opened by the test. A read gives up after
@@ -2824,6 +2842,9 @@ pub(crate) mod tests {
                 return Err("Invalid project registry data".into());
             }
             Ok(self.projects.iter().find(|p| p.key == project).map(|p| p.repositories.clone()).unwrap_or_default())
+        }
+        fn project_trusted(&self, project: &str) -> Result<bool, String> {
+            Ok(!self.untrusted.lock().unwrap().iter().any(|p| p == project))
         }
         fn workers(&self) -> Result<Vec<WorkerInfo>, String> {
             Ok(self.workers.lock().unwrap().clone())
@@ -3278,19 +3299,43 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn no_worker_starts_in_a_project_the_user_left_untrusted() {
+    async fn no_worker_starts_in_an_ignored_folder_that_is_untrusted() {
         let f = fixture_with(FakeControl::with_projects(&["p", "q"]), Preset::Custom);
         f.records
             .update(ORCH, |o| {
                 o.ignored_projects.insert("p".into());
             })
             .unwrap();
+        *f.control.untrusted.lock().unwrap() = vec!["p".into()];
         let err = f.toolbox.start_session(&f.grant, start_params(Some("A"))).await.unwrap_err();
         assert_eq!(err, IGNORED_PROJECT);
         assert!(f.control.started.lock().unwrap().is_empty(), "an ignored folder gets no worker");
         let elsewhere = StartSessionParams { project: "q".into(), ..start_params(Some("B")) };
         f.toolbox.start_session(&f.grant, elsewhere).await.unwrap();
         assert_eq!(f.control.started.lock().unwrap().len(), 1, "other projects still start");
+    }
+
+    #[tokio::test]
+    async fn an_ignored_folder_that_is_trusted_starts_and_is_refused_again_only_while_untrusted() {
+        let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Custom);
+        f.records
+            .update(ORCH, |o| {
+                o.ignored_projects.insert("p".into());
+            })
+            .unwrap();
+        // Trusted, though ignored: the start proceeds.
+        f.toolbox.start_session(&f.grant, start_params(Some("A"))).await.unwrap();
+        assert_eq!(f.control.started.lock().unwrap().len(), 1);
+
+        *f.control.untrusted.lock().unwrap() = vec!["p".into()];
+        let err = f.toolbox.start_session(&f.grant, start_params(Some("B"))).await.unwrap_err();
+        assert_eq!(err, IGNORED_PROJECT);
+        assert_eq!(f.control.started.lock().unwrap().len(), 1, "the untrusted start gets no worker");
+
+        // The user trusts the folder later: work there starts again.
+        f.control.untrusted.lock().unwrap().clear();
+        f.toolbox.start_session(&f.grant, start_params(Some("C"))).await.unwrap();
+        assert_eq!(f.control.started.lock().unwrap().len(), 2, "a folder trusted later starts");
     }
 
     #[tokio::test]
@@ -4627,6 +4672,29 @@ pub(crate) mod tests {
         let err = f.toolbox.restart_review(&f.grant, restart("others-hold")).await.unwrap_err();
         assert_eq!(err, "That review was put on hold by another orchestrator, so only they can take it off hold.");
         assert!(f.control.archived.lock().unwrap().is_empty() && f.control.started.lock().unwrap().is_empty(), "nothing changed");
+    }
+
+    #[tokio::test]
+    async fn a_review_in_an_ignored_untrusted_folder_is_not_restarted_until_it_is_trusted() {
+        let f = fixture(Preset::Reviewer);
+        let Some((_tmp, _head)) = author_with_work(&f) else { return };
+        let old = WorkerInfo { reviews: Some(AUTHOR_ID.into()), ..my_worker("old-review", "p") };
+        f.control.workers.lock().unwrap().extend([my_worker(AUTHOR_ID, "p"), old]);
+        f.records
+            .update(ORCH, |o| {
+                o.ignored_projects.insert("p".into());
+            })
+            .unwrap();
+        *f.control.untrusted.lock().unwrap() = vec!["p".into()];
+
+        let err = f.toolbox.restart_review(&f.grant, restart("old-review")).await.unwrap_err();
+        assert_eq!(err, IGNORED_PROJECT);
+        assert!(f.control.archived.lock().unwrap().is_empty() && f.control.started.lock().unwrap().is_empty(), "nothing changed");
+
+        f.control.untrusted.lock().unwrap().clear();
+        f.toolbox.restart_review(&f.grant, restart("old-review")).await.unwrap();
+        assert_eq!(*f.control.archived.lock().unwrap(), vec!["old-review".to_string()]);
+        assert_eq!(f.control.started.lock().unwrap().len(), 1, "the trusted folder's review starts");
     }
 
     #[tokio::test]

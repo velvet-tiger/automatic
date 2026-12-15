@@ -102,6 +102,9 @@ export default function OrchestratorView({
   const [untrusted, setUntrusted] = useState<UntrustedProject[]>([]);
   const [trustOpen, setTrustOpen] = useState(false);
   const [trusting, setTrusting] = useState(false);
+  // An ignore or stop-ignoring call in flight, and the list read after it.
+  // The panel is busy meanwhile, so Trust cannot send a stale choice.
+  const [ignoring, setIgnoring] = useState(false);
   const [trustFailures, setTrustFailures] = useState<TrustFailure[]>([]);
 
   const refreshTrust = useCallback(async () => {
@@ -228,12 +231,15 @@ export default function OrchestratorView({
 
   // Ignore, or stop ignoring, the folders of `keys`, then read the list again.
   const ignoreChosen = async (keys: string[], ignored: boolean) => {
+    setIgnoring(true);
     setError(null);
     try {
       await ignoreScopeProjects(id, keys, ignored);
       setUntrusted(await untrustedProjects(id));
     } catch (e: unknown) {
       setError(`Could not change the ignored project folders: ${plainText(String(e))}`);
+    } finally {
+      setIgnoring(false);
     }
   };
 
@@ -374,7 +380,7 @@ export default function OrchestratorView({
         <div className="px-5 py-3 border-b border-border-strong/40">
           <ScopeTrustPanel
             projects={untrusted}
-            busy={trusting}
+            busy={trusting || ignoring}
             failures={trustFailures}
             onTrust={(chosen) => void trustChosen(chosen)}
             onIgnore={(keys, ignored) => void ignoreChosen(keys, ignored)}

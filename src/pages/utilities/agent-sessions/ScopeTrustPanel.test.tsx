@@ -128,7 +128,7 @@ describe("ScopeTrustPanel", () => {
         projects={[{ ...project("a", "1"), ignored: true }]}
       />,
     );
-    expect(screen.getByText("You chose to leave every untrusted folder untrusted.")).toBeTruthy();
+    expect(screen.getByText("Every untrusted folder here is ignored. Workers will not start in them.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Trust/ })).toBeNull();
     expect(screen.queryByText("Every project folder in scope is trusted.")).toBeNull();
     expect(screen.getByRole("button", { name: "Ignored (1)" })).toBeTruthy();
