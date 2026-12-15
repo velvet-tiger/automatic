@@ -302,6 +302,48 @@ describe("OrchestratorView pause and resume", () => {
   });
 });
 
+describe("OrchestratorView run", () => {
+  it("starts a run when Run is clicked, and disables Run until the call ends", async () => {
+    let finish: (value: unknown) => void = () => {};
+    const run = vi.fn(() => new Promise((resolve) => (finish = resolve)));
+    mockInvoke({ orchestrator_ledger: ledger, orchestrator_run_now: run });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+    expect(run).toHaveBeenCalledWith({ id: "o1" });
+    const starting = screen.getByRole("button", { name: "Starting…" }) as HTMLButtonElement;
+    expect(starting.disabled).toBe(true);
+    fireEvent.click(starting);
+    expect(run).toHaveBeenCalledTimes(1);
+    finish(undefined);
+    const again = await screen.findByRole("button", { name: "Run" });
+    expect((again as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("disables Run while a run is live", async () => {
+    const live = { id: "run-1" } as OrchestratorSummary["run"];
+    orchestrators = [{ ...summary("o1", "Dispatcher"), run: live }];
+    mockInvoke({ orchestrator_ledger: ledger });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    expect((screen.getByRole("button", { name: "Running" }) as HTMLButtonElement).disabled).toBe(true);
+    await screen.findByText("Loading the conversation…");
+  });
+
+  it("hides Run while paused", async () => {
+    orchestrators = [{ ...summary("o1", "Dispatcher"), paused: true }];
+    mockInvoke({ orchestrator_ledger: ledger });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
+    await screen.findByText("A deploy needs you");
+  });
+
+  it("shows a refused Run in the header", async () => {
+    mockInvoke({ orchestrator_ledger: ledger, orchestrator_run_now: () => Promise.reject("Resume the orchestrator before you run it") });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Resume the orchestrator before you run it");
+  });
+});
+
 describe("OrchestratorView conversation", () => {
   it("keeps the run's chat and its draft while another tab is open", async () => {
     mockInvoke({ orchestrator_ledger: ledger });

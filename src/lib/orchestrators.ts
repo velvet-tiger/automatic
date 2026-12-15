@@ -239,6 +239,11 @@ export function sendOrchestratorMessage(id: string, text: string): Promise<void>
   return invoke<void>("orchestrator_send_message", { id, text });
 }
 
+/** Start a run now, as the Run button asks. Refused while paused. */
+export function runOrchestrator(id: string): Promise<void> {
+  return invoke<void>("orchestrator_run_now", { id });
+}
+
 /**
  * Answer a waiting item with one of its options. The backend checks that the
  * item waits and the option is one of its own, then passes the pick to the

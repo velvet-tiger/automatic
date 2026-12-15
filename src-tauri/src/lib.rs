@@ -593,6 +593,7 @@ pub fn run() {
             orchestrator_pause,
             orchestrator_resume,
             orchestrator_send_message,
+            orchestrator_run_now,
             orchestrator_answer_item,
             orchestrator_ledger,
             orchestrator_work,

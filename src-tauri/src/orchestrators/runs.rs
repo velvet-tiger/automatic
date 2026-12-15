@@ -84,12 +84,12 @@ pub use crate::agent_sessions::events::EngineEventKind as EventKind;
 
 /// Whether events of `kind` wake an orchestrator started from `preset`.
 /// `own` is true when the event comes from a worker the orchestrator
-/// started. Every preset hears the user, its own schedule and messages from
+/// started. Every preset hears the user, its own schedule, Run and messages from
 /// other orchestrators: a sender may message it only when the user listed it
 /// in the sender's policy, and its own workers stalling. Triage cares
 /// about questions anywhere. A Dispatcher hears only its own workers.
 pub fn wakes(preset: Preset, kind: EventKind, own: bool) -> bool {
-    if matches!(kind, EventKind::UserMessage | EventKind::Answer | EventKind::Schedule | EventKind::OrchestratorMessage) {
+    if matches!(kind, EventKind::UserMessage | EventKind::Answer | EventKind::Schedule | EventKind::RunNow | EventKind::OrchestratorMessage) {
         return true;
     }
     // Every preset hears its own workers stall: only it can unstick them.
@@ -488,6 +488,8 @@ pub enum Input {
     /// The user picked `option` for waiting item `key`, already checked
     /// against the ledger. Wakes the orchestrator at once.
     Answer { orchestrator_id: String, key: String, option: String, at: String },
+    /// The user pressed Run. Wakes the orchestrator at once.
+    RunNow { orchestrator_id: String, at: String },
     /// Pause or delete: end the live run and drop waiting events.
     Stop { orchestrator_id: String },
     /// The engine moved a worker's work to a new stage.
@@ -677,6 +679,10 @@ impl Router {
                 // quotes and add words the user did not pick.
                 let text = format!("The user picked {:?} for your item {:?}.", option, key);
                 let event = OrchEvent { answer: Some((key, option)), ..OrchEvent::plain(at, EventKind::Answer, text) };
+                self.states.entry(orchestrator_id).or_default().batch.push(event, now, true);
+            }
+            Input::RunNow { orchestrator_id, at } => {
+                let event = OrchEvent::plain(at, EventKind::RunNow, "The user asked you to run now.".into());
                 self.states.entry(orchestrator_id).or_default().batch.push(event, now, true);
             }
             Input::Stop { orchestrator_id } => self.stop(&orchestrator_id),
@@ -1616,6 +1622,32 @@ mod tests {
         assert_eq!(details.events[0].session_id.as_deref(), Some("w1"));
         assert_eq!(details.events[0].user_text, None, "worker text is never recorded as the user's");
         assert_eq!(details.events[1].user_text.as_deref(), Some("Status?"));
+    }
+
+    #[tokio::test]
+    async fn run_now_starts_a_run_that_says_the_user_asked_for_it() {
+        use crate::agent_sessions::events::EngineEventKind;
+        // A Dispatcher hears nothing but its own workers, the user and its schedule.
+        let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+        let (mut router, _) = router(&f);
+        let t0 = Instant::now();
+        router.take(Input::RunNow { orchestrator_id: ORCH.into(), at: "t".into() }, t0);
+        router.tick(t0).await;
+        let runs = f.control.runs.lock().unwrap();
+        assert_eq!(runs.len(), 1, "Run starts a run at once");
+        assert!(runs[0].first_message.contains("The user asked you to run now."), "{}", runs[0].first_message);
+        assert!(!runs[0].first_message.contains("The user wrote"), "Run is not text the user typed");
+        let events = &runs[0].first_details.events;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EngineEventKind::RunNow);
+        assert_eq!(events[0].user_text, None);
+    }
+
+    #[test]
+    fn run_now_wakes_every_preset() {
+        for preset in [Preset::Triage, Preset::Custom, Preset::Dispatcher, Preset::Reviewer, Preset::MergeQueue] {
+            assert!(wakes(preset, EventKind::RunNow, false));
+        }
     }
 
     #[tokio::test]

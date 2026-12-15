@@ -133,6 +133,7 @@ describe("messages from the orchestrator engine and orchestrators", () => {
         { kind: "enteredMergeQueue", sessionId: "w6" },
         { kind: "stalled", sessionId: "w7" },
         { kind: "schedule" },
+        { kind: "runNow" },
         { kind: "userMessage", userText: "Use main" },
       ] as const
     ).map((e) => engineEventText(e, label));
@@ -145,6 +146,7 @@ describe("messages from the orchestrator engine and orchestrators", () => {
       "The work of Task w6 is ready to merge",
       "Task w7 has stalled",
       "The schedule came round",
+      "You asked it to run now",
       null,
     ]);
   });
