@@ -1,0 +1,548 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { homeDir } from "@tauri-apps/api/path";
+import { RefreshCw } from "lucide-react";
+import { AgentIcon } from "../../components/AgentIcon";
+import { useTerminal } from "../../components/terminal/TerminalContext";
+import {
+  agentAccount,
+  listAgents,
+  setAgentCli,
+  type AgentAccount,
+  type AgentAction,
+  type AgentId,
+  type AgentSetup,
+} from "../../lib/agentSessions";
+
+/** A Codex account read, by state. Claude Code's comes with its setup. */
+type AccountRead =
+  | { status: "loading" }
+  | { status: "done"; account: AgentAccount | null }
+  | { status: "failed"; error: string };
+
+/** How often the "Checked …" text updates. */
+const CHECKED_TICK_MS = 30_000;
+
+/**
+ * Settings > Coding agents: each agent CLI that sessions run, with its
+ * version, the account it is signed in to, the commands that fix or change
+ * it, where it is, and whether new sessions offer it.
+ *
+ * Fix commands run in a terminal tab, so the CLI's own sign-in and update
+ * flows stay in charge. The page checks the CLIs again when such a tab's
+ * command ends.
+ */
+export default function SettingsCodingAgents() {
+  const { runCommand, tabs } = useTerminal();
+  const [agents, setAgents] = useState<AgentSetup[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [checkedAt, setCheckedAt] = useState<number | null>(null);
+  const [selected, setSelected] = useState<AgentId>("claude");
+  const [codexAccount, setCodexAccount] = useState<AccountRead | null>(null);
+  /** Increases with each Codex account read, so only the latest one lands. */
+  const accountRequest = useRef(0);
+  const [toggleError, setToggleError] = useState<string | null>(null);
+  /** Commands started from this page, with the tabs that already ran them before. */
+  const watched = useRef(new Map<string, Set<string>>());
+  const [running, setRunning] = useState<Set<string>>(new Set());
+  const [runError, setRunError] = useState<string | null>(null);
+
+  const recheck = useCallback(async () => {
+    setChecking(true);
+    try {
+      const found = await listAgents();
+      setAgents(found);
+      setLoadError(null);
+      setCheckedAt(Date.now());
+      // The account may have changed with the setup, so it is read again when
+      // shown. A read still running is for the old setup and is dropped.
+      accountRequest.current += 1;
+      setCodexAccount(null);
+    } catch (e: unknown) {
+      setLoadError(`Could not check the coding agents: ${String(e)}`);
+    } finally {
+      setChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void recheck();
+  }, [recheck]);
+
+  const shown = agents?.find((a) => a.agent === selected) ?? agents?.[0] ?? null;
+
+  // Codex names its account only through its app-server, which takes about a
+  // second, so it is read when Codex is open and signed in.
+  const wantsCodexAccount = shown?.agent === "codex" && (shown.state === "ready" || shown.state === "apiKey");
+  useEffect(() => {
+    if (!wantsCodexAccount || codexAccount !== null) return;
+    const request = ++accountRequest.current;
+    setCodexAccount({ status: "loading" });
+    agentAccount("codex")
+      .then((account) => {
+        if (request === accountRequest.current) setCodexAccount({ status: "done", account });
+      })
+      .catch((e: unknown) => {
+        if (request === accountRequest.current) setCodexAccount({ status: "failed", error: String(e) });
+      });
+  }, [wantsCodexAccount, codexAccount]);
+  // A read still running when the page closes has nowhere to go.
+  useEffect(
+    () => () => {
+      accountRequest.current += 1;
+    },
+    [],
+  );
+
+  // A watched command's tab that ended means the CLI may have changed.
+  useEffect(() => {
+    let ended = false;
+    for (const [command, before] of watched.current) {
+      const done = tabs.some((t) => t.command === command && !before.has(t.key) && t.exit !== null);
+      if (done) {
+        watched.current.delete(command);
+        ended = true;
+      }
+    }
+    if (!ended) return;
+    setRunning(new Set(watched.current.keys()));
+    void recheck();
+  }, [tabs, recheck]);
+
+  const run = async (action: AgentAction) => {
+    setRunError(null);
+    const before = new Set(tabs.filter((t) => t.command === action.command).map((t) => t.key));
+    watched.current.set(action.command, before);
+    setRunning(new Set(watched.current.keys()));
+    let problem: string | null;
+    try {
+      problem = await runCommand({ command: action.command, folder: await homeDir() });
+    } catch (e: unknown) {
+      problem = String(e);
+    }
+    if (problem !== null) {
+      watched.current.delete(action.command);
+      setRunning(new Set(watched.current.keys()));
+      setRunError(`Could not run "${action.label}": ${problem}`);
+    }
+  };
+
+  const toggle = async (setup: AgentSetup) => {
+    setToggleError(null);
+    try {
+      await setAgentCli(setup.agent, setup.location, !setup.enabled);
+      setAgents((all) => all?.map((a) => (a.agent === setup.agent ? { ...a, enabled: !setup.enabled } : a)) ?? null);
+    } catch (e: unknown) {
+      setToggleError(`Could not save the setting: ${String(e)}`);
+    }
+  };
+
+  return (
+    <div>
+      <div className="flex items-start justify-between gap-4 mb-5">
+        <div>
+          <h2 className="text-lg font-medium mb-1 text-text-base">Coding agents</h2>
+          <p className="text-[13px] text-text-muted max-w-xl leading-relaxed">
+            The CLIs that agent sessions run. Sessions use the account each CLI is signed in to, so they bill your Claude or
+            ChatGPT plan.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void recheck()}
+          disabled={checking}
+          className="flex items-center gap-1.5 shrink-0 text-[12px] text-text-muted hover:text-text-base disabled:cursor-default"
+        >
+          <RefreshCw size={12} className={checking ? "animate-spin" : ""} />
+          {checking ? "Checking…" : <CheckedText at={checkedAt} />}
+        </button>
+      </div>
+
+      {loadError && <p className="mb-3 text-[13px] text-danger">{loadError}</p>}
+      {toggleError && <p className="mb-3 text-[13px] text-danger">{toggleError}</p>}
+
+      {agents === null ? (
+        !loadError && <p className="text-[13px] text-text-muted">Checking the coding agents…</p>
+      ) : (
+        <div className="grid grid-cols-[260px_1fr] rounded-lg border border-border-strong/40 bg-bg-input overflow-hidden min-h-[440px]">
+          <ul aria-label="Coding agents" className="border-r border-border-strong/40">
+            {agents.map((setup) => (
+              <AgentRow
+                key={setup.agent}
+                setup={setup}
+                account={setup.agent === "codex" && codexAccount?.status === "done" ? codexAccount.account : setup.account}
+                selected={shown?.agent === setup.agent}
+                onSelect={() => setSelected(setup.agent)}
+                onToggle={() => void toggle(setup)}
+              />
+            ))}
+          </ul>
+          {shown && (
+            <AgentDetail
+              key={shown.agent}
+              setup={shown}
+              account={shown.agent === "codex" ? codexAccount : { status: "done", account: shown.account }}
+              running={running}
+              runError={runError}
+              checking={checking}
+              onRun={(action) => void run(action)}
+              onRecheck={() => void recheck()}
+              onSaved={() => void recheck()}
+            />
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** "Checked just now", "Checked 5 min ago" or "Checked at 14:05", kept up to date. */
+function CheckedText({ at }: { at: number | null }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), CHECKED_TICK_MS);
+    return () => window.clearInterval(timer);
+  }, []);
+  if (at === null) return <>Check</>;
+  const minutes = Math.floor((Math.max(now, at) - at) / 60_000);
+  if (minutes < 1) return <>Checked just now</>;
+  if (minutes < 60) return <>Checked {minutes} min ago</>;
+  return <>Checked at {new Date(at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}</>;
+}
+
+/** The dot colour and one-line summary of a setup. */
+function summary(setup: AgentSetup, account: AgentAccount | null): { tone: "ready" | "warn" | "bad" | "idle"; text: string } {
+  if (!setup.enabled) return { tone: "idle", text: "Off. Hidden from new sessions." };
+  switch (setup.state) {
+    case "ready":
+      return { tone: "ready", text: account ? [account.email, account.plan].filter(Boolean).join(" · ") : "Ready" };
+    case "apiKey":
+      return { tone: "warn", text: "API key. Bills your API account." };
+    case "signedOut":
+      return { tone: "bad", text: "Not signed in" };
+    case "tooOld":
+      return { tone: "warn", text: "Too old for sessions" };
+    case "notInstalled":
+      return { tone: "bad", text: "Not installed" };
+    case "locationInvalid":
+      return { tone: "bad", text: "Location cannot be used" };
+    case "unknown":
+      return { tone: "warn", text: "Did not answer" };
+  }
+}
+
+const DOT_CLASS = {
+  ready: "bg-success",
+  warn: "bg-warning",
+  bad: "bg-danger",
+  idle: "bg-text-muted/50",
+} as const;
+
+/** One agent in the list: its name, version, summary and on/off switch. */
+function AgentRow({
+  setup,
+  account,
+  selected,
+  onSelect,
+  onToggle,
+}: {
+  setup: AgentSetup;
+  account: AgentAccount | null;
+  selected: boolean;
+  onSelect: () => void;
+  onToggle: () => void;
+}) {
+  const { tone, text } = summary(setup, account);
+  return (
+    <li
+      className={`flex items-start gap-2.5 px-3.5 py-3 border-b border-border-strong/30 ${
+        selected ? "bg-surface-active" : "hover:bg-surface-hover"
+      } ${setup.enabled ? "" : "opacity-60"}`}
+    >
+      <button
+        type="button"
+        onClick={onSelect}
+        aria-current={selected ? "true" : undefined}
+        className="flex flex-1 min-w-0 items-start gap-2.5 text-left"
+      >
+        <AgentIcon agentId={setup.agent} size={20} />
+        <span className="flex-1 min-w-0">
+          <span className="flex items-baseline gap-1.5 text-[13px] font-medium text-text-base">
+            {setup.label}
+            {setup.version && <span className="font-mono text-[11px] font-normal text-text-muted">v{setup.version}</span>}
+          </span>
+          <span className="mt-0.5 flex items-center gap-1.5 text-[12px] text-text-muted">
+            <span className={`h-[7px] w-[7px] shrink-0 rounded-full ${DOT_CLASS[tone]}`} />
+            <span className="truncate">{text}</span>
+          </span>
+        </span>
+      </button>
+      <Switch on={setup.enabled} label={`Offer ${setup.label} for new sessions`} onToggle={onToggle} />
+    </li>
+  );
+}
+
+/** A small on/off switch. */
+function Switch({ on, label, onToggle }: { on: boolean; label: string; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
+      title={label}
+      onClick={onToggle}
+      className={`relative mt-0.5 h-[17px] w-[30px] shrink-0 rounded-full transition-colors ${on ? "bg-brand" : "bg-text-muted/40"}`}
+    >
+      <span
+        className={`absolute top-[2px] h-[13px] w-[13px] rounded-full bg-white transition-[left] ${on ? "left-[15px]" : "left-[2px]"}`}
+      />
+    </button>
+  );
+}
+
+/** The selected agent: its status, account, fix commands and location. */
+function AgentDetail({
+  setup,
+  account,
+  running,
+  runError,
+  checking,
+  onRun,
+  onRecheck,
+  onSaved,
+}: {
+  setup: AgentSetup;
+  account: AccountRead | null;
+  running: Set<string>;
+  runError: string | null;
+  checking: boolean;
+  onRun: (action: AgentAction) => void;
+  onRecheck: () => void;
+  onSaved: () => void;
+}) {
+  return (
+    <section aria-label={setup.label} className="min-w-0 px-5 py-4">
+      <div className="flex items-center gap-2.5 mb-3">
+        <AgentIcon agentId={setup.agent} size={22} />
+        <h3 className="text-[16px] font-medium text-text-base">{setup.label}</h3>
+        {setup.version && <span className="ml-auto font-mono text-[12px] text-text-muted">v{setup.version}</span>}
+      </div>
+
+      <SectionLabel>Status</SectionLabel>
+      <div className="rounded-lg border border-border-strong/40 bg-bg-base p-3.5 flex flex-col gap-2.5">
+        <StatusLine setup={setup} />
+        {(setup.state === "ready" || setup.state === "apiKey") && <AccountDetails read={account} />}
+        <div className="flex flex-wrap items-center gap-2">
+          {setup.actions.map((action, index) => (
+            <button
+              key={action.id}
+              type="button"
+              onClick={() => onRun(action)}
+              disabled={running.has(action.command)}
+              title={action.command}
+              className={`px-3 py-1.5 rounded-md text-[12px] border disabled:opacity-50 disabled:cursor-default ${
+                index === 0 && setup.state !== "ready"
+                  ? "bg-brand border-brand text-white hover:bg-brand-hover"
+                  : "bg-bg-input border-border-strong/40 text-text-base hover:bg-surface-hover"
+              }`}
+            >
+              {action.label}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={onRecheck}
+            disabled={checking}
+            className="flex items-center gap-1 px-2 py-1.5 text-[12px] text-text-muted hover:text-text-base disabled:cursor-default"
+          >
+            <RefreshCw size={11} className={checking ? "animate-spin" : ""} />
+            Recheck
+          </button>
+        </div>
+        {setup.actionsProblem && <p className="text-[12px] text-warning">{setup.actionsProblem}</p>}
+        {runError && <p className="text-[12px] text-danger">{runError}</p>}
+        {setup.actions.length > 0 && (
+          <p className="text-[12px] text-text-muted leading-relaxed">
+            Each button runs its command in a terminal tab. Finish any sign-in in the browser window the CLI opens.
+            Automatic checks again when the command ends.
+          </p>
+        )}
+      </div>
+
+      <SectionLabel>Runtime</SectionLabel>
+      <LocationField setup={setup} onSaved={onSaved} />
+      <p className="mt-2 text-[12px] text-text-muted leading-relaxed">
+        Sessions remove API keys and base URLs from the CLI's environment, so they bill your plan.
+      </p>
+    </section>
+  );
+}
+
+function SectionLabel({ children }: { children: ReactNode }) {
+  return <div className="mt-4 mb-2 text-[10px] uppercase tracking-wider text-text-muted">{children}</div>;
+}
+
+/** What the state means for sessions, as a line or a notice. */
+function StatusLine({ setup }: { setup: AgentSetup }) {
+  const notice = (tone: "warn" | "bad", text: string) => (
+    <p
+      className={`rounded-md border px-3 py-2 text-[12px] leading-relaxed ${
+        tone === "warn" ? "border-warning/30 bg-warning/10 text-warning" : "border-danger/30 bg-danger/10 text-danger"
+      }`}
+    >
+      {text}
+    </p>
+  );
+  switch (setup.state) {
+    case "ready":
+      return (
+        <p className="flex items-center gap-2 text-[13px] text-text-base">
+          <span className="h-[7px] w-[7px] rounded-full bg-success" />
+          Signed in with your plan. Sessions can start.
+        </p>
+      );
+    case "apiKey":
+      return notice(
+        "warn",
+        `${setup.label} is signed in with an API key. Sessions still start, but they bill your API account, not your plan.`,
+      );
+    case "signedOut":
+      return notice("bad", `${setup.label} is not signed in. Sessions cannot start.`);
+    case "tooOld":
+      return notice("warn", `${setup.message ?? `${setup.label} is too old.`} Sessions cannot start.`);
+    case "notInstalled":
+      return notice("bad", `${setup.label} was not found on your PATH. Install it, or set its location under Runtime.`);
+    case "locationInvalid":
+      return notice("bad", setup.message ?? `The ${setup.label} location cannot be used.`);
+    case "unknown":
+      return notice("warn", setup.message ?? `${setup.label} did not answer as expected.`);
+  }
+}
+
+/** The account the CLI is signed in to, or why it is not shown. */
+function AccountDetails({ read }: { read: AccountRead | null }) {
+  if (read === null || read.status === "loading") {
+    return <p className="text-[12px] text-text-muted">Reading the account…</p>;
+  }
+  if (read.status === "failed") {
+    return <p className="text-[12px] text-danger">Could not read the account: {read.error}</p>;
+  }
+  const account = read.account;
+  if (account === null) return null;
+  return (
+    <dl className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-1 text-[12px]">
+      <dt className="text-text-muted">Account</dt>
+      <dd className="text-text-base break-all">{account.email}</dd>
+      {account.organisation && (
+        <>
+          <dt className="text-text-muted">Organisation</dt>
+          <dd className="text-text-base">{account.organisation}</dd>
+        </>
+      )}
+      {account.plan && (
+        <>
+          <dt className="text-text-muted">Plan</dt>
+          <dd className="text-text-base">{account.plan}</dd>
+        </>
+      )}
+      {account.expires && (
+        <>
+          <dt className="text-text-muted">Sign-in expires</dt>
+          <dd className="text-text-base">{formatDate(account.expires)}</dd>
+        </>
+      )}
+    </dl>
+  );
+}
+
+/** An ISO date as "5 Jan 2027", or as given when it does not parse. */
+function formatDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+}
+
+/**
+ * Where the CLI is. Empty finds it on the login shell's PATH. Saves on
+ * Enter or when the field loses focus, and shows why a location cannot be
+ * used.
+ */
+function LocationField({ setup, onSaved }: { setup: AgentSetup; onSaved: () => void }) {
+  const [value, setValue] = useState(setup.location ?? "");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  /** True while a save runs, so Enter and the blur that follows save once. */
+  const inFlight = useRef(false);
+  const saved = setup.location ?? "";
+
+  // A recheck can bring a new saved value, such as after a save elsewhere.
+  useEffect(() => {
+    setValue(setup.location ?? "");
+  }, [setup.location]);
+
+  const save = async () => {
+    const next = value.trim();
+    if (next === saved) {
+      setError(null);
+      return;
+    }
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setSaving(true);
+    try {
+      await setAgentCli(setup.agent, next === "" ? null : next, setup.enabled);
+      setError(null);
+      onSaved();
+    } catch (e: unknown) {
+      setError(String(e));
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  };
+
+  const id = `agent-location-${setup.agent}`;
+  const found = !setup.fromOverride ? setup.program : null;
+  return (
+    <div className="rounded-lg border border-border-strong/40 bg-bg-base px-3.5 py-3 grid grid-cols-[1fr_260px] gap-4 items-center">
+      <div>
+        <label htmlFor={id} className="text-[13px] text-text-base">
+          Location
+        </label>
+        <p className="mt-0.5 text-[12px] text-text-muted leading-relaxed">
+          Leave empty to find <code className="font-mono text-[11px]">{setup.agent}</code> on your login shell's PATH.
+          {found && (
+            <>
+              {" "}
+              Found at <code className="font-mono text-[11px] break-all">{found}</code>.
+            </>
+          )}
+        </p>
+      </div>
+      <div>
+        <input
+          id={id}
+          type="text"
+          spellCheck={false}
+          value={value}
+          placeholder={found ?? "Not found"}
+          disabled={saving}
+          aria-invalid={error !== null}
+          aria-describedby={error ? `${id}-error` : undefined}
+          onChange={(e) => setValue(e.target.value)}
+          onBlur={() => void save()}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void save();
+          }}
+          className="w-full px-2.5 py-1.5 rounded-md border border-border-strong/40 bg-bg-input text-[12px] font-mono text-text-base placeholder:text-text-muted/70"
+        />
+        {error && (
+          <p id={`${id}-error`} className="mt-1 text-[12px] text-danger">
+            {error}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { GitBranch } from "lucide-react";
 import { setAgentSessionsEnabled, useAgentSessionsEnabled } from "../../lib/agentSessionsSetting";
 import { setOrchestratorsEnabled, useOrchestratorsEnabled } from "../../lib/orchestratorsSetting";
-import { FALLBACK_SESSION_DEFAULTS, type AgentId, type SessionDefaults } from "../../lib/agentSessions";
+import { agentEnabledIn, FALLBACK_SESSION_DEFAULTS, type AgentId, type SessionDefaults } from "../../lib/agentSessions";
 import { loadSessionDefaults, saveSessionDefaults, useSessionDefaults } from "../../lib/sessionDefaultsSetting";
 import { FooterSelect } from "../../components/FooterSelect";
 import ModeSelect from "../utilities/agent-sessions/ModeSelect";
@@ -352,6 +352,8 @@ function SessionDefaultsCard() {
   const latest = useRef(0);
   const shown = draft ?? saved;
   const models = useAgentModels(shown?.agent ?? FALLBACK_SESSION_DEFAULTS.agent);
+  /** The agents turned on in Settings > Coding agents. Every agent until read. */
+  const [offered, setOffered] = useState<AgentChoice[]>(SESSION_AGENTS);
 
   // Read again each time Settings opens, so the card shows what is on disk.
   useEffect(() => {
@@ -359,6 +361,15 @@ function SessionDefaultsCard() {
     loadSessionDefaults().catch((e: unknown) => {
       if (!cancelled) setError(`Could not read the setting: ${String(e)}`);
     });
+    invoke<Record<string, unknown>>("read_settings")
+      .then((settings) => {
+        const on = SESSION_AGENTS.filter((a) => agentEnabledIn(settings, a.agent));
+        // With every agent off there is nothing better to offer, so all stay listed.
+        if (!cancelled) setOffered(on.length > 0 ? on : SESSION_AGENTS);
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setError(`Could not read the setting: ${String(e)}`);
+      });
     return () => {
       cancelled = true;
     };
@@ -401,7 +412,7 @@ function SessionDefaultsCard() {
         <div className="mt-3 divide-y divide-border-strong/40 text-[12px] text-text-muted">
           <DefaultsRow label="Agent and model">
             <ModelPicker
-              agents={SESSION_AGENTS}
+              agents={offered}
               agent={agent}
               onAgentChange={(next) => change({ agent: next })}
               models={models}

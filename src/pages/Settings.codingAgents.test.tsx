@@ -1,0 +1,62 @@
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { act, render, screen } from "@testing-library/react";
+import { mockInvoke, resetInvokeMock } from "../test/tauriMock";
+import { TaskLogProvider } from "../contexts/TaskLogContext";
+import { UpdateProvider } from "../contexts/UpdateContext";
+import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../lib/agentSessionsSetting";
+import Settings from "./Settings";
+
+vi.mock("@tauri-apps/plugin-updater", () => ({
+  check: vi.fn().mockResolvedValue(null),
+}));
+
+vi.mock("@tauri-apps/api/app", () => ({
+  getVersion: vi.fn().mockResolvedValue("0.0.0-test"),
+}));
+
+vi.mock("../components/terminal/TerminalContext", () => ({
+  useTerminal: () => ({ runCommand: vi.fn(), tabs: [] }),
+}));
+
+/** What Settings reads before it shows a page. */
+const SETTINGS = { sync_mode: "symlink", analytics_enabled: true, default_agents: [] };
+
+function renderAt(page: string) {
+  render(
+    <TaskLogProvider>
+      <UpdateProvider>
+        <Settings initialPage={page} />
+      </UpdateProvider>
+    </TaskLogProvider>,
+  );
+}
+
+describe("Settings > Coding agents", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    resetAgentSessionsEnabledForTests();
+  });
+
+  it("is in the nav only while agents are on", async () => {
+    mockInvoke({ read_settings: { ...SETTINGS, agent_sessions_enabled: false } });
+    await act(() => loadAgentSessionsEnabled());
+    renderAt("sync");
+    expect(await screen.findByRole("button", { name: /Workspace/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Coding agents/ })).toBeNull();
+  });
+
+  it("opens from a deep link", async () => {
+    mockInvoke({ read_settings: { ...SETTINGS, agent_sessions_enabled: true }, agent_session_list_agents: [] });
+    await act(() => loadAgentSessionsEnabled());
+    renderAt("coding-agents");
+    expect(await screen.findByRole("button", { name: /Coding agents\s*Sign-in, version & path/ })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Coding agents" })).toBeTruthy();
+  });
+
+  it("opens Workspace from a deep link", async () => {
+    mockInvoke({ read_settings: { ...SETTINGS, agent_sessions_enabled: true } });
+    await act(() => loadAgentSessionsEnabled());
+    renderAt("workspace");
+    expect(await screen.findByRole("heading", { name: "Workspace" })).toBeTruthy();
+  });
+});

@@ -17,18 +17,46 @@ import SettingsPlugins from "../plugins/SettingsPlugins";
 import { MarkdownPreview } from "../components/MarkdownPreview";
 import { flag } from "../lib/flags";
 import { handleExternalLinkClick } from "../lib/externalLinks";
-import { Bot, Sparkles, AppWindow, Palette, Puzzle, Shield, FileText, LifeBuoy, X, RefreshCw, UserCircle, LogOut, Terminal, Scale, SquareTerminal } from "lucide-react";
+import { Bot, Sparkles, AppWindow, Palette, Puzzle, Shield, FileText, LifeBuoy, X, RefreshCw, UserCircle, LogOut, Terminal, Scale, SquareTerminal, Cpu } from "lucide-react";
 import SettingsAgents from "./settings/Agents";
 import { leftInPlaceNotice } from "./settings/CustomGatewaySection";
 import SettingsCommandLine from "./settings/CommandLine";
 import SettingsWorkspace from "./settings/Workspace";
+import SettingsCodingAgents from "./settings/CodingAgents";
+import { useAgentSessionsEnabled } from "../lib/agentSessionsSetting";
 import { ClaudeFoldersSettings } from "./settings/ClaudeFoldersSettings";
 import OpenSourceLicences from "./settings/OpenSourceLicences";
 import SettingsTypography from "./settings/Typography";
 import { AutoCommitDefaultToggle } from "../components/AutoCommitSetting";
 import { RulesFolderDefaultToggle } from "../components/RulesFolderSetting";
 
-type SettingsPage = "account" | "sync" | "providers" | "agents" | "appearance" | "app" | "workspace" | "plugins" | "cli" | "support";
+type SettingsPage =
+  | "account"
+  | "sync"
+  | "providers"
+  | "agents"
+  | "appearance"
+  | "app"
+  | "workspace"
+  | "coding-agents"
+  | "plugins"
+  | "cli"
+  | "support";
+
+/** Every page a deep link may open. A page hidden from the nav still opens. */
+const VALID_PAGES: SettingsPage[] = [
+  "account",
+  "sync",
+  "providers",
+  "agents",
+  "appearance",
+  "app",
+  "workspace",
+  "coding-agents",
+  "plugins",
+  "cli",
+  "support",
+];
 
 // The release workflow publishes each version's CHANGELOG section as the release body.
 const LATEST_RELEASE_URL = "https://github.com/velvet-tiger/automatic/releases/latest";
@@ -129,6 +157,12 @@ const PAGES: { id: SettingsPage; label: string; icon: React.ReactNode; descripti
     description: "Agent sessions (beta)",
   },
   {
+    id: "coding-agents",
+    label: "Coding agents",
+    icon: <Cpu size={15} />,
+    description: "Sign-in, version & path",
+  },
+  {
     id: "plugins",
     label: "Plugins",
     icon: <Puzzle size={15} />,
@@ -155,9 +189,9 @@ interface SettingsProps {
 }
 
 export default function Settings({ onOpenWizard, initialPage, onInitialPageConsumed }: SettingsProps) {
+  const agentSessionsEnabled = useAgentSessionsEnabled();
   const [activePage, setActivePage] = useState<SettingsPage>(() => {
-    const valid: SettingsPage[] = ["account", "sync", "providers", "agents", "appearance", "app", "plugins", "cli", "support"];
-    if (initialPage && valid.includes(initialPage as SettingsPage)) {
+    if (initialPage && VALID_PAGES.includes(initialPage as SettingsPage)) {
       return initialPage as SettingsPage;
     }
     return "sync";
@@ -165,8 +199,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
   // Handle deep-link navigation when initialPage changes after mount
   useEffect(() => {
     if (!initialPage) return;
-    const valid: SettingsPage[] = ["account", "sync", "providers", "agents", "appearance", "app", "plugins", "cli", "support"];
-    if (valid.includes(initialPage as SettingsPage)) {
+    if (VALID_PAGES.includes(initialPage as SettingsPage)) {
       setActivePage(initialPage as SettingsPage);
     }
     onInitialPageConsumed?.();
@@ -522,7 +555,7 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
           </span>
         </div>
         <nav className="flex flex-col gap-0.5 px-2">
-          {PAGES.map((page) => {
+          {PAGES.filter((page) => page.id !== "coding-agents" || agentSessionsEnabled === true).map((page) => {
             const isActive = activePage === page.id;
             return (
               <button
@@ -551,7 +584,8 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
 
       {/* Content area */}
       <div className="flex-1 overflow-y-auto h-full">
-        <div className="p-8 max-w-2xl">
+        {/* Coding agents has a list beside a detail pane, so it needs more width. */}
+        <div className={`p-8 ${activePage === "coding-agents" ? "max-w-5xl" : "max-w-2xl"}`}>
 
           {/* ── Account page (gated by `authentication` flag) ─────────── */}
           {activePage === "account" && flag("authentication") && (
@@ -739,6 +773,9 @@ export default function Settings({ onOpenWizard, initialPage, onInitialPageConsu
           {/* ── App page ────────────────────────────────────────────── */}
           {/* ── Workspace page ─────────────────────────────────────────── */}
           {activePage === "workspace" && <SettingsWorkspace />}
+
+          {/* ── Coding agents page ─────────────────────────────────────── */}
+          {activePage === "coding-agents" && <SettingsCodingAgents />}
 
           {/* ── Plugins page ────────────────────────────────────────────── */}
           {activePage === "plugins" && <SettingsPlugins />}

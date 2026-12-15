@@ -8,10 +8,13 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import NewSession from "./NewSession";
 import { resetSessionDefaultsForTests } from "../../../lib/sessionDefaultsSetting";
 import type { AgentId, AgentSetup, ModelOption, SessionDefaults } from "../../../lib/agentSessions";
+import { agentSetup } from "../../../test/agentSetup";
+import { openModelPicker } from "../../../test/footerPickers";
+import { OPEN_SETTINGS_PAGE_EVENT } from "../../../lib/settingsNavigation";
 
 const AGENTS: AgentSetup[] = [
-  { agent: "claude", label: "Claude", state: "ready", version: "2", message: null, fix: null },
-  { agent: "codex", label: "Codex", state: "ready", version: "1", message: null, fix: null },
+  agentSetup({ agent: "claude", label: "Claude", version: "2" }),
+  agentSetup({ agent: "codex", label: "Codex", version: "1", program: "/usr/local/bin/codex" }),
 ];
 
 const MODELS: Record<AgentId, ModelOption[]> = {
@@ -43,10 +46,10 @@ function mockScreen(
   });
 }
 
-function renderScreen() {
+function renderScreen(agents: AgentSetup[] = AGENTS) {
   render(
     <NewSession
-      agents={AGENTS}
+      agents={agents}
       projects={[{ key: "key-app", name: "App", directory: "/tmp/app", readOnly: false }]}
       preferredProject={null}
       onRecheck={async () => {}}
@@ -128,6 +131,45 @@ describe("NewSession defaults", () => {
     fireEvent.click(within(screen.getByRole("listbox", { name: "Where" })).getByRole("option", { name: /New worktree/ }));
     expect(await screen.findByText(/is not a git repository and has none inside it/)).toBeTruthy();
     expect(whereButton()).toHaveTextContent("New worktree");
+  });
+});
+
+describe("NewSession coding agents", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    resetSessionDefaultsForTests();
+    localStorage.clear();
+  });
+
+  it("leaves a turned-off agent out, and starts with one that is on", async () => {
+    mockScreen(() => ({ agent_session_defaults: DEFAULTS }));
+    renderScreen([AGENTS[0], { ...AGENTS[1], enabled: false }]);
+    // Codex is the saved default, but it is off.
+    await waitFor(() => expect(modelButton()).toHaveAccessibleDescription(/^Claude/));
+    await openModelPicker();
+    const panel = screen.getByRole("dialog", { name: "Model and effort" });
+    expect(within(panel).queryByRole("button", { name: "Codex" })).toBeNull();
+  });
+
+  it("says when every agent is off, and links to the settings", async () => {
+    mockScreen(() => ({ agent_sessions_enabled: true }));
+    renderScreen(AGENTS.map((a) => ({ ...a, enabled: false })));
+    expect(await screen.findByText(/Every coding agent is turned off/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open Coding agents settings" })).toBeTruthy();
+  });
+
+  it("links a setup problem to Settings > Coding agents", async () => {
+    mockScreen(() => ({ agent_sessions_enabled: true }));
+    renderScreen([
+      agentSetup({ state: "signedOut", message: "Claude Code is not signed in.", fix: "'/usr/local/bin/claude' auth login" }),
+    ]);
+    expect(await screen.findByText("Claude Code is not signed in.")).toBeTruthy();
+    const opened: string[] = [];
+    const listener = (e: Event) => opened.push((e as CustomEvent<string>).detail);
+    window.addEventListener(OPEN_SETTINGS_PAGE_EVENT, listener);
+    fireEvent.click(screen.getByRole("button", { name: "Open Coding agents settings" }));
+    window.removeEventListener(OPEN_SETTINGS_PAGE_EVENT, listener);
+    expect(opened).toEqual(["coding-agents"]);
   });
 });
 

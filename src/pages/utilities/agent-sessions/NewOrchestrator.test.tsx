@@ -12,8 +12,9 @@ import type { AgentSetup } from "../../../lib/agentSessions";
 import type { OrchestratorPreset } from "../../../lib/orchestrators";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../../lib/agentSessionsSetting";
 import { loadOrchestratorsEnabled, resetOrchestratorsEnabledForTests } from "../../../lib/orchestratorsSetting";
+import { agentSetup } from "../../../test/agentSetup";
 
-const ready: AgentSetup = { agent: "claude", label: "Claude Code", state: "ready", version: "1.0.0", message: null, fix: null };
+const ready: AgentSetup = agentSetup();
 
 const policy = (custom: boolean) => ({
   limits: { maxLiveWorkers: 4, maxMessagesPerHour: 20, stallMinutes: 30 },

@@ -10,6 +10,7 @@ import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../
 import { loadOrchestratorsEnabled, resetOrchestratorsEnabledForTests } from "../../lib/orchestratorsSetting";
 import { resetSessionDefaultsForTests } from "../../lib/sessionDefaultsSetting";
 import type { ModelOption } from "../../lib/agentSessions";
+import { agentInPicker, openModelPicker } from "../../test/footerPickers";
 
 function writes() {
   return calls("write_settings");
@@ -331,6 +332,26 @@ describe("SettingsWorkspace", () => {
       await waitFor(() => expect(within(card).getByRole("button", { name: "Permission mode" })).toHaveTextContent("Plan"));
       expect(within(card).getByRole("button", { name: "Where" })).toHaveTextContent("New worktree");
       await waitFor(() => expect(within(card).getByRole("button", { name: "Model" })).toHaveTextContent(/Opus/));
+    });
+
+    it("leaves an agent turned off in Coding agents out of the agent picker", async () => {
+      storeWith({ agent_sessions_enabled: true, agent_clis: { codex: { enabled: false } } });
+      await act(() => loadAgentSessionsEnabled());
+      render(<SettingsWorkspace />);
+      await screen.findByRole("region", { name: "New session defaults" });
+      await waitFor(async () => {
+        await openModelPicker();
+        const panel = screen.getByRole("dialog", { name: "Model and effort" });
+        expect(within(panel).queryByRole("button", { name: "Codex" })).toBeNull();
+      });
+    });
+
+    it("offers every agent that is on", async () => {
+      storeWith({ agent_sessions_enabled: true });
+      await act(() => loadAgentSessionsEnabled());
+      render(<SettingsWorkspace />);
+      await screen.findByRole("region", { name: "New session defaults" });
+      expect(await agentInPicker("Codex")).toBeTruthy();
     });
 
     it("does not offer Allow all", async () => {

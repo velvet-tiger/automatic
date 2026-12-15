@@ -10,19 +10,13 @@ import { mockInvoke, resetInvokeMock, invokeMock, type InvokeArgs, type InvokeRo
 import { AgentSessionsProvider } from "./AgentSessionsProvider";
 import SessionList from "./SessionList";
 import type { AgentSetup, SessionSummary } from "../../../lib/agentSessions";
+import { agentSetup } from "../../../test/agentSetup";
 
 const FIX = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
 const REFACTOR = "7b1c0f2e-9a4d-4c3e-8f21-5d6e7a8b9c0d";
 const NOTES = "2f6a9d1c-3b8e-4f70-a2c5-8e1d4b7f6a90";
 
-const ready: AgentSetup = {
-  agent: "claude",
-  label: "Claude Code",
-  state: "ready",
-  version: "1.0.0",
-  message: null,
-  fix: null,
-};
+const ready: AgentSetup = agentSetup();
 
 const session = (over: Partial<SessionSummary>): SessionSummary => ({
   id: FIX,

@@ -43,6 +43,7 @@ import {
   type SettingTone,
 } from "../../../lib/agentSessions";
 import { useSessionStartLayers } from "../../../lib/sessionDefaultsSetting";
+import { openSettingsPage } from "../../../lib/settingsNavigation";
 import ModelPicker from "./ModelPicker";
 import { addAttachments, fileName, type ComposerAttachment } from "./attachments";
 import Composer, { DropOverlay } from "./Composer";
@@ -143,7 +144,14 @@ export default function NewSession({
   const startDefaults = resolveStart(fallbacks);
   /** The agent picked in this chat. Null: the default. */
   const [pickedAgent, setAgent] = useState<AgentId | null>(null);
-  const agent = pickedAgent ?? startDefaults.agent;
+  /** The agents the user left on in Settings > Coding agents. */
+  const offered = agents.filter((a) => a.enabled);
+  // A default agent that is turned off gives way to the first one that is on.
+  const defaultAgent = offered.some((a) => a.agent === startDefaults.agent)
+    ? startDefaults.agent
+    : (offered[0]?.agent ?? startDefaults.agent);
+  const agent = pickedAgent ?? defaultAgent;
+  const allOff = agents.length > 0 && offered.length === 0;
   const [project, setProject] = useState("");
   /** Unsent messages changed in this chat, by project. Missing: the saved one. */
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
@@ -336,6 +344,7 @@ export default function NewSession({
     review === null &&
     chosenProject !== "" &&
     setup !== undefined &&
+    setup.enabled &&
     canStartWith(setup) &&
     (!inWorktree || (branch.trim() !== "" && worktreeReady));
 
@@ -489,8 +498,13 @@ export default function NewSession({
             )}
           </h1>
 
-          {setup?.message && (
-            <SetupNotice setup={setup} checking={checking} onRecheck={() => void recheck()} />
+          {allOff ? (
+            <Problem tone="warning">
+              Every coding agent is turned off.{" "}
+              <SettingsLink />
+            </Problem>
+          ) : (
+            setup?.message && <SetupNotice setup={setup} checking={checking} onRecheck={() => void recheck()} />
           )}
 
           {review && (
@@ -522,7 +536,7 @@ export default function NewSession({
               onSkills={locked || chosenProject === "" ? undefined : () => setSkillsOpen(true)}
               right={
                 <ModelPicker
-                  agents={agents.map((a) => ({ agent: a.agent, label: a.label }))}
+                  agents={offered.map((a) => ({ agent: a.agent, label: a.label }))}
                   agent={agent}
                   onAgentChange={setAgent}
                   models={agentModels}
@@ -639,6 +653,7 @@ function isEmpty(draft: Draft): boolean {
 
 /** Why a new session cannot start now, for a Run button that is off. */
 function startBlockedReason(setup: AgentSetup | undefined, inWorktree: boolean): string {
+  if (setup !== undefined && !setup.enabled) return "This agent is turned off in Settings > Coding agents.";
   if (setup === undefined || !canStartWith(setup)) return "The agent cannot start. Fix its setup first.";
   if (inWorktree) return "Name the new branch and pick a repository first.";
   return "A session cannot start yet.";
@@ -683,8 +698,22 @@ function SetupNotice({
           <RefreshCw size={11} className={checking ? "animate-spin" : ""} />
           Check again
         </button>
+        <SettingsLink />
       </div>
     </div>
+  );
+}
+
+/** A link to Settings > Coding agents, where each agent's sign-in, version and location are fixed. */
+function SettingsLink() {
+  return (
+    <button
+      type="button"
+      onClick={() => openSettingsPage("coding-agents")}
+      className="text-brand hover:underline"
+    >
+      Open Coding agents settings
+    </button>
   );
 }
 

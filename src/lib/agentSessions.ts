@@ -51,7 +51,35 @@ export type AgentId = "claude" | "codex";
 export const STEERS_MID_TURN: Record<AgentId, boolean> = { claude: true, codex: true };
 
 /** Mirrors `SetupState` in `agent_sessions/setup.rs`. */
-export type SetupState = "ready" | "apiKey" | "signedOut" | "tooOld" | "notInstalled" | "unknown";
+export type SetupState =
+  | "ready"
+  | "apiKey"
+  | "signedOut"
+  | "tooOld"
+  | "notInstalled"
+  | "locationInvalid"
+  | "unknown";
+
+/** Mirrors `ActionId` in `agent_sessions/setup.rs`. */
+export type AgentActionId = "signIn" | "signOut" | "update" | "install";
+
+/** A command that fixes or changes an agent CLI's setup. Mirrors `AgentAction`. */
+export interface AgentAction {
+  id: AgentActionId;
+  label: string;
+  /** One line, ready for a terminal command tab. */
+  command: string;
+}
+
+/** The account an agent CLI is signed in to. Mirrors `AgentAccount` in `agent_sessions/account.rs`. */
+export interface AgentAccount {
+  email: string;
+  organisation: string | null;
+  /** A label such as "Max (20x)" or "ChatGPT Plus". */
+  plan: string | null;
+  /** When the sign-in expires, as ISO 8601. */
+  expires: string | null;
+}
 
 export interface AgentSetup {
   agent: AgentId;
@@ -62,6 +90,20 @@ export interface AgentSetup {
   message: string | null;
   /** The terminal command that fixes it. */
   fix: string | null;
+  /** The CLI that was checked. Null when none was found or the set location is invalid. */
+  program: string | null;
+  /** True when `program` is the location the user set. */
+  fromOverride: boolean;
+  /** The location the user set, valid or not. Null to find the CLI on PATH. */
+  location: string | null;
+  /** Whether new sessions offer this agent. */
+  enabled: boolean;
+  /** The commands Settings > Coding agents offers, first the one that fixes the state. */
+  actions: AgentAction[];
+  /** Why there are no actions when the state would have some. */
+  actionsProblem: string | null;
+  /** Claude Code's account. Always null for Codex: see {@link agentAccount}. */
+  account: AgentAccount | null;
 }
 
 /** Whether a session can start. An API-key login can, with a warning. */
@@ -1045,6 +1087,32 @@ export const DEFAULT_CHOICE: ModelChoice = { model: null, effort: null };
 
 export function listAgents(): Promise<AgentSetup[]> {
   return invoke<AgentSetup[]>("agent_session_list_agents");
+}
+
+/**
+ * Whether new sessions offer `agent`, from settings.json as `read_settings`
+ * returns it. Mirrors `AgentClis` in `core/settings.rs`: a missing entry or
+ * field means on.
+ */
+export function agentEnabledIn(settings: Record<string, unknown>, agent: AgentId): boolean {
+  const clis = settings.agent_clis;
+  if (typeof clis !== "object" || clis === null) return true;
+  const cli = (clis as Record<string, unknown>)[agent];
+  if (typeof cli !== "object" || cli === null) return true;
+  return (cli as Record<string, unknown>).enabled !== false;
+}
+
+/** The account `agent`'s CLI is signed in to, or null when signed out. Codex takes about a second. */
+export function agentAccount(agent: AgentId): Promise<AgentAccount | null> {
+  return invoke<AgentAccount | null>("agent_session_agent_account", { agent });
+}
+
+/**
+ * Save where `agent`'s CLI is and whether new sessions offer it. An empty
+ * `path` finds the CLI on PATH. Rejects with the reason a location cannot be used.
+ */
+export function setAgentCli(agent: AgentId, path: string | null, enabled: boolean): Promise<void> {
+  return invoke<void>("agent_session_set_cli", { agent, path, enabled });
 }
 
 /** Whether `project`'s folder is trusted, and what its settings would do. */

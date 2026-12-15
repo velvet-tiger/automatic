@@ -16,8 +16,9 @@ import {
   resetOrchestratorsEnabledForTests,
   setOrchestratorsEnabled,
 } from "../../../lib/orchestratorsSetting";
+import { agentSetup } from "../../../test/agentSetup";
 
-const ready: AgentSetup = { agent: "claude", label: "Claude Code", state: "ready", version: "1.0.0", message: null, fix: null };
+const ready: AgentSetup = agentSetup();
 
 const worker: SessionSummary = {
   id: "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11",

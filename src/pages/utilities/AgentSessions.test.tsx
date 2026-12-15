@@ -18,18 +18,12 @@ import { resetSessionDefaultsForTests } from "../../lib/sessionDefaultsSetting";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../lib/agentSessionsSetting";
 import { loadOrchestratorsEnabled, resetOrchestratorsEnabledForTests, setOrchestratorsEnabled } from "../../lib/orchestratorsSetting";
 import { agentInPicker, choose, chooseAgent, chooseEffort, chooseModel, openModelPicker, shownChoice, shownText } from "../../test/footerPickers";
+import { agentSetup } from "../../test/agentSetup";
 
 const SESSION_ID = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
 const RUN_ID = "7c1d2e3f-0a1b-4c5d-8e9f-a0b1c2d3e4f5";
 
-const ready = (agent: "claude" | "codex", label: string): AgentSetup => ({
-  agent,
-  label,
-  state: "ready",
-  version: "1.0.0",
-  message: null,
-  fix: null,
-});
+const ready = (agent: "claude" | "codex", label: string): AgentSetup => agentSetup({ agent, label });
 
 const summary = (over: Partial<SessionSummary> = {}): SessionSummary => ({
   id: SESSION_ID,
@@ -367,14 +361,12 @@ describe("AgentSessions", () => {
     mockInvoke(
       routes({
         agent_session_list_agents: [
-          {
-            agent: "claude",
-            label: "Claude Code",
+          agentSetup({
             state: "signedOut",
             version: "2.1.332",
             message: "Claude Code is not signed in.",
             fix: "claude auth login",
-          },
+          }),
         ],
       }),
     );
