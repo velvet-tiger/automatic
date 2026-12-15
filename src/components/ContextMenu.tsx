@@ -57,12 +57,14 @@ export default function ContextMenu({ x, y, label, items, onClose }: {
   const menuRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ left: x, top: y });
 
+  // Measured again when the item count changes, because the editor list can
+  // load after the menu opens and make it taller.
   useLayoutEffect(() => {
     const menu = menuRef.current;
     if (!menu) return;
     const rect = menu.getBoundingClientRect();
     setPosition(placeMenu(x, y, rect, { width: window.innerWidth, height: window.innerHeight }));
-  }, [x, y]);
+  }, [x, y, items.length]);
 
   useLayoutEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
