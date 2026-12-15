@@ -40,8 +40,8 @@ use super::checks::CHECK_LIMIT;
 use super::control::{ScopeProject, SessionControl, WorkerInfo, WorkerStart};
 use super::endpoint::Grant;
 use super::ledger::{Decision, LedgerStore, NoteAuthor, PendingAction, Stage, ToolTimeout, WorkItem};
-use super::policy::{self, Recipient, Refusal, StartLoad};
-use super::engine::{Checked, Engine, Outcome, Refused, StageMove};
+use super::policy::{self, MessageOrigin, Recipient, Refusal, StartLoad};
+use super::engine::{Checked, ConflictRef, Engine, Outcome, Refused, StageMove};
 use super::record::{Orchestrator, OrchestratorStore};
 use super::repo::Repo;
 use super::work::WorkStore;
@@ -185,18 +185,26 @@ impl PauseLocks {
     }
 }
 
-/// Why a message from orchestrator `sender` may not go to `worker` now, or
-/// `None` when it may. The sender's send rule applies (its own workers
-/// only, never one in Allow all), the sender must not be paused, the
+/// Why a message from orchestrator `sender`, written by `origin`, may not
+/// go to `worker` now, or `None` when it may. The sender's send rules
+/// apply as [`policy::check_send_from`] reads them for `origin` (its own
+/// workers only, never one in Allow all, and `send_message.allow` unless
+/// the engine wrote the message), the sender must not be paused, the
 /// worker must be running and not open in front of the user, and waking
 /// an idle worker needs a free slot for its unit of work. `workers` is
-/// every worker, read under the start lock.
-fn why_not_send(control: &dyn SessionControl, sender: &Orchestrator, worker: &WorkerInfo, workers: &[WorkerInfo]) -> Option<String> {
+/// every worker, read under the start lock. Reads nothing else.
+fn why_not_send(
+    control: &dyn SessionControl,
+    sender: &Orchestrator,
+    worker: &WorkerInfo,
+    workers: &[WorkerInfo],
+    origin: MessageOrigin,
+) -> Option<String> {
     let target = policy::Target {
         started_by_me: worker.orchestrator_id.as_deref() == Some(sender.id.as_str()),
         mode: worker.permission_mode,
     };
-    if let Err(refusal) = policy::check_send(&sender.policy, target) {
+    if let Err(refusal) = policy::check_send_from(&sender.policy, target, origin) {
         return Some(refusal.message);
     }
     if sender.paused {
@@ -220,16 +228,37 @@ fn why_not_send(control: &dyn SessionControl, sender: &Orchestrator, worker: &Wo
     None
 }
 
-/// Send the engine's messages to workers and pass its stage moves on.
-/// Call it through [`Toolbox::deliver`].
+/// What became of one message [`deliver`] handled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Delivery {
+    pub session_id: String,
+    pub origin: MessageOrigin,
+    /// The conflict the message sent back, if any.
+    pub conflict: Option<ConflictRef>,
+    pub result: Delivered,
+}
+
+/// Whether a message reached its worker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Delivered {
+    Sent,
+    /// It was not sent, for this reason. It waits in its sender's Needs
+    /// you list as `message: <session>`.
+    Held(String),
+}
+
+/// Send the outcome's messages to workers and pass its stage moves on.
+/// Call it through [`Toolbox::deliver`]. Returns what became of each
+/// message, in order; callers that do not need it may drop it.
 ///
 /// Each message goes as the worker's own orchestrator, under that
 /// orchestrator's pause lock (shared, from `locks`) and the start lock, so
 /// a message that wakes a worker and a start cannot both take the last
 /// slot, and none goes part-way through a pause. A message that may not
-/// go (see [`why_not_send`]) waits in that orchestrator's Needs you list
-/// instead. The "Sent by" notice is recorded before the message, so it
-/// reads in order; if the message then fails, a notice says so.
+/// go (see [`why_not_send`], which reads the message's origin) waits in
+/// that orchestrator's Needs you list instead. The "Sent by" notice is
+/// recorded before the message, so it reads in order; if the message then
+/// fails, a notice says so.
 #[allow(clippy::too_many_arguments)]
 pub async fn deliver(
     control: &Arc<dyn SessionControl>,
@@ -240,7 +269,8 @@ pub async fn deliver(
     on_change: &(dyn Fn(&str) + Send + Sync),
     locks: &PauseLocks,
     start_lock: &tokio::sync::Mutex<()>,
-) {
+) -> Vec<Delivery> {
+    let mut deliveries = Vec::with_capacity(outcome.messages.len());
     for message in outcome.messages {
         let lock = locks.of(&message.orchestrator_id);
         let _acting = lock.read().await;
@@ -257,7 +287,9 @@ pub async fn deliver(
                 match (worker, sender) {
                     (None, _) => Some("the session no longer exists".to_string()),
                     (_, Err(e)) => Some(e),
-                    (Some(worker), Ok(sender)) => why_not_send(control.as_ref(), &sender, worker, workers.as_deref().unwrap_or_default()),
+                    (Some(worker), Ok(sender)) => {
+                        why_not_send(control.as_ref(), &sender, worker, workers.as_deref().unwrap_or_default(), message.origin)
+                    }
                 }
             }
         };
@@ -274,7 +306,16 @@ pub async fn deliver(
                 }
             }
         };
-        let Some(reason) = failed else { continue };
+        let Some(reason) = failed else {
+            clear_held_copy(ledgers, on_change, &message.orchestrator_id, &message.session_id, &message.text);
+            deliveries.push(Delivery {
+                session_id: message.session_id,
+                origin: message.origin,
+                conflict: message.conflict,
+                result: Delivered::Sent,
+            });
+            continue;
+        };
         let key = format!("message: {}", message.session_id);
         let at = chrono::Utc::now().to_rfc3339();
         let summary = format!("A message for a session was not sent: {}", reason);
@@ -285,14 +326,69 @@ pub async fn deliver(
             Ok(_) => on_change(&message.orchestrator_id),
             Err(e) => eprintln!("[automatic] could not keep an undelivered orchestrator message: {}", e),
         }
+        deliveries.push(Delivery {
+            session_id: message.session_id,
+            origin: message.origin,
+            conflict: message.conflict,
+            result: Delivered::Held(reason),
+        });
     }
     for moved in outcome.moves {
         stage_sink(moved);
+    }
+    deliveries
+}
+
+/// Remove the "message was not sent" item for `session_id` from orchestrator
+/// `orchestrator_id`'s Needs you list, once `text` has arrived. Only an item
+/// holding this same text goes: a different held message for the session
+/// still waits for the user. A failed ledger write is logged, so the item
+/// may stay; the message itself has already arrived.
+fn clear_held_copy(ledgers: &LedgerStore, on_change: &(dyn Fn(&str) + Send + Sync), orchestrator_id: &str, session_id: &str, text: &str) {
+    let key = format!("message: {}", session_id);
+    let holds_copy = |l: &super::ledger::Ledger| l.approvals.iter().any(|a| a.key == key && a.detail.as_deref() == Some(text));
+    match ledgers.read(orchestrator_id) {
+        Ok(ledger) if holds_copy(&ledger) => {}
+        Ok(_) => return,
+        Err(e) => {
+            eprintln!("[automatic] could not read the ledger to clear a delivered message: {}", e);
+            return;
+        }
+    }
+    let cleared = ledgers.update(orchestrator_id, |l| Ok(holds_copy(l) && l.resolve_approval(&key)));
+    match cleared {
+        Ok(true) => on_change(orchestrator_id),
+        Ok(false) => {}
+        Err(e) => eprintln!("[automatic] could not clear a delivered message from Needs you: {}", e),
     }
 }
 
 fn acted(name: &str, action: OrchestratorAction, request_id: Option<String>) -> SessionEvent {
     SessionEvent::OrchestratorActed { orchestrator: name.to_string(), action, request_id }
+}
+
+/// The text `orch_merge` returns when `refusal` (`merge.when.conflicts`)
+/// stopped a merge into `target`. `sent_back` is what became of the
+/// engine's message to the author, or `None` when there was none.
+fn conflict_text(refusal: &Refusal, target: &str, sent_back: Option<&Delivered>) -> String {
+    let head = format!("Refused by policy rule `{}`: {} Nothing was merged.", refusal.rule, refusal.message);
+    match sent_back {
+        Some(Delivered::Sent) => format!(
+            "{} The conflict was sent back to the author, which was asked to rebase on {}. Merge again once it commits the rebased work.",
+            head, target
+        ),
+        Some(Delivered::Held(why)) => format!(
+            "{} The conflict was held, not sent back to the author. Why: {}. The message waits in the user's Waiting on you list. \
+             If the user should decide, call orch_escalate.",
+            head,
+            why.trim_end_matches('.')
+        ),
+        None => format!(
+            "{} The conflict was not sent back to the author, because the orchestrator that started it no longer exists. \
+             If the user should decide, call orch_escalate.",
+            head
+        ),
+    }
 }
 
 /// An orchestrator and the projects it may act in, for one call.
@@ -426,7 +522,10 @@ impl Toolbox {
         };
         let why_not = match now.reviews {
             Some(_) => Some("it is a review, which takes no messages from orchestrators".to_string()),
-            None => why_not_send(self.control.as_ref(), orchestrator, now, &workers),
+            // The send rule applies after any resume, the run's or the
+            // user's: the prompt wakes the worker as the orchestrator, and
+            // only the engine's own merge and review messages skip it.
+            None => why_not_send(self.control.as_ref(), orchestrator, now, &workers, MessageOrigin::Run),
         };
         let failed = match why_not {
             Some(reason) => Some(reason),
@@ -470,10 +569,30 @@ impl Toolbox {
     }
 
     /// Send the engine's messages and stage moves, as [`deliver`] does,
-    /// with this toolbox's locks. Call it with no pause lock held.
-    pub(crate) async fn deliver(&self, outcome: Outcome) {
+    /// with this toolbox's locks, and return what became of each message.
+    /// A conflict whose message arrived is marked sent in the work state,
+    /// so it is not sent again; a held one is tried again next time.
+    /// Call it with no pause lock held.
+    pub(crate) async fn deliver(&self, outcome: Outcome) -> Vec<Delivery> {
         let (control, on_change) = (&self.control, self.on_change.as_ref());
-        deliver(control, &self.records, &self.ledgers, outcome, &self.stage_sink, on_change, &self.pause_locks, &self.start_lock).await;
+        let deliveries =
+            deliver(control, &self.records, &self.ledgers, outcome, &self.stage_sink, on_change, &self.pause_locks, &self.start_lock).await;
+        let sent: Vec<(String, ConflictRef)> = deliveries
+            .iter()
+            .filter(|d| d.result == Delivered::Sent)
+            .filter_map(|d| d.conflict.clone().map(|c| (d.session_id.clone(), c)))
+            .collect();
+        if !sent.is_empty() {
+            let marked = self
+                .blocking(move |engine| sent.iter().try_for_each(|(id, conflict)| engine.mark_conflict_sent(id, conflict)))
+                .await;
+            if let Ok(Err(e)) | Err(e) = marked {
+                // The message arrived; the worst case is that a later merge
+                // of the same conflict sends it once more.
+                eprintln!("[automatic] could not mark a conflict message as sent: {}", e);
+            }
+        }
+        deliveries
     }
 
     /// Every worker, read off the async runtime: it reads every saved
@@ -672,15 +791,64 @@ impl Toolbox {
     }
 
     /// `orch_merge`: merge a worker's branch into its target, if the
-    /// engine's checks and the policies allow. Never pushes.
+    /// engine's checks and the policies allow. Never pushes. Returns the
+    /// tool text, and logs the decision in the caller's ledger.
+    ///
+    /// A conflict is sent back to the author as an engine message, once
+    /// per head and target. The text says whether it was sent, held (and
+    /// why), or already sent before. A sent conflict
+    /// puts nothing in the user's Waiting on you list. A held one is the
+    /// `message:` item [`deliver`] adds, so the conflict is not listed a
+    /// second time as a policy refusal. Only a conflict with no message,
+    /// because the author's orchestrator no longer exists, is listed as a
+    /// policy refusal.
     pub async fn merge(self: &Arc<Self>, grant: &Grant, params: MergeParams) -> Result<String, String> {
         let scope = self.acting_scope_a(grant, &params.reason).await?;
         let worker = self.worker_a(&scope, &params.session_id).await?;
         let orchestrator = scope.orchestrator.clone();
         let target = worker.id.clone();
         let (result, outcome) = self.blocking(move |engine| engine.merge(&orchestrator, &worker)).await?;
-        self.deliver(outcome).await;
+        let deliveries = self.deliver(outcome).await;
         match result {
+            Err(Refused::Conflict { refusal, target: branch_target, already_sent: true }) => {
+                let text = format!(
+                    "Refused by policy rule `{}`: {} Nothing was merged. This conflict was already sent back to the author \
+                     at this head, so it was not sent again. Merge again once the author commits the rebased work on {}.",
+                    refusal.rule, refusal.message, branch_target
+                );
+                let outcome = format!(
+                    "refused by {}: {} Already sent back to the author.",
+                    refusal.rule,
+                    work_list::plain_line(&refusal.message)
+                );
+                self.decide_a(&scope.orchestrator.id, "orch_merge", Some(&target), &params.reason, &outcome, |_| {}).await?;
+                Err(text)
+            }
+            Err(Refused::Conflict { refusal, target: branch_target, already_sent: false }) => {
+                let sent_back = deliveries
+                    .into_iter()
+                    .find(|d| d.session_id == target && d.origin == MessageOrigin::Engine)
+                    .map(|d| d.result);
+                let text = conflict_text(&refusal, &branch_target, sent_back.as_ref());
+                match sent_back {
+                    None => {
+                        self.refuse_a(&scope, "orch_merge", Some(&target), &params.reason, refusal).await;
+                    }
+                    Some(result) => {
+                        let outcome = format!(
+                            "refused by {}: {} {}",
+                            refusal.rule,
+                            work_list::plain_line(&refusal.message),
+                            match result {
+                                Delivered::Sent => "Sent back to the author.".to_string(),
+                                Delivered::Held(why) => format!("Held, not sent back to the author: {}", work_list::plain_line(&why)),
+                            }
+                        );
+                        self.decide_a(&scope.orchestrator.id, "orch_merge", Some(&target), &params.reason, &outcome, |_| {}).await?;
+                    }
+                }
+                Err(text)
+            }
             Ok(text) => {
                 self.decide_a(&scope.orchestrator.id, "orch_merge", Some(&target), &params.reason, &text, |_| {}).await?;
                 Ok(text)
@@ -2624,7 +2792,7 @@ impl OrchestratorMcp {
         self.limited(&grant, "orch_run_checks", async move { toolbox.run_checks(&call, params.0).await }).await
     }
 
-    #[tool(name = "orch_merge", description = "Merge a worker's branch into its target in the project's main checkout. Automatic checks the policy, an approved review and passing checks on the current head (when the project has a check command), conflicts, and a clean main checkout first. Never pushes. A conflict is sent back to the author. \"Already merged\" is a success.")]
+    #[tool(name = "orch_merge", description = "Merge a worker's branch into its target in the project's main checkout. Automatic checks the policy, an approved review and passing checks on the current head (when the project has a check command), conflicts, and a clean main checkout first. Never pushes. A conflict is sent back to the author, even when this orchestrator may not send messages. The reply says whether it was sent or held, and why. \"Already merged\" is a success.")]
     async fn orch_merge(
         &self,
         Extension(parts): Extension<http::request::Parts>,
@@ -4331,6 +4499,8 @@ pub(crate) mod tests {
                     text: "Rebase on main".into(),
                     orchestrator_id: ORCH.into(),
                     from: "Custom".into(),
+                    origin: MessageOrigin::Engine,
+                    conflict: None,
                 }],
                 moves: vec![],
             })
@@ -4422,6 +4592,8 @@ pub(crate) mod tests {
                 text: "Address the review".into(),
                 orchestrator_id: ORCH.into(),
                 from: "Custom".into(),
+                origin: MessageOrigin::Engine,
+                conflict: None,
             }],
             moves: vec![],
         };
@@ -4461,15 +4633,18 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn engine_messages_follow_the_senders_send_rule_and_skip_allow_all() {
+    async fn engine_messages_skip_only_the_send_rule_and_report_each_result() {
         let f = fixture(Preset::Triage);
+        assert!(!f.records.load(ORCH).unwrap().policy.send_message.allow, "Triage may not send messages");
         f.control.workers.lock().unwrap().push(my_worker("w1", "p"));
-        let message = || Outcome {
+        let message = |origin: MessageOrigin| Outcome {
             messages: vec![crate::orchestrators::engine::Message {
                 session_id: "w1".into(),
                 text: "Rebase on main".into(),
                 orchestrator_id: ORCH.into(),
                 from: "Triage".into(),
+                origin,
+                conflict: None,
             }],
             moves: vec![],
         };
@@ -4479,18 +4654,50 @@ pub(crate) mod tests {
         let on_change = move |id: &str| heard.lock().unwrap().push(id.to_string());
         let (locks, start_lock) = (PauseLocks::default(), tokio::sync::Mutex::new(()));
         let control: Arc<dyn SessionControl> = f.control.clone();
-        deliver(&control, &f.records, &f.ledgers, message(), &sink, &on_change, &locks, &start_lock).await;
-        assert!(f.control.sent.lock().unwrap().is_empty(), "Triage may not send messages");
+        let held = |reason: &str| Delivered::Held(reason.to_string());
+
+        // A message the run wrote keeps the send rule.
+        let run = deliver(&control, &f.records, &f.ledgers, message(MessageOrigin::Run), &sink, &on_change, &locks, &start_lock).await;
+        assert_eq!(run[0].result, held("This orchestrator may not send messages."));
+        assert!(f.control.sent.lock().unwrap().is_empty());
         assert!(f.ledgers.read(ORCH).unwrap().approvals.iter().any(|a| a.key == "message: w1"));
         assert_eq!(*changed.lock().unwrap(), vec![ORCH.to_string()], "the open view hears the held message");
 
-        f.records.update(ORCH, |o| o.policy.send_message.allow = true).unwrap();
-        f.control.workers.lock().unwrap()[0].permission_mode = PermissionMode::AllowAll;
-        deliver(&control, &f.records, &f.ledgers, message(), &sink, &on_change, &locks, &start_lock).await;
-        assert!(f.control.sent.lock().unwrap().is_empty(), "never into a session in Allow all");
+        // The engine's own message goes with the send rule off.
+        let sent = deliver(&control, &f.records, &f.ledgers, message(MessageOrigin::Engine), &sink, &on_change, &locks, &start_lock).await;
+        assert_eq!(sent, vec![Delivery { session_id: "w1".into(), origin: MessageOrigin::Engine, conflict: None, result: Delivered::Sent }]);
+        assert_eq!(f.control.sent.lock().unwrap().len(), 1);
 
+        // Every other rule still holds it.
+        f.control.workers.lock().unwrap()[0].permission_mode = PermissionMode::AllowAll;
+        let bypass = deliver(&control, &f.records, &f.ledgers, message(MessageOrigin::Engine), &sink, &on_change, &locks, &start_lock).await;
+        assert_eq!(bypass[0].result, held("That session runs in Allow all, so an orchestrator may not act on it."));
         f.control.workers.lock().unwrap()[0].permission_mode = PermissionMode::Ask;
-        deliver(&control, &f.records, &f.ledgers, message(), &sink, &on_change, &locks, &start_lock).await;
+
+        f.control.workers.lock().unwrap()[0].orchestrator_id = Some("5a5a5a5a-1111-4222-8333-444455556666".into());
+        let others = deliver(&control, &f.records, &f.ledgers, message(MessageOrigin::Engine), &sink, &on_change, &locks, &start_lock).await;
+        assert_eq!(others[0].result, held("An orchestrator may send messages only to sessions it started."));
+        f.control.workers.lock().unwrap()[0].orchestrator_id = Some(ORCH.into());
+
+        f.records.update(ORCH, |o| o.paused = true).unwrap();
+        let paused = deliver(&control, &f.records, &f.ledgers, message(MessageOrigin::Engine), &sink, &on_change, &locks, &start_lock).await;
+        assert_eq!(paused[0].result, held("the orchestrator is paused"));
+        f.records.update(ORCH, |o| o.paused = false).unwrap();
+
+        *f.control.viewing.lock().unwrap() = Some("w1".into());
+        let viewing = deliver(&control, &f.records, &f.ledgers, message(MessageOrigin::Engine), &sink, &on_change, &locks, &start_lock).await;
+        assert_eq!(viewing[0].result, held("the user has the session open"));
+        *f.control.viewing.lock().unwrap() = None;
+
+        f.control.workers.lock().unwrap()[0].running = false;
+        let stopped = deliver(&control, &f.records, &f.ledgers, message(MessageOrigin::Engine), &sink, &on_change, &locks, &start_lock).await;
+        assert_eq!(stopped[0].result, held("the session is not running"));
+        f.control.workers.lock().unwrap()[0].running = true;
+        assert_eq!(f.control.sent.lock().unwrap().len(), 1, "only the one engine message with every rule met went");
+
+        // The run itself still may not send.
+        let err = f.toolbox.send(&f.grant, send_params("w1", "c1")).await.unwrap_err();
+        assert!(err.contains("send_message.allow"), "{}", err);
         assert_eq!(f.control.sent.lock().unwrap().len(), 1);
     }
 
@@ -4503,6 +4710,8 @@ pub(crate) mod tests {
                 text: "Rebase on main".into(),
                 orchestrator_id: ORCH.into(),
                 from: "Custom".into(),
+                origin: MessageOrigin::Engine,
+                conflict: None,
             }],
             moves: vec![],
         };
