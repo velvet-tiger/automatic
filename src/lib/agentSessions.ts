@@ -411,6 +411,7 @@ export type EngineEventKind =
   | "ended"
   | "userMessage"
   | "schedule"
+  | "runNow"
   | "enteredReview"
   | "enteredMergeQueue"
   | "answer"
@@ -2865,6 +2866,8 @@ export function engineEventText(event: EngineEventNote, label: (event: EngineEve
       return `${label(event)} has stalled`;
     case "schedule":
       return "The schedule came round";
+    case "runNow":
+      return "You asked it to run now";
     case "userMessage":
     case "answer":
     case "orchestratorMessage":

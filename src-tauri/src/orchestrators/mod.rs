@@ -900,6 +900,17 @@ pub fn send_user_message(running: &Running, id: &str, text: &str) -> Result<(), 
     Ok(())
 }
 
+/// Start a run of orchestrator `id` now, as the user's Run button asks.
+/// It wakes the orchestrator at once, as [`send_user_message`] does, with
+/// an event that says the user asked for the run. Refused while paused.
+pub fn run_now(running: &Running, id: &str) -> Result<(), String> {
+    if running.records.load(id)?.paused {
+        return Err("Resume the orchestrator before you run it".into());
+    }
+    running.send(Input::RunNow { orchestrator_id: id.to_string(), at: chrono::Utc::now().to_rfc3339() });
+    Ok(())
+}
+
 /// Pass the user's pick of `option` for waiting item `key` to orchestrator
 /// `id`, as a checked answer rather than as text the user typed. Refused
 /// unless the item is in the ledger and `option` is one of its options.

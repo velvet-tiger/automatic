@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { AlertCircle, Pause, Pencil, Play, ShieldAlert, Trash2, Workflow } from "lucide-react";
+import { AlertCircle, Pause, Pencil, Play, ShieldAlert, Trash2, Workflow, Zap } from "lucide-react";
 import type { SessionSummary } from "../../../lib/agentSessions";
 import { activityKind, isLiveStatus } from "../../../lib/orchestratorActivity";
 import {
@@ -15,6 +15,7 @@ import {
   pausedText,
   pauseOrchestrator,
   resumeOrchestrator,
+  runOrchestrator,
   sendOrchestratorMessage,
   trustScopeProjects,
   untrustedNotice,
@@ -47,7 +48,7 @@ const TABS: { id: OrchestratorTab; label: string }[] = [
 ];
 
 /**
- * One orchestrator: a header with Pause or Resume, Edit and Delete, then
+ * One orchestrator: a header with Run, Pause or Resume, Edit and Delete, then
  * full-width tabs. Conversation shows the live run's chat, from `runPanel`.
  * With no live run, a message box wakes the orchestrator, which starts a
  * new run. What the orchestrator waits on the user for shows right above
@@ -90,6 +91,8 @@ export default function OrchestratorView({
   // ends, so a second click cannot start a resume while the pause is still
   // holding workers.
   const [switching, setSwitching] = useState<"pausing" | "resuming" | null>(null);
+  // A Run call in flight. Its button stays disabled until the call ends.
+  const [starting, setStarting] = useState(false);
   // Scope projects whose folders are not trusted, read with the ledger.
   const [untrusted, setUntrusted] = useState<UntrustedProject[]>([]);
   const [trustOpen, setTrustOpen] = useState(false);
@@ -233,6 +236,11 @@ export default function OrchestratorView({
     );
   };
 
+  const runNow = () => {
+    setStarting(true);
+    act(() => runOrchestrator(id), () => setStarting(false));
+  };
+
   if (editing) {
     return (
       <NewOrchestrator
@@ -273,6 +281,16 @@ export default function OrchestratorView({
             {orchestrator.scopeName} · {orchestrator.paused ? pausedText(orchestrator.pausedAt) : orchestratorSummaryLine(orchestrator)}
           </p>
         </div>
+        {/* Hidden while paused or pausing: Resume comes first. Disabled while a run is live. */}
+        {!orchestrator.paused && switching === null && (
+          <HeaderButton
+            label={starting ? "Starting…" : orchestrator.run ? "Running" : "Run"}
+            disabled={starting || orchestrator.run !== null}
+            onClick={runNow}
+          >
+            <Zap size={13} />
+          </HeaderButton>
+        )}
         {switching !== null ? (
           <HeaderButton label={switching === "pausing" ? "Pausing…" : "Resuming…"} disabled onClick={() => {}}>
             {switching === "pausing" ? <Pause size={13} /> : <Play size={13} />}

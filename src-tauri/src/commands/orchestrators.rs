@@ -1100,6 +1100,13 @@ pub async fn orchestrator_send_message(app: AppHandle, id: String, text: String)
     orchestrators::send_user_message(&running, &id, &text)
 }
 
+/// Start a run of an orchestrator now, for its Run button. It wakes at once.
+#[tauri::command]
+pub async fn orchestrator_run_now(app: AppHandle, id: String) -> Result<(), String> {
+    let running = running(&app).await?;
+    orchestrators::run_now(&running, &id)
+}
+
 /// Answer a waiting item with one of its options. The engine checks the
 /// pick and passes it to the orchestrator as an answer, not as typed text.
 #[tauri::command]

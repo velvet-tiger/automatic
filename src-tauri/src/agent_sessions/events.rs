@@ -73,6 +73,8 @@ pub enum EngineEventKind {
     UserMessage,
     /// The orchestrator's schedule came round.
     Schedule,
+    /// The user pressed Run to start a run now.
+    RunNow,
     /// A worker's committed work is ready for review.
     EnteredReview,
     /// A worker's work is approved and checked, ready to merge.
