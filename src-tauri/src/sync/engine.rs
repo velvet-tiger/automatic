@@ -1114,10 +1114,13 @@ fn sync_instruction_files_step(
         .map_err(|e| format!("Could not update {}: {}", crate::core::AUTOMATIC_RULES_DIR, e))?;
     written_files.extend(touched);
 
-    // While CLAUDE.md imports AGENTS.md, Claude reads its rules there, so
-    // the rule files Automatic wrote under `.claude/rules/` go.  This runs
-    // even when CLAUDE.md itself is left alone for a conflict.
-    if crate::core::claude_imports_agents_md(project) {
+    // When Claude does not read its rules from `.claude/rules/`, the rule
+    // files Automatic wrote there go, or Claude loads every rule twice.
+    // That is the case while CLAUDE.md imports AGENTS.md (Claude reads its
+    // rules there), and while "Store rules in .claude/rules/" is off (the
+    // rules are inline in CLAUDE.md).  This runs even when CLAUDE.md itself
+    // is left alone for a conflict.  Only files with the managed header go.
+    if claude_rules_leave_dot_claude(project) {
         written_files.extend(crate::core::sync_rules_to_dot_claude_rules(write_dir, &[])?);
     }
 
@@ -1533,6 +1536,16 @@ pub(super) fn compose_instruction_target(
             crate::core::compose_with_rules(&after_groups, &rules, &custom_contents)
         }
     }
+}
+
+/// `true` when Claude Code is a selected agent but does not read its rules
+/// from `.claude/rules/`, so the rule files Automatic wrote there must be
+/// removed.  That holds while `CLAUDE.md` imports `AGENTS.md`, and while
+/// `claude_rules_in_dot_claude` is off.  With Claude not selected this is
+/// `false`: agent removal handles `.claude/` itself.
+fn claude_rules_leave_dot_claude(project: &Project) -> bool {
+    project.agents.iter().any(|a| a == "claude")
+        && !crate::core::project_uses_dot_claude_rules(project, "_project")
 }
 
 fn sync_instruction_target_file(
@@ -3760,6 +3773,69 @@ mod claude_import_tests {
                 "{mode}: no root AGENTS.md"
             );
         }
+    }
+
+    /// Turn "Store rules in .claude/rules/" off for `project`.
+    fn set_dot_claude_rules_off(project: &mut Project) {
+        project.agent_options.insert(
+            "claude".into(),
+            AgentOptions {
+                claude_rules_in_dot_claude: false,
+                ..Default::default()
+            },
+        );
+    }
+
+    /// VEL-717: with the rules inline in CLAUDE.md, the rule files Automatic
+    /// wrote to `.claude/rules/` earlier are removed, so Claude does not
+    /// load every rule twice.  The user's own files stay.
+    #[test]
+    fn dot_claude_rules_off_removes_managed_rule_files() {
+        for mode in ["unified", "per-agent"] {
+            let _home = crate::core::temp_test_home();
+            let dir = tempfile::tempdir().expect("tempdir");
+            fs::write(dir.path().join("CLAUDE.md"), SHARED).expect("seed");
+            let mut project = project_in(dir.path(), &["claude", "codex"], mode);
+            sync_project_without_autodetect(&mut project).expect("sync with option on");
+            seed_claude_rules(dir.path());
+
+            set_dot_claude_rules_off(&mut project);
+            sync_project_without_autodetect(&mut project).expect("sync with option off");
+
+            assert_claude_rules_pruned(dir.path(), mode);
+            assert_eq!(
+                read(&dir.path().join(".claude/rules"), "mine.md"),
+                "My rule.\n",
+                "{mode}: user rule unchanged"
+            );
+            let claude = read(dir.path(), "CLAUDE.md");
+            assert!(
+                claude.contains("Write short sentences."),
+                "{mode}: rules are inline: {claude:?}"
+            );
+        }
+    }
+
+    /// Silent mode never touches root files: pruning runs in the Silent
+    /// folder only.
+    #[test]
+    fn dot_claude_rules_off_in_silent_mode_leaves_root_rule_files() {
+        let _home = crate::core::temp_test_home();
+        let dir = tempfile::tempdir().expect("tempdir");
+        seed_claude_rules(dir.path());
+        let silent = dir.path().join(".automatic").join("silent");
+        seed_claude_rules(&silent);
+        let mut project = project_in(dir.path(), &["claude"], "per-agent");
+        project.mode = ProjectMode::Silent;
+        set_dot_claude_rules_off(&mut project);
+
+        sync_project_without_autodetect(&mut project).expect("sync");
+
+        assert!(
+            dir.path().join(".claude/rules/old.md").exists(),
+            "root rule files untouched"
+        );
+        assert_claude_rules_pruned(&silent, "silent folder");
     }
 
     #[test]
