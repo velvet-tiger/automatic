@@ -61,6 +61,8 @@ interface SummaryPanelProps {
   availableAgents: AgentInfo[];
   selectTab: (tab: ProjectTabId) => void;
   updateField: <K extends keyof Project>(key: K, value: Project[K]) => void;
+  /** Project action buttons, shown at the right end of the git row. */
+  actions?: ReactNode;
 }
 
 function shortDate(date: Date): string {
@@ -247,6 +249,7 @@ export function SummaryPanel({
   availableAgents,
   selectTab,
   updateField,
+  actions,
 }: SummaryPanelProps) {
   const totalSkills = project.skills.length + (project.custom_skills?.length ?? 0);
   const totalRules = ((project.file_rules || {})["_project"] || []).length + (project.custom_rules?.length ?? 0);
@@ -426,7 +429,13 @@ export function SummaryPanel({
         </div>
       )}
 
-      {git.status === "loaded" && <RepoLine repo={git.activity.repo} />}
+      {(git.status === "loaded" || actions) && (
+        // The actions show even without a git repo, so this row does not wait for git.
+        <div className="flex items-center justify-between gap-4">
+          <div className="min-w-0">{git.status === "loaded" && <RepoLine repo={git.activity.repo} />}</div>
+          {actions && <div className="flex flex-shrink-0 items-center gap-2">{actions}</div>}
+        </div>
+      )}
 
       <div className={`grid grid-cols-1 gap-3 ${showGit ? "@[520px]:grid-cols-3" : "@[520px]:grid-cols-2"}`}>
         <SummaryCard title="Sync status">

@@ -3469,6 +3469,55 @@ export function ProjectEditor({
   // the editor body wait for the project.
   const areaShownWhileLoading = project === null && areaContent !== undefined && selectedKey !== null && !isCreating;
 
+  // Rebuild, Apply Template and Attach Profile sit at the right of the
+  // Summary tab's git row. Read-only projects cannot use them.
+  const summaryActions = !isCreating && !readOnly && selectedKey ? (
+    <>
+      <span className="relative group/keytip">
+        <button
+          onClick={handleRebuild}
+          aria-label="Rebuild"
+          className="flex items-center justify-center h-7 w-7 bg-bg-input hover:bg-surface-hover text-text-muted hover:text-text-base rounded transition-colors"
+        >
+          <RotateCcw size={12} />
+        </button>
+        <span className="pointer-events-none absolute top-full left-1/2 -translate-x-1/2 mt-1.5 whitespace-nowrap rounded bg-bg-input-dark border border-border-strong/40 px-2 py-1 text-[11px] text-text-base shadow-md opacity-0 group-hover/keytip:opacity-100 transition-opacity z-10">
+          Rebuild
+        </span>
+      </span>
+      <span className="relative group/keytip">
+        <button
+          onClick={() => {
+            setTemplateApplySelection(null);
+            setShowProjectTemplatePicker(true);
+          }}
+          aria-label="Apply Template"
+          className="flex items-center justify-center h-7 w-7 bg-bg-input hover:bg-brand/10 text-text-muted hover:text-brand rounded transition-colors"
+        >
+          <LayoutTemplate size={12} />
+        </button>
+        <span className="pointer-events-none absolute top-full left-1/2 -translate-x-1/2 mt-1.5 whitespace-nowrap rounded bg-bg-input-dark border border-border-strong/40 px-2 py-1 text-[11px] text-text-base shadow-md opacity-0 group-hover/keytip:opacity-100 transition-opacity z-10">
+          Apply Template
+        </span>
+      </span>
+      <span className="relative group/keytip">
+        <button
+          onClick={() => {
+            setProfileAttachSelection(null);
+            setShowAttachProfilePicker(true);
+          }}
+          aria-label="Attach Profile"
+          className="flex items-center justify-center h-7 w-7 bg-bg-input hover:bg-brand/10 text-text-muted hover:text-brand rounded transition-colors"
+        >
+          <Layers size={12} />
+        </button>
+        <span className="pointer-events-none absolute top-full left-1/2 -translate-x-1/2 mt-1.5 whitespace-nowrap rounded bg-bg-input-dark border border-border-strong/40 px-2 py-1 text-[11px] text-text-base shadow-md opacity-0 group-hover/keytip:opacity-100 transition-opacity z-10">
+          Attach Profile
+        </span>
+      </span>
+    </>
+  ) : undefined;
+
   return (
     <>
     <div className="h-full w-full bg-bg-base overflow-hidden">
@@ -3495,57 +3544,6 @@ export function ProjectEditor({
                 {syncStatus && syncStatus !== "syncing" && (
                   <span className={`text-[12px] ${syncStatus.startsWith("Sync failed") ? "text-danger" : "text-success"}`}>
                     {syncStatus}
-                  </span>
-                )}
-                {/* Rebuild button */}
-                {!isCreating && !readOnly && selectedKey && (
-                  <span className="relative group/keytip">
-                    <button
-                      onClick={handleRebuild}
-                      aria-label="Rebuild"
-                      className="flex items-center justify-center h-7 w-7 bg-bg-input hover:bg-surface-hover text-text-muted hover:text-text-base rounded transition-colors"
-                    >
-                      <RotateCcw size={12} />
-                    </button>
-                    <span className="pointer-events-none absolute top-full left-1/2 -translate-x-1/2 mt-1.5 whitespace-nowrap rounded bg-bg-input-dark border border-border-strong/40 px-2 py-1 text-[11px] text-text-base shadow-md opacity-0 group-hover/keytip:opacity-100 transition-opacity z-10">
-                      Rebuild
-                    </span>
-                  </span>
-                )}
-                {/* Apply Template button */}
-                {!isCreating && !readOnly && selectedKey && (
-                  <span className="relative group/keytip">
-                    <button
-                      onClick={() => {
-                        setTemplateApplySelection(null);
-                        setShowProjectTemplatePicker(true);
-                      }}
-                      aria-label="Apply Template"
-                      className="flex items-center justify-center h-7 w-7 bg-bg-input hover:bg-brand/10 text-text-muted hover:text-brand rounded transition-colors"
-                    >
-                      <LayoutTemplate size={12} />
-                    </button>
-                    <span className="pointer-events-none absolute top-full left-1/2 -translate-x-1/2 mt-1.5 whitespace-nowrap rounded bg-bg-input-dark border border-border-strong/40 px-2 py-1 text-[11px] text-text-base shadow-md opacity-0 group-hover/keytip:opacity-100 transition-opacity z-10">
-                      Apply Template
-                    </span>
-                  </span>
-                )}
-                {/* Attach Profile button */}
-                {!isCreating && !readOnly && selectedKey && (
-                  <span className="relative group/keytip">
-                    <button
-                      onClick={() => {
-                        setProfileAttachSelection(null);
-                        setShowAttachProfilePicker(true);
-                      }}
-                      aria-label="Attach Profile"
-                      className="flex items-center justify-center h-7 w-7 bg-bg-input hover:bg-brand/10 text-text-muted hover:text-brand rounded transition-colors"
-                    >
-                      <Layers size={12} />
-                    </button>
-                    <span className="pointer-events-none absolute top-full left-1/2 -translate-x-1/2 mt-1.5 whitespace-nowrap rounded bg-bg-input-dark border border-border-strong/40 px-2 py-1 text-[11px] text-text-base shadow-md opacity-0 group-hover/keytip:opacity-100 transition-opacity z-10">
-                      Attach Profile
-                    </span>
                   </span>
                 )}
                 {/* Open in editor dropdown — only shown when a directory is set */}
@@ -4544,6 +4542,7 @@ export function ProjectEditor({
                     availableAgents={availableAgents}
                     selectTab={selectTab}
                     updateField={updateField}
+                    actions={summaryActions}
                   />
                 )}
 

@@ -168,6 +168,20 @@ describe("SummaryPanel", () => {
     expect(screen.getByRole("img", { name: /Commit calendar.*2 commits/ })).toBeInTheDocument();
   });
 
+  it("shows the project actions in the repository line", async () => {
+    mockInvoke({ get_project_git_activity: REPO });
+    renderPanel({ actions: <button type="button">Rebuild</button> });
+    expect(await screen.findByText("2 ahead, 0 behind")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Rebuild" })).toBeInTheDocument();
+  });
+
+  it("shows the project actions for a folder that is not a repository", async () => {
+    renderPanel({ actions: <button type="button">Rebuild</button> });
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("get_project_git_activity", { project: "kelpie-key" }));
+    expect(screen.getByRole("button", { name: "Rebuild" })).toBeInTheDocument();
+    expect(screen.queryByText(/ahead,/)).toBeNull();
+  });
+
   it("says no upstream when the branch has none", async () => {
     mockInvoke({
       get_project_git_activity: { ...REPO, repo: { ...REPO.repo, upstream: null, ahead: null, behind: null } },
