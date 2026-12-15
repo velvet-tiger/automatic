@@ -343,4 +343,32 @@ describe("NewSession unsent message", () => {
     await waitFor(() => expect(localStorage.getItem("automatic.agentSessions.draft.key-app")).toBeNull());
     expect(messageBox().value).toBe("");
   });
+
+  it("forgets the message when the screen closes as the session starts", async () => {
+    sessionStorage.setItem("automatic.agentSessions.draftFiles.key-app", '["/tmp/kept.txt"]');
+    mockInvoke({
+      read_settings: {},
+      agent_session_models: (args: InvokeArgs) => MODELS[(args as { agent: AgentId }).agent],
+      agent_session_check_attachments: undefined,
+      agent_session_folder_trust: { folder: "/tmp/app", trusted: true, settings: [], fingerprint: "f" },
+      agent_session_start: "session-1",
+      agent_session_prompt: "sent",
+    });
+    let started: string | null = null;
+    // The app swaps this screen for the session's chat once it starts.
+    const view = render(
+      screenFor("key-app", (id) => {
+        started = id;
+        view.unmount();
+      }),
+    );
+    fireEvent.change(messageBox(), { target: { value: "fix the build" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(started).toBe("session-1"));
+    expect(localStorage.getItem("automatic.agentSessions.draft.key-app")).toBeNull();
+    expect(sessionStorage.getItem("automatic.agentSessions.draftFiles.key-app")).toBeNull();
+
+    render(screenFor("key-app"));
+    expect(messageBox().value).toBe("");
+  });
 });
