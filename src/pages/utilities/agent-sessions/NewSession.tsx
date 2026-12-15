@@ -401,6 +401,9 @@ export default function NewSession({
     } catch (e: unknown) {
       problems.push(`The session started, but the message was not sent: ${String(e)}`);
     }
+    // Forget the stored message now. onStarted swaps this screen for the
+    // chat, which can unmount it before the effect that saves drafts runs.
+    saveDraft(chosenProject, EMPTY_DRAFT);
     updateDraft(chosenProject, () => EMPTY_DRAFT);
     setWorktree(null);
     onStarted(id, problems.length > 0 ? problems.join("\n") : null);
