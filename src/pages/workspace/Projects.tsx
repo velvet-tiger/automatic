@@ -272,8 +272,10 @@ export default function Projects({
 
   // initialProject: open this project's editor directly. Callers pass a
   // local_key; a name is resolved as well, for rows about a project whose
-  // key the caller did not have.
-  useEffect(() => {
+  // key the caller did not have. A layout effect, so the project replaces
+  // the front page before the browser paints. With a plain effect, the
+  // front page could show for a frame between the request and the project.
+  useLayoutEffect(() => {
     if (!initialProject) return;
     const key = resolveProjectKey(summaries, initialProject);
     if (key !== null && projects.includes(key)) {
@@ -389,11 +391,15 @@ export default function Projects({
   };
 
   // ── Render ───────────────────────────────────────────────────────────────
-  // A project asked to open while the page mounts opens once the list
-  // loads. Until then the page stays empty: the front page would show for
-  // a moment, with its full-width sessions strip, before the project. A
-  // project the loaded list does not have falls back to the front page.
-  if (showingOverview && initialProject && projectsLoading) {
+  // While a project is asked to open, the page stays empty rather than show
+  // the front page, with its full-width sessions strip, for a moment. That
+  // covers the list still loading and a known project not yet selected. A
+  // project the loaded list does not have falls back to the front page; it
+  // opens if a later reload of the list brings it.
+  const openPending =
+    Boolean(initialProject) &&
+    (projectsLoading || resolveProjectKey(summaries, initialProject ?? "") !== null);
+  if (showingOverview && openPending) {
     return <div className="h-full w-full bg-bg-base" />;
   }
 

@@ -11,6 +11,7 @@ import { renderProjects } from "../../test/renderProjects";
 import Projects, { addProjectsToGroup } from "./Projects";
 import { render, screen, waitFor, act, fireEvent } from "@testing-library/react";
 import type React from "react";
+import { useLayoutEffect, useState } from "react";
 import { ProjectEditor } from "./projects/editor/ProjectEditor";
 import { AgentSessionsProvider } from "../utilities/agent-sessions/AgentSessionsProvider";
 import userEvent from "@testing-library/user-event";
@@ -650,6 +651,11 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   return { promise, resolve };
 }
 
+/** Render a page as the app mounts Projects: inside the agent sessions provider. */
+function renderPage(ui: React.ReactNode) {
+  return render(<AgentSessionsProvider active={false}>{ui}</AgentSessionsProvider>);
+}
+
 describe("Projects — opening a project on entry", () => {
   beforeEach(() => {
     resetInvokeMock();
@@ -676,6 +682,51 @@ describe("Projects — opening a project on entry", () => {
     renderProjects({ initialProject: "key-gone" });
     expect(await screen.findByRole("button", { name: /Add Project/i })).toBeInTheDocument();
     expect(screen.getByText("alpha")).toBeInTheDocument();
+  });
+
+  it("never commits the front page while a project asked to open after the list loaded", async () => {
+    mockInvoke(baselineRoutes({ get_project_summaries: [summary("alpha")] }));
+    // The probe's layout effect runs after each commit of the page and
+    // before the browser paints, so it sees every frame the user could.
+    const frontPageCommits: boolean[] = [];
+    function Probe() {
+      useLayoutEffect(() => {
+        frontPageCommits.push(document.body.textContent?.includes("Add Project") ?? false);
+      });
+      return null;
+    }
+    let request: (key: string) => void = () => {};
+    function Page() {
+      const [pending, setPending] = useState<string | null>(null);
+      request = setPending;
+      return (
+        <>
+          <Projects initialProject={pending} onInitialProjectConsumed={() => setPending(null)} />
+          <Probe />
+        </>
+      );
+    }
+    renderPage(<Page />);
+    await screen.findByRole("button", { name: /Add Project/i });
+
+    frontPageCommits.length = 0;
+    await act(async () => request("key-alpha"));
+
+    expect(frontPageCommits).not.toContain(true);
+    expect(await screen.findByRole("heading", { level: 1, name: "alpha" })).toBeInTheDocument();
+  });
+
+  it("opens a requested project once a later reload of the list brings it", async () => {
+    let rows = [summary("alpha")];
+    mockInvoke(baselineRoutes({ get_project_summaries: () => rows }));
+    renderProjects({ initialProject: "key-beta" });
+    expect(await screen.findByRole("button", { name: /Add Project/i })).toBeInTheDocument();
+
+    rows = [summary("alpha"), summary("beta")];
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("project-updated"));
+    });
+    expect(await screen.findByRole("heading", { level: 1, name: "beta" })).toBeInTheDocument();
   });
 });
 
