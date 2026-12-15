@@ -90,6 +90,11 @@ pub struct Conflict {
     pub target: String,
     pub files: Vec<String>,
     pub at: String,
+    /// The engine's message about this conflict reached the author. Set
+    /// only after delivery, so a held message is tried again on the next
+    /// merge. Files written before this field read as not sent.
+    #[serde(default)]
+    pub sent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -360,7 +365,7 @@ mod tests {
         state.review = review(Verdict::ChangesRequested, "h1");
         assert_eq!(stage_for(waiting, &ready("h1"), &state, true), Stage::Waiting, "back with the author");
 
-        state.conflict = Some(Conflict { head: "h1".into(), target: "main".into(), files: vec![], at: "t".into() });
+        state.conflict = Some(Conflict { head: "h1".into(), target: "main".into(), files: vec![], at: "t".into(), sent: false });
         state.review = review(Verdict::Approved, "h1");
         state.checks = checks(true, "h1");
         assert_eq!(stage_for(waiting, &ready("h1"), &state, true), Stage::Waiting, "a conflict goes back to the author");

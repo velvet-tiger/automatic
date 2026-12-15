@@ -501,6 +501,31 @@ async fn orch_merge_sends_one_conflict_once_per_head() {
 }
 
 #[tokio::test]
+async fn a_held_conflict_is_tried_again_and_sent_once() {
+    let Some((f, _tmp)) = conflict_with_send_off() else { return };
+    *f.control.viewing.lock().unwrap() = Some(AUTHOR.into());
+    let held = f.toolbox.merge(&f.grant, merge_params()).await.unwrap_err();
+    assert!(held.contains("held, not sent back to the author. Why: the user has the session open."), "{}", held);
+    assert!(f.control.sent.lock().unwrap().is_empty());
+    assert!(!engine(&f).work.read(AUTHOR).unwrap().conflict.unwrap().sent, "a held message is not marked sent");
+
+    *f.control.viewing.lock().unwrap() = None;
+    let retried = f.toolbox.merge(&f.grant, merge_params()).await.unwrap_err();
+    assert!(retried.contains("sent back to the author, which was asked to rebase on main"), "{}", retried);
+    assert_eq!(f.control.sent.lock().unwrap().len(), 1);
+    assert!(engine(&f).work.read(AUTHOR).unwrap().conflict.unwrap().sent);
+
+    let again = f.toolbox.merge(&f.grant, merge_params()).await.unwrap_err();
+    assert!(again.contains("already sent back to the author at this head"), "{}", again);
+    assert_eq!(f.control.sent.lock().unwrap().len(), 1, "never sent twice");
+    let decisions = f.ledgers.read(ORCH).unwrap().decisions;
+    let outcomes: Vec<&str> = decisions.iter().filter(|d| d.tool == "orch_merge").map(|d| d.outcome.as_str()).collect();
+    assert!(outcomes[0].contains("Held, not sent back"), "{:?}", outcomes);
+    assert!(outcomes[1].contains("Sent back to the author."), "{:?}", outcomes);
+    assert!(outcomes[2].contains("Already sent back"), "{:?}", outcomes);
+}
+
+#[tokio::test]
 async fn a_queue_rebase_that_conflicts_sends_the_next_item_back_with_send_messages_off() {
     if git_missing() {
         return;

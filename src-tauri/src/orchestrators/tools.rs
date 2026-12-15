@@ -41,7 +41,7 @@ use super::control::{ScopeProject, SessionControl, WorkerInfo, WorkerStart};
 use super::endpoint::Grant;
 use super::ledger::{Decision, LedgerStore, NoteAuthor, PendingAction, Stage, ToolTimeout, WorkItem};
 use super::policy::{self, MessageOrigin, Recipient, Refusal, StartLoad};
-use super::engine::{Checked, Engine, Outcome, Refused, StageMove};
+use super::engine::{Checked, ConflictRef, Engine, Outcome, Refused, StageMove};
 use super::record::{Orchestrator, OrchestratorStore};
 use super::repo::Repo;
 use super::work::WorkStore;
@@ -233,6 +233,8 @@ fn why_not_send(
 pub struct Delivery {
     pub session_id: String,
     pub origin: MessageOrigin,
+    /// The conflict the message sent back, if any.
+    pub conflict: Option<ConflictRef>,
     pub result: Delivered,
 }
 
@@ -305,7 +307,12 @@ pub async fn deliver(
             }
         };
         let Some(reason) = failed else {
-            deliveries.push(Delivery { session_id: message.session_id, origin: message.origin, result: Delivered::Sent });
+            deliveries.push(Delivery {
+                session_id: message.session_id,
+                origin: message.origin,
+                conflict: message.conflict,
+                result: Delivered::Sent,
+            });
             continue;
         };
         let key = format!("message: {}", message.session_id);
@@ -318,7 +325,12 @@ pub async fn deliver(
             Ok(_) => on_change(&message.orchestrator_id),
             Err(e) => eprintln!("[automatic] could not keep an undelivered orchestrator message: {}", e),
         }
-        deliveries.push(Delivery { session_id: message.session_id, origin: message.origin, result: Delivered::Held(reason) });
+        deliveries.push(Delivery {
+            session_id: message.session_id,
+            origin: message.origin,
+            conflict: message.conflict,
+            result: Delivered::Held(reason),
+        });
     }
     for moved in outcome.moves {
         stage_sink(moved);
@@ -341,7 +353,7 @@ fn conflict_text(refusal: &Refusal, target: &str, sent_back: Option<&Delivered>)
             head, target
         ),
         Some(Delivered::Held(why)) => format!(
-            "{} The conflict was not sent back to the author. Why: {}. The message waits in the user's Waiting on you list. \
+            "{} The conflict was held, not sent back to the author. Why: {}. The message waits in the user's Waiting on you list. \
              If the user should decide, call orch_escalate.",
             head,
             why.trim_end_matches('.')
@@ -533,10 +545,29 @@ impl Toolbox {
 
     /// Send the engine's messages and stage moves, as [`deliver`] does,
     /// with this toolbox's locks, and return what became of each message.
+    /// A conflict whose message arrived is marked sent in the work state,
+    /// so it is not sent again; a held one is tried again next time.
     /// Call it with no pause lock held.
     pub(crate) async fn deliver(&self, outcome: Outcome) -> Vec<Delivery> {
         let (control, on_change) = (&self.control, self.on_change.as_ref());
-        deliver(control, &self.records, &self.ledgers, outcome, &self.stage_sink, on_change, &self.pause_locks, &self.start_lock).await
+        let deliveries =
+            deliver(control, &self.records, &self.ledgers, outcome, &self.stage_sink, on_change, &self.pause_locks, &self.start_lock).await;
+        let sent: Vec<(String, ConflictRef)> = deliveries
+            .iter()
+            .filter(|d| d.result == Delivered::Sent)
+            .filter_map(|d| d.conflict.clone().map(|c| (d.session_id.clone(), c)))
+            .collect();
+        if !sent.is_empty() {
+            let marked = self
+                .blocking(move |engine| sent.iter().try_for_each(|(id, conflict)| engine.mark_conflict_sent(id, conflict)))
+                .await;
+            if let Ok(Err(e)) | Err(e) = marked {
+                // The message arrived; the worst case is that a later merge
+                // of the same conflict sends it once more.
+                eprintln!("[automatic] could not mark a conflict message as sent: {}", e);
+            }
+        }
+        deliveries
     }
 
     /// Every worker, read off the async runtime: it reads every saved
@@ -757,8 +788,7 @@ impl Toolbox {
             Err(Refused::Conflict { refusal, target: branch_target, already_sent: true }) => {
                 let text = format!(
                     "Refused by policy rule `{}`: {} Nothing was merged. This conflict was already sent back to the author \
-                     at this head, so it was not sent again. If it could not go then, it waits in the user's Waiting on \
-                     you list. Merge again once the author commits the rebased work on {}.",
+                     at this head, so it was not sent again. Merge again once the author commits the rebased work on {}.",
                     refusal.rule, refusal.message, branch_target
                 );
                 let outcome = format!(
@@ -786,7 +816,7 @@ impl Toolbox {
                             work_list::plain_line(&refusal.message),
                             match result {
                                 Delivered::Sent => "Sent back to the author.".to_string(),
-                                Delivered::Held(why) => format!("Not sent back to the author: {}", work_list::plain_line(&why)),
+                                Delivered::Held(why) => format!("Held, not sent back to the author: {}", work_list::plain_line(&why)),
                             }
                         );
                         self.decide_a(&scope.orchestrator.id, "orch_merge", Some(&target), &params.reason, &outcome, |_| {}).await?;
@@ -4445,6 +4475,7 @@ pub(crate) mod tests {
                     orchestrator_id: ORCH.into(),
                     from: "Custom".into(),
                     origin: MessageOrigin::Engine,
+                    conflict: None,
                 }],
                 moves: vec![],
             })
@@ -4537,6 +4568,7 @@ pub(crate) mod tests {
                 orchestrator_id: ORCH.into(),
                 from: "Custom".into(),
                 origin: MessageOrigin::Engine,
+                conflict: None,
             }],
             moves: vec![],
         };
@@ -4587,6 +4619,7 @@ pub(crate) mod tests {
                 orchestrator_id: ORCH.into(),
                 from: "Triage".into(),
                 origin,
+                conflict: None,
             }],
             moves: vec![],
         };
@@ -4607,7 +4640,7 @@ pub(crate) mod tests {
 
         // The engine's own message goes with the send rule off.
         let sent = deliver(&control, &f.records, &f.ledgers, message(MessageOrigin::Engine), &sink, &on_change, &locks, &start_lock).await;
-        assert_eq!(sent, vec![Delivery { session_id: "w1".into(), origin: MessageOrigin::Engine, result: Delivered::Sent }]);
+        assert_eq!(sent, vec![Delivery { session_id: "w1".into(), origin: MessageOrigin::Engine, conflict: None, result: Delivered::Sent }]);
         assert_eq!(f.control.sent.lock().unwrap().len(), 1);
 
         // Every other rule still holds it.
@@ -4653,6 +4686,7 @@ pub(crate) mod tests {
                 orchestrator_id: ORCH.into(),
                 from: "Custom".into(),
                 origin: MessageOrigin::Engine,
+                conflict: None,
             }],
             moves: vec![],
         };

@@ -91,6 +91,16 @@ pub struct Message {
     /// Who wrote it. Only [`MessageOrigin::Engine`] skips the sender's
     /// `send_message.allow`, so set it only for text the engine composed.
     pub origin: MessageOrigin,
+    /// The conflict this message sends back, to mark as sent once it
+    /// arrives. See [`Engine::mark_conflict_sent`].
+    pub conflict: Option<ConflictRef>,
+}
+
+/// A conflict by the head and target it was found for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConflictRef {
+    pub head: String,
+    pub target: String,
 }
 
 /// What a check run that started came to.
@@ -111,7 +121,8 @@ pub enum Refused {
     /// refused. The step's outcome holds the message that sends the
     /// conflict back to the author, unless the orchestrator that started
     /// the author no longer exists, or `already_sent` says this conflict
-    /// (same head and target) was sent back before. The tool says which.
+    /// (same head and target) already reached the author. The tool says
+    /// which.
     Conflict { refusal: Refusal, target: String, already_sent: bool },
     /// Anything else, such as a dirty main checkout.
     Other(String),
@@ -281,7 +292,25 @@ impl Engine {
     /// orchestrator no longer exists. Pure: nothing is sent here.
     fn message_to(&self, worker: &WorkerInfo, text: String) -> Option<Message> {
         let author = self.author_of(worker)?;
-        Some(Message { session_id: worker.id.clone(), text, orchestrator_id: author.id, from: author.name, origin: MessageOrigin::Engine })
+        Some(Message {
+            session_id: worker.id.clone(),
+            text,
+            orchestrator_id: author.id,
+            from: author.name,
+            origin: MessageOrigin::Engine,
+            conflict: None,
+        })
+    }
+
+    /// Mark worker `session_id`'s recorded conflict as sent, if it is
+    /// still the one `conflict` names. Call it only after the message
+    /// about it reached the worker. Blocks on files.
+    pub fn mark_conflict_sent(&self, session_id: &str, conflict: &ConflictRef) -> Result<(), String> {
+        self.work.update(session_id, |s| {
+            if let Some(c) = s.conflict.as_mut().filter(|c| c.head == conflict.head && c.target == conflict.target) {
+                c.sent = true;
+            }
+        })
     }
 
     /// Work out worker `session_id`'s stage and record it: in its work state
@@ -746,29 +775,31 @@ impl Engine {
     }
 
     /// Record that `worker`'s work at `head` conflicts with `target` in
-    /// `files` (empty when a rebase found it), and refresh its stage. When
-    /// the work state held no conflict for this head and target, add the
-    /// engine's message asking the author to rebase to `outcome`. Returns
-    /// whether this conflict was already recorded, in which case no
-    /// message is added: a repeated merge or queue rebase of the same
-    /// conflict never sends it again. The file names come
+    /// `files` (empty when a rebase found it), and refresh its stage.
+    /// Unless a message about this head and target already reached the
+    /// author, add the engine's message asking it to rebase to `outcome`;
+    /// delivery marks it sent (see [`Engine::mark_conflict_sent`]), so a
+    /// held message is tried again. Returns whether it had already been
+    /// sent, in which case no message is added. The file names come
     /// from the repository, so the message fences them as data.
     fn send_back_conflict(&self, worker: &WorkerInfo, head: &str, target: &str, files: Vec<String>, outcome: &mut Outcome) -> Result<bool, String> {
         let mut text = format!("Your branch conflicts with {}. Rebase it on {} and resolve the conflicts, then commit.", target, target);
         if !files.is_empty() {
             text.push_str(&format!("\n\nGit reports conflicts in these files:\n{}", fence("conflicting files", &files.join("\n"))));
         }
-        let conflict = Conflict { head: head.to_string(), target: target.to_string(), files, at: now() };
-        let repeat = self.work.update(&worker.id, |s| {
-            let repeat = s.conflict.as_ref().is_some_and(|c| c.head == conflict.head && c.target == conflict.target);
+        let mut conflict = Conflict { head: head.to_string(), target: target.to_string(), files, at: now(), sent: false };
+        let sent = self.work.update(&worker.id, |s| {
+            let sent = s.conflict.as_ref().is_some_and(|c| c.sent && c.head == conflict.head && c.target == conflict.target);
+            conflict.sent = sent;
             s.conflict = Some(conflict);
-            repeat
+            sent
         })?;
-        if !repeat {
-            outcome.messages.extend(self.message_to(worker, text));
+        if !sent {
+            let named = ConflictRef { head: head.to_string(), target: target.to_string() };
+            outcome.messages.extend(self.message_to(worker, text).map(|m| Message { conflict: Some(named), ..m }));
         }
         self.refresh(&worker.id, outcome)?;
-        Ok(repeat)
+        Ok(sent)
     }
 
     /// After a merge into `target`: rebase the next approved item of the
