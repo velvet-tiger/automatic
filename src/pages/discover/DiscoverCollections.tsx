@@ -20,8 +20,8 @@ import {
 import { GithubMark } from "../../components/GithubMark";
 import {
   formatAssetScanResult,
-  scanAssetContent,
   warningFindings,
+  type AssetSecurityScanResult,
 } from "../../lib/assetSecurity";
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -250,65 +250,26 @@ function CollectionDetail({
       setSkillWarnings((prev) => { const n = { ...prev }; delete n[skill.name]; return n; });
 
       try {
-        if (skill.kind === "bundled") {
-          // Bundled skills can be installed via install_skills_from_bundle
-          // which is exposed as install_local_skill equivalent; we use
-          // import_remote_skill with the bundled content if available,
-          // otherwise call a general install.
-          // The Tauri command `import_remote_skill` works for any source/id pair;
-          // for bundled skills we fetch from the backend directly.
-          const content: string = await invoke("fetch_remote_skill_content", {
-            source: skill.source,
-            name: skill.name,
-          });
-          const scan = await scanAssetContent("skill", content);
-          if (scan.blocked) {
-            setSkillErrors((prev) => ({
-              ...prev,
-              [skill.name]: formatAssetScanResult(scan, "skill"),
-            }));
-            return;
-          }
-          await invoke("import_remote_skill", {
-            name: skill.name,
-            content,
-            source: skill.source,
-            id: skill.id,
-          });
-          const warnings = warningFindings(scan);
-          if (warnings.length > 0) {
-            setSkillWarnings((prev) => ({
-              ...prev,
-              [skill.name]: formatAssetScanResult(scan, "skill"),
-            }));
-          }
-        } else {
-          // GitHub-hosted skill
-          const content: string = await invoke("fetch_remote_skill_content", {
-            source: skill.source,
-            name: skill.name,
-          });
-          const scan = await scanAssetContent("skill", content);
-          if (scan.blocked) {
-            setSkillErrors((prev) => ({
-              ...prev,
-              [skill.name]: formatAssetScanResult(scan, "skill"),
-            }));
-            return;
-          }
-          await invoke("import_remote_skill", {
-            name: skill.name,
-            content,
-            source: skill.source,
-            id: skill.id,
-          });
-          const warnings = warningFindings(scan);
-          if (warnings.length > 0) {
-            setSkillWarnings((prev) => ({
-              ...prev,
-              [skill.name]: formatAssetScanResult(scan, "skill"),
-            }));
-          }
+        // The engine fetches the whole skill folder and scans every file.
+        // A blocked result means nothing was written.
+        const scan = await invoke<AssetSecurityScanResult>("import_remote_skill", {
+          source: skill.source,
+          id: skill.id,
+          name: skill.name,
+        });
+        if (scan.blocked) {
+          setSkillErrors((prev) => ({
+            ...prev,
+            [skill.name]: formatAssetScanResult(scan, "skill"),
+          }));
+          return;
+        }
+        const warnings = warningFindings(scan);
+        if (warnings.length > 0) {
+          setSkillWarnings((prev) => ({
+            ...prev,
+            [skill.name]: formatAssetScanResult(scan, "skill"),
+          }));
         }
         onRegistryUpdate(skill.name, skill.source, skill.id);
       } catch (err: any) {
@@ -336,11 +297,11 @@ function CollectionDetail({
 
     for (const skill of notInstalled) {
       try {
-        const content: string = await invoke("fetch_remote_skill_content", {
+        const scan = await invoke<AssetSecurityScanResult>("import_remote_skill", {
           source: skill.source,
+          id: skill.id,
           name: skill.name,
         });
-        const scan = await scanAssetContent("skill", content);
         if (scan.blocked) {
           failed++;
           setSkillErrors((prev) => ({
@@ -349,12 +310,6 @@ function CollectionDetail({
           }));
           continue;
         }
-        await invoke("import_remote_skill", {
-          name: skill.name,
-          content,
-          source: skill.source,
-          id: skill.id,
-        });
         const warnings = warningFindings(scan);
         if (warnings.length > 0) {
           warnedSkills.push(skill.name);

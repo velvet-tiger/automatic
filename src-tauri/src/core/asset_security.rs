@@ -373,6 +373,15 @@ impl AssetSecurityReport {
         Err(self.to_display_message(label))
     }
 
+    /// The report in the shape `scan_asset_content` returns to the UI.
+    pub fn to_scan_result(&self) -> AssetSecurityScanResult {
+        AssetSecurityScanResult {
+            blocked: self.blocked(),
+            findings: self.findings.clone(),
+            checks: security_check_codes(),
+        }
+    }
+
     pub fn to_record(&self) -> AssetSecurityScanRecord {
         AssetSecurityScanRecord {
             scanned_at: Utc::now().to_rfc3339(),

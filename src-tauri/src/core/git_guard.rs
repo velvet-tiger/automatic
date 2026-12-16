@@ -871,6 +871,103 @@ fn hardened_command(
     Ok(command)
 }
 
+// ── Fetching from an untrusted remote ─────────────────────────────────────────
+
+/// A `git clone` for a remote repository Automatic does not trust, such as a
+/// GitHub skill repository. See [`remote_fetch_base`]. The caller adds the
+/// clone arguments.
+pub(crate) fn remote_clone_command(git: &GitInstall, protocol: &str) -> Result<Command, String> {
+    remote_fetch_base(git, &RepoConfig::default(), protocol)
+}
+
+/// A git command for `dir`, a fresh partial clone made by
+/// [`remote_clone_command`], that may still fetch missing objects from its
+/// origin over `protocol`. `config` names the filters to blank, read with
+/// [`REPO_CONFIG_ARGS`] through a builder with a default [`RepoConfig`].
+pub(crate) fn remote_clone_dir_command(
+    git: &GitInstall,
+    dir: &Path,
+    config: &RepoConfig,
+    protocol: &str,
+) -> Result<Command, String> {
+    let mut command = remote_fetch_base(git, config, protocol)?;
+    command.arg("-C").arg(git_dir_arg(dir));
+    Ok(command)
+}
+
+/// The shared base of the remote fetch builders. Unlike [`git_command`] it
+/// lets git reach the network, which a partial clone needs to fetch file
+/// contents, but only over `protocol` (`https` for GitHub). Everything else
+/// that could run another program is off:
+///
+/// - Every filter `config` names is blanked, and so is Git LFS whether or
+///   not it is configured, with `GIT_LFS_SKIP_SMUDGE` set as well, so a
+///   checkout never runs a smudge filter or downloads LFS objects.
+/// - `core.fsmonitor` is empty and `core.sshCommand` is a no-op.
+/// - Variables a calling git process sets are removed, and inherited
+///   `GIT_CONFIG_*` entries are dropped, as in [`isolated_git_command`].
+///
+/// Fails on a git older than 2.31, which would ignore the filter blanks, and
+/// on a filter name that is not valid UTF-8.
+fn remote_fetch_base(
+    git: &GitInstall,
+    config: &RepoConfig,
+    protocol: &str,
+) -> Result<Command, String> {
+    if git.version < MIN_VERSION_CONFIG_ENV {
+        return Err(format!(
+            "Fetching a skill repository safely needs git {MIN_VERSION_CONFIG_ENV} or later, \
+             and git {} is installed. Update git to install skills from GitHub.",
+            git.version
+        ));
+    }
+    if config.non_utf8_filter {
+        return Err("A git filter has a name that is not valid UTF-8, so Automatic cannot turn \
+                    it off. Rename that filter in your git config to install skills from GitHub."
+            .to_string());
+    }
+    let mut command = Command::new(&git.path);
+    hide_console_window(&mut command);
+    command
+        .arg("--no-pager")
+        .args(["-c", "core.sshCommand=false"])
+        // Empty, not `false`, as in `hardened_command`.
+        .args(["-c", "core.fsmonitor="])
+        .args(["-c", "core.quotePath=false"])
+        // Match paths byte for byte. A clone on a case-insensitive file
+        // system sets `core.ignorecase`, which would let a sparse-checkout
+        // pattern pick up `Foo/` for `foo/`, and `core.precomposeunicode`
+        // would rewrite names read back from disk.
+        .args(["-c", "core.ignorecase=false"])
+        .args(["-c", "core.precomposeunicode=false"])
+        .env("LC_ALL", "C")
+        .env("GIT_ALLOW_PROTOCOL", protocol)
+        .env("GIT_LFS_SKIP_SMUDGE", "1");
+    for variable in CALLER_VARIABLES {
+        command.env_remove(variable);
+    }
+
+    let mut filters: Vec<&str> = config.filters.iter().map(String::as_str).collect();
+    if !filters.contains(&"lfs") {
+        filters.push("lfs");
+    }
+    let mut overrides: Vec<(String, String)> = Vec::new();
+    for name in filters {
+        for variable in ["clean", "smudge", "process"] {
+            overrides.push((format!("filter.{name}.{variable}"), String::new()));
+        }
+        overrides.push((format!("filter.{name}.required"), "false".to_string()));
+    }
+    // Numbered from 0, so inherited entries past ours are not read.
+    command.env("GIT_CONFIG_COUNT", overrides.len().to_string());
+    for (index, (key, value)) in overrides.iter().enumerate() {
+        command
+            .env(format!("GIT_CONFIG_KEY_{index}"), key)
+            .env(format!("GIT_CONFIG_VALUE_{index}"), value);
+    }
+    Ok(command)
+}
+
 /// Refuse a git too old to run [`REPO_CONFIG_ARGS`]. `purpose` ends the
 /// message's last sentence, "Update git to ...".
 pub(crate) fn check_git_reads_repo_config(version: GitVersion, purpose: &str) -> Result<(), String> {
@@ -1199,6 +1296,27 @@ fn is_executable_file(path: &Path) -> bool {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn remote_fetch_commands_blank_lfs_and_allow_one_protocol() {
+        let Some(git) = git_install() else { return };
+        let command = remote_clone_command(git, "https").expect("builder");
+        let envs: std::collections::HashMap<String, String> = command
+            .get_envs()
+            .filter_map(|(k, v)| {
+                Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned()))
+            })
+            .collect();
+        assert_eq!(envs["GIT_ALLOW_PROTOCOL"], "https");
+        assert_eq!(envs["GIT_LFS_SKIP_SMUDGE"], "1");
+        let count: usize = envs["GIT_CONFIG_COUNT"].parse().unwrap();
+        let blanked: Vec<(&String, &String)> = (0..count)
+            .map(|i| (&envs[&format!("GIT_CONFIG_KEY_{i}")], &envs[&format!("GIT_CONFIG_VALUE_{i}")]))
+            .collect();
+        assert!(blanked.iter().any(|(k, v)| *k == "filter.lfs.smudge" && v.is_empty()));
+        assert!(blanked.iter().any(|(k, v)| *k == "filter.lfs.process" && v.is_empty()));
+        assert!(blanked.iter().any(|(k, v)| *k == "filter.lfs.required" && *v == "false"));
+    }
 
     #[test]
     fn repo_config_keeps_filters_from_every_scope() {

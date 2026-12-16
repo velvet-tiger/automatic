@@ -74,6 +74,7 @@ mod rules;
 mod rules_injection;
 pub(crate) mod secret_store;
 mod settings;
+mod remote_skill_folders;
 mod skill_store;
 pub(crate) mod store_reads;
 mod skills;

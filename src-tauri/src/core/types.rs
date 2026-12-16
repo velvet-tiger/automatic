@@ -169,6 +169,12 @@ pub struct SkillSource {
     /// version increments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_version: Option<String>,
+    /// Hex-encoded SHA256 over every file in the skill folder (sorted
+    /// relative path and content), recorded when the whole folder was
+    /// installed. When present, the update check compares folders instead of
+    /// `installed_sha`. Absent for skills installed as SKILL.md only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_tree_sha: Option<String>,
     /// ISO 8601 timestamp of when this record was first written or last
     /// refreshed from the remote (e.g. on import or update).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -934,6 +940,7 @@ mod tests {
                 kind: "github".into(),
                 installed_sha: None,
                 installed_version: None,
+                installed_tree_sha: None,
                 installed_at: None,
             },
         );

@@ -15,34 +15,24 @@ pub async fn fetch_remote_skill_content(source: String, name: String) -> Result<
     core::fetch_remote_skill_content(&source, &name).await
 }
 
-/// Import a skill from skills.sh: save content + record its remote origin
-/// along with install metadata (content SHA, publisher version, timestamp) so
-/// the UI can later check whether the upstream has moved on.
+/// Import a skill from its GitHub source as a whole folder (SKILL.md and
+/// every companion file) and record its remote origin with install
+/// metadata, so the UI can later check whether the upstream has moved on.
+///
+/// Returns the security scan of every file. When `blocked` is set nothing
+/// was written; otherwise any findings are warnings to show the user.
 #[tauri::command]
 pub async fn import_remote_skill(
-    name: String,
-    content: String,
     source: String,
     id: String,
-) -> Result<(), String> {
+    name: String,
+) -> Result<core::AssetSecurityScanResult, String> {
     ensure_not_being_deleted(&format!("skill:{name}"), &name)?;
-    core::user_writes::save_skill(&name, &content)?;
-    let installed_sha = Some(core::sha256_hex(&content));
-    // skill.json is best-effort: many published skills do not include one,
-    // and an outage here must not block the install.
-    let installed_version = core::fetch_remote_skill_version(&source, &name).await;
-    let installed_at = Some(core::now_iso8601());
-    core::record_skill_source_with_meta(
-        &name,
-        &source,
-        &id,
-        "github",
-        installed_sha,
-        installed_version,
-        installed_at,
-    )?;
-    queue_skill_sweep(&name);
-    Ok(())
+    let scan = core::import_remote_skill(&source, &id, &name).await?;
+    if !scan.blocked {
+        queue_skill_sweep(&name);
+    }
+    Ok(scan)
 }
 
 /// Return all entries from ~/.automatic/skills.json as a JSON object.

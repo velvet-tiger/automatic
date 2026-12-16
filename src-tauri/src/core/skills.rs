@@ -234,6 +234,7 @@ pub fn list_skills() -> Result<Vec<SkillEntry>, String> {
                         kind: "github".to_string(),
                         installed_sha: None,
                         installed_version: None,
+                        installed_tree_sha: None,
                         installed_at: None,
                     })
             });

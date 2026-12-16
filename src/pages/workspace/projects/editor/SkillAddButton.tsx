@@ -3,7 +3,11 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertCircle, Plus, RefreshCw } from "lucide-react";
-import { formatAssetScanResult, scanAssetContent, warningFindings } from "../../../../lib/assetSecurity";
+import {
+  formatAssetScanResult,
+  warningFindings,
+  type AssetSecurityScanResult,
+} from "../../../../lib/assetSecurity";
 import type { ProjectRecommendation } from "../types";
 
 /**
@@ -55,25 +59,19 @@ export function SkillAddButton({
       return;
     }
 
-    // 2. Fetch the skill content from the remote registry.
-    let content: string;
+    // 2. Fetch the whole skill folder and install it. The engine scans every
+    //    file; a blocked result means nothing was written.
     try {
-      content = await invoke("fetch_remote_skill_content", { source: meta.source, name: meta.name });
-    } catch (err: any) {
-      setState("error");
-      setErrorMsg(`Failed to fetch skill: ${err}`);
-      return;
-    }
-
-    // 3. Install it locally.
-    try {
-      const scan = await scanAssetContent("skill", content);
+      const scan = await invoke<AssetSecurityScanResult>("import_remote_skill", {
+        source: meta.source,
+        id: meta.id,
+        name: meta.name,
+      });
       if (scan.blocked) {
         setState("error");
         setErrorMsg(formatAssetScanResult(scan, "skill"));
         return;
       }
-      await invoke("import_remote_skill", { name: meta.name, content, source: meta.source, id: meta.id });
       const warnings = warningFindings(scan);
       setNoticeMsg(warnings.length > 0 ? formatAssetScanResult(scan, "skill") : null);
     } catch (err: any) {
@@ -82,7 +80,7 @@ export function SkillAddButton({
       return;
     }
 
-    // 4. Everything succeeded — add to project and dismiss the card.
+    // 3. Everything succeeded — add to project and dismiss the card.
     setState("idle");
     const added = await Promise.resolve(onAdd(meta.name));
     if (!added) {
