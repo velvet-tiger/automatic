@@ -3,6 +3,7 @@ import {
   buildMapModel,
   chainOf,
   chooseSides,
+  laneOffset,
   polylineHits,
   roundedPath,
   segmentHitsRect,
@@ -457,7 +458,8 @@ describe("orchestrator routes", () => {
       // It ends on the region's edge, on the header line.
       const end = route.points[route.points.length - 1]!;
       expect([target.x, target.x + target.w]).toContain(end.x);
-      expect(end.y).toBeGreaterThanOrEqual(target.y + HEAD - 4);
+      expect(end.y).toBeGreaterThan(target.y);
+      expect(end.y).toBeLessThan(target.y + HEAD);
     }
   });
 
@@ -488,6 +490,40 @@ describe("orchestrator routes", () => {
     };
     const ends = ["west", "east", "east2"].map((id) => last(`beam:${id}:web`).y);
     expect(new Set(ends).size).toBe(3);
+  });
+
+  it("keeps every entry inside the header when many orchestrators scope one project", () => {
+    const orchs = Array.from({ length: 7 }, (_, i) => orchestratorFixture(`o${i}`, ["app"]));
+    const layout = layoutMap(buildMapModel(input(many(4, "app", { orchestratorId: "o0" }), orchs)), new Set());
+    const app = layout.regions[0]!;
+    const ends = layout.routes.filter((r) => r.kind === "beam").map((r) => r.points[r.points.length - 1]!.y);
+    expect(ends).toHaveLength(7);
+    for (const y of ends) {
+      expect(y).toBeGreaterThan(app.y + 22);
+      expect(y).toBeLessThanOrEqual(app.y + HEAD - 4);
+    }
+    expect(new Set(ends.slice(0, 4)).size).toBe(4);
+  });
+
+  it("gives every orchestrator on a side its own channel outside the content, however many there are", () => {
+    const orchs = Array.from({ length: 24 }, (_, i) => orchestratorFixture(`o${i}`, [i % 2 === 0 ? "aura" : "cli"]));
+    const sessions = [sessionFixture("a", "aura", {}, 1), sessionFixture("b", "app", {}, 2), sessionFixture("c", "cli", {}, 3)];
+    const layout = layoutMap(buildMapModel(input(sessions, orchs)), new Set());
+    const left = Math.min(...layout.hulls.map((h) => h.x));
+    const right = Math.max(...layout.hulls.map((h) => h.x + h.w));
+    for (const side of [90, 1155]) {
+      const ids = orchs.map((o) => o.id).filter((id) => layout.orchestrators.get(id)!.x === side);
+      expect(ids.length).toBeGreaterThan(9);
+      const channels = ids.map((id) => layout.routes.find((r) => r.id.startsWith(`beam:${id}:`))!.points[2]!.x);
+      expect(new Set(channels).size).toBe(ids.length);
+      for (const x of channels) expect(x > right || x < left).toBe(true);
+    }
+  });
+
+  it("spreads lanes evenly in the room they have", () => {
+    expect(laneOffset(0, 1, 16, 4)).toBe(0);
+    expect(laneOffset(3, 4, 16, 4)).toBe(12);
+    expect(laneOffset(9, 10, 18, 4)).toBe(18);
   });
 
   it("draws scope beams thin with a connector dot, and trunks wider on the same route", () => {

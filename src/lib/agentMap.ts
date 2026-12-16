@@ -35,17 +35,28 @@ export const DENSE_MAX_MOONS = 3;
 
 // ── Layout constants, in viewBox units ───────────────────────────────────────
 
-/** The width of the map's viewBox. */
-export const VIEW_W = 1200;
 const X0 = 195;
 const X1 = 1050;
+/** The width of the drawing. The margins either side of the content match. */
+export const VIEW_W = X0 + X1;
 const TOP = 60;
 const ORCH_LEFT = 90;
-const ORCH_RIGHT = 1125;
-/** Where the first orchestrator's channel runs on each side, and how far apart the channels are. */
+const ORCH_RIGHT = VIEW_W - ORCH_LEFT;
+/**
+ * Where the first orchestrator's channel runs on each side. Channels step
+ * inwards from there, inside CHANNEL_ROOM before the content.
+ */
 const CHANNEL_LEFT = 135;
-const CHANNEL_RIGHT = 1090;
+const CHANNEL_RIGHT = VIEW_W - CHANNEL_LEFT;
+const CHANNEL_ROOM = X0 - CHANNEL_LEFT - 6;
 const CHANNEL_STEP = 6;
+/**
+ * Entry points into a region sit on the header line and above it, inside
+ * the header and clear of its text. Four lanes fit; a fifth orchestrator
+ * into one region shares lane 0's height.
+ */
+const ENTRY_LANES = 4;
+const ENTRY_STEP = 2.5;
 /** The radius of a route's rounded corners. */
 const CORNER_R = 6;
 /** The least vertical distance between two orchestrators on one side. */
@@ -562,12 +573,14 @@ export interface Entry extends Point {
 
 /**
  * Where a link from an orchestrator at `from` enters `region`: the side
- * edge nearer the orchestrator, on the header line. `lane` offsets each
- * orchestrator a little so links into one region stay apart.
+ * edge nearer the orchestrator, on the header line for lane 0 and a little
+ * above it for the next lanes, so links into one region stay apart and
+ * every entry stays inside the header (see ENTRY_LANES).
  */
 export function entry(from: Point, region: { x: number; y: number; w: number }, lane = 0): Entry {
   const left = from.x < region.x + region.w / 2;
-  return { x: left ? region.x : region.x + region.w, y: region.y + HEAD - 4 + lane * 4, dir: left ? 1 : -1, lane, region };
+  const y = region.y + HEAD - 4 - (lane % ENTRY_LANES) * ENTRY_STEP;
+  return { x: left ? region.x : region.x + region.w, y, dir: left ? 1 : -1, lane: lane % ENTRY_LANES, region };
 }
 
 /**
@@ -577,7 +590,7 @@ export function entry(from: Point, region: { x: number; y: number; w: number }, 
  * cross the nodes of earlier rows.
  */
 export function fanTail(e: Entry, slot: NodeSlot, dense: boolean): string {
-  const gy = e.region.y + HEAD - 4 + slot.row * cellH(dense) + e.lane * 4;
+  const gy = e.y + slot.row * cellH(dense);
   const vx = e.x + e.dir * (22 + e.lane * 4);
   let d = "";
   if (slot.row > 0) d += `H${vx - e.dir * 10} Q${vx} ${e.y} ${vx} ${e.y + 10} V${gy - 10} Q${vx} ${gy} ${vx + e.dir * 10} ${gy} `;
@@ -860,8 +873,20 @@ export interface RouteStart {
   side: MapSide;
   /** The x of its own vertical channel between its column and the content. */
   channelX: number;
-  /** Its offset in the shelf gutters, 0 upwards. */
-  gutterLane: number;
+  /** Its place among all the orchestrators, 0 first, for its offsets in gutters and gaps. */
+  lane: number;
+  /** How many orchestrators share the gutters and gaps. */
+  lanes: number;
+}
+
+/**
+ * The offset of `lane` of `lanes` in a gap of `room` pixels: `step` apart
+ * while they fit, squeezed evenly to fit the room past that. So every
+ * orchestrator keeps its own line, though past about ten they sit less
+ * than two pixels apart.
+ */
+export function laneOffset(lane: number, lanes: number, room: number, step: number): number {
+  return lanes <= 1 ? 0 : lane * Math.min(step, room / (lanes - 1));
 }
 
 /** The space the map routes around: every region and group hull, with the hull of each region. */
@@ -892,13 +917,17 @@ export function orchestratorRoute(start: RouteStart, region: MapRegion, e: Entry
   const direct = simplify([...head, { x: start.channelX, y: e.y }, { x: e.x, y: e.y }]);
   if (!polylineHits(direct, others) || !hull) return direct;
 
-  const gutterY = Math.max(6, hull.shelfY - 20 - start.gutterLane * 4);
-  const edgeX = left ? hull.x + 4 + Math.min(start.gutterLane, 2) * 2 : hull.x + hull.w - 4 - Math.min(start.gutterLane, 2) * 2;
+  // The gutter above a shelf has 16 px clear of the group labels; the hull's inside edge has 10.
+  const gutterY = hull.shelfY - 20 - laneOffset(start.lane, start.lanes, 16, 4);
+  const edgeInset = 3 + laneOffset(start.lane, start.lanes, 9, 2);
+  const edgeX = left ? hull.x + edgeInset : hull.x + hull.w - edgeInset;
   const viaEdge = simplify([...head, { x: start.channelX, y: gutterY }, { x: edgeX, y: gutterY }, { x: edgeX, y: e.y }, { x: e.x, y: e.y }]);
   if (!polylineHits(viaEdge, others)) return viaEdge;
 
-  const rowGapY = region.y - 8;
-  const besideX = left ? region.x - 8 : region.x + region.w + 8;
+  // The gaps above a region's row and beside it are at least 14 px wide.
+  const gap = 3 + laneOffset(start.lane, start.lanes, 9, 2);
+  const rowGapY = region.y - gap;
+  const besideX = left ? region.x - gap : region.x + region.w + gap;
   return simplify([
     ...head,
     { x: start.channelX, y: gutterY },
@@ -920,6 +949,14 @@ export function laneOf(orchestratorId: string, region: MapRegion, orchestrators:
   return Math.max(0, users.findIndex((o) => o.id === orchestratorId));
 }
 
+/** The centre of the node with id `id` (see `nodeIds`), or null when it is not drawn. */
+export function nodePoint(layout: MapLayout, id: string): Point | null {
+  if (id.startsWith("session:")) return layout.sessions.get(id.slice("session:".length)) ?? null;
+  if (id.startsWith("orch:")) return layout.orchestrators.get(id.slice("orch:".length)) ?? null;
+  if (id.startsWith("cluster:")) return layout.clusters.get(id.slice("cluster:".length)) ?? null;
+  return null;
+}
+
 /** The node that stands for a session: its own node, or its project's cluster when folded. */
 export function nodeIdOf(layout: MapLayout, session: MapSession): string {
   return layout.sessions.has(session.id) ? nodeIds.session(session.id) : nodeIds.cluster(session.project);
@@ -933,12 +970,13 @@ function routeStarts(model: MapModel, layout: MapLayout, sides: ReadonlyMap<stri
       .filter((o) => sides.get(o.id) === side && layout.orchestrators.has(o.id))
       .sort((a, b) => layout.orchestrators.get(a.id)!.y - layout.orchestrators.get(b.id)!.y);
     onSide.forEach((o, i) => {
-      const step = Math.min(i, 8) * CHANNEL_STEP;
+      const step = laneOffset(i, onSide.length, CHANNEL_ROOM, CHANNEL_STEP);
       out.set(o.id, {
         at: layout.orchestrators.get(o.id)!,
         side,
         channelX: side === "left" ? CHANNEL_LEFT + step : CHANNEL_RIGHT - step,
-        gutterLane: model.orchestrators.indexOf(o) % 5,
+        lane: model.orchestrators.indexOf(o),
+        lanes: model.orchestrators.length,
       });
     });
   }

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { usePanZoom } from "../../../lib/usePanZoom";
-import { chainOf, layoutMap, needsYouItems, type MapLayout, type MapModel } from "../../../lib/agentMap";
+import { chainOf, layoutMap, needsYouItems, nodePoint, type MapLayout, type MapModel } from "../../../lib/agentMap";
 import DetailPanel from "./DetailPanel";
 import MapCanvas from "./MapCanvas";
 import MapToolbar from "./MapToolbar";
@@ -55,7 +55,10 @@ export default function AgentMapView({ model, motion, onOpenSession, onOpenOrche
     if (needs.length === 0) return;
     const next = (needsCursor + 1) % needs.length;
     setNeedsCursor(next);
-    setSelected(needs[next]!);
+    const id = needs[next]!;
+    setSelected(id);
+    const at = nodePoint(layout, id);
+    if (at !== null) panZoom.reveal(at);
   };
   const expand = (key: string) => {
     setExpanded((prev) => new Set([...prev, key]));
@@ -69,7 +72,14 @@ export default function AgentMapView({ model, motion, onOpenSession, onOpenOrche
   };
 
   return (
-    <div className="relative h-full overflow-hidden bg-bg-base">
+    <div
+      className="relative h-full overflow-hidden bg-bg-base"
+      // Focus on a node off screen would scroll this box natively, out of step with the view.
+      onScroll={(e) => {
+        e.currentTarget.scrollTop = 0;
+        e.currentTarget.scrollLeft = 0;
+      }}
+    >
       {/* The viewport stays mounted while empty, so its wheel listener is in place when the map fills. */}
       <div
         ref={panZoom.ref}
@@ -78,6 +88,12 @@ export default function AgentMapView({ model, motion, onOpenSession, onOpenOrche
         aria-label="Agent map view. Drag or scroll to move, pinch or Cmd and scroll to zoom, plus and minus keys to zoom, 0 to reset"
         className="h-full w-full cursor-grab touch-none select-none outline-none active:cursor-grabbing focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand/50"
         {...panZoom.handlers}
+        onFocus={(e) => {
+          // A node reached with Tab pans into view.
+          const id = e.target instanceof Element ? e.target.closest("[data-node-id]")?.getAttribute("data-node-id") : null;
+          const at = id ? nodePoint(layout, id) : null;
+          if (at !== null) panZoom.reveal(at);
+        }}
       >
         {!empty && (
           <MapCanvas

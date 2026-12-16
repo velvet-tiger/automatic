@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import {
+  bringIntoView,
   clampZoom,
   DRAG_THRESHOLD,
   fitView,
@@ -42,6 +43,13 @@ describe("pan and zoom maths", () => {
     expect(view.x).toBeCloseTo(16, 9);
     expect(view.y).toBeCloseTo((832 - 400) / 2, 9);
     expect(fitView(content, { w: 100, h: 100 }).k).toBe(MIN_ZOOM);
+  });
+
+  it("pans a point outside the viewport to its centre, and leaves one inside alone", () => {
+    const view = { x: 0, y: 0, k: 2 };
+    const viewport = { w: 800, h: 600 };
+    expect(bringIntoView(view, { x: 100, y: 100 }, viewport)).toBe(view);
+    expect(bringIntoView(view, { x: 900, y: 1000 }, viewport)).toEqual({ x: 400 - 1800, y: 300 - 2000, k: 2 });
   });
 
   it("pans by screen pixels and zooms in for a pinch outwards", () => {
@@ -126,4 +134,81 @@ describe("usePanZoom", () => {
     fireEvent.keyDown(screen.getByRole("button", { name: "node" }), { key: "+" });
     expect(view()[2]).toBe(1);
   });
+
+  describe("with a sized viewport", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    const sized = (w: number, h: number) =>
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+        { x: 0, y: 0, left: 0, top: 0, right: w, bottom: h, width: w, height: h, toJSON: () => ({}) } satisfies DOMRect,
+      );
+
+    it("starts at 100%, centred across and aligned to the top", () => {
+      sized(1600, 700);
+      render(<Harness onClick={() => {}} />);
+      expect(view()).toEqual([(1600 - 1200) / 2, 0, 1]);
+    });
+
+    it("places the view when a resize first gives the viewport a size", () => {
+      let notify: (() => void) | null = null;
+      const disconnect = vi.fn();
+      class FakeResizeObserver {
+        constructor(cb: () => void) {
+          notify = cb;
+        }
+        observe() {}
+        unobserve() {}
+        disconnect = disconnect;
+      }
+      vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+      try {
+        render(<Harness onClick={() => {}} />);
+        expect(view()).toEqual([0, 0, 1]);
+        sized(1000, 500);
+        act(() => notify?.());
+        expect(view()).toEqual([-100, 0, 1]);
+        expect(disconnect).toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("zooms on a WebKit pinch around its point, and ignores the ctrl+wheel the engine may also send", () => {
+      sized(1200, 800);
+      render(<Harness onClick={() => {}} />);
+      const viewport = screen.getByTestId("viewport");
+      const gesture = (type: string, scale: number) => {
+        const e = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(e, "scale", { value: scale });
+        Object.defineProperty(e, "clientX", { value: 600 });
+        Object.defineProperty(e, "clientY", { value: 0 });
+        act(() => {
+          viewport.dispatchEvent(e);
+        });
+        return e;
+      };
+      expect(gesture("gesturestart", 1).defaultPrevented).toBe(true);
+      expect(gesture("gesturechange", 1.5).defaultPrevented).toBe(true);
+      expect(view()).toEqual([600 - 600 * 1.5, 0, 1.5]);
+      wheel(viewport, { deltaY: -100, ctrlKey: true });
+      expect(view()[2]).toBe(1.5);
+      gesture("gesturechange", 2);
+      expect(view()[2]).toBe(2);
+      gesture("gestureend", 2);
+      wheel(viewport, { deltaY: 50, ctrlKey: true });
+      expect(view()[2]).toBeLessThan(2);
+    });
+
+    it("undoes a native scroll of the viewport", () => {
+      render(<Harness onClick={() => {}} />);
+      const viewport = screen.getByTestId("viewport");
+      viewport.scrollTop = 40;
+      expect(viewport.scrollTop).toBe(40);
+      act(() => {
+        viewport.dispatchEvent(new Event("scroll"));
+      });
+      expect(viewport.scrollTop).toBe(0);
+    });
+  });
 });
+

@@ -167,5 +167,39 @@ describe("AgentMapView", () => {
     expect(screen.queryByRole("complementary", { name: "Map key" })).toBeNull();
     expect(screen.getByRole("toolbar", { name: "Map view" })).toBeInTheDocument();
   });
+
+  it("pans to a node off screen when the chip steps to it", () => {
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+      { x: 0, y: 0, left: 0, top: 0, right: 800, bottom: 400, width: 800, height: 400, toJSON: () => ({}) } satisfies DOMRect,
+    );
+    try {
+      // Five groups stack on several shelves, so the last project sits below a 400 px viewport.
+      const projects: MapProject[] = ["a", "b", "c", "d", "e"].map((g) => ({ key: g, name: `project-${g}`, group: `Group ${g}` }));
+      const sessions = [
+        ...["a", "b", "c", "d"].map((p, i) => sessionFixture(`s-${p}`, p, {}, i)),
+        sessionFixture("far", "e", { activity: "question", title: "Far away" }, 9),
+      ];
+      const far = buildMapModel({
+        sessions,
+        orchestrators: [],
+        projects,
+        groups: projects.map((p) => p.group!),
+        runningSubagents: new Map(),
+        now: NOW,
+      });
+      const { container } = render(<AgentMapView model={far} motion={false} onOpenSession={() => {}} onOpenOrchestrator={() => {}} />);
+      const transform = () => container.querySelector('[data-layer="view"]')!.getAttribute("transform");
+      const before = transform();
+      expect(before).toMatch(/^translate\(-?[\d.]+ 0\) scale\(1\)$/);
+      fireEvent.click(screen.getByRole("button", { name: "1 waiting on you" }));
+      expect(screen.getByRole("region", { name: "Session details" })).toHaveTextContent("Far away");
+      const after = transform()!;
+      expect(after).not.toBe(before);
+      const y = Number(/translate\(\S+ (-?[\d.]+)\)/.exec(after)![1]);
+      expect(y).toBeLessThan(0);
+    } finally {
+      rect.mockRestore();
+    }
+  });
 });
 

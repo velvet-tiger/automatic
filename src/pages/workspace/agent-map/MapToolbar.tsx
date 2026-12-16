@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Info, Maximize, Minus, Plus } from "lucide-react";
 import { DropdownMenu } from "../../../components/DropdownMenu";
 import MapLegend from "./MapLegend";
@@ -22,6 +22,7 @@ export default function MapToolbar({ zoom, onZoomIn, onZoomOut, onReset, onFit }
 }) {
   const [legendOpen, setLegendOpen] = useState(false);
   const legendRef = useRef<HTMLDivElement>(null);
+  const legendId = useId();
 
   useEffect(() => {
     if (!legendOpen) return;
@@ -68,7 +69,7 @@ export default function MapToolbar({ zoom, onZoomIn, onZoomOut, onReset, onFit }
         <button
           type="button"
           aria-expanded={legendOpen}
-          aria-haspopup="dialog"
+          aria-controls={legendOpen ? legendId : undefined}
           onClick={() => setLegendOpen((open) => !open)}
           className={`flex h-7 items-center gap-1 rounded px-2 text-[11.5px] hover:bg-surface-hover hover:text-text-base focus:outline-hidden focus-visible:ring-2 focus-visible:ring-brand/50 ${
             legendOpen ? "bg-surface-hover text-text-base" : "text-text-muted"
@@ -78,7 +79,7 @@ export default function MapToolbar({ zoom, onZoomIn, onZoomOut, onReset, onFit }
         </button>
         {legendOpen && (
           <DropdownMenu className="absolute bottom-full right-0 mb-1 w-56 rounded-lg border border-border-strong bg-bg-sidebar shadow-xl z-50">
-            <MapLegend />
+            <MapLegend id={legendId} />
           </DropdownMenu>
         )}
       </div>

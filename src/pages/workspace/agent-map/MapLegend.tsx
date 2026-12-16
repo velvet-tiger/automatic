@@ -16,10 +16,11 @@ const SHAPES: readonly { mark: string; label: string }[] = [
   { mark: "◍", label: "Cluster" },
 ];
 
-/** The map key: what each colour and shape means. The toolbar shows it in a popover. */
-export default function MapLegend() {
+/** The map key: what each colour and shape means. The toolbar shows it in a popover. `id` lets its button point at it. */
+export default function MapLegend({ id }: { id?: string }) {
   return (
     <aside
+      id={id}
       aria-label="Map key"
       className="grid grid-cols-2 gap-x-3.5 gap-y-1 px-2.5 py-2 text-[11px] text-text-muted"
     >

@@ -25,6 +25,8 @@ describe("MapToolbar", () => {
     fireEvent.click(legend);
     expect(screen.getByRole("complementary", { name: "Map key" })).toHaveTextContent("Orchestrator");
     expect(legend).toHaveAttribute("aria-expanded", "true");
+    expect(legend).not.toHaveAttribute("aria-haspopup");
+    expect(document.getElementById(legend.getAttribute("aria-controls")!)).toHaveAccessibleName("Map key");
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("complementary", { name: "Map key" })).toBeNull();
     fireEvent.click(legend);

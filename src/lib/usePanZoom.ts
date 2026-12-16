@@ -63,6 +63,34 @@ export function fitView(content: Size, viewport: Size): View {
   return { x: (viewport.w - content.w * k) / 2, y: (viewport.h - content.h * k) / 2, k };
 }
 
+/**
+ * `view` panned so the drawing point `p` sits at the viewport's centre,
+ * when `p` lies outside the viewport less `margin`. Otherwise `view` itself.
+ */
+export function bringIntoView(view: View, p: { x: number; y: number }, viewport: Size, margin = 48): View {
+  const sx = p.x * view.k + view.x;
+  const sy = p.y * view.k + view.y;
+  const inside = sx >= margin && sx <= viewport.w - margin && sy >= margin && sy <= viewport.h - margin;
+  if (inside) return view;
+  return { x: viewport.w / 2 - p.x * view.k, y: viewport.h / 2 - p.y * view.k, k: view.k };
+}
+
+/**
+ * WebKit's pinch event. WKWebView, which runs the macOS app, reports a
+ * trackpad pinch as gesturestart, gesturechange and gestureend with a
+ * scale since the start, not as wheel events with ctrlKey.
+ */
+interface GestureEvent extends UIEvent {
+  scale: number;
+  clientX: number;
+  clientY: number;
+}
+
+/** Whether `e` is a WebKit gesture event. */
+function isGestureEvent(e: Event): e is GestureEvent {
+  return "scale" in e && typeof e.scale === "number" && "clientX" in e && typeof e.clientX === "number";
+}
+
 /** The scale change for one wheel event that zooms, from its vertical delta. */
 export function wheelZoomFactor(deltaY: number): number {
   return Math.exp(-deltaY * 0.01);
@@ -88,6 +116,8 @@ export interface PanZoom {
   reset: () => void;
   /** Fit the whole drawing in the viewport. */
   fit: () => void;
+  /** Pan so the drawing point `p` is in view, when it is not. */
+  reveal: (p: { x: number; y: number }) => void;
 }
 
 /** The viewport element's size now. */
@@ -100,8 +130,10 @@ function sizeOf(el: HTMLElement | null): Size {
  * Pan and zoom a drawing of size `content` inside the element `ref` is
  * attached to. A drag pans; a press that moves less than DRAG_THRESHOLD is
  * a click, and a drag's click is swallowed so it does not select or clear
- * anything. The wheel and two-finger scroll pan. Pinch (a wheel event with
- * ctrlKey) or Cmd with the wheel zooms at the pointer. With the viewport
+ * anything. The wheel and two-finger scroll pan. Pinch (WebKit gesture
+ * events, or a wheel event with ctrlKey elsewhere) or Cmd with the wheel
+ * zooms at the pointer. The viewport never scrolls natively, so focusing
+ * a node off screen cannot move the drawing out of step with the view. With the viewport
  * focused, + and - zoom and 0 resets. The view starts at 100%, centred and
  * top-aligned, once the viewport has a size. Changes are never animated.
  */
@@ -114,13 +146,26 @@ export function usePanZoom(content: Size): PanZoom {
   const contentRef = useRef(content);
   contentRef.current = content;
 
-  // Place the drawing once the viewport has a size.
+  const viewRef = useRef(view);
+  viewRef.current = view;
+
+  // Place the drawing once the viewport has a size: now, or when a resize first gives it one.
   useLayoutEffect(() => {
-    if (placed.current) return;
-    const size = sizeOf(ref.current);
-    if (size.w === 0) return;
-    placed.current = true;
-    setView(initialView(content, size));
+    const el = ref.current;
+    if (placed.current || !el) return;
+    const place = (): boolean => {
+      const size = sizeOf(el);
+      if (size.w === 0) return false;
+      placed.current = true;
+      setView(initialView(contentRef.current, size));
+      return true;
+    };
+    if (place() || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (place()) observer.disconnect();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
   }, [content]);
 
   const zoomBy = useCallback((factor: number) => {
@@ -131,23 +176,59 @@ export function usePanZoom(content: Size): PanZoom {
   const zoomOut = useCallback(() => zoomBy(1 / ZOOM_STEP), [zoomBy]);
   const reset = useCallback(() => setView(initialView(contentRef.current, sizeOf(ref.current))), []);
   const fit = useCallback(() => setView(fitView(contentRef.current, sizeOf(ref.current))), []);
+  const reveal = useCallback((p: { x: number; y: number }) => setView((v) => bringIntoView(v, p, sizeOf(ref.current))), []);
 
   // React registers wheel listeners as passive, so preventDefault needs a native listener.
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
+    // While a WebKit pinch runs, its gesture events zoom; a ctrl+wheel the engine also sends would zoom twice.
+    let gesture: { startK: number } | null = null;
+    const pointIn = (e: { clientX: number; clientY: number }) => {
+      const rect = el.getBoundingClientRect();
+      return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    };
+    const onGestureStart = (e: Event) => {
+      e.preventDefault();
+      gesture = { startK: viewRef.current.k };
+    };
+    const onGestureChange = (e: Event) => {
+      e.preventDefault();
+      if (gesture === null || !isGestureEvent(e)) return;
+      const startK = gesture.startK;
+      const at = pointIn(e);
+      setView((v) => zoomAt(v, startK * e.scale, at));
+    };
+    const onGestureEnd = (e: Event) => {
+      e.preventDefault();
+      gesture = null;
+    };
+    const onScroll = () => {
+      el.scrollTop = 0;
+      el.scrollLeft = 0;
+    };
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      if (gesture !== null) return;
       if (e.ctrlKey || e.metaKey) {
-        const rect = el.getBoundingClientRect();
-        const at = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+        const at = pointIn(e);
         setView((v) => zoomAt(v, v.k * wheelZoomFactor(e.deltaY), at));
       } else {
         setView((v) => panBy(v, -e.deltaX, -e.deltaY));
       }
     };
     el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
+    el.addEventListener("gesturestart", onGestureStart, { passive: false });
+    el.addEventListener("gesturechange", onGestureChange, { passive: false });
+    el.addEventListener("gestureend", onGestureEnd, { passive: false });
+    el.addEventListener("scroll", onScroll);
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("gesturestart", onGestureStart);
+      el.removeEventListener("gesturechange", onGestureChange);
+      el.removeEventListener("gestureend", onGestureEnd);
+      el.removeEventListener("scroll", onScroll);
+    };
   }, []);
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
@@ -201,5 +282,6 @@ export function usePanZoom(content: Size): PanZoom {
     zoomOut,
     reset,
     fit,
+    reveal,
   };
 }
