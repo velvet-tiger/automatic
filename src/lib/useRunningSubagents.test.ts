@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import { listen } from "@tauri-apps/api/event";
 import type { SessionEvent, SessionEventPayload, SessionSummary, SubagentStatus } from "./agentSessions";
-import { applySubagentEvent, NO_LIVE_SUBAGENTS, runningSubagentsOf, useRunningSubagents } from "./useRunningSubagents";
+import { applySubagentEvent, NO_LIVE_SUBAGENTS, pruneLiveSubagents, runningSubagentsOf, useRunningSubagents } from "./useRunningSubagents";
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn().mockResolvedValue(() => {}) }));
 
@@ -76,6 +76,21 @@ describe("applySubagentEvent", () => {
     const live = after(subagent("s", "a", "running"));
     expect(applySubagentEvent(live, other("s", { type: "turnStarted" }))).toBe(live);
     expect(applySubagentEvent(live, subagent("s", "a", "running"))).toBe(live);
+  });
+});
+
+describe("pruneLiveSubagents", () => {
+  it("drops the events and exit marks of sessions that are no longer running", () => {
+    const exitedThenGone = applySubagentEvent(NO_LIVE_SUBAGENTS, { sessionId: "b", seq: 2, event: { type: "exited", code: 0 } });
+    const live = applySubagentEvent(applySubagentEvent(exitedThenGone, subagent("a", "x", "completed")), subagent("c", "y", "running"));
+    const pruned = pruneLiveSubagents(live, [summary("a", false), summary("b", false), summary("c", true)]);
+    expect([...pruned.status.keys()]).toEqual(["c"]);
+    expect([...pruned.exited]).toEqual([]);
+  });
+
+  it("returns the same state when every recorded session still runs", () => {
+    const live = applySubagentEvent(NO_LIVE_SUBAGENTS, subagent("a", "x", "running"));
+    expect(pruneLiveSubagents(live, [summary("a", true)])).toBe(live);
   });
 });
 

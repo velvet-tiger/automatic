@@ -47,6 +47,23 @@ export function applySubagentEvent(live: LiveSubagents, payload: SessionEventPay
 }
 
 /**
+ * `live` without the sessions that are not running in `sessions`, so the
+ * event record does not grow for the life of the app. A session that is
+ * not running has no subagents, and a later list read that shows it
+ * running again is fresh, so nothing it held is needed. Returns `live`
+ * itself when nothing is dropped, so React skips the render.
+ */
+export function pruneLiveSubagents(live: LiveSubagents, sessions: readonly SessionSummary[]): LiveSubagents {
+  const running = new Set(sessions.filter((s) => s.running).map((s) => s.id));
+  const stale = (id: string) => !running.has(id);
+  if (![...live.status.keys()].some(stale) && ![...live.exited].some(stale)) return live;
+  return {
+    status: new Map([...live.status].filter(([id]) => !stale(id))),
+    exited: new Set([...live.exited].filter((id) => !stale(id))),
+  };
+}
+
+/**
  * Each running session's subagent ids, sorted: the list's
  * `runningSubagents`, with what live events said on top. Sessions that
  * are not running, or run none, are left out.
@@ -90,6 +107,11 @@ export function useRunningSubagents(sessions: readonly SessionSummary[]): Runnin
       unlisten?.();
     };
   }, []);
+
+  // Forget sessions that stopped running, each time the list is read.
+  useEffect(() => {
+    setLive((prev) => pruneLiveSubagents(prev, sessions));
+  }, [sessions]);
 
   return useMemo(() => runningSubagentsOf(sessions, live), [sessions, live]);
 }
