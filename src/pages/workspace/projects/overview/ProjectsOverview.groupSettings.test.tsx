@@ -59,6 +59,7 @@ describe("ProjectsOverview Sessions | Settings switcher", () => {
   function renderWithSwitcher(filterGroup: string | null) {
     const onOpenGroupSettings = vi.fn();
     const onShowScopeSessions = vi.fn();
+    const onShowScopeMap = vi.fn();
     render(
       <ProjectsOverview
         projects={[]}
@@ -71,9 +72,10 @@ describe("ProjectsOverview Sessions | Settings switcher", () => {
         filterGroup={filterGroup}
         onOpenGroupSettings={onOpenGroupSettings}
         onShowScopeSessions={onShowScopeSessions}
+        onShowScopeMap={onShowScopeMap}
       />,
     );
-    return { onOpenGroupSettings, onShowScopeSessions };
+    return { onOpenGroupSettings, onShowScopeSessions, onShowScopeMap };
   }
 
   it("shows Settings pressed on the Workspace page, and Sessions opens the sessions", () => {
@@ -99,10 +101,18 @@ describe("ProjectsOverview Sessions | Settings switcher", () => {
     expect(onOpenGroupSettings).toHaveBeenCalledWith("Velvet Tiger");
   });
 
-  it("shows a group's overview as its Projects, pressed, between Sessions and Settings", () => {
+  it("opens the scope's Agent Map from Map, after Sessions", () => {
+    const { onShowScopeMap } = renderWithSwitcher(null);
+    const switcher = screen.getByRole("group", { name: "Workspace area" });
+    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Map", "Settings"]);
+    fireEvent.click(within(switcher).getByRole("button", { name: "Map" }));
+    expect(onShowScopeMap).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a group's overview as its Projects, pressed, between Map and Settings", () => {
     const { onOpenGroupSettings, onShowScopeSessions } = renderWithSwitcher("Velvet Tiger");
     const switcher = screen.getByRole("group", { name: "Group area" });
-    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Projects", "Settings"]);
+    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Map", "Projects", "Settings"]);
     const projects = within(switcher).getByRole("button", { name: "Projects" });
     expect(projects).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(projects);
@@ -154,16 +164,17 @@ describe("ProjectsOverview Pull Requests in the switcher", () => {
         filterGroup={filterGroup}
         onOpenGroupSettings={onOpenGroupSettings}
         onShowScopeSessions={withSessions ? onShowScopeSessions : undefined}
+        onShowScopeMap={withSessions ? () => {} : undefined}
         onShowScopePulls={onShowScopePulls}
       />,
     );
     return { onOpenGroupSettings, onShowScopeSessions, onShowScopePulls };
   }
 
-  it("shows Sessions, Settings and Pull Requests, and Pull Requests opens the scope's pull requests", () => {
+  it("shows Sessions, Map, Settings and Pull Requests, and Pull Requests opens the scope's pull requests", () => {
     const { onShowScopePulls } = renderWithPulls(null, true);
     const switcher = screen.getByRole("group", { name: "Workspace area" });
-    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Settings", "Pull Requests"]);
+    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Map", "Settings", "Pull Requests"]);
     fireEvent.click(within(switcher).getByRole("button", { name: "Pull Requests" }));
     expect(onShowScopePulls).toHaveBeenCalled();
   });

@@ -55,6 +55,14 @@ vi.mock("./pages/workspace/AllSessions", () => ({
     </div>
   ),
 }));
+vi.mock("./pages/workspace/AllAgentMap", () => ({
+  default: ({ scope, onShowScopeSessions, onOpenScopeSettings }: { scope: string | null; onShowScopeSessions: () => void; onOpenScopeSettings: () => void }) => (
+    <div data-testid="all-map" data-scope={scope ?? ""}>
+      <button onClick={onShowScopeSessions}>map to sessions</button>
+      <button onClick={onOpenScopeSettings}>back from map</button>
+    </div>
+  ),
+}));
 vi.mock("./pages/workspace/AllPullRequests", () => ({
   default: ({
     scope,
@@ -85,6 +93,7 @@ vi.mock("./pages/workspace/Projects", () => ({
     projectArea?: ProjectArea;
     onOpenProjectArea?: (key: string, area: ProjectArea) => void;
     onShowAllSessions?: () => void;
+    onShowScopeMap?: () => void;
     onShowScopePulls?: () => void;
   }) {
     const [key, setKey] = useState<string | null>(null);
@@ -111,6 +120,7 @@ vi.mock("./pages/workspace/Projects", () => ({
         <button onClick={() => key && props.onOpenProjectArea?.(key, "settings")}>to settings</button>
         <button onClick={() => setKey(null)}>to front page</button>
         <button onClick={() => props.onShowAllSessions?.()}>show all</button>
+        <button onClick={() => props.onShowScopeMap?.()}>show scope map</button>
       </div>
     );
   },
@@ -265,6 +275,31 @@ describe("App Workspace navigation", () => {
     await act(() => loadAgentSessionsEnabled());
     expect(await screen.findByTestId("all-sessions")).toBeInTheDocument();
     expect(screen.queryByText("Loading sessions…")).toBeNull();
+  });
+
+  it("opens the Agent Map with the session provider on for every project, then Sessions and back to the front page", async () => {
+    await mountApp(true);
+    fireEvent.click(screen.getByRole("button", { name: "show scope map" }));
+    expect(await screen.findByTestId("all-map")).toBeInTheDocument();
+    expect(provider).toEqual({ active: true, project: null });
+    expect(localStorage.getItem("automatic.activeTab")).toBe("all-map");
+
+    fireEvent.click(screen.getByRole("button", { name: "map to sessions" }));
+    expect(await screen.findByTestId("all-sessions")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "back from all sessions" }));
+    await screen.findByTestId("projects");
+    fireEvent.click(screen.getByRole("button", { name: "show scope map" }));
+    fireEvent.click(await screen.findByRole("button", { name: "back from map" }));
+    await screen.findByTestId("projects");
+    expect(provider.active).toBe(false);
+  });
+
+  it("leaves a saved Agent Map tab for the front page when agents are off", async () => {
+    localStorage.setItem("automatic.activeTab", "all-map");
+    await mountApp(false);
+    expect(screen.queryByTestId("all-map")).toBeNull();
+    await waitFor(() => expect(localStorage.getItem("automatic.activeTab")).toBe("projects"));
   });
 
   it("leaves a saved All sessions tab for the front page when agents are off", async () => {

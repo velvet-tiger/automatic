@@ -26,15 +26,17 @@ function scopeTitle(scope: SessionScope): string {
  * `onShowScopeProjects` is its Projects, shown only for a group: the
  * group's project list. All and Other Projects have no Projects button,
  * because their Settings is already their project list.
+ * `onShowScopeMap` is its Map, the Agent Map, shown only while it is set.
  * `onShowScopePulls` is its Pull Requests, shown only while it is set (the
  * GitHub plugin is on). `onOpenSettings` opens a session's project in its
  * Settings area. A session saved under a project name passes that
  * project's key.
  */
-export default function AllSessions({ scope, onOpenScopeSettings, onShowScopeProjects, onShowScopePulls, onOpenSettings }: {
+export default function AllSessions({ scope, onOpenScopeSettings, onShowScopeProjects, onShowScopeMap, onShowScopePulls, onOpenSettings }: {
   scope: SessionScope;
   onOpenScopeSettings: () => void;
   onShowScopeProjects: () => void;
+  onShowScopeMap?: () => void;
   onShowScopePulls?: () => void;
   onOpenSettings: (projectKey: string, tab?: ProjectEditorTab) => void;
 }) {
@@ -46,6 +48,7 @@ export default function AllSessions({ scope, onOpenScopeSettings, onShowScopePro
   const groupScope = scope !== null && scope !== UNGROUPED_SCOPE;
   const areas: SwitcherArea[] = [
     "sessions",
+    ...(onShowScopeMap ? (["map"] as const) : []),
     ...(groupScope ? (["projects"] as const) : []),
     "settings",
     ...(onShowScopePulls ? (["pulls"] as const) : []),
@@ -59,7 +62,8 @@ export default function AllSessions({ scope, onOpenScopeSettings, onShowScopePro
           areas={areas}
           sessionState={state}
           onChange={(next) => {
-            if (next === "projects") onShowScopeProjects();
+            if (next === "map") onShowScopeMap?.();
+            else if (next === "projects") onShowScopeProjects();
             else if (next === "settings") onOpenScopeSettings();
             else if (next === "pulls") onShowScopePulls?.();
           }}

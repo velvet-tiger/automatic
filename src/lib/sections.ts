@@ -16,11 +16,14 @@ export const SECTIONS: readonly Section[] = ["projects", "library", "discover", 
 /** The Workspace's All sessions view: every project's agent sessions. Needs agents on. */
 export const ALL_SESSIONS_TAB = "all-sessions";
 
+/** The Workspace's Agent Map: a live map of the sessions and orchestrators of every project, or of a group. Needs agents on. */
+export const ALL_MAP_TAB = "all-map";
+
 /** The Workspace's All pull requests view: the pull requests of every project, or of a group. Needs the GitHub plugin on. */
 export const ALL_PULLS_TAB = "all-pulls";
 
 export const SECTION_TABS: Record<Section, string[]> = {
-  projects: ["projects", "project-groups", ALL_SESSIONS_TAB, ALL_PULLS_TAB],
+  projects: ["projects", "project-groups", ALL_SESSIONS_TAB, ALL_MAP_TAB, ALL_PULLS_TAB],
   library: ["library-home", "templates", "profiles", "contexts", "instructions", "rules", "subagents", "commands", "hooks", "skills", "mcp", "providers", "tools"],
   discover: ["discover-home", "community-featured", "discover-collections", "discover-templates", "skill-store", "discover-mcp"],
   tools: ["tools-home", "library-generator", "token-estimator", "ai-playground", "recommendations", "mcp-setup", "dev-servers", "maildev", "github-prs"],

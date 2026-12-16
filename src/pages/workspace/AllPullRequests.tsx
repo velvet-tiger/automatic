@@ -18,7 +18,8 @@ const NO_KEYS: ReadonlySet<string> = new Set();
  *
  * The area switcher sits in the top bar, as on All sessions. Sessions shows
  * only while `onShowScopeSessions` is set (agents are on), with the dot of
- * the scope's most urgent running session from `sessions`.
+ * the scope's most urgent running session from `sessions`. Map, the Agent
+ * Map, shows only while `onShowScopeMap` is set.
  * `onOpenScopeSettings` is its Settings: the Workspace front page, or a
  * group's settings page. `onShowScopeProjects` is its Projects, shown
  * only for a group: the group's project list. `onOpenSession` shows a
@@ -30,6 +31,7 @@ export default function AllPullRequests({
   scopeKeys,
   sessions,
   onShowScopeSessions,
+  onShowScopeMap,
   onOpenScopeSettings,
   onShowScopeProjects,
   onOpenSession,
@@ -38,6 +40,7 @@ export default function AllPullRequests({
   scopeKeys: ScopeKeysState;
   sessions: readonly SessionSummary[] | null;
   onShowScopeSessions?: () => void;
+  onShowScopeMap?: () => void;
   onOpenScopeSettings: () => void;
   onShowScopeProjects: () => void;
   onOpenSession: (projectKey: string) => void;
@@ -64,6 +67,7 @@ export default function AllPullRequests({
   const groupScope = scope !== null && scope !== UNGROUPED_SCOPE;
   const areas: SwitcherArea[] = [
     ...(onShowScopeSessions ? (["sessions"] as const) : []),
+    ...(onShowScopeMap ? (["map"] as const) : []),
     ...(groupScope ? (["projects"] as const) : []),
     "settings",
     "pulls",
@@ -78,6 +82,7 @@ export default function AllPullRequests({
           sessionState={state}
           onChange={(next) => {
             if (next === "sessions") onShowScopeSessions?.();
+            else if (next === "map") onShowScopeMap?.();
             else if (next === "projects") onShowScopeProjects();
             else if (next === "settings") onOpenScopeSettings();
           }}
