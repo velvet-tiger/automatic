@@ -1,0 +1,1058 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Agent Map mockup</title>
+  <!--
+    Static design mockup for the Agent Map (2026-12-16).
+    Problem: the session list is flat. It cannot show which orchestrator
+    started which worker, which reviewer belongs to which author, or which
+    subagents a session is running.
+    Decisions it shows:
+    - A Map tab beside Sessions and Settings in the Workspace view.
+    - Projects are regions, tinted by project group. Orchestrators are
+      hexagon hubs on the left and right edges, with faint beams to the
+      projects in their scope (Orchestrator.scope).
+    - Workers sit in their project and link to the orchestrator that started
+      them (SessionOrigin.started_by). A reviewer sits next to its author.
+      Subagents are moons that orbit their session (SubagentUpdated).
+    - Colour shows activity. Motion shows life. A four-part ring shows the
+      ledger Stage: Working, Review, Merge queue, Done.
+    - Anything waiting on the user gets an amber halo and is counted in the
+      header. The chip steps through each one.
+    - Hover lights the whole chain. Click opens details. The scrubber replays
+      the last hour, as the real map would from ledger decisions.
+    - Projects with no live sessions shrink to chips along the bottom edge.
+    How it scales (try the "Busy day" sample):
+    - Layout is computed. Regions size from their session count and sessions
+      take grid slots in start order, so a new session appends.
+    - Links are bundled: one trunk per orchestrator and project, which fans
+      out at the region edge.
+    - Past 12 live sessions the map goes dense: labels shrink to the ticket
+      ref (full label on hover, selection, or when it needs you), working
+      halos and link flow stop, and orbits show at most 3 moons plus a count.
+    - A project with more than 8 live sessions folds into a cluster donut,
+      split by stage. Sessions that need the user stay pulled out beside it.
+      Click the donut to expand it.
+    Not loaded by the app. Open it in a browser.
+  -->
+  <style>
+    :root {
+      --brand: #6366f1;
+      --success: #22c55e;
+      --warning: #f59e0b;
+      --danger: #ef4444;
+      --violet: #8b5cf6;
+      --teal: #14b8a6;
+      --g-automatic: #6366f1;
+      --g-sirius: #14b8a6;
+      --g-aura: #f43f5e;
+      --g-is4ssr: #a855f7;
+      --g-literad: #0ea5e9;
+      --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    body.light {
+      --page: #e9e9ec; --frame: #ffffff; --panel: #fafafa; --text: #18181b;
+      --muted: #71717a; --faint: #a1a1aa; --line: #e4e4e7; --node: #ffffff;
+      --map: #fbfbfc; --grid: rgba(24, 24, 27, .07); --shadow: rgba(24, 24, 27, .10);
+    }
+    body.dark {
+      --page: #0c0c0e; --frame: #18181b; --panel: #232328; --text: #fafafa;
+      --muted: #a1a1aa; --faint: #52525b; --line: rgba(63, 63, 70, .6); --node: #232328;
+      --map: #1c1c20; --grid: rgba(255, 255, 255, .05); --shadow: rgba(0, 0, 0, .45);
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: var(--page); color: var(--text); font-family: var(--font); font-size: 13px; }
+    body { padding: 20px; display: flex; flex-direction: column; gap: 14px; transition: background .2s; }
+
+    .banner { padding: 12px 16px; border-radius: 10px; background: var(--frame); border: 1px solid var(--line); }
+    .banner h1 { margin: 0; font-size: 14px; font-weight: 600; }
+    .banner p { margin: 4px 0 0; font-size: 12px; color: var(--muted); max-width: 980px; line-height: 1.5; }
+
+    .frame { background: var(--frame); border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
+      box-shadow: 0 20px 50px var(--shadow); display: flex; flex-direction: column; }
+
+    /* Header: tabs, waiting chip, filters, toggles */
+    .bar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+    .tabs { display: flex; gap: 2px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 2px; }
+    .tabs span { padding: 4px 12px; border-radius: 6px; color: var(--muted); font-weight: 500; display: flex; align-items: center; gap: 6px; }
+    .tabs span.on { background: var(--frame); color: var(--text); box-shadow: 0 1px 2px var(--shadow); }
+    .tabs .live { width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
+    .spacer { flex: 1; }
+    .chip { border: 1px solid var(--line); background: var(--frame); color: var(--muted); font: inherit; font-size: 12px;
+      padding: 4px 10px; border-radius: 999px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+    .chip:hover { color: var(--text); }
+    .chip.on { color: var(--text); border-color: var(--brand); background: color-mix(in srgb, var(--brand) 10%, transparent); }
+    .chip .sw { width: 8px; height: 8px; border-radius: 3px; }
+    .needs-chip { color: #b45309; border-color: color-mix(in srgb, var(--warning) 55%, transparent);
+      background: color-mix(in srgb, var(--warning) 12%, transparent); font-weight: 600; }
+    body.dark .needs-chip { color: #fcd34d; }
+    .needs-chip .pip { width: 7px; height: 7px; border-radius: 50%; background: var(--warning); animation: pip 1.6s ease-in-out infinite; }
+    @keyframes pip { 50% { opacity: .3; } }
+    .sep { width: 1px; height: 18px; background: var(--line); }
+    .sample { font-weight: 600; color: var(--text); }
+
+    /* Map */
+    .stage { position: relative; background: var(--map); }
+    svg.map { display: block; width: 100%; height: auto; max-height: calc(100vh - 230px); min-height: 520px; }
+    .legend { position: absolute; left: 14px; top: 12px; background: color-mix(in srgb, var(--frame) 88%, transparent);
+      border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; font-size: 11px; color: var(--muted);
+      display: grid; grid-template-columns: auto auto; gap: 4px 14px; backdrop-filter: blur(6px); }
+    .legend b { grid-column: 1 / -1; color: var(--text); font-weight: 600; font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; }
+    .legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+
+    /* Group classes only set a colour. Each shape decides how to use it. */
+    .g-automatic { --gc: var(--g-automatic); }
+    .g-sirius { --gc: var(--g-sirius); }
+    .g-aura { --gc: var(--g-aura); }
+    .g-is4ssr { --gc: var(--g-is4ssr); }
+    .g-literad { --gc: var(--g-literad); }
+    .hull { fill: none; stroke: var(--gc); stroke-width: 1; stroke-dasharray: 3 5; stroke-opacity: .45; }
+    .hull-lbl { font: 600 10px var(--font); letter-spacing: .08em; text-transform: uppercase; fill: var(--gc); }
+    .region { fill: var(--gc); fill-opacity: .055; stroke: var(--gc); stroke-opacity: .28; stroke-width: 1; }
+    .region-lbl { font: 600 12px var(--font); fill: var(--text); }
+    .region-sub { font: 10.5px var(--font); fill: var(--muted); }
+    .region-btn { font: 600 10.5px var(--font); fill: var(--brand); cursor: pointer; }
+
+    .beam { fill: none; stroke: var(--brand); stroke-opacity: .07; stroke-width: 12; stroke-linecap: round; }
+    .trunk { fill: none; stroke: var(--faint); stroke-opacity: .7; stroke-linecap: round; }
+    .link { fill: none; stroke: var(--faint); stroke-width: 1.3; }
+    .link.flow { stroke: var(--brand); stroke-opacity: .6; stroke-dasharray: 3 7; animation: flow 1.1s linear infinite; }
+    .link.touch { stroke-dasharray: 1.5 4.5; stroke: var(--muted); }
+    .link.ask { stroke: var(--warning); stroke-opacity: .8; }
+    .tie { stroke: var(--muted); stroke-width: 1.3; stroke-dasharray: 2 3; fill: none; }
+    @keyframes flow { to { stroke-dashoffset: -20; } }
+    .pulse { fill: var(--brand); }
+    .pulse.merge { fill: var(--success); }
+
+    .node { cursor: pointer; }
+    .node .body { fill: var(--node); stroke: var(--c); stroke-width: 2; }
+    .node .glyph { font: 700 11px var(--font); fill: var(--c); text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+    .node .halo { fill: var(--c); }
+    .node .track { fill: none; stroke: var(--line); stroke-width: 3; stroke-linecap: round; }
+    .node .seg { fill: none; stroke: var(--c); stroke-width: 3; stroke-linecap: round; }
+    .node .seg.past { stroke-opacity: .45; }
+    .node .moon { fill: var(--brand); stroke: var(--node); stroke-width: 1.5; }
+    .node .moon.done { fill: var(--faint); }
+    .node .more { font: 700 9px var(--font); fill: var(--brand); }
+    .node .orbit-path { fill: none; stroke: var(--line); stroke-dasharray: 1 3; }
+    .node .badge { fill: var(--warning); }
+    .node .badge-t { font: 800 9px var(--font); fill: #fff; text-anchor: middle; dominant-baseline: central; }
+    .node .needs-ring { fill: none; stroke: var(--warning); stroke-width: 2; }
+    .node.ended { opacity: .5; }
+    .node:hover .body, .node.sel .body { stroke-width: 3; }
+    .node.sel .body { filter: drop-shadow(0 0 6px var(--c)); }
+    .node .hit { fill: transparent; }
+    /* Labels carry a halo in the map colour so they stay readable over lines. */
+    .lbl, .sub { paint-order: stroke; stroke: var(--map); stroke-width: 4px; stroke-linejoin: round; pointer-events: none; }
+    .lbl { font: 500 11px var(--font); fill: var(--text); text-anchor: middle; }
+    .lbl .ref { font: 500 10px var(--mono); fill: var(--muted); }
+    .sub { font: 10px var(--font); fill: var(--muted); text-anchor: middle; }
+    .lab-short { display: none; }
+    svg.dense .lab-full { display: none; }
+    svg.dense .lab-short { display: inline; }
+    svg.dense .node:hover .lab-full, svg.dense .node.sel .lab-full { display: inline; }
+    svg.dense .node:hover .lab-short, svg.dense .node.sel .lab-short { display: none; }
+
+    .a-working { --c: var(--brand); }
+    .a-waiting { --c: var(--success); }
+    .a-question { --c: var(--warning); }
+    .a-ended { --c: var(--faint); }
+    .o-thinking { --c: var(--brand); }
+    .o-watching { --c: var(--muted); }
+    .orch .body { stroke-width: 2; }
+    .orch .ring { fill: none; stroke: var(--c); stroke-width: 1.2; stroke-dasharray: 4 6; stroke-opacity: .7; }
+    .orch .radar { fill: none; stroke: var(--success); stroke-width: 1.2; }
+    .orch .icon { stroke: var(--c); stroke-width: 1.6; fill: none; }
+    .orch .icon-dot { fill: var(--c); }
+
+    .cluster .cl-bg { fill: var(--node); stroke: var(--line); }
+    .cluster:hover .cl-bg { stroke: var(--brand); }
+    .cluster .cl-seg { fill: none; stroke-width: 8; }
+    .cluster .cl-n { font: 700 20px var(--font); fill: var(--text); text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+    .cluster .cl-u { font: 10px var(--font); fill: var(--muted); text-anchor: middle; pointer-events: none; }
+
+    .quiet { cursor: pointer; }
+    .quiet rect { fill: var(--frame); stroke: var(--line); }
+    .quiet text { font: 10.5px var(--font); fill: var(--muted); }
+    .quiet .dot { fill: var(--gc); stroke: none; }
+
+    [data-k] { transition: opacity .2s ease; }
+    svg.focusing [data-k]:not(.lit) { opacity: .1; }
+    svg.focusing .node.ended.lit { opacity: .55; }
+
+    /* Detail panel */
+    .panel { position: absolute; top: 12px; right: 12px; width: 300px; background: var(--frame); border: 1px solid var(--line);
+      border-radius: 12px; box-shadow: 0 14px 36px var(--shadow); padding: 14px; display: none; font-size: 12.5px; }
+    .panel.open { display: block; }
+    .panel.anim { animation: slide .18s ease-out; }
+    @keyframes slide { from { opacity: 0; transform: translateY(-4px); } }
+    .panel .x { position: absolute; top: 8px; right: 10px; border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 16px; }
+    .panel h2 { margin: 0 18px 2px 0; font-size: 13.5px; font-weight: 600; line-height: 1.35; }
+    .panel .meta { color: var(--muted); font-size: 11.5px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+    .panel .tag { padding: 1px 6px; border-radius: 4px; font-size: 11px; background: var(--panel); border: 1px solid var(--line); }
+    .panel h3 { margin: 12px 0 6px; font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+    .pipe { display: flex; gap: 3px; }
+    .pipe span { flex: 1; text-align: center; padding: 4px 0; font-size: 10.5px; border-radius: 4px; background: var(--panel); color: var(--faint); border: 1px solid var(--line); }
+    .pipe span.past { color: var(--muted); }
+    .pipe span.now { color: #fff; background: var(--brand); border-color: var(--brand); font-weight: 600; }
+    .row { display: flex; align-items: center; gap: 8px; padding: 3px 0; color: var(--text); }
+    .row .d { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+    .row .m { color: var(--muted); margin-left: auto; font-size: 11px; white-space: nowrap; }
+    .ask { margin-top: 10px; padding: 10px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--warning) 50%, transparent);
+      background: color-mix(in srgb, var(--warning) 9%, transparent); line-height: 1.45; }
+    .ask .from { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+    .btns { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
+    .btn { border: 1px solid var(--line); background: var(--frame); color: var(--text); font: inherit; font-size: 12px; padding: 5px 10px; border-radius: 6px; cursor: pointer; }
+    .btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+
+    /* Replay scrubber */
+    .scrub { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-top: 1px solid var(--line); }
+    .play { width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--line); background: var(--frame); color: var(--text); cursor: pointer; font-size: 11px; }
+    .track-wrap { position: relative; flex: 1; height: 28px; display: flex; align-items: center; }
+    .track-wrap input { width: 100%; accent-color: var(--brand); position: relative; z-index: 2; background: transparent; }
+    .marks { position: absolute; left: 8px; right: 8px; top: 2px; height: 6px; z-index: 1; }
+    .marks i { position: absolute; width: 5px; height: 5px; border-radius: 50%; transform: translateX(-50%); }
+    .clock { font: 600 12px var(--mono); min-width: 64px; text-align: right; }
+    .clock.live { color: var(--success); }
+    .scrub .hint { color: var(--muted); font-size: 11.5px; }
+
+    body.still *, body.still *::before { animation: none !important; }
+    @media (prefers-reduced-motion: reduce) { .link.flow, .needs-chip .pip { animation: none; } }
+  </style>
+</head>
+<body class="light">
+  <div class="banner">
+    <h1>Agent Map: a live map of projects, orchestrators and sessions</h1>
+    <p>Hover a node to light its chain. Click a node for details. Drag the scrubber to replay the last hour, or press play.
+      The amber chip steps through everything waiting on you. Switch the sample to "Busy day" to see 25 sessions:
+      the map goes dense, links bundle, and automatic-app folds into a cluster. Click the cluster to expand it.</p>
+  </div>
+
+  <div class="frame">
+    <div class="bar">
+      <div class="tabs"><span>Sessions <i class="live"></i></span><span class="on">Map</span><span>Settings</span></div>
+      <button class="chip needs-chip" id="needsChip"><i class="pip"></i><span id="needsTxt">2 waiting on you</span></button>
+      <div class="spacer"></div>
+      <div id="filters" style="display:flex;gap:6px;flex-wrap:wrap"></div>
+      <div class="sep"></div>
+      <button class="chip" id="sampleBtn" title="Switch the sample data">Sample: <span class="sample" id="sampleTxt">Today</span></button>
+      <button class="chip" id="motionBtn" title="Preview the reduced-motion version">Motion: on</button>
+      <button class="chip" id="themeBtn">Dark</button>
+    </div>
+
+    <div class="stage">
+      <svg class="map" id="map" viewBox="0 0 1200 760" preserveAspectRatio="xMidYMid meet">
+        <defs>
+          <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+            <circle cx="1" cy="1" r="1" fill="var(--grid)" />
+          </pattern>
+        </defs>
+        <rect width="1200" height="760" fill="url(#dots)" id="bg" />
+        <g id="L-hulls"></g><g id="L-regions"></g><g id="L-beams"></g><g id="L-links"></g>
+        <g id="L-pulses"></g><g id="L-quiet"></g><g id="L-nodes"></g>
+      </svg>
+
+      <div class="legend">
+        <b>Activity</b>
+        <span><i style="background:var(--brand)"></i>Working</span>
+        <span><i style="background:var(--success)"></i>Waiting</span>
+        <span><i style="background:var(--warning)"></i>Needs you</span>
+        <span><i style="background:var(--faint)"></i>Ended</span>
+        <b>Shapes</b>
+        <span>⬡ Orchestrator</span><span>◯ Session</span>
+        <span>• Subagent</span><span>◔ Stage ring</span>
+        <span>◍ Cluster</span><span></span>
+      </div>
+
+      <div class="panel" id="panel"></div>
+    </div>
+
+    <div class="scrub">
+      <button class="play" id="play" title="Replay the last hour">▶</button>
+      <span class="hint">−60 min</span>
+      <div class="track-wrap">
+        <div class="marks" id="marks"></div>
+        <input type="range" id="t" min="0" max="60" step="1" value="60" />
+      </div>
+      <span class="clock live" id="clock">Live</span>
+    </div>
+  </div>
+
+<script>
+/* ---------- Sample data. Time is in minutes, 0 = an hour ago, 60 = now. ---------- */
+const GROUPS = { automatic: 'Automatic', sirius: 'Sirius', aura: 'Aurabox', is4ssr: 'is4ssr', literad: 'LiteRad' };
+const GROUP_ORDER = Object.keys(GROUPS);
+const ALL_PROJECTS = {
+  'automatic-app': { group: 'automatic', archived: 212 }, 'automatic-cli': { group: 'automatic', archived: 31 },
+  'automatic-webapp': { group: 'automatic', archived: 14 }, 'automatic-website': { group: 'automatic', archived: 6 },
+  'automatic-meta': { group: 'automatic', archived: 41 }, 'deep-agents-rs': { group: 'automatic', archived: 2 },
+  storybook: { group: 'sirius', archived: 18 },
+  aura: { group: 'aura', archived: 9 }, uhura: { group: 'aura', archived: 4 }, lift: { group: 'aura', archived: 3 },
+  homeground: { group: 'is4ssr', archived: 22 }, kundu: { group: 'is4ssr', archived: 7 }, longtable: { group: 'is4ssr', archived: 5 },
+  'nr-brand': { group: 'literad', archived: 1 },
+};
+const ORCHS = [
+  { id: 'dispatcher', name: 'Dispatcher', preset: 'Dispatcher',
+    scope: ['automatic-app', 'automatic-cli'], scopeLabel: 'automatic-app, automatic-cli',
+    timeline: [[0, 'thinking']],
+    log: ['Started a worker for VEL-711 in automatic-cli', 'Sent a note to the VEL-705 worker', 'Asked you to approve checks for VEL-702'] },
+  { id: 'merge-queue', name: 'Merge queue', preset: 'Merge queue',
+    scope: ['automatic-app', 'automatic-cli'], scopeLabel: 'Group: Automatic',
+    timeline: [[0, 'watching'], [57, 'thinking']],
+    log: ['Rebasing VEL-698 onto main', 'Checks passed for VEL-698', 'Merged VEL-690 into main'] },
+  { id: 'vt-aikido', name: 'VT Aikido Checker', preset: 'Custom',
+    scope: ['automatic-app', 'automatic-cli', 'automatic-webapp', 'automatic-website', 'automatic-meta'], scopeLabel: 'Group: Automatic',
+    timeline: [[0, 'watching'], [53, 'thinking']],
+    log: ['Found a rustls advisory in automatic-cli', 'Started a worker to bump rustls'] },
+  { id: 'aurabx-aikido', name: 'Aurabx Aikido Checker', preset: 'Custom',
+    scope: ['aura', 'uhura', 'lift'], scopeLabel: 'Group: Aurabox',
+    timeline: [[0, 'thinking'], [41, 'watching']],
+    log: ['Merged the SSRF fix in the uploader', 'Started a worker to bump tar'] },
+];
+
+// Timeline steps are [minute, stage, activity].
+// stage: working | waiting | question | review | mergeQueue | done. activity: working | waiting | question | ended.
+const W = (m) => [m, 'working', 'working'];
+const REVIEW = (m) => [m, 'review', 'waiting'];
+const READY = (m) => [m, 'mergeQueue', 'waiting'];
+const MERGING = (m) => [m, 'mergeQueue', 'working'];
+const DONE = (m) => [m, 'done', 'ended'];
+const WAIT = (m) => [m, 'waiting', 'waiting'];
+const ASK = (m) => [m, 'question', 'question'];
+const sa = (name, type, from, to = null) => ({ name, type, from, to });
+function S(id, project, ref, title, agent, startedBy, timeline, more = {}) {
+  return { id, project, ref, title, agent, startedBy, timeline, subagents: [], ...more };
+}
+
+const TODAY = {
+  sessions: [
+    S('w1', 'automatic-app', 'VEL-702', 'Chat box keeps the last draft', 'Claude Code', 'dispatcher', [W(8), REVIEW(38)], {
+      needs: { kind: 'approval', from: 41, by: 'Dispatcher', text: 'Run the check command for VEL-702 in its worktree?', options: ['Approve', 'Decline'] },
+      subagents: [sa('Find the draft store', 'Explore', 10, 16), sa('QA review', 'general-purpose', 30, 37)] }),
+    S('r1', 'automatic-app', 'VEL-702', 'Review', 'Codex', 'dispatcher', [W(39)], { reviewer: true, reviews: 'w1',
+      subagents: [sa('Security review', 'reviewer', 42), sa('QA review', 'reviewer', 44)] }),
+    S('w2', 'automatic-app', 'VEL-705', 'Front page flashes while a project opens', 'Claude Code', 'dispatcher', [W(20)], {
+      subagents: [sa('Map the render path', 'Explore', 22, 27), sa('Trace project open', 'general-purpose', 40), sa('Write a regression test', 'general-purpose', 52)] }),
+    S('w3', 'automatic-app', null, 'What is this message that keeps appearing', 'Claude Code', null, [W(46)], {
+      subagents: [sa('Search for the notice text', 'Explore', 50)] }),
+    S('w4', 'automatic-app', 'VEL-698', 'Clear the archive notice when an orchestrator opens', 'Claude Code', 'dispatcher',
+      [W(2), REVIEW(18), READY(30), MERGING(57)], { touches: [['merge-queue', 30]] }),
+    S('w5', 'automatic-cli', 'VEL-711', 'Port drift safe reads to the CLI', 'Codex', 'dispatcher', [W(25), ASK(49)], {
+      needs: { kind: 'question', from: 49, by: 'VEL-711 worker', text: 'Should the canary test live in the CLI crate or in the shared test folder?', options: ['CLI crate', 'Shared folder'] },
+      subagents: [sa('Compare sync helpers', 'Explore', 28, 33)] }),
+    S('w9', 'automatic-cli', 'AIK-88', 'Bump rustls for the advisory', 'Claude Code', 'vt-aikido', [W(54)], {
+      subagents: [sa('Check the lockfile', 'Explore', 56)] }),
+    S('w6', 'storybook', null, 'Scheduled state pill conflicts visually', 'Claude Code', null, [W(30), WAIT(59)], {
+      subagents: [sa('Find the pill styles', 'Explore', 33, 38)] }),
+    S('w7', 'aura', 'AIK-91', 'Bump tar to 7.4.3', 'Claude Code', 'aurabx-aikido', [W(35)], {
+      subagents: [sa('Run the test suite', 'general-purpose', 47)] }),
+    S('w8', 'aura', 'AIK-87', 'Fix SSRF in the uploader', 'Codex', 'aurabx-aikido', [W(0), REVIEW(22), READY(31), DONE(40)]),
+  ],
+  messages: [
+    { from: 'dispatcher', to: 'w5', at: 26 }, { from: 'dispatcher', to: 'r1', at: 39 },
+    { from: 'dispatcher', to: 'w2', at: 55 }, { from: 'merge-queue', to: 'w4', at: 57, merge: true },
+    { from: 'vt-aikido', to: 'w9', at: 54 }, { from: 'aurabx-aikido', to: 'w7', at: 35 },
+  ],
+};
+
+const BUSY = {
+  sessions: [
+    ...TODAY.sessions.filter((s) => !['w9'].includes(s.id)),
+    S('a4', 'automatic-app', 'VEL-713', 'Terminal tab keeps its scroll position', 'Claude Code', 'dispatcher', [W(31)], {
+      subagents: [sa('Find the scroll handler', 'Explore', 34)] }),
+    S('a5', 'automatic-app', 'VEL-714', 'Rename the Group by options', 'Codex', 'dispatcher', [W(33), REVIEW(51)]),
+    S('a5r', 'automatic-app', 'VEL-714', 'Review', 'Claude Code', 'dispatcher', [W(52)], { reviewer: true, reviews: 'a5',
+      subagents: [sa('QA review', 'reviewer', 53)] }),
+    S('a6', 'automatic-app', 'VEL-716', 'Drag to reorder projects', 'Claude Code', 'dispatcher', [W(36)], {
+      subagents: [sa('Survey drag libraries', 'Explore', 37), sa('Sidebar state', 'Explore', 39), sa('Write tests', 'general-purpose', 45), sa('Keyboard reorder', 'general-purpose', 50)] }),
+    S('a7', 'automatic-app', 'VEL-717', 'Settings search misses MCP servers', 'Claude Code', 'dispatcher', [W(40), ASK(56)], {
+      needs: { kind: 'question', from: 56, by: 'VEL-717 worker', text: 'Should settings search include MCP servers that are turned off?', options: ['Include them', 'Enabled only'] } }),
+    S('a8', 'automatic-app', 'VEL-719', 'Empty state for the Map tab', 'Codex', 'dispatcher', [W(44)]),
+    S('a10', 'automatic-app', null, 'Why does sync take 4 seconds on open', 'Claude Code', null, [W(12), WAIT(29)]),
+    S('a11', 'automatic-app', 'VEL-690', 'Pin dev server ports', 'Claude Code', 'dispatcher', [W(0), REVIEW(14), READY(21), DONE(48)], {
+      touches: [['merge-queue', 21]] }),
+    S('c2', 'automatic-cli', 'AIK-88', 'Bump rustls for the advisory', 'Claude Code', 'vt-aikido', [W(54)], {
+      subagents: [sa('Check the lockfile', 'Explore', 56)] }),
+    S('c3', 'automatic-cli', 'VEL-712', 'Port the auto-commit fix', 'Codex', 'dispatcher', [W(15), REVIEW(43)]),
+    S('c4', 'automatic-cli', 'AIK-89', 'Bump clap', 'Claude Code', 'vt-aikido', [W(55)]),
+    S('wa1', 'automatic-webapp', 'AIK-90', 'Next.js advisory', 'Claude Code', 'vt-aikido', [W(58)]),
+    S('wa2', 'automatic-webapp', null, 'Theme toggle flickers on load', 'Codex', null, [W(26)], {
+      subagents: [sa('Trace the theme script', 'Explore', 27)] }),
+    S('s2', 'storybook', null, 'Add a week view to the schedule', 'Claude Code', null, [W(37)], {
+      subagents: [sa('Read the calendar code', 'Explore', 38), sa('Draft the layout', 'general-purpose', 49)] }),
+    S('au3', 'aura', 'AIK-92', 'Pin pydicom', 'Claude Code', 'aurabx-aikido', [W(50)]),
+    S('h1', 'homeground', null, 'Fix the intake form validation', 'Claude Code', null, [W(18), WAIT(47)]),
+  ],
+  messages: [
+    ...TODAY.messages.filter((m) => m.to !== 'w9'),
+    { from: 'vt-aikido', to: 'c2', at: 54 }, { from: 'vt-aikido', to: 'c4', at: 55 }, { from: 'vt-aikido', to: 'wa1', at: 58 },
+    { from: 'dispatcher', to: 'a8', at: 44 }, { from: 'dispatcher', to: 'a5r', at: 52 }, { from: 'aurabx-aikido', to: 'au3', at: 50 },
+  ],
+};
+const DATASETS = { today: { label: 'Today', data: TODAY }, busy: { label: 'Busy day', data: BUSY } };
+
+const STAGES = ['Working', 'Review', 'Merge queue', 'Done'];
+const STAGE_INDEX = { working: 0, waiting: 0, question: 0, review: 1, mergeQueue: 2, done: 3 };
+const ENDED_FADE = 25;  // Minutes an ended session stays on the map.
+const MSG_WINDOW = 6;   // Minutes a message pulse keeps travelling.
+const DENSE_AT = 12;    // More live sessions than this switches the map to dense mode.
+const CLUSTER_AT = 8;   // A project with more sessions than this folds into a cluster.
+
+/* Layout constants, in viewBox units. */
+const VIEW_W = 1200, X0 = 195, X1 = 1050, TOP = 60;
+const ORCH_LEFT = 100, ORCH_RIGHT = 1115, ORCH_GAP = 125;
+const HEAD = 46, PAD = 14, MAX_COLS = 4, CLUSTER_EXTRA = 24;
+const cellW = () => (dense ? 100 : 145);
+const cellH = () => (dense ? 96 : 112);
+const nodeDy = () => (dense ? 36 : 40); // A node's centre below the top of its cell.
+
+/* ---------- Helpers ---------- */
+const NS = 'http://www.w3.org/2000/svg';
+const $ = (id) => document.getElementById(id);
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v !== undefined && v !== null) e.setAttribute(k, v);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function text(parent, x, y, s, cls, anchor) {
+  const t = el('text', { x, y, class: cls, 'text-anchor': anchor }, parent);
+  t.textContent = s;
+  return t;
+}
+const trunc = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
+const avg = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+function arc(r, a0, a1) {
+  const p = (a) => [r * Math.cos((a * Math.PI) / 180), r * Math.sin((a * Math.PI) / 180)];
+  const [x0, y0] = p(a0), [x1, y1] = p(a1);
+  return `M${x0.toFixed(2)} ${y0.toFixed(2)} A${r} ${r} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+}
+function hex(r) {
+  return Array.from({ length: 6 }, (_, i) => {
+    const a = ((60 * i - 90) * Math.PI) / 180;
+    return `${(r * Math.cos(a)).toFixed(2)},${(r * Math.sin(a)).toFixed(2)}`;
+  }).join(' ');
+}
+function curve(a, b, bend = 0.05) {
+  const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, dx = b.x - a.x, dy = b.y - a.y;
+  return `M${a.x} ${a.y} Q${(mx - dy * bend).toFixed(1)} ${(my + dx * bend).toFixed(1)} ${b.x} ${b.y}`;
+}
+/** Where a link from an orchestrator enters a region: its side edge, on the header line.
+    `lane` offsets each orchestrator a little so links into one region stay apart. */
+function entry(op, r, lane = 0) {
+  const x = op.x < r.x + r.w / 2 ? r.x : r.x + r.w;
+  return { x, y: r.y + HEAD - 4 + lane * 4, dir: x === r.x ? 1 : -1, lane, r };
+}
+/** The path inside a region, from the entry point to the top of a node.
+    It runs down the inside edge, along the gutter above the node's row, then drops in. */
+function fanTail(e, p) {
+  const gy = e.r.y + HEAD - 4 + p.row * cellH() + e.lane * 4;
+  const vx = e.x + e.dir * (22 + e.lane * 4);
+  let d = '';
+  if (p.row > 0) d += `H${vx - e.dir * 10} Q${vx} ${e.y} ${vx} ${e.y + 10} V${gy - 10} Q${vx} ${gy} ${vx + e.dir * 10} ${gy} `;
+  return d + `H${p.x - e.dir * 10} Q${p.x} ${gy} ${p.x} ${gy + 10} V${p.y - p.top}`;
+}
+const fan = (e, p) => `M${e.x} ${e.y} ${fanTail(e, p)}`;
+function anim(parent, attrs) { if (!still) el('animate', { repeatCount: 'indefinite', ...attrs }, parent); }
+function spin(parent, dur) {
+  if (!still) el('animateTransform', { attributeName: 'transform', type: 'rotate', from: '0 0 0', to: '360 0 0', dur, repeatCount: 'indefinite' }, parent);
+}
+function stepAt(timeline, t) { let cur = null; for (const s of timeline) if (s[0] <= t) cur = s; return cur; }
+
+/* ---------- State ---------- */
+let datasetKey = 'today';
+let SESSIONS = [], MESSAGES = [], byId = {};
+let T = 60;
+let still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+let filter = 'all';
+let selected = null;
+let needsCursor = -1;
+let prevVisible = new Set();
+let expanded = new Set();
+let dense = false;
+let L = null; // The current layout.
+const svg = $('map');
+
+function loadDataset(key) {
+  datasetKey = key;
+  ({ sessions: SESSIONS, messages: MESSAGES } = DATASETS[key].data);
+  byId = Object.fromEntries([...SESSIONS, ...ORCHS].map((x) => [x.id, x]));
+  selected = null; needsCursor = -1; expanded = new Set(); prevVisible = new Set(); T = 60;
+  $('t').value = 60;
+  $('sampleTxt').textContent = DATASETS[key].label;
+  renderMarks();
+}
+
+function sessionState(s, t) {
+  const st = stepAt(s.timeline, t);
+  if (!st) return null;
+  const [since, stage, activity] = st;
+  if (activity === 'ended' && t - since > ENDED_FADE) return null;
+  const needs = s.needs && t >= s.needs.from && activity !== 'ended' ? s.needs : null;
+  return { since, stage, activity, needs };
+}
+function visibleSessions(t) { return SESSIONS.filter((s) => sessionState(s, t)); }
+function orchState(o, t) { return stepAt(o.timeline, t)[1]; }
+function liveLinks(s, t) {
+  const out = [];
+  if (s.startedBy) out.push({ from: s.startedBy, kind: 'start' });
+  for (const [oid, at] of s.touches || []) if (at <= t) out.push({ from: oid, kind: 'touch' });
+  return out;
+}
+/** Sessions in start order, each reviewer placed right after its author. */
+function orderSessions(vis) {
+  const authors = vis.filter((s) => !(s.reviews && vis.includes(byId[s.reviews])))
+    .sort((a, b) => a.timeline[0][0] - b.timeline[0][0]);
+  const out = [];
+  for (const s of authors) { out.push(s); vis.filter((r) => r.reviews === s.id).forEach((r) => out.push(r)); }
+  return out;
+}
+
+/* ---------- Layout ---------- */
+function layout(t) {
+  const vis = visibleSessions(t);
+  dense = vis.length > DENSE_AT;
+  const CW = cellW();
+  const byProject = new Map();
+  for (const s of orderSessions(vis)) {
+    if (!byProject.has(s.project)) byProject.set(s.project, []);
+    byProject.get(s.project).push(s);
+  }
+
+  // Regions: size from the session count. A cluster takes the first two cells.
+  const regions = [];
+  for (const [pid, list] of byProject) {
+    const collapsed = list.length > CLUSTER_AT && !expanded.has(pid);
+    const shown = collapsed ? list.filter((s) => sessionState(s, t).needs) : list;
+    const slots = shown.length + (collapsed ? 2 : 0);
+    const cols = clamp(slots, 2, MAX_COLS);
+    const rows = Math.max(1, Math.ceil(slots / cols));
+    const headerW = pid.length * 7 + 150;
+    regions.push({ id: pid, group: ALL_PROJECTS[pid].group, archived: ALL_PROJECTS[pid].archived,
+      list, shown, collapsed, cols, w: Math.max(cols * CW + 2 * PAD, headerW), h: HEAD + rows * cellH() + (collapsed ? CLUSTER_EXTRA : 0) });
+  }
+
+  // Pack projects into one block per group, then pack the blocks in shelves.
+  const maxW = X1 - X0;
+  const blocks = [];
+  for (const g of GROUP_ORDER) {
+    const rs = regions.filter((r) => r.group === g);
+    if (!rs.length) continue;
+    let x = 0, y = 0, rowH = 0, w = 0;
+    for (const r of rs) {
+      if (x > 0 && x + r.w > maxW - 2 * PAD) { x = 0; y += rowH + 16; rowH = 0; }
+      r.ox = x; r.oy = y; x += r.w + 16; rowH = Math.max(rowH, r.h); w = Math.max(w, x - 16);
+    }
+    blocks.push({ g, rs, w: w + 2 * PAD, h: y + rowH + 2 * PAD });
+  }
+  const shelves = [];
+  for (const b of blocks) {
+    const shelf = shelves[shelves.length - 1];
+    if (shelf && shelf.w + 30 + b.w <= maxW) { shelf.items.push(b); shelf.w += 30 + b.w; shelf.h = Math.max(shelf.h, b.h); }
+    else shelves.push({ items: [b], w: b.w, h: b.h });
+  }
+  let y = TOP;
+  for (const shelf of shelves) {
+    let x = X0 + (maxW - shelf.w) / 2; // Centre each shelf.
+    for (const b of shelf.items) {
+      b.x = x; b.y = y;
+      for (const r of b.rs) { r.x = x + PAD + r.ox; r.y = y + PAD + r.oy; }
+      x += b.w + 30;
+    }
+    y += shelf.h + 40;
+  }
+  const contentBottom = y - 40;
+
+  // Nodes take grid slots inside their region.
+  const pos = {};
+  for (const r of regions) {
+    let i = 0;
+    const gx = r.x + PAD + (r.w - 2 * PAD - r.cols * CW) / 2; // Left edge of the centred grid.
+    if (r.collapsed) { pos['cluster:' + r.id] = { x: gx + CW, y: r.y + HEAD + 44, row: 0, top: 42 }; i = 2; }
+    for (const s of r.shown) {
+      const c = i % r.cols, row = Math.floor(i / r.cols);
+      pos[s.id] = { x: gx + c * CW + CW / 2, y: r.y + HEAD + row * cellH() + nodeDy(), row, top: s.reviewer ? 18 : 25 };
+      i++;
+    }
+  }
+
+  // Orchestrators: split between the left and right edges by where their scope sits.
+  const centre = { x: (X0 + X1) / 2, y: (TOP + contentBottom) / 2 };
+  const centroid = (o) => {
+    const rs = regions.filter((r) => o.scope.includes(r.id));
+    return rs.length ? { x: avg(rs.map((r) => r.x + r.w / 2)), y: avg(rs.map((r) => r.y + r.h / 2)) } : centre;
+  };
+  const ranked = ORCHS.map((o) => ({ o, c: centroid(o) })).sort((a, b) => a.c.x - b.c.x);
+  const half = Math.ceil(ranked.length / 2);
+  [ranked.slice(0, half), ranked.slice(half)].forEach((side, i) => {
+    side.sort((a, b) => a.c.y - b.c.y);
+    const x = i ? ORCH_RIGHT : ORCH_LEFT;
+    let prev = -Infinity;
+    const ys = side.map((e) => (prev = Math.max(e.c.y - 30, prev + ORCH_GAP)));
+    const overflow = Math.max(0, ys[ys.length - 1] - (contentBottom - 40));
+    side.forEach((e, j) => { pos[e.o.id] = { x, y: Math.max(TOP + 40, ys[j] - overflow) }; });
+  });
+
+  const quiet = Object.keys(ALL_PROJECTS).filter((p) => !byProject.has(p));
+  return { regions, blocks, pos, quiet, contentBottom, vis };
+}
+const regionById = (id) => L.regions.find((r) => r.id === id);
+/** The node that stands for a session: itself, or its project's cluster when folded. */
+function nodeIdOf(id) { return L.pos[id] ? id : 'cluster:' + byId[id].project; }
+const clusterMembers = (r) => r.list.filter((s) => !r.shown.includes(s));
+
+/* ---------- Focus: which ids light up ---------- */
+function baseChain(id, t) {
+  const S = new Set([id]);
+  const o = ORCHS.find((x) => x.id === id);
+  if (o) {
+    L.vis.filter((s) => liveLinks(s, t).some((l) => l.from === id)).forEach((s) => S.add(s.id));
+    o.scope.forEach((p) => S.add(p));
+  } else {
+    const s = byId[id];
+    liveLinks(s, t).forEach((l) => S.add(l.from));
+    if (s.reviews) S.add(s.reviews);
+    L.vis.filter((x) => x.reviews === id).forEach((x) => S.add(x.id));
+  }
+  return S;
+}
+function chainOf(id, t) {
+  let raw;
+  if (id.startsWith('cluster:')) {
+    raw = new Set([id]);
+    clusterMembers(regionById(id.slice(8))).forEach((s) => baseChain(s.id, t).forEach((k) => raw.add(k)));
+  } else raw = baseChain(id, t);
+  const S = new Set();
+  for (const k of raw) {
+    S.add(k);
+    if (byId[k] && byId[k].project) { S.add(nodeIdOf(k)); S.add(byId[k].project); }
+  }
+  return S;
+}
+function filterSet(t) {
+  if (filter === 'all') return null;
+  const S = new Set();
+  if (filter === 'needs') {
+    L.vis.filter((s) => sessionState(s, t).needs).forEach((s) => chainOf(s.id, t).forEach((k) => S.add(k)));
+    return S;
+  }
+  Object.keys(ALL_PROJECTS).filter((p) => ALL_PROJECTS[p].group === filter).forEach((p) => { S.add(p); S.add('cluster:' + p); });
+  L.vis.filter((s) => S.has(s.project)).forEach((s) => S.add(s.id));
+  ORCHS.filter((o) => o.scope.some((p) => S.has(p))).forEach((o) => S.add(o.id));
+  return S;
+}
+function applyFocus(S) {
+  svg.classList.toggle('focusing', !!S);
+  svg.querySelectorAll('[data-k]').forEach((e) => {
+    e.classList.toggle('lit', !!S && e.dataset.k.split(' ').every((k) => S.has(k)));
+  });
+}
+const restoreFocus = () => applyFocus(selected ? chainOf(selected, T) : filterSet(T));
+
+/* ---------- Render ---------- */
+function clear(id) { const g = $(id); while (g.firstChild) g.removeChild(g.firstChild); return g; }
+
+function renderRegions(t) {
+  const hulls = clear('L-hulls'), regions = clear('L-regions');
+  for (const b of L.blocks) {
+    el('rect', { x: b.x, y: b.y, width: b.w, height: b.h, rx: 24, class: `hull g-${b.g}` }, hulls);
+    text(hulls, b.x + 4, b.y - 7, GROUPS[b.g], `hull-lbl g-${b.g}`);
+  }
+  for (const r of L.regions) {
+    const live = r.list.filter((s) => sessionState(s, t).activity !== 'ended').length;
+    const g = el('g', { 'data-k': r.id }, regions);
+    el('rect', { x: r.x, y: r.y, width: r.w, height: r.h, rx: 18, class: `region g-${r.group}` }, g);
+    text(g, r.x + 14, r.y + 22, r.id, 'region-lbl');
+    text(g, r.x + r.w - 14, r.y + 22, `${live} live · ${r.archived} archived`, 'region-sub', 'end');
+    if (expanded.has(r.id) && r.list.length > CLUSTER_AT) {
+      const b = text(g, r.x + 14, r.y + 36, 'Collapse', 'region-btn');
+      b.dataset.collapse = r.id;
+    }
+  }
+}
+
+function renderQuiet() {
+  const layer = clear('L-quiet');
+  let x = X0, y = L.contentBottom + 34;
+  text(layer, x - 12, y + 15, 'Quiet', 'region-sub', 'end');
+  for (const name of L.quiet) {
+    const w = name.length * 6.2 + 26;
+    if (x + w > X1 + 60) { x = X0; y += 30; }
+    const c = el('g', { class: `quiet g-${ALL_PROJECTS[name].group}`, 'data-k': name }, layer);
+    el('rect', { x, y, width: w, height: 22, rx: 11 }, c);
+    el('circle', { cx: x + 11, cy: y + 11, r: 3.5, class: 'dot' }, c);
+    text(c, x + 19, y + 15, name, '');
+    x += w + 6;
+  }
+  return y + 22;
+}
+
+/** Each orchestrator that links into a region gets its own lane there. */
+function laneOf(oid, r, t) {
+  const users = ORCHS.filter((o) => r.list.some((s) => liveLinks(s, t).some((l) => l.from === o.id)));
+  return Math.max(0, users.findIndex((o) => o.id === oid));
+}
+
+function renderLinks(t) {
+  const beams = clear('L-beams'), links = clear('L-links'), pulses = clear('L-pulses');
+  for (const o of ORCHS) {
+    const op = L.pos[o.id];
+    const linked = L.vis.filter((s) => liveLinks(s, t).some((l) => l.from === o.id));
+    for (const r of L.regions) {
+      const e = entry(op, r, laneOf(o.id, r, t));
+      if (o.scope.includes(r.id)) el('path', { d: curve(op, e), class: 'beam', 'data-k': `${o.id} ${r.id}` }, beams);
+      const members = linked.filter((s) => s.project === r.id);
+      if (!members.length) continue;
+      // One trunk per orchestrator and project. Its width shows how many workers it carries.
+      el('path', { d: curve(op, e), class: 'trunk', 'stroke-width': Math.min(5, 1 + members.length * 0.5).toFixed(1),
+        'data-k': `${o.id} ${r.id}` }, links);
+      for (const nid of new Set(members.map((s) => nodeIdOf(s.id)))) {
+        const ms = members.filter((s) => nodeIdOf(s.id) === nid);
+        const states = ms.map((s) => sessionState(s, t));
+        const cls = ['link'];
+        if (ms.every((s) => liveLinks(s, t).find((l) => l.from === o.id).kind === 'touch')) cls.push('touch');
+        else if (!dense && states.some((st) => st.activity === 'working')) cls.push('flow');
+        if (states.some((st) => st.needs) && o.id === ms[0].startedBy) cls.push('ask');
+        el('path', { d: fan(e, L.pos[nid]), class: cls.join(' '), 'data-k': `${o.id} ${nid}` }, links);
+      }
+    }
+  }
+  for (const s of L.vis) {
+    if (s.reviews && L.pos[s.id] && L.pos[s.reviews]) {
+      const a = L.pos[s.reviews], b = L.pos[s.id];
+      el('line', { x1: a.x, y1: a.y, x2: b.x, y2: b.y, class: 'tie', 'data-k': `${s.id} ${s.reviews}` }, links);
+    }
+  }
+  if (still) return;
+  for (const m of MESSAGES) {
+    const s = byId[m.to];
+    if (t < m.at || t - m.at > MSG_WINDOW || !sessionState(s, t)) continue;
+    const r = regionById(s.project);
+    const op = L.pos[m.from], nid = nodeIdOf(s.id), e = entry(op, r, laneOf(m.from, r, t));
+    // The wrapper takes the dimming. The circle's own opacity animation would override it.
+    const w = el('g', { 'data-k': `${m.from} ${nid}` }, pulses);
+    const c = el('circle', { r: 3.5, class: `pulse${m.merge ? ' merge' : ''}` }, w);
+    el('animateMotion', { dur: '2.4s', repeatCount: 'indefinite', path: `${curve(op, e)} ${fanTail(e, L.pos[nid])}` }, c);
+    el('animate', { attributeName: 'opacity', values: '0;1;1;0', keyTimes: '0;.1;.85;1', dur: '2.4s', repeatCount: 'indefinite' }, c);
+  }
+}
+
+function statusLine(s, st, running) {
+  if (st.needs) return st.needs.kind === 'question' ? 'Asked a question' : 'Wants approval';
+  if (st.activity === 'ended') return 'Merged';
+  if (st.stage === 'review') return 'In review';
+  if (st.stage === 'mergeQueue') return st.activity === 'working' ? 'Merging' : 'Ready to merge';
+  if (st.activity === 'working') return running ? `Working · ${running} subagent${running > 1 ? 's' : ''}` : 'Working';
+  return 'Waiting';
+}
+
+function renderSession(layer, s, t, isNew) {
+  const st = sessionState(s, t);
+  const p = L.pos[s.id];
+  const r = s.reviewer ? 12 : 16;
+  const ended = st.activity === 'ended';
+  const outer = el('g', { class: `node sess a-${st.activity}${ended ? ' ended' : ''}${st.needs ? ' needs' : ''}${selected === s.id ? ' sel' : ''}`,
+    'data-k': s.id, 'data-id': s.id, transform: `translate(${p.x} ${p.y})` }, layer);
+  const g = el('g', {}, outer);
+  if (isNew && !still) {
+    el('animateTransform', { attributeName: 'transform', type: 'scale', values: '0;1.15;1', dur: '.55s', fill: 'freeze' }, g);
+  }
+
+  // Halo: amber pulse when it needs you. A slow breath while working, unless the map is dense.
+  if (st.needs) {
+    const h = el('circle', { r: r + 8, class: 'needs-ring' }, g);
+    anim(h, { attributeName: 'r', values: `${r + 6};${r + 16}`, dur: '1.8s' });
+    anim(h, { attributeName: 'opacity', values: '.9;0', dur: '1.8s' });
+  } else if (st.activity === 'working' && !dense) {
+    const h = el('circle', { r: r + 4, class: 'halo', opacity: 0.12 }, g);
+    anim(h, { attributeName: 'r', values: `${r + 2};${r + 9};${r + 2}`, dur: '2.6s' });
+    anim(h, { attributeName: 'opacity', values: '.22;.04;.22', dur: '2.6s' });
+  }
+
+  // Stage ring, only for work an orchestrator tracks.
+  if (s.startedBy && !s.reviewer) {
+    const idx = STAGE_INDEX[st.stage];
+    for (let i = 0; i < 4; i++) {
+      el('path', { d: arc(r + 7, -90 + i * 90 + 9, -90 + (i + 1) * 90 - 9), class: i < idx ? 'seg past' : i === idx ? 'seg' : 'track' }, g);
+    }
+  }
+
+  // Subagents: running ones orbit, finished ones rest. Dense maps cap the moons at 3.
+  const subs = s.subagents.filter((a) => a.from <= t);
+  const running = subs.filter((a) => a.to === null || a.to > t);
+  const done = subs.filter((a) => a.to !== null && a.to <= t).slice(-3);
+  const cap = dense ? 3 : 5;
+  const orbitR = r + 17;
+  if (subs.length) el('circle', { r: orbitR, class: 'orbit-path' }, g);
+  if (running.length) {
+    const orbit = el('g', {}, g);
+    running.slice(0, cap).forEach((a, i, arr) => {
+      const ang = (i / arr.length) * 2 * Math.PI;
+      el('circle', { cx: (orbitR * Math.cos(ang)).toFixed(1), cy: (orbitR * Math.sin(ang)).toFixed(1), r: 4, class: 'moon' }, orbit);
+    });
+    spin(orbit, `${7 + running.length}s`);
+    if (running.length > cap) text(g, orbitR * 0.72 + 4, -orbitR * 0.72 - 2, `+${running.length - cap}`, 'more');
+  }
+  if (!dense) done.forEach((a, i) => {
+    const ang = ((150 + i * 22) * Math.PI) / 180;
+    el('circle', { cx: (orbitR * Math.cos(ang)).toFixed(1), cy: (orbitR * Math.sin(ang)).toFixed(1), r: 3, class: 'moon done' }, g);
+  });
+
+  el('circle', { r: orbitR + 4, class: 'hit' }, g);
+  el('circle', { r, class: 'body' }, g);
+  text(g, 0, 0.5, ended ? '✓' : s.reviewer ? 'R' : s.agent === 'Codex' ? 'X' : 'C', 'glyph');
+
+  if (st.needs) {
+    el('circle', { cx: r * 0.75, cy: -r * 0.75, r: 7, class: 'badge' }, g);
+    text(g, r * 0.75, -r * 0.75 + 0.5, st.needs.kind === 'question' ? '?' : '!', 'badge-t');
+  }
+
+  // Labels: the full two-line label, and the short ref that dense maps show instead.
+  const ly = orbitR + (subs.length ? 14 : 2);
+  const full = el('g', { class: 'lab-full' }, outer);
+  const lbl = el('text', { x: 0, y: ly, class: 'lbl' }, full);
+  if (s.ref) { const ref = el('tspan', { class: 'ref' }, lbl); ref.textContent = s.ref + ' '; }
+  lbl.appendChild(document.createTextNode(trunc(s.reviewer ? 'Review' : s.title, s.ref ? 15 : 22)));
+  text(full, 0, ly + 13, statusLine(s, st, running.length), 'sub');
+  const short = el('g', { class: 'lab-short' }, outer);
+  text(short, 0, ly, s.reviewer ? 'Review' : s.ref || trunc(s.title, 14), 'lbl');
+}
+
+function renderCluster(layer, r, t) {
+  const id = 'cluster:' + r.id, p = L.pos[id];
+  const members = clusterMembers(r);
+  const states = members.map((s) => sessionState(s, t));
+  const buckets = [
+    ['working', 'var(--brand)', states.filter((st) => st.activity === 'working').length],
+    ['in review', 'var(--violet)', states.filter((st) => st.stage === 'review' && st.activity !== 'working').length],
+    ['ready', 'var(--success)', states.filter((st) => st.stage === 'mergeQueue' && st.activity !== 'working').length],
+    ['waiting', 'var(--teal)', states.filter((st) => st.stage === 'waiting').length],
+    ['merged', 'var(--faint)', states.filter((st) => st.activity === 'ended').length],
+  ].filter((b) => b[2]);
+  const g = el('g', { class: 'node cluster', 'data-k': id, 'data-id': id, transform: `translate(${p.x} ${p.y})` }, layer);
+  el('circle', { r: 40, class: 'cl-bg' }, g);
+  let a = -90;
+  for (const [, colour, n] of buckets) {
+    const span = (360 * n) / members.length;
+    el('path', { d: arc(33, a + 2, a + span - 2), class: 'cl-seg', stroke: colour }, g);
+    a += span;
+  }
+  text(g, 0, -3, String(members.length), 'cl-n');
+  text(g, 0, 13, 'sessions', 'cl-u');
+  const subs = members.reduce((n, s) => n + s.subagents.filter((x) => x.from <= t && (x.to === null || x.to > t)).length, 0);
+  text(g, 0, 56, buckets.map(([name, , n]) => `${n} ${name}`).join(' · '), 'sub');
+  text(g, 0, 69, `${subs} subagents running · click to expand`, 'sub');
+}
+
+function renderOrch(layer, o, t) {
+  const st = orchState(o, t), p = L.pos[o.id];
+  const g = el('g', { class: `node orch o-${st}${selected === o.id ? ' sel' : ''}`, 'data-k': o.id, 'data-id': o.id, transform: `translate(${p.x} ${p.y})` }, layer);
+  if (st === 'thinking') {
+    const ring = el('polygon', { points: hex(34), class: 'ring' }, g);
+    spin(ring, '14s');
+  } else {
+    const radar = el('circle', { r: 28, class: 'radar', opacity: 0 }, g);
+    anim(radar, { attributeName: 'r', values: '26;46', dur: '3.2s' });
+    anim(radar, { attributeName: 'opacity', values: '.5;0', dur: '3.2s' });
+  }
+  el('polygon', { points: hex(26), class: 'body' }, g);
+  el('line', { x1: -6, y1: -5, x2: 6, y2: 5, class: 'icon' }, g);
+  el('circle', { cx: -6, cy: -5, r: 3.4, class: 'icon-dot' }, g);
+  el('circle', { cx: 6, cy: 5, r: 3.4, class: 'icon-dot' }, g);
+  const workers = L.vis.filter((s) => sessionState(s, t).activity !== 'ended' && liveLinks(s, t).some((l) => l.from === o.id)).length;
+  text(g, 0, 50, o.name, 'lbl');
+  text(g, 0, 63, `${st === 'thinking' ? 'Thinking' : 'Watching'} · ${workers} worker${workers === 1 ? '' : 's'}`, 'sub');
+}
+
+function render() {
+  L = layout(T);
+  svg.classList.toggle('dense', dense);
+  renderRegions(T);
+  renderLinks(T);
+  const bottom = renderQuiet();
+  const H = Math.max(640, bottom + 24);
+  svg.setAttribute('viewBox', `0 0 ${VIEW_W} ${H}`);
+  $('bg').setAttribute('height', H);
+
+  const nodes = clear('L-nodes');
+  ORCHS.forEach((o) => renderOrch(nodes, o, T));
+  L.regions.filter((r) => r.collapsed).forEach((r) => renderCluster(nodes, r, T));
+  // Reviewers draw after authors so they sit on top.
+  L.vis.filter((s) => L.pos[s.id]).sort((a, b) => (a.reviewer ? 1 : 0) - (b.reviewer ? 1 : 0))
+    .forEach((s) => renderSession(nodes, s, T, !prevVisible.has(s.id)));
+  prevVisible = new Set(L.vis.filter((s) => L.pos[s.id]).map((s) => s.id));
+
+  if (selected && !L.pos[selected]) closePanel();
+  updateNeeds();
+  restoreFocus();
+  if (selected) openPanel(selected, true);
+  $('clock').textContent = T === 60 ? 'Live' : `−${60 - T} min`;
+  $('clock').classList.toggle('live', T === 60);
+}
+
+/* ---------- Needs-you chip ---------- */
+function needsList() { return L.vis.filter((s) => sessionState(s, T).needs); }
+function updateNeeds() {
+  const n = needsList().length;
+  $('needsChip').style.display = n ? '' : 'none';
+  $('needsTxt').textContent = `${n} waiting on you`;
+}
+$('needsChip').onclick = () => {
+  const list = needsList();
+  if (!list.length) return;
+  needsCursor = (needsCursor + 1) % list.length;
+  select(list[needsCursor].id);
+};
+
+/* ---------- Detail panel ---------- */
+const panel = $('panel');
+function dot(c) { return `<span class="d" style="background:${c}"></span>`; }
+function openPanel(id, quiet) {
+  const x = byId[id];
+  let h = '<button class="x" id="px">×</button>';
+  if (x.project) {
+    const st = sessionState(x, T);
+    const idx = STAGE_INDEX[st.stage];
+    h += `<h2>${x.ref ? `<span style="color:var(--muted);font-family:var(--mono);font-weight:500">${x.ref}</span> ` : ''}${x.title}</h2>`;
+    h += `<div class="meta"><span class="tag">${x.project}</span>${x.agent} · started by ${x.startedBy ? byId[x.startedBy].name : 'you'}</div>`;
+    if (x.startedBy && !x.reviewer) {
+      h += '<h3>Stage</h3><div class="pipe">' + STAGES.map((n, i) => `<span class="${i < idx ? 'past' : i === idx ? 'now' : ''}">${n}</span>`).join('') + '</div>';
+    }
+    if (st.needs) {
+      h += `<div class="ask"><div class="from">${st.needs.kind === 'question' ? 'Question from' : 'Approval asked by'} ${st.needs.by}</div>${st.needs.text}`
+        + `<div class="btns">${st.needs.options.map((o, i) => `<button class="btn${i ? '' : ' primary'}">${o}</button>`).join('')}</div></div>`;
+    }
+    const subs = x.subagents.filter((a) => a.from <= T);
+    h += `<h3>Subagents · ${subs.length}</h3>`;
+    h += subs.length ? subs.map((a) => {
+      const run = a.to === null || a.to > T;
+      return `<div class="row">${dot(run ? 'var(--brand)' : 'var(--faint)')}${a.name}<span class="m">${a.type} · ${run ? `${T - a.from} min` : 'done'}</span></div>`;
+    }).join('') : '<div class="row" style="color:var(--muted)">None started</div>';
+    const rev = SESSIONS.find((r) => r.reviews === id && sessionState(r, T));
+    if (rev) h += `<h3>Linked</h3><div class="row">${dot('var(--brand)')}Reviewer · ${rev.agent}<span class="m">working</span></div>`;
+    if (x.reviews) h += `<h3>Linked</h3><div class="row">${dot('var(--success)')}Author · ${byId[x.reviews].title}</div>`;
+    h += '<div class="btns"><button class="btn primary">Open session</button><button class="btn">Show in list</button></div>';
+  } else {
+    const st = orchState(x, T);
+    const ws = L.vis.filter((s) => liveLinks(s, T).some((l) => l.from === x.id));
+    h += `<h2>${x.name}</h2><div class="meta"><span class="tag">${x.preset}</span>${st === 'thinking' ? 'Thinking' : 'Watching'} · ${x.scopeLabel}</div>`;
+    h += `<h3>Workers · ${ws.length}</h3>` + (ws.length ? ws.map((s) => {
+      const ss = sessionState(s, T);
+      const c = ss.needs ? 'var(--warning)' : ss.activity === 'working' ? 'var(--brand)' : ss.activity === 'ended' ? 'var(--faint)' : 'var(--success)';
+      return `<div class="row">${dot(c)}${s.ref || ''} ${trunc(s.title, 24)}<span class="m">${STAGES[STAGE_INDEX[ss.stage]]}</span></div>`;
+    }).join('') : '<div class="row" style="color:var(--muted)">No workers right now</div>');
+    h += '<h3>Recent decisions</h3>' + x.log.map((l) => `<div class="row">${dot('var(--faint)')}${l}</div>`).join('');
+    h += '<div class="btns"><button class="btn primary">Open activity</button><button class="btn">Pause</button></div>';
+  }
+  panel.innerHTML = h;
+  panel.classList.add('open');
+  panel.classList.toggle('anim', !quiet);
+  $('px').onclick = (e) => { e.stopPropagation(); closePanel(); };
+}
+function closePanel() {
+  selected = null;
+  panel.classList.remove('open');
+  svg.querySelectorAll('.node.sel').forEach((n) => n.classList.remove('sel'));
+  restoreFocus();
+}
+function select(id) {
+  selected = id;
+  svg.querySelectorAll('.node').forEach((n) => n.classList.toggle('sel', n.dataset.id === id));
+  openPanel(id);
+  restoreFocus();
+}
+
+/* ---------- Interaction ---------- */
+svg.addEventListener('mouseover', (e) => {
+  const n = e.target.closest('.node');
+  if (!n) return;
+  // Raise the hovered node so its full label draws over its neighbours.
+  if (n.parentNode.lastChild !== n) n.parentNode.appendChild(n);
+  applyFocus(chainOf(n.dataset.id, T));
+});
+svg.addEventListener('mouseout', (e) => {
+  const n = e.target.closest('.node');
+  if (n && !n.contains(e.relatedTarget)) restoreFocus();
+});
+svg.addEventListener('click', (e) => {
+  if (e.target.dataset && e.target.dataset.collapse) {
+    expanded.delete(e.target.dataset.collapse);
+    closePanel();
+    render();
+    return;
+  }
+  const n = e.target.closest('.node');
+  if (!n) { closePanel(); return; }
+  const id = n.dataset.id;
+  if (id.startsWith('cluster:')) { expanded.add(id.slice(8)); closePanel(); render(); return; }
+  select(id);
+});
+
+const filterDefs = [['all', 'All', null], ['needs', 'Needs me', 'var(--warning)'],
+  ['automatic', 'Automatic', 'var(--g-automatic)'], ['sirius', 'Sirius', 'var(--g-sirius)'], ['aura', 'Aurabox', 'var(--g-aura)']];
+for (const [k, label, c] of filterDefs) {
+  const b = document.createElement('button');
+  b.className = 'chip' + (k === filter ? ' on' : '');
+  b.innerHTML = (c ? `<span class="sw" style="background:${c}"></span>` : '') + label;
+  b.onclick = () => {
+    filter = k;
+    document.querySelectorAll('#filters .chip').forEach((x) => x.classList.toggle('on', x === b));
+    closePanel();
+  };
+  $('filters').appendChild(b);
+}
+
+$('t').oninput = (e) => { T = +e.target.value; render(); };
+let timer = null;
+function stopPlay() { clearInterval(timer); timer = null; $('play').textContent = '▶'; }
+$('play').onclick = () => {
+  if (timer) { stopPlay(); return; }
+  if (T >= 60) T = 0;
+  $('play').textContent = '❚❚';
+  timer = setInterval(() => {
+    T = Math.min(60, T + 1);
+    $('t').value = T;
+    render();
+    if (T >= 60) stopPlay();
+  }, 220);
+};
+
+/** Dots on the scrubber where each session started. */
+function renderMarks() {
+  $('marks').innerHTML = '';
+  for (const s of SESSIONS) {
+    const i = document.createElement('i');
+    i.style.left = `${(s.timeline[0][0] / 60) * 100}%`;
+    i.style.background = s.startedBy ? 'var(--brand)' : 'var(--muted)';
+    i.title = `${s.ref || 'Session'} started`;
+    $('marks').appendChild(i);
+  }
+}
+
+$('sampleBtn').onclick = () => {
+  if (timer) stopPlay();
+  loadDataset(datasetKey === 'today' ? 'busy' : 'today');
+  panel.classList.remove('open');
+  render();
+};
+$('themeBtn').onclick = () => {
+  const dark = document.body.classList.toggle('dark');
+  document.body.classList.toggle('light', !dark);
+  $('themeBtn').textContent = dark ? 'Light' : 'Dark';
+};
+function setMotion() {
+  document.body.classList.toggle('still', still);
+  $('motionBtn').textContent = `Motion: ${still ? 'reduced' : 'on'}`;
+}
+$('motionBtn').onclick = () => { still = !still; setMotion(); prevVisible = new Set(L.vis.map((s) => s.id)); render(); };
+
+setMotion();
+loadDataset('today');
+render();
+</script>
+</body>
+</html>
