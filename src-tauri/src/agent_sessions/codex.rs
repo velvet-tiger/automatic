@@ -127,6 +127,8 @@ struct OpenApproval {
     /// The JSON-RPC id to answer, exactly as Codex sent it.
     rpc_id: Value,
     decisions: &'static [&'static str],
+    /// The subagent thread that asked. `None`: the main thread.
+    subagent: Option<String>,
 }
 
 /// A question Codex is waiting on.
@@ -134,6 +136,8 @@ struct OpenQuestion {
     /// The JSON-RPC id to answer, exactly as Codex sent it.
     rpc_id: Value,
     questions: Vec<Question>,
+    /// The subagent thread that asked. `None`: the main thread.
+    subagent: Option<String>,
 }
 
 /// The id of the `config/read` request. A string, so it never shifts the
@@ -168,9 +172,10 @@ pub struct CodexProtocol {
     /// Agent messages that streamed deltas, so their completed text is
     /// not shown twice. Cleared at the end of each turn.
     streamed_messages: HashSet<String>,
-    /// The same for subagents' messages. Kept apart because a subagent's
-    /// message can outlive the main turn it started in.
-    subagent_streamed: HashSet<String>,
+    /// The same for subagents' messages, by thread. Kept apart because a
+    /// subagent's message can outlive the main turn it started in. Cleared
+    /// at the end of that thread's turn.
+    subagent_streamed: HashMap<String, HashSet<String>>,
     /// The message sent with each open `turn/steer`, by request id, to
     /// send as a new turn if the turn ended first.
     steers: HashMap<u64, (String, Vec<Attachment>)>,
@@ -242,7 +247,7 @@ impl CodexProtocol {
             questions: HashMap::new(),
             message_questions: HashMap::new(),
             streamed_messages: HashSet::new(),
-            subagent_streamed: HashSet::new(),
+            subagent_streamed: HashMap::new(),
             steers: HashMap::new(),
             item_actions: HashMap::new(),
             blocked: false,
@@ -656,6 +661,7 @@ impl CodexProtocol {
                         OpenQuestion {
                             rpc_id: rpc_id.clone(),
                             questions: questions.clone(),
+                            subagent: subagent_id.clone(),
                         },
                     );
                     return Step::event(SessionEvent::QuestionAsked {
@@ -685,6 +691,7 @@ impl CodexProtocol {
             OpenApproval {
                 rpc_id: rpc_id.clone(),
                 decisions,
+                subagent: subagent_id.clone(),
             },
         );
         let detail = action.unwrap_or_else(|| {
@@ -736,7 +743,7 @@ impl CodexProtocol {
         match method {
             "item/agentMessage/delta" => {
                 if let Some(id) = str_at(params, "itemId") {
-                    self.subagent_streamed.insert(id.to_string());
+                    self.subagent_streamed.entry(thread.to_string()).or_default().insert(id.to_string());
                 }
                 delta_text(params).map(|text| SessionEvent::MessageChunk { text, subagent_id: tag }).into_iter().collect()
             }
@@ -750,7 +757,8 @@ impl CodexProtocol {
                 };
                 match str_at(item, "type") {
                     Some("agentMessage") => {
-                        let streamed = str_at(item, "id").is_some_and(|id| self.subagent_streamed.remove(id));
+                        let streamed = str_at(item, "id")
+                            .is_some_and(|id| self.subagent_streamed.get_mut(thread).is_some_and(|ids| ids.remove(id)));
                         str_at(item, "text")
                             .filter(|text| !streamed && !text.trim().is_empty())
                             .map(|text| SessionEvent::MessageChunk { text: text.to_string(), subagent_id: tag })
@@ -768,7 +776,49 @@ impl CodexProtocol {
         }
     }
 
+    /// A notification's step, followed by the withdrawal of the open
+    /// requests of every subagent it reports as ended. Nothing answers
+    /// those any more, and the end of the subagent's turn is their end.
     fn on_notification(&mut self, method: &str, params: &Value) -> Step {
+        let mut step = self.notification_step(method, params);
+        let ended: Vec<String> = step
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::SubagentUpdated { subagent_id, status, .. } if *status != SubagentStatus::Running => {
+                    Some(subagent_id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        for thread in ended {
+            self.subagent_streamed.remove(&thread);
+            step.events.extend(self.withdraw_requests(|asker| asker == Some(thread.as_str())));
+        }
+        step
+    }
+
+    /// Close the open approvals and questions whose asker `matches`, and
+    /// report each as resolved.
+    fn withdraw_requests(&mut self, matches: impl Fn(Option<&str>) -> bool) -> Vec<SessionEvent> {
+        let approvals: Vec<String> =
+            self.approvals.iter().filter(|(_, a)| matches(a.subagent.as_deref())).map(|(id, _)| id.clone()).collect();
+        let questions: Vec<String> =
+            self.questions.iter().filter(|(_, q)| matches(q.subagent.as_deref())).map(|(id, _)| id.clone()).collect();
+        for id in &approvals {
+            self.approvals.remove(id);
+        }
+        for id in &questions {
+            self.questions.remove(id);
+        }
+        approvals
+            .into_iter()
+            .chain(questions)
+            .map(|request_id| SessionEvent::PermissionResolved { request_id })
+            .collect()
+    }
+
+    fn notification_step(&mut self, method: &str, params: &Value) -> Step {
         // A subagent runs in a thread of its own, and Codex sends its
         // notifications on the same connection. They describe the
         // subagent and fill its own transcript, never the user's
@@ -858,13 +908,11 @@ impl CodexProtocol {
                 self.interrupt_when_known = false;
                 self.item_actions.clear();
                 self.streamed_messages.clear();
-                let mut events: Vec<SessionEvent> = self
-                    .approvals
-                    .drain()
-                    .map(|(request_id, _)| request_id)
-                    .chain(self.questions.drain().map(|(request_id, _)| request_id))
-                    .map(|request_id| SessionEvent::PermissionResolved { request_id })
-                    .collect();
+                // A subagent's requests stay open: it runs on after the
+                // main turn, in a turn of its own, and its turn's end
+                // withdraws them. Nothing in the recordings shows Codex
+                // resolving them when the main turn ends.
+                let mut events = self.withdraw_requests(|asker| asker.is_none());
                 events.push(turn_ended(params.get("turn").unwrap_or(&Value::Null)));
                 Step {
                     events,
@@ -2644,5 +2692,36 @@ mod tests {
         let step = protocol.on_message(&json!({ "method": "turn/started", "params": { "threadId": "t", "turn": { "id": "c1" } } }));
         assert_eq!(methods(&step.send), vec!["turn/interrupt"]);
         assert_eq!(step.send[0]["params"], json!({ "threadId": "t", "turnId": "c1" }));
+    }
+
+    #[test]
+    fn a_subagent_s_requests_outlive_the_main_turn_and_end_with_its_own_turn() {
+        let (mut protocol, _) = ready(PermissionMode::Ask, None);
+        let start = protocol.prompt("go", &[]).unwrap();
+        protocol.on_message(&json!({ "id": start.send[0]["id"], "result": { "turn": { "id": "u" } } }));
+        protocol.on_message(&json!({ "id": 50, "method": "item/commandExecution/requestApproval",
+            "params": { "command": "ls", "threadId": "child", "turnId": "c" } }));
+        let mut child_question = user_input(51);
+        child_question["params"]["threadId"] = json!("child");
+        protocol.on_message(&child_question);
+        protocol.on_message(&json!({ "id": 52, "method": "item/commandExecution/requestApproval",
+            "params": { "command": "pwd", "threadId": "t", "turnId": "u" } }));
+        protocol.on_message(&json!({ "method": "item/agentMessage/delta",
+            "params": { "threadId": "child", "turnId": "c", "itemId": "m1", "delta": "hal" } }));
+
+        let main_end = protocol.on_message(&json!({ "method": "turn/completed", "params": { "threadId": "t",
+            "turn": { "id": "u", "status": "completed" } } }));
+        let resolved: Vec<&SessionEvent> =
+            main_end.events.iter().filter(|e| matches!(e, SessionEvent::PermissionResolved { .. })).collect();
+        assert_eq!(resolved, vec![&SessionEvent::PermissionResolved { request_id: "52".into() }]);
+        assert!(protocol.approvals.contains_key("50") && protocol.questions.contains_key("51"));
+
+        let child_end = protocol.on_message(&json!({ "method": "turn/completed", "params": { "threadId": "child",
+            "turn": { "id": "c", "status": "completed" } } }));
+        for id in ["50", "51"] {
+            assert!(child_end.events.contains(&SessionEvent::PermissionResolved { request_id: id.into() }), "{}", id);
+        }
+        assert!(protocol.approvals.is_empty() && protocol.questions.is_empty());
+        assert!(protocol.subagent_streamed.is_empty(), "the thread's unfinished message ids are dropped");
     }
 }

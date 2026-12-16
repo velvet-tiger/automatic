@@ -227,8 +227,13 @@ pub struct ClaudeProtocol {
     /// The task id of each subagent, by the `agent_id` its messages carry,
     /// in case the two ever differ.
     agent_tasks: HashMap<String, String>,
-    /// Subagents whose brief is in their transcript already.
-    briefed: HashSet<String>,
+    /// The brief `task_started` gave each subagent, until the subagent's
+    /// first `user` message repeats it. That copy is not shown again.
+    start_briefs: HashMap<String, String>,
+    /// The subagent that raised each open request, by request id. A turn's
+    /// end leaves a running subagent's requests open, and the subagent's
+    /// end withdraws them.
+    request_subagents: HashMap<String, String>,
     /// A background task ended while no turn was running. Claude starts a
     /// turn by itself to take the result, and that turn opens with an
     /// `init`. An `init` without this is not taken as a turn start.
@@ -364,15 +369,40 @@ impl ClaudeProtocol {
         }
         let task_id = str_at(message, "task_id").filter(|id| self.subagents.contains(*id))?;
         let text = non_empty(message, "prompt")?;
-        self.brief(task_id.to_string(), text)
+        self.start_briefs.insert(task_id.to_string(), text.clone());
+        Some(SessionEvent::SubagentPrompt { subagent_id: task_id.to_string(), text })
     }
 
-    /// A subagent's brief, once per subagent.
-    fn brief(&mut self, subagent_id: String, text: String) -> Option<SessionEvent> {
-        if !self.briefed.insert(subagent_id.clone()) {
-            return None;
+    /// The events after `events` for each subagent they report as ended:
+    /// its open requests are withdrawn, since nothing will answer them
+    /// now, and what was kept to tag its messages is dropped. Claude can
+    /// resume a stopped subagent; its new messages are mapped again.
+    fn subagents_ended(&mut self, events: &[SessionEvent]) -> Vec<SessionEvent> {
+        let ended: Vec<String> = events
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::SubagentUpdated { subagent_id, status, .. } if *status != SubagentStatus::Running => {
+                    Some(subagent_id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        let mut withdrawn = Vec::new();
+        for task in ended {
+            self.subagent_tool_uses.retain(|_, owner| *owner != task);
+            self.agent_tasks.retain(|_, owner| *owner != task);
+            self.start_briefs.remove(&task);
+            let requests: Vec<String> =
+                self.request_subagents.iter().filter(|(_, owner)| **owner == task).map(|(id, _)| id.clone()).collect();
+            for request_id in requests {
+                self.request_subagents.remove(&request_id);
+                self.pending_questions.remove(&request_id);
+                if self.pending_permissions.remove(&request_id).is_some() {
+                    withdrawn.push(SessionEvent::PermissionResolved { request_id });
+                }
+            }
         }
-        Some(SessionEvent::SubagentPrompt { subagent_id, text })
+        withdrawn
     }
 
     /// The task id of the subagent a message with a `parent_tool_use_id`
@@ -427,8 +457,14 @@ impl ClaudeProtocol {
             }
             Some("user") => {
                 let mut events = Vec::new();
+                // The first message repeats the brief `task_started` gave.
+                // Any other text is a message the main agent sent it.
                 if let Some(text) = user_text(message).filter(|t| !t.trim().is_empty()) {
-                    events.extend(self.brief(task.to_string(), text));
+                    if self.start_briefs.get(task) == Some(&text) {
+                        self.start_briefs.remove(task);
+                    } else {
+                        events.push(SessionEvent::SubagentPrompt { subagent_id: task.to_string(), text });
+                    }
                 }
                 events.extend(tool_results(message, tag));
                 events
@@ -755,13 +791,31 @@ impl ClaudeProtocol {
         Some(event.map(Step::event).unwrap_or_default())
     }
 
-    /// Withdraw every open permission request, for the end of a turn.
-    fn resolve_all_permissions(&mut self) -> Vec<SessionEvent> {
-        self.pending_questions.clear();
-        self.pending_permissions
-            .drain()
-            .map(|(request_id, _)| SessionEvent::PermissionResolved { request_id })
+    /// Withdraw the open requests at the end of a turn. A request from a
+    /// subagent that still runs stays open: a background subagent runs on
+    /// after the turn, and Claude still waits for the answer. Nothing in
+    /// the recordings shows Claude cancelling it then.
+    fn resolve_turn_permissions(&mut self) -> Vec<SessionEvent> {
+        let ending: Vec<String> = self
+            .pending_permissions
+            .keys()
+            .filter(|id| !self.request_subagents.get(*id).is_some_and(|task| self.subagent_running(task)))
+            .cloned()
+            .collect();
+        ending
+            .into_iter()
+            .map(|request_id| {
+                self.pending_permissions.remove(&request_id);
+                self.pending_questions.remove(&request_id);
+                self.request_subagents.remove(&request_id);
+                SessionEvent::PermissionResolved { request_id }
+            })
             .collect()
+    }
+
+    /// Whether subagent `task` was last reported running.
+    fn subagent_running(&self, task: &str) -> bool {
+        self.subagent_status.get(task) == Some(&SubagentStatus::Running)
     }
 }
 
@@ -886,6 +940,7 @@ impl AgentProtocol for ClaudeProtocol {
                 return Err(format!("Unknown permission option '{}'", other));
             }
         };
+        self.request_subagents.remove(request_id);
         Ok(Step {
             events: vec![SessionEvent::PermissionResolved {
                 request_id: request_id.to_string(),
@@ -913,6 +968,7 @@ impl AgentProtocol for ClaudeProtocol {
         let answered = question_answered(request_id, questions, answers.as_ref());
         self.pending_questions.remove(request_id);
         self.pending_permissions.remove(request_id);
+        self.request_subagents.remove(request_id);
         Ok(Step {
             events: vec![
                 answered,
@@ -936,6 +992,8 @@ impl AgentProtocol for ClaudeProtocol {
                 }
                 let mut events: Vec<SessionEvent> = self.task_event(message).into_iter().collect();
                 events.extend(self.task_brief(message));
+                let withdrawn = self.subagents_ended(&events);
+                events.extend(withdrawn);
                 Step { events, send: Vec::new() }
             }
             Some("system") if str_at(message, "subtype") == Some("background_tasks_changed") => {
@@ -997,16 +1055,19 @@ impl AgentProtocol for ClaudeProtocol {
                 events: tool_calls(message, None),
                 send: Vec::new(),
             },
-            Some("user") => Step {
-                events: self.user_events(message),
-                send: Vec::new(),
-            },
+            Some("user") => {
+                let mut events = self.user_events(message);
+                let withdrawn = self.subagents_ended(&events);
+                events.extend(withdrawn);
+                Step { events, send: Vec::new() }
+            }
             Some("control_request") => self.on_control_request(message),
             // Claude withdrew a permission request, for example because the
             // turn was interrupted while the request was open.
             Some("control_cancel_request") => match str_at(message, "request_id") {
                 Some(id) if self.pending_permissions.remove(id).is_some() => {
                     self.pending_questions.remove(id);
+                    self.request_subagents.remove(id);
                     Step::event(SessionEvent::PermissionResolved { request_id: id.to_string() })
                 }
                 _ => Step::default(),
@@ -1014,7 +1075,7 @@ impl AgentProtocol for ClaudeProtocol {
             Some("result") => {
                 self.turn_active = false;
                 self.compacting = false;
-                let mut events = self.resolve_all_permissions();
+                let mut events = self.resolve_turn_permissions();
                 events.push(turn_ended(message));
                 Step {
                     events,
@@ -1058,6 +1119,9 @@ impl ClaudeProtocol {
         match str_at(request, "subtype") {
             Some("can_use_tool") if !request_id.is_empty() => {
                 let subagent_id = self.requesting_subagent(message, request);
+                if let Some(task) = &subagent_id {
+                    self.request_subagents.insert(request_id.clone(), task.clone());
+                }
                 let tool = str_at(request, "tool_name").unwrap_or("a tool");
                 let input = request.get("input").cloned().unwrap_or_else(|| json!({}));
                 if tool == ASK_TOOL {
@@ -3014,5 +3078,61 @@ mod tests {
         // Answering works as for the main agent's requests.
         assert!(claude.respond_permission("r1", ALLOW).is_ok());
         assert!(claude.answer_question("r3", None).is_ok());
+    }
+
+    #[test]
+    fn a_running_subagent_s_request_outlives_the_turn_and_ends_with_the_subagent() {
+        let mut claude = started_subagent("t1", "call1");
+        claude.prompt("go", &[]).unwrap();
+        claude.on_message(&json!({ "type": "assistant", "parent_tool_use_id": "call1", "agent_id": "t1",
+            "message": { "content": [{ "type": "tool_use", "id": "sub-call", "name": "Bash", "input": { "command": "ls" } }] } }));
+        can_use_with(&mut claude, "sub", "Bash", json!({ "command": "ls" }), json!({ "tool_use_id": "sub-call" }));
+        can_use_with(&mut claude, "main", "Bash", json!({ "command": "pwd" }), json!({}));
+        let ended = claude.on_message(&json!({ "type": "result", "subtype": "success", "is_error": false }));
+        assert!(ended.events.contains(&SessionEvent::PermissionResolved { request_id: "main".into() }));
+        assert!(
+            !ended.events.contains(&SessionEvent::PermissionResolved { request_id: "sub".into() }),
+            "the background subagent still waits for the answer"
+        );
+        assert!(claude.pending_permissions.contains_key("sub"));
+
+        let done = claude.on_message(&json!({ "type": "system", "subtype": "task_notification", "task_id": "t1",
+            "status": "completed", "summary": "done" }));
+        assert!(done.events.contains(&SessionEvent::PermissionResolved { request_id: "sub".into() }));
+        assert!(claude.pending_permissions.is_empty());
+        assert!(claude.request_subagents.is_empty());
+        assert!(claude.subagent_tool_uses.is_empty(), "nothing is kept for an ended subagent");
+        assert!(claude.agent_tasks.is_empty());
+        assert!(claude.start_briefs.is_empty());
+    }
+
+    #[test]
+    fn a_finished_subagent_s_request_ends_with_the_turn() {
+        let mut claude = started_subagent("t1", "call1");
+        claude.prompt("go", &[]).unwrap();
+        claude.on_message(&json!({ "type": "system", "subtype": "task_updated", "task_id": "t1", "patch": { "status": "completed" } }));
+        can_use_with(&mut claude, "late", "Bash", json!({ "command": "ls" }), json!({ "agent_id": "t1" }));
+        let ended = claude.on_message(&json!({ "type": "result", "subtype": "success", "is_error": false }));
+        assert!(ended.events.contains(&SessionEvent::PermissionResolved { request_id: "late".into() }));
+    }
+
+    #[test]
+    fn later_messages_to_a_subagent_join_its_transcript_and_the_repeated_brief_does_not() {
+        let mut claude = ClaudeProtocol::new();
+        let start = claude.on_message(&json!({ "type": "system", "subtype": "task_started", "task_id": "t1", "tool_use_id": "call1",
+            "description": "Look", "subagent_type": "Explore", "task_type": "local_agent", "prompt": "Look around" }));
+        assert!(start.events.contains(&SessionEvent::SubagentPrompt { subagent_id: "t1".into(), text: "Look around".into() }));
+        let user = |text: &str| json!({ "type": "user", "parent_tool_use_id": "call1", "agent_id": "t1",
+            "message": { "content": [{ "type": "text", "text": text }] } });
+        assert!(claude.on_message(&user("Look around")).events.is_empty(), "the first message repeats the brief");
+        assert_eq!(
+            claude.on_message(&user("Now check the tests")).events,
+            vec![SessionEvent::SubagentPrompt { subagent_id: "t1".into(), text: "Now check the tests".into() }]
+        );
+        assert_eq!(
+            claude.on_message(&user("Look around")).events.len(),
+            1,
+            "a later message with the brief's text is a message of its own"
+        );
     }
 }

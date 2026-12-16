@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertCircle,
   ArrowDown,
@@ -666,17 +666,46 @@ export function TranscriptEntries({ sessionId, entries, verbosity, engineLinks, 
   onRunCommand?: (command: string) => Promise<string | null>;
   requests?: OpenRequests;
 }) {
+  // The parent passes new closures on every render. Stable ones let the
+  // memoised entries skip a render when only another entry changed, such
+  // as a subagent's streamed text.
+  const runCommand = useLatestCallback((command: string) => onRunCommand?.(command) ?? Promise.resolve(null));
+  const answer = useLatestCallback((requestId: string, optionId: string) => requests?.onAnswer(requestId, optionId));
+  const answerQuestion = useLatestCallback((requestId: string, answers: Answers | null) =>
+    requests?.onAnswerQuestion(requestId, answers),
+  );
+  const permissions = requests?.permissions;
+  const questions = requests?.questions;
+  const stableRequests = useMemo<OpenRequests | undefined>(
+    () =>
+      permissions === undefined || questions === undefined
+        ? undefined
+        : { permissions, questions, onAnswer: answer, onAnswerQuestion: answerQuestion },
+    [permissions, questions, answer, answerQuestion],
+  );
   return (
     <SessionFileRefActions sessionId={sessionId}>
       <EntryList
         entries={entries}
         verbosity={verbosity}
         engineLinks={engineLinks}
-        onRunCommand={onRunCommand}
-        requests={requests}
+        onRunCommand={onRunCommand === undefined ? undefined : runCommand}
+        requests={stableRequests}
       />
     </SessionFileRefActions>
   );
+}
+
+/**
+ * A function with one identity for the component's life that calls the
+ * latest `fn`. Only for handlers called after render, such as on a click.
+ */
+function useLatestCallback<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+  const latest = useRef(fn);
+  useLayoutEffect(() => {
+    latest.current = fn;
+  });
+  return useCallback((...args: A) => latest.current(...args), []);
 }
 
 /** The entries of one transcript: the main one, or a subagent's own. */
@@ -687,18 +716,20 @@ function EntryList({ entries, verbosity, engineLinks, onRunCommand, requests }: 
   onRunCommand?: (command: string) => Promise<string | null>;
   requests?: OpenRequests;
 }) {
-  const waiting = new Set(
-    [...(requests?.permissions ?? []), ...(requests?.questions ?? [])].flatMap((r) =>
-      r.subagentId === undefined ? [] : [r.subagentId],
-    ),
+  const waiting = useMemo(
+    () =>
+      new Set(
+        [...(requests?.permissions ?? []), ...(requests?.questions ?? [])].flatMap((r) =>
+          r.subagentId === undefined ? [] : [r.subagentId],
+        ),
+      ),
+    [requests],
   );
-  const renderDetail = (subagent: SubagentEntry) => (
-    <SubagentDetail
-      subagent={subagent}
-      verbosity={verbosity}
-      onRunCommand={onRunCommand}
-      requests={requests}
-    />
+  const renderDetail = useCallback(
+    (subagent: SubagentEntry) => (
+      <SubagentDetail subagent={subagent} verbosity={verbosity} onRunCommand={onRunCommand} requests={requests} />
+    ),
+    [verbosity, onRunCommand, requests],
   );
   return (
     <>
@@ -782,20 +813,33 @@ function SubagentDetail({ subagent, verbosity, onRunCommand, requests }: {
   );
 }
 
-function Entry({
-  entry,
-  engineLinks,
-  onRunCommand,
-  renderDetail,
-  waiting,
-}: {
+interface EntryProps {
   entry: TranscriptEntry;
   engineLinks?: EngineLinks;
   /** Offer a reply's shell command in the terminal panel. Undefined hides the Run buttons. */
   onRunCommand?: (command: string) => Promise<string | null>;
   renderDetail?: (subagent: SubagentEntry) => ReactNode;
   waiting?: ReadonlySet<string>;
-}) {
+}
+
+/**
+ * Whether an entry would draw the same. The reducer keeps an unchanged
+ * entry's object, so identity says it did not change. `engineLinks` is a
+ * new object on each render of the page, and only engine cards read it.
+ */
+function sameEntryProps(before: EntryProps, after: EntryProps): boolean {
+  return (
+    before.entry === after.entry &&
+    before.onRunCommand === after.onRunCommand &&
+    before.renderDetail === after.renderDetail &&
+    before.waiting === after.waiting &&
+    (after.entry.kind !== "engine" || before.engineLinks === after.engineLinks)
+  );
+}
+
+const Entry = memo(EntryView, sameEntryProps);
+
+function EntryView({ entry, engineLinks, onRunCommand, renderDetail, waiting }: EntryProps) {
   switch (entry.kind) {
     case "user":
       return <UserBubble text={entry.text} attachments={entry.attachments} />;

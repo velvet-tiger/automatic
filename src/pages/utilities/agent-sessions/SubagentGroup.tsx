@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { memo, useEffect, useState, type ReactNode } from "react";
 import { Bot, ChevronDown, ChevronRight } from "lucide-react";
 import { MarkdownPreview } from "../../../components/MarkdownPreview";
 import {
@@ -38,6 +38,28 @@ export const STATUS_DOT: Record<SubagentStatus, string> = {
   stopped: "bg-text-muted",
 };
 
+interface SubagentGroupProps {
+  subagents: SubagentEntry[];
+  renderDetail?: (subagent: SubagentEntry) => ReactNode;
+  waiting?: ReadonlySet<string>;
+}
+
+/**
+ * Whether a group would draw the same. The list of subagents is built anew
+ * on each render, so its members are compared. The reducer keeps an
+ * unchanged subagent's object.
+ */
+function sameGroupProps(before: SubagentGroupProps, after: SubagentGroupProps): boolean {
+  return (
+    before.renderDetail === after.renderDetail &&
+    before.waiting === after.waiting &&
+    before.subagents.length === after.subagents.length &&
+    before.subagents.every((subagent, i) => subagent === after.subagents[i])
+  );
+}
+
+export default memo(SubagentGroup, sameGroupProps);
+
 /**
  * Subagents started together, as one block: how many, how many still work,
  * and for each its task, what it does now, its status and how long it ran.
@@ -45,15 +67,7 @@ export const STATUS_DOT: Record<SubagentStatus, string> = {
  * it, such as its own transcript. A subagent in `waiting` has a request
  * open for the user, and its row says so.
  */
-export default function SubagentGroup({
-  subagents,
-  renderDetail,
-  waiting,
-}: {
-  subagents: SubagentEntry[];
-  renderDetail?: (subagent: SubagentEntry) => ReactNode;
-  waiting?: ReadonlySet<string>;
-}) {
+function SubagentGroup({ subagents, renderDetail, waiting }: SubagentGroupProps) {
   const working = subagents.filter((s) => s.status === "running").length;
   const now = useNow(working > 0);
   const elapsed = subagentGroupElapsedMs(subagents, now);

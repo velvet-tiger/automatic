@@ -3,7 +3,7 @@
 //! The registry steps an [`Activity`] with every event a session emits, so
 //! the list can show which sessions need the user without opening each one.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -76,8 +76,10 @@ pub struct Activity {
     /// commands. They do not change the state: one can run for hours, such
     /// as a dev server, and the session would never call for the user.
     background_tasks: usize,
-    approvals: HashSet<String>,
-    questions: HashSet<String>,
+    /// Open approvals and questions, by request id, with the subagent
+    /// that asked. `None`: the main agent asked.
+    approvals: HashMap<String, Option<String>>,
+    questions: HashMap<String, Option<String>>,
     /// When [`Activity::state`] last changed, as RFC 3339.
     since: String,
 }
@@ -89,8 +91,8 @@ impl Activity {
             turn_active: false,
             subagents: HashSet::new(),
             background_tasks: 0,
-            approvals: HashSet::new(),
-            questions: HashSet::new(),
+            approvals: HashMap::new(),
+            questions: HashMap::new(),
             since: now.to_string(),
         }
     }
@@ -139,14 +141,19 @@ impl Activity {
                     self.subagents.insert(subagent_id.clone());
                 } else {
                     self.subagents.remove(subagent_id);
+                    // The protocols withdraw an ended subagent's requests.
+                    // Dropping them here too keeps a missed withdrawal from
+                    // leaving the session in "needs you" for good.
+                    self.approvals.retain(|_, asker| asker.as_deref() != Some(subagent_id.as_str()));
+                    self.questions.retain(|_, asker| asker.as_deref() != Some(subagent_id.as_str()));
                 }
             }
             SessionEvent::BackgroundTasksChanged { count } => self.background_tasks = *count,
-            SessionEvent::PermissionRequested { request_id, .. } => {
-                self.approvals.insert(request_id.clone());
+            SessionEvent::PermissionRequested { request_id, subagent_id, .. } => {
+                self.approvals.insert(request_id.clone(), subagent_id.clone());
             }
-            SessionEvent::QuestionAsked { request_id, .. } => {
-                self.questions.insert(request_id.clone());
+            SessionEvent::QuestionAsked { request_id, subagent_id, .. } => {
+                self.questions.insert(request_id.clone(), subagent_id.clone());
             }
             SessionEvent::PermissionResolved { request_id } => {
                 self.approvals.remove(request_id);
@@ -156,10 +163,13 @@ impl Activity {
             // Clearing them here too keeps a missed withdrawal from leaving
             // a session in "needs you" for good. Questions stay: Codex asks
             // in a message, and that question is open until the user
-            // replies, after the turn has ended.
+            // replies, after the turn has ended. A running subagent's
+            // approvals stay too: it runs on after the turn, and its own
+            // end withdraws them.
             SessionEvent::TurnEnded { .. } => {
                 self.turn_active = false;
-                self.approvals.clear();
+                let running = &self.subagents;
+                self.approvals.retain(|_, asker| asker.as_ref().is_some_and(|id| running.contains(id)));
             }
             // The CLI's subagents and background tasks end with it.
             SessionEvent::Exited { .. } => {
@@ -409,5 +419,23 @@ mod tests {
     fn serialises_in_the_shape_the_frontend_reads() {
         assert_eq!(serde_json::to_value(SessionActivity::NeedsApproval).unwrap(), "needsApproval");
         assert_eq!(serde_json::to_value(SessionActivity::Question).unwrap(), "question");
+    }
+
+    #[test]
+    fn a_running_subagent_s_approval_outlives_the_turn_until_the_subagent_ends() {
+        let mut activity = Activity::new("t0");
+        activity.apply(&SessionEvent::TurnStarted, "t1");
+        activity.apply(&subagent("a1", SubagentStatus::Running), "t2");
+        let SessionEvent::PermissionRequested { request_id, title, detail, reason, options, complete, .. } = permission("p1") else {
+            unreachable!()
+        };
+        let from_subagent =
+            SessionEvent::PermissionRequested { request_id, title, detail, reason, options, complete, subagent_id: Some("a1".into()) };
+        activity.apply(&from_subagent, "t3");
+        activity.apply(&permission("p2"), "t4");
+        activity.apply(&SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None }, "t5");
+        assert_eq!(activity.state(), SessionActivity::NeedsApproval, "the subagent still waits for the answer");
+        activity.apply(&subagent("a1", SubagentStatus::Completed), "t6");
+        assert_eq!(activity.state(), SessionActivity::Waiting, "its end withdraws its approval");
     }
 }
