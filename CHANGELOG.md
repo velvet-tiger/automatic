@@ -7,15 +7,44 @@ All notable changes to Automatic are documented here.
 ### Added
 
 - A new `automatic-subagent-workflow` skill runs large or review-worthy tasks through development, QA and security subagents. It replaces the `automatic-workflow` rule. The first time this version starts, Automatic swaps the rule for the skill in your profiles and projects. If you attach the rule again later, it stays.
+- An Agent Map shows your running sessions, subagents and orchestrators live on the All and group pages. You can pan and zoom it. Turn on Enable agent map in Settings > Workspace. It is off by default.
+- Each subagent in a session has its own transcript. Open a subagent's row to see its transcript and answer its permission requests and questions. The session list shows running subagents.
+- Dictate messages into the session message box on macOS with the microphone button.
+- Star a project to add it to a Favourites section at the top of the sidebar.
+- A Settings > Coding agents page shows each agent CLI with its status and account. You can set its location, turn it off, and run sign-in, update or install fixes from a terminal tab.
+- File paths in session replies show as chips with a file-type icon. Click a chip to show the file in Finder, or right-click it to open it in an editor at that line.
+- A new Claude Code option writes CLAUDE.md as a single `@AGENTS.md` import when another selected agent uses AGENTS.md.
+- A right panel can be opened and closed on every screen.
+- Pull Requests appears in the area switcher of every project and group while the GitHub plugin is on. An All pull requests tab lists all of them.
+- The Pull Requests page shows the last list at once and refreshes it in the background. Set the refresh rates in Settings > Workspace.
+- A group's area switcher has a Projects button.
+- Orchestrators have a Run button that starts a run now.
+- An orchestrator can ignore an untrusted project folder. It then stops asking about it and starts no worker there.
+- Discover has a Cloudflare skills collection, and the Cloudflare MCP server now points at mcp.cloudflare.com.
 
 ### Changed
 
 - The bundled library is now v0.3.0. Its default rules are shorter, so they take up less of an agent's context. The `automatic-process` rule tells agents to use the new skill.
 - The Automatic Defaults profile lists the `automatic-subagent-workflow` skill instead of the `automatic-workflow` rule.
+- The new session screen is centred and names the project in its heading.
+- Rebuild, Apply Template and Attach Profile moved into the git row of a project's Summary.
+- Session agents are told how the chat's terminal Run button works, and their instructions are built from facts about the launch.
 
 ### Fixed
 
 - Updating Automatic now refreshes the bundled library rules and sub-agents, such as the `automatic-general`, `automatic-code` and `automatic-prose` rules. Before, an update kept the older copies. Bundled rules can no longer be edited through the backend or the `automatic_update_rule` tool, matching the Rules page. Duplicate a rule to make your own copy.
+- Skills installed from GitHub now include their whole folder, such as `references/` and `scripts/`. Before, only SKILL.md was installed. Update Now and the update check also use the whole folder.
+- The skill security scan no longer blocks ordinary documentation that mentions uploading or tokens. It blocks only code that reads a secret from your machine and sends it out. The same pattern in prose is a warning.
+- In Silent mode, deleting a library rule no longer writes rules into your root instruction files (VEL-716).
+- Turning off "Store rules in .claude/rules/" now removes the rule files Automatic wrote there, so Claude no longer loads each rule twice (VEL-717).
+- An orchestrator's own run now uses its saved permission mode instead of always asking.
+- An orchestrator run can no longer change its own agent settings files through its file tools.
+- Engine messages, such as merge conflicts, reach an orchestrator's workers even when Send messages is off. Each conflict is sent once.
+- `automatic mcp-env-exec` checks the command before it runs it. It refuses empty, option-like and control-character commands, commands it cannot find, and Automatic itself.
+- New terminal tabs start in the open session's folder.
+- The Pull Requests page keeps the stored list when the sign-in check fails, and you can retry the check from Refresh.
+- Opening a project's Sessions area no longer flashes the front page or a blank pane.
+- The right panel no longer covers the sidebars.
 
 ## [1.52.0] - 2026-12-15
 
