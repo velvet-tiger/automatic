@@ -86,7 +86,9 @@ impl LaunchSpec {
             return Ok(self);
         }
         let path = write_file(&self.instructions)?;
-        // Sent on resume too: Claude does not keep it with the session.
+        // Sent on resume too. Claude's system prompt snapshot (on by
+        // default) still keeps the first launch's text, so the facts in it
+        // are worded as true when the session started.
         self.args.push("--append-system-prompt-file".into());
         self.args.push(path.to_string_lossy().into_owned());
         Ok(self)
@@ -152,14 +154,19 @@ pub fn remove_instructions_file(root: &Path, session_id: &str) {
     }
 }
 
-/// Remove the instructions files a crash left behind, except those of the
-/// sessions `running` says are running. For startup.
-pub fn clear_instructions_files(root: &Path, running: impl Fn(&str) -> bool) {
+/// Remove the instructions files a crash left behind: those last written
+/// before `cutoff` whose session `running` does not name. A file written at
+/// or after `cutoff` belongs to a session started since, so it stays, as
+/// does a file whose time cannot be read. For startup. Callers hold the
+/// registry lock around it ([`super::registry::SessionRegistry::while_locked`]),
+/// so no start can write a file between the checks and the removal.
+pub fn clear_instructions_files(root: &Path, cutoff: std::time::SystemTime, running: impl Fn(&str) -> bool) {
     let Ok(entries) = std::fs::read_dir(root) else { return };
     for entry in entries.filter_map(Result::ok) {
         let path = entry.path();
         let id = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default().to_string();
-        if running(&id) {
+        let stale = entry.metadata().and_then(|m| m.modified()).is_ok_and(|written| written < cutoff);
+        if !stale || running(&id) {
             continue;
         }
         if let Err(e) = std::fs::remove_file(&path) {
@@ -457,10 +464,21 @@ mod tests {
         let root = home.path().join("agent-sessions").join("instructions");
         let live = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
         let left = "6f0c1e3a-2b4d-4c8e-9a7b-1d2e3f405162";
+        let fresh = "9b1d6c2e-3f4a-4b5c-8d6e-7f8091a2b3c4";
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        let age = |path: &Path| {
+            std::fs::File::options().write(true).open(path).unwrap().set_modified(hour_ago).unwrap();
+        };
         let kept = write_instructions_file(&root, live, TEXT).unwrap();
+        age(&kept);
         let stale = write_instructions_file(&root, left, TEXT).unwrap();
-        clear_instructions_files(&root, |id| id == live);
-        assert!(kept.exists());
+        age(&stale);
+        let cutoff = std::time::SystemTime::now() - Duration::from_secs(60);
+        // Written after the sweep began, as by a session the user just started.
+        let new = write_instructions_file(&root, fresh, TEXT).unwrap();
+        clear_instructions_files(&root, cutoff, |id| id == live);
+        assert!(kept.exists(), "a running session keeps its file");
+        assert!(new.exists(), "a file newer than the cutoff stays");
         assert!(!stale.exists());
     }
 

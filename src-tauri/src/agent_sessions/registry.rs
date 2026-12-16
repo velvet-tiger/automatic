@@ -272,6 +272,15 @@ impl SessionRegistry {
         Ok(())
     }
 
+    /// Run `f` with the live sessions locked, passing it a check for
+    /// whether a session id is running. A start writes its files and
+    /// registers its id under this lock, so a check and an action in `f`
+    /// cannot interleave with a start. Keep `f` short: starts wait for it.
+    pub fn while_locked<R>(&self, f: impl FnOnce(&dyn Fn(&str) -> bool) -> R) -> R {
+        let live = self.sessions.lock().unwrap();
+        f(&|id: &str| live.contains_key(id))
+    }
+
     pub fn is_running(&self, session_id: &str) -> bool {
         self.sessions.lock().unwrap().contains_key(session_id)
     }

@@ -597,12 +597,17 @@ pub async fn resume_live_sessions(app: AppHandle) {
     };
     let sessions = app.state::<SessionRegistry>();
     // Instructions files a crash left behind. A session the user started
-    // meanwhile keeps its own.
+    // meanwhile keeps its own: its file is newer than the cutoff, or it is
+    // running. The registry lock keeps a start from writing a file between
+    // the check and the removal.
+    let cutoff = std::time::SystemTime::now();
     match crate::agent_sessions::launch::instructions_root() {
         Ok(root) => {
-            let running = sessions.inner().clone();
+            let registry = sessions.inner().clone();
             let cleared = tauri::async_runtime::spawn_blocking(move || {
-                crate::agent_sessions::launch::clear_instructions_files(&root, |id| running.is_running(id))
+                registry.while_locked(|running| {
+                    crate::agent_sessions::launch::clear_instructions_files(&root, cutoff, running)
+                })
             })
             .await;
             if let Err(e) = cleared {
