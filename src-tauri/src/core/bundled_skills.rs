@@ -155,7 +155,9 @@ pub fn install_default_skills_inner(force: bool) -> Result<(), String> {
         }
         let skill_path = skill_dir.join("SKILL.md");
         if force || !skill_path.exists() {
-            fs::write(&skill_path, &payload.skill_md).map_err(|e| e.to_string())?;
+            // Atomic: a forced install runs in the GUI and every `mcp-serve`
+            // at once, and a sync elsewhere must never read a partial file.
+            super::settings::write_atomically(&skill_path, &payload.skill_md)?;
         }
         install_companions(&skill_dir, name, &payload.companions, force)?;
         let _ = record_skill_scan_state(name, &scan.to_record());
@@ -228,7 +230,7 @@ fn install_companions(
             }
         }
         if force || !res_path.exists() {
-            fs::write(&res_path, content).map_err(|e| e.to_string())?;
+            super::settings::write_bytes_atomically(&res_path, content)?;
         }
     }
     Ok(())
@@ -341,6 +343,49 @@ mod tests {
         assert!(!names.iter().any(|n| n == "php-pro"));
         // The Build plugin installs this one, only while it is enabled.
         assert!(!names.iter().any(|n| n == "automatic-features"));
+    }
+
+    /// A forced install restores edited SKILL.md and companion files, and
+    /// the atomic writes leave no temporary files behind.
+    #[test]
+    fn forced_install_restores_skill_and_companion_files() {
+        with_temp_home(|home| {
+            install_default_skills_inner(false).expect("install default skills");
+            let skills = home.join(".automatic-dev/library/skills");
+            let (skill_md, companion) = std::fs::read_dir(&skills)
+                .expect("list skills")
+                .flatten()
+                .find_map(|entry| {
+                    let companion = std::fs::read_dir(entry.path())
+                        .ok()?
+                        .flatten()
+                        .map(|f| f.path())
+                        .find(|p| p.is_file() && p.file_name() != Some("SKILL.md".as_ref()))?;
+                    Some((entry.path().join("SKILL.md"), companion))
+                })
+                .expect("a bundled skill with a companion file");
+            let original_md = std::fs::read(&skill_md).expect("read SKILL.md");
+            let original_companion = std::fs::read(&companion).expect("read companion");
+            std::fs::write(&skill_md, "Stale.\n").expect("edit SKILL.md");
+            std::fs::write(&companion, "Stale.\n").expect("edit companion");
+
+            install_default_skills_inner(false).expect("unforced");
+            assert_eq!(std::fs::read(&skill_md).expect("read"), b"Stale.\n");
+
+            install_default_skills_inner(true).expect("forced");
+            assert_eq!(std::fs::read(&skill_md).expect("read"), original_md);
+            assert_eq!(std::fs::read(&companion).expect("read"), original_companion);
+            let dir = skill_md.parent().expect("skill dir");
+            let names: Vec<_> = std::fs::read_dir(dir)
+                .expect("list")
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            assert!(
+                names.iter().all(|n| !n.starts_with(".tmp")),
+                "temporary files left: {names:?}"
+            );
+        });
     }
 
     /// End-to-end parity for a library skill: the SKILL.md written to disk

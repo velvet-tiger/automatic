@@ -84,6 +84,7 @@ mod third_party_licences;
 pub mod tools;
 mod types;
 mod whats_new;
+mod workflow_skill_migration;
 
 pub use agent_package::*;
 pub use app_plugins::*;
@@ -153,3 +154,4 @@ pub use third_party_licences::*;
 pub use tools::*;
 pub use types::*;
 pub use whats_new::*;
+pub use workflow_skill_migration::*;

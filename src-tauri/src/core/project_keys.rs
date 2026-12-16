@@ -258,7 +258,7 @@ impl Drop for KeysLock {
         if let Err(e) = fs::remove_file(&self.path) {
             if e.kind() != ErrorKind::NotFound {
                 eprintln!(
-                    "[automatic] could not remove project key lock {}: {}",
+                    "[automatic] could not remove lock {}: {}",
                     self.path.display(),
                     e
                 );

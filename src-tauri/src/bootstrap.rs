@@ -186,9 +186,8 @@ pub fn run_startup_housekeeping() {
         Err(e) => eprintln!("[automatic] group scrub error: {}", e),
     }
 
-    if let Err(e) = core::install_default_skills_inner(force_reinstall) {
-        eprintln!("[automatic] skill install error: {}", e);
-    } else if force_reinstall {
+    let installed = install_bundled_assets(force_reinstall);
+    if persists_library_version(force_reinstall, installed) {
         // Persist the current library version so we don't reinstall next
         // launch. Older installs may still have `bundled_skills_version`
         // set; leave it untouched — Settings keeps it as a legacy field
@@ -201,20 +200,10 @@ pub fn run_startup_housekeeping() {
                 }
             }
             Err(e) => eprintln!(
-                "[automatic] failed to read settings after skill install: {}",
+                "[automatic] failed to read settings after the library install: {}",
                 e
             ),
         }
-    }
-
-    if let Err(e) = core::install_default_instructions() {
-        eprintln!("[automatic] instruction install error: {}", e);
-    }
-    if let Err(e) = core::install_default_rules() {
-        eprintln!("[automatic] rule install error: {}", e);
-    }
-    if let Err(e) = core::install_default_subagents() {
-        eprintln!("[automatic] sub-agent install error: {}", e);
     }
     if let Err(e) = core::seed_default_profile() {
         eprintln!("[automatic] default profile error: {}", e);
@@ -242,9 +231,32 @@ pub fn run_startup_housekeeping() {
         }
     }
 
-    // On an actual version upgrade the bundled skills, rules,
-    // sub-agents and instructions in the library have just been
-    // overwritten with new content. Re-sync every project *immediately*
+    // Move users from the `automatic-workflow` rule to the
+    // `automatic-subagent-workflow` skill (library 0.3.0), once. Runs after
+    // the skill, rule and default-profile installs above, and only in the
+    // process that ran the key backfill, for the same reason as the file
+    // refresh: the holder may still be saving keys into these projects.
+    if backfill_ran {
+        match commands::migrate_workflow_rule_to_skill_once() {
+            Ok(commands::WorkflowMigration::Done) => eprintln!(
+                "[automatic] replaced the automatic-workflow rule with the \
+                 automatic-subagent-workflow skill"
+            ),
+            Ok(commands::WorkflowMigration::AlreadyDone) => {}
+            Ok(commands::WorkflowMigration::LockHeld) => eprintln!(
+                "[automatic] workflow skill migration skipped: another process holds the lock"
+            ),
+            Ok(commands::WorkflowMigration::SkillMissing) => eprintln!(
+                "[automatic] workflow skill migration skipped: the \
+                 automatic-subagent-workflow skill is not installed"
+            ),
+            Err(e) => eprintln!("[automatic] workflow skill migration error: {}", e),
+        }
+    }
+
+    // On an actual version upgrade the bundled skills, rules and
+    // sub-agents in the library have just been overwritten with new
+    // content. Re-sync every project *immediately*
     // after those writes — before MCP/plugin housekeeping — so the GUI's
     // early drift checks never see a window where the library is current
     // but project copies are still stale. Gated on `force_reinstall` so
@@ -306,6 +318,41 @@ pub fn run_startup_housekeeping() {
     commands::reconcile_plugin_resources_in_projects();
 }
 
+/// Install the bundled library assets. With `force` (a library upgrade),
+/// skills, rules and sub-agents are overwritten, so new content reaches
+/// existing installs. Only bundled names are written, and the user save
+/// paths refuse bundled rule and sub-agent names. Instructions are never
+/// forced: users edit the bundled ones and nothing locks them.
+///
+/// Returns `true` when the skill, rule and sub-agent installs all succeeded.
+/// Each runs even when an earlier one failed.
+fn install_bundled_assets(force: bool) -> bool {
+    let mut ok = true;
+    if let Err(e) = core::install_default_skills_inner(force) {
+        eprintln!("[automatic] skill install error: {}", e);
+        ok = false;
+    }
+    if let Err(e) = core::install_default_instructions() {
+        eprintln!("[automatic] instruction install error: {}", e);
+    }
+    if let Err(e) = core::install_default_rules_inner(force) {
+        eprintln!("[automatic] rule install error: {}", e);
+        ok = false;
+    }
+    if let Err(e) = core::install_default_subagents_inner(force) {
+        eprintln!("[automatic] sub-agent install error: {}", e);
+        ok = false;
+    }
+    ok
+}
+
+/// Whether startup records the bundled library version as installed. Only
+/// after a forced install whose forced writes all succeeded: otherwise the
+/// next start forces again and finishes the job.
+fn persists_library_version(force_reinstall: bool, installed: bool) -> bool {
+    force_reinstall && installed
+}
+
 /// Whether startup forces the Discover seeding. A forced run moves an
 /// unreadable collections file to a backup and restores the bundled copy.
 ///
@@ -327,7 +374,56 @@ fn reinstall_force(library_upgrade: Option<bool>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{discover_force, needs_reinstall, reinstall_force};
+    use super::{
+        discover_force, install_bundled_assets, needs_reinstall,
+        persists_library_version, reinstall_force,
+    };
+    use crate::core;
+
+    #[test]
+    fn the_library_version_is_recorded_only_after_a_complete_forced_install() {
+        assert!(persists_library_version(true, true));
+        assert!(!persists_library_version(true, false), "a failed install retries");
+        assert!(!persists_library_version(false, true), "no upgrade, nothing to record");
+    }
+
+    /// A forced install refreshes edited bundled rules and sub-agents and
+    /// keeps the user's edits to bundled instructions.
+    #[test]
+    fn a_forced_install_refreshes_rules_and_subagents_but_not_instructions() {
+        let home = tempfile::tempdir().expect("tempdir");
+        core::with_test_home(home.path().to_path_buf(), || {
+            assert!(install_bundled_assets(false));
+
+            let rule = core::get_rules_dir().expect("rules").join("automatic-general.json");
+            let stale_rule = serde_json::json!({ "name": "Automatic: General", "content": "Stale.\n" });
+            std::fs::write(&rule, stale_rule.to_string()).expect("edit rule");
+
+            let agents = core::get_subagents_dir().expect("agents");
+            let agent = std::fs::read_dir(&agents)
+                .expect("list agents")
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| p.extension().is_some_and(|x| x == "md"))
+                .expect("a bundled sub-agent");
+            let bundled_agent = std::fs::read_to_string(&agent).expect("read agent");
+            std::fs::write(&agent, "Stale.\n").expect("edit agent");
+
+            let instruction = std::fs::read_dir(core::get_instructions_dir().expect("dir"))
+                .expect("list instructions")
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| p.extension().is_some_and(|x| x == "md"))
+                .expect("a bundled instruction");
+            std::fs::write(&instruction, "Mine.\n").expect("edit instruction");
+
+            assert!(install_bundled_assets(true));
+
+            assert!(!std::fs::read_to_string(&rule).expect("rule").contains("Stale."));
+            assert_eq!(std::fs::read_to_string(&agent).expect("agent"), bundled_agent);
+            assert_eq!(std::fs::read_to_string(&instruction).expect("instruction"), "Mine.\n");
+        });
+    }
 
     #[test]
     fn only_a_library_upgrade_forces_discover_seeding() {

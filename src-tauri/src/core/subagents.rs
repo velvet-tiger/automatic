@@ -423,7 +423,9 @@ pub fn install_default_subagents_inner(force: bool) -> Result<(), String> {
                 &format!("bundled user agent '{}'", machine_name),
                 &content,
             )?;
-            fs::write(&path, &content).map_err(|e| e.to_string())?;
+            // Atomic: a forced install runs in the GUI and every `mcp-serve`
+            // at once, and a sync elsewhere must never read a partial file.
+            super::settings::write_atomically(&path, &content)?;
         }
     }
 

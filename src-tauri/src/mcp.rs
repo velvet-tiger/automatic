@@ -1937,8 +1937,8 @@ impl AutomaticMcpServer {
     #[tool(
         name = "automatic_update_rule",
         description = "Update an existing rule's display name and/or content. \
-                       Fails if the rule does not exist or is provided by a \
-                       plugin. Omit a field to leave it unchanged; at least \
+                       Fails if the rule does not exist, is bundled with \
+                       Automatic, or is provided by a plugin. Omit a field to leave it unchanged; at least \
                        one of `name` or `content` must be provided."
     )]
     async fn update_rule(
@@ -1977,6 +1977,14 @@ impl AutomaticMcpServer {
         if existing.plugin_id.is_some() {
             return Ok(tool_error(format!(
                 "Cannot update rule '{}' — it is provided by a plugin.",
+                machine_name
+            )));
+        }
+        // A library upgrade rewrites bundled rules, so an edit would be lost.
+        if crate::core::is_bundled_rule(machine_name) {
+            return Ok(tool_error(format!(
+                "Cannot update rule '{}' — it is bundled with Automatic. \
+                 Create a rule with a new name instead.",
                 machine_name
             )));
         }
@@ -6197,6 +6205,46 @@ mod tests {
             for name in ["vel385-created", "vel385-updated", "vel385-deleted"] {
                 assert_eq!(get_provenance("rule", name), Ok(None), "{name}");
             }
+        });
+    }
+
+    /// A library upgrade rewrites bundled rules, so the tools refuse to
+    /// edit or create them.
+    #[test]
+    fn the_rule_tools_refuse_bundled_rules() {
+        let home = tempfile::tempdir().expect("tempdir");
+        with_test_home(home.path().to_path_buf(), || {
+            crate::core::install_default_rules().expect("install");
+            let before = crate::core::read_rule_content("automatic-general").expect("read");
+            let server = AutomaticMcpServer::new();
+
+            let updated = tauri::async_runtime::block_on(server.update_rule(Parameters(
+                UpdateRuleParams {
+                    machine_name: "automatic-general".into(),
+                    name: None,
+                    content: Some("Edited.\n".into()),
+                },
+            )))
+            .expect("update");
+            assert_eq!(updated.is_error, Some(true));
+
+            let rules_dir = crate::core::get_rules_dir().expect("rules dir");
+            std::fs::remove_file(rules_dir.join("automatic-prose.json")).expect("remove");
+            let created = tauri::async_runtime::block_on(server.create_rule(Parameters(
+                CreateRuleParams {
+                    machine_name: "automatic-prose".into(),
+                    name: "Prose".into(),
+                    content: "Mine.\n".into(),
+                },
+            )))
+            .expect("create");
+            assert_eq!(created.is_error, Some(true));
+
+            assert_eq!(
+                crate::core::read_rule_content("automatic-general").expect("read"),
+                before
+            );
+            assert!(crate::core::read_rule("automatic-prose").is_err());
         });
     }
 }

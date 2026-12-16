@@ -13,8 +13,14 @@ pub fn save_skill(name: &str, content: &str) -> Result<(), String> {
     as_user_write("skill", name, || super::skills::save_skill(name, content))
 }
 
-/// Save a rule the user wrote.
+/// Save a rule the user wrote. Refuses the names of rules Automatic ships:
+/// a library upgrade rewrites those files, so the user's write would be lost.
 pub fn save_rule(machine_name: &str, name: &str, content: &str) -> Result<(), String> {
+    if super::rules::is_bundled_rule(machine_name) {
+        return Err(format!(
+            "'{machine_name}' is a bundled rule provided by Automatic and cannot be modified. Duplicate to create a local copy."
+        ));
+    }
     as_user_write("rule", machine_name, || {
         super::rules::save_rule(machine_name, name, content)
     })
@@ -194,4 +200,32 @@ pub fn delete_mcp_server(name: &str) -> Result<(), String> {
     as_user_write("mcp_server", name, || {
         super::mcp_servers::delete_mcp_server_config(name)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::paths::with_test_home;
+
+    #[test]
+    fn a_bundled_rule_name_is_refused_and_installs_still_write_it() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        with_test_home(temp.path().to_path_buf(), || {
+            super::super::rules::install_default_rules_inner(false).expect("install");
+            for name in ["automatic-general", "automatic-service"] {
+                let err = save_rule(name, "Edited", "Edited.\n").expect_err("refused");
+                assert!(err.contains("bundled rule"), "{err}");
+            }
+            let general = super::super::rules::read_rule_content("automatic-general")
+                .expect("read");
+            assert_ne!(general, "Edited.\n", "the refused write changed nothing");
+
+            super::super::rules::install_default_rules_inner(true).expect("reinstall");
+            save_rule("my-rule", "My Rule", "Mine.\n").expect("a user name is accepted");
+            assert_eq!(
+                super::super::rules::read_rule_content("my-rule").expect("read"),
+                "Mine.\n"
+            );
+        });
+    }
 }
