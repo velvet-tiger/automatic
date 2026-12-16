@@ -16,7 +16,8 @@
 use std::fs;
 
 use super::asset_security::{
-    enforce_text_asset, scan_text_asset_report, validate_relative_asset_path, AssetKind,
+    must_be_text, scan_text_asset_report, scan_text_file_report, validate_relative_asset_path,
+    AssetKind,
 };
 use super::bundled_app_skills::{APP_AUTO_INSTALL, APP_SKILL_CONTENTS, APP_SKILL_RESOURCES};
 use super::bundled_library;
@@ -214,12 +215,25 @@ fn install_companions(
         // Text-content scan only when we can interpret as UTF-8. Non-UTF-8
         // companion files are written without a text scan (mirrors how the
         // old path only shipped ASCII content).
-        if let Ok(text) = std::str::from_utf8(content) {
-            enforce_text_asset(
+        let utf8 = std::str::from_utf8(content);
+        if utf8.is_err() && must_be_text(std::path::Path::new(rel_path), content) {
+            return Err(format!(
+                "Blocked bundled companion file '{}:{}': it is a text or script file that is not valid UTF-8",
+                skill_name, rel_path
+            ));
+        }
+        if let Ok(text) = utf8 {
+            let scan = scan_text_file_report(
                 AssetKind::CompanionFile,
-                &format!("bundled companion file '{}:{}'", skill_name, rel_path),
+                std::path::Path::new(rel_path),
                 text,
-            )?;
+            );
+            if scan.blocked() {
+                return Err(scan.to_display_message(&format!(
+                    "bundled companion file '{}:{}'",
+                    skill_name, rel_path
+                )));
+            }
         }
         let res_path = skill_dir.join(rel_path);
         if let Some(parent) = res_path.parent() {

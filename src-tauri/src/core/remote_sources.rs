@@ -7,8 +7,8 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::asset_security::{
-    enforce_text_asset, resolve_path_within_root, scan_binary_file_report, scan_text_asset_report,
-    should_scan_text_file, validate_relative_asset_path, AssetKind, AssetSecurityReport,
+    enforce_text_asset, must_be_text, resolve_path_within_root, scan_binary_file_report,
+    scan_text_file_report, validate_relative_asset_path, AssetKind, AssetSecurityReport,
 };
 use super::deletion_guards::{protection_of, LibraryAssetKind};
 use super::paths::{get_automatic_dir, is_valid_name};
@@ -3937,17 +3937,19 @@ fn walk_skill_files(
                     } else {
                         AssetKind::CompanionFile
                     };
-                    scan_text_asset_report(kind, &content)
+                    scan_text_file_report(kind, &path, &content)
                 }
-                Err(_) if should_scan_text_file(&path) => {
-                    // A known text type that is not UTF-8 is refused, as
-                    // reading it as text always has been.
-                    return Err(format!(
-                        "Failed to read {}: stream did not contain valid UTF-8",
-                        path.display()
-                    ));
+                Err(error) => {
+                    if must_be_text(&path, error.as_bytes()) {
+                        // A text type or a script that is not UTF-8 cannot
+                        // be scanned, so it is refused.
+                        return Err(format!(
+                            "Failed to read {}: stream did not contain valid UTF-8",
+                            path.display()
+                        ));
+                    }
+                    scan_binary_file_report(is_executable(&entry)?)
                 }
-                Err(_) => scan_binary_file_report(is_executable(&entry)?),
             };
             visit(&rel, report)?;
         }
