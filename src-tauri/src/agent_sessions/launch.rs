@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use super::choice::ModelChoice;
 use super::mode::PermissionMode;
 use super::extra_mcp::{self, ExtraServer};
-use super::{claude, codex, instructions, AgentKind};
+use super::{claude, codex, AgentKind};
 
 /// Variables removed from the CLI's environment.
 ///
@@ -53,6 +53,10 @@ pub struct LaunchSpec {
     /// Variables set in the CLI's environment, such as an orchestrator
     /// run's bearer token. Secrets go here, never in `args`.
     pub extra_env: Vec<(String, EnvValue)>,
+    /// Automatic's instructions for the agent. Claude has them in `args`;
+    /// Codex gets them over the protocol. Never holds a secret, since
+    /// Claude's copy is on its command line.
+    pub instructions: String,
 }
 
 /// A value for the CLI's environment. Its `Debug` hides the value, so a
@@ -93,7 +97,8 @@ impl LaunchSpec {
 
 /// The launch for `kind`, run from `program`, in `project_dir`, with the
 /// model and effort in `choice` and the permission `mode`, continuing the
-/// CLI's session `resume` when given. Refuses a `choice` that
+/// CLI's session `resume` when given. `instructions` is Automatic's text
+/// for the agent, from [`instructions`]. Refuses a `choice` that
 /// [`ModelChoice::check`] refuses.
 pub fn launch_spec(
     kind: AgentKind,
@@ -102,6 +107,7 @@ pub fn launch_spec(
     resume: Option<&str>,
     choice: &ModelChoice,
     mode: PermissionMode,
+    instructions: String,
 ) -> Result<LaunchSpec, String> {
     choice.check(kind)?;
     let args = match kind {
@@ -111,7 +117,7 @@ pub fn launch_spec(
             args.push(mode.claude().into());
             // Sent on resume too: Claude does not keep it with the session.
             args.push("--append-system-prompt".into());
-            args.push(instructions::SESSION_INSTRUCTIONS.into());
+            args.push(instructions.clone());
             if let Some(model) = &choice.model {
                 args.push("--model".into());
                 args.push(model.clone());
@@ -140,6 +146,7 @@ pub fn launch_spec(
         choice: choice.clone(),
         mode,
         extra_env: Vec::new(),
+        instructions,
     })
 }
 
@@ -285,6 +292,9 @@ pub fn terminate_group(_pid: u32) {
 mod tests {
     use super::*;
 
+    /// Stands in for the rendered session instructions.
+    const TEXT: &str = "Automatic's instructions for this session.";
+
     #[cfg(unix)]
     #[test]
     fn a_check_past_its_limit_is_killed_and_fails() {
@@ -312,7 +322,7 @@ mod tests {
 
     #[test]
     fn claude_spec_routes_permissions_to_the_host_and_strips_api_keys() {
-        let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/work/proj"), None, &ModelChoice::default(), PermissionMode::Ask).unwrap();
+        let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/work/proj"), None, &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).unwrap();
         assert_eq!(spec.cwd, PathBuf::from("/work/proj"));
         let args = spec.args.join(" ");
         assert!(args.contains("--input-format stream-json"));
@@ -327,36 +337,44 @@ mod tests {
     fn claude_spec_asks_for_question_buttons_on_start_and_resume() {
         let resume = "0b6e4b9e-2f4c-4a8e-9a57-3f1f2d1c7b10";
         for id in [None, Some(resume)] {
-            let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), id, &ModelChoice::default(), PermissionMode::Ask).unwrap();
+            let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), id, &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).unwrap();
             let at = spec.args.iter().position(|a| a == "--append-system-prompt").expect("the flag is passed");
-            assert_eq!(spec.args[at + 1], instructions::SESSION_INSTRUCTIONS);
+            assert_eq!(spec.args[at + 1], TEXT);
+            assert_eq!(spec.instructions, TEXT);
         }
+    }
+
+    #[test]
+    fn codex_keeps_the_instructions_for_the_protocol() {
+        let spec = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).unwrap();
+        assert_eq!(spec.instructions, TEXT);
+        assert!(!spec.args.iter().any(|a| a == TEXT), "Codex gets them over the protocol");
     }
 
     #[test]
     fn claude_spec_passes_the_chosen_model_and_effort() {
         let choice = ModelChoice { model: Some("opus".into()), effort: Some("xhigh".into()) };
-        let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), None, &choice, PermissionMode::Ask).unwrap();
+        let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), None, &choice, PermissionMode::Ask, TEXT.into()).unwrap();
         assert!(spec.args.join(" ").ends_with("--model opus"));
         assert!(!spec.args.iter().any(|a| a == "--effort"), "the protocol sets the effort");
         assert_eq!(spec.choice, choice);
-        let none = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Ask).unwrap();
+        let none = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).unwrap();
         assert!(!none.args.iter().any(|a| a == "--model" || a == "--effort"));
         let bad = ModelChoice { model: Some("--dangerously-skip-permissions".into()), effort: None };
-        assert!(launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), None, &bad, PermissionMode::Ask).is_err());
+        assert!(launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), None, &bad, PermissionMode::Ask, TEXT.into()).is_err());
     }
 
     #[test]
     fn codex_spec_keeps_the_choice_for_the_protocol() {
         let choice = ModelChoice { model: Some("gpt-x".into()), effort: Some("high".into()) };
-        let spec = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/p"), None, &choice, PermissionMode::Ask).unwrap();
+        let spec = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/p"), None, &choice, PermissionMode::Ask, TEXT.into()).unwrap();
         assert_eq!(spec.args, vec!["app-server".to_string()]);
         assert_eq!(spec.choice, choice);
     }
 
     #[test]
     fn codex_spec_runs_the_app_server() {
-        let spec = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/work/proj"), None, &ModelChoice::default(), PermissionMode::Ask).unwrap();
+        let spec = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/work/proj"), None, &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).unwrap();
         assert_eq!(spec.args.first().map(String::as_str), Some("app-server"));
     }
 
@@ -379,20 +397,20 @@ mod tests {
     #[test]
     fn claude_resumes_only_a_real_session_id() {
         let id = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
-        let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), Some(id), &ModelChoice::default(), PermissionMode::Ask).unwrap();
+        let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), Some(id), &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).unwrap();
         assert_eq!(spec.args[spec.args.len() - 2..], ["--resume".to_string(), id.to_string()]);
-        assert!(launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), Some("--dangerously-skip-permissions"), &ModelChoice::default(), PermissionMode::Ask).is_err());
+        assert!(launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), Some("--dangerously-skip-permissions"), &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).is_err());
     }
 
     #[test]
     fn codex_resume_keeps_the_same_command_line() {
-        let spec = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/p"), Some("thread-1"), &ModelChoice::default(), PermissionMode::Ask).unwrap();
+        let spec = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/p"), Some("thread-1"), &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).unwrap();
         assert_eq!(spec.args, codex::codex_args());
         assert_eq!(spec.resume.as_deref(), Some("thread-1"));
     }
 
     fn base(kind: AgentKind) -> LaunchSpec {
-        launch_spec(kind, PathBuf::from("/bin/x"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Ask).unwrap()
+        launch_spec(kind, PathBuf::from("/bin/x"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).unwrap()
     }
 
     fn tools() -> ExtraServer {
@@ -440,11 +458,11 @@ mod tests {
 
     #[test]
     fn claude_starts_in_the_chosen_mode() {
-        let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Plan).unwrap();
+        let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Plan, TEXT.into()).unwrap();
         let args = spec.args.join(" ");
         assert!(args.contains("--permission-mode plan"), "{}", args);
         assert!(args.contains("--allow-dangerously-skip-permissions"), "{}", args);
-        let codex = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Plan).unwrap();
+        let codex = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Plan, TEXT.into()).unwrap();
         assert_eq!(codex.args, codex::codex_args(), "Codex gets the mode over the protocol");
         assert_eq!(codex.mode, PermissionMode::Plan);
     }

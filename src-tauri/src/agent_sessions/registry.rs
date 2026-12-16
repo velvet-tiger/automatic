@@ -21,6 +21,7 @@ use super::next_step::NextStepState;
 use super::claude::ClaudeProtocol;
 use super::codex::CodexProtocol;
 use super::events::SessionEvent;
+use super::instructions::{self, SessionFacts};
 use super::launch::{self, LaunchSpec};
 use super::session::{run_session, AgentProtocol, SessionCommand, SessionEnd};
 use super::setup;
@@ -39,7 +40,8 @@ const STDERR_DRAIN: Duration = Duration::from_secs(1);
 const STDERR_TAIL: usize = 20;
 
 /// The launch for a session of `kind` in `project_dir`, with the model and
-/// effort in `choice` and the permission `mode`. Blocks.
+/// effort in `choice` and the permission `mode`. The agent's instructions
+/// are rendered from `facts`. Blocks.
 ///
 /// Refuses a folder the user has not trusted in `trust`: the CLI would
 /// apply that folder's own hooks, MCP servers and permissions at once.
@@ -50,6 +52,7 @@ pub fn prepare_launch(
     resume: Option<&str>,
     choice: &ModelChoice,
     mode: PermissionMode,
+    facts: &SessionFacts,
 ) -> Result<LaunchSpec, String> {
     if !project_dir.is_dir() {
         return Err(format!("The project folder '{}' does not exist", project_dir.display()));
@@ -61,7 +64,7 @@ pub fn prepare_launch(
         ));
     }
     let program = setup::ready_program(kind)?;
-    launch::launch_spec(kind, program, project_dir, resume, choice, mode)
+    launch::launch_spec(kind, program, project_dir, resume, choice, mode, instructions::session_instructions(facts))
 }
 
 /// Receives every event of every session, tagged with the session id.
@@ -158,6 +161,7 @@ impl SessionRegistry {
                 spec.resume.clone(),
                 spec.choice.clone(),
                 spec.mode,
+                spec.instructions.clone(),
             )),
         };
 
@@ -496,7 +500,7 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         let trust = TrustStore::at(data.path().join("trusted-folders.json"));
-        let err = prepare_launch(AgentKind::Claude, project.path(), &trust, None, &ModelChoice::default(), PermissionMode::Ask).unwrap_err();
+        let err = prepare_launch(AgentKind::Claude, project.path(), &trust, None, &ModelChoice::default(), PermissionMode::Ask, &SessionFacts::default()).unwrap_err();
         assert!(err.contains("Trust the folder"), "{}", err);
     }
 
@@ -513,6 +517,7 @@ mod tests {
             choice: ModelChoice::default(),
             mode: PermissionMode::Ask,
             extra_env: Vec::new(),
+            instructions: String::new(),
         };
         let sink: EventSink = Arc::new(|_: &str, _: SessionEvent| {});
         let registry = SessionRegistry::default();
@@ -539,6 +544,7 @@ mod tests {
             choice: ModelChoice::default(),
             mode: PermissionMode::Ask,
             extra_env: Vec::new(),
+            instructions: String::new(),
         }
     }
 

@@ -202,6 +202,17 @@ impl<'a> GuardedGit<'a> {
         Ok(String::from_utf8_lossy(&output.stdout).lines().filter(|l| !l.is_empty()).count())
     }
 
+    /// The branch checked out in this folder. `None` when HEAD is detached.
+    pub(crate) fn current_branch(&self) -> Result<Option<String>, String> {
+        // `--quiet` exits 1 without a message when HEAD is detached.
+        let output = self.run(&["symbolic-ref", "--quiet", "--short", "HEAD"], "symbolic-ref")?;
+        Ok(output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+            .filter(|name| !name.is_empty()))
+    }
+
     /// Whether this folder is inside a git working tree.
     pub(crate) fn is_work_tree(&self) -> Result<bool, String> {
         let output = self.run(&["rev-parse", "--is-inside-work-tree"], "rev-parse")?;

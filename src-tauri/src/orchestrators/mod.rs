@@ -119,7 +119,10 @@ pub fn run_launch_spec(
     servers.extend(library_servers(mcp_servers)?);
     let program = crate::agent_sessions::setup::ready_program(kind)?;
     let private = root.private_file(id, run_id)?;
-    let spec = isolate_run_settings(kind, launch::launch_spec(kind, program, folder, None, choice, mode)?)?;
+    // Only the fixed text: nobody opens a run in the session window, so the
+    // window's facts and behaviour block do not apply to it.
+    let instructions = crate::agent_sessions::instructions::SESSION_INSTRUCTIONS.to_string();
+    let spec = isolate_run_settings(kind, launch::launch_spec(kind, program, folder, None, choice, mode, instructions)?)?;
     spec.with_extra_servers(kind, &servers, |text| {
         record::write_private(&private, text)?;
         Ok(private.clone())
@@ -972,7 +975,7 @@ mod tests {
     #[test]
     fn a_claude_run_loads_no_settings_from_its_folder() {
         let args = |kind| {
-            let spec = launch::launch_spec(kind, PathBuf::from("agent"), Path::new("/run"), None, &ModelChoice::default(), PermissionMode::Auto).unwrap();
+            let spec = launch::launch_spec(kind, PathBuf::from("agent"), Path::new("/run"), None, &ModelChoice::default(), PermissionMode::Auto, String::new()).unwrap();
             isolate_run_settings(kind, spec).unwrap().args.join(" ")
         };
         let claude = args(AgentKind::Claude);

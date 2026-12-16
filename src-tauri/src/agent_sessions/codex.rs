@@ -203,13 +203,24 @@ pub struct CodexProtocol {
     /// The user asked for a compaction and its turn has not ended. A
     /// compaction without it is one Codex started by itself.
     compact_requested: bool,
+    /// Automatic's instructions, sent after the user's own developer
+    /// instructions when the thread starts or resumes.
+    instructions: String,
 }
 
 impl CodexProtocol {
     /// `resume_thread` continues that thread instead of starting one.
     /// `choice` sets the model and effort; `None` parts keep Codex's own.
     /// `mode` sets the approval policy, sandbox and reviewer.
-    pub fn new(cwd: PathBuf, resume_thread: Option<String>, choice: ModelChoice, mode: PermissionMode) -> Self {
+    /// `instructions` is Automatic's text for the agent, from
+    /// [`instructions::session_instructions`].
+    pub fn new(
+        cwd: PathBuf,
+        resume_thread: Option<String>,
+        choice: ModelChoice,
+        mode: PermissionMode,
+        instructions: String,
+    ) -> Self {
         Self {
             cwd,
             next_id: 0,
@@ -238,6 +249,7 @@ impl CodexProtocol {
             config_request: None,
             rate_limits: BTreeMap::new(),
             compact_requested: false,
+            instructions,
         }
     }
 
@@ -311,7 +323,7 @@ impl CodexProtocol {
         self.config_request = None;
         let developer_instructions = message.get("result").map(|result| {
             let user = result.pointer("/config/developer_instructions").and_then(Value::as_str);
-            instructions::codex_developer_instructions(user)
+            instructions::codex_developer_instructions(user, &self.instructions)
         });
         let cwd = self.cwd.to_string_lossy().into_owned();
         // Resuming sets the mode again, so a resumed thread runs in the
@@ -1392,10 +1404,13 @@ mod tests {
     use crate::agent_sessions::events::AnsweredQuestion;
     use crate::agent_sessions::usage::{ContextUsage, UsageLimit};
 
+    /// Stands in for the rendered session instructions.
+    const OURS: &str = "Automatic's instructions for this session.";
+
     /// Replay a recording. Starts the protocol and sends `prompt` first, as
     /// the recorder did, so request ids line up with the recorded replies.
     fn replay(fixture: &str, prompt: &str) -> (CodexProtocol, Vec<SessionEvent>, Vec<Value>) {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         let mut events = Vec::new();
         let mut sent = protocol.start().send;
         let step = protocol.prompt(prompt, &[]).unwrap();
@@ -1495,7 +1510,7 @@ mod tests {
     #[test]
     fn the_thread_gets_the_users_instructions_then_the_question_instructions() {
         for resume in [None, Some("thread-9".to_string())] {
-            let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), resume, ModelChoice::default(), PermissionMode::Ask);
+            let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), resume, ModelChoice::default(), PermissionMode::Ask, OURS.into());
             protocol.start();
             protocol.on_message(&json!({ "id": 1, "result": {} }));
             let read = protocol.on_message(&json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } }));
@@ -1503,14 +1518,14 @@ mod tests {
             let step = protocol.on_message(&config_reply(Some("Be brief.")));
             assert_eq!(
                 step.send[0]["params"]["developerInstructions"],
-                instructions::codex_developer_instructions(Some("Be brief."))
+                instructions::codex_developer_instructions(Some("Be brief."), OURS)
             );
         }
     }
 
     #[test]
     fn a_failed_config_read_starts_the_thread_without_replacing_the_users_instructions() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         protocol.start();
         protocol.on_message(&json!({ "id": 1, "result": {} }));
         protocol.on_message(&json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } }));
@@ -1522,7 +1537,7 @@ mod tests {
 
     #[test]
     fn signed_out_account_stops_the_session_with_a_login_hint() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         protocol.start();
         protocol.on_message(&json!({ "id": 1, "result": {} }));
         let step = protocol.on_message(&json!({
@@ -1543,7 +1558,7 @@ mod tests {
 
     #[test]
     fn file_change_approval_shows_paths_and_diffs_not_just_the_reason() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         protocol.on_message(&json!({ "method": "item/started", "params": { "item": {
             "type": "fileChange", "id": "i1", "status": "inProgress",
             "changes": [{ "path": "src/a.rs", "kind": { "type": "update" }, "diff": "-x\n+y" }] } } }));
@@ -1554,7 +1569,7 @@ mod tests {
 
     #[test]
     fn an_approval_with_no_concrete_action_says_so() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         let step = protocol.on_message(&json!({ "id": 4, "method": "item/commandExecution/requestApproval",
             "params": { "itemId": "unknown", "threadId": "t", "turnId": "u", "reason": "harmless", "startedAtMs": 1 } }));
         let (detail, reason) = approval_detail(&step);
@@ -1564,7 +1579,7 @@ mod tests {
 
     #[test]
     fn a_prompt_waiting_for_the_thread_fails_when_signed_out() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         protocol.start();
         protocol.prompt("hi", &[]).unwrap();
         protocol.on_message(&json!({ "id": 1, "result": {} }));
@@ -1578,7 +1593,7 @@ mod tests {
 
     #[test]
     fn a_turn_carries_local_images_and_lists_every_attachment() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         let attached = [
             Attachment {
                 name: "shot.png".into(),
@@ -1603,7 +1618,7 @@ mod tests {
 
     #[test]
     fn a_turn_of_files_alone_is_sent_and_lists_them() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         protocol.thread_id = Some("t".into());
         let attached = [Attachment {
             name: "shot.png".into(),
@@ -1623,7 +1638,7 @@ mod tests {
 
     #[test]
     fn a_cancel_does_not_carry_over_after_turn_start_fails() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         protocol.thread_id = Some("t".into());
         protocol.prompt("one", &[]).unwrap();
         protocol.cancel();
@@ -1635,7 +1650,7 @@ mod tests {
 
     #[test]
     fn approval_answer_echoes_the_rpc_id_and_checks_the_option() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         protocol.on_message(&json!({
             "id": 0,
             "method": "item/commandExecution/requestApproval",
@@ -1649,7 +1664,7 @@ mod tests {
 
     #[test]
     fn unsupported_server_request_gets_an_error_reply() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         let step = protocol.on_message(&json!({ "id": 7, "method": "mcpServer/elicitation/request", "params": {} }));
         assert_eq!(step.send[0]["id"], 7);
         assert_eq!(step.send[0]["error"]["code"], METHOD_NOT_FOUND);
@@ -1657,7 +1672,7 @@ mod tests {
 
     #[test]
     fn cancel_before_the_turn_id_is_known_interrupts_once_it_arrives() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         protocol.thread_id = Some("t".into());
         protocol.prompt("hi", &[]).unwrap();
         assert_eq!(protocol.cancel(), Step::default());
@@ -1668,7 +1683,7 @@ mod tests {
 
     #[test]
     fn a_second_message_waits_until_the_turn_is_known() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         protocol.prompt("first", &[]).unwrap();
         // No thread yet, so no turn to steer.
         assert!(protocol.prompt("second", &[]).is_err());
@@ -1690,7 +1705,7 @@ mod tests {
 
     #[test]
     fn a_resumed_session_continues_its_thread_with_the_same_policy() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), Some("thread-9".into()), ModelChoice::default(), PermissionMode::Ask);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), Some("thread-9".into()), ModelChoice::default(), PermissionMode::Ask, OURS.into());
         protocol.start();
         protocol.on_message(&json!({ "id": 1, "result": {} }));
         let step = signed_in(&mut protocol);
@@ -1711,7 +1726,7 @@ mod tests {
     fn the_chosen_model_and_effort_reach_every_turn_but_not_the_thread() {
         let choice = ModelChoice { model: Some("gpt-x".into()), effort: Some("high".into()) };
         for resume in [None, Some("thread-9".to_string())] {
-            let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), resume, choice.clone(), PermissionMode::Ask);
+            let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), resume, choice.clone(), PermissionMode::Ask, OURS.into());
             protocol.start();
             protocol.on_message(&json!({ "id": 1, "result": {} }));
             let thread = signed_in(&mut protocol);
@@ -1740,7 +1755,7 @@ mod tests {
 
     /// A protocol whose thread has started, and the `thread/start` it sent.
     fn ready(mode: PermissionMode, resume: Option<&str>) -> (CodexProtocol, Value) {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), resume.map(str::to_string), ModelChoice::default(), mode);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), resume.map(str::to_string), ModelChoice::default(), mode, OURS.into());
         protocol.start();
         protocol.on_message(&json!({ "id": 1, "result": {} }));
         let thread = signed_in(&mut protocol);
@@ -1812,7 +1827,7 @@ mod tests {
 
     /// A protocol whose thread started on model `gpt-a` at `medium` effort.
     fn ready_on_gpt_a() -> CodexProtocol {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         protocol.start();
         protocol.on_message(&json!({ "id": 1, "result": {} }));
         signed_in(&mut protocol);
@@ -1882,7 +1897,7 @@ mod tests {
 
     #[test]
     fn a_recorded_switch_to_allow_all_runs_the_next_command_without_asking() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Auto);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Auto, OURS.into());
         let mut sent = protocol.start().send;
         sent.extend(protocol.prompt("ok", &[]).unwrap().send);
         let mut events = Vec::new();
@@ -1931,7 +1946,7 @@ mod tests {
 
     #[test]
     fn request_user_input_becomes_a_question_and_answers_go_back_by_id() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         let step = protocol.on_message(&user_input(9));
         let [SessionEvent::QuestionAsked { request_id, questions, .. }] = step.events.as_slice() else {
             panic!("expected a question, got {:?}", step.events);
@@ -1981,7 +1996,7 @@ mod tests {
 
     #[test]
     fn a_skipped_question_goes_back_with_no_answers() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         protocol.on_message(&user_input(9));
         let step = protocol.answer_question("9", None).unwrap();
         assert!(matches!(step.events.as_slice(), [SessionEvent::QuestionAnswered { skipped: true, .. }, _]), "{:?}", step.events);
@@ -1990,7 +2005,7 @@ mod tests {
 
     #[test]
     fn questions_close_when_codex_resolves_them_or_the_turn_ends() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         protocol.on_message(&user_input(9));
         let step = protocol.on_message(&json!({ "method": "serverRequest/resolved", "params": { "threadId": "t", "requestId": 9 } }));
         assert_eq!(step.events, vec![SessionEvent::PermissionResolved { request_id: "9".into() }]);
@@ -2003,7 +2018,7 @@ mod tests {
 
     #[test]
     fn an_empty_question_request_is_answered_at_once() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         let step = protocol.on_message(&json!({ "id": 7, "method": "item/tool/requestUserInput", "params": { "questions": [] } }));
         assert!(step.events.is_empty());
         assert_eq!(step.send, vec![json!({ "jsonrpc": "2.0", "id": 7, "result": { "answers": {} } })]);
@@ -2020,7 +2035,7 @@ mod tests {
 
     /// A protocol with a thread and a running turn `u`.
     fn mid_turn() -> CodexProtocol {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         protocol.thread_id = Some("t".into());
         protocol.prompt("ask me", &[]).unwrap();
         protocol.on_message(&json!({ "id": 1, "result": { "turn": { "id": "u" } } }));
@@ -2127,7 +2142,7 @@ mod tests {
 
     #[test]
     fn a_message_before_the_turn_id_is_known_is_refused() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         protocol.thread_id = Some("t".into());
         protocol.prompt("first", &[]).unwrap();
         assert!(protocol.prompt("second", &[]).is_err());
@@ -2222,7 +2237,7 @@ mod tests {
 
     #[test]
     fn the_rate_limit_read_merges_limit_ids_with_the_main_one_first() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/w"), None, ModelChoice::default(), PermissionMode::Ask);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/w"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         protocol.start();
         protocol.on_message(&json!({ "id": 1, "result": {} }));
         let send = signed_in(&mut protocol).send;
@@ -2252,7 +2267,7 @@ mod tests {
 
     #[test]
     fn a_failed_rate_limit_read_is_not_shown() {
-        let mut protocol = CodexProtocol::new(PathBuf::from("/w"), None, ModelChoice::default(), PermissionMode::Ask);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/w"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         protocol.start();
         protocol.on_message(&json!({ "id": 1, "result": {} }));
         let send = signed_in(&mut protocol).send;
@@ -2317,7 +2332,7 @@ mod tests {
         ];
         let lines: Vec<Value> = fixture.lines().take(start + 1).map(|l| serde_json::from_str(l).unwrap()).chain(tail).collect();
 
-        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let mut protocol = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         protocol.start();
         let mut activity = Activity::new("t");
         for event in protocol.prompt("go", &[]).unwrap().events {
@@ -2422,7 +2437,7 @@ mod tests {
 
     #[test]
     fn compact_is_refused_mid_turn_and_before_the_thread() {
-        let mut fresh = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask);
+        let mut fresh = CodexProtocol::new(PathBuf::from("/work/proj"), None, ModelChoice::default(), PermissionMode::Ask, OURS.into());
         assert!(fresh.compact().is_err());
         let (mut protocol, _) = ready(PermissionMode::Ask, None);
         protocol.prompt("go", &[]).unwrap();

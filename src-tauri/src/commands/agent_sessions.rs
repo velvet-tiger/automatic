@@ -18,6 +18,7 @@ use crate::agent_sessions::activity::{Attention, SessionActivity};
 use crate::agent_sessions::events::{Answers, PromptOrigin, SessionEvent};
 use crate::agent_sessions::handover::{handover_text, HANDOVER_LIMIT};
 use crate::agent_sessions::hold::{self, HeldWith, HoldReason};
+use crate::agent_sessions::instructions::{SessionFacts, WorktreeFacts};
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::model_list;
 use crate::agent_sessions::next_step::{self, NextStep, NextStepState};
@@ -529,7 +530,8 @@ pub async fn agent_session_switch_agent(
     let check = record.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let trust = TrustStore::default_location()?;
-        registry::prepare_launch(kind, Path::new(&check.folder), &trust, None, &check.choice(), check.permission_mode)
+        // Only checks: the launch that follows renders the real facts.
+        registry::prepare_launch(kind, Path::new(&check.folder), &trust, None, &check.choice(), check.permission_mode, &SessionFacts::default())
     })
     .await
     .map_err(|e| format!("could not check the agent: {}", e))??;
@@ -727,7 +729,18 @@ async fn launch_with(
                     &record.id,
                 )?
             }
-            None => registry::prepare_launch(kind, Path::new(&record.folder), &trust, resume.as_deref(), &record.choice(), record.permission_mode)?,
+            None => {
+                let facts = launch_facts(&record);
+                registry::prepare_launch(
+                    kind,
+                    Path::new(&record.folder),
+                    &trust,
+                    resume.as_deref(),
+                    &record.choice(),
+                    record.permission_mode,
+                    &facts,
+                )?
+            }
         };
         let last_seq = store.last_seq(&record.id)?;
         store.save_record(&record)?;
@@ -767,6 +780,62 @@ async fn launch_with(
         sink(&id, notice);
     }
     Ok(())
+}
+
+/// What the agent is told about `record` when it launches: the project's
+/// name, the folder, the worktree with its main checkout and that
+/// checkout's branch, the files uncommitted at the start, and a pending
+/// handover. Reads the project and runs one guarded git read. Blocks. A
+/// fact that cannot be read is logged and left out, so the launch goes on.
+fn launch_facts(record: &SessionRecord) -> SessionFacts {
+    let project_name = crate::core::canonical_project_ident(&record.project)
+        .and_then(|ident| crate::agent_sessions::rail::read_project(&ident))
+        .map(|project| project.name)
+        .map_err(|e| eprintln!("[automatic] could not read the project of agent session {}: {}", record.id, e))
+        .ok()
+        .filter(|name| !name.trim().is_empty());
+    let worktree = record.worktree_branch.as_ref().map(|branch| {
+        let main = main_checkout_for(record);
+        let main_branch = main.as_deref().and_then(|main| checked_out_branch(main, &record.id));
+        WorktreeFacts {
+            branch: branch.clone(),
+            main_checkout: main.map(|path| path.to_string_lossy().into_owned()),
+            main_branch,
+        }
+    });
+    SessionFacts {
+        project_name,
+        folder: Some(record.folder.clone()),
+        worktree,
+        uncommitted_at_start: record.dirty_at_start.as_ref().map(|dirty| dirty.keys().cloned().collect()).unwrap_or_default(),
+        handover: record.handover_pending,
+    }
+}
+
+/// The main checkout of the worktree `record` runs in. That is the
+/// repository's own checkout, which differs from the project folder when
+/// the worktree belongs to a repository inside it. Falls back to the
+/// registered project folder. `None` when neither can be found. Reads files.
+fn main_checkout_for(record: &SessionRecord) -> Option<PathBuf> {
+    match crate::sync::main_checkout_of(Path::new(&record.folder)) {
+        Ok(main) => Some(main),
+        Err(_) => project_folder(&record.project)
+            .map_err(|e| eprintln!("[automatic] could not find the main checkout of agent session {}: {}", record.id, e))
+            .ok(),
+    }
+}
+
+/// The branch checked out in `folder`, read with guarded, time-limited git.
+/// `None` when git is missing, HEAD is detached, or the read fails; a
+/// failure is logged for session `session_id`. Blocks.
+fn checked_out_branch(folder: &Path, session_id: &str) -> Option<String> {
+    const PURPOSE: &str = "tell a session's agent which branch the main checkout is on";
+    let install = crate::core::git_guard::git_install()?;
+    crate::agent_sessions::guarded_git::GuardedGit::open(install, folder, PURPOSE)
+        .and_then(|git| git.current_branch())
+        .map_err(|e| eprintln!("[automatic] could not read the main checkout's branch for agent session {}: {}", session_id, e))
+        .ok()
+        .flatten()
 }
 
 /// A sink that passes each event to the orchestrators, then to `sink`. A
@@ -1890,6 +1959,7 @@ mod tests {
             choice: ModelChoice::default(),
             mode: PermissionMode::Ask,
             extra_env: Vec::new(),
+            instructions: String::new(),
         };
         let registry = SessionRegistry::default();
         registry.start(AgentKind::Claude, &spec, ID, Arc::new(|_: &str, _: SessionEvent| {}), Arc::new(|_: &str, _| {})).unwrap();

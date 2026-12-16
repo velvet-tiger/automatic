@@ -37,6 +37,7 @@ use tokio::sync::mpsc;
 use super::choice::ModelChoice;
 use super::events::{SessionEvent, TurnStop};
 use super::mode::PermissionMode;
+use super::instructions::SessionFacts;
 use super::registry::{prepare_launch, SessionRegistry};
 use super::session::SessionCommand;
 use super::trust::TrustStore;
@@ -89,7 +90,7 @@ impl Live {
         trust
             .trust(project, &super::trust::settings_fingerprint(project))
             .expect("folder trusted");
-        let mut spec = prepare_launch(kind, project, &trust, resume, choice, mode)
+        let mut spec = prepare_launch(kind, project, &trust, resume, choice, mode, &SessionFacts::default())
             .expect("agent is installed and new enough");
         if let (Some(name), Ok(dir)) = (record, std::env::var("AGENT_SESSIONS_RECORD_DIR")) {
             spec.program = recording_wrapper(&spec.program, &Path::new(&dir).join(format!("{}.jsonl", name)));
