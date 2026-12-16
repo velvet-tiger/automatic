@@ -154,8 +154,20 @@ describe("AgentMapView", () => {
     expect(screen.queryByRole("region", { name: "Session details" })).toBeNull();
   });
 
-  it("draws scope lines dotted with a connector dot, and worker trunks solid, without quiet chips or a floating legend", () => {
+  it("hides scope lines at rest, even for an orchestrator with no workers", () => {
+    const { container } = renderMap([sessionFixture("a", "app"), sessionFixture("c", "cli", {}, 1)], [orchestratorFixture("o", ["app", "cli"])]);
+    expect(container.querySelector('[data-route="beam"]')).toBeNull();
+    expect(container.querySelector("[data-connector]")).toBeNull();
+    fireEvent.mouseEnter(node(container, "orch:o"));
+    expect(container.querySelectorAll('[data-route="beam"]')).toHaveLength(2);
+    fireEvent.mouseLeave(node(container, "orch:o"));
+    expect(container.querySelector('[data-route="beam"]')).toBeNull();
+  });
+
+  it("draws scope lines dotted with a connector dot on hover, and worker trunks solid, without quiet chips or a floating legend", () => {
     const { container } = renderMap([sessionFixture("w", "app", { orchestratorId: "o" })], [orchestratorFixture("o", ["app", "cli"])]);
+    expect(container.querySelector('[data-route="trunk"]')).not.toBeNull();
+    fireEvent.mouseEnter(node(container, "orch:o"));
     const beam = container.querySelector('[data-route="beam"]')!;
     const trunk = container.querySelector('[data-route="trunk"]')!;
     expect(beam.getAttribute("stroke-dasharray")).not.toBeNull();

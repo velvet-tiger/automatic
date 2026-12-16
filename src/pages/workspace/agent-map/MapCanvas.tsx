@@ -26,7 +26,8 @@ function routeStroke(route: MapRoute): { stroke: string; opacity: number; dash?:
  * The Agent Map's SVG. It fills its viewport and draws the layout 1:1,
  * moved and scaled by `view` (see usePanZoom). It draws, back to front: group outlines, project
  * regions, orchestrator beams, trunks and links, then the nodes. `focus` is the set of node ids in the hovered or selected
- * chain; anything outside it dims. A hovered or selected session is drawn
+ * chain; anything outside it dims. Beams show scope, not work, so they and
+ * their connector dots are drawn only while they are lit under a focus. A hovered or selected session is drawn
  * last so its full label sits over its neighbours. A click on empty map
  * clears the selection.
  */
@@ -45,6 +46,8 @@ export default function MapCanvas({ model, layout, view, focus, selected, hovere
 }) {
   const hover = (id: string) => (on: boolean) => onHover(on ? id : null);
   const dim = (keys: readonly string[]) => (isLit(focus, keys) ? undefined : 0.1);
+  // At rest, a scope line would read as a live connection, even for a paused orchestrator with no workers.
+  const drawn = layout.routes.filter((r) => r.kind !== "beam" || (focus !== null && isLit(focus, r.keys)));
   const workers = (orchestratorId: string) =>
     model.sessions.filter((s) => s.orchestratorId === orchestratorId && s.activity !== "ended").length;
 
@@ -127,7 +130,7 @@ export default function MapCanvas({ model, layout, view, focus, selected, hovere
       </g>
 
       <g data-layer="routes" fill="none" strokeLinecap="round">
-        {layout.routes.map((route) => {
+        {drawn.map((route) => {
           const look = routeStroke(route);
           return (
             <path
@@ -149,7 +152,7 @@ export default function MapCanvas({ model, layout, view, focus, selected, hovere
             </path>
           );
         })}
-        {layout.routes
+        {drawn
           .flatMap((r) => (r.dot === null ? [] : [{ ...r, dot: r.dot }]))
           .map((r) => (
             <circle
