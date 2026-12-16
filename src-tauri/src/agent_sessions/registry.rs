@@ -156,20 +156,40 @@ impl SessionRegistry {
                         .with_attachments_dir(attachments_dir),
                 )
             }
-            AgentKind::Codex => Box::new(CodexProtocol::new(
-                spec.cwd.clone(),
-                spec.resume.clone(),
-                spec.choice.clone(),
-                spec.mode,
-                spec.instructions.clone(),
-            )),
+            AgentKind::Codex => Box::new(CodexProtocol::from_spec(spec)),
         };
 
-        let mut child = launch::spawn_cli(spec)?;
+        // Claude reads its instructions from a private file, kept until the
+        // session ends: `None` when nothing was written.
+        let mut written_root = None;
+        let spec = spec.clone().with_instructions_file(kind, |text| {
+            let root = launch::instructions_root()?;
+            let path = launch::write_instructions_file(&root, session_id, text)?;
+            written_root = Some(root);
+            Ok(path)
+        })?;
+        let remove_instructions = {
+            let session_id = session_id.to_string();
+            move || {
+                if let Some(root) = &written_root {
+                    launch::remove_instructions_file(root, &session_id);
+                }
+            }
+        };
+        let spawned = launch::spawn_cli(&spec).and_then(|mut child| {
+            let stdin = child.stdin.take().ok_or("The agent's input was not piped")?;
+            let stdout = child.stdout.take().ok_or("The agent's output was not piped")?;
+            let stderr = child.stderr.take().ok_or("The agent's error output was not piped")?;
+            Ok((child, stdin, stdout, stderr))
+        });
+        let (mut child, stdin, stdout, stderr) = match spawned {
+            Ok(parts) => parts,
+            Err(e) => {
+                remove_instructions();
+                return Err(e);
+            }
+        };
         let pid = child.id();
-        let stdin = child.stdin.take().ok_or("The agent's input was not piped")?;
-        let stdout = child.stdout.take().ok_or("The agent's output was not piped")?;
-        let stderr = child.stderr.take().ok_or("The agent's error output was not piped")?;
 
         let session_id = session_id.to_string();
         let (commands, receiver) = mpsc::channel(COMMAND_QUEUE);
@@ -226,6 +246,7 @@ impl SessionRegistry {
             // The session has dropped the CLI's stdin, so a CLI waiting for
             // input sees end of file and exits by itself.
             let code = wait_or_terminate(&mut child, pid).await;
+            remove_instructions();
             if quitting() {
                 sessions.lock().unwrap().remove(&id);
                 return;

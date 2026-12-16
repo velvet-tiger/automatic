@@ -53,9 +53,11 @@ pub struct LaunchSpec {
     /// Variables set in the CLI's environment, such as an orchestrator
     /// run's bearer token. Secrets go here, never in `args`.
     pub extra_env: Vec<(String, EnvValue)>,
-    /// Automatic's instructions for the agent. Claude has them in `args`;
-    /// Codex gets them over the protocol. Never holds a secret, since
-    /// Claude's copy is on its command line.
+    /// Automatic's instructions for the agent. Claude reads them from a
+    /// private file ([`LaunchSpec::with_instructions_file`]), so the
+    /// project name and file names never show in its command line, which
+    /// other users of the machine can read. Codex gets them over the
+    /// protocol.
     pub instructions: String,
 }
 
@@ -71,6 +73,25 @@ impl std::fmt::Debug for EnvValue {
 }
 
 impl LaunchSpec {
+    /// This launch with Claude told to read [`LaunchSpec::instructions`]
+    /// from a file. `write_file` stores the text where only the user can
+    /// read it and returns the path. Codex gets the text over the protocol,
+    /// so nothing is written for it. Nothing is written for empty text.
+    pub fn with_instructions_file(
+        mut self,
+        kind: AgentKind,
+        write_file: impl FnOnce(&str) -> Result<PathBuf, String>,
+    ) -> Result<Self, String> {
+        if kind != AgentKind::Claude || self.instructions.is_empty() {
+            return Ok(self);
+        }
+        let path = write_file(&self.instructions)?;
+        // Sent on resume too: Claude does not keep it with the session.
+        self.args.push("--append-system-prompt-file".into());
+        self.args.push(path.to_string_lossy().into_owned());
+        Ok(self)
+    }
+
     /// This launch with `servers` added for the agent. See [`extra_mcp`]
     /// for how each CLI gets them. For Claude, `write_config` stores the
     /// config file, which holds secrets, and returns its path.
@@ -95,10 +116,63 @@ impl LaunchSpec {
     }
 }
 
+/// The folder for the session instructions files:
+/// `<automatic dir>/agent-sessions/instructions`.
+pub fn instructions_root() -> Result<PathBuf, String> {
+    Ok(crate::core::get_automatic_dir()?.join("agent-sessions").join("instructions"))
+}
+
+/// The instructions file of session `session_id` in `root`. Refuses an id
+/// that is not a UUID, so it cannot name a file outside `root`.
+pub fn instructions_file(root: &Path, session_id: &str) -> Result<PathBuf, String> {
+    uuid::Uuid::parse_str(session_id).map_err(|_| format!("'{}' is not a session id", session_id))?;
+    Ok(root.join(format!("{}.md", session_id)))
+}
+
+/// Write `text` as session `session_id`'s instructions file in `root`,
+/// readable only by the user, and return its path. Makes `root` and its
+/// parent when missing.
+pub fn write_instructions_file(root: &Path, session_id: &str, text: &str) -> Result<PathBuf, String> {
+    let path = instructions_file(root, session_id)?;
+    if let Some(parent) = root.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {}", parent.display(), e))?;
+    }
+    crate::orchestrators::record::write_private(&path, text)?;
+    Ok(path)
+}
+
+/// Remove session `session_id`'s instructions file. A file that is already
+/// gone is fine; any other failure is logged.
+pub fn remove_instructions_file(root: &Path, session_id: &str) {
+    let Ok(path) = instructions_file(root, session_id) else { return };
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => eprintln!("[automatic] could not remove {}: {}", path.display(), e),
+    }
+}
+
+/// Remove the instructions files a crash left behind, except those of the
+/// sessions `running` says are running. For startup.
+pub fn clear_instructions_files(root: &Path, running: impl Fn(&str) -> bool) {
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        let id = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default().to_string();
+        if running(&id) {
+            continue;
+        }
+        if let Err(e) = std::fs::remove_file(&path) {
+            eprintln!("[automatic] could not remove {}: {}", path.display(), e);
+        }
+    }
+}
+
 /// The launch for `kind`, run from `program`, in `project_dir`, with the
 /// model and effort in `choice` and the permission `mode`, continuing the
 /// CLI's session `resume` when given. `instructions` is Automatic's text
-/// for the agent, from [`instructions`]. Refuses a `choice` that
+/// for the agent, from [`super::instructions`]; Claude gets it through
+/// [`LaunchSpec::with_instructions_file`]. Refuses a `choice` that
 /// [`ModelChoice::check`] refuses.
 pub fn launch_spec(
     kind: AgentKind,
@@ -115,9 +189,6 @@ pub fn launch_spec(
             let mut args = claude::claude_args();
             args.push("--permission-mode".into());
             args.push(mode.claude().into());
-            // Sent on resume too: Claude does not keep it with the session.
-            args.push("--append-system-prompt".into());
-            args.push(instructions.clone());
             if let Some(model) = &choice.model {
                 args.push("--model".into());
                 args.push(model.clone());
@@ -338,10 +409,59 @@ mod tests {
         let resume = "0b6e4b9e-2f4c-4a8e-9a57-3f1f2d1c7b10";
         for id in [None, Some(resume)] {
             let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), id, &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).unwrap();
-            let at = spec.args.iter().position(|a| a == "--append-system-prompt").expect("the flag is passed");
-            assert_eq!(spec.args[at + 1], TEXT);
             assert_eq!(spec.instructions, TEXT);
+            assert!(!spec.args.iter().any(|a| a.contains(TEXT)), "the text stays off the command line");
+            let written = std::cell::RefCell::new(String::new());
+            let spec = spec
+                .with_instructions_file(AgentKind::Claude, |text| {
+                    *written.borrow_mut() = text.to_string();
+                    Ok(PathBuf::from("/private/s.md"))
+                })
+                .unwrap();
+            let at = spec.args.iter().position(|a| a == "--append-system-prompt-file").expect("the flag is passed");
+            assert_eq!(spec.args[at + 1], "/private/s.md");
+            assert_eq!(*written.borrow(), TEXT);
         }
+    }
+
+    #[test]
+    fn nothing_is_written_for_codex_or_empty_instructions() {
+        let codex = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).unwrap();
+        let unchanged = codex.clone().with_instructions_file(AgentKind::Codex, |_| panic!("Codex gets no file")).unwrap();
+        assert_eq!(unchanged, codex);
+        let empty = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Ask, String::new()).unwrap();
+        let unchanged = empty.clone().with_instructions_file(AgentKind::Claude, |_| panic!("nothing to write")).unwrap();
+        assert_eq!(unchanged, empty);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_instructions_file_is_private_and_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("agent-sessions").join("instructions");
+        let id = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+        let path = write_instructions_file(&root, id, TEXT).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), TEXT);
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(&root).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(write_instructions_file(&root, "../escape", TEXT).is_err());
+        remove_instructions_file(&root, id);
+        assert!(!path.exists());
+        remove_instructions_file(&root, id);
+    }
+
+    #[test]
+    fn startup_keeps_only_running_sessions_files() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("agent-sessions").join("instructions");
+        let live = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+        let left = "6f0c1e3a-2b4d-4c8e-9a7b-1d2e3f405162";
+        let kept = write_instructions_file(&root, live, TEXT).unwrap();
+        let stale = write_instructions_file(&root, left, TEXT).unwrap();
+        clear_instructions_files(&root, |id| id == live);
+        assert!(kept.exists());
+        assert!(!stale.exists());
     }
 
     #[test]

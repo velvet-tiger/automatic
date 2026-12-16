@@ -253,6 +253,12 @@ impl CodexProtocol {
         }
     }
 
+    /// The protocol for a session launched from `spec`: its folder, thread
+    /// to resume, model choice, mode and instructions.
+    pub fn from_spec(spec: &super::launch::LaunchSpec) -> Self {
+        Self::new(spec.cwd.clone(), spec.resume.clone(), spec.choice.clone(), spec.mode, spec.instructions.clone())
+    }
+
     fn request(&mut self, kind: Pending, method: &str, params: Value) -> Value {
         self.next_id += 1;
         self.pending.insert(self.next_id, kind);
@@ -1521,6 +1527,25 @@ mod tests {
                 instructions::codex_developer_instructions(Some("Be brief."), OURS)
             );
         }
+    }
+
+    #[test]
+    fn a_session_from_a_launch_spec_sends_its_instructions() {
+        let spec = crate::agent_sessions::launch::launch_spec(
+            AgentKind::Codex,
+            PathBuf::from("/bin/codex"),
+            std::path::Path::new("/work/proj"),
+            None,
+            &ModelChoice::default(),
+            PermissionMode::Ask,
+            OURS.into(),
+        )
+        .unwrap();
+        let mut protocol = CodexProtocol::from_spec(&spec);
+        protocol.start();
+        protocol.on_message(&json!({ "id": 1, "result": {} }));
+        let step = signed_in(&mut protocol);
+        assert_eq!(step.send[0]["params"]["developerInstructions"], OURS);
     }
 
     #[test]

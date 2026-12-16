@@ -119,14 +119,18 @@ pub fn run_launch_spec(
     servers.extend(library_servers(mcp_servers)?);
     let program = crate::agent_sessions::setup::ready_program(kind)?;
     let private = root.private_file(id, run_id)?;
-    // Only the fixed text: nobody opens a run in the session window, so the
-    // window's facts and behaviour block do not apply to it.
-    let instructions = crate::agent_sessions::instructions::SESSION_INSTRUCTIONS.to_string();
-    let spec = isolate_run_settings(kind, launch::launch_spec(kind, program, folder, None, choice, mode, instructions)?)?;
+    let spec = isolate_run_settings(kind, launch::launch_spec(kind, program, folder, None, choice, mode, run_instructions())?)?;
     spec.with_extra_servers(kind, &servers, |text| {
         record::write_private(&private, text)?;
         Ok(private.clone())
     })
+}
+
+/// The instructions a run's agent gets: only the fixed session text.
+/// Nobody opens a run in the session window, so the window's facts and
+/// behaviour block do not apply to it.
+pub fn run_instructions() -> String {
+    crate::agent_sessions::instructions::SESSION_INSTRUCTIONS.to_string()
 }
 
 /// `spec` with Claude told to load no settings from the run folder: only
@@ -971,6 +975,14 @@ fn read_beta_setting() -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_gets_only_the_fixed_instructions() {
+        use crate::agent_sessions::instructions::SESSION_INSTRUCTIONS;
+        assert_eq!(run_instructions(), SESSION_INSTRUCTIONS);
+        assert!(!run_instructions().contains("## How the session window works"));
+        assert!(!run_instructions().contains("## This session"));
+    }
 
     #[test]
     fn a_claude_run_loads_no_settings_from_its_folder() {
