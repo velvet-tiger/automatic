@@ -604,6 +604,28 @@ fn get_plugin_rule_content(plugin_id: &str, machine_name: &str) -> Option<String
 
 /// If the named skill is declared by an enabled plugin, return that plugin's
 /// id.  Returns `None` if no enabled plugin owns the skill.
+/// The GitHub source (`owner/repo`) the bundled plugin `plugin_id` declares
+/// for its skill `skill_name`, or `None` for a bundled skill, an unknown
+/// plugin or a skill it does not declare.
+pub fn plugin_skill_source(plugin_id: &str, skill_name: &str) -> Option<String> {
+    bundled_plugins()
+        .into_iter()
+        .find(|manifest| manifest.id == plugin_id)?
+        .skills
+        .into_iter()
+        .find(|skill| skill.name == skill_name)?
+        .source
+}
+
+/// Test support: record `plugin_id` as enabled or not, without syncing the
+/// plugin's resources the way [`set_app_plugin_enabled`] does.
+#[cfg(test)]
+pub(crate) fn set_plugin_state_for_test(plugin_id: &str, enabled: bool) {
+    let mut state = read_state().expect("read plugin state");
+    state.plugins.insert(plugin_id.to_string(), enabled);
+    write_state(&state).expect("write plugin state");
+}
+
 pub fn plugin_id_for_skill(skill_name: &str) -> Option<String> {
     let state = read_state().ok()?;
     for manifest in bundled_plugins() {

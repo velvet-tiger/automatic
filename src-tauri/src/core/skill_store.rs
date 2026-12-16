@@ -7,7 +7,6 @@ use super::remote_skill_folders::{
     fetch_skill_folder, github_clone_url, install_skill_folder, skill_tree_sha, FetchedSkill,
     InstalledSkillFolder, SkillFolderInstall, SkillInstaller, SkillRepo,
 };
-use super::remote_sources::{run_git_limited, GIT_CLONE_LIMIT};
 use super::types::SkillsJson;
 use super::*;
 
@@ -121,316 +120,23 @@ pub fn extract_frontmatter_description(content: &str) -> Option<String> {
     extract_frontmatter_field(content, "description")
 }
 
-/// Blobless shallow clone of `source` (owner/repo) followed by a local tree
-/// walk to find every `SKILL.md` path in the repository. Used as a
-/// last-resort discovery mechanism when a skill isn't found at any of the
-/// known static layouts and there's no `skill.json` manifest to consult —
-/// e.g. "collection" repos that just have `skills/<name>/SKILL.md`
-/// directories with no manifest at all. Returns the list of `SKILL.md`
-/// paths (relative to the repo root) and the branch that was checked out.
-fn clone_and_list_skill_md_paths(source: &str) -> Result<(Vec<String>, String), String> {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "automatic-skill-scan-{}-{}",
-        source.replace('/', "-"),
-        std::process::id()
-    ));
-    // Clean up any leftover from a previous failed attempt.
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-
-    let clone_url = format!("https://github.com/{}.git", source);
-    let clone_result = run_git_limited(
-        crate::core::git_guard::console_free_command("git").args([
-            "clone",
-            "--depth",
-            "1",
-            "--filter=blob:none",
-            "--no-checkout",
-            "--quiet",
-            &clone_url,
-            tmp_dir.to_str().unwrap_or(""),
-        ]),
-        GIT_CLONE_LIMIT,
-        "clone",
-        source,
-    );
-
-    let clone_error = match clone_result {
-        Ok(out) if out.status.success() => None,
-        Ok(out) => Some(format!(
-            "Could not clone '{}': {}",
-            source,
-            String::from_utf8_lossy(&out.stderr).trim()
-        )),
-        Err(e) => Some(e),
-    };
-
-    if let Some(error) = clone_error {
-        let _ = std::fs::remove_dir_all(&tmp_dir);
-        return Err(error);
-    }
-
-    // Get the flat file list from the local clone.
-    let ls_result = crate::core::git_guard::console_free_command("git")
-        .args([
-            "-C",
-            tmp_dir.to_str().unwrap_or(""),
-            "ls-tree",
-            "-r",
-            "--name-only",
-            "HEAD",
-        ])
-        .output();
-
-    // Get the actual branch name so we can build a raw.githubusercontent.com URL.
-    let branch_result = crate::core::git_guard::console_free_command("git")
-        .args([
-            "-C",
-            tmp_dir.to_str().unwrap_or(""),
-            "rev-parse",
-            "--abbrev-ref",
-            "HEAD",
-        ])
-        .output();
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-
-    let ls_output = match ls_result {
-        Ok(out) if out.status.success() => out.stdout,
-        _ => {
-            return Err(format!(
-                "Could not list files in cloned repo for '{}'",
-                source
-            ))
-        }
-    };
-
-    let branch = match branch_result {
-        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
-        _ => "main".to_string(),
-    };
-
-    let file_list = String::from_utf8_lossy(&ls_output);
-    let paths: Vec<String> = file_list
-        .lines()
-        .filter(|p| p.ends_with("/SKILL.md") || *p == "SKILL.md")
-        .map(|p| p.to_string())
-        .collect();
-
-    Ok((paths, branch))
-}
-
-/// Fetch the SKILL.md content for a remote skill by constructing the GitHub
-/// raw content URL from the skill's `source` ("owner/repo") and `name`.
+/// Fetch the SKILL.md of a remote skill from its GitHub `source`
+/// ("owner/repo"), for a preview.
 ///
-/// The canonical skill name is defined by the `name:` field in the SKILL.md
-/// frontmatter — it may differ from both the registry ID and the directory
-/// name (e.g. dir "react-best-practices" has frontmatter `name: vercel-react-best-practices`).
-///
-/// Strategy:
-/// 1. Try obvious static paths against `main` then `master` via raw.githubusercontent.com
-///    (no API calls, covers the majority of repos).
-/// 2. If nothing matched, do a blobless shallow git clone
-///    (`git clone --depth 1 --filter=blob:none --no-checkout`) into a temp dir,
-///    run `git ls-tree -r --name-only HEAD` to get a flat file listing, find the
-///    matching SKILL.md path, then fetch that file via raw.githubusercontent.com.
-///    This handles arbitrary repo layouts (e.g. hashicorp/agent-skills, wshobson/agents)
-///    with no GitHub API calls and no rate-limit exposure. The blobless clone
-///    downloads only git metadata (~100-200 KB), not file contents.
+/// Uses the same blobless clone and the same folder lookup as the install
+/// ([`SkillRepo::locate_skill`]), so the preview shows the SKILL.md the
+/// install would write. The canonical skill name is the `name:` field in the
+/// SKILL.md frontmatter, which may differ from both the registry ID and the
+/// directory name.
 pub async fn fetch_remote_skill_content(source: &str, name: &str) -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| format!("HTTP client error: {}", e))?;
-
-    // ── Step 1: static candidates fired in parallel ───────────────────────────
-    // All candidate URLs (5 layouts × 2 branch names) are fetched
-    // concurrently. The first one that returns a matching SKILL.md wins.
-    // raw.githubusercontent.com is unauthenticated and not rate-limited.
-    let static_urls: Vec<String> = ["main", "master"]
-        .iter()
-        .flat_map(|branch| {
-            let base = format!("https://raw.githubusercontent.com/{}/{}", source, branch);
-            vec![
-                // Dedicated skill repo layout (e.g. vercel-labs/agent-skills)
-                format!("{}/skills/{}/SKILL.md", base, name),
-                // agentskills.io standard install path (npx skills add)
-                format!("{}/.agents/skills/{}/SKILL.md", base, name),
-                // Claude Code install path
-                format!("{}/.claude/skills/{}/SKILL.md", base, name),
-                // Flat layout
-                format!("{}/{}/SKILL.md", base, name),
-                // Single-skill repo
-                format!("{}/SKILL.md", base),
-            ]
-        })
-        .collect();
-
-    let mut tasks = tokio::task::JoinSet::new();
-    for url in static_urls {
-        let client2 = client.clone();
-        let name2 = name.to_string();
-        tasks.spawn(async move {
-            let resp = client2
-                .get(&url)
-                .header("User-Agent", "automatic-desktop/1.0")
-                .send()
-                .await
-                .ok()?;
-            if !resp.status().is_success() {
-                return None;
-            }
-            let content = resp.text().await.ok()?;
-            match extract_frontmatter_name(&content) {
-                Some(ref n) if n == &name2 => Some(content),
-                None => Some(content),
-                _ => None,
-            }
-        });
-    }
-
-    while let Some(result) = tasks.join_next().await {
-        if let Ok(Some(content)) = result {
-            tasks.abort_all();
-            return Ok(content);
-        }
-    }
-
-    // ── Step 1b: skill.json at repo root ─────────────────────────────────────
-    // Try fetching skill.json from the well-known repo root for main/master.
-    // This is faster than a git clone and covers repos that publish
-    // skill.json package metadata per the velvet-tiger/skills-json spec.
-    for branch in &["main", "master"] {
-        let skills_json_url = format!(
-            "https://raw.githubusercontent.com/{}/{}/skill.json",
-            source, branch
-        );
-
-        let skills_json_resp = client
-            .get(&skills_json_url)
-            .header("User-Agent", "automatic-desktop/1.0")
-            .send()
-            .await;
-
-        let skills_json_text = match skills_json_resp {
-            Ok(r) if r.status().is_success() => match r.text().await {
-                Ok(t) => t,
-                Err(_) => continue,
-            },
-            _ => continue,
-        };
-
-        let manifest: SkillsJson = match serde_json::from_str(&skills_json_text) {
-            Ok(m) => m,
-            Err(_) => continue,
-        };
-
-        // Find the matching skill entry by name
-        let skill_entry = manifest.skills.iter().find(|s| s.name == name);
-        let skill_entry = match skill_entry {
-            Some(e) => e,
-            None => continue,
-        };
-
-        // Resolve the SKILL.md (or custom entrypoint) path from skill.json
-        let entrypoint = skill_entry.entrypoint_file();
-        let skill_path = if skill_entry.path == "." || skill_entry.path.is_empty() {
-            entrypoint.to_string()
-        } else {
-            let p = skill_entry.path.trim_start_matches("./");
-            format!("{}/{}", p, entrypoint)
-        };
-
-        let skill_url = format!(
-            "https://raw.githubusercontent.com/{}/{}/{}",
-            source, branch, skill_path
-        );
-
-        let skill_resp = client
-            .get(&skill_url)
-            .header("User-Agent", "automatic-desktop/1.0")
-            .send()
-            .await;
-
-        let content = match skill_resp {
-            Ok(r) if r.status().is_success() => match r.text().await {
-                Ok(t) => t,
-                Err(_) => continue,
-            },
-            _ => continue,
-        };
-
-        // Validate: frontmatter name must match or be absent
-        match extract_frontmatter_name(&content) {
-            Some(ref n) if n == name => return Ok(content),
-            None => return Ok(content),
-            _ => {}
-        }
-    }
-
-    // ── Step 2: blobless shallow clone + local tree walk ─────────────────────
-    // Clone only the git metadata (no file blobs). This is ~100-200 KB and
-    // takes under a second. No GitHub API involved — no rate limit.
-    let (all_paths, branch) = clone_and_list_skill_md_paths(source)?;
-    let raw_base = format!("https://raw.githubusercontent.com/{}/{}", source, branch);
-
-    // Find ALL SKILL.md files in the tree.  The directory name may differ
-    // from the skills.sh name (e.g. dir "react-best-practices" with
-    // frontmatter `name: vercel-react-best-practices`), so we collect every
-    // SKILL.md and rely on the frontmatter check below to identify the
-    // correct one.
-    let mut candidate_paths: Vec<&str> = all_paths.iter().map(|s| s.as_str()).collect();
-
-    // Try exact directory-name matches first (fast path), then everything
-    // else.  Within each tier the original tree order is preserved.
-    candidate_paths.sort_by_key(|p| {
-        let parent = std::path::Path::new(p)
-            .parent()
-            .and_then(|d| d.file_name())
-            .and_then(|n| n.to_str())
-            .unwrap_or("");
-        if parent == name {
-            0usize
-        } else {
-            1usize
-        }
-    });
-
-    for path in candidate_paths {
-        let url = format!("{}/{}", raw_base, path);
-        let resp = match client
-            .get(&url)
-            .header("User-Agent", "automatic-desktop/1.0")
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(_) => continue,
-        };
-        if !resp.status().is_success() {
-            continue;
-        }
-        let content = match resp.text().await {
-            Ok(t) => t,
-            Err(_) => continue,
-        };
-        // The frontmatter `name:` field is authoritative when present.
-        // When absent, only accept the file if the directory name matches
-        // the requested skill name (or it's the repo root SKILL.md for a
-        // single-skill repo).  This prevents false positives in multi-skill
-        // repos where a different skill's SKILL.md lacks frontmatter.
-        let dir_matches = std::path::Path::new(path)
-            .parent()
-            .and_then(|d| d.file_name())
-            .and_then(|n| n.to_str())
-            .map_or(false, |p| p == name);
-        match extract_frontmatter_name(&content) {
-            Some(ref n) if n == name => return Ok(content),
-            None if dir_matches || path == "SKILL.md" => return Ok(content),
-            _ => {}
-        }
-    }
-
-    Err(format!("Could not fetch SKILL.md for '{}'", name))
+    let url = github_clone_url(source)?;
+    let (source, name) = (source.to_string(), name.to_string());
+    tokio::task::spawn_blocking(move || -> Result<String, String> {
+        let mut repo = SkillRepo::clone_from(&url, &source)?;
+        Ok(repo.locate_skill(&name)?.skill_md)
+    })
+    .await
+    .map_err(|e| format!("The skill fetch stopped unexpectedly: {}", e))?
 }
 
 /// Best-effort lookup of the publisher-side version for a single skill in a
@@ -691,7 +397,11 @@ impl SkillUpdateStatus {
 /// Clone a GitHub `owner/repo` source and check out the folder of skill
 /// `name`, on a blocking thread, as git can take minutes.
 async fn fetch_github_skill(source: &str, name: &str) -> Result<FetchedSkill, String> {
-    let url = github_clone_url(source)?;
+    fetch_skill_from(github_clone_url(source)?, source, name).await
+}
+
+/// [`fetch_github_skill`] from the clone URL `url`.
+async fn fetch_skill_from(url: String, source: &str, name: &str) -> Result<FetchedSkill, String> {
     let (source, name) = (source.to_string(), name.to_string());
     tokio::task::spawn_blocking(move || fetch_skill_folder(&url, &source, &name))
         .await
@@ -703,10 +413,14 @@ async fn fetch_github_skill(source: &str, name: &str) -> Result<FetchedSkill, St
 ///
 /// Every file is scanned before anything is written. A blocked scan writes
 /// nothing and comes back with `blocked` set, so the caller can show the
-/// findings. Otherwise the folder replaces any skill named exactly `name`,
-/// and the source is recorded with the SKILL.md hash, the folder hash, the
-/// publisher version from `skill.json` (best effort) and the time. The
-/// returned scan lists any warnings.
+/// findings. Otherwise the folder is installed as `name`, and the source is
+/// recorded with the SKILL.md hash, the folder hash, the publisher version
+/// from `skill.json` (best effort) and the time. The returned scan lists
+/// any warnings.
+///
+/// `previewed` is the SKILL.md the user saw in a preview, if any. When the
+/// SKILL.md the install found differs, nothing is installed, so the user
+/// never gets content they did not see.
 ///
 /// An existing skill of the same name is replaced only when it was imported
 /// from the same repo; any other is refused, see [`install_skill_folder`].
@@ -714,8 +428,11 @@ pub async fn import_remote_skill(
     source: &str,
     id: &str,
     name: &str,
+    previewed: Option<&str>,
 ) -> Result<AssetSecurityScanResult, String> {
-    import_remote_skill_as(source, id, name, SkillInstaller::Source(source)).await
+    let url = github_clone_url(source)?;
+    let installer = SkillInstaller::Source(source);
+    import_remote_skill_from(url, source, id, name, installer, previewed, true).await
 }
 
 /// [`import_remote_skill`] for a remote skill that the enabled plugin
@@ -727,23 +444,42 @@ pub async fn import_plugin_remote_skill(
     id: &str,
     name: &str,
 ) -> Result<AssetSecurityScanResult, String> {
-    import_remote_skill_as(source, id, name, SkillInstaller::Plugin(plugin_id)).await
+    let url = github_clone_url(source)?;
+    let installer = SkillInstaller::Plugin(plugin_id);
+    import_remote_skill_from(url, source, id, name, installer, None, true).await
 }
 
-async fn import_remote_skill_as(
+/// The import behind [`import_remote_skill`], cloning from `url`. With
+/// `lookup_version` false the publisher version is not fetched, which keeps
+/// tests off the network.
+pub(crate) async fn import_remote_skill_from(
+    url: String,
     source: &str,
     id: &str,
     name: &str,
     installer: SkillInstaller<'_>,
+    previewed: Option<&str>,
+    lookup_version: bool,
 ) -> Result<AssetSecurityScanResult, String> {
-    let fetched = fetch_github_skill(source, name).await?;
+    let fetched = fetch_skill_from(url, source, name).await?;
+    if previewed.is_some_and(|seen| seen != fetched.located.skill_md) {
+        return Err(format!(
+            "Skill '{}' in {} is not the version you previewed, so it was not installed. \
+             Open the preview again and review it before installing.",
+            name, source
+        ));
+    }
     let installed = match install_skill_folder(name, installer, &fetched.folder)? {
         SkillFolderInstall::Blocked(report) => return Ok(report.to_scan_result()),
         SkillFolderInstall::Installed(installed) => installed,
     };
     // skill.json is best-effort: many published skills do not include one,
     // and an outage here must not block the install.
-    let installed_version = fetch_remote_skill_version(source, name).await;
+    let installed_version = if lookup_version {
+        fetch_remote_skill_version(source, name).await
+    } else {
+        None
+    };
     record_skill_install(name, source, id, &installed, installed_version)?;
     Ok(installed.report.to_scan_result())
 }
@@ -1562,6 +1298,90 @@ mod tests {
             assert_eq!(installed_files("one"), vec!["SKILL.md", "references/a.md"]);
             assert_eq!(installed_files("two"), vec!["SKILL.md"]);
         });
+    }
+
+    #[test]
+    fn named_repository_import_installs_companion_files() {
+        let repo = demo_repo();
+        with_temp_home(|| {
+            let plan =
+                plan_repository_import(&repo.url(), SOURCE, &["demo".to_string()]).unwrap();
+            assert_eq!(plan.mode, RepositoryImportMode::Named);
+            let imported = install_repository_import(SOURCE, plan).unwrap();
+            assert_eq!(imported.len(), 1);
+            assert!(!imported[0].was_updated);
+            assert_eq!(
+                installed_files("demo"),
+                vec!["SKILL.md", "references/workers/api.md", "scripts/run.sh"]
+            );
+            let record = read_skill_sources().unwrap()["demo"].clone();
+            let tree = skill_tree_sha(&library_path("demo")).unwrap();
+            assert_eq!(record.installed_tree_sha.as_deref(), Some(tree.as_str()));
+            assert_eq!(record.kind, "github");
+        });
+    }
+
+    async fn import_from(
+        repo: &FixtureRepo,
+        previewed: Option<&str>,
+    ) -> Result<AssetSecurityScanResult, String> {
+        import_remote_skill_from(
+            repo.url(),
+            SOURCE,
+            "example/skills/demo",
+            "demo",
+            SkillInstaller::Source(SOURCE),
+            previewed,
+            false,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn remote_import_installs_the_folder_and_records_both_hashes() {
+        let repo = demo_repo();
+        let _home = crate::core::temp_test_home();
+        let scan = import_from(&repo, None).await.unwrap();
+        assert!(!scan.blocked);
+        assert_eq!(
+            installed_files("demo"),
+            vec!["SKILL.md", "references/workers/api.md", "scripts/run.sh"]
+        );
+        let record = read_skill_sources().unwrap()["demo"].clone();
+        assert_eq!(record.kind, "github");
+        assert_eq!(record.source, SOURCE);
+        assert_eq!(record.id, "example/skills/demo");
+        assert_eq!(record.installed_sha, Some(sha256_hex(ORIGINAL)));
+        let tree = skill_tree_sha(&library_path("demo")).unwrap();
+        assert_eq!(record.installed_tree_sha, Some(tree));
+        assert!(record.installed_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_blocked_remote_import_writes_nothing() {
+        let repo = FixtureRepo::new(&[
+            ("skills/demo/SKILL.md", ORIGINAL),
+            ("skills/demo/references/evil.md", BLOCKED),
+        ]);
+        let _home = crate::core::temp_test_home();
+        let scan = import_from(&repo, None).await.unwrap();
+        assert!(scan.blocked);
+        assert!(!library_path("demo").exists());
+        assert!(!read_skill_sources().unwrap().contains_key("demo"));
+    }
+
+    #[tokio::test]
+    async fn a_remote_import_that_differs_from_the_preview_is_refused() {
+        let repo = demo_repo();
+        let _home = crate::core::temp_test_home();
+        let err = import_from(&repo, Some("---\nname: demo\n---\n# What the preview showed\n"))
+            .await
+            .unwrap_err();
+        assert!(err.contains("not the version you previewed"), "{err}");
+        assert!(!library_path("demo").exists());
+
+        import_from(&repo, Some(ORIGINAL)).await.expect("matching preview installs");
+        assert!(library_path("demo/SKILL.md").is_file());
     }
 
     #[test]

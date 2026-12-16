@@ -262,6 +262,12 @@ const BUILT_IN_CHECKS: &[SecurityCheck] = &[
         can_block: true,
     },
     SecurityCheck {
+        code: "executable-binary",
+        title: "Executable binary",
+        description: "Looks for skill files that are not text and are marked executable, which cannot be read or scanned.",
+        can_block: true,
+    },
+    SecurityCheck {
         code: "embedded-secret",
         title: "Embedded secrets",
         description: "Looks for private keys, GitHub, AWS and Slack tokens, Slack webhooks and live or test API keys.",
@@ -407,6 +413,21 @@ pub fn scan_text_asset_result(kind: AssetKind, content: &str) -> AssetSecuritySc
         findings: report.findings,
         checks: security_check_codes(),
     }
+}
+
+/// Scan a skill file that is not UTF-8 text. Its content cannot be read,
+/// so an executable one is blocked: it could be run from a project without
+/// anyone being able to review it. Other binary files (images, archives)
+/// pass with no findings.
+pub fn scan_binary_file_report(executable: bool) -> AssetSecurityReport {
+    let mut report = AssetSecurityReport::default();
+    if executable {
+        report.error(
+            "executable-binary",
+            "file is not text and is marked executable, so it cannot be scanned",
+        );
+    }
+    report
 }
 
 pub fn validate_relative_asset_path(path: &str, label: &str) -> Result<(), String> {

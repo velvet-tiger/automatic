@@ -55,6 +55,8 @@ const MIN_VERSION_NO_LAZY_FETCH: GitVersion = GitVersion(2, 44);
 /// The first git with `git config --show-scope`, which [`REPO_CONFIG_ARGS`]
 /// uses.
 const MIN_VERSION_SHOW_SCOPE: GitVersion = GitVersion(2, 26);
+/// The object id of the empty tree in a SHA-1 repository.
+const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /// git refuses a `GIT_CONFIG_COUNT` above `INT_MAX`.
 const MAX_CONFIG_ENTRIES: usize = i32::MAX as usize;
 
@@ -940,6 +942,20 @@ fn remote_fetch_base(
         // would rewrite names read back from disk.
         .args(["-c", "core.ignorecase=false"])
         .args(["-c", "core.precomposeunicode=false"])
+        // Check files out byte for byte, so hashes match the blobs: no line
+        // ending conversion, and attributes (`eol`, `ident`,
+        // `working-tree-encoding`) read from the empty tree instead of the
+        // repository. `attr.tree` needs git 2.42; callers re-check the bytes
+        // for older git.
+        .args(["-c", "core.autocrlf=false"])
+        .args(["-c", "core.eol=lf"])
+        .args(["-c", &format!("attr.tree={EMPTY_TREE_SHA1}")])
+        // A missing or private repository answers 401. No prompt, askpass
+        // program or credential helper may run for it.
+        .args(["-c", "credential.helper="])
+        .env("GIT_ASKPASS", "")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env_remove("SSH_ASKPASS")
         .env("LC_ALL", "C")
         .env("GIT_ALLOW_PROTOCOL", protocol)
         .env("GIT_LFS_SKIP_SMUDGE", "1");
@@ -1316,6 +1332,15 @@ mod tests {
         assert!(blanked.iter().any(|(k, v)| *k == "filter.lfs.smudge" && v.is_empty()));
         assert!(blanked.iter().any(|(k, v)| *k == "filter.lfs.process" && v.is_empty()));
         assert!(blanked.iter().any(|(k, v)| *k == "filter.lfs.required" && *v == "false"));
+        assert_eq!(envs["GIT_ASKPASS"], "");
+        assert!(command
+            .get_envs()
+            .any(|(k, v)| k == "SSH_ASKPASS" && v.is_none()));
+        let args: Vec<String> =
+            command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        for setting in ["credential.helper=", "core.autocrlf=false", "core.eol=lf"] {
+            assert!(args.iter().any(|a| a == setting), "missing {setting}");
+        }
     }
 
     #[test]

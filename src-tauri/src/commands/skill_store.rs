@@ -19,6 +19,9 @@ pub async fn fetch_remote_skill_content(source: String, name: String) -> Result<
 /// every companion file) and record its remote origin with install
 /// metadata, so the UI can later check whether the upstream has moved on.
 ///
+/// `previewed` is the SKILL.md the user saw, when the UI showed a preview.
+/// The install is refused when the fetched SKILL.md differs from it.
+///
 /// Returns the security scan of every file. When `blocked` is set nothing
 /// was written; otherwise any findings are warnings to show the user.
 #[tauri::command]
@@ -26,9 +29,10 @@ pub async fn import_remote_skill(
     source: String,
     id: String,
     name: String,
+    previewed: Option<String>,
 ) -> Result<core::AssetSecurityScanResult, String> {
     ensure_not_being_deleted(&format!("skill:{name}"), &name)?;
-    let scan = core::import_remote_skill(&source, &id, &name).await?;
+    let scan = core::import_remote_skill(&source, &id, &name, previewed.as_deref()).await?;
     if !scan.blocked {
         queue_skill_sweep(&name);
     }

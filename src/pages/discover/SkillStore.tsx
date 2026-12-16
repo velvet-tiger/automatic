@@ -426,11 +426,13 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
     setPreviewNotice(null);
     try {
       // The engine fetches the whole skill folder and scans every file. A
-      // blocked result means nothing was written.
+      // blocked result means nothing was written. `previewed` makes the
+      // engine refuse a SKILL.md other than the one shown here.
       const scan = await invoke<AssetSecurityScanResult>("import_remote_skill", {
         source: selected.source,
         id: selected.id,
         name: selected.name,
+        previewed: rawContent,
       });
       if (scan.blocked) {
         setActionError(formatAssetScanResult(scan, "skill"));
@@ -466,6 +468,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
         source: selected.source,
         id: selected.id,
         name: selected.name,
+        previewed: rawContent,
       });
       if (scan.blocked) {
         setActionError(formatAssetScanResult(scan, "skill"));

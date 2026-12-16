@@ -7,8 +7,8 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::asset_security::{
-    enforce_text_asset, resolve_path_within_root, scan_text_asset_report, should_scan_text_file,
-    validate_relative_asset_path, AssetKind, AssetSecurityReport,
+    enforce_text_asset, resolve_path_within_root, scan_binary_file_report, scan_text_asset_report,
+    should_scan_text_file, validate_relative_asset_path, AssetKind, AssetSecurityReport,
 };
 use super::deletion_guards::{protection_of, LibraryAssetKind};
 use super::paths::{get_automatic_dir, is_valid_name};
@@ -3834,23 +3834,25 @@ fn refuse_symlink(path: &Path, what: &str, name: &str) -> Result<(), String> {
     }
 }
 
-/// Walk a skill directory and run the asset security scanner on every
-/// scannable text file. Rejects symlinks outright. Returns the first
+/// Walk a skill directory and run the asset security scanner on every file,
+/// see [`walk_skill_files`]. Rejects symlinks outright. Returns the first
 /// blocking finding as an `Err`.
 pub(crate) fn scan_skill_tree(root: &Path, skill_name: &str) -> Result<(), String> {
-    walk_skill_text_files(root, skill_name, &mut |rel, kind, content| {
-        enforce_text_asset(
-            kind,
-            &format!("skill '{}' file '{}'", skill_name, rel),
-            content,
-        )
+    walk_skill_files(root, skill_name, &mut |rel, report| {
+        if report.blocked() {
+            return Err(report.to_display_message(&format!(
+                "skill '{}' file '{}'",
+                skill_name, rel
+            )));
+        }
+        Ok(())
     })
 }
 
-/// Scan every scannable text file in a skill directory and gather all the
-/// findings in one report, so a caller can show warnings as well as blocks.
-/// A finding from a file other than the top-level `SKILL.md` names that file
-/// at the start of its message.
+/// Scan every file in a skill directory and gather all the findings in one
+/// report, so a caller can show warnings as well as blocks. A finding from
+/// a file other than the top-level `SKILL.md` names that file at the start
+/// of its message.
 ///
 /// Fails on a symlink or a file that cannot be read. A blocked file does not
 /// fail the call: check [`AssetSecurityReport::blocked`].
@@ -3859,8 +3861,7 @@ pub(crate) fn scan_skill_tree_report(
     skill_name: &str,
 ) -> Result<AssetSecurityReport, String> {
     let mut findings = Vec::new();
-    walk_skill_text_files(root, skill_name, &mut |rel, kind, content| {
-        let report = scan_text_asset_report(kind, content);
+    walk_skill_files(root, skill_name, &mut |rel, report| {
         findings.extend(report.findings.into_iter().map(|mut finding| {
             if rel != "SKILL.md" {
                 finding.message = format!("{}: {}", rel, finding.message);
@@ -3872,20 +3873,26 @@ pub(crate) fn scan_skill_tree_report(
     Ok(AssetSecurityReport { findings })
 }
 
-/// Call `visit` with the path relative to `root`, the scan kind and the
-/// content of every scannable text file under `root`. `SKILL.md` is scanned
-/// as [`AssetKind::Skill`], everything else as [`AssetKind::CompanionFile`].
-/// `.git` folders are skipped. A symlink anywhere fails the walk.
-fn walk_skill_text_files(
+/// Call `visit` with the path relative to `root` and the scan report of
+/// every file under `root`. `.git` folders are skipped. A symlink anywhere
+/// fails the walk.
+///
+/// A file is scanned as text when its name or extension is a known text
+/// type, or when its content is UTF-8 whatever its name, so an
+/// extensionless script or a `.php` file is scanned too. `SKILL.md` is
+/// scanned as [`AssetKind::Skill`], everything else as
+/// [`AssetKind::CompanionFile`]. A file that is not UTF-8 goes to
+/// [`scan_binary_file_report`], which blocks it when it is executable.
+fn walk_skill_files(
     root: &Path,
     skill_name: &str,
-    visit: &mut dyn FnMut(&str, AssetKind, &str) -> Result<(), String>,
+    visit: &mut dyn FnMut(&str, AssetSecurityReport) -> Result<(), String>,
 ) -> Result<(), String> {
     fn walk(
         root: &Path,
         dir: &Path,
         skill_name: &str,
-        visit: &mut dyn FnMut(&str, AssetKind, &str) -> Result<(), String>,
+        visit: &mut dyn FnMut(&str, AssetSecurityReport) -> Result<(), String>,
     ) -> Result<(), String> {
         for entry in fs::read_dir(dir)
             .map_err(|e| format!("Failed to read skill directory {}: {}", dir.display(), e))?
@@ -3916,29 +3923,55 @@ fn walk_skill_text_files(
                 continue;
             }
 
-            if !should_scan_text_file(&path) {
-                continue;
-            }
-
             let rel = path
                 .strip_prefix(root)
                 .unwrap_or(&path)
                 .to_string_lossy()
                 .to_string();
-            let content = fs::read_to_string(&path)
-                .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
-
-            let kind = if path.file_name().and_then(|n| n.to_str()) == Some("SKILL.md") {
-                AssetKind::Skill
-            } else {
-                AssetKind::CompanionFile
+            let bytes =
+                fs::read(&path).map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
+            let report = match String::from_utf8(bytes) {
+                Ok(content) => {
+                    let kind = if path.file_name().and_then(|n| n.to_str()) == Some("SKILL.md") {
+                        AssetKind::Skill
+                    } else {
+                        AssetKind::CompanionFile
+                    };
+                    scan_text_asset_report(kind, &content)
+                }
+                Err(_) if should_scan_text_file(&path) => {
+                    // A known text type that is not UTF-8 is refused, as
+                    // reading it as text always has been.
+                    return Err(format!(
+                        "Failed to read {}: stream did not contain valid UTF-8",
+                        path.display()
+                    ));
+                }
+                Err(_) => scan_binary_file_report(is_executable(&entry)?),
             };
-            visit(&rel, kind, &content)?;
+            visit(&rel, report)?;
         }
         Ok(())
     }
 
     walk(root, root, skill_name, visit)
+}
+
+/// Whether a file has any execute permission bit. Windows has none.
+fn is_executable(entry: &fs::DirEntry) -> Result<bool, String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = entry
+            .metadata()
+            .map_err(|e| format!("Failed to inspect {}: {}", entry.path().display(), e))?;
+        Ok(meta.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = entry;
+        Ok(false)
+    }
 }
 
 /// Install a rule: read .md file, wrap in JSON, write to rules dir. See
