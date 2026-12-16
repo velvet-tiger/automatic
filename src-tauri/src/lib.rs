@@ -41,6 +41,7 @@ pub mod path_env;
 pub mod plugins;
 pub mod proxy;
 pub mod spawn_safe;
+pub mod speech;
 // Re-export the build plugin's features module under its previous top-level
 // path so that mcp.rs and other crates can continue to use `crate::features::`.
 pub use plugins::build::features;
@@ -614,6 +615,9 @@ pub fn run() {
             orchestrator_ignore_projects,
             orchestrator_set_focused_session,
             agent_session_notification_permission,
+            speech_available,
+            speech_start,
+            speech_stop,
             agent_session_open_notification_settings,
             terminal_open,
             terminal_write,
