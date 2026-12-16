@@ -3931,6 +3931,14 @@ fn walk_skill_files(
             let bytes =
                 fs::read(&path).map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
             let report = match String::from_utf8(bytes) {
+                Ok(content) if content.contains('\0') && must_be_text(&path, content.as_bytes()) => {
+                    // A text type or script with a NUL byte cannot be
+                    // scanned as text, so it is refused like invalid UTF-8.
+                    return Err(format!(
+                        "Failed to read {}: a text or script file holds a NUL byte",
+                        path.display()
+                    ));
+                }
                 Ok(content) => {
                     let kind = if path.file_name().and_then(|n| n.to_str()) == Some("SKILL.md") {
                         AssetKind::Skill
