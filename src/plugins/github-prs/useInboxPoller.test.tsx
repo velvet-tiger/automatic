@@ -1,0 +1,116 @@
+import { invokeMock, mockInvoke, resetInvokeMock } from "../../test/tauriMock";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, render } from "@testing-library/react";
+import { loadPullRequestRefreshRates, resetPullRequestRefreshRatesForTests } from "../../lib/pullRequestRefreshSetting";
+import { inbox, SIGNED_IN, summary } from "./fixtures";
+import { INBOX_STORAGE_KEY, resetInboxStoreForTests, usePullRequestsViewOpen } from "./inboxStore";
+import { InboxPoller, refreshDue } from "./useInboxPoller";
+
+const MINUTE = 60 * 1000;
+const inboxCalls = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "github_inbox").length;
+
+function OpenView() {
+  usePullRequestsViewOpen();
+  return null;
+}
+
+/** Store a list that loaded `minutesAgo` ago for the signed-in account. */
+function storeInbox(minutesAgo: number) {
+  localStorage.setItem(
+    INBOX_STORAGE_KEY,
+    JSON.stringify({
+      version: 1,
+      login: SIGNED_IN.login,
+      refreshedAt: Date.now() - minutesAgo * MINUTE,
+      inbox: inbox(summary(1, "Stored change")),
+    }),
+  );
+  resetInboxStoreForTests();
+}
+
+/** Read `settings` as the refresh rates, as at start-up. */
+async function readRates(settings: Record<string, unknown>, status = SIGNED_IN) {
+  mockInvoke({ read_settings: settings, github_status: status, github_inbox: inbox(summary(2, "Fresh change")) });
+  await loadPullRequestRefreshRates();
+}
+
+async function advance(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+  resetInvokeMock();
+  localStorage.clear();
+  resetInboxStoreForTests();
+  resetPullRequestRefreshRatesForTests();
+});
+afterEach(() => vi.useRealTimers());
+
+describe("refreshDue", () => {
+  it("never refreshes with no rate, and always refreshes a list that never loaded", () => {
+    expect(refreshDue(null, 0, 10 * MINUTE)).toBe(false);
+    expect(refreshDue(5, null, 0)).toBe(true);
+    expect(refreshDue(5, 0, 5 * MINUTE - 1)).toBe(false);
+    expect(refreshDue(5, 0, 5 * MINUTE)).toBe(true);
+  });
+});
+
+describe("InboxPoller", () => {
+  it("uses the closed rate while no page is open", async () => {
+    await readRates({});
+    storeInbox(0);
+    render(<InboxPoller />);
+    await advance(29 * MINUTE);
+    expect(inboxCalls()).toBe(0);
+    await advance(1 * MINUTE);
+    expect(inboxCalls()).toBe(1);
+  });
+
+  it("uses the open rate while a page is open, and checks as soon as the first opens", async () => {
+    await readRates({ pull_requests_refresh_open_minutes: 5 });
+    storeInbox(6);
+    render(<InboxPoller />);
+    // Six minutes old is not due under the 30 minute closed rate.
+    expect(inboxCalls()).toBe(0);
+    render(<OpenView />);
+    await advance(0);
+    expect(inboxCalls()).toBe(1);
+
+    await advance(4 * MINUTE);
+    expect(inboxCalls()).toBe(1);
+    await advance(1 * MINUTE);
+    expect(inboxCalls()).toBe(2);
+  });
+
+  it("never refreshes with No refresh", async () => {
+    await readRates({ pull_requests_refresh_open_minutes: null, pull_requests_refresh_closed_minutes: null });
+    storeInbox(120);
+    render(<InboxPoller />);
+    render(<OpenView />);
+    await advance(120 * MINUTE);
+    expect(inboxCalls()).toBe(0);
+  });
+
+  it("does not refresh while GitHub is not signed in", async () => {
+    await readRates({ pull_requests_refresh_closed_minutes: 5 }, { ...SIGNED_IN, login: null });
+    storeInbox(10);
+    render(<InboxPoller />);
+    await advance(5 * MINUTE);
+    expect(invokeMock.mock.calls.some(([cmd]) => cmd === "github_status")).toBe(true);
+    expect(inboxCalls()).toBe(0);
+  });
+
+  it("applies a new rate at the next check", async () => {
+    await readRates({ pull_requests_refresh_closed_minutes: 60 });
+    storeInbox(0);
+    render(<InboxPoller />);
+    await advance(20 * MINUTE);
+    expect(inboxCalls()).toBe(0);
+    await readRates({ pull_requests_refresh_closed_minutes: 15 });
+    await advance(1 * MINUTE);
+    expect(inboxCalls()).toBe(1);
+  });
+});

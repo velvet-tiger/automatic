@@ -55,6 +55,9 @@ vi.mock("./pages/workspace/AllSessions", () => ({
     </div>
   ),
 }));
+vi.mock("./plugins/github-prs/useInboxPoller", () => ({
+  InboxPoller: () => <div data-testid="inbox-poller" />,
+}));
 vi.mock("./pages/workspace/AllPullRequests", () => ({
   default: ({
     scope,
@@ -273,15 +276,18 @@ describe("App Workspace navigation", () => {
     expect(screen.queryByTestId("all-sessions")).toBeNull();
   });
 
-  it("passes no Pull Requests callbacks while the GitHub plugin is off, and passes them while it is on", async () => {
+  it("passes no Pull Requests callbacks and runs no inbox refresh while the GitHub plugin is off, and does both while it is on", async () => {
     await mountApp(true, false);
     expect(projects()).toHaveAttribute("data-scope-pulls", "false");
+    expect(screen.queryByTestId("inbox-poller")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "show all" }));
     expect(await screen.findByTestId("all-sessions")).toHaveAttribute("data-pulls", "false");
 
     mockInvoke(appRoutes(true, true));
     await act(() => refreshPlugins());
     expect(screen.getByTestId("all-sessions")).toHaveAttribute("data-pulls", "true");
+    // The background refresh of the inbox runs only while the plugin is on.
+    expect(screen.getByTestId("inbox-poller")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "sessions to pulls" }));
     const pulls = await screen.findByTestId("all-pulls");
     expect(pulls).toHaveAttribute("data-keys", "all");

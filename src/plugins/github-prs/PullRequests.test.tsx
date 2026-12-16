@@ -6,6 +6,7 @@ import { AgentSessionsProvider } from "../../pages/utilities/agent-sessions/Agen
 import PullRequests from "./PullRequests";
 import { startsOpen } from "./PullDetailPane";
 import { deferred, detail, inbox, SIGNED_IN, summary, TAG } from "./fixtures";
+import { INBOX_STORAGE_KEY, resetInboxStoreForTests } from "./inboxStore";
 import type { PullScope } from "./logic";
 import type { Inbox, MergeOutcome } from "./types";
 
@@ -23,41 +24,79 @@ function renderPage(scope?: PullScope) {
 
 const inboxCalls = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "github_inbox").length;
 
-beforeEach(() => resetInvokeMock());
+beforeEach(() => {
+  resetInvokeMock();
+  localStorage.clear();
+  resetInboxStoreForTests();
+});
 afterEach(() => vi.useRealTimers());
 
-describe("inbox refresh", () => {
-  it("shows only the newest refresh when an older one answers last", async () => {
-    const answers = [deferred<Inbox>(), deferred<Inbox>()];
-    let call = 0;
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
-    mockInvoke({ github_status: SIGNED_IN, github_inbox: () => answers[call++]!.promise });
+/** Store `list` as the last inbox that loaded for the signed-in account, `minutesAgo` ago. */
+function storeInbox(list: Inbox, minutesAgo: number, login = SIGNED_IN.login) {
+  localStorage.setItem(
+    INBOX_STORAGE_KEY,
+    JSON.stringify({ version: 1, login, refreshedAt: Date.now() - minutesAgo * 60 * 1000, inbox: list }),
+  );
+  resetInboxStoreForTests();
+}
+
+describe("inbox loading", () => {
+  it("shows the stored list on open without asking GitHub", async () => {
+    storeInbox(inbox(summary(1, "Stored change")), 4);
+    mockInvoke({ github_status: SIGNED_IN, github_inbox: inbox(summary(2, "Fresh change")) });
     renderPage();
-    await waitFor(() => expect(inboxCalls()).toBe(1));
-    // The timed refresh starts while the first is still waiting.
-    await act(async () => vi.advanceTimersByTime(5 * 60 * 1000));
-    await waitFor(() => expect(inboxCalls()).toBe(2));
-
-    await act(async () => answers[1]!.resolve(inbox(summary(2, "Newer list"))));
-    await act(async () => answers[0]!.resolve(inbox(summary(1, "Older list"))));
-
-    expect(screen.getByText("Newer list")).toBeInTheDocument();
-    expect(screen.queryByText("Older list")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Refresh" })).not.toBeDisabled();
+    expect(await screen.findByText("Stored change")).toBeInTheDocument();
+    expect(screen.getByText("Updated 4m ago")).toBeInTheDocument();
+    expect(inboxCalls()).toBe(0);
   });
 
-  it("refreshes every five minutes, and on return only when that old", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
-    mockInvoke({ github_status: SIGNED_IN, github_inbox: inbox() });
+  it("loads the list on open when none is stored", async () => {
+    mockInvoke({ github_status: SIGNED_IN, github_inbox: inbox(summary(1, "Fresh change")) });
     renderPage();
-    await waitFor(() => expect(inboxCalls()).toBe(1));
-
-    // Coming back soon after a refresh does not refresh again.
-    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    expect(await screen.findByText("Fresh change")).toBeInTheDocument();
     expect(inboxCalls()).toBe(1);
+    expect(screen.getByText("Updated just now")).toBeInTheDocument();
+  });
 
-    await act(async () => vi.advanceTimersByTime(5 * 60 * 1000));
-    await waitFor(() => expect(inboxCalls()).toBe(2));
+  it("loads the list on open when the stored one belongs to another account", async () => {
+    storeInbox(inbox(summary(1, "Other account change")), 1, "someone-else");
+    mockInvoke({ github_status: SIGNED_IN, github_inbox: inbox(summary(2, "Own change")) });
+    renderPage();
+    expect(await screen.findByText("Own change")).toBeInTheDocument();
+    expect(screen.queryByText("Other account change")).not.toBeInTheDocument();
+    expect(inboxCalls()).toBe(1);
+  });
+
+  it("refreshes when asked, and keeps the list when the refresh fails", async () => {
+    storeInbox(inbox(summary(1, "Stored change")), 10);
+    mockInvoke({ github_status: SIGNED_IN, github_inbox: () => Promise.reject("GitHub is down") });
+    renderPage();
+    await screen.findByText("Stored change");
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("GitHub is down")).toBeInTheDocument();
+    expect(screen.getByText("Stored change")).toBeInTheDocument();
+    expect(inboxCalls()).toBe(1);
+  });
+
+  it("does not ask again on its own while a failed first load leaves no list", async () => {
+    mockInvoke({ github_status: SIGNED_IN, github_inbox: () => Promise.reject("GitHub is down") });
+    renderPage();
+    expect(await screen.findByText("GitHub is down")).toBeInTheDocument();
+    await act(async () => {});
+    expect(inboxCalls()).toBe(1);
+  });
+
+  it("forgets the stored list when the user disconnects", async () => {
+    storeInbox(inbox(summary(1, "Stored change")), 1);
+    mockInvoke({
+      github_status: { ...SIGNED_IN, source: "token" },
+      github_clear_token: { source: "none", login: null, ghInstalled: true, problem: null },
+    });
+    renderPage();
+    await screen.findByText("Stored change");
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    await screen.findByText("Or use a personal access token");
+    expect(localStorage.getItem(INBOX_STORAGE_KEY)).toBeNull();
   });
 });
 

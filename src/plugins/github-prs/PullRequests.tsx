@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertCircle, CheckCircle2, Circle, FolderGit2, GitPullRequest, Loader2, RefreshCw, XCircle } from "lucide-react";
 import { FooterSelect } from "../../components/FooterSelect";
 import { useAgentSessionsEnabled } from "../../lib/agentSessionsSetting";
@@ -14,21 +14,20 @@ import {
   type InboxFilter,
   type PullScope,
 } from "./logic";
+import { clearInbox, refreshInbox, useInboxState, usePullRequestsViewOpen } from "./inboxStore";
 import PullDetailPane from "./PullDetailPane";
 import {
   clearToken,
   getStatus,
-  loadInbox,
   saveToken,
   type ChecksState,
   type GitHubStatus,
-  type Inbox,
   type PullSummary,
   type ReviewDecision,
 } from "./types";
 
-/** How often the inbox refreshes while the page is shown. */
-const REFRESH_MS = 5 * 60 * 1000;
+/** How often the "Updated" label redraws. */
+const AGE_TICK_MS = 60 * 1000;
 
 const DECISION_LABEL: Record<ReviewDecision, string | null> = {
   APPROVED: "Approved",
@@ -47,6 +46,10 @@ const DECISION_LABEL: Record<ReviewDecision, string | null> = {
  * A change of scope closes the open pull request. `scopeNotice` shows in
  * place of the list while the scope's projects are unread, or could not be
  * read.
+ *
+ * The list comes from the shared inbox store. Opening the page shows the
+ * last stored list and loads one only when none is stored. The background
+ * refresh keeps it fresh, at the rate set in Settings > Workspace.
  */
 export default function PullRequests({
   onOpenSession,
@@ -59,9 +62,7 @@ export default function PullRequests({
 }) {
   const [status, setStatus] = useState<GitHubStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
-  const [inbox, setInbox] = useState<Inbox | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const stored = useInboxState();
   const [filter, setFilter] = useState<InboxFilter>({ reasons: [], project: ALL_PROJECTS });
   const [selected, setSelected] = useState<{ repo: string; number: number } | null>(null);
   const agentsEnabled = useAgentSessionsEnabled() === true;
@@ -75,27 +76,17 @@ export default function PullRequests({
     setSelected(null);
   }
 
-  const signedIn = status !== null && status.login !== null;
+  const login = status?.login ?? null;
+  const signedIn = login !== null;
+  // A list stored for another account is not shown.
+  const inbox = signedIn && stored.login === login ? stored.inbox : null;
+  const { loading, error } = stored;
 
-  /** The id of the newest refresh. Only its result is shown. */
-  const latestRefresh = useRef(0);
-  /** When the last refresh started, in ms. */
-  const lastRefreshAt = useRef(0);
+  usePullRequestsViewOpen();
 
-  const refresh = useCallback(async () => {
-    const id = ++latestRefresh.current;
-    lastRefreshAt.current = Date.now();
-    setLoading(true);
-    setError(null);
-    try {
-      const next = await loadInbox();
-      if (id === latestRefresh.current) setInbox(next);
-    } catch (e: unknown) {
-      if (id === latestRefresh.current) setError(String(e));
-    } finally {
-      if (id === latestRefresh.current) setLoading(false);
-    }
-  }, []);
+  const refresh = useCallback(() => {
+    if (login !== null) void refreshInbox(login);
+  }, [login]);
 
   const readStatus = useCallback(async () => {
     try {
@@ -110,23 +101,12 @@ export default function PullRequests({
     void readStatus();
   }, [readStatus]);
 
-  // Refresh on open, then every five minutes while the page is visible,
-  // and on return to the window when the last refresh is that old.
+  // Load the list only when none is stored for this account. Otherwise
+  // the stored one shows, and the background refresh keeps it fresh.
+  const haveInbox = inbox !== null;
   useEffect(() => {
-    if (!signedIn) return;
-    void refresh();
-    const timer = setInterval(() => {
-      if (document.visibilityState === "visible") void refresh();
-    }, REFRESH_MS);
-    const onVisible = () => {
-      if (document.visibilityState === "visible" && Date.now() - lastRefreshAt.current >= REFRESH_MS) void refresh();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [signedIn, refresh]);
+    if (signedIn && !haveInbox) refresh();
+  }, [signedIn, haveInbox, refresh]);
 
   const projectOptions = useMemo(
     () => [
@@ -171,8 +151,9 @@ export default function PullRequests({
           <div className="flex items-center gap-2">
             <GitPullRequest size={15} className="text-text-muted" />
             <h1 className="text-[14px] font-semibold text-text-base flex-1">Pull Requests</h1>
+            <UpdatedAge refreshedAt={inbox !== null ? stored.refreshedAt : null} />
             <button
-              onClick={() => void refresh()}
+              onClick={refresh}
               disabled={loading}
               aria-label="Refresh"
               title="Refresh"
@@ -181,7 +162,14 @@ export default function PullRequests({
               <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
             </button>
           </div>
-          <Account status={status} onChanged={setStatus} />
+          <Account
+            status={status}
+            onChanged={(next) => {
+              // The stored list belongs to the account that just left.
+              if (next.login === null) clearInbox();
+              setStatus(next);
+            }}
+          />
           <div className="flex flex-wrap gap-1.5">
             {REASONS.map((r) => {
               const on = filter.reasons.includes(r.value);
@@ -264,7 +252,7 @@ export default function PullRequests({
           repo={selected.repo}
           number={selected.number}
           agentsEnabled={agentsEnabled}
-          onChanged={() => void refresh()}
+          onChanged={refresh}
           onOpenSession={onOpenSession}
           scope={scope}
         />
@@ -274,6 +262,27 @@ export default function PullRequests({
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * When the shown list loaded, such as "Updated 4m ago". Redraws each
+ * minute. Shows nothing before a list has loaded.
+ */
+function UpdatedAge({ refreshedAt }: { refreshedAt: number | null }) {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    if (refreshedAt === null) return;
+    const timer = setInterval(() => setNow(new Date()), AGE_TICK_MS);
+    return () => clearInterval(timer);
+  }, [refreshedAt]);
+  if (refreshedAt === null) return null;
+  const when = new Date(refreshedAt);
+  const age = shortAge(when.toISOString(), now);
+  return (
+    <span className="text-[11px] text-text-muted" title={`Updated ${when.toLocaleString()}`}>
+      {age === "0m" ? "Updated just now" : `Updated ${age} ago`}
+    </span>
   );
 }
 
