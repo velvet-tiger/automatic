@@ -1574,6 +1574,35 @@ mod tests {
         });
     }
 
+    /// A library upgrade forces the install, which refreshes bundled rules
+    /// and leaves user and plugin rules alone.
+    #[test]
+    fn forced_install_refreshes_bundled_rules_and_keeps_other_rules() {
+        with_temp_home(|_home| {
+            install_default_rules_inner(false).expect("install");
+            let rules_dir = get_rules_dir().expect("rules dir");
+            write_rule(&rules_dir, "automatic-general", "Automatic: General", "Stale.\n");
+            save_rule("my-rule", "My Rule", "Mine.\n").expect("user rule");
+            save_plugin_rule("build-features", "Build", "Plugin.\n", "build").expect("plugin rule");
+
+            install_default_rules_inner(false).expect("unforced");
+            assert_eq!(
+                read_rule_from_dir(&rules_dir, "automatic-general").content,
+                "Stale.\n",
+                "an unforced install keeps existing files"
+            );
+
+            install_default_rules_inner(true).expect("forced");
+            let general = read_rule_from_dir(&rules_dir, "automatic-general");
+            assert_ne!(general.content, "Stale.\n", "a forced install refreshes it");
+            assert!(general.plugin_id.is_none());
+            assert_eq!(read_rule_from_dir(&rules_dir, "my-rule").content, "Mine.\n");
+            let plugin = read_rule_from_dir(&rules_dir, "build-features");
+            assert_eq!(plugin.content, "Plugin.\n");
+            assert_eq!(plugin.plugin_id.as_deref(), Some("build"));
+        });
+    }
+
     #[test]
     fn migrate_remove_is_idempotent_when_file_already_gone() {
         with_temp_home(|_home| {

@@ -207,13 +207,17 @@ pub fn run_startup_housekeeping() {
         }
     }
 
-    if let Err(e) = core::install_default_instructions() {
+    // Instructions, rules and sub-agents follow skills: a library upgrade
+    // overwrites the bundled copies, so new content reaches existing
+    // installs. Only bundled names are written. User assets and plugin
+    // rules have other names.
+    if let Err(e) = core::install_default_instructions_inner(force_reinstall) {
         eprintln!("[automatic] instruction install error: {}", e);
     }
-    if let Err(e) = core::install_default_rules() {
+    if let Err(e) = core::install_default_rules_inner(force_reinstall) {
         eprintln!("[automatic] rule install error: {}", e);
     }
-    if let Err(e) = core::install_default_subagents() {
+    if let Err(e) = core::install_default_subagents_inner(force_reinstall) {
         eprintln!("[automatic] sub-agent install error: {}", e);
     }
     if let Err(e) = core::seed_default_profile() {

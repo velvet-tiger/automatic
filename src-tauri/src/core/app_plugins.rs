@@ -911,6 +911,23 @@ mod tests {
     use std::path::Path;
     use tempfile::TempDir;
 
+    /// A startup after a library upgrade force-writes every bundled rule
+    /// (`install_default_rules_inner(true)`). A plugin rule with a bundled
+    /// name would be overwritten and lose its `plugin_id`.
+    #[test]
+    fn no_plugin_rule_uses_a_bundled_rule_name() {
+        for manifest in bundled_plugins() {
+            for decl in &manifest.rules {
+                assert!(
+                    !super::super::rules::is_bundled_rule(&decl.machine_name),
+                    "plugin '{}' rule '{}' shares a bundled rule name",
+                    manifest.id,
+                    decl.machine_name
+                );
+            }
+        }
+    }
+
     fn with_temp_home(test: impl FnOnce(&Path)) {
         let tmp = TempDir::new().expect("tempdir");
         with_test_home(tmp.path().to_path_buf(), || test(tmp.path()));
