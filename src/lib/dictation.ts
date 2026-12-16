@@ -52,6 +52,11 @@ export function mergeDictation(typed: string, spoken: string): string {
 
 // One answer per app run: the platform does not change.
 let availability: Promise<boolean> | null = null;
+
+/** Forgets the cached availability answer, so a test can give another. */
+export function resetDictationAvailabilityForTests(): void {
+  availability = null;
+}
 function cachedAvailability(): Promise<boolean> {
   availability ??= dictationAvailable().catch((e: unknown) => {
     console.warn("[dictation] could not check whether dictation is available", e);
@@ -101,8 +106,10 @@ export function useDictation({
   const active = useRef<number | null>(null);
   // The text typed before the dictation started.
   const typed = useRef("");
-  // The last text this hook wrote, to tell its own changes from the user's.
-  const written = useRef("");
+  // Every text this dictation wrote. A render can show an older one than the
+  // last, since updates can arrive faster than React renders, so any of them
+  // counts as the hook's own and only other text is the user's.
+  const written = useRef(new Set<string>());
   const change = useRef(onChange);
   change.current = onChange;
 
@@ -129,15 +136,24 @@ export function useDictation({
     const id = ++lastId;
     active.current = id;
     typed.current = value;
-    written.current = value;
+    written.current = new Set([value]);
     setNotice(null);
     setListening(true);
-    startDictation(id).catch((e: unknown) => {
-      if (active.current !== id) return;
-      active.current = null;
-      setListening(false);
-      setNotice(typeof e === "string" ? e : "Dictation could not start.");
-    });
+    startDictation(id).then(
+      () => {
+        // A stop that reached the backend before this start did found
+        // nothing to stop, so the microphone is on with no one tracking it.
+        if (active.current !== id) {
+          stopDictation(id).catch((e: unknown) => console.warn("[dictation] could not stop dictation", e));
+        }
+      },
+      (e: unknown) => {
+        if (active.current !== id) return;
+        active.current = null;
+        setListening(false);
+        setNotice(typeof e === "string" ? e : "Dictation could not start.");
+      },
+    );
   }, [value]);
 
   const toggle = useCallback(() => {
@@ -152,7 +168,7 @@ export function useDictation({
       switch (payload.kind) {
         case "text": {
           const next = mergeDictation(typed.current, payload.text);
-          written.current = next;
+          written.current.add(next);
           change.current(next);
           break;
         }
@@ -173,7 +189,7 @@ export function useDictation({
   // Text changed by anything but dictation stops it, so dictation never
   // overwrites the user's edits or refills a box a send just cleared.
   useEffect(() => {
-    if (active.current !== null && value !== written.current) stop();
+    if (active.current !== null && !written.current.has(value)) stop();
   }, [value, stop]);
 
   useEffect(() => {

@@ -14,6 +14,7 @@
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -127,6 +128,79 @@ pub fn recognition_error_message(domain: &str, code: isize, description: &str) -
         )
     } else {
         format!("Dictation stopped: {}", description)
+    }
+}
+
+/// A recognizer error, as plain values.
+#[derive(Debug, Clone, Copy)]
+pub struct RecognizerError<'a> {
+    pub domain: &'a str,
+    pub code: isize,
+    pub description: &'a str,
+}
+
+/// What one recognizer callback means: the events to send, in order, and
+/// whether the dictation ends. A final result or an error ends it.
+pub fn callback_outcome(
+    id: u64,
+    heard: Option<(String, bool)>,
+    error: Option<RecognizerError<'_>>,
+) -> (Vec<DictationEvent>, bool) {
+    let mut events = Vec::new();
+    if let Some((text, is_final)) = heard {
+        events.push(DictationEvent::Text { id, text, is_final });
+        if is_final {
+            return (events, true);
+        }
+    }
+    let Some(error) = error else {
+        return (events, false);
+    };
+    events.push(DictationEvent::Error {
+        id,
+        message: recognition_error_message(error.domain, error.code, error.description),
+    });
+    (events, true)
+}
+
+/// How a wait for a permission answer ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Wait<T> {
+    Answered(T),
+    /// A stop arrived first.
+    Stopped,
+    /// No answer came within the limit, or the answer can no longer come.
+    TimedOut,
+}
+
+/// Whether a stop has been asked for. A closed stop channel also means stop.
+pub fn stop_requested(stops: &mpsc::Receiver<()>) -> bool {
+    !matches!(stops.try_recv(), Err(mpsc::TryRecvError::Empty))
+}
+
+/// Waits up to `limit` for an answer on `answers`, checking for a stop on
+/// `stops` every `poll`, so a stop during a permission prompt is not held
+/// up until the user answers.
+pub fn wait_for_answer<T>(
+    answers: &mpsc::Receiver<T>,
+    stops: &mpsc::Receiver<()>,
+    limit: Duration,
+    poll: Duration,
+) -> Wait<T> {
+    let deadline = Instant::now() + limit;
+    loop {
+        if stop_requested(stops) {
+            return Wait::Stopped;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Wait::TimedOut;
+        }
+        match answers.recv_timeout(poll.min(deadline - now)) {
+            Ok(answer) => return Wait::Answered(answer),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Wait::TimedOut,
+        }
     }
 }
 
@@ -259,7 +333,10 @@ pub fn start(id: u64, emit: Emit) -> Result<(), String> {
                     macos::run(id, &emit, signal, signals, answer);
                     DICTATIONS.ended(id);
                 })
-                .map_err(|e| format!("Dictation could not start: {}", e))?;
+                .map_err(|e| {
+                    eprintln!("[automatic] could not start the dictation thread: {}", e);
+                    "Dictation could not start.".to_string()
+                })?;
             Ok((worker, ready))
         })
     }
@@ -278,6 +355,18 @@ pub fn stop(id: Option<u64>) {
 }
 
 const UNAVAILABLE: &str = "Dictation is not available in this build of Automatic.";
+
+/// What a start reports when a stop arrived before the microphone turned on.
+/// The caller has already forgotten the dictation, so no one shows it.
+const STOPPED_BEFORE_START: &str = "Dictation was stopped before it started.";
+
+/// Longest one dictation runs. On-device recognition has no time limit of
+/// its own, so this keeps a dictation nobody stops from recording forever.
+const MAX_DICTATION: Duration = Duration::from_secs(5 * 60);
+
+/// What the user sees when a dictation reaches [`MAX_DICTATION`].
+const TIME_LIMIT_REACHED: &str =
+    "Dictation stopped after 5 minutes. Click the microphone to keep going.";
 
 #[cfg(target_os = "macos")]
 mod macos {
@@ -300,12 +389,15 @@ mod macos {
     };
 
     use super::{
-        access_problem, microphone_access, recognition_error_message, speech_access, Access,
-        DictationEvent, Emit, Permission,
+        access_problem, callback_outcome, microphone_access, speech_access, stop_requested,
+        wait_for_answer, Access, DictationEvent, Emit, Permission, RecognizerError, Wait,
+        MAX_DICTATION, STOPPED_BEFORE_START, TIME_LIMIT_REACHED,
     };
 
     /// Longest wait for the user to answer a permission prompt.
     const PROMPT_WAIT: Duration = Duration::from_secs(300);
+    /// How often a permission wait checks for a stop.
+    const STOP_POLL: Duration = Duration::from_millis(100);
     /// Audio frames per tap callback. About 20 ms at 48 kHz.
     const TAP_FRAMES: u32 = 1024;
     /// The input node's only bus.
@@ -333,7 +425,7 @@ mod macos {
         ready: mpsc::SyncSender<Result<(), String>>,
     ) {
         let closed = Arc::new(AtomicBool::new(false));
-        let session = match Session::open(id, emit.clone(), signal, closed.clone()) {
+        let session = match Session::open(id, emit.clone(), signal, &signals, closed.clone()) {
             Ok(session) => session,
             Err(problem) => {
                 let _ = ready.send(Err(problem));
@@ -343,8 +435,17 @@ mod macos {
         let _ = ready.send(Ok(()));
         // Either `stop` or the recognizer sends this. A closed channel also
         // means stop.
-        let _ = signals.recv();
+        let timed_out = matches!(
+            signals.recv_timeout(MAX_DICTATION),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
         session.close();
+        if timed_out {
+            emit(DictationEvent::Error {
+                id,
+                message: TIME_LIMIT_REACHED.into(),
+            });
+        }
         emit(DictationEvent::Ended { id });
     }
 
@@ -368,10 +469,11 @@ mod macos {
             id: u64,
             emit: Emit,
             signal: mpsc::Sender<()>,
+            signals: &mpsc::Receiver<()>,
             closed: Arc<AtomicBool>,
         ) -> Result<Self, String> {
-            ensure_speech_access()?;
-            ensure_microphone_access()?;
+            ensure_speech_access(signals)?;
+            ensure_microphone_access(signals)?;
 
             let (recognizer, queue, request) = recognizer_and_request()?;
             let engine = unsafe { AVAudioEngine::new() };
@@ -408,7 +510,13 @@ mod macos {
                 _queue: queue,
                 closed,
             };
-            match session.start_audio() {
+            // A stop that arrived during setup wins before the microphone turns on.
+            let started = if stop_requested(signals) {
+                Err(STOPPED_BEFORE_START.to_string())
+            } else {
+                session.start_audio()
+            };
+            match started {
                 Ok(()) => Ok(session),
                 Err(problem) => {
                     session.close();
@@ -495,7 +603,10 @@ mod macos {
             return Err("Speech recognition is not available right now. Check that Siri and Dictation are turned on, and that this Mac is online.".into());
         }
         // Without its own queue the recognizer calls back on the main thread.
+        // One callback at a time, in order, so a late partial result cannot
+        // land after the final one.
         let queue = NSOperationQueue::new();
+        queue.setMaxConcurrentOperationCount(1);
         unsafe { recognizer.setQueue(&queue) };
 
         let request = unsafe { SFSpeechAudioBufferRecognitionRequest::new() };
@@ -509,18 +620,22 @@ mod macos {
         Ok((recognizer, queue, request))
     }
 
-    /// Runs `call`, turning an Objective-C exception it raises into an
-    /// error that starts with `what`. Without this, the exception would
+    /// Runs `call`, turning an Objective-C exception it raises into the
+    /// plain error `what`. The exception's own text goes to the log, since
+    /// it is written for developers. Without this, the exception would
     /// abort the app.
     fn guarded<R>(what: &str, call: impl FnOnce() -> R) -> Result<R, String> {
-        objc2::exception::catch(AssertUnwindSafe(call)).map_err(|exception| match exception {
-            Some(exception) => format!("{}: {}", what, exception),
-            None => format!("{}.", what),
+        objc2::exception::catch(AssertUnwindSafe(call)).map_err(|exception| {
+            match exception {
+                Some(exception) => eprintln!("[automatic] dictation: {}: {:?}", what, exception),
+                None => eprintln!("[automatic] dictation: {}: an unknown exception", what),
+            }
+            format!("{}.", what)
         })
     }
 
     /// Reports one recognizer callback, and signals the end on a final
-    /// result or an error.
+    /// result or an error. See [`callback_outcome`].
     fn on_result(
         id: u64,
         emit: &Emit,
@@ -528,33 +643,41 @@ mod macos {
         result: Option<&SFSpeechRecognitionResult>,
         error: Option<&NSError>,
     ) {
-        if let Some(result) = result {
-            // SAFETY: property reads on a result valid for this call.
-            let (text, is_final) = unsafe {
-                (
-                    result.bestTranscription().formattedString().to_string(),
-                    result.isFinal(),
-                )
-            };
-            emit(DictationEvent::Text { id, text, is_final });
-            if is_final {
-                let _ = signal.send(());
-                return;
-            }
-        }
-        if let Some(error) = error {
-            let message = recognition_error_message(
-                &error.domain().to_string(),
+        // SAFETY: property reads on a result valid for this call.
+        let heard = result.map(|result| unsafe {
+            (
+                result.bestTranscription().formattedString().to_string(),
+                result.isFinal(),
+            )
+        });
+        let error = error.map(|error| {
+            (
+                error.domain().to_string(),
                 error.code(),
-                &error.localizedDescription().to_string(),
-            );
-            emit(DictationEvent::Error { id, message });
+                error.localizedDescription().to_string(),
+            )
+        });
+        let (events, ends) = callback_outcome(
+            id,
+            heard,
+            error
+                .as_ref()
+                .map(|(domain, code, description)| RecognizerError {
+                    domain,
+                    code: *code,
+                    description,
+                }),
+        );
+        for event in events {
+            emit(event);
+        }
+        if ends {
             let _ = signal.send(());
         }
     }
 
     /// Asks for speech recognition permission if macOS has not asked yet.
-    fn ensure_speech_access() -> Result<(), String> {
+    fn ensure_speech_access(signals: &mpsc::Receiver<()>) -> Result<(), String> {
         // SAFETY: a class method with no arguments.
         let mut access = speech_access(unsafe { SFSpeechRecognizer::authorizationStatus() }.0)?;
         if access == Access::NotAsked {
@@ -565,16 +688,21 @@ mod macos {
             // SAFETY: the Info.plist has the usage description, which
             // `available` checked. macOS calls the handler on its own queue.
             unsafe { SFSpeechRecognizer::requestAuthorization(&handler) };
-            let raw = answered.recv_timeout(PROMPT_WAIT).map_err(|_| {
-                "macOS did not answer the speech recognition permission request.".to_string()
-            })?;
-            access = speech_access(raw)?;
+            access = match wait_for_answer(&answered, signals, PROMPT_WAIT, STOP_POLL) {
+                Wait::Answered(raw) => speech_access(raw)?,
+                Wait::Stopped => return Err(STOPPED_BEFORE_START.into()),
+                Wait::TimedOut => {
+                    return Err(
+                        "macOS did not answer the speech recognition permission request.".into(),
+                    )
+                }
+            };
         }
         access_problem(Permission::SpeechRecognition, access).map_or(Ok(()), Err)
     }
 
     /// Asks for microphone permission if macOS has not asked yet.
-    fn ensure_microphone_access() -> Result<(), String> {
+    fn ensure_microphone_access(signals: &mpsc::Receiver<()>) -> Result<(), String> {
         // SAFETY: a framework constant, set when AVFoundation loads.
         let audio =
             unsafe { AVMediaTypeAudio }.ok_or("macOS did not provide the audio media type.")?;
@@ -591,13 +719,13 @@ mod macos {
             unsafe {
                 AVCaptureDevice::requestAccessForMediaType_completionHandler(audio, &handler)
             };
-            let granted = answered.recv_timeout(PROMPT_WAIT).map_err(|_| {
-                "macOS did not answer the microphone permission request.".to_string()
-            })?;
-            access = if granted {
-                Access::Allowed
-            } else {
-                Access::Denied
+            access = match wait_for_answer(&answered, signals, PROMPT_WAIT, STOP_POLL) {
+                Wait::Answered(true) => Access::Allowed,
+                Wait::Answered(false) => Access::Denied,
+                Wait::Stopped => return Err(STOPPED_BEFORE_START.into()),
+                Wait::TimedOut => {
+                    return Err("macOS did not answer the microphone permission request.".into())
+                }
             };
         }
         access_problem(Permission::Microphone, access).map_or(Ok(()), Err)
@@ -632,6 +760,121 @@ mod tests {
             serde_json::to_value(DictationEvent::Ended { id: 2 }).unwrap(),
             serde_json::json!({ "kind": "ended", "id": 2 })
         );
+    }
+
+    fn error<'a>(domain: &'a str, code: isize, description: &'a str) -> RecognizerError<'a> {
+        RecognizerError {
+            domain,
+            code,
+            description,
+        }
+    }
+
+    #[test]
+    fn a_partial_result_reports_text_and_keeps_listening() {
+        let (events, ends) = callback_outcome(4, Some(("hel".into(), false)), None);
+        assert_eq!(
+            events,
+            vec![DictationEvent::Text {
+                id: 4,
+                text: "hel".into(),
+                is_final: false
+            }]
+        );
+        assert!(!ends);
+    }
+
+    #[test]
+    fn a_final_result_ends_the_dictation() {
+        let (events, ends) = callback_outcome(4, Some(("hello".into(), true)), None);
+        assert_eq!(
+            events,
+            vec![DictationEvent::Text {
+                id: 4,
+                text: "hello".into(),
+                is_final: true
+            }]
+        );
+        assert!(ends);
+    }
+
+    #[test]
+    fn an_error_ends_the_dictation_with_a_message() {
+        let (events, ends) = callback_outcome(
+            4,
+            None,
+            Some(error("kAFAssistantErrorDomain", 1110, "No speech detected")),
+        );
+        assert!(ends);
+        assert!(matches!(
+            &events[..],
+            [DictationEvent::Error { id: 4, message }] if message.starts_with("No speech was heard")
+        ));
+
+        // A partial result that comes with an error reports both, then ends.
+        let (events, ends) =
+            callback_outcome(4, Some(("hel".into(), false)), Some(error("X", 1, "lost")));
+        assert!(ends);
+        assert_eq!(events.len(), 2);
+    }
+
+    #[test]
+    fn a_callback_with_nothing_changes_nothing() {
+        assert_eq!(callback_outcome(4, None, None), (Vec::new(), false));
+    }
+
+    #[test]
+    fn a_permission_wait_returns_the_answer() {
+        let (answer, answers) = mpsc::channel();
+        let (_stop, stops) = mpsc::channel::<()>();
+        answer.send(3).unwrap();
+        let waited = wait_for_answer(
+            &answers,
+            &stops,
+            Duration::from_secs(5),
+            Duration::from_millis(10),
+        );
+        assert_eq!(waited, Wait::Answered(3));
+    }
+
+    #[test]
+    fn a_stop_ends_a_permission_wait_without_an_answer() {
+        let (_answer, answers) = mpsc::channel::<i32>();
+        let (stop, stops) = mpsc::channel();
+        let started = Instant::now();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            let _ = stop.send(());
+        });
+        let waited = wait_for_answer(
+            &answers,
+            &stops,
+            Duration::from_secs(30),
+            Duration::from_millis(10),
+        );
+        assert_eq!(waited, Wait::Stopped);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_permission_wait_gives_up_at_its_limit() {
+        let (_answer, answers) = mpsc::channel::<i32>();
+        let (_stop, stops) = mpsc::channel::<()>();
+        let waited = wait_for_answer(
+            &answers,
+            &stops,
+            Duration::from_millis(30),
+            Duration::from_millis(10),
+        );
+        assert_eq!(waited, Wait::TimedOut);
+    }
+
+    #[test]
+    fn a_closed_stop_channel_counts_as_a_stop() {
+        let (stop, stops) = mpsc::channel::<()>();
+        assert!(!stop_requested(&stops));
+        drop(stop);
+        assert!(stop_requested(&stops));
     }
 
     #[test]

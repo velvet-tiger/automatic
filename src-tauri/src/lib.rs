@@ -64,6 +64,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_deep_link::init())
         .on_window_event(handle_window_event)
+        .on_page_load(handle_page_load)
         .manage(agent_sessions::registry::SessionRegistry::default())
         .manage(agent_sessions::attachments::OfferedFiles::default())
         .manage(orchestrators::Hub::default())
@@ -646,10 +647,37 @@ fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         tauri::Manager::state::<agent_sessions::attachments::OfferedFiles>(window)
             .offer(paths.iter().cloned());
     }
+    // Dictation belongs to the message box on screen. A hidden or closed
+    // window has none on screen, so the microphone must not stay on.
+    if matches!(
+        event,
+        tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+    ) {
+        stop_dictation();
+    }
     #[cfg(target_os = "macos")]
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
         api.prevent_close();
         let _ = window.hide();
+    }
+}
+
+/// A page that reloads loses track of any dictation it started, so stop it
+/// as the new page starts loading.
+fn handle_page_load(_webview: &tauri::Webview, payload: &tauri::webview::PageLoadPayload<'_>) {
+    if payload.event() == tauri::webview::PageLoadEvent::Started {
+        stop_dictation();
+    }
+}
+
+/// Stops any dictation off the event loop thread, because stopping waits
+/// for the microphone to turn off.
+fn stop_dictation() {
+    let spawned = std::thread::Builder::new()
+        .name("dictation-stop".into())
+        .spawn(|| speech::stop(None));
+    if let Err(e) = spawned {
+        eprintln!("[automatic] could not stop dictation: {e}");
     }
 }
 

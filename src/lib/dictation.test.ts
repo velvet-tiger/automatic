@@ -152,6 +152,55 @@ describe("useDictation", () => {
     expect(hook.result.current.notice).toBeNull();
   });
 
+  it("stops a start that finishes after the user already stopped it", async () => {
+    let finishStart: () => void = () => {};
+    mockInvoke({
+      speech_available: true,
+      speech_start: () => new Promise<void>((resolve) => (finishStart = resolve)),
+    });
+    const { hook } = setup("");
+    await waitFor(() => expect(hook.result.current.available).toBe(true));
+    act(() => hook.result.current.toggle());
+    const id = startedId();
+
+    // The stop reaches the backend first and finds nothing to stop.
+    act(() => hook.result.current.toggle());
+    invokeMock.mockClear();
+    await act(async () => finishStart());
+    expect(invokeMock).toHaveBeenCalledWith("speech_stop", { id });
+    expect(hook.result.current.listening).toBe(false);
+  });
+
+  it("does not stop when a render shows an older dictated text", async () => {
+    // The parent stores the text but renders only when the test says so,
+    // as React may when updates arrive faster than it renders.
+    let value = "";
+    const hook = renderHook(() =>
+      useDictation({
+        value,
+        onChange: (next) => {
+          value = next;
+        },
+        enabled: true,
+      }),
+    );
+    await waitFor(() => expect(hook.result.current.available).toBe(true));
+    act(() => hook.result.current.toggle());
+    const id = startedId();
+
+    act(() => send({ kind: "text", id, text: "fix", isFinal: false }));
+    const older = value;
+    act(() => send({ kind: "text", id, text: "fix the bug", isFinal: false }));
+    value = older;
+    hook.rerender();
+    expect(hook.result.current.listening).toBe(true);
+
+    // Text the dictation never wrote is the user's, and stops it.
+    value = "fix the bug and";
+    hook.rerender();
+    expect(hook.result.current.listening).toBe(false);
+  });
+
   it("shows a recognizer error", async () => {
     const { hook } = setup("");
     await waitFor(() => expect(hook.result.current.available).toBe(true));

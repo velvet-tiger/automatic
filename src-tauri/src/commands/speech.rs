@@ -24,7 +24,10 @@ pub async fn speech_start(app: AppHandle, id: u64) -> Result<(), String> {
     });
     tauri::async_runtime::spawn_blocking(move || speech::start(id, emit))
         .await
-        .map_err(|e| format!("Dictation could not start: {e}"))?
+        .map_err(|e| {
+            eprintln!("[automatic] the dictation start task failed: {e}");
+            "Dictation could not start.".to_string()
+        })?
 }
 
 /// Stops dictation `id`, or any dictation when `id` is absent. Does nothing
@@ -33,5 +36,8 @@ pub async fn speech_start(app: AppHandle, id: u64) -> Result<(), String> {
 pub async fn speech_stop(id: Option<u64>) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || speech::stop(id))
         .await
-        .map_err(|e| format!("Dictation could not stop: {e}"))
+        .map_err(|e| {
+            eprintln!("[automatic] the dictation stop task failed: {e}");
+            "Dictation could not stop.".to_string()
+        })
 }
