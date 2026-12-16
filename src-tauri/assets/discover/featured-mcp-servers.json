@@ -1397,15 +1397,15 @@
     "slug": "cloudflare",
     "name": "com.cloudflare/mcp",
     "title": "Cloudflare",
-    "description": "Build and deploy on Cloudflare's developer platform with Workers, KV, R2, and more.",
+    "description": "Covers the whole Cloudflare API: Workers, KV, R2, D1, DNS and more.",
     "provider": "Cloudflare",
     "icon": "cloudflare.com",
     "classification": "official",
-    "repository_url": null,
-    "docs_url": null,
+    "repository_url": "https://github.com/cloudflare/mcp",
+    "docs_url": "https://developers.cloudflare.com/agents/model-context-protocol/",
     "remote": {
       "transport": "streamable-http",
-      "url": "https://bindings.mcp.cloudflare.com/mcp"
+      "url": "https://mcp.cloudflare.com/mcp"
     },
     "local": null,
     "auth": {
