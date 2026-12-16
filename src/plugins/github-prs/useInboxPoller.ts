@@ -22,7 +22,7 @@ import {
   openViewCount,
   refreshInbox,
 } from "./inboxStore";
-import { getStatus } from "./types";
+import { getStatus, signInGone, type GitHubStatus } from "./types";
 
 /** How often the poller checks whether the list is due. */
 export const CHECK_INTERVAL_MS = 60 * 1000;
@@ -47,8 +47,10 @@ function latest(a: number | null, b: number | null): number | null {
 
 /**
  * Refresh the inbox when it is due under `rates`. Does nothing until the
- * rates are read, or while a refresh runs. While GitHub is signed out it
- * forgets the stored list and waits a whole rate before asking again.
+ * rates are read, or while a refresh runs. When the sign-in cannot be
+ * confirmed it waits a whole rate before asking again. It forgets the
+ * stored list only when the sign-in is gone, not when GitHub could not
+ * be reached.
  */
 export async function checkInbox(rates: PullRequestRefreshRates | null): Promise<void> {
   if (rates === null) return;
@@ -56,9 +58,9 @@ export async function checkInbox(rates: PullRequestRefreshRates | null): Promise
   const current = inboxState();
   const lastAttempt = latest(current.refreshedAt, current.attemptedAt);
   if (current.loading || !refreshDue(rate, lastAttempt, Date.now())) return;
-  let login: string | null;
+  let status: GitHubStatus;
   try {
-    login = (await getStatus()).login;
+    status = await getStatus();
   } catch (e: unknown) {
     // The check after a whole rate tries again. The page shows its own
     // sign-in error.
@@ -66,9 +68,9 @@ export async function checkInbox(rates: PullRequestRefreshRates | null): Promise
     markInboxAttempt();
     return;
   }
-  if (login === null) {
+  if (status.login === null) {
     // The stored list belongs to an account that is no longer signed in.
-    clearInbox();
+    if (signInGone(status)) clearInbox();
     markInboxAttempt();
     return;
   }

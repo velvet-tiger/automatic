@@ -2,7 +2,7 @@ import { invokeMock, mockInvoke, resetInvokeMock } from "../../test/tauriMock";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render } from "@testing-library/react";
 import { loadPullRequestRefreshRates, resetPullRequestRefreshRatesForTests } from "../../lib/pullRequestRefreshSetting";
-import { inbox, SIGNED_IN, summary } from "./fixtures";
+import { inbox, OFFLINE, REJECTED, SIGNED_IN, SIGNED_OUT, summary } from "./fixtures";
 import {
   INBOX_STORAGE_KEY,
   INBOX_STORAGE_VERSION,
@@ -101,7 +101,7 @@ describe("InboxPoller", () => {
   });
 
   it("does not refresh while GitHub is not signed in, forgets the stored list, and waits a whole rate", async () => {
-    await readRates({ pull_requests_refresh_closed_minutes: 5 }, { ...SIGNED_IN, login: null });
+    await readRates({ pull_requests_refresh_closed_minutes: 5 }, SIGNED_OUT);
     storeInbox(10);
     render(<InboxPoller />);
     await advance(1 * MINUTE);
@@ -114,6 +114,28 @@ describe("InboxPoller", () => {
     expect(statusCalls()).toBe(1);
     await advance(1 * MINUTE);
     expect(statusCalls()).toBe(2);
+  });
+
+  it("forgets the stored list when GitHub rejects the token", async () => {
+    await readRates({ pull_requests_refresh_closed_minutes: 5 }, REJECTED);
+    storeInbox(10);
+    render(<InboxPoller />);
+    await advance(1 * MINUTE);
+    expect(inboxState().inbox).toBeNull();
+    expect(localStorage.getItem(INBOX_STORAGE_KEY)).toBeNull();
+  });
+
+  it("keeps the stored list when GitHub cannot be reached to check the sign-in, and waits a whole rate", async () => {
+    await readRates({ pull_requests_refresh_closed_minutes: 5 }, OFFLINE);
+    storeInbox(10);
+    render(<InboxPoller />);
+    await advance(1 * MINUTE);
+    expect(statusCalls()).toBe(1);
+    expect(inboxCalls()).toBe(0);
+    expect(inboxState().inbox?.pulls[0]?.title).toBe("Stored change");
+    expect(localStorage.getItem(INBOX_STORAGE_KEY)).not.toBeNull();
+    await advance(4 * MINUTE);
+    expect(statusCalls()).toBe(1);
   });
 
   it("retries a failing refresh once per rate, not each minute", async () => {

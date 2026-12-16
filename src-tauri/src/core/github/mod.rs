@@ -44,7 +44,20 @@ where
     F: Fn(Api) -> Fut,
     Fut: Future<Output = Result<T, ApiError>>,
 {
-    let credential = blocking(token::current).await??.ok_or(NOT_SIGNED_IN)?;
+    with_api_checked(call).await.map_err(String::from)
+}
+
+/// [`with_api`], keeping a final rejection apart from other failures.
+async fn with_api_checked<T, F, Fut>(call: F) -> Result<T, ApiError>
+where
+    F: Fn(Api) -> Fut,
+    Fut: Future<Output = Result<T, ApiError>>,
+{
+    let credential = blocking(token::current)
+        .await
+        .and_then(|read| read)
+        .map_err(ApiError::Failed)?
+        .ok_or_else(|| ApiError::Failed(NOT_SIGNED_IN.to_string()))?;
     retry_once_on_rejection(
         credential,
         |rejected| async move { blocking(move || token::after_rejection(&rejected)).await? },
@@ -63,9 +76,11 @@ where
 }
 
 /// Run `call` with `first`'s token. On a rejection, ask `replacement` for
-/// another credential and run `call` once more with it. Kept apart from
-/// the token store and the network so the retry can be tested.
-async fn retry_once_on_rejection<T, R, RFut, C, CFut>(first: token::Credential, replacement: R, call: C) -> Result<T, String>
+/// another credential and run `call` once more with it. A rejection with
+/// no replacement, or of the replacement too, stays
+/// [`ApiError::Unauthorized`]. Kept apart from the token store and the
+/// network so the retry can be tested.
+async fn retry_once_on_rejection<T, R, RFut, C, CFut>(first: token::Credential, replacement: R, call: C) -> Result<T, ApiError>
 where
     R: FnOnce(token::Credential) -> RFut,
     RFut: Future<Output = Result<Option<token::Credential>, String>>,
@@ -73,11 +88,11 @@ where
     CFut: Future<Output = Result<T, ApiError>>,
 {
     match call(first.token.clone()).await {
-        Err(ApiError::Unauthorized) => match replacement(first).await? {
-            Some(next) => call(next.token).await.map_err(String::from),
-            None => Err(ApiError::Unauthorized.into()),
+        Err(ApiError::Unauthorized) => match replacement(first).await.map_err(ApiError::Failed)? {
+            Some(next) => call(next.token).await,
+            None => Err(ApiError::Unauthorized),
         },
-        other => other.map_err(String::from),
+        other => other,
     }
 }
 
@@ -91,19 +106,35 @@ pub async fn status(recheck: bool) -> Result<GitHubStatus, String> {
     let credential = blocking(token::current).await??;
     let gh_installed = blocking(token::gh_installed).await?;
     let Some(credential) = credential else {
-        return Ok(GitHubStatus { source: CredentialSource::None, login: None, gh_installed, problem: None });
+        return Ok(GitHubStatus {
+            source: CredentialSource::None,
+            login: None,
+            gh_installed,
+            problem: None,
+            rejected: false,
+        });
     };
     let source = credential.source;
-    let user: Result<rest::User, String> = with_api(|api| async move { api.get(rest::USER_PATH).await }).await;
+    let user: Result<rest::User, ApiError> =
+        with_api_checked(|api| async move { api.get(rest::USER_PATH).await }).await;
     // The CLI may have been asked again, so read the source back.
     let source = match blocking(token::current).await? {
         Ok(Some(now)) => now.source,
         _ => source,
     };
-    Ok(match user {
-        Ok(user) => GitHubStatus { source, login: Some(user.login), gh_installed, problem: None },
-        Err(problem) => GitHubStatus { source, login: None, gh_installed, problem: Some(problem) },
-    })
+    Ok(status_from(source, gh_installed, user.map(|u| u.login)))
+}
+
+/// The status for a credential from `source`, given what GitHub answered
+/// when asked who it signs in as. Only a 401 marks the token rejected.
+fn status_from(source: CredentialSource, gh_installed: bool, login: Result<String, ApiError>) -> GitHubStatus {
+    match login {
+        Ok(login) => GitHubStatus { source, login: Some(login), gh_installed, problem: None, rejected: false },
+        Err(e) => {
+            let rejected = e == ApiError::Unauthorized;
+            GitHubStatus { source, login: None, gh_installed, problem: Some(e.into()), rejected }
+        }
+    }
 }
 
 /// Check `raw` with GitHub, then save it as the personal access token.
@@ -123,6 +154,7 @@ pub async fn save_token(raw: String) -> Result<GitHubStatus, String> {
         login: Some(user.login),
         gh_installed,
         problem: None,
+        rejected: false,
     })
 }
 
@@ -331,16 +363,36 @@ mod tests {
 
     #[tokio::test]
     async fn a_rejection_without_a_replacement_asks_to_sign_in() {
-        let result: Result<(), String> =
+        let result: Result<(), ApiError> =
             retry_once_on_rejection(credential("old"), |_| async { Ok(None) }, |_| async { Err(ApiError::Unauthorized) })
                 .await;
-        assert_eq!(result, Err(client::UNAUTHORIZED_MESSAGE.to_string()));
+        assert_eq!(result, Err(ApiError::Unauthorized));
+        assert_eq!(String::from(ApiError::Unauthorized), client::UNAUTHORIZED_MESSAGE);
+    }
+
+    #[test]
+    fn only_a_rejected_token_marks_the_status_rejected() {
+        let rejected = status_from(CredentialSource::Gh, true, Err(ApiError::Unauthorized));
+        assert!(rejected.rejected);
+        assert_eq!(rejected.login, None);
+        assert_eq!(rejected.problem.as_deref(), Some(client::UNAUTHORIZED_MESSAGE));
+
+        // No network, a 5xx or a rate limit leaves the token in place.
+        let offline = status_from(CredentialSource::Gh, true, Err(ApiError::Failed("Could not reach GitHub".into())));
+        assert!(!offline.rejected);
+        assert_eq!(offline.login, None);
+        assert_eq!(offline.problem.as_deref(), Some("Could not reach GitHub"));
+
+        let fine = status_from(CredentialSource::Token, false, Ok("ana".into()));
+        assert_eq!(fine.login.as_deref(), Some("ana"));
+        assert!(!fine.rejected);
+        assert_eq!(fine.problem, None);
     }
 
     #[tokio::test]
     async fn a_second_rejection_is_not_retried_again() {
         let count = std::sync::atomic::AtomicUsize::new(0);
-        let result: Result<(), String> = retry_once_on_rejection(
+        let result: Result<(), ApiError> = retry_once_on_rejection(
             credential("old"),
             |_| async { Ok(Some(credential("new"))) },
             |_| {

@@ -20,6 +20,7 @@ import {
   clearToken,
   getStatus,
   saveToken,
+  signInGone,
   type ChecksState,
   type GitHubStatus,
   type PullSummary,
@@ -76,7 +77,10 @@ export default function PullRequests({
     setSelected(null);
   }
 
-  const login = status?.login ?? null;
+  // A sign-in check that failed without GitHub rejecting the token, such
+  // as with no network, keeps showing the stored list as its account.
+  const unconfirmed = status !== null && status.login === null && !signInGone(status);
+  const login = status?.login ?? (unconfirmed ? (stored.inbox?.login ?? null) : null);
   const signedIn = login !== null;
   // A list fetched as another account is not shown.
   const inbox = signedIn && stored.inbox?.login === login ? stored.inbox : null;
@@ -88,9 +92,12 @@ export default function PullRequests({
     void refreshInbox();
   }, []);
 
-  /** Show a new sign-in state. Signed out forgets the stored list, which belongs to the account that left. */
+  /**
+   * Show a new sign-in state. When the sign-in is gone, forget the stored
+   * list, which belongs to the account that left.
+   */
   const applyStatus = useCallback((next: GitHubStatus) => {
-    if (next.login === null) clearInbox();
+    if (signInGone(next)) clearInbox();
     setStatus(next);
   }, []);
 
@@ -110,8 +117,9 @@ export default function PullRequests({
   // Load the list only when none is stored. Otherwise the stored one
   // shows, and the background refresh keeps it fresh. A stored list from
   // another account means the sign-in changed: read it again and load a
-  // list once for that list, so a page with an old sign-in cannot loop.
-  const mismatchHandled = useRef<unknown>(null);
+  // list, once for each pair of accounts, so a sign-in that cannot be
+  // read again does not loop. The pair resets once the accounts agree.
+  const mismatchHandled = useRef<string | null>(null);
   useEffect(() => {
     if (!signedIn) return;
     const current = stored.inbox;
@@ -119,8 +127,13 @@ export default function PullRequests({
       refresh();
       return;
     }
-    if (current.login === login || mismatchHandled.current === current) return;
-    mismatchHandled.current = current;
+    if (current.login === login) {
+      mismatchHandled.current = null;
+      return;
+    }
+    const pair = `${current.login}\n${login}`;
+    if (mismatchHandled.current === pair) return;
+    mismatchHandled.current = pair;
     void readStatus();
     refresh();
   }, [signedIn, login, stored.inbox, refresh, readStatus]);
@@ -170,7 +183,10 @@ export default function PullRequests({
             <h1 className="text-[14px] font-semibold text-text-base flex-1">Pull Requests</h1>
             <UpdatedAge refreshedAt={inbox !== null ? stored.refreshedAt : null} />
             <button
-              onClick={refresh}
+              onClick={() => {
+                if (unconfirmed) void readStatus();
+                refresh();
+              }}
               disabled={loading}
               aria-label="Refresh"
               title="Refresh"
@@ -179,7 +195,7 @@ export default function PullRequests({
               <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
             </button>
           </div>
-          <Account status={status} onChanged={applyStatus} />
+          <Account status={{ ...status, login }} onChanged={applyStatus} />
           <div className="flex flex-wrap gap-1.5">
             {REASONS.map((r) => {
               const on = filter.reasons.includes(r.value);
@@ -211,6 +227,14 @@ export default function PullRequests({
           )}
         </div>
 
+        {unconfirmed && (
+          <div className="flex items-start gap-2 px-4 py-2 text-[12px] text-warning border-b border-border-strong/40">
+            <AlertCircle size={13} className="mt-0.5 shrink-0" />
+            <span className="break-words">
+              Could not check your GitHub sign-in, so this is the last list that loaded. {status.problem}
+            </span>
+          </div>
+        )}
         {error && (
           <div className="flex items-start gap-2 px-4 py-2 text-[12px] text-danger border-b border-border-strong/40">
             <AlertCircle size={13} className="mt-0.5 shrink-0" />

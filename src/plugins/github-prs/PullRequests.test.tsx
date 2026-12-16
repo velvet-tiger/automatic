@@ -5,7 +5,7 @@ import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../
 import { AgentSessionsProvider } from "../../pages/utilities/agent-sessions/AgentSessionsProvider";
 import PullRequests from "./PullRequests";
 import { startsOpen } from "./PullDetailPane";
-import { deferred, detail, inbox, SIGNED_IN, summary, TAG } from "./fixtures";
+import { deferred, detail, inbox, OFFLINE, REJECTED, SIGNED_IN, SIGNED_OUT, summary, TAG } from "./fixtures";
 import { INBOX_STORAGE_KEY, INBOX_STORAGE_VERSION, inboxState, resetInboxStoreForTests } from "./inboxStore";
 import { InboxPoller } from "./useInboxPoller";
 import { loadPullRequestRefreshRates, resetPullRequestRefreshRatesForTests } from "../../lib/pullRequestRefreshSetting";
@@ -46,7 +46,6 @@ function storeInbox(list: Inbox, minutesAgo: number, login = "ana") {
   resetInboxStoreForTests();
 }
 
-const SIGNED_OUT = { source: "none", login: null, ghInstalled: true, problem: null };
 
 describe("inbox loading", () => {
   it("shows the stored list on open without asking GitHub", async () => {
@@ -98,7 +97,7 @@ describe("inbox loading", () => {
     storeInbox(inbox(summary(1, "Stored change")), 1);
     mockInvoke({
       github_status: { ...SIGNED_IN, source: "token" },
-      github_clear_token: { source: "none", login: null, ghInstalled: true, problem: null },
+      github_clear_token: SIGNED_OUT,
     });
     renderPage();
     await screen.findByText("Stored change");
@@ -107,7 +106,50 @@ describe("inbox loading", () => {
     expect(localStorage.getItem(INBOX_STORAGE_KEY)).toBeNull();
   });
 
-  it("forgets the stored list when GitHub reports no sign-in", async () => {
+  it("keeps showing the stored list, with the problem, when GitHub cannot be reached to check the sign-in", async () => {
+    storeInbox(inbox(summary(1, "Stored change")), 1);
+    mockInvoke({ github_status: OFFLINE, github_inbox: () => Promise.reject("Could not reach GitHub") });
+    renderPage();
+    expect(await screen.findByText("Stored change")).toBeInTheDocument();
+    expect(screen.getByText(/Could not check your GitHub sign-in/)).toHaveTextContent("Could not reach GitHub");
+    expect(screen.queryByText("Or use a personal access token")).not.toBeInTheDocument();
+    expect(localStorage.getItem(INBOX_STORAGE_KEY)).not.toBeNull();
+    expect(inboxCalls()).toBe(0);
+  });
+
+  it("shows sign-in when the check fails and no list is stored", async () => {
+    mockInvoke({ github_status: OFFLINE });
+    renderPage();
+    expect(await screen.findByText("Or use a personal access token")).toBeInTheDocument();
+    expect(inboxCalls()).toBe(0);
+  });
+
+  it("forgets the stored list when GitHub rejects the token", async () => {
+    storeInbox(inbox(summary(1, "Stored change")), 1);
+    mockInvoke({ github_status: REJECTED });
+    renderPage();
+    await screen.findByText("Or use a personal access token");
+    expect(localStorage.getItem(INBOX_STORAGE_KEY)).toBeNull();
+    expect(inboxState().inbox).toBeNull();
+    expect(inboxCalls()).toBe(0);
+  });
+
+  it("does not loop when the stored list's account differs and the sign-in cannot be read again", async () => {
+    // The page read "ana"; the token now fetches "bea"'s list; later status reads fail.
+    storeInbox(inbox(summary(1, "Bea change")), 1, "bea");
+    let statusReads = 0;
+    mockInvoke({
+      github_status: () => (++statusReads === 1 ? SIGNED_IN : Promise.reject("keychain locked")),
+      github_inbox: () => ({ ...inbox(summary(1, "Bea change")), login: "bea" }),
+    });
+    renderPage();
+    await waitFor(() => expect(inboxCalls()).toBe(1));
+    for (let i = 0; i < 5; i++) await act(async () => {});
+    expect(inboxCalls()).toBe(1);
+    expect(statusReads).toBe(2);
+  });
+
+  it("forgets the stored list when there is no credential", async () => {
     storeInbox(inbox(summary(1, "Stored change")), 1);
     mockInvoke({ github_status: SIGNED_OUT });
     renderPage();

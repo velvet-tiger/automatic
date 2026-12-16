@@ -26,6 +26,10 @@ pub struct GitHubStatus {
     pub gh_installed: bool,
     /// Why the token in use does not work, when it does not.
     pub problem: Option<String>,
+    /// GitHub rejected the token (HTTP 401), so the sign-in is gone. False
+    /// when the check failed for another reason, such as no network, and
+    /// the token may still work.
+    pub rejected: bool,
 }
 
 /// Why a pull request is in the inbox.
