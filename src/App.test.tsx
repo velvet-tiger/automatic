@@ -12,6 +12,7 @@ import { resetSessionColumnWidthsForTests } from "./lib/useSessionColumnWidths";
 import { refreshPlugins, resetPluginsForTests } from "./plugins/usePlugin";
 import type { ScopeKeysState } from "./lib/sessionScope";
 import { LAST_AREAS_STORAGE_KEY } from "./lib/projectAreas";
+import { INBOX_STORAGE_KEY } from "./plugins/github-prs/inboxStore";
 import type { ProjectArea } from "./lib/projectAreas";
 
 /** What App last passed the session provider. */
@@ -292,6 +293,16 @@ describe("App Workspace navigation", () => {
     const pulls = await screen.findByTestId("all-pulls");
     expect(pulls).toHaveAttribute("data-keys", "all");
     expect(pulls).toHaveAttribute("data-sessions", "true");
+  });
+
+  it("forgets the stored pull request list once plugin state reads the GitHub plugin as off, and keeps it while on", async () => {
+    localStorage.setItem(INBOX_STORAGE_KEY, "stored list");
+    await mountApp(true, true);
+    expect(localStorage.getItem(INBOX_STORAGE_KEY)).toBe("stored list");
+
+    mockInvoke(appRoutes(true, false));
+    await act(() => refreshPlugins());
+    await waitFor(() => expect(localStorage.getItem(INBOX_STORAGE_KEY)).toBeNull());
   });
 
   it("opens All pull requests from the front page and goes back to the front page from its Settings", async () => {

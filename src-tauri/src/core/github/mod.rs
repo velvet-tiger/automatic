@@ -144,8 +144,9 @@ pub async fn inbox() -> Result<Inbox, String> {
     })
     .await?;
     let repos = repos.await.map_err(|e| format!("Matching projects failed: {}", e))?;
+    let login = data.viewer.login.clone();
     let (pulls, truncated) = graphql::map_inbox(data, |repo| projects::tags_for(&repos, repo));
-    Ok(Inbox { pulls, truncated, projects: projects::distinct_tags(&repos) })
+    Ok(Inbox { login, pulls, truncated, projects: projects::distinct_tags(&repos) })
 }
 
 /// One pull request's detail.

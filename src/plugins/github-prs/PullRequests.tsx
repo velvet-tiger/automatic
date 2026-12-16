@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Circle, FolderGit2, GitPullRequest, Loader2, RefreshCw, XCircle } from "lucide-react";
 import { FooterSelect } from "../../components/FooterSelect";
 import { useAgentSessionsEnabled } from "../../lib/agentSessionsSetting";
@@ -78,35 +78,52 @@ export default function PullRequests({
 
   const login = status?.login ?? null;
   const signedIn = login !== null;
-  // A list stored for another account is not shown.
-  const inbox = signedIn && stored.login === login ? stored.inbox : null;
+  // A list fetched as another account is not shown.
+  const inbox = signedIn && stored.inbox?.login === login ? stored.inbox : null;
   const { loading, error } = stored;
 
   usePullRequestsViewOpen();
 
   const refresh = useCallback(() => {
-    if (login !== null) void refreshInbox(login);
-  }, [login]);
+    void refreshInbox();
+  }, []);
+
+  /** Show a new sign-in state. Signed out forgets the stored list, which belongs to the account that left. */
+  const applyStatus = useCallback((next: GitHubStatus) => {
+    if (next.login === null) clearInbox();
+    setStatus(next);
+  }, []);
 
   const readStatus = useCallback(async () => {
     try {
       setStatusError(null);
-      setStatus(await getStatus());
+      applyStatus(await getStatus());
     } catch (e: unknown) {
       setStatusError(String(e));
     }
-  }, []);
+  }, [applyStatus]);
 
   useEffect(() => {
     void readStatus();
   }, [readStatus]);
 
-  // Load the list only when none is stored for this account. Otherwise
-  // the stored one shows, and the background refresh keeps it fresh.
-  const haveInbox = inbox !== null;
+  // Load the list only when none is stored. Otherwise the stored one
+  // shows, and the background refresh keeps it fresh. A stored list from
+  // another account means the sign-in changed: read it again and load a
+  // list once for that list, so a page with an old sign-in cannot loop.
+  const mismatchHandled = useRef<unknown>(null);
   useEffect(() => {
-    if (signedIn && !haveInbox) refresh();
-  }, [signedIn, haveInbox, refresh]);
+    if (!signedIn) return;
+    const current = stored.inbox;
+    if (current === null) {
+      refresh();
+      return;
+    }
+    if (current.login === login || mismatchHandled.current === current) return;
+    mismatchHandled.current = current;
+    void readStatus();
+    refresh();
+  }, [signedIn, login, stored.inbox, refresh, readStatus]);
 
   const projectOptions = useMemo(
     () => [
@@ -141,7 +158,7 @@ export default function PullRequests({
   }
 
   if (!signedIn) {
-    return <SignIn status={status} onChanged={setStatus} onRecheck={() => getStatus(true)} />;
+    return <SignIn status={status} onChanged={applyStatus} onRecheck={() => getStatus(true)} />;
   }
 
   return (
@@ -162,14 +179,7 @@ export default function PullRequests({
               <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
             </button>
           </div>
-          <Account
-            status={status}
-            onChanged={(next) => {
-              // The stored list belongs to the account that just left.
-              if (next.login === null) clearInbox();
-              setStatus(next);
-            }}
-          />
+          <Account status={status} onChanged={applyStatus} />
           <div className="flex flex-wrap gap-1.5">
             {REASONS.map((r) => {
               const on = filter.reasons.includes(r.value);

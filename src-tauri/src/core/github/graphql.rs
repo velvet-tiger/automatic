@@ -33,8 +33,8 @@ author { login avatarUrl } repository { nameWithOwner } \
 labels(first: 10) { nodes { name color } } \
 commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }";
 
-/// The inbox query: one aliased search per reason. Built from constants
-/// only, so nothing the user typed reaches it.
+/// The inbox query: the signed-in login, then one aliased search per
+/// reason. Built from constants only, so nothing the user typed reaches it.
 pub(crate) fn inbox_query() -> String {
     let searches: Vec<String> = INBOX_SEARCHES
         .iter()
@@ -45,7 +45,7 @@ pub(crate) fn inbox_query() -> String {
             )
         })
         .collect();
-    format!("query Inbox {{ {} }}", searches.join(" "))
+    format!("query Inbox {{ viewer {{ login }} {} }}", searches.join(" "))
 }
 
 /// The detail query. Owner, name and number go in as variables.
@@ -143,10 +143,18 @@ pub(crate) struct CommitNode<C> {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct InboxData {
+    /// The account the token belongs to, so the list is filed under the
+    /// account that fetched it.
+    pub viewer: Viewer,
     pub review_requested: SearchResult,
     pub authored: SearchResult,
     pub assigned: SearchResult,
     pub mentioned: SearchResult,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Viewer {
+    pub login: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -516,6 +524,7 @@ mod tests {
 
     const INBOX_FIXTURE: &str = r#"{
       "data": {
+        "viewer": { "login": "ana" },
         "reviewRequested": { "issueCount": 1, "nodes": [
           { "__typename": "PullRequest", "id": "PR_1", "number": 7, "title": "Add login", "url": "https://github.com/acme/web/pull/7",
             "isDraft": false, "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-10T00:00:00Z",
@@ -562,6 +571,7 @@ mod tests {
             );
         }
         assert_eq!(query.matches("search(").count(), 4);
+        assert!(query.contains("viewer { login }"), "viewer missing from {query}");
         assert_eq!(query.matches('{').count(), query.matches('}').count());
     }
 
@@ -574,6 +584,7 @@ mod tests {
     fn inbox_lists_each_pull_once_with_every_reason() {
         let response: Response<InboxData> = serde_json::from_str(INBOX_FIXTURE).expect("parse");
         let data = take_data(response).expect("data");
+        assert_eq!(data.viewer.login, "ana");
         let (pulls, truncated) = map_inbox(data, |repo| if repo == "acme/web" { vec![tag("web")] } else { vec![] });
 
         // `authored` reported 2 results but sent one pull request.

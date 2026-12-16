@@ -2,10 +2,10 @@
  * The pull request inbox, shared by every Pull Requests page and the
  * background refresh.
  *
- * The last list that loaded is kept in localStorage with the account it
- * belongs to and when it loaded. A page that opens shows it at once,
- * without asking GitHub again. A module store shares the state, so a
- * refresh started anywhere updates every open page.
+ * The last list that loaded is kept in localStorage with when it loaded.
+ * The list carries the login of the account GitHub fetched it as. A page
+ * that opens shows it at once, without asking GitHub again. A module store
+ * shares the state, so a refresh started anywhere updates every open page.
  *
  * The store also counts the Pull Requests pages that are open, so the
  * background refresh can pick its rate.
@@ -17,27 +17,35 @@ import { loadInbox, type Inbox } from "./types";
 /** localStorage key for the last inbox that loaded, per machine. */
 export const INBOX_STORAGE_KEY = "automatic.githubPrs.inbox";
 
-/** Bump when the stored shape changes, so older entries are dropped. */
-const STORAGE_VERSION = 1;
+/**
+ * Bump when the stored shape changes, so older entries are dropped.
+ * Version 2 added the inbox's own login.
+ */
+export const INBOX_STORAGE_VERSION = 2;
 
 export interface InboxState {
   /** The last list that loaded, or null when none has. */
   inbox: Inbox | null;
-  /** The GitHub login the list belongs to. */
-  login: string | null;
   /** When the list loaded, in ms since the epoch. */
   refreshedAt: number | null;
+  /**
+   * When the last refresh attempt ended, whether it worked or not, in ms
+   * since the epoch. Not stored, so each start may try once.
+   */
+  attemptedAt: number | null;
   /** Whether a refresh is running. */
   loading: boolean;
   /** Why the last refresh failed. Cleared by the next one that works. */
   error: string | null;
 }
 
-const EMPTY: InboxState = { inbox: null, login: null, refreshedAt: null, loading: false, error: null };
+const EMPTY: InboxState = { inbox: null, refreshedAt: null, attemptedAt: null, loading: false, error: null };
 
 let state: InboxState = EMPTY;
 /** The running refresh, so every caller shares one request. */
 let inFlight: Promise<void> | null = null;
+/** Bumped by [`clearInbox`], so a refresh that started before it is dropped. */
+let generation = 0;
 /** How many Pull Requests pages are open. */
 let openViews = 0;
 
@@ -62,10 +70,37 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isStringOrNull(value: unknown): boolean {
+  return value === null || typeof value === "string";
+}
+
+function isActor(value: unknown): boolean {
+  return isRecord(value) && typeof value.login === "string" && isStringOrNull(value.avatarUrl);
+}
+
+function isLabel(value: unknown): boolean {
+  return isRecord(value) && typeof value.name === "string" && typeof value.color === "string";
+}
+
+function isProjectTag(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.key === "string" &&
+    typeof value.name === "string" &&
+    isStringOrNull(value.repository) &&
+    typeof value.readOnly === "boolean"
+  );
+}
+
+function isArrayOf(value: unknown, check: (item: unknown) => boolean): boolean {
+  return Array.isArray(value) && value.every(check);
+}
+
 /**
- * Whether `value` has the fields the page reads from a pull request
- * summary. A stored list is checked before use because it may come from
- * an older build or a damaged file.
+ * Whether `value` has every field the page reads from a pull request
+ * summary, nested ones included. A stored list is checked before use
+ * because it may come from an older build or a damaged file, and one bad
+ * element would break the page on every start.
  */
 function isPullSummary(value: unknown): boolean {
   return (
@@ -75,18 +110,22 @@ function isPullSummary(value: unknown): boolean {
     typeof value.url === "string" &&
     typeof value.repo === "string" &&
     typeof value.updatedAt === "string" &&
-    Array.isArray(value.reasons) &&
-    Array.isArray(value.projects) &&
-    Array.isArray(value.labels)
+    typeof value.isDraft === "boolean" &&
+    (value.author === null || isActor(value.author)) &&
+    isStringOrNull(value.reviewDecision) &&
+    isStringOrNull(value.checks) &&
+    isArrayOf(value.reasons, (r) => typeof r === "string") &&
+    isArrayOf(value.projects, isProjectTag) &&
+    isArrayOf(value.labels, isLabel)
   );
 }
 
 function isInbox(value: unknown): value is Inbox {
   return (
     isRecord(value) &&
-    Array.isArray(value.pulls) &&
-    value.pulls.every(isPullSummary) &&
-    Array.isArray(value.projects) &&
+    typeof value.login === "string" &&
+    isArrayOf(value.pulls, isPullSummary) &&
+    isArrayOf(value.projects, isProjectTag) &&
     typeof value.truncated === "boolean"
   );
 }
@@ -94,7 +133,6 @@ function isInbox(value: unknown): value is Inbox {
 /** A stored inbox, as written by [`saveStored`]. */
 interface StoredInbox {
   inbox: Inbox;
-  login: string;
   refreshedAt: number;
 }
 
@@ -114,8 +152,7 @@ export function parseStoredInbox(raw: string | null): StoredInbox | null {
   }
   if (
     !isRecord(parsed) ||
-    parsed.version !== STORAGE_VERSION ||
-    typeof parsed.login !== "string" ||
+    parsed.version !== INBOX_STORAGE_VERSION ||
     typeof parsed.refreshedAt !== "number" ||
     !Number.isFinite(parsed.refreshedAt) ||
     !isInbox(parsed.inbox)
@@ -123,7 +160,7 @@ export function parseStoredInbox(raw: string | null): StoredInbox | null {
     console.warn("[inboxStore] the stored pull request list does not fit, so it is ignored");
     return null;
   }
-  return { inbox: parsed.inbox, login: parsed.login, refreshedAt: parsed.refreshedAt };
+  return { inbox: parsed.inbox, refreshedAt: parsed.refreshedAt };
 }
 
 function readStored(): StoredInbox | null {
@@ -139,7 +176,7 @@ function readStored(): StoredInbox | null {
 function saveStored(stored: StoredInbox | null): void {
   try {
     if (stored === null) localStorage.removeItem(INBOX_STORAGE_KEY);
-    else localStorage.setItem(INBOX_STORAGE_KEY, JSON.stringify({ version: STORAGE_VERSION, ...stored }));
+    else localStorage.setItem(INBOX_STORAGE_KEY, JSON.stringify({ version: INBOX_STORAGE_VERSION, ...stored }));
   } catch (e: unknown) {
     // A full or unavailable localStorage only costs the next start a fetch.
     console.warn("[inboxStore] could not store the pull request list:", e);
@@ -152,33 +189,53 @@ function hydrate(): void {
 }
 
 /**
- * Load the inbox for `login` from GitHub, store it, and tell every page.
+ * Load the inbox from GitHub, store it, and tell every page. The list is
+ * filed under the login GitHub reports for the token that fetched it.
  * Callers that arrive while a refresh runs share it. A failure keeps the
- * last list and records the error. Never rejects.
+ * last list and records the error. A refresh that [`clearInbox`] overtook
+ * is dropped. Never rejects.
  */
-export function refreshInbox(login: string): Promise<void> {
+export function refreshInbox(): Promise<void> {
   if (inFlight) return inFlight;
+  const started = generation;
   update({ loading: true, error: null });
-  inFlight = loadInbox()
+  const request = loadInbox()
     .then((inbox) => {
+      if (started !== generation) return;
       const refreshedAt = Date.now();
-      saveStored({ inbox, login, refreshedAt });
-      update({ inbox, login, refreshedAt, error: null });
+      saveStored({ inbox, refreshedAt });
+      update({ inbox, refreshedAt, attemptedAt: refreshedAt, error: null });
     })
     .catch((e: unknown) => {
-      update({ error: String(e) });
+      if (started !== generation) return;
+      update({ error: String(e), attemptedAt: Date.now() });
     })
     .finally(() => {
+      if (started !== generation) return;
       inFlight = null;
       update({ loading: false });
     });
-  return inFlight;
+  inFlight = request;
+  return request;
 }
 
-/** Forget the stored list, such as when the user disconnects GitHub. */
+/**
+ * Record a refresh attempt that did not reach GitHub's inbox, such as
+ * while signed out, so the background refresh waits a whole rate.
+ */
+export function markInboxAttempt(): void {
+  update({ attemptedAt: Date.now() });
+}
+
+/**
+ * Forget the stored list, such as when GitHub is signed out or the plugin
+ * is turned off. A refresh still running is dropped when it ends.
+ */
 export function clearInbox(): void {
+  generation += 1;
+  inFlight = null;
   saveStored(null);
-  update({ inbox: null, login: null, refreshedAt: null, error: null });
+  update({ inbox: null, refreshedAt: null, loading: false, error: null });
 }
 
 /** The inbox state now, for code outside React. */
@@ -216,6 +273,7 @@ export function usePullRequestsViewOpen(): void {
 /** Test hook: drop the shared state and read localStorage again, as at start-up. */
 export function resetInboxStoreForTests(): void {
   inFlight = null;
+  generation += 1;
   openViews = 0;
   hydrate();
   notify();

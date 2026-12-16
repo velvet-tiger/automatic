@@ -67,6 +67,8 @@ export interface PullSummary {
 }
 
 export interface Inbox {
+  /** The GitHub login of the account the list was fetched as. */
+  login: string;
   pulls: PullSummary[];
   truncated: boolean;
   projects: ProjectTag[];

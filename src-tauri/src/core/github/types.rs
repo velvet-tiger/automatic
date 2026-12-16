@@ -144,6 +144,8 @@ pub struct PullSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Inbox {
+    /// The GitHub login of the account the list was fetched as.
+    pub login: String,
     /// Newest update first.
     pub pulls: Vec<PullSummary>,
     /// A search had more results than one page holds, so some are missing.

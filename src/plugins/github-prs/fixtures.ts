@@ -28,7 +28,7 @@ export function summary(number: number, title: string): PullSummary {
 }
 
 export function inbox(...pulls: PullSummary[]): Inbox {
-  return { pulls, truncated: false, projects: [TAG] };
+  return { login: "ana", pulls, truncated: false, projects: [TAG] };
 }
 
 export function detail(number: number, title: string): PullDetail {

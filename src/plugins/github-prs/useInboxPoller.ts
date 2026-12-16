@@ -6,45 +6,73 @@
  * stored list is at least that old it loads a new one. Checking each
  * minute, rather than waiting a whole rate, means a rate change applies at
  * the next check, and a Mac that slept refreshes soon after it wakes.
+ *
+ * The rate counts from the last attempt, not only the last success, so a
+ * refresh that fails, or finds GitHub signed out, is not retried each
+ * minute. It waits a whole rate.
  */
 
 import { useEffect } from "react";
 import { pullRequestRefreshRates, type PullRequestRefreshRates } from "../../lib/pullRequestRefreshSetting";
-import { inboxState, onFirstViewOpened, openViewCount, refreshInbox } from "./inboxStore";
+import {
+  clearInbox,
+  inboxState,
+  markInboxAttempt,
+  onFirstViewOpened,
+  openViewCount,
+  refreshInbox,
+} from "./inboxStore";
 import { getStatus } from "./types";
 
 /** How often the poller checks whether the list is due. */
 export const CHECK_INTERVAL_MS = 60 * 1000;
 
 /**
- * Whether a list that loaded at `refreshedAt` is due for a refresh at
- * `now`. `rateMinutes` null means never. A list that never loaded is due.
+ * Whether a refresh is due at `now`, when the last attempt (successful or
+ * not) ended at `lastAttempt`. `rateMinutes` null means never. With no
+ * attempt yet it is due.
  */
-export function refreshDue(rateMinutes: number | null, refreshedAt: number | null, now: number): boolean {
+export function refreshDue(rateMinutes: number | null, lastAttempt: number | null, now: number): boolean {
   if (rateMinutes === null) return false;
-  if (refreshedAt === null) return true;
-  return now - refreshedAt >= rateMinutes * 60 * 1000;
+  if (lastAttempt === null) return true;
+  return now - lastAttempt >= rateMinutes * 60 * 1000;
+}
+
+/** The later of two times, either of which may be missing. */
+function latest(a: number | null, b: number | null): number | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  return Math.max(a, b);
 }
 
 /**
  * Refresh the inbox when it is due under `rates`. Does nothing until the
- * rates are read, while a refresh runs, or while GitHub is not signed in.
+ * rates are read, or while a refresh runs. While GitHub is signed out it
+ * forgets the stored list and waits a whole rate before asking again.
  */
 export async function checkInbox(rates: PullRequestRefreshRates | null): Promise<void> {
   if (rates === null) return;
   const rate = openViewCount() > 0 ? rates.open : rates.closed;
   const current = inboxState();
-  if (current.loading || !refreshDue(rate, current.refreshedAt, Date.now())) return;
+  const lastAttempt = latest(current.refreshedAt, current.attemptedAt);
+  if (current.loading || !refreshDue(rate, lastAttempt, Date.now())) return;
   let login: string | null;
   try {
     login = (await getStatus()).login;
   } catch (e: unknown) {
-    // The next check tries again. The page shows its own sign-in error.
+    // The check after a whole rate tries again. The page shows its own
+    // sign-in error.
     console.warn("[inboxPoller] could not check the GitHub sign-in, so the refresh waits:", e);
+    markInboxAttempt();
     return;
   }
-  if (login === null) return;
-  await refreshInbox(login);
+  if (login === null) {
+    // The stored list belongs to an account that is no longer signed in.
+    clearInbox();
+    markInboxAttempt();
+    return;
+  }
+  await refreshInbox();
 }
 
 /**

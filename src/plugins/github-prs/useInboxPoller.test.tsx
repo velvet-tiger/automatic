@@ -3,10 +3,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render } from "@testing-library/react";
 import { loadPullRequestRefreshRates, resetPullRequestRefreshRatesForTests } from "../../lib/pullRequestRefreshSetting";
 import { inbox, SIGNED_IN, summary } from "./fixtures";
-import { INBOX_STORAGE_KEY, resetInboxStoreForTests, usePullRequestsViewOpen } from "./inboxStore";
+import {
+  INBOX_STORAGE_KEY,
+  INBOX_STORAGE_VERSION,
+  inboxState,
+  resetInboxStoreForTests,
+  usePullRequestsViewOpen,
+} from "./inboxStore";
 import { InboxPoller, refreshDue } from "./useInboxPoller";
 
 const MINUTE = 60 * 1000;
+const statusCalls = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "github_status").length;
 const inboxCalls = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "github_inbox").length;
 
 function OpenView() {
@@ -19,8 +26,7 @@ function storeInbox(minutesAgo: number) {
   localStorage.setItem(
     INBOX_STORAGE_KEY,
     JSON.stringify({
-      version: 1,
-      login: SIGNED_IN.login,
+      version: INBOX_STORAGE_VERSION,
       refreshedAt: Date.now() - minutesAgo * MINUTE,
       inbox: inbox(summary(1, "Stored change")),
     }),
@@ -94,13 +100,40 @@ describe("InboxPoller", () => {
     expect(inboxCalls()).toBe(0);
   });
 
-  it("does not refresh while GitHub is not signed in", async () => {
+  it("does not refresh while GitHub is not signed in, forgets the stored list, and waits a whole rate", async () => {
     await readRates({ pull_requests_refresh_closed_minutes: 5 }, { ...SIGNED_IN, login: null });
     storeInbox(10);
     render(<InboxPoller />);
-    await advance(5 * MINUTE);
-    expect(invokeMock.mock.calls.some(([cmd]) => cmd === "github_status")).toBe(true);
+    await advance(1 * MINUTE);
+    expect(statusCalls()).toBe(1);
     expect(inboxCalls()).toBe(0);
+    expect(inboxState().inbox).toBeNull();
+    expect(localStorage.getItem(INBOX_STORAGE_KEY)).toBeNull();
+
+    await advance(4 * MINUTE);
+    expect(statusCalls()).toBe(1);
+    await advance(1 * MINUTE);
+    expect(statusCalls()).toBe(2);
+  });
+
+  it("retries a failing refresh once per rate, not each minute", async () => {
+    mockInvoke({
+      read_settings: { pull_requests_refresh_closed_minutes: 30 },
+      github_status: SIGNED_IN,
+      github_inbox: () => Promise.reject("GitHub is down"),
+    });
+    await loadPullRequestRefreshRates();
+    render(<InboxPoller />);
+    // Nothing stored, so the first check tries at once.
+    await advance(1 * MINUTE);
+    expect(inboxCalls()).toBe(1);
+    await advance(29 * MINUTE);
+    expect(inboxCalls()).toBe(1);
+    expect(statusCalls()).toBe(1);
+    await advance(1 * MINUTE);
+    expect(inboxCalls()).toBe(2);
+    await advance(30 * MINUTE);
+    expect(inboxCalls()).toBe(3);
   });
 
   it("applies a new rate at the next check", async () => {
