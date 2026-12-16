@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
-import { mockInvoke, resetInvokeMock } from "../test/tauriMock";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs } from "../test/tauriMock";
 import type { SessionSummary } from "../lib/agentSessions";
+import { FAVOURITES_STORAGE_KEY } from "../lib/favouriteProjects";
 import { ALL_MAP_TAB, ALL_PULLS_TAB, ALL_SESSIONS_TAB } from "../lib/sections";
 import WorkspaceSidebar from "./WorkspaceSidebar";
 
@@ -184,5 +185,158 @@ describe("WorkspaceSidebar scopes in the Sessions view", () => {
     renderOn(ALL_SESSIONS_TAB, "Core");
     const core = (await screen.findByText("Core")).closest("button")!;
     expect(core.className).toContain("bg-bg-sidebar text-text-base");
+  });
+});
+
+describe("WorkspaceSidebar favourites", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    localStorage.clear();
+    mockInvoke({
+      get_project_summaries: [
+        { name: "app", local_key: "key-app", id: "id-app", directory: "/app" },
+        { name: "cli", local_key: "key-cli", id: "id-cli", directory: "/cli" },
+      ],
+      list_groups: ["Core"],
+      read_group: JSON.stringify({ name: "Core", projects: ["key-app"] }),
+    });
+  });
+
+  it("adds a Favourites section with the project, which stays in its group", async () => {
+    renderSidebar(null);
+    fireEvent.click(await screen.findByRole("button", { name: "Add app to Favourites" }));
+    const favourites = await screen.findByRole("group", { name: "Favourites" });
+    expect(within(favourites).getByText("app")).toBeInTheDocument();
+    const core = screen.getByText("Core").closest<HTMLElement>("[data-sidebar-group]")!;
+    expect(within(core).getByText("app")).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem(FAVOURITES_STORAGE_KEY)!)).toEqual(["key-app"]);
+  });
+
+  it("removes the Favourites section when its last project is unstarred", async () => {
+    renderSidebar(null);
+    fireEvent.click(await screen.findByRole("button", { name: "Add app to Favourites" }));
+    // Both rows of the starred project carry the same star, so either one unstars it.
+    const [star] = await screen.findAllByRole("button", { name: "Remove app from Favourites" });
+    fireEvent.click(star!);
+    expect(screen.queryByRole("group", { name: "Favourites" })).toBeNull();
+    expect(JSON.parse(localStorage.getItem(FAVOURITES_STORAGE_KEY)!)).toEqual([]);
+  });
+
+  it("keeps a starred project's star showing and hides an unstarred project's star", async () => {
+    localStorage.setItem(FAVOURITES_STORAGE_KEY, JSON.stringify(["key-app"]));
+    renderSidebar(null);
+    // The starred project shows in its group and in Favourites, so each row has a star.
+    const starred = await screen.findAllByRole("button", { name: "Remove app from Favourites" });
+    expect(starred).toHaveLength(2);
+    for (const star of starred) {
+      expect(star).toHaveClass("opacity-100");
+      expect(star).toHaveAttribute("aria-pressed", "true");
+    }
+    const unstarred = screen.getByRole("button", { name: "Add cli to Favourites" });
+    expect(unstarred).toHaveClass("opacity-0");
+    expect(unstarred).toHaveAttribute("aria-pressed", "false");
+    // Hidden star reveals on hover of its row, and on keyboard focus within it.
+    expect(unstarred).toHaveClass(
+      "group-hover/project:opacity-100",
+      "group-hover/project:pointer-events-auto",
+      "group-focus-within/project:opacity-100",
+    );
+  });
+
+  it("does not show a saved favourite whose project no longer exists", async () => {
+    localStorage.setItem(FAVOURITES_STORAGE_KEY, JSON.stringify(["key-gone"]));
+    renderSidebar(null);
+    await screen.findByText("app");
+    expect(screen.queryByRole("group", { name: "Favourites" })).toBeNull();
+  });
+
+  it("lists Favourites above the groups, with rows sorted by name rather than starred order", async () => {
+    // Starred in reverse name order, so only the sort puts app before cli.
+    localStorage.setItem(FAVOURITES_STORAGE_KEY, JSON.stringify(["key-cli", "key-app"]));
+    renderSidebar(null);
+    const favourites = await screen.findByRole("group", { name: "Favourites" });
+    const core = screen.getByText("Core").closest<HTMLElement>("[data-sidebar-group]")!;
+    expect(favourites.compareDocumentPosition(core) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    const stars = within(favourites).getAllByRole("button", { pressed: true });
+    expect(stars.map((star) => star.getAttribute("aria-label"))).toEqual([
+      "Remove app from Favourites",
+      "Remove cli from Favourites",
+    ]);
+  });
+
+  it("drops a removed project from the saved favourites", async () => {
+    localStorage.setItem(FAVOURITES_STORAGE_KEY, JSON.stringify(["key-app"]));
+    renderSidebar(null);
+    await screen.findByRole("group", { name: "Favourites" });
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("project-removed", { detail: { name: "app", local_key: "key-app" } }));
+    });
+    expect(JSON.parse(localStorage.getItem(FAVOURITES_STORAGE_KEY)!)).toEqual([]);
+    expect(screen.queryByRole("group", { name: "Favourites" })).toBeNull();
+  });
+});
+
+describe("WorkspaceSidebar favourites drag", () => {
+  let hitTest: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    resetInvokeMock();
+    localStorage.clear();
+    localStorage.setItem(FAVOURITES_STORAGE_KEY, JSON.stringify(["key-app"]));
+    mockInvoke({
+      get_project_summaries: [{ name: "app", local_key: "key-app", id: "id-app", directory: "/app" }],
+      list_groups: ["Core", "Extra"],
+      // Any group other than Core is empty, so a drop onto a wrong target always saves.
+      read_group: (args: InvokeArgs) =>
+        JSON.stringify(args?.name === "Core" ? { name: "Core", projects: ["key-app"] } : { name: args?.name, projects: [] }),
+    });
+    // The drag resolves its drop target from the element under the pointer.
+    hitTest = vi.spyOn(document, "elementFromPoint");
+  });
+  afterEach(() => hitTest.mockRestore());
+
+  /** The save_group calls so far, as their arguments. */
+  function saveGroupArgs(): Array<Record<string, unknown>> {
+    return invokeMock.mock.calls.filter(([cmd]) => cmd === "save_group").map(([, args]) => args);
+  }
+
+  /** Press `row`, hold past the drag delay, then release with the pointer over `target`. */
+  async function dragRowOnto(row: HTMLElement, target: Element): Promise<void> {
+    hitTest.mockReturnValue(target);
+    act(() => {
+      row.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 10, clientY: 10 }));
+    });
+    // The drag starts after a 200 ms hold.
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 250));
+    });
+    act(() => {
+      window.dispatchEvent(new MouseEvent("pointermove", { clientX: 20, clientY: 20 }));
+    });
+    // The drag ghost shows while the pointer is down. Without it, the drag never started.
+    expect(document.querySelector(".z-\\[9999\\]")).not.toBeNull();
+    act(() => {
+      window.dispatchEvent(new MouseEvent("pointerup", { clientX: 20, clientY: 20 }));
+    });
+  }
+
+  it("drags a Favourites row onto a group as an add, leaving its own group alone", async () => {
+    renderSidebar(null);
+    const favourites = await screen.findByRole("group", { name: "Favourites" });
+    const extra = screen.getByText("Extra").closest<HTMLElement>("[data-sidebar-group]")!;
+    await dragRowOnto(within(favourites).getByText("app").closest<HTMLElement>("button")!, extra);
+    // Only the add runs. A move would also save Core without the project.
+    await waitFor(() => expect(saveGroupArgs()).toHaveLength(1));
+    expect(saveGroupArgs()[0]).toMatchObject({ name: "Extra", joining: ["key-app"] });
+  });
+
+  it("does nothing when a Favourites row is dropped on the Favourites section", async () => {
+    renderSidebar(null);
+    const favourites = await screen.findByRole("group", { name: "Favourites" });
+    await dragRowOnto(within(favourites).getByText("app").closest<HTMLElement>("button")!, favourites);
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    });
+    expect(saveGroupArgs()).toEqual([]);
   });
 });
