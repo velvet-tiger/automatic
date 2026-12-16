@@ -15,7 +15,7 @@ All notable changes to Automatic are documented here.
 
 ### Fixed
 
-- Updating Automatic now refreshes the bundled library rules, instructions and sub-agents, such as the `automatic-general`, `automatic-code` and `automatic-prose` rules. Before, an update kept the older copies.
+- Updating Automatic now refreshes the bundled library rules and sub-agents, such as the `automatic-general`, `automatic-code` and `automatic-prose` rules. Before, an update kept the older copies. Bundled rules can no longer be edited through the backend or the `automatic_update_rule` tool, matching the Rules page. Duplicate a rule to make your own copy.
 
 ## [1.52.0] - 2026-12-15
 

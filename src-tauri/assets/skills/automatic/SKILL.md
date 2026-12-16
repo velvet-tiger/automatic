@@ -178,7 +178,7 @@ name: string          — create: the display name; update: optional
 content: string       — create: the Markdown body; update: optional
 ```
 
-`automatic_create_rule` fails when the machine name is taken. `automatic_update_rule` needs at least one of `name` or `content`, and refuses plugin-provided rules. `automatic_delete_rule` refuses mandatory rules (such as `automatic-service`) and plugin-provided rules. Deleting a rule does not detach it from projects. They skip it on their next sync.
+`automatic_create_rule` fails when the machine name is taken. `automatic_update_rule` needs at least one of `name` or `content`, and refuses rules bundled with Automatic and plugin-provided rules. `automatic_delete_rule` refuses mandatory rules (such as `automatic-service`) and plugin-provided rules. Deleting a rule does not detach it from projects. They skip it on their next sync.
 
 **When to use:** Only when the user asks for a rule to be added, changed or removed.
 

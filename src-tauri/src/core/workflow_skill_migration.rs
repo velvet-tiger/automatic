@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
 
 use super::project_profiles::PROJECT_RULES_KEY;
 use super::*;
@@ -23,6 +25,10 @@ pub const WORKFLOW_RULE: &str = "automatic-workflow";
 /// The skill that replaces it.
 pub const WORKFLOW_SKILL: &str = "automatic-subagent-workflow";
 const WORKFLOW_SKILL_MARKER: &str = "workflow_skill_migrated";
+const WORKFLOW_SKILL_LOCK: &str = ".workflow-skill-migration.lock";
+/// A lock older than this is left over from a process that died mid-run.
+/// Generous, because the migration may sync every project it changes.
+const WORKFLOW_SKILL_LOCK_STALE_AFTER: Duration = Duration::from_secs(600);
 
 fn workflow_skill_marker_path() -> Result<PathBuf, String> {
     Ok(get_automatic_dir()?.join(WORKFLOW_SKILL_MARKER))
@@ -46,6 +52,73 @@ pub fn record_workflow_skill_migration() -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(format!("Could not write {}: {}", marker.display(), e)),
     }
+}
+
+/// Take the migration lock, or return `None` while another process holds
+/// it. The GUI and every `mcp-serve` process run startup housekeeping, so
+/// only the holder migrates. Dropping the lock removes its file.
+pub(crate) fn lock_workflow_skill_migration() -> Result<Option<KeysLock>, String> {
+    let dir = get_automatic_dir()?;
+    fs::create_dir_all(&dir)
+        .map_err(|e| format!("Failed to create {}: {}", dir.display(), e))?;
+    try_acquire_lock(
+        &dir.join(WORKFLOW_SKILL_LOCK),
+        SystemTime::now(),
+        WORKFLOW_SKILL_LOCK_STALE_AFTER,
+    )
+}
+
+/// Whether the workflow skill is in the installed library. Without it, the
+/// migration would leave projects pointing at a skill that does not exist.
+pub fn workflow_skill_installed() -> Result<bool, String> {
+    Ok(get_library_skills_dir()?
+        .join(WORKFLOW_SKILL)
+        .join("SKILL.md")
+        .is_file())
+}
+
+/// Every readable saved profile, by name. An unreadable one is logged and
+/// left out, as in [`swap_workflow_rule_in_profiles`].
+pub fn saved_profiles_by_name() -> Result<BTreeMap<String, ProjectProfile>, String> {
+    let mut profiles = BTreeMap::new();
+    for name in list_project_profiles()? {
+        match read_project_profile_parsed(&name) {
+            Ok(profile) => {
+                profiles.insert(name, profile);
+            }
+            Err(e) => eprintln!(
+                "[automatic] workflow skill migration skipped profile '{}': {}",
+                name, e
+            ),
+        }
+    }
+    Ok(profiles)
+}
+
+/// Whether an attached profile and the project's record of it disagree
+/// about the workflow rule or skill: the record holds the rule the profile
+/// no longer lists, or the profile lists the skill the record lacks. Such a
+/// project needs the profile reconcile.
+///
+/// Decided from saved state, not from which profiles this run changed, so a
+/// run that follows a partial one still finishes the job.
+pub fn needs_workflow_reconcile(
+    project: &Project,
+    profiles: &BTreeMap<String, ProjectProfile>,
+) -> bool {
+    project.profiles.iter().any(|name| {
+        let Some(profile) = profiles.get(name) else {
+            return false;
+        };
+        let record = project.profile_contributions.get(name);
+        let recorded_rules = record.map_or(&[][..], |c| c.rules.as_slice());
+        let recorded_skills = record.map_or(&[][..], |c| c.skills.as_slice());
+        let stale_rule = recorded_rules.iter().any(|r| r == WORKFLOW_RULE)
+            && !profile.rules.iter().any(|r| r == WORKFLOW_RULE);
+        let missing_skill = profile.skills.iter().any(|s| s == WORKFLOW_SKILL)
+            && !recorded_skills.iter().any(|s| s == WORKFLOW_SKILL);
+        stale_rule || missing_skill
+    })
 }
 
 /// Replace the workflow rule with the workflow skill in `profile`. Returns
@@ -192,6 +265,46 @@ mod tests {
         assert!(!swap_own_workflow_rule(&mut project));
         assert_eq!(project.file_rules["_project"], vec![WORKFLOW_RULE]);
         assert!(project.skills.is_empty());
+    }
+
+    fn profile_map(profile: ProjectProfile) -> BTreeMap<String, ProjectProfile> {
+        BTreeMap::from([(profile.name.clone(), profile)])
+    }
+
+    #[test]
+    fn reconcile_is_needed_while_the_record_and_profile_disagree() {
+        let migrated = profile_map(ProjectProfile {
+            name: "baseline".to_string(),
+            skills: vec![WORKFLOW_SKILL.to_string()],
+            ..Default::default()
+        });
+        let mut project = Project {
+            profiles: vec!["baseline".to_string()],
+            ..Default::default()
+        };
+        project.profile_contributions.insert(
+            "baseline".to_string(),
+            ProfileContribution {
+                rules: vec![WORKFLOW_RULE.to_string()],
+                ..Default::default()
+            },
+        );
+        assert!(needs_workflow_reconcile(&project, &migrated), "stale rule record");
+
+        project.profile_contributions.insert(
+            "baseline".to_string(),
+            ProfileContribution {
+                skills: vec![WORKFLOW_SKILL.to_string()],
+                ..Default::default()
+            },
+        );
+        assert!(!needs_workflow_reconcile(&project, &migrated), "in step");
+
+        project.profile_contributions.clear();
+        assert!(needs_workflow_reconcile(&project, &migrated), "skill not recorded");
+
+        project.profiles.clear();
+        assert!(!needs_workflow_reconcile(&project, &migrated), "not attached");
     }
 
     #[test]

@@ -1493,7 +1493,7 @@
     "name": "automatic_update_hook"
   },
   {
-    "description": "Update an existing rule's display name and/or content. Fails if the rule does not exist or is provided by a plugin. Omit a field to leave it unchanged; at least one of `name` or `content` must be provided.",
+    "description": "Update an existing rule's display name and/or content. Fails if the rule does not exist, is bundled with Automatic, or is provided by a plugin. Omit a field to leave it unchanged; at least one of `name` or `content` must be provided.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {

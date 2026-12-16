@@ -459,7 +459,9 @@ pub fn install_default_rules_inner(force: bool) -> Result<(), String> {
                 _author: None,
             };
             let pretty = serde_json::to_string_pretty(&rule).map_err(|e| e.to_string())?;
-            fs::write(&path, pretty).map_err(|e| e.to_string())?;
+            // Atomic: a forced install runs in the GUI and every `mcp-serve`
+            // at once, and a sync elsewhere must never read a partial file.
+            super::settings::write_atomically(&path, &pretty)?;
         } else if machine_name == "automatic-process" || machine_name == "automatic-service" {
             // Migration: always overwrite with the latest bundled content.
             // `automatic-process` replaces the old checklist rule's content;
@@ -476,7 +478,7 @@ pub fn install_default_rules_inner(force: bool) -> Result<(), String> {
                 _author: None,
             };
             if let Ok(pretty) = serde_json::to_string_pretty(&rule) {
-                let _ = fs::write(&path, pretty);
+                let _ = super::settings::write_atomically(&path, &pretty);
             }
         }
     }

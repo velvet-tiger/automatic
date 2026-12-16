@@ -2226,27 +2226,59 @@ pub(crate) fn reconcile_plugin_resources_in_projects() {
     });
 }
 
+/// What [`migrate_workflow_rule_to_skill_once`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum WorkflowMigration {
+    /// The migration ran and its marker is written.
+    Done,
+    /// The marker says it already ran.
+    AlreadyDone,
+    /// Another process is running it. This start skips it.
+    LockHeld,
+    /// The skill is not in the installed library. No marker is written, so
+    /// a later start tries again.
+    SkillMissing,
+}
+
 /// Move users from the `automatic-workflow` rule to the
-/// `automatic-subagent-workflow` skill, once per machine. Returns `true`
-/// when the migration ran, `false` when its marker says it already had.
+/// `automatic-subagent-workflow` skill, once per machine.
 ///
-/// Profiles that list the rule are rewritten first. Each project that
-/// attaches one of them is then reconciled through the normal profile path,
-/// so `profile_contributions` releases the rule and records the skill. The
+/// Profiles that list the rule are rewritten first. Then every project whose
+/// record of an attached profile disagrees with that profile about the rule
+/// or the skill is reconciled through the normal profile path, so
+/// `profile_contributions` releases the rule and records the skill. The
 /// project's own rule entries are swapped next. Every changed project is
-/// saved through `save_project`, which refuses read-only projects, and
-/// re-synced, so the skill is written and the rule files leave its folder.
-/// The sweep skips read-only projects up front (`is_read_only_here` covers
-/// the pointer flag and a folder inside a read-only project).
+/// saved through `save_project`, which refuses read-only projects. The sweep
+/// skips read-only projects up front (`is_read_only_here` covers the pointer
+/// flag and a folder inside a read-only project).
 ///
-/// The marker is written once the profiles are saved and the sweep has run.
-/// A project that fails in the sweep is logged and not retried: a retry
-/// would also undo the rule on projects whose users attached it again since.
-pub(crate) fn migrate_workflow_rule_to_skill_once() -> Result<bool, String> {
+/// With `sync`, each changed project is re-synced, so the skill is written
+/// and the rule files leave its folder. Without it the caller re-syncs every
+/// project afterwards.
+///
+/// A file lock makes the run single-process; the marker is checked again
+/// once the lock is held. The marker is written once the profiles are saved
+/// and the sweep has run. A project that fails in the sweep is logged and not
+/// retried: a retry would also undo the rule on projects whose users
+/// attached it again since.
+pub(crate) fn migrate_workflow_rule_to_skill_once(
+    sync: bool,
+) -> Result<WorkflowMigration, String> {
     if core::workflow_skill_migration_done()? {
-        return Ok(false);
+        return Ok(WorkflowMigration::AlreadyDone);
     }
-    let changed_profiles = core::swap_workflow_rule_in_profiles()?;
+    if !core::workflow_skill_installed()? {
+        return Ok(WorkflowMigration::SkillMissing);
+    }
+    let Some(_lock) = core::lock_workflow_skill_migration()? else {
+        return Ok(WorkflowMigration::LockHeld);
+    };
+    if core::workflow_skill_migration_done()? {
+        return Ok(WorkflowMigration::AlreadyDone);
+    }
+
+    core::swap_workflow_rule_in_profiles()?;
+    let profiles = core::saved_profiles_by_name()?;
     let idents = core::list_project_idents()?;
     sweep_project_changes(
         idents,
@@ -2254,20 +2286,23 @@ pub(crate) fn migrate_workflow_rule_to_skill_once() -> Result<bool, String> {
         Unreadable::Log,
         "workflow skill migration",
         |_, project| {
-            let attaches_changed_profile = changed_profiles.iter().any(|name| {
-                project.profiles.contains(name) || project.profile_contributions.contains_key(name)
-            });
             // Reconcile before the own-entry swap: it releases the rule
             // entries the migrated profiles recorded.
-            let reconciled =
-                attaches_changed_profile && core::reconcile_project_profiles(project).changed;
+            let reconciled = core::needs_workflow_reconcile(project, &profiles)
+                && core::reconcile_project_profiles(project).changed;
             let swapped = core::swap_own_workflow_rule(project);
             reconciled || swapped
         },
-        |_, project| sync_configured_project(project),
+        |_, project| {
+            if sync {
+                sync_configured_project(project)
+            } else {
+                Ok(())
+            }
+        },
     );
     core::record_workflow_skill_migration()?;
-    Ok(true)
+    Ok(WorkflowMigration::Done)
 }
 
 pub(crate) fn prune_skill_from_projects(skill_name: &str, progress: &SweepProgress) {
@@ -3372,7 +3407,10 @@ pub(crate) mod propagation_tests {
             sync_fixture("own");
             assert!(workflow_rule_file(&dir).exists(), "fixture synced the rule");
 
-            assert!(migrate_workflow_rule_to_skill_once().expect("migrate"));
+            assert_eq!(
+                migrate_workflow_rule_to_skill_once(true).expect("migrate"),
+                WorkflowMigration::Done
+            );
 
             let own = read_back("own");
             assert!(!has_rule(&own, core::WORKFLOW_RULE));
@@ -3408,7 +3446,10 @@ pub(crate) mod propagation_tests {
             reconcile_projects_referencing_profile("baseline", &SweepProgress::silent());
             assert!(workflow_rule_file(&dir).exists(), "fixture synced the rule");
 
-            assert!(migrate_workflow_rule_to_skill_once().expect("migrate"));
+            assert_eq!(
+                migrate_workflow_rule_to_skill_once(true).expect("migrate"),
+                WorkflowMigration::Done
+            );
 
             let profile = core::read_project_profile_parsed("baseline").expect("profile");
             assert_eq!(profile.rules, vec!["automatic-code"]);
@@ -3436,7 +3477,10 @@ pub(crate) mod propagation_tests {
             core::set_project_read_only(&key, true).expect("on");
             let config = std::fs::read(dir.join(".automatic.json")).expect("read");
 
-            assert!(migrate_workflow_rule_to_skill_once().expect("migrate"));
+            assert_eq!(
+                migrate_workflow_rule_to_skill_once(true).expect("migrate"),
+                WorkflowMigration::Done
+            );
 
             let locked = read_back(&key);
             assert!(has_rule(&locked, core::WORKFLOW_RULE));
@@ -3454,7 +3498,10 @@ pub(crate) mod propagation_tests {
                 p.file_rules
                     .insert("_project".to_string(), vec![core::WORKFLOW_RULE.to_string()]);
             });
-            assert!(migrate_workflow_rule_to_skill_once().expect("first run"));
+            assert_eq!(
+                migrate_workflow_rule_to_skill_once(true).expect("first run"),
+                WorkflowMigration::Done
+            );
 
             let mut again = read_back("again");
             again
@@ -3463,8 +3510,123 @@ pub(crate) mod propagation_tests {
             let json = serde_json::to_string_pretty(&again).expect("json");
             core::save_project(&again.local_key, &json).expect("save");
 
-            assert!(!migrate_workflow_rule_to_skill_once().expect("second run"));
+            assert_eq!(
+                migrate_workflow_rule_to_skill_once(true).expect("second run"),
+                WorkflowMigration::AlreadyDone
+            );
             assert!(has_rule(&read_back("again"), core::WORKFLOW_RULE));
+        });
+    }
+
+    /// A run after a partial one, where the profile was saved but its
+    /// projects were not reconciled, still brings those projects in step.
+    #[test]
+    fn workflow_migration_finishes_a_partial_run() {
+        with_temp_home(|_| {
+            install_workflow_assets();
+            let data = serde_json::to_string(&core::ProjectProfile {
+                name: "baseline".to_string(),
+                rules: vec![core::WORKFLOW_RULE.to_string()],
+                ..Default::default()
+            })
+            .expect("profile json");
+            core::save_project_profile("baseline", &data).expect("save profile");
+            let (_keep, dir) = make_project("member", |p| {
+                p.profiles = vec!["baseline".to_string()];
+            });
+            reconcile_projects_referencing_profile("baseline", &SweepProgress::silent());
+            // The earlier run saved the profile and stopped.
+            assert_eq!(core::swap_workflow_rule_in_profiles().expect("swap"), vec!["baseline"]);
+
+            assert_eq!(
+                migrate_workflow_rule_to_skill_once(true).expect("migrate"),
+                WorkflowMigration::Done
+            );
+
+            let member = read_back("member");
+            assert!(!has_rule(&member, core::WORKFLOW_RULE));
+            assert_eq!(skill_count(&member), 1);
+            assert_eq!(
+                member.profile_contributions["baseline"].skills,
+                vec![core::WORKFLOW_SKILL]
+            );
+            assert!(!workflow_rule_file(&dir).exists(), "re-sync removed the rule file");
+        });
+    }
+
+    /// Without the skill in the library the migration waits: no change and
+    /// no marker.
+    #[test]
+    fn workflow_migration_waits_for_the_skill() {
+        with_temp_home(|_| {
+            install_workflow_assets();
+            let skill_dir = core::get_library_skills_dir()
+                .expect("skills dir")
+                .join(core::WORKFLOW_SKILL);
+            std::fs::remove_dir_all(&skill_dir).expect("remove skill");
+            let (_keep, _dir) = make_project("waits", |p| {
+                p.file_rules
+                    .insert("_project".to_string(), vec![core::WORKFLOW_RULE.to_string()]);
+            });
+
+            assert_eq!(
+                migrate_workflow_rule_to_skill_once(true).expect("migrate"),
+                WorkflowMigration::SkillMissing
+            );
+            assert!(has_rule(&read_back("waits"), core::WORKFLOW_RULE));
+            assert!(!core::workflow_skill_migration_done().expect("marker"));
+        });
+    }
+
+    /// A process that finds the lock held skips the migration this start.
+    #[test]
+    fn workflow_migration_skips_while_another_process_holds_the_lock() {
+        with_temp_home(|_| {
+            install_workflow_assets();
+            let (_keep, _dir) = make_project("locked-out", |p| {
+                p.file_rules
+                    .insert("_project".to_string(), vec![core::WORKFLOW_RULE.to_string()]);
+            });
+            let held = core::lock_workflow_skill_migration()
+                .expect("lock")
+                .expect("free");
+
+            assert_eq!(
+                migrate_workflow_rule_to_skill_once(true).expect("migrate"),
+                WorkflowMigration::LockHeld
+            );
+            assert!(has_rule(&read_back("locked-out"), core::WORKFLOW_RULE));
+            assert!(!core::workflow_skill_migration_done().expect("marker"));
+
+            drop(held);
+            assert_eq!(
+                migrate_workflow_rule_to_skill_once(true).expect("migrate"),
+                WorkflowMigration::Done
+            );
+        });
+    }
+
+    /// Without `sync` the project is saved but its folder is left for the
+    /// full re-sync that follows on a library upgrade.
+    #[test]
+    fn workflow_migration_without_sync_only_saves() {
+        with_temp_home(|_| {
+            install_workflow_assets();
+            let (_keep, dir) = make_project("unsynced", |p| {
+                p.file_rules
+                    .insert("_project".to_string(), vec![core::WORKFLOW_RULE.to_string()]);
+            });
+            sync_fixture("unsynced");
+
+            assert_eq!(
+                migrate_workflow_rule_to_skill_once(false).expect("migrate"),
+                WorkflowMigration::Done
+            );
+            assert!(!has_rule(&read_back("unsynced"), core::WORKFLOW_RULE));
+            assert!(workflow_rule_file(&dir).exists(), "no sync ran");
+
+            resync_all_projects(&SweepProgress::silent());
+            assert!(!workflow_rule_file(&dir).exists(), "the full re-sync removed it");
         });
     }
 
@@ -3478,7 +3640,10 @@ pub(crate) mod propagation_tests {
                     .insert("_project".to_string(), vec![core::WORKFLOW_RULE.to_string()]);
             });
 
-            assert!(migrate_workflow_rule_to_skill_once().expect("migrate"));
+            assert_eq!(
+                migrate_workflow_rule_to_skill_once(true).expect("migrate"),
+                WorkflowMigration::Done
+            );
 
             let project = read_back("has-skill");
             assert!(!has_rule(&project, core::WORKFLOW_RULE));
