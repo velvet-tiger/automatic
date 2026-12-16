@@ -1338,7 +1338,13 @@ mod tests {
             .any(|(k, v)| k == "SSH_ASKPASS" && v.is_none()));
         let args: Vec<String> =
             command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-        for setting in ["credential.helper=", "core.autocrlf=false", "core.eol=lf"] {
+        for setting in [
+            "credential.helper=",
+            "core.autocrlf=false",
+            "core.eol=lf",
+            "attr.tree=4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+            "core.ignorecase=false",
+        ] {
             assert!(args.iter().any(|a| a == setting), "missing {setting}");
         }
     }

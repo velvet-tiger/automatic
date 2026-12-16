@@ -90,6 +90,48 @@ describe("SkillStore import", () => {
   });
 });
 
+describe("SkillStore update", () => {
+  beforeEach(() => resetInvokeMock());
+
+  async function openAndUpdate(result: unknown) {
+    mockInvoke({
+      fetch_remote_skill_content: PREVIEW,
+      get_skill_sources: JSON.stringify({
+        demo: { source: "example/skills", id: "example/skills/demo", kind: "github" },
+      }),
+      search_remote_skills: [],
+      import_remote_skill: result,
+    });
+    render(<StoreWithSkill />);
+    const button = await screen.findByRole("button", { name: /^Update$/ });
+    await waitFor(() => expect(button).not.toBeDisabled());
+    fireEvent.click(button);
+    await waitFor(() => expect(importCalls()).toHaveLength(1));
+  }
+
+  it("sends source, id, name and the previewed SKILL.md", async () => {
+    await openAndUpdate(CLEAN);
+    expect(importCalls()[0][1]).toEqual({
+      source: "example/skills",
+      id: "example/skills/demo",
+      name: "demo",
+      previewed: PREVIEW,
+    });
+  });
+
+  it("shows a blocked update as an error", async () => {
+    await openAndUpdate(BLOCKED);
+    expect(await screen.findByText(/Blocked unsafe skill:/)).toBeInTheDocument();
+    expect(screen.getByText(/references\/evil.md: overrides the prompt/)).toBeInTheDocument();
+  });
+
+  it("shows warnings as a notice after updating", async () => {
+    await openAndUpdate(WARNED);
+    expect(await screen.findByText(/Security findings for skill:/)).toBeInTheDocument();
+    expect(screen.getByText(/notes.md: hidden comment/)).toBeInTheDocument();
+  });
+});
+
 const COLLECTION = {
   id: "example/skills",
   name: "Example",

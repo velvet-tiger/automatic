@@ -7,7 +7,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::asset_security::{
-    enforce_text_asset, must_be_text, resolve_path_within_root, scan_binary_file_report,
+    enforce_text_asset, must_be_text, resolve_path_within_root, scan_undecodable_file,
     scan_text_file_report, validate_relative_asset_path, AssetKind, AssetSecurityReport,
 };
 use super::deletion_guards::{protection_of, LibraryAssetKind};
@@ -3948,7 +3948,8 @@ fn walk_skill_files(
                             path.display()
                         ));
                     }
-                    scan_binary_file_report(is_executable(&entry)?)
+                    let kind = AssetKind::CompanionFile;
+                    scan_undecodable_file(kind, &path, error.as_bytes(), is_executable(&entry)?)
                 }
             };
             visit(&rel, report)?;
