@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   applyEvent,
   EMPTY_SESSION,
+  findSubagent,
   formatElapsed,
   formatSubagentUsage,
   groupSubagents,
+  requestAskerLabel,
   runningSubagents,
   subagentElapsedMs,
   subagentGroupElapsedMs,
@@ -162,9 +164,138 @@ describe("subagents", () => {
   });
 });
 
+describe("a subagent's own transcript", () => {
+  const started = update({ subagentId: "a1", toolCallId: "t1", title: "Count files", agentType: "Explore" });
+  const own = (view: SessionView, id = "a1"): TranscriptEntry[] => findSubagent(view.entries, id)?.entries ?? [];
+
+  it("is built from the events tagged with its id, the same way as the main one", () => {
+    const view = apply(
+      { type: "toolCall", toolCallId: "t1", name: "Agent", title: "Count files" },
+      started,
+      { type: "subagentPrompt", subagentId: "a1", text: "Count the files" },
+      { type: "thoughtChunk", text: "Let me ", subagentId: "a1" },
+      { type: "thoughtChunk", text: "look.", subagentId: "a1" },
+      { type: "toolCall", toolCallId: "s1", name: "Glob", title: "*", subagentId: "a1" },
+      { type: "toolCallUpdate", toolCallId: "s1", status: "completed", output: "a\nb", subagentId: "a1" },
+      { type: "messageChunk", text: "Two ", subagentId: "a1" },
+      { type: "messageChunk", text: "files.", subagentId: "a1" },
+    );
+    expect(own(view)).toEqual([
+      { kind: "brief", text: "Count the files" },
+      { kind: "thought", text: "Let me look." },
+      { kind: "tool", toolCallId: "s1", name: "Glob", title: "*", status: "completed", output: "a\nb" },
+      { kind: "assistant", text: "Two files." },
+    ]);
+    expect(view.entries.map((e) => e.kind)).toEqual(["subagent"]);
+  });
+
+  it("never joins the main conversation's text", () => {
+    const view = apply(
+      started,
+      { type: "messageChunk", text: "Main " },
+      { type: "messageChunk", text: "sub", subagentId: "a1" },
+      { type: "messageChunk", text: "reply." },
+    );
+    expect(view.entries.filter((e) => e.kind === "assistant")).toEqual([{ kind: "assistant", text: "Main reply." }]);
+    expect(own(view)).toEqual([{ kind: "assistant", text: "sub" }]);
+  });
+
+  it("keeps entries that arrive before the subagent and gives them to it", () => {
+    const view = apply(
+      { type: "messageChunk", text: "early", subagentId: "a1" },
+      update({ subagentId: "b1", title: "Other" }),
+      started,
+      { type: "messageChunk", text: " and late", subagentId: "a1" },
+    );
+    expect(own(view)).toEqual([{ kind: "assistant", text: "early and late" }]);
+    expect(own(view, "b1")).toEqual([]);
+    expect(view.unplacedSubagentEntries).toEqual({});
+  });
+
+  it("names the subagent on its requests and keeps its answers in its own transcript", () => {
+    const question = { id: "0", header: "", question: "Which?", options: [], multiSelect: false, allowOther: true, secret: false };
+    const asked = apply(
+      started,
+      {
+        type: "permissionRequested",
+        requestId: "p1",
+        title: "Allow Bash?",
+        detail: "ls",
+        reason: null,
+        options: [],
+        complete: true,
+        subagentId: "a1",
+      },
+      { type: "questionAsked", requestId: "q1", questions: [question], answerAsMessage: false, subagentId: "a1" },
+      { type: "questionAsked", requestId: "q2", questions: [question], answerAsMessage: false },
+    );
+    expect(asked.permissions[0].subagentId).toBe("a1");
+    expect(asked.questions.map((q) => q.subagentId)).toEqual(["a1", undefined]);
+    expect(requestAskerLabel(asked.entries, asked.permissions[0])).toBe("Subagent: Count files (Explore)");
+    expect(requestAskerLabel(asked.entries, asked.questions[1])).toBeNull();
+    expect(requestAskerLabel([], { subagentId: "gone" })).toBe("A subagent");
+
+    const answered = [
+      { type: "questionAnswered", requestId: "q1", questions: [{ header: "", question: "Which?", answers: ["A"], secret: false }], skipped: false },
+      { type: "permissionResolved", requestId: "q1" },
+      { type: "questionAnswered", requestId: "q2", questions: [{ header: "", question: "Which?", answers: ["B"], secret: false }], skipped: false },
+      { type: "permissionResolved", requestId: "q2" },
+    ] satisfies SessionEvent[];
+    const view = answered.reduce(applyEvent, asked);
+    expect(own(view).map((e) => e.kind)).toEqual(["answers"]);
+    expect(view.entries.map((e) => e.kind)).toEqual(["subagent", "answers"]);
+    expect(view.questions).toEqual([]);
+  });
+
+  it("leaves an old transcript without tags to replay as before", () => {
+    // Saved before subagents had transcripts: no event names a subagent.
+    const old: SessionEvent[] = [
+      { type: "userPrompt", text: "Count the files" },
+      { type: "turnStarted" },
+      { type: "messageChunk", text: "Starting " },
+      { type: "toolCall", toolCallId: "t1", name: "Agent", title: "Count files" },
+      update({ toolCallId: "t1", title: "Count files", agentType: "Explore", atMs: 1_000 }),
+      { type: "permissionRequested", requestId: "p1", title: "Allow Bash?", detail: "ls", reason: null, options: [], complete: true },
+      { type: "permissionResolved", requestId: "p1" },
+      update({ status: "completed", report: "Two files.", atMs: 3_000 }),
+      { type: "toolCallUpdate", toolCallId: "t1", status: "completed", output: "Two files." },
+      { type: "questionAsked", requestId: "q1", questions: [], answerAsMessage: true },
+      { type: "messageChunk", text: "Done." },
+      { type: "turnEnded", stop: "completed", message: null },
+    ];
+    const view = apply(...old);
+    expect(view.entries).toEqual([
+      { kind: "user", text: "Count the files", attachments: [] },
+      { kind: "assistant", text: "Starting " },
+      {
+        kind: "subagent",
+        subagentId: "a1",
+        toolCallId: "t1",
+        title: "Count files",
+        agentType: "Explore",
+        activity: null,
+        report: "Two files.",
+        usage: null,
+        model: null,
+        status: "completed",
+        startedAtMs: 1_000,
+        runStartedAtMs: 1_000,
+        finishedRunsMs: 2_000,
+        endedAtMs: 3_000,
+        entries: [],
+      },
+      { kind: "assistant", text: "Done." },
+    ]);
+    expect(view.permissions).toEqual([]);
+    expect(view.questions).toEqual([{ requestId: "q1", questions: [], answerAsMessage: true }]);
+    expect(view.unplacedSubagentEntries).toEqual({});
+  });
+});
+
 describe("groupSubagents", () => {
   const sub = (id: string): TranscriptEntry => ({
     kind: "subagent",
+    entries: [],
     subagentId: id,
     toolCallId: null,
     title: id,
@@ -198,6 +329,7 @@ describe("runningSubagents", () => {
   it("keeps only the subagents still working, in start order", () => {
     const sub = (id: string, status: SubagentEntry["status"]): TranscriptEntry => ({
       kind: "subagent",
+      entries: [],
       subagentId: id,
       toolCallId: null,
       title: id,
@@ -244,6 +376,7 @@ describe("subagent time", () => {
   it("runs a group to now while any subagent works, else to the last end", () => {
     const base: SubagentEntry = {
       kind: "subagent",
+      entries: [],
       subagentId: "a",
       toolCallId: null,
       title: "a",

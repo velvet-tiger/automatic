@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Bot, ChevronDown, ChevronRight } from "lucide-react";
 import { MarkdownPreview } from "../../../components/MarkdownPreview";
 import {
@@ -41,9 +41,19 @@ export const STATUS_DOT: Record<SubagentStatus, string> = {
 /**
  * Subagents started together, as one block: how many, how many still work,
  * and for each its task, what it does now, its status and how long it ran.
- * A row opens to show the subagent's final reply.
+ * A row opens to show the subagent's final reply, then `renderDetail` for
+ * it, such as its own transcript. A subagent in `waiting` has a request
+ * open for the user, and its row says so.
  */
-export default function SubagentGroup({ subagents }: { subagents: SubagentEntry[] }) {
+export default function SubagentGroup({
+  subagents,
+  renderDetail,
+  waiting,
+}: {
+  subagents: SubagentEntry[];
+  renderDetail?: (subagent: SubagentEntry) => ReactNode;
+  waiting?: ReadonlySet<string>;
+}) {
   const working = subagents.filter((s) => s.status === "running").length;
   const now = useNow(working > 0);
   const elapsed = subagentGroupElapsedMs(subagents, now);
@@ -87,7 +97,13 @@ export default function SubagentGroup({ subagents }: { subagents: SubagentEntry[
       {open && (
         <ul className="border-t border-border-strong/40 divide-y divide-border-strong/40">
           {subagents.map((subagent) => (
-            <SubagentRow key={subagent.subagentId} subagent={subagent} now={now} />
+            <SubagentRow
+              key={subagent.subagentId}
+              subagent={subagent}
+              now={now}
+              detail={renderDetail?.(subagent)}
+              needsYou={waiting?.has(subagent.subagentId) ?? false}
+            />
           ))}
         </ul>
       )}
@@ -95,7 +111,17 @@ export default function SubagentGroup({ subagents }: { subagents: SubagentEntry[
   );
 }
 
-function SubagentRow({ subagent, now }: { subagent: SubagentEntry; now: number }) {
+function SubagentRow({
+  subagent,
+  now,
+  detail,
+  needsYou,
+}: {
+  subagent: SubagentEntry;
+  now: number;
+  detail: ReactNode;
+  needsYou: boolean;
+}) {
   const elapsed = subagentElapsedMs(subagent, now);
   return (
     <li>
@@ -115,6 +141,7 @@ function SubagentRow({ subagent, now }: { subagent: SubagentEntry; now: number }
             </span>
             {subagent.activity && <span className="block truncate font-mono text-text-muted">{subagent.activity}</span>}
           </span>
+          {needsYou && <span className="shrink-0 font-medium text-warning">Needs you</span>}
           <span className="shrink-0 text-text-muted">{STATUS_LABEL[subagent.status]}</span>
           {subagent.usage && (
             <span className="text-text-muted tabular-nums shrink-0">{formatSubagentUsage(subagent.usage)}</span>
@@ -138,6 +165,7 @@ function SubagentRow({ subagent, now }: { subagent: SubagentEntry; now: number }
               {subagent.status === "running" ? "No reply yet." : "The subagent sent no reply."}
             </p>
           )}
+          {detail}
         </div>
       </details>
     </li>

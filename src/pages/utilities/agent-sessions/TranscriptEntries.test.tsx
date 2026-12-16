@@ -1,11 +1,12 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { invokeMock, mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { TranscriptEntries } from "./SessionPanel";
 import type { SubagentEntry, TranscriptEntry } from "../../../lib/agentSessions";
 
 const report: SubagentEntry = {
   kind: "subagent",
+  entries: [],
   subagentId: "a",
   toolCallId: null,
   title: "Read the docs",
@@ -41,5 +42,72 @@ describe("TranscriptEntries file chips", () => {
           { sessionId: "s-42", path: "docs/guide.md" },
         ]),
     );
+  });
+});
+
+describe("TranscriptEntries subagent rows", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    mockInvoke({ check_installed_editors: [] });
+  });
+
+  const working: SubagentEntry = {
+    ...report,
+    subagentId: "a1",
+    title: "Count files",
+    agentType: "Explore",
+    report: "",
+    status: "running",
+    endedAtMs: null,
+    entries: [
+      { kind: "brief", text: "Count the files in src" },
+      { kind: "tool", toolCallId: "s1", name: "Glob", title: "src/*", status: "completed", output: "" },
+      { kind: "assistant", text: "Found two." },
+    ],
+  };
+  const permission = {
+    requestId: "p1",
+    title: "Allow Bash?",
+    detail: "ls src",
+    reason: null,
+    options: [
+      { id: "allow", label: "Allow", allows: true },
+      { id: "deny", label: "Deny", allows: false },
+    ],
+    complete: true,
+    subagentId: "a1",
+  };
+
+  it("open to the subagent's own transcript and answer its requests there", () => {
+    const onAnswer = vi.fn();
+    render(
+      <TranscriptEntries
+        sessionId="s-1"
+        entries={[working]}
+        verbosity="all"
+        requests={{ permissions: [permission], questions: [], onAnswer, onAnswerQuestion: vi.fn() }}
+      />,
+    );
+    expect(screen.getByText("Needs you")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Count files"));
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    expect(onAnswer).toHaveBeenCalledWith("p1", "allow");
+
+    expect(screen.queryByText("Found two.")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show transcript" }));
+    const transcript = screen.getByLabelText("Transcript of Count files");
+    expect(within(transcript).getByText("From the main agent")).toBeInTheDocument();
+    expect(within(transcript).getByText("Count the files in src")).toBeInTheDocument();
+    expect(within(transcript).getByText("Glob")).toBeInTheDocument();
+    expect(within(transcript).getByText("Found two.")).toBeInTheDocument();
+  });
+
+  it("hide the subagent's tool calls at the lower verbosity, as in the main transcript", () => {
+    render(<TranscriptEntries sessionId="s-1" entries={[working]} verbosity="hideTools" />);
+    fireEvent.click(screen.getByText("Count files"));
+    fireEvent.click(screen.getByRole("button", { name: "Show transcript" }));
+    const transcript = screen.getByLabelText("Transcript of Count files");
+    expect(within(transcript).queryByText("Glob")).not.toBeInTheDocument();
+    expect(within(transcript).getByText("Found two.")).toBeInTheDocument();
   });
 });
