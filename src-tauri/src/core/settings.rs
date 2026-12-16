@@ -171,6 +171,18 @@ pub struct Settings {
     /// earlier cannot write back an old location.
     #[serde(default)]
     pub agent_clis: AgentClis,
+    /// How often, in minutes, the pull request list refreshes while a Pull
+    /// Requests page is open. `None` means no timed refresh. Set in
+    /// Settings > Workspace. Written as `null` when `None`, so the choice
+    /// does not read back as the default.
+    #[serde(default = "default_pull_requests_refresh_open_minutes")]
+    pub pull_requests_refresh_open_minutes: Option<u32>,
+    /// How often, in minutes, the pull request list refreshes while no Pull
+    /// Requests page is open. `None` means no timed refresh. Set in
+    /// Settings > Workspace. Written as `null` when `None`, so the choice
+    /// does not read back as the default.
+    #[serde(default = "default_pull_requests_refresh_closed_minutes")]
+    pub pull_requests_refresh_closed_minutes: Option<u32>,
 }
 
 /// The settings for each agent CLI that sessions run. Same ids as
@@ -429,6 +441,14 @@ fn default_archive_removes_worktree() -> bool {
     true
 }
 
+fn default_pull_requests_refresh_open_minutes() -> Option<u32> {
+    Some(5)
+}
+
+fn default_pull_requests_refresh_closed_minutes() -> Option<u32> {
+    Some(30)
+}
+
 impl Settings {
     /// Whether orchestrators run. They need agent sessions on as well, so
     /// turning agents off also stops every orchestrator.
@@ -468,6 +488,8 @@ impl Default for Settings {
             session_notifications_enabled: true,
             agent_session_defaults: SessionDefaults::default(),
             agent_clis: AgentClis::default(),
+            pull_requests_refresh_open_minutes: default_pull_requests_refresh_open_minutes(),
+            pull_requests_refresh_closed_minutes: default_pull_requests_refresh_closed_minutes(),
         }
     }
 }
@@ -1283,6 +1305,33 @@ mod tests {
         s.session_notifications_enabled = false;
         write_at(dir.path(), &s).expect("write");
         assert!(!read_at(dir.path()).expect("read").session_notifications_enabled);
+    }
+
+    #[test]
+    fn pull_request_refresh_rates_default_and_keep_no_refresh() {
+        let dir = tmp();
+        // A settings.json from before the settings has no such fields.
+        let raw = r#"{"sync_mode":"symlink","analytics_enabled":true,"wizard_completed":true}"#;
+        fs::write(settings_path(dir.path()), raw).expect("write legacy");
+        let loaded = read_at(dir.path()).expect("read");
+        assert_eq!(loaded.pull_requests_refresh_open_minutes, Some(5));
+        assert_eq!(loaded.pull_requests_refresh_closed_minutes, Some(30));
+
+        // An explicit null is "No refresh", not the default.
+        let raw = r#"{"sync_mode":"symlink","pull_requests_refresh_open_minutes":null,"pull_requests_refresh_closed_minutes":null}"#;
+        fs::write(settings_path(dir.path()), raw).expect("write nulls");
+        let loaded = read_at(dir.path()).expect("read");
+        assert_eq!(loaded.pull_requests_refresh_open_minutes, None);
+        assert_eq!(loaded.pull_requests_refresh_closed_minutes, None);
+
+        // None is written as null, so it reads back as None.
+        let mut s = Settings::default();
+        s.pull_requests_refresh_open_minutes = None;
+        s.pull_requests_refresh_closed_minutes = Some(45);
+        write_at(dir.path(), &s).expect("write");
+        let loaded = read_at(dir.path()).expect("read");
+        assert_eq!(loaded.pull_requests_refresh_open_minutes, None);
+        assert_eq!(loaded.pull_requests_refresh_closed_minutes, Some(45));
     }
 
     #[test]

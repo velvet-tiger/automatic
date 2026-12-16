@@ -197,4 +197,81 @@ describe("Composer", () => {
     fireEvent.click(send);
     expect(onSubmit).not.toHaveBeenCalled();
   });
+
+  it("hides the microphone without onDictate", () => {
+    render(<Composer value="" placeholder="Message" onChange={() => {}} onSubmit={() => {}} canSend />);
+
+    expect(screen.queryByRole("button", { name: "Dictate a message" })).not.toBeInTheDocument();
+  });
+
+  it("shows the microphone with onDictate, unpressed until dictation starts", () => {
+    const onDictate = vi.fn();
+    const { rerender } = render(
+      <Composer value="" placeholder="Message" onChange={() => {}} onSubmit={() => {}} canSend onDictate={onDictate} />,
+    );
+
+    const mic = screen.getByRole("button", { name: "Dictate a message" });
+    expect(mic).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(mic);
+    expect(onDictate).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <Composer value="" placeholder="Message" onChange={() => {}} onSubmit={() => {}} canSend onDictate={onDictate} dictating />,
+    );
+    const stop = screen.getByRole("button", { name: "Stop dictation" });
+    expect(stop).toHaveAttribute("aria-pressed", "true");
+    expect(stop).toHaveAttribute("title", "Stop dictation");
+  });
+
+  it("stops dictation on Escape, and only while dictating", () => {
+    const onDictate = vi.fn();
+    const { rerender } = render(
+      <Composer value="hi" placeholder="Message" onChange={() => {}} onSubmit={() => {}} canSend onDictate={onDictate} />,
+    );
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Message" }), { key: "Escape" });
+    expect(onDictate).not.toHaveBeenCalled();
+
+    rerender(
+      <Composer value="hi" placeholder="Message" onChange={() => {}} onSubmit={() => {}} canSend onDictate={onDictate} dictating />,
+    );
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Message" }), { key: "Escape" });
+    expect(onDictate).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops dictation before it sends", () => {
+    const calls: string[] = [];
+    render(
+      <Composer
+        value="hello"
+        placeholder="Message"
+        onChange={() => {}}
+        onSubmit={() => calls.push("submit")}
+        canSend
+        onDictate={() => calls.push("dictate")}
+        dictating
+      />,
+    );
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Message" }), { key: "Enter" });
+    expect(calls).toEqual(["dictate", "submit"]);
+  });
+
+  it("shows a dictation problem and lets the user close it", () => {
+    const onDismiss = vi.fn();
+    render(
+      <Composer
+        value=""
+        placeholder="Message"
+        onChange={() => {}}
+        onSubmit={() => {}}
+        canSend
+        onDictate={() => {}}
+        dictationNotice="Automatic is not allowed to use the microphone."
+        onDismissDictationNotice={onDismiss}
+      />,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("Automatic is not allowed to use the microphone.");
+    expect(screen.getByRole("textbox", { name: "Message" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Close dictation message" }));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
 });

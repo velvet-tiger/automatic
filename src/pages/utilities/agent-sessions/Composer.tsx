@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
-import { ArrowUp, FileText, Loader2, Paperclip, Sparkles, Square, X } from "lucide-react";
+import { AlertCircle, ArrowUp, FileText, Loader2, Mic, Paperclip, Sparkles, Square, X } from "lucide-react";
 import { pickAttachmentFiles } from "../../../lib/agentSessions";
 import type { ComposerAttachment } from "./attachments";
 
@@ -11,7 +11,9 @@ const MAX_INPUT_HEIGHT = 240;
  * send button, and a footer of pickers or labels below it. Enter sends and
  * Shift+Enter starts a new line. Attached files show as chips above the
  * text, and an Attach button opens a file picker when `onAttach` is set.
- * A Skills button after it calls `onSkills`, when that is set.
+ * A Skills button after it calls `onSkills`, when that is set. A microphone
+ * button after that calls `onDictate`, when that is set. While `dictating`,
+ * Escape and sending also call it, to stop dictation.
  */
 export default function Composer({
   value,
@@ -28,6 +30,10 @@ export default function Composer({
   onAttach,
   onRemoveAttachment,
   onSkills,
+  onDictate,
+  dictating = false,
+  dictationNotice = null,
+  onDismissDictationNotice,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -55,6 +61,14 @@ export default function Composer({
   onRemoveAttachment?: (path: string) => void;
   /** Called when the user presses Skills. Shows the Skills button. */
   onSkills?: () => void;
+  /** Starts or stops dictation. Shows the microphone button. */
+  onDictate?: () => void;
+  /** Whether dictation is on. Shows the button pressed. */
+  dictating?: boolean;
+  /** Why dictation failed, shown under the text. */
+  dictationNotice?: string | null;
+  /** Called when the user closes the dictation notice. */
+  onDismissDictationNotice?: () => void;
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
   // Attached files alone make a message.
@@ -68,8 +82,14 @@ export default function Composer({
     el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_HEIGHT)}px`;
   }, [value]);
 
+  const stopDictating = () => {
+    if (dictating) onDictate?.();
+  };
+
   const submit = () => {
-    if (sendable) onSubmit();
+    if (!sendable) return;
+    stopDictating();
+    onSubmit();
   };
 
   const pickFiles = async () => {
@@ -123,6 +143,9 @@ export default function Composer({
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               submit();
+            } else if (e.key === "Escape" && dictating && onDictate) {
+              e.preventDefault();
+              onDictate();
             }
           }}
           placeholder={placeholder}
@@ -150,7 +173,24 @@ export default function Composer({
           </button>
         )}
       </div>
-      {(left || right || onAttach || onSkills) && (
+      {dictationNotice && (
+        <div role="alert" className="flex items-start gap-1.5 mx-3.5 mb-1.5 text-[12px] text-danger">
+          <AlertCircle size={13} className="mt-0.5 shrink-0" />
+          <span className="flex-1 break-words">{dictationNotice}</span>
+          {onDismissDictationNotice && (
+            <button
+              type="button"
+              onClick={onDismissDictationNotice}
+              title="Close"
+              aria-label="Close dictation message"
+              className="flex items-center justify-center w-4 h-4 shrink-0 rounded hover:bg-surface-hover"
+            >
+              <X size={11} />
+            </button>
+          )}
+        </div>
+      )}
+      {(left || right || onAttach || onSkills || onDictate) && (
         <div className="flex items-center gap-3 px-2.5 pb-2 text-[12px] text-text-muted">
           <div className="flex items-center gap-1 min-w-0">
             {onAttach && (
@@ -175,6 +215,23 @@ export default function Composer({
               >
                 <Sparkles size={13} />
                 Skills
+              </button>
+            )}
+            {onDictate && (
+              <button
+                type="button"
+                onClick={onDictate}
+                disabled={disabled}
+                aria-pressed={dictating}
+                title={dictating ? "Stop dictation" : "Dictate a message"}
+                aria-label={dictating ? "Stop dictation" : "Dictate a message"}
+                className={`flex items-center justify-center w-7 h-7 shrink-0 rounded-md transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                  dictating
+                    ? "bg-danger/15 text-danger hover:bg-danger/25"
+                    : "hover:bg-surface-hover hover:text-text-base"
+                }`}
+              >
+                <Mic size={14} className={dictating ? "animate-pulse" : undefined} />
               </button>
             )}
             {left}

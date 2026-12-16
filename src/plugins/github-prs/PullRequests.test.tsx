@@ -5,7 +5,10 @@ import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../
 import { AgentSessionsProvider } from "../../pages/utilities/agent-sessions/AgentSessionsProvider";
 import PullRequests from "./PullRequests";
 import { startsOpen } from "./PullDetailPane";
-import { deferred, detail, inbox, SIGNED_IN, summary, TAG } from "./fixtures";
+import { deferred, detail, inbox, OFFLINE, REJECTED, SIGNED_IN, SIGNED_OUT, summary, TAG } from "./fixtures";
+import { INBOX_STORAGE_KEY, INBOX_STORAGE_VERSION, inboxState, refreshInbox, resetInboxStoreForTests } from "./inboxStore";
+import { InboxPoller } from "./useInboxPoller";
+import { loadPullRequestRefreshRates, resetPullRequestRefreshRatesForTests } from "../../lib/pullRequestRefreshSetting";
 import type { PullScope } from "./logic";
 import type { Inbox, MergeOutcome } from "./types";
 
@@ -23,41 +26,216 @@ function renderPage(scope?: PullScope) {
 
 const inboxCalls = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "github_inbox").length;
 
-beforeEach(() => resetInvokeMock());
+beforeEach(() => {
+  resetInvokeMock();
+  localStorage.clear();
+  resetInboxStoreForTests();
+});
 afterEach(() => vi.useRealTimers());
 
-describe("inbox refresh", () => {
-  it("shows only the newest refresh when an older one answers last", async () => {
-    const answers = [deferred<Inbox>(), deferred<Inbox>()];
-    let call = 0;
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
-    mockInvoke({ github_status: SIGNED_IN, github_inbox: () => answers[call++]!.promise });
+/** Store `list` as the last inbox that loaded, `minutesAgo` ago, fetched as `login`. */
+function storeInbox(list: Inbox, minutesAgo: number, login = "ana") {
+  localStorage.setItem(
+    INBOX_STORAGE_KEY,
+    JSON.stringify({
+      version: INBOX_STORAGE_VERSION,
+      refreshedAt: Date.now() - minutesAgo * 60 * 1000,
+      inbox: { ...list, login },
+    }),
+  );
+  resetInboxStoreForTests();
+}
+
+
+describe("inbox loading", () => {
+  it("shows the stored list on open without asking GitHub", async () => {
+    storeInbox(inbox(summary(1, "Stored change")), 4);
+    mockInvoke({ github_status: SIGNED_IN, github_inbox: inbox(summary(2, "Fresh change")) });
     renderPage();
-    await waitFor(() => expect(inboxCalls()).toBe(1));
-    // The timed refresh starts while the first is still waiting.
-    await act(async () => vi.advanceTimersByTime(5 * 60 * 1000));
-    await waitFor(() => expect(inboxCalls()).toBe(2));
-
-    await act(async () => answers[1]!.resolve(inbox(summary(2, "Newer list"))));
-    await act(async () => answers[0]!.resolve(inbox(summary(1, "Older list"))));
-
-    expect(screen.getByText("Newer list")).toBeInTheDocument();
-    expect(screen.queryByText("Older list")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Refresh" })).not.toBeDisabled();
+    expect(await screen.findByText("Stored change")).toBeInTheDocument();
+    expect(screen.getByText("Updated 4m ago")).toBeInTheDocument();
+    expect(inboxCalls()).toBe(0);
   });
 
-  it("refreshes every five minutes, and on return only when that old", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
-    mockInvoke({ github_status: SIGNED_IN, github_inbox: inbox() });
+  it("loads the list on open when none is stored", async () => {
+    mockInvoke({ github_status: SIGNED_IN, github_inbox: inbox(summary(1, "Fresh change")) });
+    renderPage();
+    expect(await screen.findByText("Fresh change")).toBeInTheDocument();
+    expect(inboxCalls()).toBe(1);
+    expect(screen.getByText("Updated just now")).toBeInTheDocument();
+  });
+
+  it("loads the list on open when the stored one belongs to another account", async () => {
+    storeInbox(inbox(summary(1, "Other account change")), 1, "someone-else");
+    mockInvoke({ github_status: SIGNED_IN, github_inbox: inbox(summary(2, "Own change")) });
+    renderPage();
+    expect(await screen.findByText("Own change")).toBeInTheDocument();
+    expect(screen.queryByText("Other account change")).not.toBeInTheDocument();
+    expect(inboxCalls()).toBe(1);
+  });
+
+  it("refreshes when asked, and keeps the list when the refresh fails", async () => {
+    storeInbox(inbox(summary(1, "Stored change")), 10);
+    mockInvoke({ github_status: SIGNED_IN, github_inbox: () => Promise.reject("GitHub is down") });
+    renderPage();
+    await screen.findByText("Stored change");
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("GitHub is down")).toBeInTheDocument();
+    expect(screen.getByText("Stored change")).toBeInTheDocument();
+    expect(inboxCalls()).toBe(1);
+  });
+
+  it("does not ask again on its own while a failed first load leaves no list", async () => {
+    mockInvoke({ github_status: SIGNED_IN, github_inbox: () => Promise.reject("GitHub is down") });
+    renderPage();
+    expect(await screen.findByText("GitHub is down")).toBeInTheDocument();
+    await act(async () => {});
+    expect(inboxCalls()).toBe(1);
+  });
+
+  it("forgets the stored list when the user disconnects", async () => {
+    storeInbox(inbox(summary(1, "Stored change")), 1);
+    mockInvoke({
+      github_status: { ...SIGNED_IN, source: "token" },
+      github_clear_token: SIGNED_OUT,
+    });
+    renderPage();
+    await screen.findByText("Stored change");
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    await screen.findByText("Or use a personal access token");
+    expect(localStorage.getItem(INBOX_STORAGE_KEY)).toBeNull();
+  });
+
+  it("keeps showing the stored list, with the problem, when GitHub cannot be reached to check the sign-in", async () => {
+    storeInbox(inbox(summary(1, "Stored change")), 1);
+    mockInvoke({ github_status: OFFLINE, github_inbox: () => Promise.reject("Could not reach GitHub") });
+    renderPage();
+    expect(await screen.findByText("Stored change")).toBeInTheDocument();
+    expect(screen.getByText(/Could not check your GitHub sign-in/)).toHaveTextContent("Could not reach GitHub");
+    expect(screen.queryByText("Or use a personal access token")).not.toBeInTheDocument();
+    expect(localStorage.getItem(INBOX_STORAGE_KEY)).not.toBeNull();
+    expect(inboxCalls()).toBe(0);
+  });
+
+  it("shows sign-in when the check fails and no list is stored", async () => {
+    mockInvoke({ github_status: OFFLINE });
+    renderPage();
+    expect(await screen.findByText("Or use a personal access token")).toBeInTheDocument();
+    expect(inboxCalls()).toBe(0);
+  });
+
+  it("forgets the stored list when GitHub rejects the token", async () => {
+    storeInbox(inbox(summary(1, "Stored change")), 1);
+    mockInvoke({ github_status: REJECTED });
+    renderPage();
+    await screen.findByText("Or use a personal access token");
+    expect(localStorage.getItem(INBOX_STORAGE_KEY)).toBeNull();
+    expect(inboxState().inbox).toBeNull();
+    expect(inboxCalls()).toBe(0);
+  });
+
+  it("does not loop when the stored list's account differs and the sign-in cannot be read again", async () => {
+    // The page read "ana"; the token now fetches "bea"'s list; later status reads fail.
+    storeInbox(inbox(summary(1, "Bea change")), 1, "bea");
+    let statusReads = 0;
+    mockInvoke({
+      github_status: () => (++statusReads === 1 ? SIGNED_IN : Promise.reject("keychain locked")),
+      github_inbox: () => ({ ...inbox(summary(1, "Bea change")), login: "bea" }),
+    });
     renderPage();
     await waitFor(() => expect(inboxCalls()).toBe(1));
+    for (let i = 0; i < 5; i++) await act(async () => {});
+    expect(inboxCalls()).toBe(1);
+    expect(statusReads).toBe(2);
+    // The failed read shows, and Refresh tries the sign-in again.
+    expect(screen.getByText(/Could not check your GitHub sign-in/)).toHaveTextContent("keychain locked");
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(statusReads).toBe(3));
+  });
 
-    // Coming back soon after a refresh does not refresh again.
-    act(() => document.dispatchEvent(new Event("visibilitychange")));
+  it("clears the sign-in warning once a background refresh reaches GitHub", async () => {
+    storeInbox(inbox(summary(1, "Stored change")), 1);
+    let statusReads = 0;
+    mockInvoke({
+      github_status: () => (++statusReads === 1 ? OFFLINE : SIGNED_IN),
+      github_inbox: inbox(summary(2, "Fresh change")),
+    });
+    renderPage();
+    expect(await screen.findByText(/Could not check your GitHub sign-in/)).toBeInTheDocument();
+    await act(async () => {
+      await refreshInbox();
+    });
+    expect(await screen.findByText("Fresh change")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText(/Could not check your GitHub sign-in/)).not.toBeInTheDocument());
+    expect(statusReads).toBe(2);
+  });
+
+  it("forgets the stored list when there is no credential", async () => {
+    storeInbox(inbox(summary(1, "Stored change")), 1);
+    mockInvoke({ github_status: SIGNED_OUT });
+    renderPage();
+    await screen.findByText("Or use a personal access token");
+    expect(localStorage.getItem(INBOX_STORAGE_KEY)).toBeNull();
+    expect(inboxState().inbox).toBeNull();
+    expect(inboxCalls()).toBe(0);
+  });
+
+  it("reads the sign-in again, once, when the stored list came from another account", async () => {
+    // The page read "ana", but the token now belongs to "bea".
+    storeInbox(inbox(summary(1, "Bea change")), 1, "bea");
+    let statusReads = 0;
+    mockInvoke({
+      github_status: () => (++statusReads === 1 ? SIGNED_IN : { ...SIGNED_IN, login: "bea" }),
+      github_inbox: { ...inbox(summary(1, "Bea change")), login: "bea" },
+    });
+    renderPage();
+    expect(await screen.findByText("Bea change")).toBeInTheDocument();
+    await act(async () => {});
+    expect(inboxCalls()).toBe(1);
+    expect(statusReads).toBe(2);
+  });
+});
+
+describe("the page with the background refresh", () => {
+  const MINUTE = 60 * 1000;
+
+  beforeEach(() => resetPullRequestRefreshRatesForTests());
+
+  async function advance(ms: number) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  }
+
+  it("checks at once on open, then refreshes at the open rate while the page is open", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    mockInvoke({
+      read_settings: { pull_requests_refresh_open_minutes: 5, pull_requests_refresh_closed_minutes: 30 },
+      github_status: SIGNED_IN,
+      github_inbox: inbox(summary(2, "Fresh change")),
+    });
+    await loadPullRequestRefreshRates();
+    // Six minutes old: due under the open rate, not the closed one.
+    storeInbox(inbox(summary(1, "Stored change")), 6);
+    render(<InboxPoller />);
+    await advance(MINUTE);
+    expect(inboxCalls()).toBe(0);
+
+    const { unmount } = renderPage();
+    expect(await screen.findByText("Fresh change")).toBeInTheDocument();
     expect(inboxCalls()).toBe(1);
 
-    await act(async () => vi.advanceTimersByTime(5 * 60 * 1000));
-    await waitFor(() => expect(inboxCalls()).toBe(2));
+    await advance(4 * MINUTE);
+    expect(inboxCalls()).toBe(1);
+    await advance(MINUTE);
+    expect(inboxCalls()).toBe(2);
+
+    // Closed again: the 30 minute rate applies.
+    unmount();
+    await advance(25 * MINUTE);
+    expect(inboxCalls()).toBe(2);
+    await advance(5 * MINUTE);
+    expect(inboxCalls()).toBe(3);
   });
 });
 
@@ -123,6 +301,7 @@ describe("scoped lists", () => {
   const api = { key: "k-api", name: "API", repository: null, readOnly: false };
   const docs = { key: "k-docs", name: "Docs", repository: null, readOnly: false };
   const scopedInbox = (): Inbox => ({
+    login: "ana",
     pulls: [summary(1, "Web change"), { ...summary(2, "API change"), projects: [api] }, { ...summary(3, "Docs change"), projects: [docs] }],
     truncated: false,
     projects: [TAG, api, docs],
@@ -187,7 +366,7 @@ describe("scoped lists", () => {
     mockInvoke({
       github_status: SIGNED_IN,
       read_settings: { agent_sessions_enabled: true },
-      github_inbox: { pulls: [{ ...summary(1, "Shared change"), projects: [TAG, api] }], truncated: false, projects: [TAG, api] },
+      github_inbox: { login: "ana", pulls: [{ ...summary(1, "Shared change"), projects: [TAG, api] }], truncated: false, projects: [TAG, api] },
       github_pull_detail: { ...detail(1, "Shared change"), projects: [TAG, api] },
       github_pull_files: { files: [], truncated: false },
     });

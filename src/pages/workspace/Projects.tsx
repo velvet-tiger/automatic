@@ -22,7 +22,8 @@ import { ProjectDiscoveryDialog } from "../../components/ProjectDiscoveryDialog"
 import { announceAddedProjects, type AddedProject } from "../../components/ProjectDiscovery";
 import { loadProjectSummaries, projectKeyOf, projectNameForKey, resolveProjectKey } from "../../lib/projectIdentity";
 import { PROJECT_ORDER_STORAGE_KEY, SELECTED_PROJECT_STORAGE_KEY } from "../../lib/projectStorageMigration";
-import { countSessions, sessionsForProject, type SessionCounts, type SessionSummary } from "../../lib/agentSessions";
+import { countSessions, sessionsForProject, sessionsForProjects, type SessionCounts, type SessionSummary } from "../../lib/agentSessions";
+import { useScopeProjectKeysState } from "../../lib/sessionScope";
 import type { ProjectEditorTab } from "../../lib/contextRail";
 import { DEFAULT_PROJECT_AREA, type ProjectArea } from "../../lib/projectAreas";
 import { useAgentSessionsEnabled } from "../../lib/agentSessionsSetting";
@@ -54,9 +55,9 @@ interface ProjectsProps {
    * unset, nothing about sessions shows.
    */
   onOpenProjectArea?: (projectKey: string, area: ProjectArea, tab?: ProjectEditorTab) => void;
-  /** Opens the All sessions view of every project, from the front page strip. */
+  /** Opens the All sessions view of every project, from the front page strip with no group filter. */
   onShowAllSessions?: () => void;
-  /** Opens the Sessions view of the page's scope (`filterGroup`), from the switcher. */
+  /** Opens the Sessions view of the page's scope (`filterGroup`), from the switcher and from the strip of a group or Other Projects. */
   onShowScopeSessions?: () => void;
   /** Opens the Agent Map of the page's scope (`filterGroup`), from the switcher. */
   onShowScopeMap?: () => void;
@@ -379,6 +380,20 @@ export default function Projects({
 
   const handleShowSessions = (key: string) => onOpenProjectArea?.(key, "sessions");
 
+  // The strip lists the sessions of the page's scope: every project, the
+  // group, or Other Projects. Until a group's projects are read it shows
+  // nothing, so other groups' sessions never flash in. A failed first read
+  // shows its error in place of the list.
+  const stripScope = useScopeProjectKeysState(cardSessions ? filterGroup : null);
+  const stripSessionList: readonly SessionSummary[] | null =
+    !sessions ? null
+      : stripScope.status === "all" ? sessions
+        : stripScope.status === "ready"
+          ? sessionsForProjects(sessions, stripScope.keys, (key) => projectNameForKey(summaries, key) ?? key)
+          : stripScope.status === "error" ? [] : null;
+  const stripError = stripScope.status === "error" || stripScope.status === "ready" ? stripScope.error : null;
+  const stripShowAll = filterGroup ? onShowScopeSessions : onShowAllSessions;
+
   // A session saved under a project name (before keys existed) opens that
   // project too. A session of a removed or unregistered project has no
   // Sessions area, so it opens in the All sessions view.
@@ -436,12 +451,13 @@ export default function Projects({
           onShowScopeMap={cardSessions ? onShowScopeMap : undefined}
           onShowScopePulls={onShowScopePulls}
           sessionsStrip={
-            cardSessions && sessions && onShowAllSessions ? (
+            cardSessions && stripSessionList && stripShowAll ? (
               <SessionsStrip
-                sessions={sessions}
+                sessions={stripSessionList}
+                error={stripError}
                 projectName={stripProjectName}
                 onOpen={handleOpenStripSession}
-                onShowAll={onShowAllSessions}
+                onShowAll={stripShowAll}
               />
             ) : null
           }

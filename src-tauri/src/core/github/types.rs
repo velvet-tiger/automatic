@@ -26,6 +26,10 @@ pub struct GitHubStatus {
     pub gh_installed: bool,
     /// Why the token in use does not work, when it does not.
     pub problem: Option<String>,
+    /// GitHub rejected the token (HTTP 401), so the sign-in is gone. False
+    /// when the check failed for another reason, such as no network, and
+    /// the token may still work.
+    pub rejected: bool,
 }
 
 /// Why a pull request is in the inbox.
@@ -144,6 +148,8 @@ pub struct PullSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Inbox {
+    /// The GitHub login of the account the list was fetched as.
+    pub login: String,
     /// Newest update first.
     pub pulls: Vec<PullSummary>,
     /// A search had more results than one page holds, so some are missing.

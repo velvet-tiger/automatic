@@ -1,12 +1,19 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { GitBranch } from "lucide-react";
+import { GitBranch, RefreshCw } from "lucide-react";
 import { setAgentSessionsEnabled, useAgentSessionsEnabled } from "../../lib/agentSessionsSetting";
 import { setOrchestratorsEnabled, useOrchestratorsEnabled } from "../../lib/orchestratorsSetting";
 import { setAgentMapEnabled, useAgentMapEnabled } from "../../lib/agentMapSetting";
 import { agentEnabledIn, FALLBACK_SESSION_DEFAULTS, type AgentId, type SessionDefaults } from "../../lib/agentSessions";
 import { loadSessionDefaults, saveSessionDefaults, useSessionDefaults } from "../../lib/sessionDefaultsSetting";
 import { FooterSelect } from "../../components/FooterSelect";
+import {
+  setPullRequestRefreshMinutes,
+  usePullRequestRefreshRates,
+  type RefreshMinutes,
+  type RefreshWhen,
+} from "../../lib/pullRequestRefreshSetting";
+import { usePlugin } from "../../plugins/usePlugin";
 import ModeSelect from "../utilities/agent-sessions/ModeSelect";
 import ModelPicker, { useAgentModels, type AgentChoice } from "../utilities/agent-sessions/ModelPicker";
 
@@ -23,9 +30,12 @@ type NotificationPermission = "not_asked" | "allowed" | "denied" | "unavailable"
 /**
  * Settings > Workspace: the beta switch that turns on agent sessions, and
  * the Sessions area of each project in the Workspace section that holds them.
+ * Also how often the pull request list refreshes, while the Pull Requests
+ * plugin is on.
  */
 export default function SettingsWorkspace() {
   const enabled = useAgentSessionsEnabled();
+  const pullsEnabled = usePlugin("github_prs");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -85,6 +95,7 @@ export default function SettingsWorkspace() {
       {enabled === true && <ArchiveFinishedToggle />}
       {enabled === true && <ArchiveRemovesWorktreeToggle />}
       {enabled === true && <SessionDefaultsCard />}
+      {pullsEnabled && <PullRequestRefreshCard />}
     </div>
   );
 }
@@ -506,5 +517,93 @@ function DefaultsRow({ label, children }: { label: string; children: ReactNode }
       <span className="text-text-base">{label}</span>
       <div className="flex min-w-0 justify-end">{children}</div>
     </div>
+  );
+}
+
+/** The refresh rates offered, in minutes. "none" is No refresh. */
+const REFRESH_CHOICES: { value: string; label: string }[] = [
+  { value: "none", label: "No refresh" },
+  { value: "5", label: "5 minutes" },
+  { value: "15", label: "15 minutes" },
+  { value: "30", label: "30 minutes" },
+  { value: "60", label: "1 hour" },
+];
+
+function refreshChoiceValue(minutes: RefreshMinutes): string {
+  return minutes === null ? "none" : String(minutes);
+}
+
+/**
+ * The choices for one rate. A saved rate that is not among them, such as
+ * one set by hand in settings.json, is listed too, so the picker shows it
+ * as it is.
+ */
+function refreshChoices(minutes: RefreshMinutes): { value: string; label: string }[] {
+  const value = refreshChoiceValue(minutes);
+  if (REFRESH_CHOICES.some((c) => c.value === value)) return REFRESH_CHOICES;
+  return [...REFRESH_CHOICES, { value, label: `Every ${minutes} minutes` }];
+}
+
+/**
+ * How often the pull request list refreshes on its own: while a Pull
+ * Requests page is open, and while none is. Each change saves at once,
+ * with every other setting unchanged.
+ */
+function PullRequestRefreshCard() {
+  const rates = usePullRequestRefreshRates();
+  const [error, setError] = useState<string | null>(null);
+  /** Saves run one after another, so two changes never read the same settings. */
+  const queue = useRef<Promise<void>>(Promise.resolve());
+
+  const change = (when: RefreshWhen, value: string) => {
+    const minutes: RefreshMinutes = value === "none" ? null : Number(value);
+    setError(null);
+    queue.current = queue.current.then(async () => {
+      try {
+        await setPullRequestRefreshMinutes(when, minutes);
+      } catch (e: unknown) {
+        setError(`Could not save the setting: ${String(e)}`);
+      }
+    });
+  };
+
+  const row = (when: RefreshWhen, label: string) => {
+    const minutes = rates?.[when] ?? null;
+    return (
+      <DefaultsRow label={label}>
+        <FooterSelect
+          label={label}
+          align="end"
+          icon={<RefreshCw size={13} className="shrink-0" />}
+          value={refreshChoiceValue(minutes)}
+          options={refreshChoices(minutes)}
+          onChange={(next) => change(when, next)}
+          disabled={rates === null}
+        />
+      </DefaultsRow>
+    );
+  };
+
+  return (
+    <>
+      <section
+        aria-labelledby="pull-requests-refresh-heading"
+        className="mt-4 p-4 rounded-lg border border-border-strong/40 bg-bg-input"
+      >
+        <h3 id="pull-requests-refresh-heading" className="text-[13px] font-medium text-text-base">
+          Pull Requests
+        </h3>
+        <p className="text-[12px] text-text-muted mt-1 leading-relaxed">
+          How often Automatic checks GitHub for changes to your pull requests. Opening the page shows the last list at
+          once. The refresh button on the page checks now.
+        </p>
+
+        <div className="mt-3 divide-y divide-border-strong/40 text-[12px] text-text-muted">
+          {row("open", "While open")}
+          {row("closed", "In the background")}
+        </div>
+      </section>
+      {error && <p className="mt-3 text-[13px] text-danger">{error}</p>}
+    </>
   );
 }

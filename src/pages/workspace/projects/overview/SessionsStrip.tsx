@@ -10,25 +10,27 @@ import SessionDot from "../../../utilities/agent-sessions/SessionDot";
 
 /**
  * The "Needs you / Running" strip on the Workspace front page. It lists
- * the running sessions of every project: the ones that need the user
- * first, then the others. Held and ended sessions are left out.
+ * the running sessions in `sessions`: the ones that need the user first,
+ * then the others. Held and ended sessions are left out. The caller limits
+ * `sessions` to the page's scope: every project, a group, or Other Projects.
  *
- * A "Show all" link opens the All sessions view, which lists every saved
- * session. It shows whenever any session is saved, so ended, held and
- * archived sessions, and sessions of removed projects, stay reachable. With
- * no running session the strip is only that link. With no saved session
- * the strip does not show.
+ * A "Show all" link opens the Sessions view of that scope. It shows
+ * whenever `sessions` holds any session, so ended, held and archived
+ * sessions stay reachable. With no running session the strip is only that
+ * link. With no session and no `error` the strip does not show.
  *
- * `projectName` names a session's project. Selecting a row calls
- * `onOpen` with the session.
+ * `error` says why the scope's sessions could not be read. `projectName`
+ * names a session's project. Selecting a row calls `onOpen` with the
+ * session.
  */
-export default function SessionsStrip({ sessions, projectName, onOpen, onShowAll }: {
+export default function SessionsStrip({ sessions, error = null, projectName, onOpen, onShowAll }: {
   sessions: readonly SessionSummary[];
+  error?: string | null;
   projectName: (project: string) => string;
   onOpen: (session: SessionSummary) => void;
   onShowAll: () => void;
 }) {
-  if (sessions.length === 0) return null;
+  if (sessions.length === 0 && error === null) return null;
   const listed = stripSessions(sessions);
   const needsYou = listed.filter((s) => sessionState(s) === "needsYou").length;
   const running = listed.length - needsYou;
@@ -53,16 +55,23 @@ export default function SessionsStrip({ sessions, projectName, onOpen, onShowAll
             <SessionDot state="working" /> Running · {running}
           </span>
         )}
-        {listed.length === 0 && (
+        {listed.length === 0 && error === null && (
           <span className="normal-case tracking-normal font-normal">No sessions need you or are running</span>
         )}
-        <button
-          type="button"
-          onClick={onShowAll}
-          className="ml-auto normal-case tracking-normal font-medium text-brand hover:text-brand-hover transition-colors"
-        >
-          Show all {sessions.length} {sessions.length === 1 ? "session" : "sessions"}
-        </button>
+        {error !== null && (
+          <span role="alert" className="min-w-0 truncate normal-case tracking-normal font-normal text-warning" title={error}>
+            {error}
+          </span>
+        )}
+        {sessions.length > 0 && (
+          <button
+            type="button"
+            onClick={onShowAll}
+            className="ml-auto normal-case tracking-normal font-medium text-brand hover:text-brand-hover transition-colors"
+          >
+            Show all {sessions.length} {sessions.length === 1 ? "session" : "sessions"}
+          </button>
+        )}
       </div>
       {listed.length > 0 && (
         <ul>

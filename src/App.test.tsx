@@ -13,6 +13,7 @@ import { resetSessionColumnWidthsForTests } from "./lib/useSessionColumnWidths";
 import { refreshPlugins, resetPluginsForTests } from "./plugins/usePlugin";
 import type { ScopeKeysState } from "./lib/sessionScope";
 import { LAST_AREAS_STORAGE_KEY } from "./lib/projectAreas";
+import { INBOX_STORAGE_KEY } from "./plugins/github-prs/inboxStore";
 import type { ProjectArea } from "./lib/projectAreas";
 
 /** What App last passed the session provider. */
@@ -63,6 +64,9 @@ vi.mock("./pages/workspace/AllAgentMap", () => ({
       <button onClick={onOpenScopeSettings}>back from map</button>
     </div>
   ),
+}));
+vi.mock("./plugins/github-prs/useInboxPoller", () => ({
+  InboxPoller: () => <div data-testid="inbox-poller" />,
 }));
 vi.mock("./pages/workspace/AllPullRequests", () => ({
   default: ({
@@ -319,19 +323,32 @@ describe("App Workspace navigation", () => {
     expect(screen.queryByTestId("all-sessions")).toBeNull();
   });
 
-  it("passes no Pull Requests callbacks while the GitHub plugin is off, and passes them while it is on", async () => {
+  it("passes no Pull Requests callbacks and runs no inbox refresh while the GitHub plugin is off, and does both while it is on", async () => {
     await mountApp(true, false);
     expect(projects()).toHaveAttribute("data-scope-pulls", "false");
+    expect(screen.queryByTestId("inbox-poller")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "show all" }));
     expect(await screen.findByTestId("all-sessions")).toHaveAttribute("data-pulls", "false");
 
     mockInvoke(appRoutes(true, true, true));
     await act(() => refreshPlugins());
     expect(screen.getByTestId("all-sessions")).toHaveAttribute("data-pulls", "true");
+    // The background refresh of the inbox runs only while the plugin is on.
+    expect(screen.getByTestId("inbox-poller")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "sessions to pulls" }));
     const pulls = await screen.findByTestId("all-pulls");
     expect(pulls).toHaveAttribute("data-keys", "all");
     expect(pulls).toHaveAttribute("data-sessions", "true");
+  });
+
+  it("forgets the stored pull request list once plugin state reads the GitHub plugin as off, and keeps it while on", async () => {
+    localStorage.setItem(INBOX_STORAGE_KEY, "stored list");
+    await mountApp(true, true);
+    expect(localStorage.getItem(INBOX_STORAGE_KEY)).toBe("stored list");
+
+    mockInvoke(appRoutes(true, false, true));
+    await act(() => refreshPlugins());
+    await waitFor(() => expect(localStorage.getItem(INBOX_STORAGE_KEY)).toBeNull());
   });
 
   it("opens All pull requests from the front page and goes back to the front page from its Settings", async () => {
