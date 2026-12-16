@@ -68,6 +68,7 @@ import { usePlugin, usePluginState } from "./plugins/usePlugin";
 import { ClipboardList, Code, Server, ServerCog, LayoutTemplate, Bot, Layers, BookMarked, Library as LibraryIcon, Store, Settings as SettingsIcon, ScrollText, Sparkles, PackageOpen, Puzzle, Lightbulb, List, Wrench, MessagesSquare, Terminal, Webhook, PanelLeft, Star, RefreshCw, Hash, FlaskConical, Mail, GitPullRequest } from "lucide-react";
 import { flag } from "./lib/flags";
 import { useAgentSessionsEnabled } from "./lib/agentSessionsSetting";
+import { useAgentMapEnabled } from "./lib/agentMapSetting";
 import { useOpenSettingsPageEvents } from "./lib/settingsNavigation";
 import { migrateSavedSection, migrateSavedTab, migrateSidebarStates } from "./lib/savedNavigation";
 import { clampProjectWidth } from "./lib/sessionColumns";
@@ -186,6 +187,14 @@ function App() {
   const devServersEnabled = usePlugin("dev-servers");
   // null until settings.json is read.
   const agentSessionsEnabled = useAgentSessionsEnabled();
+  const agentMapSetting = useAgentMapEnabled();
+  /** The Agent Map needs agents and its own setting. Null while it is not yet known. */
+  const agentMapEnabled =
+    agentSessionsEnabled === false || agentMapSetting === false
+      ? false
+      : agentSessionsEnabled === true && agentMapSetting === true
+        ? true
+        : null;
   const maildevEnabled = usePlugin("maildev");
   // The right panel measures the room it shares with the main content.
   const mainRef = useRef<HTMLElement>(null);
@@ -279,7 +288,7 @@ function App() {
   /** The All sessions view (every project's sessions) is in front. */
   const allSessionsShown = agentSessionsEnabled === true && activeTab === ALL_SESSIONS_TAB;
   /** The Agent Map (every project's, or a group's) is in front. */
-  const allMapShown = agentSessionsEnabled === true && activeTab === ALL_MAP_TAB;
+  const allMapShown = agentMapEnabled === true && activeTab === ALL_MAP_TAB;
   /** A Sessions area or All sessions is in front: the session list shows, under the top bar. */
   const sessionsColumnShown = sessionsAreaShown || allSessionsShown;
   sessionsColumnShownRef.current = sessionsColumnShown;
@@ -454,12 +463,13 @@ function App() {
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
 
-  // All sessions and the Agent Map need agents. Once the setting reads as
-  // off, a saved tab of either goes to the front page. While it loads,
-  // nothing moves.
+  // All sessions needs agents, and the Agent Map needs agents and its own
+  // setting. Once a needed setting reads as off, a saved tab goes to the
+  // front page. While they load, nothing moves.
   useEffect(() => {
-    if (agentSessionsEnabled === false && (activeTab === ALL_SESSIONS_TAB || activeTab === ALL_MAP_TAB)) setActiveTab("projects");
-  }, [agentSessionsEnabled, activeTab]);
+    if (agentSessionsEnabled === false && activeTab === ALL_SESSIONS_TAB) setActiveTab("projects");
+    if (agentMapEnabled === false && activeTab === ALL_MAP_TAB) setActiveTab("projects");
+  }, [agentSessionsEnabled, agentMapEnabled, activeTab]);
 
   // All pull requests needs the GitHub plugin. Once plugin state reads it
   // as off, a saved All pull requests tab goes to the front page.
@@ -485,6 +495,9 @@ function App() {
     setActiveSection(section);
     setActiveTab(tabId);
   }, [reopenProjectOnEntry]);
+
+  /** Opens the Agent Map. Undefined while the map is off, so no Map button shows. */
+  const showScopeMap = agentMapEnabled === true ? () => setActiveTabWithSection(ALL_MAP_TAB) : undefined;
 
   // ── Navigation helpers ───────────────────────────────────────────────────
   /**
@@ -972,7 +985,7 @@ function App() {
                 onOpenProjectArea={openProjectArea}
                 onShowAllSessions={showEverySession}
                 onShowScopeSessions={() => setActiveTabWithSection(ALL_SESSIONS_TAB)}
-                onShowScopeMap={() => setActiveTabWithSection(ALL_MAP_TAB)}
+                onShowScopeMap={showScopeMap}
                 onShowScopePulls={githubPrsEnabled ? () => setActiveTabWithSection(ALL_PULLS_TAB) : undefined}
                 sessions={agentSessionsEnabled === true ? sessionList : null}
                 initialCreateWithTemplate={pendingCreateWithTemplate}
@@ -1071,13 +1084,13 @@ function App() {
                 scope={activeGroupFilter}
                 onOpenScopeSettings={openScopeSettings}
                 onShowScopeProjects={leaveAllSessions}
-                onShowScopeMap={() => setActiveTabWithSection(ALL_MAP_TAB)}
+                onShowScopeMap={showScopeMap}
                 onShowScopePulls={githubPrsEnabled ? () => setActiveTabWithSection(ALL_PULLS_TAB) : undefined}
                 onOpenSettings={(projectKey, tab) => openProjectArea(projectKey, "settings", tab)}
               />
             </div>
           )}
-          {activeTab === ALL_MAP_TAB && agentSessionsEnabled === null && (
+          {activeTab === ALL_MAP_TAB && agentMapEnabled === null && (
             <div className="flex-1 h-full flex items-center justify-center text-[13px] text-text-muted">Loading the map…</div>
           )}
           {allMapShown && (
@@ -1101,7 +1114,7 @@ function App() {
                 scopeKeys={pullScopeKeys}
                 sessions={agentSessionsEnabled === true ? sessionList : null}
                 onShowScopeSessions={agentSessionsEnabled === true ? () => setActiveTabWithSection(ALL_SESSIONS_TAB) : undefined}
-                onShowScopeMap={agentSessionsEnabled === true ? () => setActiveTabWithSection(ALL_MAP_TAB) : undefined}
+                onShowScopeMap={showScopeMap}
                 onOpenScopeSettings={openScopeSettings}
                 onShowScopeProjects={leaveAllSessions}
                 onOpenSession={(projectKey) => openProjectArea(projectKey, "sessions")}

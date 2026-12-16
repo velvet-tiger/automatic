@@ -140,6 +140,11 @@ pub struct Settings {
     /// turns it on in Settings > Workspace.
     #[serde(default)]
     pub orchestrators_enabled: bool,
+    /// Beta: whether the Agent Map shows on the Workspace's All and group
+    /// pages. It also needs agents on. Off by default; the user turns it
+    /// on in Settings > Workspace.
+    #[serde(default)]
+    pub agent_map_enabled: bool,
     /// Whether a session whose worktree and branch have both been removed
     /// is archived as soon as Automatic finds that out. Off by default; the
     /// user turns it on in Settings > Workspace.
@@ -457,6 +462,7 @@ impl Default for Settings {
             auto_commit_default: false,
             agent_sessions_enabled: false,
             orchestrators_enabled: false,
+            agent_map_enabled: false,
             agent_sessions_auto_archive_complete: false,
             agent_sessions_archive_removes_worktree: true,
             session_notifications_enabled: true,
@@ -1203,6 +1209,21 @@ mod tests {
         s.orchestrators_enabled = true;
         write_at(dir.path(), &s).expect("write");
         assert!(read_at(dir.path()).expect("read").orchestrators_enabled);
+    }
+
+    #[test]
+    fn the_agent_map_is_off_until_the_user_turns_it_on() {
+        let dir = tmp();
+        // A settings.json from before the toggle has no such field.
+        let raw = r#"{"sync_mode":"symlink","agent_sessions_enabled":true}"#;
+        fs::write(settings_path(dir.path()), raw).expect("write legacy");
+        assert!(!read_at(dir.path()).expect("read").agent_map_enabled);
+
+        let mut s = Settings::default();
+        assert!(!s.agent_map_enabled);
+        s.agent_map_enabled = true;
+        write_at(dir.path(), &s).expect("write");
+        assert!(read_at(dir.path()).expect("read").agent_map_enabled);
     }
 
     #[test]
