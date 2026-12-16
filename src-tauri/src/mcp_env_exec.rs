@@ -16,10 +16,30 @@
 //!
 //! It is deliberately narrow: `main.rs` handles it before anything else, so
 //! it never reads the secret store, probes the login shell, starts the GUI
-//! or runs an engine verb. It runs no `automatic` command, so it cannot
-//! start itself again.
+//! or runs an engine verb.
+//!
+//! Running the configured command is the verb's purpose: it is the library
+//! server's own `command`, which Codex would otherwise start directly. No
+//! shell is involved. The command and its arguments go to `exec` as separate
+//! strings, so shell metacharacters in them mean nothing. Before the exec
+//! the verb still refuses input that no real server config produces:
+//!
+//! - an empty command, or one that starts with `-` and would read as an
+//!   option;
+//! - a command holding a control character, or an argument holding NUL;
+//! - a bare command name not found as an executable file in an absolute
+//!   folder on the child's `PATH`. Empty and relative `PATH` entries are
+//!   skipped, so a bare name never resolves to a file in the working
+//!   folder. A command holding `/` is used as written, as Codex would, and
+//!   must be an executable file;
+//! - a command that resolves to the running Automatic binary, through any
+//!   symlink. The verb never starts itself again.
+//!
+//! The resolved absolute path is what gets exec'd. `argv[0]` stays as
+//! configured, so tools that read it behave as before.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 
 /// The prefix of every generated variable name.
 pub const GENERATED_PREFIX: &str = "AUTOMATIC_MCP_TOKEN_";
@@ -41,7 +61,8 @@ fn plain_name(name: &str) -> bool {
 
 /// Read `--env NAME=GENERATED ... -- COMMAND ARGS...`, the arguments after
 /// the verb. Refuses a name that is not plain, a generated name without the
-/// prefix, a real name with it, and a missing command.
+/// prefix, a real name with it, a missing command, and a command or
+/// argument that [`check_command`] and [`check_arg`] refuse.
 pub fn parse(args: &[String]) -> Result<Plan, String> {
     let mut renames = Vec::new();
     let mut rest = args.iter();
@@ -64,7 +85,80 @@ pub fn parse(args: &[String]) -> Result<Plan, String> {
         }
     }
     let command = rest.next().ok_or("Missing the command to run")?.clone();
-    Ok(Plan { renames, command, args: rest.cloned().collect() })
+    check_command(&command)?;
+    let args: Vec<String> = rest.cloned().collect();
+    for arg in &args {
+        check_arg(arg)?;
+    }
+    Ok(Plan { renames, command, args })
+}
+
+/// Refuses a command no server config produces: empty, option-like, or
+/// holding a control character such as NUL or a newline.
+fn check_command(command: &str) -> Result<(), String> {
+    if command.is_empty() {
+        return Err("The command to run is empty".into());
+    }
+    if command.starts_with('-') {
+        return Err(format!("'{}' reads as an option, not a command", command));
+    }
+    if command.chars().any(char::is_control) {
+        return Err(format!("The command {:?} holds a control character", command));
+    }
+    Ok(())
+}
+
+/// Refuses an argument holding NUL, which `exec` would cut short.
+fn check_arg(arg: &str) -> Result<(), String> {
+    if arg.contains('\0') {
+        return Err(format!("The argument {:?} holds a NUL character", arg));
+    }
+    Ok(())
+}
+
+/// Whether `path` is a regular file the process may execute.
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else { return false };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// The file to exec for `command`. A bare name is looked up in the absolute
+/// folders of `path_var`, the child's `PATH`; a name holding `/` is used as
+/// written. Refuses a command that is not found or not executable, and one
+/// that is `self_exe`, the running binary, through any symlink. Reads the
+/// file system and changes nothing.
+pub fn resolve_command(command: &str, path_var: Option<&OsStr>, self_exe: &Path) -> Result<PathBuf, String> {
+    let resolved = if command.contains('/') {
+        let path = PathBuf::from(command);
+        if !is_executable_file(&path) {
+            return Err(format!("{} is not an executable file", command));
+        }
+        path
+    } else {
+        let path_var = path_var.ok_or_else(|| format!("PATH is not set, so {} cannot be found", command))?;
+        std::env::split_paths(path_var)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(command))
+            .find(|candidate| is_executable_file(candidate))
+            .ok_or_else(|| format!("{} was not found on PATH", command))?
+    };
+    let canonical = std::fs::canonicalize(&resolved).map_err(|e| format!("Could not read {}: {}", resolved.display(), e))?;
+    let own = std::fs::canonicalize(self_exe).unwrap_or_else(|_| self_exe.to_path_buf());
+    if canonical == own {
+        return Err(format!("{} is Automatic itself, which this verb never starts", command));
+    }
+    Ok(resolved)
 }
 
 /// The environment the real command gets, from `current`: every generated
@@ -93,11 +187,15 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     let plan = parse(args)?;
     let current: Vec<(OsString, OsString)> = std::env::vars_os().collect();
     let env = child_env(&current, &plan)?;
-    let mut command = std::process::Command::new(&plan.command);
+    let self_exe = crate::core::running_binary_path()?;
+    let path_var = env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.as_os_str());
+    let program = resolve_command(&plan.command, path_var, &self_exe)?;
+    let mut command = std::process::Command::new(&program);
     command.args(&plan.args).env_clear().envs(env);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
+        command.arg0(&plan.command);
         let error = command.exec();
         Err(format!("Could not start {}: {}", plan.command, error))
     }
@@ -168,5 +266,96 @@ mod tests {
         let status = std::process::Command::new(&plan.command).args(&plan.args).env_clear().envs(env).status().unwrap();
         assert!(status.success());
         assert_eq!(std::fs::read_to_string(out).unwrap(), "secret-url");
+    }
+
+    #[test]
+    fn parse_refuses_commands_and_arguments_no_config_produces() {
+        for (bad, why) in [
+            (vec!["--", ""], "an empty command"),
+            (vec!["--", "-c"], "an option-like command"),
+            (vec!["--", "--help"], "an option-like command"),
+            (vec!["--", "np\0x"], "a NUL in the command"),
+            (vec!["--", "npx\nrm"], "a newline in the command"),
+            (vec!["--", "npx\u{1b}[2J"], "an escape in the command"),
+            (vec!["--", "npx", "-y", "pg\0mcp"], "a NUL in an argument"),
+        ] {
+            assert!(parse(&strings(&bad)).is_err(), "{} was accepted: {:?}", why, bad);
+        }
+        // Shell metacharacters reach the command as plain text; no shell runs.
+        let plan = parse(&strings(&["--", "npx", "a;b", "$(x)", "-y", ""])).unwrap();
+        assert_eq!(plan.args, strings(&["a;b", "$(x)", "-y", ""]));
+    }
+
+    #[cfg(unix)]
+    fn executable(dir: &Path, name: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bare_name_resolves_on_the_child_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let server = executable(&bin, "pg-mcp");
+        let self_exe = executable(dir.path(), "automatic");
+        let path_var = std::env::join_paths([Path::new("/nonexistent"), &bin]).unwrap();
+        assert_eq!(resolve_command("pg-mcp", Some(&path_var), &self_exe).unwrap(), server);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bare_name_missing_from_path_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let self_exe = executable(dir.path(), "automatic");
+        let path_var = OsString::from(dir.path().join("empty"));
+        assert!(resolve_command("pg-mcp", Some(&path_var), &self_exe).is_err());
+        assert!(resolve_command("pg-mcp", None, &self_exe).is_err(), "no PATH at all");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bare_name_never_resolves_in_the_working_folder() {
+        // Empty and relative PATH entries mean the working folder to execvp.
+        let dir = tempfile::tempdir().unwrap();
+        let self_exe = executable(dir.path(), "automatic");
+        let cwd = std::env::current_dir().unwrap();
+        let rel = tempfile::tempdir_in(&cwd).unwrap();
+        executable(rel.path(), "pg-mcp");
+        let relative = rel.path().strip_prefix(&cwd).unwrap().to_path_buf();
+        let path_var = std::env::join_paths([PathBuf::new(), relative]).unwrap();
+        assert!(resolve_command("pg-mcp", Some(&path_var), &self_exe).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_is_not_an_executable_file_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let self_exe = executable(dir.path(), "automatic");
+        let plain = dir.path().join("plain");
+        std::fs::write(&plain, "x").unwrap();
+        for bad in [plain.clone(), dir.path().join("missing"), dir.path().to_path_buf()] {
+            assert!(resolve_command(bad.to_str().unwrap(), None, &self_exe).is_err(), "{}", bad.display());
+        }
+        let server = executable(dir.path(), "server");
+        assert_eq!(resolve_command(server.to_str().unwrap(), None, &self_exe).unwrap(), server);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_running_binary_is_refused_through_any_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let self_exe = executable(dir.path(), "automatic");
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        std::os::unix::fs::symlink(&self_exe, bin.join("auto")).unwrap();
+        assert!(resolve_command(self_exe.to_str().unwrap(), None, &self_exe).is_err(), "by path");
+        assert!(resolve_command("auto", Some(bin.as_os_str()), &self_exe).is_err(), "by a symlink on PATH");
+        let real = crate::core::running_binary_path().unwrap();
+        assert!(resolve_command(real.to_str().unwrap(), None, &real).is_err(), "the real running binary");
     }
 }
