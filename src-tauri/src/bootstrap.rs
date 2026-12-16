@@ -237,7 +237,7 @@ pub fn run_startup_housekeeping() {
     // process that ran the key backfill, for the same reason as the file
     // refresh: the holder may still be saving keys into these projects.
     if backfill_ran {
-        match commands::migrate_workflow_rule_to_skill_once(migration_syncs(force_reinstall)) {
+        match commands::migrate_workflow_rule_to_skill_once() {
             Ok(commands::WorkflowMigration::Done) => eprintln!(
                 "[automatic] replaced the automatic-workflow rule with the \
                  automatic-subagent-workflow skill"
@@ -254,9 +254,9 @@ pub fn run_startup_housekeeping() {
         }
     }
 
-    // On an actual version upgrade the bundled skills, rules,
-    // sub-agents and instructions in the library have just been
-    // overwritten with new content. Re-sync every project *immediately*
+    // On an actual version upgrade the bundled skills, rules and
+    // sub-agents in the library have just been overwritten with new
+    // content. Re-sync every project *immediately*
     // after those writes — before MCP/plugin housekeeping — so the GUI's
     // early drift checks never see a window where the library is current
     // but project copies are still stale. Gated on `force_reinstall` so
@@ -353,12 +353,6 @@ fn persists_library_version(force_reinstall: bool, installed: bool) -> bool {
     force_reinstall && installed
 }
 
-/// Whether the workflow migration syncs the projects it changes. Not when
-/// a forced reinstall follows, which re-syncs every project anyway.
-fn migration_syncs(force_reinstall: bool) -> bool {
-    !force_reinstall
-}
-
 /// Whether startup forces the Discover seeding. A forced run moves an
 /// unreadable collections file to a backup and restores the bundled copy.
 ///
@@ -381,7 +375,7 @@ fn reinstall_force(library_upgrade: Option<bool>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        discover_force, install_bundled_assets, migration_syncs, needs_reinstall,
+        discover_force, install_bundled_assets, needs_reinstall,
         persists_library_version, reinstall_force,
     };
     use crate::core;
@@ -391,12 +385,6 @@ mod tests {
         assert!(persists_library_version(true, true));
         assert!(!persists_library_version(true, false), "a failed install retries");
         assert!(!persists_library_version(false, true), "no upgrade, nothing to record");
-    }
-
-    #[test]
-    fn the_workflow_migration_syncs_unless_a_full_resync_follows() {
-        assert!(migration_syncs(false));
-        assert!(!migration_syncs(true));
     }
 
     /// A forced install refreshes edited bundled rules and sub-agents and

@@ -2252,18 +2252,16 @@ pub(crate) enum WorkflowMigration {
 /// skips read-only projects up front (`is_read_only_here` covers the pointer
 /// flag and a folder inside a read-only project).
 ///
-/// With `sync`, each changed project is re-synced, so the skill is written
-/// and the rule files leave its folder. Without it the caller re-syncs every
-/// project afterwards.
+/// Each changed project is re-synced, so the skill is written and the rule
+/// files leave its folder. This happens even when a full re-sync follows on
+/// a library upgrade: a project must never be left half-migrated.
 ///
 /// A file lock makes the run single-process; the marker is checked again
 /// once the lock is held. The marker is written once the profiles are saved
 /// and the sweep has run. A project that fails in the sweep is logged and not
 /// retried: a retry would also undo the rule on projects whose users
 /// attached it again since.
-pub(crate) fn migrate_workflow_rule_to_skill_once(
-    sync: bool,
-) -> Result<WorkflowMigration, String> {
+pub(crate) fn migrate_workflow_rule_to_skill_once() -> Result<WorkflowMigration, String> {
     if core::workflow_skill_migration_done()? {
         return Ok(WorkflowMigration::AlreadyDone);
     }
@@ -2293,13 +2291,7 @@ pub(crate) fn migrate_workflow_rule_to_skill_once(
             let swapped = core::swap_own_workflow_rule(project);
             reconciled || swapped
         },
-        |_, project| {
-            if sync {
-                sync_configured_project(project)
-            } else {
-                Ok(())
-            }
-        },
+        |_, project| sync_configured_project(project),
     );
     core::record_workflow_skill_migration()?;
     Ok(WorkflowMigration::Done)
@@ -3408,7 +3400,7 @@ pub(crate) mod propagation_tests {
             assert!(workflow_rule_file(&dir).exists(), "fixture synced the rule");
 
             assert_eq!(
-                migrate_workflow_rule_to_skill_once(true).expect("migrate"),
+                migrate_workflow_rule_to_skill_once().expect("migrate"),
                 WorkflowMigration::Done
             );
 
@@ -3447,7 +3439,7 @@ pub(crate) mod propagation_tests {
             assert!(workflow_rule_file(&dir).exists(), "fixture synced the rule");
 
             assert_eq!(
-                migrate_workflow_rule_to_skill_once(true).expect("migrate"),
+                migrate_workflow_rule_to_skill_once().expect("migrate"),
                 WorkflowMigration::Done
             );
 
@@ -3478,7 +3470,7 @@ pub(crate) mod propagation_tests {
             let config = std::fs::read(dir.join(".automatic.json")).expect("read");
 
             assert_eq!(
-                migrate_workflow_rule_to_skill_once(true).expect("migrate"),
+                migrate_workflow_rule_to_skill_once().expect("migrate"),
                 WorkflowMigration::Done
             );
 
@@ -3499,7 +3491,7 @@ pub(crate) mod propagation_tests {
                     .insert("_project".to_string(), vec![core::WORKFLOW_RULE.to_string()]);
             });
             assert_eq!(
-                migrate_workflow_rule_to_skill_once(true).expect("first run"),
+                migrate_workflow_rule_to_skill_once().expect("first run"),
                 WorkflowMigration::Done
             );
 
@@ -3511,7 +3503,7 @@ pub(crate) mod propagation_tests {
             core::save_project(&again.local_key, &json).expect("save");
 
             assert_eq!(
-                migrate_workflow_rule_to_skill_once(true).expect("second run"),
+                migrate_workflow_rule_to_skill_once().expect("second run"),
                 WorkflowMigration::AlreadyDone
             );
             assert!(has_rule(&read_back("again"), core::WORKFLOW_RULE));
@@ -3539,7 +3531,7 @@ pub(crate) mod propagation_tests {
             assert_eq!(core::swap_workflow_rule_in_profiles().expect("swap"), vec!["baseline"]);
 
             assert_eq!(
-                migrate_workflow_rule_to_skill_once(true).expect("migrate"),
+                migrate_workflow_rule_to_skill_once().expect("migrate"),
                 WorkflowMigration::Done
             );
 
@@ -3570,7 +3562,7 @@ pub(crate) mod propagation_tests {
             });
 
             assert_eq!(
-                migrate_workflow_rule_to_skill_once(true).expect("migrate"),
+                migrate_workflow_rule_to_skill_once().expect("migrate"),
                 WorkflowMigration::SkillMissing
             );
             assert!(has_rule(&read_back("waits"), core::WORKFLOW_RULE));
@@ -3592,7 +3584,7 @@ pub(crate) mod propagation_tests {
                 .expect("free");
 
             assert_eq!(
-                migrate_workflow_rule_to_skill_once(true).expect("migrate"),
+                migrate_workflow_rule_to_skill_once().expect("migrate"),
                 WorkflowMigration::LockHeld
             );
             assert!(has_rule(&read_back("locked-out"), core::WORKFLOW_RULE));
@@ -3600,33 +3592,9 @@ pub(crate) mod propagation_tests {
 
             drop(held);
             assert_eq!(
-                migrate_workflow_rule_to_skill_once(true).expect("migrate"),
+                migrate_workflow_rule_to_skill_once().expect("migrate"),
                 WorkflowMigration::Done
             );
-        });
-    }
-
-    /// Without `sync` the project is saved but its folder is left for the
-    /// full re-sync that follows on a library upgrade.
-    #[test]
-    fn workflow_migration_without_sync_only_saves() {
-        with_temp_home(|_| {
-            install_workflow_assets();
-            let (_keep, dir) = make_project("unsynced", |p| {
-                p.file_rules
-                    .insert("_project".to_string(), vec![core::WORKFLOW_RULE.to_string()]);
-            });
-            sync_fixture("unsynced");
-
-            assert_eq!(
-                migrate_workflow_rule_to_skill_once(false).expect("migrate"),
-                WorkflowMigration::Done
-            );
-            assert!(!has_rule(&read_back("unsynced"), core::WORKFLOW_RULE));
-            assert!(workflow_rule_file(&dir).exists(), "no sync ran");
-
-            resync_all_projects(&SweepProgress::silent());
-            assert!(!workflow_rule_file(&dir).exists(), "the full re-sync removed it");
         });
     }
 
@@ -3641,7 +3609,7 @@ pub(crate) mod propagation_tests {
             });
 
             assert_eq!(
-                migrate_workflow_rule_to_skill_once(true).expect("migrate"),
+                migrate_workflow_rule_to_skill_once().expect("migrate"),
                 WorkflowMigration::Done
             );
 

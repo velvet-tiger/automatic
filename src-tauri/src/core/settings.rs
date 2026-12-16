@@ -690,12 +690,17 @@ fn prepare_temp(target: &Path, text: &str) -> Result<tempfile::NamedTempFile, St
 /// Replace a file in one step, so a crash cannot leave half of it. An existing
 /// file keeps its permissions. A new file is readable only by its owner.
 pub(super) fn write_atomically(path: &Path, text: &str) -> Result<(), String> {
+    write_bytes_atomically(path, text.as_bytes())
+}
+
+/// [`write_atomically`] for content that may not be UTF-8.
+pub(super) fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let target = followed_link(path)?;
     let parent = target.parent().ok_or("The file has no parent folder")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
 
     let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    temp.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    temp.write_all(bytes).map_err(|e| e.to_string())?;
     temp.as_file().sync_all().map_err(|e| e.to_string())?;
     if let Ok(existing) = fs::metadata(&target) {
         fs::set_permissions(temp.path(), existing.permissions()).map_err(|e| e.to_string())?;
