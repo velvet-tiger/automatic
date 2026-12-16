@@ -518,8 +518,9 @@ function App() {
   };
 
   /**
-   * All sessions for every project, from the front page strip. The strip
-   * lists every project's sessions, so its view drops the group filter.
+   * All sessions for every project, from the front page strip with no group
+   * filter, or from a strip row whose project is no longer registered. A
+   * group's strip opens the group's view through `onShowScopeSessions`.
    */
   const showEverySession = () => {
     setActiveGroupFilter(null);
