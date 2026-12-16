@@ -14,21 +14,21 @@ import {
   type InboxFilter,
   type PullScope,
 } from "./logic";
+import { clearInbox, refreshInbox, useInboxState, usePullRequestsViewOpen } from "./inboxStore";
 import PullDetailPane from "./PullDetailPane";
 import {
   clearToken,
   getStatus,
-  loadInbox,
   saveToken,
+  signInGone,
   type ChecksState,
   type GitHubStatus,
-  type Inbox,
   type PullSummary,
   type ReviewDecision,
 } from "./types";
 
-/** How often the inbox refreshes while the page is shown. */
-const REFRESH_MS = 5 * 60 * 1000;
+/** How often the "Updated" label redraws. */
+const AGE_TICK_MS = 60 * 1000;
 
 const DECISION_LABEL: Record<ReviewDecision, string | null> = {
   APPROVED: "Approved",
@@ -47,6 +47,10 @@ const DECISION_LABEL: Record<ReviewDecision, string | null> = {
  * A change of scope closes the open pull request. `scopeNotice` shows in
  * place of the list while the scope's projects are unread, or could not be
  * read.
+ *
+ * The list comes from the shared inbox store. Opening the page shows the
+ * last stored list and loads one only when none is stored. The background
+ * refresh keeps it fresh, at the rate set in Settings > Workspace.
  */
 export default function PullRequests({
   onOpenSession,
@@ -59,9 +63,7 @@ export default function PullRequests({
 }) {
   const [status, setStatus] = useState<GitHubStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
-  const [inbox, setInbox] = useState<Inbox | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const stored = useInboxState();
   const [filter, setFilter] = useState<InboxFilter>({ reasons: [], project: ALL_PROJECTS });
   const [selected, setSelected] = useState<{ repo: string; number: number } | null>(null);
   const agentsEnabled = useAgentSessionsEnabled() === true;
@@ -75,58 +77,80 @@ export default function PullRequests({
     setSelected(null);
   }
 
-  const signedIn = status !== null && status.login !== null;
+  // A sign-in check that failed without GitHub rejecting the token, such
+  // as with no network, keeps showing the stored list as its account.
+  const unconfirmed = status !== null && status.login === null && !signInGone(status);
+  const login = status?.login ?? (unconfirmed ? (stored.inbox?.login ?? null) : null);
+  const signedIn = login !== null;
+  // A list fetched as another account is not shown.
+  const inbox = signedIn && stored.inbox?.login === login ? stored.inbox : null;
+  const { loading, error } = stored;
 
-  /** The id of the newest refresh. Only its result is shown. */
-  const latestRefresh = useRef(0);
-  /** When the last refresh started, in ms. */
-  const lastRefreshAt = useRef(0);
+  usePullRequestsViewOpen();
 
-  const refresh = useCallback(async () => {
-    const id = ++latestRefresh.current;
-    lastRefreshAt.current = Date.now();
-    setLoading(true);
-    setError(null);
-    try {
-      const next = await loadInbox();
-      if (id === latestRefresh.current) setInbox(next);
-    } catch (e: unknown) {
-      if (id === latestRefresh.current) setError(String(e));
-    } finally {
-      if (id === latestRefresh.current) setLoading(false);
-    }
+  const refresh = useCallback(() => {
+    void refreshInbox();
+  }, []);
+
+  /**
+   * Show a new sign-in state. When the sign-in is gone, forget the stored
+   * list, which belongs to the account that left.
+   */
+  const applyStatus = useCallback((next: GitHubStatus) => {
+    if (signInGone(next)) clearInbox();
+    setStatus(next);
   }, []);
 
   const readStatus = useCallback(async () => {
     try {
       setStatusError(null);
-      setStatus(await getStatus());
+      applyStatus(await getStatus());
     } catch (e: unknown) {
       setStatusError(String(e));
     }
-  }, []);
+  }, [applyStatus]);
 
   useEffect(() => {
     void readStatus();
   }, [readStatus]);
 
-  // Refresh on open, then every five minutes while the page is visible,
-  // and on return to the window when the last refresh is that old.
+  // Load the list only when none is stored. Otherwise the stored one
+  // shows, and the background refresh keeps it fresh. A stored list from
+  // another account means the sign-in changed: read it again and load a
+  // list, once for each pair of accounts, so a sign-in that cannot be
+  // read again does not loop. The pair resets once the accounts agree.
+  const mismatchHandled = useRef<string | null>(null);
   useEffect(() => {
     if (!signedIn) return;
-    void refresh();
-    const timer = setInterval(() => {
-      if (document.visibilityState === "visible") void refresh();
-    }, REFRESH_MS);
-    const onVisible = () => {
-      if (document.visibilityState === "visible" && Date.now() - lastRefreshAt.current >= REFRESH_MS) void refresh();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [signedIn, refresh]);
+    const current = stored.inbox;
+    if (current === null) {
+      refresh();
+      return;
+    }
+    if (current.login === login) {
+      mismatchHandled.current = null;
+      return;
+    }
+    const pair = `${current.login}\n${login}`;
+    if (mismatchHandled.current === pair) return;
+    mismatchHandled.current = pair;
+    void readStatus();
+    refresh();
+  }, [signedIn, login, stored.inbox, refresh, readStatus]);
+
+  // A list that loaded after an unconfirmed sign-in check shows that
+  // GitHub answers again, so read the sign-in again to clear the warning.
+  // Only a successful refresh moves `refreshedAt`, so this cannot loop.
+  const confirmedAt = useRef(stored.refreshedAt);
+  useEffect(() => {
+    if (stored.refreshedAt === confirmedAt.current) return;
+    confirmedAt.current = stored.refreshedAt;
+    if (unconfirmed) void readStatus();
+  }, [stored.refreshedAt, unconfirmed, readStatus]);
+
+  // The stored list's account differs from the sign-in, or the sign-in
+  // check failed: Refresh reads the sign-in again as well.
+  const statusStale = unconfirmed || statusError !== null || (stored.inbox !== null && stored.inbox.login !== login);
 
   const projectOptions = useMemo(
     () => [
@@ -161,7 +185,7 @@ export default function PullRequests({
   }
 
   if (!signedIn) {
-    return <SignIn status={status} onChanged={setStatus} onRecheck={() => getStatus(true)} />;
+    return <SignIn status={status} onChanged={applyStatus} onRecheck={() => getStatus(true)} />;
   }
 
   return (
@@ -171,8 +195,12 @@ export default function PullRequests({
           <div className="flex items-center gap-2">
             <GitPullRequest size={15} className="text-text-muted" />
             <h1 className="text-[14px] font-semibold text-text-base flex-1">Pull Requests</h1>
+            <UpdatedAge refreshedAt={inbox !== null ? stored.refreshedAt : null} />
             <button
-              onClick={() => void refresh()}
+              onClick={() => {
+                if (statusStale) void readStatus();
+                refresh();
+              }}
               disabled={loading}
               aria-label="Refresh"
               title="Refresh"
@@ -181,7 +209,7 @@ export default function PullRequests({
               <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
             </button>
           </div>
-          <Account status={status} onChanged={setStatus} />
+          <Account status={{ ...status, login }} onChanged={applyStatus} />
           <div className="flex flex-wrap gap-1.5">
             {REASONS.map((r) => {
               const on = filter.reasons.includes(r.value);
@@ -213,6 +241,20 @@ export default function PullRequests({
           )}
         </div>
 
+        {unconfirmed && (
+          <div className="flex items-start gap-2 px-4 py-2 text-[12px] text-warning border-b border-border-strong/40">
+            <AlertCircle size={13} className="mt-0.5 shrink-0" />
+            <span className="break-words">
+              Could not check your GitHub sign-in, so this is the last list that loaded. {status.problem}
+            </span>
+          </div>
+        )}
+        {statusError && (
+          <div className="flex items-start gap-2 px-4 py-2 text-[12px] text-danger border-b border-border-strong/40">
+            <AlertCircle size={13} className="mt-0.5 shrink-0" />
+            <span className="break-words">Could not check your GitHub sign-in. {statusError}</span>
+          </div>
+        )}
         {error && (
           <div className="flex items-start gap-2 px-4 py-2 text-[12px] text-danger border-b border-border-strong/40">
             <AlertCircle size={13} className="mt-0.5 shrink-0" />
@@ -264,7 +306,7 @@ export default function PullRequests({
           repo={selected.repo}
           number={selected.number}
           agentsEnabled={agentsEnabled}
-          onChanged={() => void refresh()}
+          onChanged={refresh}
           onOpenSession={onOpenSession}
           scope={scope}
         />
@@ -274,6 +316,27 @@ export default function PullRequests({
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * When the shown list loaded, such as "Updated 4m ago". Redraws each
+ * minute. Shows nothing before a list has loaded.
+ */
+function UpdatedAge({ refreshedAt }: { refreshedAt: number | null }) {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    if (refreshedAt === null) return;
+    const timer = setInterval(() => setNow(new Date()), AGE_TICK_MS);
+    return () => clearInterval(timer);
+  }, [refreshedAt]);
+  if (refreshedAt === null) return null;
+  const when = new Date(refreshedAt);
+  const age = shortAge(when.toISOString(), now);
+  return (
+    <span className="text-[11px] text-text-muted" title={`Updated ${when.toLocaleString()}`}>
+      {age === "0m" ? "Updated just now" : `Updated ${age} ago`}
+    </span>
   );
 }
 

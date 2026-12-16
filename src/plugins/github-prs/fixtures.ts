@@ -1,6 +1,27 @@
 import type { GitHubStatus, Inbox, PullDetail, PullSummary } from "./types";
 
-export const SIGNED_IN: GitHubStatus = { source: "gh", login: "ana", ghInstalled: true, problem: null };
+export const SIGNED_IN: GitHubStatus = { source: "gh", login: "ana", ghInstalled: true, problem: null, rejected: false };
+
+/** No credential at all. */
+export const SIGNED_OUT: GitHubStatus = { source: "none", login: null, ghInstalled: true, problem: null, rejected: false };
+
+/** A token is set, but GitHub could not be reached to check it. */
+export const OFFLINE: GitHubStatus = {
+  source: "gh",
+  login: null,
+  ghInstalled: true,
+  problem: "Could not reach GitHub",
+  rejected: false,
+};
+
+/** GitHub rejected the token. */
+export const REJECTED: GitHubStatus = {
+  source: "token",
+  login: null,
+  ghInstalled: true,
+  problem: "GitHub did not accept the token.",
+  rejected: true,
+};
 
 export const TAG = { key: "k-web", name: "Web", repository: null, readOnly: false };
 
@@ -28,7 +49,7 @@ export function summary(number: number, title: string): PullSummary {
 }
 
 export function inbox(...pulls: PullSummary[]): Inbox {
-  return { pulls, truncated: false, projects: [TAG] };
+  return { login: "ana", pulls, truncated: false, projects: [TAG] };
 }
 
 export function detail(number: number, title: string): PullDetail {

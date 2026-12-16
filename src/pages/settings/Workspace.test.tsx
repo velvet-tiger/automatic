@@ -9,6 +9,11 @@ import SettingsWorkspace from "./Workspace";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../lib/agentSessionsSetting";
 import { loadOrchestratorsEnabled, resetOrchestratorsEnabledForTests } from "../../lib/orchestratorsSetting";
 import { resetSessionDefaultsForTests } from "../../lib/sessionDefaultsSetting";
+import {
+  loadPullRequestRefreshRates,
+  resetPullRequestRefreshRatesForTests,
+} from "../../lib/pullRequestRefreshSetting";
+import { refreshPlugins, resetPluginsForTests } from "../../plugins/usePlugin";
 import type { ModelOption } from "../../lib/agentSessions";
 import { agentInPicker, openModelPicker } from "../../test/footerPickers";
 
@@ -416,6 +421,84 @@ describe("SettingsWorkspace", () => {
       fireEvent.click(within(card).getByRole("option", { name: /New worktree/ }));
       expect(await screen.findByText(/Could not save the setting: Error: disk full/)).toBeTruthy();
       await waitFor(() => expect(where).toHaveTextContent("Project folder"));
+    });
+  });
+
+  describe("pull request refresh", () => {
+    beforeEach(() => {
+      resetPluginsForTests();
+      resetPullRequestRefreshRatesForTests();
+    });
+
+    async function show(settings: Record<string, unknown>, pullsEnabled = true) {
+      let stored = settings;
+      mockInvoke({
+        read_settings: () => stored,
+        write_settings: (args: InvokeArgs) => {
+          stored = (args as { settings: Record<string, unknown> }).settings;
+          return null;
+        },
+        list_app_plugins: [{ id: "github_prs", enabled: pullsEnabled }],
+      });
+      await act(() => loadAgentSessionsEnabled());
+      await act(() => refreshPlugins());
+      await act(() => loadPullRequestRefreshRates());
+      render(<SettingsWorkspace />);
+      return () => stored;
+    }
+
+    const card = () => screen.getByRole("region", { name: "Pull Requests" });
+
+    it("shows the default rates", async () => {
+      await show({ sync_mode: "symlink" });
+      expect(within(card()).getByRole("button", { name: "While open" })).toHaveTextContent("5 minutes");
+      expect(within(card()).getByRole("button", { name: "In the background" })).toHaveTextContent("30 minutes");
+    });
+
+    it("is hidden while the Pull Requests plugin is off", async () => {
+      await show({ sync_mode: "symlink" }, false);
+      expect(screen.queryByRole("region", { name: "Pull Requests" })).toBeNull();
+    });
+
+    it("saves No refresh as null and keeps every other setting", async () => {
+      const stored = await show({ sync_mode: "copy", pull_requests_refresh_closed_minutes: 15 });
+      fireEvent.click(within(card()).getByRole("button", { name: "While open" }));
+      fireEvent.click(within(card()).getByRole("option", { name: /No refresh/ }));
+      await waitFor(() => expect(writes()).toHaveLength(1));
+      expect(stored()).toEqual({
+        sync_mode: "copy",
+        pull_requests_refresh_closed_minutes: 15,
+        pull_requests_refresh_open_minutes: null,
+      });
+      await waitFor(() =>
+        expect(within(card()).getByRole("button", { name: "While open" })).toHaveTextContent("No refresh"),
+      );
+      expect(within(card()).getByRole("button", { name: "In the background" })).toHaveTextContent("15 minutes");
+    });
+
+    it("saves an hour as 60 minutes", async () => {
+      const stored = await show({ sync_mode: "symlink" });
+      fireEvent.click(within(card()).getByRole("button", { name: "In the background" }));
+      fireEvent.click(within(card()).getByRole("option", { name: /1 hour/ }));
+      await waitFor(() => expect(stored().pull_requests_refresh_closed_minutes).toBe(60));
+    });
+
+    it("shows a rate that is not among the choices as it is", async () => {
+      await show({ sync_mode: "symlink", pull_requests_refresh_open_minutes: 45 });
+      expect(within(card()).getByRole("button", { name: "While open" })).toHaveTextContent("Every 45 minutes");
+    });
+
+    it("shows the error when a save fails", async () => {
+      await show({ sync_mode: "symlink" });
+      mockInvoke({
+        read_settings: { sync_mode: "symlink" },
+        write_settings: () => Promise.reject(new Error("disk full")),
+        list_app_plugins: [{ id: "github_prs", enabled: true }],
+      });
+      fireEvent.click(within(card()).getByRole("button", { name: "While open" }));
+      fireEvent.click(within(card()).getByRole("option", { name: /15 minutes/ }));
+      expect(await screen.findByText(/Could not save the setting: Error: disk full/)).toBeTruthy();
+      expect(within(card()).getByRole("button", { name: "While open" })).toHaveTextContent("5 minutes");
     });
   });
 });

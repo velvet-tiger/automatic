@@ -64,6 +64,8 @@ import Featured from "./pages/community/Featured";
 import DevServersOverview from "./plugins/dev-servers/DevServersOverview";
 import MaildevOverview from "./plugins/maildev/MaildevOverview";
 import PullRequests from "./plugins/github-prs/PullRequests";
+import { InboxPoller } from "./plugins/github-prs/useInboxPoller";
+import { clearInbox } from "./plugins/github-prs/inboxStore";
 import { usePlugin, usePluginState } from "./plugins/usePlugin";
 import { ClipboardList, Code, Server, ServerCog, LayoutTemplate, Bot, Layers, BookMarked, Library as LibraryIcon, Store, Settings as SettingsIcon, ScrollText, Sparkles, PackageOpen, Puzzle, Lightbulb, List, Wrench, MessagesSquare, Terminal, Webhook, PanelLeft, Star, RefreshCw, Hash, FlaskConical, Mail, GitPullRequest } from "lucide-react";
 import { flag } from "./lib/flags";
@@ -463,6 +465,12 @@ function App() {
     if (githubPrsState === false && activeTab === ALL_PULLS_TAB) setActiveTab("projects");
   }, [githubPrsState, activeTab]);
 
+  // With the GitHub plugin off, the stored pull request list (private
+  // titles and logins) is forgotten. Not while plugin state is unread.
+  useEffect(() => {
+    if (githubPrsState === false) clearInbox();
+  }, [githubPrsState]);
+
   /**
    * The Projects page unmounts when the user leaves it. On the way back it
    * reopens its last project, on that project's last area. A project a
@@ -719,6 +727,7 @@ function App() {
     <RightPanelShortcut />
     <AnalyticsBootstrap />
     <Snowfall />
+    {githubPrsEnabled && <InboxPoller />}
     <NewSessionShortcut enabled={sessionsColumnShown} />
     <TerminalSessionFolder folderRef={sessionFolderRef} />
     {showWizard === true && (

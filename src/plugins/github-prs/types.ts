@@ -13,6 +13,20 @@ export interface GitHubStatus {
   ghInstalled: boolean;
   /** Why the token in use does not work. */
   problem: string | null;
+  /**
+   * GitHub rejected the token (HTTP 401), so the sign-in is gone. False
+   * when the check failed for another reason, such as no network.
+   */
+  rejected: boolean;
+}
+
+/**
+ * Whether `status` shows the sign-in is gone: no credential at all, or a
+ * token GitHub rejected. A check that failed for another reason, such as
+ * no network, is not, so the stored list stays.
+ */
+export function signInGone(status: GitHubStatus): boolean {
+  return status.source === "none" || status.rejected;
 }
 
 export type InboxReason = "reviewRequested" | "authored" | "assigned" | "mentioned";
@@ -67,6 +81,8 @@ export interface PullSummary {
 }
 
 export interface Inbox {
+  /** The GitHub login of the account the list was fetched as. */
+  login: string;
   pulls: PullSummary[];
   truncated: boolean;
   projects: ProjectTag[];
