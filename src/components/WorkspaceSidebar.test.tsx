@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { mockInvoke, resetInvokeMock } from "../test/tauriMock";
 import type { SessionSummary } from "../lib/agentSessions";
+import { FAVOURITES_STORAGE_KEY } from "../lib/favouriteProjects";
 import { ALL_MAP_TAB, ALL_PULLS_TAB, ALL_SESSIONS_TAB } from "../lib/sections";
 import WorkspaceSidebar from "./WorkspaceSidebar";
 
@@ -184,5 +185,73 @@ describe("WorkspaceSidebar scopes in the Sessions view", () => {
     renderOn(ALL_SESSIONS_TAB, "Core");
     const core = (await screen.findByText("Core")).closest("button")!;
     expect(core.className).toContain("bg-bg-sidebar text-text-base");
+  });
+});
+
+describe("WorkspaceSidebar favourites", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    localStorage.clear();
+    mockInvoke({
+      get_project_summaries: [
+        { name: "app", local_key: "key-app", id: "id-app", directory: "/app" },
+        { name: "cli", local_key: "key-cli", id: "id-cli", directory: "/cli" },
+      ],
+      list_groups: ["Core"],
+      read_group: JSON.stringify({ name: "Core", projects: ["key-app"] }),
+    });
+  });
+
+  it("adds a Favourites section with the project, which stays in its group", async () => {
+    renderSidebar(null);
+    fireEvent.click(await screen.findByRole("button", { name: "Add app to Favourites" }));
+    const favourites = await screen.findByRole("group", { name: "Favourites" });
+    expect(within(favourites).getByText("app")).toBeInTheDocument();
+    const core = screen.getByText("Core").closest<HTMLElement>("[data-sidebar-group]")!;
+    expect(within(core).getByText("app")).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem(FAVOURITES_STORAGE_KEY)!)).toEqual(["key-app"]);
+  });
+
+  it("removes the Favourites section when its last project is unstarred", async () => {
+    renderSidebar(null);
+    fireEvent.click(await screen.findByRole("button", { name: "Add app to Favourites" }));
+    // Both rows of the starred project carry the same star, so either one unstars it.
+    const [star] = await screen.findAllByRole("button", { name: "Remove app from Favourites" });
+    fireEvent.click(star!);
+    expect(screen.queryByRole("group", { name: "Favourites" })).toBeNull();
+    expect(JSON.parse(localStorage.getItem(FAVOURITES_STORAGE_KEY)!)).toEqual([]);
+  });
+
+  it("keeps a starred project's star showing and hides an unstarred project's star", async () => {
+    localStorage.setItem(FAVOURITES_STORAGE_KEY, JSON.stringify(["key-app"]));
+    renderSidebar(null);
+    // The starred project shows in its group and in Favourites, so each row has a star.
+    const starred = await screen.findAllByRole("button", { name: "Remove app from Favourites" });
+    expect(starred).toHaveLength(2);
+    for (const star of starred) {
+      expect(star).toHaveClass("opacity-100");
+      expect(star).toHaveAttribute("aria-pressed", "true");
+    }
+    const unstarred = screen.getByRole("button", { name: "Add cli to Favourites" });
+    expect(unstarred).toHaveClass("opacity-0");
+    expect(unstarred).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("does not show a saved favourite whose project no longer exists", async () => {
+    localStorage.setItem(FAVOURITES_STORAGE_KEY, JSON.stringify(["key-gone"]));
+    renderSidebar(null);
+    await screen.findByText("app");
+    expect(screen.queryByRole("group", { name: "Favourites" })).toBeNull();
+  });
+
+  it("drops a removed project from the saved favourites", async () => {
+    localStorage.setItem(FAVOURITES_STORAGE_KEY, JSON.stringify(["key-app"]));
+    renderSidebar(null);
+    await screen.findByRole("group", { name: "Favourites" });
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("project-removed", { detail: { name: "app", local_key: "key-app" } }));
+    });
+    expect(JSON.parse(localStorage.getItem(FAVOURITES_STORAGE_KEY)!)).toEqual([]);
+    expect(screen.queryByRole("group", { name: "Favourites" })).toBeNull();
   });
 });

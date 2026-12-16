@@ -1,10 +1,11 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { ChevronDown, ChevronRight, Layers, LayoutGrid, Lock, Plus, ShieldAlert, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Layers, LayoutGrid, Lock, Plus, ShieldAlert, Star, Trash2 } from "lucide-react";
 import { trackProjectDeleted } from "../lib/analytics";
 import { resolveGroupDrop, UNGROUPED_DROP_TARGET } from "../lib/groupDrop";
 import { groupRenamedIn } from "../lib/groupEvents";
+import { loadFavourites, saveFavourites, withFavourite } from "../lib/favouriteProjects";
 import {
   membersWithoutProject,
   isHeldProject,
@@ -105,15 +106,24 @@ function StateMark({ state }: { state: SessionState | null }) {
   );
 }
 
+/** The local_key a `project-removed` event names, or null when it names none. */
+function removedProjectKeyIn(event: Event): string | null {
+  if (!(event instanceof CustomEvent)) return null;
+  const detail: unknown = event.detail;
+  if (typeof detail !== "object" || detail === null || !("local_key" in detail)) return null;
+  return typeof detail.local_key === "string" ? detail.local_key : null;
+}
+
 // ── WorkspaceSidebar ─────────────────────────────────────────────────────────
 
 /**
- * The Workspace project tree: View All, the groups and their projects, then
- * the ungrouped ones, and Groups at the bottom. Selecting a project opens
- * it. Projects can be dragged between groups and removed from Automatic.
- * With `sessions` set, each project with a running session shows the most
- * urgent state as a dot, and a collapsed group shows its projects' most
- * urgent state.
+ * The Workspace project tree: View All, the Favourites (starred projects,
+ * which also stay in their group), the groups and their projects, then the
+ * ungrouped ones, and Groups at the bottom. Selecting a project opens it.
+ * Projects can be dragged between groups, starred and removed from
+ * Automatic. With `sessions` set, each project with a running session shows
+ * the most urgent state as a dot, and a collapsed group shows its projects'
+ * most urgent state.
  */
 export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToProject, activeGroupFilter, onFilterByGroup, activeProjectKey, sessions = null, projectSessionsShown = false, projectPullsShown = false }: WorkspaceSidebarProps) {
   // ── Project + group data ─────────────────────────────────────────────────
@@ -144,6 +154,9 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
       return new Set();
     }
   });
+
+  // ── Favourites ───────────────────────────────────────────────────────────
+  const [favourites, setFavourites] = useState<readonly string[]>(() => loadFavourites());
 
   // ── Group creation state ─────────────────────────────────────────────────
   const [creatingGroup, setCreatingGroup] = useState(false);
@@ -176,6 +189,19 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
     return () => window.removeEventListener("groups-updated", handler);
   }, []);
 
+  // A removed project leaves Favourites, in storage as well.
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const removedKey = removedProjectKeyIn(event);
+      if (removedKey === null) return;
+      const next = withFavourite(loadFavourites(), removedKey, false);
+      saveFavourites(next);
+      setFavourites(next);
+    };
+    window.addEventListener("project-removed", handler);
+    return () => window.removeEventListener("project-removed", handler);
+  }, []);
+
   /** Notify other components that groups changed. */
   const emitGroupsUpdated = () => {
     window.dispatchEvent(new CustomEvent("groups-updated"));
@@ -201,6 +227,17 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
   // ── Derived data ─────────────────────────────────────────────────────────
   const groupedProjectNames = new Set(groups.flatMap((g) => g.projects));
   const ungroupedProjects = projects.filter((n) => !groupedProjectNames.has(n));
+  // A favourite whose project is gone has no row, so it is left out here.
+  const favouriteKeys = favourites
+    .filter((key) => projects.includes(key))
+    .sort((a, b) => nameForKey(a).localeCompare(nameForKey(b)));
+
+  /** Star or unstar a project as a favourite, and save the list. */
+  const toggleFavourite = (projectKey: string) => {
+    const next = withFavourite(favourites, projectKey, !favourites.includes(projectKey));
+    saveFavourites(next);
+    setFavourites(next);
+  };
 
   // ── Group collapse ───────────────────────────────────────────────────────
   const toggleGroupCollapse = (groupName: string) => {
@@ -374,11 +411,13 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
     const label = labelForKey(projectKey);
     const readOnly = summaries.some((s) => projectKeyOf(s) === projectKey && s.read_only === true);
     const held = isHeldProject(summaries, projectKey);
+    const starred = favourites.includes(projectKey);
+    const labelText = projectLabelText(label);
     return (
       <div key={projectKey} className="group/project relative">
         <button
           onClick={() => onNavigateToProject(projectKey)}
-          className={`flex w-full items-center gap-2 rounded-md py-1.5 pl-[34px] pr-9 text-left text-[13px] font-normal transition-colors hover:bg-bg-sidebar hover:text-text-base ${
+          className={`flex w-full items-center gap-2 rounded-md py-1.5 pl-[34px] pr-16 text-left text-[13px] font-normal transition-colors hover:bg-bg-sidebar hover:text-text-base ${
             isActive ? "bg-bg-sidebar text-text-base" : "text-text-muted"
           }`}
           onPointerDown={(e) => {
@@ -407,12 +446,31 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
           </span>
           <StateMark state={sessionStates.get(projectKey) ?? null} />
         </button>
+        {/* A starred project keeps its star showing; an unstarred one shows it on hover or focus. */}
+        <button
+          type="button"
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            toggleFavourite(projectKey);
+          }}
+          className={`absolute right-8 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded transition-[background-color,color,opacity] hover:bg-bg-sidebar ${
+            starred
+              ? "pointer-events-auto text-warning opacity-100"
+              : "pointer-events-none text-text-muted/50 opacity-0 hover:text-text-base group-hover/project:pointer-events-auto group-hover/project:opacity-100 group-focus-within/project:pointer-events-auto group-focus-within/project:opacity-100"
+          }`}
+          aria-label={starred ? `Remove ${labelText} from Favourites` : `Add ${labelText} to Favourites`}
+          aria-pressed={starred}
+          title={starred ? `Remove ${labelText} from Favourites` : `Add ${labelText} to Favourites`}
+        >
+          <Star size={12} fill={starred ? "currentColor" : "none"} />
+        </button>
         <button
           type="button"
           onClick={(event) => void handleRemoveProject(projectKey, event)}
           className="pointer-events-none absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-text-muted/50 opacity-0 transition-[background-color,color,opacity] hover:bg-danger/10 hover:text-danger group-hover/project:pointer-events-auto group-hover/project:opacity-100 group-focus-within/project:pointer-events-auto group-focus-within/project:opacity-100"
-          aria-label={`Remove ${projectLabelText(label)}`}
-          title={`Remove ${projectLabelText(label)}`}
+          aria-label={`Remove ${labelText}`}
+          title={`Remove ${labelText}`}
         >
           <Trash2 size={12} />
         </button>
@@ -468,6 +526,21 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
               placeholder="Group name..."
               className="w-full rounded border border-border-strong/40 bg-bg-base px-2 py-1 text-[13px] text-text-base focus:border-brand focus:outline-none"
             />
+          </div>
+        )}
+
+        {/* Favourites: starred projects, also listed in their group. No drop target here. */}
+        {favouriteKeys.length > 0 && (
+          <div className="mb-1 space-y-0.5" role="group" aria-label="Favourites">
+            <div className="flex w-full items-center gap-2 rounded-md py-1.5 pl-3 pr-3 text-[13px] font-medium text-text-muted">
+              {/* Spacer matches group chevron width so labels align */}
+              <span className="inline-block w-3.5 shrink-0" aria-hidden />
+              <span className="min-w-0 flex-1 truncate text-left">Favourites</span>
+              <span className="shrink-0 text-[11px] tabular-nums text-text-muted/40">
+                {favouriteKeys.length}
+              </span>
+            </div>
+            {favouriteKeys.map((projectKey) => renderProjectRow(projectKey, null))}
           </div>
         )}
 
