@@ -246,6 +246,22 @@ pub fn run_startup_housekeeping() {
         }
     }
 
+    // Move users from the `automatic-workflow` rule to the
+    // `automatic-subagent-workflow` skill (library 0.3.0), once. Runs after
+    // the skill, rule and default-profile installs above, and only in the
+    // process that ran the key backfill, for the same reason as the file
+    // refresh: the holder may still be saving keys into these projects.
+    if backfill_ran {
+        match commands::migrate_workflow_rule_to_skill_once() {
+            Ok(true) => eprintln!(
+                "[automatic] replaced the automatic-workflow rule with the \
+                 automatic-subagent-workflow skill"
+            ),
+            Ok(false) => {}
+            Err(e) => eprintln!("[automatic] workflow skill migration error: {}", e),
+        }
+    }
+
     // On an actual version upgrade the bundled skills, rules,
     // sub-agents and instructions in the library have just been
     // overwritten with new content. Re-sync every project *immediately*

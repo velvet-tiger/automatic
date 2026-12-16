@@ -33,7 +33,7 @@ use super::*;
 
 /// The canonical `file_rules` key. Profile rules are attached here, the same
 /// key the Rules tab and `apply_templates_to_project` use.
-const PROJECT_RULES_KEY: &str = "_project";
+pub(super) const PROJECT_RULES_KEY: &str = "_project";
 
 /// A profile: a named, live bundle of library references.
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
@@ -83,7 +83,6 @@ const DEFAULT_PROFILE_RULES: &[&str] = &[
     "automatic-code",
     "automatic-general",
     "automatic-service",
-    "automatic-workflow",
 ];
 const DEFAULT_PROFILE_SKILLS: &[&str] = &[
     "automatic-code-review",
@@ -92,6 +91,7 @@ const DEFAULT_PROFILE_SKILLS: &[&str] = &[
     "automatic-qa-review",
     "automatic-refactoring",
     "automatic-security-review",
+    "automatic-subagent-workflow",
     "automatic-testing",
 ];
 
@@ -854,6 +854,9 @@ mod tests {
             let seeded = read_project_profile_parsed(DEFAULT_PROFILE_NAME).expect("read");
             assert_eq!(seeded.rules, DEFAULT_PROFILE_RULES);
             assert_eq!(seeded.skills, DEFAULT_PROFILE_SKILLS);
+            // The sub-agent workflow ships as a skill, not as a rule.
+            assert!(seeded.skills.iter().any(|s| s == "automatic-subagent-workflow"));
+            assert!(!seeded.rules.iter().any(|r| r == "automatic-workflow"));
             assert!(seeded.mcp_servers.is_empty());
             assert!(default_profile_marker_path().expect("marker").exists());
             // Only the profile: the temporary file must be gone.
