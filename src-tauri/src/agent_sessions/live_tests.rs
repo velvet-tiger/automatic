@@ -154,7 +154,7 @@ impl Live {
         self.transcript[start..]
             .iter()
             .filter_map(|e| match e {
-                SessionEvent::MessageChunk { text } => Some(text.as_str()),
+                SessionEvent::MessageChunk { text, subagent_id: None } => Some(text.as_str()),
                 _ => None,
             })
             .collect()
@@ -488,7 +488,7 @@ async fn run_steer(kind: AgentKind, instructions_file: &str, allow_option: &str,
         live.transcript
             .iter()
             .filter_map(|e| match e {
-                SessionEvent::MessageChunk { text } => Some(text.as_str()),
+                SessionEvent::MessageChunk { text, subagent_id: None } => Some(text.as_str()),
                 _ => None,
             })
             .collect()

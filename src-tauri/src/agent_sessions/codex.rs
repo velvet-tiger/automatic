@@ -54,9 +54,14 @@
 //!
 //! Subagents: each runs in a thread of its own, and Codex sends that
 //! thread's notifications on the same connection, with its `threadId`.
-//! They become [`SessionEvent::SubagentUpdated`], never part of the main
-//! transcript, so a subagent's `turn/completed` does not end the user's
-//! turn. On the main thread, a `subAgentActivity` item (`kind` `started`,
+//! They become [`SessionEvent::SubagentUpdated`], and the subagent's own
+//! transcript: its reply and reasoning chunks, tool calls and results, and
+//! the main agent's messages to it, tagged with the thread id. None of it
+//! is part of the main transcript, so a subagent's `turn/completed` does
+//! not end the user's turn. Its approvals and `requestUserInput` questions
+//! reach the user tagged the same way. A question a subagent asks in a
+//! message is not shown as a question card: its answer would go to the
+//! main thread as the user's message. On the main thread, a `subAgentActivity` item (`kind` `started`,
 //! `interacted`, `interrupted` or `completed`, with `agentThreadId` and
 //! `agentPath`) marks a subagent's start and end. The older multi-agent
 //! tools send `collabAgentToolCall` items instead.
@@ -163,6 +168,9 @@ pub struct CodexProtocol {
     /// Agent messages that streamed deltas, so their completed text is
     /// not shown twice. Cleared at the end of each turn.
     streamed_messages: HashSet<String>,
+    /// The same for subagents' messages. Kept apart because a subagent's
+    /// message can outlive the main turn it started in.
+    subagent_streamed: HashSet<String>,
     /// The message sent with each open `turn/steer`, by request id, to
     /// send as a new turn if the turn ended first.
     steers: HashMap<u64, (String, Vec<Attachment>)>,
@@ -234,6 +242,7 @@ impl CodexProtocol {
             questions: HashMap::new(),
             message_questions: HashMap::new(),
             streamed_messages: HashSet::new(),
+            subagent_streamed: HashSet::new(),
             steers: HashMap::new(),
             item_actions: HashMap::new(),
             blocked: false,
@@ -489,7 +498,7 @@ impl CodexProtocol {
         let mut events = Vec::new();
         if !self.streamed_messages.remove(&id) {
             if let Some(text) = str_at(item, "text").filter(|t| !t.trim().is_empty()) {
-                events.push(SessionEvent::MessageChunk { text: text.to_string() });
+                events.push(SessionEvent::MessageChunk { text: text.to_string(), subagent_id: None });
             }
         }
         if let Some(questions) = message_questions(item) {
@@ -499,6 +508,7 @@ impl CodexProtocol {
                     request_id: id,
                     questions,
                     answer_as_message: true,
+                    subagent_id: None,
                 });
             }
         }
@@ -605,7 +615,15 @@ impl CodexProtocol {
         }
     }
 
+    /// The subagent thread a server request or notification comes from.
+    /// `None` for the main thread, and before the main thread is known.
+    fn subagent_thread(&self, params: &Value) -> Option<String> {
+        let main = self.thread_id.as_deref()?;
+        str_at(params, "threadId").filter(|thread| *thread != main).map(str::to_string)
+    }
+
     fn on_server_request(&mut self, rpc_id: &Value, method: &str, params: &Value) -> Step {
+        let subagent_id = self.subagent_thread(params);
         // The detail is the concrete action, from the request or the item
         // it names. `reason` is the model's own words and only explains.
         let item_action = str_at(params, "itemId").and_then(|id| self.item_actions.get(id)).cloned();
@@ -644,6 +662,7 @@ impl CodexProtocol {
                         request_id,
                         questions,
                         answer_as_message: false,
+                        subagent_id,
                     });
                 }
                 // Nothing to ask: answer at once so Codex does not wait.
@@ -683,6 +702,7 @@ impl CodexProtocol {
             reason: str_at(params, "reason").map(str::to_string),
             options: decisions.iter().map(|d| decision_option(d)).collect(),
             complete,
+            subagent_id,
         })
     }
 
@@ -708,17 +728,59 @@ impl CodexProtocol {
         }
     }
 
+    /// The events a subagent thread's notification adds to the subagent's
+    /// own transcript, tagged with `thread`. The same items as the main
+    /// thread's, read the same way.
+    fn subagent_transcript(&mut self, thread: &str, method: &str, params: &Value) -> Vec<SessionEvent> {
+        let tag = Some(thread.to_string());
+        match method {
+            "item/agentMessage/delta" => {
+                if let Some(id) = str_at(params, "itemId") {
+                    self.subagent_streamed.insert(id.to_string());
+                }
+                delta_text(params).map(|text| SessionEvent::MessageChunk { text, subagent_id: tag }).into_iter().collect()
+            }
+            "item/reasoning/textDelta" | "item/reasoning/summaryTextDelta" => {
+                delta_text(params).map(|text| SessionEvent::ThoughtChunk { text, subagent_id: tag }).into_iter().collect()
+            }
+            "item/started" => params.get("item").and_then(|item| tool_call(item, tag)).into_iter().collect(),
+            "item/completed" => {
+                let Some(item) = params.get("item") else {
+                    return Vec::new();
+                };
+                match str_at(item, "type") {
+                    Some("agentMessage") => {
+                        let streamed = str_at(item, "id").is_some_and(|id| self.subagent_streamed.remove(id));
+                        str_at(item, "text")
+                            .filter(|text| !streamed && !text.trim().is_empty())
+                            .map(|text| SessionEvent::MessageChunk { text: text.to_string(), subagent_id: tag })
+                            .into_iter()
+                            .collect()
+                    }
+                    Some("userMessage") => user_message_text(item)
+                        .map(|text| SessionEvent::SubagentPrompt { subagent_id: thread.to_string(), text })
+                        .into_iter()
+                        .collect(),
+                    _ => tool_update(item, tag).into_iter().collect(),
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
+
     fn on_notification(&mut self, method: &str, params: &Value) -> Step {
         // A subagent runs in a thread of its own, and Codex sends its
         // notifications on the same connection. They describe the
-        // subagent, not the user's conversation. Its approvals still reach
-        // the user, so their resolution and the details of its commands
-        // are handled as the main thread's.
-        if let (Some(thread), Some(main)) = (str_at(params, "threadId"), self.thread_id.as_deref()) {
-            if thread != main && method != "serverRequest/resolved" {
-                let thread = thread.to_string();
+        // subagent and fill its own transcript, never the user's
+        // conversation. Its approvals still reach the user, so their
+        // resolution and the details of its commands are handled as the
+        // main thread's.
+        if let Some(thread) = self.subagent_thread(params) {
+            if method != "serverRequest/resolved" {
                 self.track_item_action(method, params);
-                return subagent_notification(&thread, method, params).map(Step::event).unwrap_or_default();
+                let mut events: Vec<SessionEvent> = subagent_notification(&thread, method, params).into_iter().collect();
+                events.extend(self.subagent_transcript(&thread, method, params));
+                return Step { events, send: Vec::new() };
             }
         }
         match method {
@@ -740,10 +802,10 @@ impl CodexProtocol {
                 if let Some(id) = str_at(params, "itemId") {
                     self.streamed_messages.insert(id.to_string());
                 }
-                chunk(params, |text| SessionEvent::MessageChunk { text })
+                chunk(params, |text| SessionEvent::MessageChunk { text, subagent_id: None })
             }
             "item/reasoning/textDelta" | "item/reasoning/summaryTextDelta" => {
-                chunk(params, |text| SessionEvent::ThoughtChunk { text })
+                chunk(params, |text| SessionEvent::ThoughtChunk { text, subagent_id: None })
             }
             "item/started" => {
                 let Some(item) = params.get("item") else {
@@ -753,7 +815,7 @@ impl CodexProtocol {
                 if str_at(item, "type") == Some("subAgentActivity") {
                     return subagent_activity(item).map(Step::event).unwrap_or_default();
                 }
-                tool_call(item).map(Step::event).unwrap_or_default()
+                tool_call(item, None).map(Step::event).unwrap_or_default()
             }
             "item/completed" => {
                 let Some(item) = params.get("item") else {
@@ -777,7 +839,7 @@ impl CodexProtocol {
                         tokens_after: None,
                     });
                 }
-                tool_update(item).map(Step::event).unwrap_or_default()
+                tool_update(item, None).map(Step::event).unwrap_or_default()
             }
             "serverRequest/resolved" => {
                 let key = params.get("requestId").map(request_key).unwrap_or_default();
@@ -1144,10 +1206,26 @@ fn decision_option(decision: &str) -> PermissionOption {
 }
 
 fn chunk(params: &Value, make: impl Fn(String) -> SessionEvent) -> Step {
-    match str_at(params, "delta") {
-        Some(text) if !text.is_empty() => Step::event(make(text.to_string())),
-        _ => Step::default(),
-    }
+    delta_text(params).map(|text| Step::event(make(text))).unwrap_or_default()
+}
+
+/// The text of a delta notification. `None` when it is empty.
+fn delta_text(params: &Value) -> Option<String> {
+    str_at(params, "delta").filter(|text| !text.is_empty()).map(str::to_string)
+}
+
+/// The text of a `userMessage` item: its text parts, joined. `None` when
+/// it has none.
+fn user_message_text(item: &Value) -> Option<String> {
+    let text: Vec<&str> = item
+        .get("content")?
+        .as_array()?
+        .iter()
+        .filter(|part| str_at(part, "type") == Some("text"))
+        .filter_map(|part| str_at(part, "text"))
+        .collect();
+    let text = text.join("\n");
+    (!text.trim().is_empty()).then_some(text)
 }
 
 /// The longest subagent title taken from its prompt, in characters.
@@ -1159,7 +1237,7 @@ const SUBAGENT_TITLE_CHARS: usize = 60;
 fn subagent_notification(thread: &str, method: &str, params: &Value) -> Option<SessionEvent> {
     let mut change = SubagentChange::new(thread);
     match method {
-        "item/started" => match tool_call(params.get("item")?)? {
+        "item/started" => match tool_call(params.get("item")?, None)? {
             SessionEvent::ToolCall { name, title, .. } => {
                 change.activity = Some(if title.is_empty() { name } else { title });
             }
@@ -1264,8 +1342,9 @@ fn title_from_prompt(prompt: &str) -> Option<String> {
 }
 
 /// A tool-like item starting: a command, a file change, an MCP tool call or
-/// a web search. Messages and reasoning arrive as deltas instead.
-fn tool_call(item: &Value) -> Option<SessionEvent> {
+/// a web search, tagged with `subagent_id`. Messages and reasoning arrive
+/// as deltas instead.
+fn tool_call(item: &Value, subagent_id: Option<String>) -> Option<SessionEvent> {
     let id = str_at(item, "id")?.to_string();
     let (name, title) = match str_at(item, "type")? {
         "commandExecution" => ("Shell".to_string(), str_at(item, "command").unwrap_or_default().to_string()),
@@ -1281,10 +1360,12 @@ fn tool_call(item: &Value) -> Option<SessionEvent> {
         tool_call_id: id,
         name,
         title,
+        subagent_id,
     })
 }
 
-fn tool_update(item: &Value) -> Option<SessionEvent> {
+/// A tool-like item finishing, tagged with `subagent_id`.
+fn tool_update(item: &Value, subagent_id: Option<String>) -> Option<SessionEvent> {
     let kind = str_at(item, "type")?;
     if !matches!(kind, "commandExecution" | "fileChange" | "mcpToolCall" | "webSearch") {
         return None;
@@ -1303,6 +1384,7 @@ fn tool_update(item: &Value) -> Option<SessionEvent> {
         tool_call_id: str_at(item, "id")?.to_string(),
         status,
         output,
+        subagent_id,
     })
 }
 
@@ -1407,7 +1489,7 @@ fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_sessions::events::AnsweredQuestion;
+    use crate::agent_sessions::events::{main_transcript_json, AnsweredQuestion};
     use crate::agent_sessions::usage::{ContextUsage, UsageLimit};
 
     /// Stands in for the rendered session instructions.
@@ -1435,7 +1517,7 @@ mod tests {
         events
             .iter()
             .filter_map(|e| match e {
-                SessionEvent::MessageChunk { text } => Some(text.as_str()),
+                SessionEvent::MessageChunk { text, subagent_id: None } => Some(text.as_str()),
                 _ => None,
             })
             .collect()
@@ -2071,7 +2153,7 @@ mod tests {
     fn an_async_message_shows_its_text_and_asks_its_questions() {
         let mut protocol = mid_turn();
         let step = protocol.on_message(&asking_message());
-        let [SessionEvent::MessageChunk { text }, SessionEvent::QuestionAsked { request_id, questions, answer_as_message }] =
+        let [SessionEvent::MessageChunk { text, .. }, SessionEvent::QuestionAsked { request_id, questions, answer_as_message, .. }] =
             step.events.as_slice()
         else {
             panic!("expected the text and a question, got {:?}", step.events);
@@ -2324,7 +2406,7 @@ mod tests {
         assert_eq!(turn_ends, 1, "a subagent's turn/completed does not end the user's turn");
         assert!(matches!(events.last(), Some(SessionEvent::TurnEnded { stop: TurnStop::Completed, .. })));
         assert!(
-            events.iter().all(|e| !matches!(e, SessionEvent::ToolCall { .. })),
+            events.iter().all(|e| !matches!(e, SessionEvent::ToolCall { subagent_id: None, .. })),
             "the subagents' commands are not the main agent's"
         );
         let text = text_of(&events);
@@ -2424,9 +2506,83 @@ mod tests {
             _ => None,
         });
         assert!(detail.expect("an approval card").contains("rm -rf build"));
+        assert!(
+            matches!(&step.events[..], [SessionEvent::PermissionRequested { subagent_id: Some(id), .. }] if id == "child"),
+            "the card names the subagent that asked: {:?}",
+            step.events
+        );
         let step = protocol.on_message(&json!({ "method": "serverRequest/resolved",
             "params": { "threadId": "child", "requestId": 40 } }));
         assert_eq!(step.events, vec![SessionEvent::PermissionResolved { request_id: "40".into() }]);
+    }
+
+    #[test]
+    fn a_subagent_s_question_names_it_and_the_main_agent_s_does_not() {
+        let (mut protocol, _) = ready(PermissionMode::Ask, None);
+        let mut child = user_input(41);
+        child["params"]["threadId"] = json!("child");
+        let step = protocol.on_message(&child);
+        assert!(matches!(&step.events[..], [SessionEvent::QuestionAsked { subagent_id: Some(id), .. }] if id == "child"));
+        let step = protocol.on_message(&user_input(42));
+        assert!(matches!(&step.events[..], [SessionEvent::QuestionAsked { subagent_id: None, .. }]));
+        let main_approval = protocol.on_message(&json!({ "id": 43, "method": "item/commandExecution/requestApproval",
+            "params": { "command": "ls", "threadId": "t", "turnId": "u" } }));
+        assert!(matches!(&main_approval.events[..], [SessionEvent::PermissionRequested { subagent_id: None, .. }]));
+        // The answer goes back as for any question.
+        let answered = protocol
+            .answer_question("41", Some(answers(&[("colour", &["Red"]), ("token", &["x"])])))
+            .unwrap();
+        assert_eq!(answered.send[0]["id"], json!(41));
+    }
+
+    #[test]
+    fn subagent_threads_fill_their_own_transcripts_and_leave_the_main_one_unchanged() {
+        let (protocol, events, _) = replay(include_str!("fixtures/codex_subagents.jsonl"), "go");
+        let saved: Value = serde_json::from_str(include_str!("fixtures/codex_subagents.main_events.json")).unwrap();
+        assert_eq!(main_transcript_json(&events), saved, "the main transcript is what it was before subagents had their own");
+        assert!(!protocol.turn_active);
+
+        let of = |id: &str| -> Vec<&SessionEvent> { events.iter().filter(|e| e.from_subagent() == Some(id)).collect() };
+        let list = of("01a25d96-f683-73b1-b710-c9fc573e8e5a");
+        let text: String = list
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::MessageChunk { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, "`ls` returned 3 entries.", "streamed once, not again when the message completes");
+        assert!(list.iter().any(|e| matches!(e, SessionEvent::ToolCall { name, title, .. } if name == "Shell" && title.contains("ls"))));
+        assert!(list.iter().any(|e| matches!(e, SessionEvent::ToolCallUpdate { status: ToolStatus::Completed, .. })));
+        let date = of("01a25d96-fc83-7d71-92cc-bf78ccfda9b3");
+        assert!(date.iter().any(|e| matches!(e, SessionEvent::MessageChunk { text, .. } if text == "`")));
+        assert!(date.iter().any(|e| matches!(e, SessionEvent::ToolCall { .. })));
+        assert!(
+            events.iter().filter_map(SessionEvent::from_subagent).all(|id| id.starts_with("01a25d96-")),
+            "only the two subagent threads are tagged"
+        );
+    }
+
+    #[test]
+    fn a_subagent_s_unstreamed_reply_and_its_brief_join_its_transcript() {
+        let (mut protocol, _) = ready(PermissionMode::Ask, None);
+        let brief = protocol.on_message(&json!({ "method": "item/completed", "params": { "threadId": "child", "turnId": "c",
+            "item": { "type": "userMessage", "id": "u1", "content": [{ "type": "text", "text": "Count the files" }] } } }));
+        assert_eq!(
+            brief.events,
+            vec![SessionEvent::SubagentPrompt { subagent_id: "child".into(), text: "Count the files".into() }]
+        );
+        let reply = protocol.on_message(&json!({ "method": "item/completed", "params": { "threadId": "child", "turnId": "c",
+            "item": { "type": "agentMessage", "id": "m1", "text": "3 files", "delivery": "async",
+                      "questions": [{ "title": "More?", "options": ["Yes"] }] } } }));
+        assert!(reply.events.contains(&SessionEvent::MessageChunk { text: "3 files".into(), subagent_id: Some("child".into()) }));
+        assert!(
+            reply.events.iter().all(|e| !matches!(e, SessionEvent::QuestionAsked { .. })),
+            "a subagent's question in a message would be answered on the main thread, so it is not asked"
+        );
+        let ended = protocol.on_message(&json!({ "method": "turn/completed", "params": { "threadId": "child",
+            "turn": { "id": "c", "status": "completed" } } }));
+        assert!(ended.events.iter().all(|e| !matches!(e, SessionEvent::TurnEnded { .. })));
     }
 
     #[test]

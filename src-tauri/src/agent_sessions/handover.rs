@@ -51,19 +51,25 @@ fn blocks(events: &[SavedEvent]) -> Vec<Block> {
     // Index of each tool call's block, so its result fills in its line.
     let mut tools: HashMap<&str, usize> = HashMap::new();
     for saved in events {
+        // A subagent's own transcript is its working, not the conversation
+        // the next agent takes over. Its report reaches the main agent as
+        // the result of the tool call that started it.
+        if saved.event.from_subagent().is_some() {
+            continue;
+        }
         match &saved.event {
             SessionEvent::UserPrompt { text, attachments, .. } => blocks.push(Block::User(
                 text.clone(),
                 attachments.iter().map(|a| a.path.clone()).collect(),
             )),
-            SessionEvent::MessageChunk { text } => match blocks.last_mut() {
+            SessionEvent::MessageChunk { text, .. } => match blocks.last_mut() {
                 Some(Block::Assistant(reply)) => reply.push_str(text),
                 _ => blocks.push(Block::Assistant(text.clone())),
             },
             SessionEvent::QuestionAnswered { questions, skipped, .. } => {
                 blocks.push(Block::Answers(questions.clone(), *skipped))
             }
-            SessionEvent::ToolCall { tool_call_id, name, title } => {
+            SessionEvent::ToolCall { tool_call_id, name, title, .. } => {
                 tools.insert(tool_call_id, blocks.len());
                 blocks.push(Block::Tool { name: name.clone(), title: title.clone(), status: None });
             }
@@ -126,15 +132,19 @@ mod tests {
         let events = saved(vec![
             SessionEvent::UserPrompt { text: "Fix the build".into(), attachments: vec![], origin: None },
             SessionEvent::TurnStarted,
-            SessionEvent::ThoughtChunk { text: "hmm".into() },
-            SessionEvent::MessageChunk { text: "Looking ".into() },
-            SessionEvent::MessageChunk { text: "now.".into() },
-            SessionEvent::ToolCall { tool_call_id: "t1".into(), name: "Bash".into(), title: "npm run build".into() },
-            SessionEvent::ToolCall { tool_call_id: "t2".into(), name: "Edit".into(), title: "src/a.ts".into() },
-            SessionEvent::ToolCallUpdate { tool_call_id: "t1".into(), status: ToolStatus::Failed, output: "x".into() },
-            SessionEvent::ToolCallUpdate { tool_call_id: "t2".into(), status: ToolStatus::Declined, output: "".into() },
+            SessionEvent::ThoughtChunk { text: "hmm".into(), subagent_id: None },
+            SessionEvent::MessageChunk { text: "Looking ".into(), subagent_id: None },
+            SessionEvent::MessageChunk { text: "now.".into(), subagent_id: None },
+            SessionEvent::ToolCall { tool_call_id: "t1".into(), name: "Bash".into(), title: "npm run build".into(), subagent_id: None },
+            SessionEvent::ToolCall { tool_call_id: "t2".into(), name: "Edit".into(), title: "src/a.ts".into(), subagent_id: None },
+            SessionEvent::ToolCallUpdate { tool_call_id: "t1".into(), status: ToolStatus::Failed, output: "x".into(), subagent_id: None },
+            SessionEvent::ToolCallUpdate { tool_call_id: "t2".into(), status: ToolStatus::Declined, output: "".into(), subagent_id: None },
             SessionEvent::Error { message: "notice".into() },
-            SessionEvent::MessageChunk { text: "Done.".into() },
+            // A subagent's own transcript is not handed over.
+            SessionEvent::SubagentPrompt { subagent_id: "a1".into(), text: "Look around".into() },
+            SessionEvent::MessageChunk { text: "From the subagent".into(), subagent_id: Some("a1".into()) },
+            SessionEvent::ToolCall { tool_call_id: "s1".into(), name: "Glob".into(), title: "*".into(), subagent_id: Some("a1".into()) },
+            SessionEvent::MessageChunk { text: "Done.".into(), subagent_id: None },
         ]);
         let text = handover_text(&events, HANDOVER_LIMIT).unwrap();
         let body = text.strip_prefix(OPENING).unwrap().strip_suffix(CLOSING).unwrap().trim();

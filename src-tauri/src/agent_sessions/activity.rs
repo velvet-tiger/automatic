@@ -191,11 +191,12 @@ mod tests {
             reason: None,
             options: Vec::new(),
             complete: true,
+            subagent_id: None,
         }
     }
 
     fn question(id: &str) -> SessionEvent {
-        SessionEvent::QuestionAsked { request_id: id.into(), questions: Vec::new(), answer_as_message: false }
+        SessionEvent::QuestionAsked { request_id: id.into(), questions: Vec::new(), answer_as_message: false, subagent_id: None }
     }
 
     fn resolved(id: &str) -> SessionEvent {
@@ -208,7 +209,7 @@ mod tests {
         assert_eq!(activity.state(), SessionActivity::Waiting);
         activity.apply(&SessionEvent::TurnStarted, "t1");
         assert_eq!(activity.state(), SessionActivity::Working);
-        activity.apply(&SessionEvent::MessageChunk { text: "hi".into() }, "t2");
+        activity.apply(&SessionEvent::MessageChunk { text: "hi".into(), subagent_id: None }, "t2");
         assert_eq!(activity.since(), "t1", "a chunk does not change the state");
         activity.apply(&SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None }, "t3");
         assert_eq!(activity.state(), SessionActivity::Waiting);
@@ -254,7 +255,7 @@ mod tests {
     fn a_finished_turn_calls_for_the_user() {
         let mut activity = Activity::new("t0");
         assert_eq!(activity.apply(&SessionEvent::TurnStarted, "t1"), None);
-        assert_eq!(activity.apply(&SessionEvent::MessageChunk { text: "hi".into() }, "t2"), None);
+        assert_eq!(activity.apply(&SessionEvent::MessageChunk { text: "hi".into(), subagent_id: None }, "t2"), None);
         assert_eq!(activity.apply(&ended(TurnStop::Completed), "t3"), Some(Attention::TurnFinished));
     }
 

@@ -144,9 +144,27 @@ pub enum SessionEvent {
     /// The agent is working on a turn.
     TurnStarted,
     /// A piece of the agent's reply text.
-    MessageChunk { text: String },
+    #[serde(rename_all = "camelCase")]
+    MessageChunk {
+        text: String,
+        /// The subagent whose transcript this belongs to: Claude's task
+        /// id, or the subagent's Codex thread id. `None` for the main
+        /// conversation, and in transcripts saved before subagents had
+        /// transcripts of their own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subagent_id: Option<String>,
+    },
     /// A piece of the agent's visible reasoning.
-    ThoughtChunk { text: String },
+    #[serde(rename_all = "camelCase")]
+    ThoughtChunk {
+        text: String,
+        /// The subagent whose transcript this belongs to: Claude's task
+        /// id, or the subagent's Codex thread id. `None` for the main
+        /// conversation, and in transcripts saved before subagents had
+        /// transcripts of their own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subagent_id: Option<String>,
+    },
     /// The agent called a tool.
     #[serde(rename_all = "camelCase")]
     ToolCall {
@@ -154,6 +172,12 @@ pub enum SessionEvent {
         name: String,
         /// A short human-readable summary, such as the file path.
         title: String,
+        /// The subagent whose transcript this belongs to: Claude's task
+        /// id, or the subagent's Codex thread id. `None` for the main
+        /// conversation, and in transcripts saved before subagents had
+        /// transcripts of their own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subagent_id: Option<String>,
     },
     /// A tool call finished.
     #[serde(rename_all = "camelCase")]
@@ -161,7 +185,23 @@ pub enum SessionEvent {
         tool_call_id: String,
         status: ToolStatus,
         output: String,
+        /// The subagent whose transcript this belongs to: Claude's task
+        /// id, or the subagent's Codex thread id. `None` for the main
+        /// conversation, and in transcripts saved before subagents had
+        /// transcripts of their own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subagent_id: Option<String>,
     },
+    /// What the main agent told a subagent: its brief, or a later message.
+    /// Shown at the top of the subagent's own transcript.
+    ///
+    /// A variant of its own, not a tagged [`SessionEvent::UserPrompt`]:
+    /// the user's prompt sets the session title, takes a session off hold,
+    /// is what a restart sends again and starts each handover block. A
+    /// subagent's brief must do none of those, and every match that does
+    /// not know this variant passes over it.
+    #[serde(rename_all = "camelCase")]
+    SubagentPrompt { subagent_id: String, text: String },
     /// The agent started a subagent, or a subagent it started changed.
     /// The GUI keeps one entry per `subagent_id` and shows the latest
     /// state. A `None` field did not change.
@@ -215,6 +255,11 @@ pub enum SessionEvent {
         /// only the options that refuse, since the user cannot see the
         /// whole action.
         complete: bool,
+        /// The subagent that asked: Claude's task id, or the subagent's
+        /// Codex thread id. `None` when the main agent asked, and in
+        /// transcripts saved before requests named their subagent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subagent_id: Option<String>,
     },
     /// The agent asked the user one or more questions and waits for the
     /// answers. Answered with `agent_session_answer_question`, closed with
@@ -227,6 +272,11 @@ pub enum SessionEvent {
         /// to a request. Codex asks this way in its messages. The question
         /// stays open after the turn ends.
         answer_as_message: bool,
+        /// The subagent that asked: Claude's task id, or the subagent's
+        /// Codex thread id. `None` when the main agent asked, and in
+        /// transcripts saved before requests named their subagent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subagent_id: Option<String>,
     },
     /// The user answered or skipped a question. Sent before the
     /// [`SessionEvent::PermissionResolved`] that closes it, so the
@@ -361,6 +411,42 @@ pub enum SessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
     },
+}
+
+impl SessionEvent {
+    /// The subagent whose own transcript this event belongs to, or `None`
+    /// for an event of the main conversation. Code that reads the main
+    /// conversation, such as a handover or an orchestrator's view of a
+    /// worker, skips the events this names a subagent for.
+    /// [`SessionEvent::SubagentUpdated`] is not counted: it describes the
+    /// subagent to the main conversation.
+    pub fn from_subagent(&self) -> Option<&str> {
+        match self {
+            SessionEvent::MessageChunk { subagent_id, .. }
+            | SessionEvent::ThoughtChunk { subagent_id, .. }
+            | SessionEvent::ToolCall { subagent_id, .. }
+            | SessionEvent::ToolCallUpdate { subagent_id, .. }
+            | SessionEvent::PermissionRequested { subagent_id, .. }
+            | SessionEvent::QuestionAsked { subagent_id, .. } => subagent_id.as_deref(),
+            SessionEvent::SubagentPrompt { subagent_id, .. } => Some(subagent_id),
+            _ => None,
+        }
+    }
+}
+
+/// The main conversation's events in `events` as JSON, for comparing with a
+/// saved copy: events tagged with a subagent are left out, and every
+/// `atMs` is set to 0, since it is the time the test ran.
+#[cfg(test)]
+pub(super) fn main_transcript_json(events: &[SessionEvent]) -> serde_json::Value {
+    let main: Vec<&SessionEvent> = events.iter().filter(|e| e.from_subagent().is_none()).collect();
+    let mut value = serde_json::to_value(main).expect("events serialise");
+    for event in value.as_array_mut().into_iter().flatten() {
+        if event.get("atMs").is_some() {
+            event["atMs"] = serde_json::json!(0);
+        }
+    }
+    value
 }
 
 /// What an orchestrator did in a worker session.
@@ -756,7 +842,23 @@ mod tests {
                 json!({ "type": "userPrompt", "text": "brief", "origin": { "kind": "orchestrator", "name": "Dispatcher" } }),
             ),
             (
-                SessionEvent::ToolCallUpdate { tool_call_id: "t".into(), status: ToolStatus::Declined, output: "".into() },
+                SessionEvent::MessageChunk { text: "hi".into(), subagent_id: Some("a1".into()) },
+                json!({ "type": "messageChunk", "text": "hi", "subagentId": "a1" }),
+            ),
+            (
+                SessionEvent::MessageChunk { text: "hi".into(), subagent_id: None },
+                json!({ "type": "messageChunk", "text": "hi" }),
+            ),
+            (
+                SessionEvent::SubagentPrompt { subagent_id: "a1".into(), text: "Count files".into() },
+                json!({ "type": "subagentPrompt", "subagentId": "a1", "text": "Count files" }),
+            ),
+            (
+                SessionEvent::ToolCall { tool_call_id: "t".into(), name: "Glob".into(), title: "*.rs".into(), subagent_id: Some("a1".into()) },
+                json!({ "type": "toolCall", "toolCallId": "t", "name": "Glob", "title": "*.rs", "subagentId": "a1" }),
+            ),
+            (
+                SessionEvent::ToolCallUpdate { tool_call_id: "t".into(), status: ToolStatus::Declined, output: "".into(), subagent_id: None },
                 json!({ "type": "toolCallUpdate", "toolCallId": "t", "status": "declined", "output": "" }),
             ),
             (
@@ -767,6 +869,7 @@ mod tests {
                     reason: Some("R".into()),
                     options: vec![PermissionOption::new("allow", "Allow", true)],
                     complete: true,
+                    subagent_id: None,
                 },
                 json!({ "type": "permissionRequested", "requestId": "p", "title": "T", "detail": "D", "reason": "R",
                         "options": [{ "id": "allow", "label": "Allow", "allows": true }], "complete": true }),
@@ -808,6 +911,7 @@ mod tests {
                         secret: false,
                     }],
                     answer_as_message: false,
+                    subagent_id: None,
                 },
                 json!({ "type": "questionAsked", "requestId": "q", "answerAsMessage": false, "questions": [{
                     "id": "0", "header": "H", "question": "Q?",
@@ -893,6 +997,21 @@ mod tests {
         let engine: SessionEvent =
             serde_json::from_value(json!({ "type": "userPrompt", "text": "go", "origin": { "kind": "engine" } })).unwrap();
         assert_eq!(engine, SessionEvent::UserPrompt { text: "go".into(), attachments: vec![], origin: Some(PromptOrigin::Engine { message: None }) });
+        // Events saved before subagents had transcripts load as the main
+        // conversation's.
+        for old in [
+            json!({ "type": "messageChunk", "text": "a" }),
+            json!({ "type": "thoughtChunk", "text": "a" }),
+            json!({ "type": "toolCall", "toolCallId": "t", "name": "Bash", "title": "ls" }),
+            json!({ "type": "toolCallUpdate", "toolCallId": "t", "status": "completed", "output": "" }),
+            json!({ "type": "permissionRequested", "requestId": "p", "title": "T", "detail": "D", "reason": null,
+                    "options": [], "complete": true }),
+            json!({ "type": "questionAsked", "requestId": "q", "questions": [], "answerAsMessage": false }),
+        ] {
+            let loaded: SessionEvent = serde_json::from_value(old.clone()).unwrap();
+            assert_eq!(loaded.from_subagent(), None, "{}", old);
+            assert_eq!(serde_json::to_value(&loaded).unwrap(), old, "an old event saves unchanged");
+        }
         // A restart notice saved before the interrupted turn was kept still loads.
         let old: SessionEvent = serde_json::from_value(json!({ "type": "resumedAfterRestart" })).unwrap();
         assert_eq!(old, SessionEvent::ResumedAfterRestart { interrupted_turn: false });

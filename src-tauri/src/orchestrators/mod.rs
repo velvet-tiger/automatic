@@ -1348,7 +1348,7 @@ mod tests {
             allow_other: true,
             secret: false,
         };
-        let asked = SessionEvent::QuestionAsked { request_id: "r1".into(), questions: vec![question], answer_as_message: false };
+        let asked = SessionEvent::QuestionAsked { request_id: "r1".into(), questions: vec![question], answer_as_message: false, subagent_id: None };
         control.transcripts.lock().unwrap().insert("working".into(), vec![SessionEvent::TurnStarted, asked]);
         let s = started(control).await;
 

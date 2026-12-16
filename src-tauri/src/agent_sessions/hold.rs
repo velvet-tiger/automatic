@@ -144,6 +144,7 @@ mod tests {
             reason: None,
             options: Vec::new(),
             complete: true,
+            subagent_id: None,
         }
     }
 
@@ -157,7 +158,7 @@ mod tests {
             allow_other: true,
             secret: false,
         };
-        SessionEvent::QuestionAsked { request_id: id.into(), questions: vec![q], answer_as_message: false }
+        SessionEvent::QuestionAsked { request_id: id.into(), questions: vec![q], answer_as_message: false, subagent_id: None }
     }
 
     #[test]

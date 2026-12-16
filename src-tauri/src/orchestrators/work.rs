@@ -49,13 +49,14 @@ pub fn parse_verdict(text: &str) -> Option<Verdict> {
     }
 }
 
-/// The text of the agent's reply in the last turn of `events`.
+/// The text of the agent's reply in the last turn of `events`. A
+/// subagent's own text is not part of it.
 pub fn last_reply(events: &[SessionEvent]) -> String {
     let start = events.iter().rposition(|e| matches!(e, SessionEvent::TurnStarted)).map_or(0, |i| i + 1);
     events[start..]
         .iter()
         .filter_map(|e| match e {
-            SessionEvent::MessageChunk { text } => Some(text.as_str()),
+            SessionEvent::MessageChunk { text, subagent_id: None } => Some(text.as_str()),
             _ => None,
         })
         .collect()
@@ -333,10 +334,12 @@ mod tests {
     fn the_last_reply_is_the_last_turns_text() {
         let events = vec![
             SessionEvent::TurnStarted,
-            SessionEvent::MessageChunk { text: "old".into() },
+            SessionEvent::MessageChunk { text: "old".into(), subagent_id: None },
             SessionEvent::TurnStarted,
-            SessionEvent::MessageChunk { text: "Fine.\nVERDICT: ".into() },
-            SessionEvent::MessageChunk { text: "approved".into() },
+            SessionEvent::MessageChunk { text: "Fine.\nVERDICT: ".into(), subagent_id: None },
+            SessionEvent::MessageChunk { text: "approved".into(), subagent_id: None },
+            // A subagent's text is not the agent's reply.
+            SessionEvent::MessageChunk { text: "\nVERDICT: changes_requested".into(), subagent_id: Some("a1".into()) },
         ];
         assert_eq!(parse_verdict(&last_reply(&events)), Some(Verdict::Approved));
     }

@@ -1,0 +1,371 @@
+[
+  {
+    "type": "turnStarted"
+  },
+  {
+    "agentSessionId": "01a24def-6017-7c53-b4b4-17613b6ac8a9",
+    "model": "gpt-6-luna",
+    "type": "started"
+  },
+  {
+    "text": "I",
+    "type": "messageChunk"
+  },
+  {
+    "text": "’ll",
+    "type": "messageChunk"
+  },
+  {
+    "text": " run",
+    "type": "messageChunk"
+  },
+  {
+    "text": " the",
+    "type": "messageChunk"
+  },
+  {
+    "text": " two",
+    "type": "messageChunk"
+  },
+  {
+    "text": " checks",
+    "type": "messageChunk"
+  },
+  {
+    "text": " in",
+    "type": "messageChunk"
+  },
+  {
+    "text": " parallel",
+    "type": "messageChunk"
+  },
+  {
+    "text": " and",
+    "type": "messageChunk"
+  },
+  {
+    "text": " wait",
+    "type": "messageChunk"
+  },
+  {
+    "text": " for",
+    "type": "messageChunk"
+  },
+  {
+    "text": " both",
+    "type": "messageChunk"
+  },
+  {
+    "text": " reports",
+    "type": "messageChunk"
+  },
+  {
+    "text": ".",
+    "type": "messageChunk"
+  },
+  {
+    "activity": null,
+    "agentType": null,
+    "atMs": 0,
+    "model": null,
+    "report": null,
+    "status": "running",
+    "subagentId": "01a25d96-f683-73b1-b710-c9fc573e8e5a",
+    "title": "List count",
+    "toolCallId": null,
+    "type": "subagentUpdated",
+    "usage": null
+  },
+  {
+    "context": {
+      "autoCompactAt": null,
+      "maxTokens": 258400,
+      "parts": [
+        {
+          "kind": "used",
+          "label": "Cached input",
+          "tokens": 0
+        },
+        {
+          "kind": "used",
+          "label": "New input",
+          "tokens": 20631
+        },
+        {
+          "kind": "used",
+          "label": "Output",
+          "tokens": 176
+        }
+      ],
+      "usedTokens": 20807
+    },
+    "limits": null,
+    "plan": null,
+    "type": "usageUpdated"
+  },
+  {
+    "activity": null,
+    "agentType": null,
+    "atMs": 0,
+    "model": null,
+    "report": null,
+    "status": "running",
+    "subagentId": "01a25d96-fc83-7d71-92cc-bf78ccfda9b3",
+    "title": "Date check",
+    "toolCallId": null,
+    "type": "subagentUpdated",
+    "usage": null
+  },
+  {
+    "context": {
+      "autoCompactAt": null,
+      "maxTokens": 258400,
+      "parts": [
+        {
+          "kind": "used",
+          "label": "Cached input",
+          "tokens": 20480
+        },
+        {
+          "kind": "used",
+          "label": "New input",
+          "tokens": 348
+        },
+        {
+          "kind": "used",
+          "label": "Output",
+          "tokens": 40
+        }
+      ],
+      "usedTokens": 20868
+    },
+    "limits": null,
+    "plan": null,
+    "type": "usageUpdated"
+  },
+  {
+    "activity": "/bin/zsh -lc ls",
+    "agentType": null,
+    "atMs": 0,
+    "model": null,
+    "report": null,
+    "status": "running",
+    "subagentId": "01a25d96-f683-73b1-b710-c9fc573e8e5a",
+    "title": null,
+    "toolCallId": null,
+    "type": "subagentUpdated",
+    "usage": null
+  },
+  {
+    "activity": "/bin/zsh -lc date",
+    "agentType": null,
+    "atMs": 0,
+    "model": null,
+    "report": null,
+    "status": "running",
+    "subagentId": "01a25d96-fc83-7d71-92cc-bf78ccfda9b3",
+    "title": null,
+    "toolCallId": null,
+    "type": "subagentUpdated",
+    "usage": null
+  },
+  {
+    "context": {
+      "autoCompactAt": null,
+      "maxTokens": 258400,
+      "parts": [
+        {
+          "kind": "used",
+          "label": "Cached input",
+          "tokens": 20736
+        },
+        {
+          "kind": "used",
+          "label": "New input",
+          "tokens": 153
+        },
+        {
+          "kind": "used",
+          "label": "Output",
+          "tokens": 37
+        }
+      ],
+      "usedTokens": 20926
+    },
+    "limits": null,
+    "plan": null,
+    "type": "usageUpdated"
+  },
+  {
+    "activity": null,
+    "agentType": null,
+    "atMs": 0,
+    "model": null,
+    "report": "`date` output: `Thu Dec 10 12:35:09 AEDT 2026`",
+    "status": "running",
+    "subagentId": "01a25d96-fc83-7d71-92cc-bf78ccfda9b3",
+    "title": null,
+    "toolCallId": null,
+    "type": "subagentUpdated",
+    "usage": null
+  },
+  {
+    "activity": null,
+    "agentType": null,
+    "atMs": 0,
+    "model": null,
+    "report": null,
+    "status": "completed",
+    "subagentId": "01a25d96-fc83-7d71-92cc-bf78ccfda9b3",
+    "title": null,
+    "toolCallId": null,
+    "type": "subagentUpdated",
+    "usage": null
+  },
+  {
+    "activity": null,
+    "agentType": null,
+    "atMs": 0,
+    "model": null,
+    "report": null,
+    "status": "completed",
+    "subagentId": "01a25d96-fc83-7d71-92cc-bf78ccfda9b3",
+    "title": null,
+    "toolCallId": null,
+    "type": "subagentUpdated",
+    "usage": null
+  },
+  {
+    "activity": null,
+    "agentType": null,
+    "atMs": 0,
+    "model": null,
+    "report": "`ls` returned 3 entries.",
+    "status": "running",
+    "subagentId": "01a25d96-f683-73b1-b710-c9fc573e8e5a",
+    "title": null,
+    "toolCallId": null,
+    "type": "subagentUpdated",
+    "usage": null
+  },
+  {
+    "context": {
+      "autoCompactAt": null,
+      "maxTokens": 258400,
+      "parts": [
+        {
+          "kind": "used",
+          "label": "Cached input",
+          "tokens": 20736
+        },
+        {
+          "kind": "used",
+          "label": "New input",
+          "tokens": 274
+        },
+        {
+          "kind": "used",
+          "label": "Output",
+          "tokens": 35
+        }
+      ],
+      "usedTokens": 21045
+    },
+    "limits": null,
+    "plan": null,
+    "type": "usageUpdated"
+  },
+  {
+    "activity": null,
+    "agentType": null,
+    "atMs": 0,
+    "model": null,
+    "report": null,
+    "status": "completed",
+    "subagentId": "01a25d96-f683-73b1-b710-c9fc573e8e5a",
+    "title": null,
+    "toolCallId": null,
+    "type": "subagentUpdated",
+    "usage": null
+  },
+  {
+    "activity": null,
+    "agentType": null,
+    "atMs": 0,
+    "model": null,
+    "report": null,
+    "status": "completed",
+    "subagentId": "01a25d96-f683-73b1-b710-c9fc573e8e5a",
+    "title": null,
+    "toolCallId": null,
+    "type": "subagentUpdated",
+    "usage": null
+  },
+  {
+    "context": {
+      "autoCompactAt": null,
+      "maxTokens": 258400,
+      "parts": [
+        {
+          "kind": "used",
+          "label": "Cached input",
+          "tokens": 20864
+        },
+        {
+          "kind": "used",
+          "label": "New input",
+          "tokens": 262
+        },
+        {
+          "kind": "used",
+          "label": "Output",
+          "tokens": 63
+        }
+      ],
+      "usedTokens": 21189
+    },
+    "limits": null,
+    "plan": null,
+    "type": "usageUpdated"
+  },
+  {
+    "text": "Done",
+    "type": "messageChunk"
+  },
+  {
+    "text": ".",
+    "type": "messageChunk"
+  },
+  {
+    "context": {
+      "autoCompactAt": null,
+      "maxTokens": 258400,
+      "parts": [
+        {
+          "kind": "used",
+          "label": "Cached input",
+          "tokens": 20992
+        },
+        {
+          "kind": "used",
+          "label": "New input",
+          "tokens": 240
+        },
+        {
+          "kind": "used",
+          "label": "Output",
+          "tokens": 6
+        }
+      ],
+      "usedTokens": 21238
+    },
+    "limits": null,
+    "plan": null,
+    "type": "usageUpdated"
+  },
+  {
+    "message": null,
+    "stop": "completed",
+    "type": "turnEnded"
+  }
+]

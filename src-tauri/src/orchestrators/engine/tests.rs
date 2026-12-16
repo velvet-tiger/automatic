@@ -35,7 +35,7 @@ fn fake_place(readiness: Readiness) -> WorkPlace {
 }
 
 fn reply(text: &str) -> Vec<SessionEvent> {
-    vec![SessionEvent::TurnStarted, SessionEvent::MessageChunk { text: text.into() }]
+    vec![SessionEvent::TurnStarted, SessionEvent::MessageChunk { text: text.into(), subagent_id: None }]
 }
 
 fn approved(head: &str) -> Review {

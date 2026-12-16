@@ -1,0 +1,121 @@
+[
+  {
+    "type": "turnStarted"
+  },
+  {
+    "agentSessionId": "fb1debc8-d46b-4ec3-9f42-6fb09da6ae44",
+    "model": "claude-haiku-5-5",
+    "type": "started"
+  },
+  {
+    "name": "Agent",
+    "title": "Run sleep 25 probe",
+    "toolCallId": "toolu_01VU3jXWRFh53Fe1mC8awbgM",
+    "type": "toolCall"
+  },
+  {
+    "count": 0,
+    "type": "backgroundTasksChanged"
+  },
+  {
+    "activity": null,
+    "agentType": "general-purpose",
+    "atMs": 0,
+    "model": null,
+    "report": null,
+    "status": "running",
+    "subagentId": "a2b7e58e8d7c0b093",
+    "title": "Run sleep 25 probe",
+    "toolCallId": "toolu_01VU3jXWRFh53Fe1mC8awbgM",
+    "type": "subagentUpdated",
+    "usage": null
+  },
+  {
+    "output": "Async agent launched successfully. (This tool result is internal metadata — never quote or paste any part of it, including the agentId below, into a user-facing reply.)\nagentId: a2b7e58e8d7c0b093 (internal ID - do not mention to user. Use SendMessage with to: 'a2b7e58e8d7c0b093', summary: '<5-10 word recap>' to continue this agent.)\nThe agent is working in the background. You will be notified automatically when it completes. You know nothing about its results until that notification arrives — do not report, assume, or predict them; continue other work or respond to the user in the meantime.\nDo not duplicate this agent's work — avoid working with the same files or topics it is using.\noutput_file: /private/tmp/claude-501/-private-tmp-bgprobe-work/fb1debc8-d46b-4ec3-9f42-6fb09da6ae44/tasks/a2b7e58e8d7c0b093.output\nDo NOT Read or tail this file via the shell tool — it is the full subagent JSONL transcript and reading it will overflow your context. If the user asks for progress, say the agent is still running; you'll get a completion notification.",
+    "status": "completed",
+    "toolCallId": "toolu_01VU3jXWRFh53Fe1mC8awbgM",
+    "type": "toolCallUpdate"
+  },
+  {
+    "message": null,
+    "stop": "completed",
+    "type": "turnEnded"
+  },
+  {
+    "activity": "Running Sleep for 25 seconds",
+    "agentType": null,
+    "atMs": 0,
+    "model": null,
+    "report": null,
+    "status": "running",
+    "subagentId": "a2b7e58e8d7c0b093",
+    "title": null,
+    "toolCallId": null,
+    "type": "subagentUpdated",
+    "usage": {
+      "toolUses": 1,
+      "totalTokens": 24381
+    }
+  },
+  {
+    "activity": "Running Sleep for 25 seconds in background",
+    "agentType": null,
+    "atMs": 0,
+    "model": null,
+    "report": null,
+    "status": "running",
+    "subagentId": "a2b7e58e8d7c0b093",
+    "title": null,
+    "toolCallId": null,
+    "type": "subagentUpdated",
+    "usage": {
+      "toolUses": 2,
+      "totalTokens": 31322
+    }
+  },
+  {
+    "count": 1,
+    "type": "backgroundTasksChanged"
+  },
+  {
+    "activity": null,
+    "agentType": null,
+    "atMs": 0,
+    "model": null,
+    "report": null,
+    "status": "completed",
+    "subagentId": "a2b7e58e8d7c0b093",
+    "title": null,
+    "toolCallId": null,
+    "type": "subagentUpdated",
+    "usage": null
+  },
+  {
+    "activity": null,
+    "agentType": null,
+    "atMs": 0,
+    "model": null,
+    "report": "The `sleep 25` is still running in the background (task ID `bzwfib3as`), so I can't reply DONE yet. The foreground call was blocked by the harness, which asks for a background run or a Monitor wait instead of a standalone sleep. I'll reply DONE once the background command finishes and its completion notification arrives.",
+    "status": "completed",
+    "subagentId": "a2b7e58e8d7c0b093",
+    "title": null,
+    "toolCallId": null,
+    "type": "subagentUpdated",
+    "usage": {
+      "toolUses": 2,
+      "totalTokens": 33116
+    }
+  },
+  {
+    "count": 1,
+    "type": "backgroundTasksChanged"
+  },
+  {
+    "type": "turnStarted"
+  },
+  {
+    "message": null,
+    "stop": "completed",
+    "type": "turnEnded"
+  }
+]

@@ -2266,7 +2266,9 @@ pub fn open_questions(events: &[SessionEvent]) -> Vec<(String, Vec<Question>)> {
 }
 
 /// The last `limit` blocks of a transcript as short lines of text: user
-/// messages, the agent's replies, tool calls, questions and errors.
+/// messages, the agent's replies, tool calls, questions and errors. A
+/// subagent's own text and tool calls are left out; its questions and
+/// approvals stay, since they wait on the user like the agent's own.
 pub fn recent_blocks(events: &[SessionEvent], limit: usize) -> Vec<String> {
     let mut blocks: Vec<String> = Vec::new();
     let mut reply = String::new();
@@ -2277,7 +2279,7 @@ pub fn recent_blocks(events: &[SessionEvent], limit: usize) -> Vec<String> {
         reply.clear();
     };
     for event in events {
-        if let SessionEvent::MessageChunk { text } = event {
+        if let SessionEvent::MessageChunk { text, subagent_id: None } = event {
             reply.push_str(text);
             continue;
         }
@@ -2292,7 +2294,7 @@ pub fn recent_blocks(events: &[SessionEvent], limit: usize) -> Vec<String> {
                 };
                 Some(format!("{}: {}", who, clip(text.trim(), BLOCK_CHARS)))
             }
-            SessionEvent::ToolCall { name, title, .. } => Some(format!("Tool: {} {}", name, clip(title, 200))),
+            SessionEvent::ToolCall { name, title, subagent_id: None, .. } => Some(format!("Tool: {} {}", name, clip(title, 200))),
             SessionEvent::QuestionAsked { request_id, questions, .. } => Some(format!(
                 "Question {}: {}",
                 request_id,
@@ -3243,7 +3245,7 @@ pub(crate) mod tests {
     }
 
     fn asked(request: &str, secret: bool) -> SessionEvent {
-        SessionEvent::QuestionAsked { request_id: request.into(), questions: vec![question("q1", secret)], answer_as_message: false }
+        SessionEvent::QuestionAsked { request_id: request.into(), questions: vec![question("q1", secret)], answer_as_message: false, subagent_id: None }
     }
 
     fn answers() -> HashMap<String, Vec<String>> {
@@ -3969,8 +3971,11 @@ pub(crate) mod tests {
         f.control.workers.lock().unwrap().push(worker("w1", "p"));
         let events = vec![
             SessionEvent::UserPrompt { text: "Add a cache".into(), attachments: vec![], origin: None },
-            SessionEvent::MessageChunk { text: "Which ".into() },
-            SessionEvent::MessageChunk { text: "store?".into() },
+            SessionEvent::MessageChunk { text: "Which ".into(), subagent_id: None },
+            // A subagent's own text and calls are its working, not the worker's.
+            SessionEvent::MessageChunk { text: "sub ".into(), subagent_id: Some("a1".into()) },
+            SessionEvent::ToolCall { tool_call_id: "s1".into(), name: "Glob".into(), title: "*".into(), subagent_id: Some("a1".into()) },
+            SessionEvent::MessageChunk { text: "store?".into(), subagent_id: None },
             asked("r1", false),
         ];
         f.control.transcripts.lock().unwrap().insert("w1".into(), events);
@@ -3979,6 +3984,7 @@ pub(crate) mod tests {
         let detail: serde_json::Value = serde_json::from_str(&unfence(&text)).unwrap();
         assert_eq!(detail["recent"][0], "User: Add a cache");
         assert_eq!(detail["recent"][1], "Agent: Which store?");
+        assert_eq!(detail["recent"].as_array().unwrap().len(), 3, "no block for the subagent: {}", detail["recent"]);
         assert_eq!(detail["openQuestions"][0]["requestId"], "r1");
         assert_eq!(detail["openQuestions"][0]["questions"][0]["id"], "q1");
     }
@@ -4334,7 +4340,7 @@ pub(crate) mod tests {
         let err = f.toolbox.answer(&f.grant, params(typed)).unwrap_err();
         assert!(err.contains("listed options"), "{}", err);
 
-        let as_message = SessionEvent::QuestionAsked { request_id: "r2".into(), questions: vec![question("q1", false)], answer_as_message: true };
+        let as_message = SessionEvent::QuestionAsked { request_id: "r2".into(), questions: vec![question("q1", false)], answer_as_message: true, subagent_id: None };
         f.control.transcripts.lock().unwrap().insert("users".into(), vec![as_message]);
         let params2 = AnswerParams { session_id: "users".into(), request_id: "r2".into(), answers: answers(), reason: "r".into() };
         assert!(f.toolbox.answer(&f.grant, params2).unwrap_err().contains("whole message"));

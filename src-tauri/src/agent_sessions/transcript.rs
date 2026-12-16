@@ -745,6 +745,34 @@ mod tests {
     }
 
     #[test]
+    fn a_subagent_s_events_are_saved_with_their_tag_and_never_set_the_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        store.save_record(&record()).unwrap();
+        let recorder = Recorder::new(store.clone(), record(), 0);
+        let tagged = vec![
+            SessionEvent::SubagentPrompt { subagent_id: "a1".into(), text: "Count the files".into() },
+            SessionEvent::MessageChunk { text: "3".into(), subagent_id: Some("a1".into()) },
+            SessionEvent::ToolCall { tool_call_id: "s1".into(), name: "Glob".into(), title: "*".into(), subagent_id: Some("a1".into()) },
+            SessionEvent::PermissionRequested {
+                request_id: "p1".into(),
+                title: "Allow Bash?".into(),
+                detail: "ls".into(),
+                reason: None,
+                options: Vec::new(),
+                complete: true,
+                subagent_id: Some("a1".into()),
+            },
+        ];
+        for event in &tagged {
+            recorder.record(event);
+        }
+        let read: Vec<SessionEvent> = store.read_events(ID).unwrap().into_iter().map(|e| e.event).collect();
+        assert_eq!(read, tagged);
+        assert_eq!(store.load_record(ID).unwrap().title, None, "a subagent's brief is not the user's first message");
+    }
+
+    #[test]
     fn a_resumed_session_continues_the_numbering_and_keeps_its_title() {
         let dir = tempfile::tempdir().unwrap();
         let store = TranscriptStore::at(dir.path().to_path_buf());

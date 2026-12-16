@@ -48,7 +48,10 @@
 //!   `<agent-message from="ID">` and `[Subagent hand-back]`. See
 //!   [`parse_hand_back`].
 //! - `control_request` with subtype `can_use_tool`: a permission request.
-//!   For the `AskUserQuestion` tool it is a question instead. Its input is
+//!   It names the tool call in `tool_use_id`. A request whose call is one a
+//!   subagent made, or that names a subagent in `agent_id`, is tagged with
+//!   that subagent. No recording shows a subagent's request yet, so both
+//!   are checked. For the `AskUserQuestion` tool it is a question instead. Its input is
 //!   `{questions:[{question, header, options:[{label, description}],
 //!   multiSelect}]}`, and the answer goes back as `allow` with the input
 //!   plus `answers`, a map from each question's text to the chosen labels
@@ -57,10 +60,19 @@
 //! - `system`/`task_started`, `task_progress`, `task_updated` and
 //!   `task_notification`: a subagent's start, its current activity, and
 //!   its end. `task_started` names the `Agent` tool call that started it
-//!   (`tool_use_id`), and has `subagent_type` for a subagent. The
-//!   subagent's own messages carry `parent_tool_use_id` and are left out
-//!   of the transcript. Shells send the same messages, foreground ones too
-//!   (`is_backgrounded: false`), and are left out.
+//!   (`tool_use_id`), has `subagent_type` for a subagent, and `prompt`,
+//!   the subagent's brief. Shells send the same messages, foreground ones
+//!   too (`is_backgrounded: false`), and are left out.
+//! - A subagent's own `assistant` and `user` messages carry
+//!   `parent_tool_use_id`, the id of the `Agent` call that started it, and
+//!   usually `agent_id`, which in 2.1.332 equals the task id. A background
+//!   subagent's messages may lack `agent_id`. They become the subagent's
+//!   own transcript: events tagged with its task id. Its first `user` text
+//!   is its brief, unless `task_started` gave it already. Claude streams
+//!   no `stream_event` for a subagent in the recordings, so its text and
+//!   thinking are taken from its whole `assistant` messages. Any parented
+//!   `stream_event` is left out, so the text never shows twice. A
+//!   subagent's tool calls and results never touch the main turn.
 //! - `system`/`background_tasks_changed`: the whole list of open
 //!   background tasks, subagents and shells alike, each time it changes.
 //!   An empty list when the last one ends. Recorded from 2.1.332 in
@@ -209,6 +221,14 @@ pub struct ClaudeProtocol {
     /// The status each subagent was last reported with, by task id. See
     /// `subagent_results`.
     subagent_status: HashMap<String, SubagentStatus>,
+    /// The task id of the subagent that made each tool call, by the call's
+    /// id. A permission request names the call it is for.
+    subagent_tool_uses: HashMap<String, String>,
+    /// The task id of each subagent, by the `agent_id` its messages carry,
+    /// in case the two ever differ.
+    agent_tasks: HashMap<String, String>,
+    /// Subagents whose brief is in their transcript already.
+    briefed: HashSet<String>,
     /// A background task ended while no turn was running. Claude starts a
     /// turn by itself to take the result, and that turn opens with an
     /// `init`. An `init` without this is not taken as a turn start.
@@ -335,6 +355,105 @@ impl ClaudeProtocol {
         Some(self.report_subagent(event))
     }
 
+    /// The brief of a subagent a `task_started` message starts, as the first
+    /// event of its own transcript. `None` for any other message, a task
+    /// that is not a subagent, or a start with no brief.
+    fn task_brief(&mut self, message: &Value) -> Option<SessionEvent> {
+        if str_at(message, "subtype") != Some("task_started") {
+            return None;
+        }
+        let task_id = str_at(message, "task_id").filter(|id| self.subagents.contains(*id))?;
+        let text = non_empty(message, "prompt")?;
+        self.brief(task_id.to_string(), text)
+    }
+
+    /// A subagent's brief, once per subagent.
+    fn brief(&mut self, subagent_id: String, text: String) -> Option<SessionEvent> {
+        if !self.briefed.insert(subagent_id.clone()) {
+            return None;
+        }
+        Some(SessionEvent::SubagentPrompt { subagent_id, text })
+    }
+
+    /// The task id of the subagent a message with a `parent_tool_use_id`
+    /// comes from. `None` for a message of the main conversation, and for
+    /// one whose subagent this session never saw start. A background
+    /// subagent's messages may have no `agent_id`, so the `Agent` call the
+    /// parent id names is tried first.
+    fn message_subagent(&mut self, message: &Value) -> Option<String> {
+        let parent = str_at(message, "parent_tool_use_id")?;
+        let agent = str_at(message, "agent_id");
+        let task = self
+            .subagent_tool_calls
+            .get(parent)
+            .cloned()
+            .or_else(|| agent.filter(|id| self.subagents.contains(*id)).map(str::to_string))?;
+        if let Some(agent) = agent {
+            self.agent_tasks.insert(agent.to_string(), task.clone());
+        }
+        Some(task)
+    }
+
+    /// The events of a subagent's own `assistant` or `user` message, tagged
+    /// with its task id. Nothing here touches the main turn, its tool
+    /// calls, subagent results or hand-backs.
+    fn subagent_message(&mut self, task: &str, message: &Value) -> Vec<SessionEvent> {
+        let tag = Some(task.to_string());
+        match str_at(message, "type") {
+            Some("assistant") => {
+                let mut events = Vec::new();
+                for block in content_blocks(message) {
+                    match str_at(block, "type") {
+                        Some("text") => events.extend(
+                            non_empty(block, "text").map(|text| SessionEvent::MessageChunk { text, subagent_id: tag.clone() }),
+                        ),
+                        // A redacted block has a signature and no text.
+                        Some("thinking") => events.extend(
+                            non_empty(block, "thinking")
+                                .map(|text| SessionEvent::ThoughtChunk { text, subagent_id: tag.clone() }),
+                        ),
+                        Some("tool_use") => {
+                            if let Some(call) = tool_call(block, tag.clone()) {
+                                if let Some(id) = str_at(block, "id") {
+                                    self.subagent_tool_uses.insert(id.to_string(), task.to_string());
+                                }
+                                events.push(call);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                events
+            }
+            Some("user") => {
+                let mut events = Vec::new();
+                if let Some(text) = user_text(message).filter(|t| !t.trim().is_empty()) {
+                    events.extend(self.brief(task.to_string(), text));
+                }
+                events.extend(tool_results(message, tag));
+                events
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The subagent a `can_use_tool` request comes from, if any: the one
+    /// its `agent_id` names, or else the one that made the tool call it is
+    /// for. `agent_id` is looked for in the request and in the message
+    /// around it.
+    fn requesting_subagent(&self, message: &Value, request: &Value) -> Option<String> {
+        let agent = str_at(request, "agent_id").or_else(|| str_at(message, "agent_id"));
+        if let Some(agent) = agent {
+            if self.subagents.contains(agent) {
+                return Some(agent.to_string());
+            }
+            if let Some(task) = self.agent_tasks.get(agent) {
+                return Some(task.clone());
+            }
+        }
+        str_at(request, "tool_use_id").and_then(|id| self.subagent_tool_uses.get(id)).cloned()
+    }
+
     /// The event for a subagent change. Remembers the status it reports, so
     /// a later update that only adds a model or totals can repeat it.
     fn report_subagent(&mut self, change: SubagentChange) -> SessionEvent {
@@ -384,7 +503,7 @@ impl ClaudeProtocol {
     /// The events of a `user` message: its tool results, and a subagent's
     /// reply when the message is a hand-back.
     fn user_events(&mut self, message: &Value) -> Vec<SessionEvent> {
-        let mut events = tool_results(message);
+        let mut events = tool_results(message, None);
         events.extend(self.subagent_results(message));
         events.extend(self.hand_back(message));
         events
@@ -815,7 +934,9 @@ impl AgentProtocol for ClaudeProtocol {
                 if str_at(message, "subtype") == Some("task_notification") && !self.turn_active {
                     self.follow_up_due = true;
                 }
-                self.task_event(message).map(Step::event).unwrap_or_default()
+                let mut events: Vec<SessionEvent> = self.task_event(message).into_iter().collect();
+                events.extend(self.task_brief(message));
+                Step { events, send: Vec::new() }
             }
             Some("system") if str_at(message, "subtype") == Some("background_tasks_changed") => {
                 background_tasks_event(message).map(Step::event).unwrap_or_default()
@@ -856,6 +977,15 @@ impl AgentProtocol for ClaudeProtocol {
             Some("system") if str_at(message, "subtype") == Some("compact_boundary") => {
                 Step::event(compacted(message))
             }
+            // A subagent's own message. One whose subagent this session
+            // never saw start is left out, as all were before.
+            Some("assistant" | "user") if message.get("parent_tool_use_id").is_some_and(|v| !v.is_null()) => {
+                let events = match self.message_subagent(message) {
+                    Some(task) => self.subagent_message(&task, message),
+                    None => Vec::new(),
+                };
+                Step { events, send: Vec::new() }
+            }
             Some("assistant") if self.compacting && message.pointer("/message/model").and_then(Value::as_str) == Some(SYNTHETIC_MODEL) => {
                 // A compaction that failed, such as one with nothing to
                 // compact, says why in a reply of its own.
@@ -864,7 +994,7 @@ impl AgentProtocol for ClaudeProtocol {
                 Step::event(SessionEvent::Error { message })
             }
             Some("assistant") => Step {
-                events: tool_calls(message),
+                events: tool_calls(message, None),
                 send: Vec::new(),
             },
             Some("user") => Step {
@@ -927,6 +1057,7 @@ impl ClaudeProtocol {
         let request = message.get("request").unwrap_or(&Value::Null);
         match str_at(request, "subtype") {
             Some("can_use_tool") if !request_id.is_empty() => {
+                let subagent_id = self.requesting_subagent(message, request);
                 let tool = str_at(request, "tool_name").unwrap_or("a tool");
                 let input = request.get("input").cloned().unwrap_or_else(|| json!({}));
                 if tool == ASK_TOOL {
@@ -937,6 +1068,7 @@ impl ClaudeProtocol {
                             request_id,
                             questions,
                             answer_as_message: false,
+                            subagent_id,
                         });
                     }
                     // An input this code cannot read falls through to an
@@ -969,6 +1101,7 @@ impl ClaudeProtocol {
                         PermissionOption::new(DENY, "Deny", false),
                     ],
                     complete,
+                    subagent_id,
                 })
             }
             // A request this code does not handle must still get an answer,
@@ -986,8 +1119,9 @@ impl ClaudeProtocol {
 }
 
 fn stream_events(message: &Value) -> Vec<SessionEvent> {
-    // Subagent output carries a parent tool use id. The spike shows only
-    // the main conversation.
+    // Subagent output carries a parent tool use id. A subagent's text is
+    // taken from its whole `assistant` messages, so a streamed copy would
+    // show it twice. See the module docs.
     if message.get("parent_tool_use_id").is_some_and(|v| !v.is_null()) {
         return Vec::new();
     }
@@ -1000,10 +1134,10 @@ fn stream_events(message: &Value) -> Vec<SessionEvent> {
     let delta = event.get("delta").unwrap_or(&Value::Null);
     match str_at(delta, "type") {
         Some("text_delta") => non_empty(delta, "text")
-            .map(|text| vec![SessionEvent::MessageChunk { text }])
+            .map(|text| vec![SessionEvent::MessageChunk { text, subagent_id: None }])
             .unwrap_or_default(),
         Some("thinking_delta") => non_empty(delta, "thinking")
-            .map(|text| vec![SessionEvent::ThoughtChunk { text }])
+            .map(|text| vec![SessionEvent::ThoughtChunk { text, subagent_id: None }])
             .unwrap_or_default(),
         _ => Vec::new(),
     }
@@ -1055,29 +1189,32 @@ fn usage_from(value: &Value, tokens: &str, tool_uses: &str) -> Option<SubagentUs
     })
 }
 
-fn tool_calls(message: &Value) -> Vec<SessionEvent> {
-    if message.get("parent_tool_use_id").is_some_and(|v| !v.is_null()) {
-        return Vec::new();
-    }
+/// The tool calls in an `assistant` message, tagged with `subagent_id`.
+/// The caller decides whose message it is.
+fn tool_calls(message: &Value, subagent_id: Option<String>) -> Vec<SessionEvent> {
     content_blocks(message)
         .filter(|block| str_at(block, "type") == Some("tool_use"))
-        .filter_map(|block| {
-            let id = str_at(block, "id")?;
-            let name = str_at(block, "name").unwrap_or("tool");
-            let input = block.get("input").unwrap_or(&Value::Null);
-            Some(SessionEvent::ToolCall {
-                tool_call_id: id.to_string(),
-                name: name.to_string(),
-                title: summarise_input(input),
-            })
-        })
+        .filter_map(|block| tool_call(block, subagent_id.clone()))
         .collect()
 }
 
-fn tool_results(message: &Value) -> Vec<SessionEvent> {
-    if message.get("parent_tool_use_id").is_some_and(|v| !v.is_null()) {
-        return Vec::new();
-    }
+/// The [`SessionEvent::ToolCall`] for one `tool_use` block. `None` for a
+/// block with no id.
+fn tool_call(block: &Value, subagent_id: Option<String>) -> Option<SessionEvent> {
+    let id = str_at(block, "id")?;
+    let name = str_at(block, "name").unwrap_or("tool");
+    let input = block.get("input").unwrap_or(&Value::Null);
+    Some(SessionEvent::ToolCall {
+        tool_call_id: id.to_string(),
+        name: name.to_string(),
+        title: summarise_input(input),
+        subagent_id,
+    })
+}
+
+/// The tool results in a `user` message, tagged with `subagent_id`. The
+/// caller decides whose message it is.
+fn tool_results(message: &Value, subagent_id: Option<String>) -> Vec<SessionEvent> {
     content_blocks(message)
         .filter(|block| str_at(block, "type") == Some("tool_result"))
         .filter_map(|block| {
@@ -1095,6 +1232,7 @@ fn tool_results(message: &Value) -> Vec<SessionEvent> {
                 tool_call_id: id.to_string(),
                 status,
                 output,
+                subagent_id: subagent_id.clone(),
             })
         })
         .collect()
@@ -1342,7 +1480,7 @@ fn non_empty(value: &Value, key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_sessions::events::AnsweredQuestion;
+    use crate::agent_sessions::events::{main_transcript_json, AnsweredQuestion};
     use crate::agent_sessions::activity::{Activity, SessionActivity};
 
     fn replay(fixture: &str) -> (ClaudeProtocol, Vec<SessionEvent>) {
@@ -1359,7 +1497,7 @@ mod tests {
         events
             .iter()
             .filter_map(|e| match e {
-                SessionEvent::MessageChunk { text } => Some(text.as_str()),
+                SessionEvent::MessageChunk { text, subagent_id: None } => Some(text.as_str()),
                 _ => None,
             })
             .collect()
@@ -1371,7 +1509,7 @@ mod tests {
 
         assert!(matches!(events.first(), Some(SessionEvent::Started { model: Some(m), .. }) if m.contains("haiku")));
         let call = events.iter().find_map(|e| match e {
-            SessionEvent::ToolCall { name, title, tool_call_id } => Some((name, title, tool_call_id)),
+            SessionEvent::ToolCall { name, title, tool_call_id, .. } => Some((name, title, tool_call_id)),
             _ => None,
         });
         let (name, title, call_id) = call.expect("a Write tool call");
@@ -1394,6 +1532,7 @@ mod tests {
                     _ => None,
                 })
                 .unwrap(),
+                subagent_id: None,
         }));
         assert_eq!(text_of(&events), "done");
         assert_eq!(
@@ -2264,12 +2403,12 @@ mod tests {
     }
 
     #[test]
-    fn a_subagent_s_own_tool_calls_stay_out_of_the_transcript() {
+    fn a_subagent_s_own_tool_calls_stay_out_of_the_main_transcript() {
         let (_, events) = replay(include_str!("fixtures/claude_subagents.jsonl"));
         let names: Vec<&str> = events
             .iter()
             .filter_map(|e| match e {
-                SessionEvent::ToolCall { name, .. } => Some(name.as_str()),
+                SessionEvent::ToolCall { name, subagent_id: None, .. } => Some(name.as_str()),
                 _ => None,
             })
             .collect();
@@ -2728,5 +2867,152 @@ mod tests {
         let mut claude = ClaudeProtocol::new();
         claude.prompt("/compact keep the plan", &[]).unwrap();
         assert!(claude.compacting);
+    }
+
+    // ── Subagent transcripts ──
+
+    /// The events tagged with subagent `id`, as short lines: kind and text.
+    fn transcript_of(events: &[SessionEvent], id: &str) -> Vec<String> {
+        events
+            .iter()
+            .filter(|e| e.from_subagent() == Some(id))
+            .map(|e| match e {
+                SessionEvent::SubagentPrompt { text, .. } => format!("prompt: {}", text),
+                SessionEvent::MessageChunk { text, .. } => format!("text: {}", text),
+                SessionEvent::ThoughtChunk { text, .. } => format!("thought: {}", text),
+                SessionEvent::ToolCall { name, tool_call_id, .. } => format!("call {}: {}", tool_call_id, name),
+                SessionEvent::ToolCallUpdate { tool_call_id, status, .. } => format!("result {}: {:?}", tool_call_id, status),
+                other => format!("{:?}", other),
+            })
+            .collect()
+    }
+
+    fn replay_background() -> (ClaudeProtocol, Vec<SessionEvent>) {
+        let mut claude = ClaudeProtocol::new();
+        let mut events = claude.prompt("Start a background agent", &[]).unwrap().events;
+        for line in include_str!("fixtures/claude_background_subagent.jsonl").lines() {
+            events.extend(claude.on_message(&serde_json::from_str(line).unwrap()).events);
+        }
+        (claude, events)
+    }
+
+    #[test]
+    fn subagent_messages_fill_their_own_transcripts_and_leave_the_main_one_unchanged() {
+        let (_, events) = replay(include_str!("fixtures/claude_subagents.jsonl"));
+        let saved: Value = serde_json::from_str(include_str!("fixtures/claude_subagents.main_events.json")).unwrap();
+        assert_eq!(main_transcript_json(&events), saved, "the main transcript is what it was before subagents had their own");
+
+        let first = transcript_of(&events, "aa40d60dfac1434b1");
+        assert!(first[0].starts_with("prompt: Use the Glob tool with pattern"), "{:?}", first);
+        assert_eq!(first.iter().filter(|l| l.starts_with("prompt:")).count(), 1, "the brief shows once: {:?}", first);
+        assert!(first.iter().any(|l| l.ends_with(": Glob") && l.starts_with("call ")), "{:?}", first);
+        assert!(first.iter().any(|l| l.starts_with("result ") && l.ends_with("Completed")), "{:?}", first);
+        let second = transcript_of(&events, "accf8c814149549cd");
+        assert!(second[0].starts_with("prompt: "), "{:?}", second);
+        assert!(second.iter().any(|l| l.starts_with("call ")), "{:?}", second);
+        // Each subagent's calls are its own.
+        assert!(first.iter().all(|l| !second.contains(l)));
+    }
+
+    #[test]
+    fn a_background_subagent_without_agent_ids_is_found_by_its_agent_call() {
+        let (claude, events) = replay_background();
+        let saved: Value = serde_json::from_str(include_str!("fixtures/claude_background_subagent.main_events.json")).unwrap();
+        assert_eq!(main_transcript_json(&events), saved, "the main transcript is what it was before subagents had their own");
+
+        let lines = transcript_of(&events, "a2b7e58e8d7c0b093");
+        assert_eq!(lines[0], "prompt: Run the bash command `sleep 25` then reply DONE", "the brief comes from task_started");
+        assert!(lines.iter().any(|l| l.starts_with("text: The foreground `sleep` was blocked")), "{:?}", lines);
+        assert_eq!(lines.iter().filter(|l| l.starts_with("call ")).count(), 2, "{:?}", lines);
+        assert_eq!(lines.iter().filter(|l| l.starts_with("result ")).count(), 2, "{:?}", lines);
+        assert!(lines.iter().all(|l| !l.starts_with("thought: ")), "redacted thinking shows nothing: {:?}", lines);
+        assert!(events.iter().all(|e| e.from_subagent().is_none_or(|id| id == "a2b7e58e8d7c0b093")));
+        assert!(!claude.turn_active, "the subagent's calls never opened a turn");
+    }
+
+    #[test]
+    fn a_parented_message_from_a_subagent_never_seen_is_left_out() {
+        let mut claude = ClaudeProtocol::new();
+        let step = claude.on_message(&json!({ "type": "assistant", "parent_tool_use_id": "toolu_unknown",
+            "message": { "content": [{ "type": "text", "text": "hi" }] } }));
+        assert!(step.events.is_empty());
+    }
+
+    #[test]
+    fn a_streamed_subagent_reply_is_not_shown_twice() {
+        let mut claude = started_subagent("t1", "call1");
+        let step = claude.on_message(&json!({ "type": "stream_event", "parent_tool_use_id": "call1",
+            "event": { "type": "content_block_delta", "delta": { "type": "text_delta", "text": "hi" } } }));
+        assert!(step.events.is_empty(), "the whole assistant message carries the text");
+    }
+
+    #[test]
+    fn a_subagent_s_tool_results_do_not_count_as_subagent_results_or_hand_backs() {
+        let mut claude = started_subagent("t1", "call1");
+        let hand_back = format!("{}\n<agent-message from=\"t1\">\n{}\n{}  done{}", HAND_BACK_HEADER, HAND_BACK_MARK, REPORT_START, AGENT_CLOSE);
+        assert!(parse_hand_back(&hand_back).is_some(), "the text is a real hand-back");
+        let step = claude.on_message(&json!({ "type": "user", "parent_tool_use_id": "call1",
+            "tool_use_result": { "resolvedModel": "claude-x", "totalTokens": 5, "totalToolUseCount": 1 },
+            "message": { "content": [
+                { "type": "text", "text": hand_back },
+                { "type": "tool_result", "tool_use_id": "call1", "content": "x" },
+            ] } }));
+        assert!(
+            step.events.iter().all(|e| !matches!(e, SessionEvent::SubagentUpdated { .. })),
+            "no model, report or end from a subagent's own message: {:?}",
+            step.events
+        );
+        assert!(step.events.iter().all(|e| e.from_subagent() == Some("t1")));
+    }
+
+    /// A `can_use_tool` request for `tool` with extra request fields.
+    fn can_use_with(claude: &mut ClaudeProtocol, id: &str, tool: &str, input: Value, extra: Value) -> Step {
+        let mut request = json!({ "subtype": "can_use_tool", "tool_name": tool, "input": input });
+        for (key, value) in extra.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        claude.on_message(&json!({ "type": "control_request", "request_id": id, "request": request }))
+    }
+
+    fn asked_by(step: &Step) -> Option<Option<String>> {
+        step.events.iter().find_map(|e| match e {
+            SessionEvent::PermissionRequested { subagent_id, .. } | SessionEvent::QuestionAsked { subagent_id, .. } => {
+                Some(subagent_id.clone())
+            }
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_subagent_s_permission_request_names_it_by_agent_id() {
+        let mut claude = started_subagent("t1", "call1");
+        let step = can_use_with(&mut claude, "r1", "Bash", json!({ "command": "ls" }), json!({ "agent_id": "t1", "tool_use_id": "unseen" }));
+        assert_eq!(asked_by(&step), Some(Some("t1".into())));
+        // An agent id that differs from the task id is mapped through the
+        // subagent's own messages.
+        claude.on_message(&json!({ "type": "assistant", "parent_tool_use_id": "call1", "agent_id": "agent-7",
+            "message": { "content": [{ "type": "text", "text": "working" }] } }));
+        let step = can_use_with(&mut claude, "r2", "Bash", json!({ "command": "ls" }), json!({ "agent_id": "agent-7" }));
+        assert_eq!(asked_by(&step), Some(Some("t1".into())));
+        let step = can_use_with(&mut claude, "r3", "AskUserQuestion", ask_input(), json!({ "agent_id": "t1" }));
+        assert!(matches!(&step.events[..], [SessionEvent::QuestionAsked { subagent_id: Some(id), .. }] if id == "t1"));
+    }
+
+    #[test]
+    fn a_subagent_s_permission_request_names_it_by_its_tool_call() {
+        let mut claude = started_subagent("t1", "call1");
+        claude.on_message(&json!({ "type": "assistant", "parent_tool_use_id": "call1",
+            "message": { "content": [{ "type": "tool_use", "id": "sub-call", "name": "Bash", "input": { "command": "ls" } }] } }));
+        claude.on_message(&json!({ "type": "assistant", "parent_tool_use_id": null,
+            "message": { "content": [{ "type": "tool_use", "id": "main-call", "name": "Bash", "input": { "command": "pwd" } }] } }));
+        let step = can_use_with(&mut claude, "r1", "Bash", json!({ "command": "ls" }), json!({ "tool_use_id": "sub-call" }));
+        assert_eq!(asked_by(&step), Some(Some("t1".into())));
+        let step = can_use_with(&mut claude, "r2", "Bash", json!({ "command": "pwd" }), json!({ "tool_use_id": "main-call" }));
+        assert_eq!(asked_by(&step), Some(None), "the main agent's own request is not tagged");
+        let step = can_use_with(&mut claude, "r3", "AskUserQuestion", ask_input(), json!({ "tool_use_id": "sub-call" }));
+        assert_eq!(asked_by(&step), Some(Some("t1".into())));
+        // Answering works as for the main agent's requests.
+        assert!(claude.respond_permission("r1", ALLOW).is_ok());
+        assert!(claude.answer_question("r3", None).is_ok());
     }
 }
