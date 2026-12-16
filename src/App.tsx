@@ -1097,6 +1097,7 @@ function App() {
                 onShowScopeMap={showScopeMap}
                 onShowScopePulls={githubPrsEnabled ? () => setActiveTabWithSection(ALL_PULLS_TAB) : undefined}
                 onOpenSettings={(projectKey, tab) => openProjectArea(projectKey, "settings", tab)}
+                onShowInProject={(projectKey) => openProjectArea(projectKey, "sessions")}
               />
             </div>
           )}

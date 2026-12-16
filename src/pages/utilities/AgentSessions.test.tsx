@@ -401,6 +401,46 @@ describe("AgentSessions", () => {
     expect(callsTo("agent_session_resume")[0][1]).toEqual({ sessionId: SESSION_ID });
   });
 
+  it("offers to show a session in its project from a view of every project", async () => {
+    mockInvoke(routes({ agent_session_list: [summary()] }));
+    const onShowInProject = vi.fn();
+    render(
+      <AgentSessionsProvider active>
+        <SessionList />
+        <AgentSessions onOpenSettings={() => {}} onShowInProject={onShowInProject} />
+      </AgentSessionsProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Show in App" }));
+    expect(onShowInProject).toHaveBeenCalledWith("key-app");
+  });
+
+  it("does not offer Show in project inside the project's own area", async () => {
+    mockInvoke(routes({ agent_session_list: [summary()] }));
+    render(
+      <AgentSessionsProvider active project="key-app">
+        <SessionList />
+        <AgentSessions onOpenSettings={() => {}} onShowInProject={() => {}} />
+      </AgentSessionsProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    expect(await screen.findByText("Done, the build passes.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Show in / })).toBeNull();
+  });
+
+  it("does not offer Show in project for a session whose project is gone", async () => {
+    mockInvoke(routes({ agent_session_list: [summary({ project: "Removed" })] }));
+    render(
+      <AgentSessionsProvider active>
+        <SessionList />
+        <AgentSessions onOpenSettings={() => {}} onShowInProject={() => {}} />
+      </AgentSessionsProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    expect(await screen.findByText("Done, the build passes.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Show in / })).toBeNull();
+  });
+
   it("accepts a message once a resumed session is running, after its earlier end", async () => {
     mockInvoke(
       routes({
