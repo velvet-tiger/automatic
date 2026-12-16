@@ -79,6 +79,7 @@ import { RailProvider, useOptionalRail } from "./rail/RailContext";
 import { PinnedPanels } from "./rail/RailPanel";
 import { SaveMemoryDialog } from "./rail/SaveMemoryDialog";
 import { ASSISTANT_REPLY_ATTR, SelectionMenu } from "./rail/SelectionMenu";
+import { useDictation } from "../../../lib/dictation";
 
 /**
  * One session, laid out like Claude Code: a slim title line, the
@@ -181,6 +182,7 @@ export default function SessionPanel({
   const conversationRef = useRef<HTMLDivElement>(null);
   const { following, onScroll, onWheel, onKeyDown, follow, jumpToLatest } = useFollowLatest(conversationRef);
   const running = session.running && !view.exited;
+  const dictation = useDictation({ value: input, onChange: setInput, enabled: running });
   const dotState = sessionDotState(session);
   const attach = (paths: string[]) => setAttachments((current) => addAttachments(current, paths));
   const dragOver = useFileDrop(dropZone, attach, running);
@@ -491,6 +493,10 @@ export default function SessionPanel({
               onAttach={running ? attach : undefined}
               onRemoveAttachment={(path) => setAttachments((current) => current.filter((a) => a.path !== path))}
               onSkills={running ? () => setSkillsOpen(true) : undefined}
+              onDictate={running && dictation.available ? dictation.toggle : undefined}
+              dictating={dictation.listening}
+              dictationNotice={dictation.notice}
+              onDismissDictationNotice={dictation.dismissNotice}
               onStop={turnRunning ? onCancel : undefined}
               placeholder={
                 canSteer

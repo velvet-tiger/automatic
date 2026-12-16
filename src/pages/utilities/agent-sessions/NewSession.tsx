@@ -52,6 +52,7 @@ import { FooterSelect } from "../../../components/FooterSelect";
 import ModeSelect from "./ModeSelect";
 import SkillsModal from "./SkillsModal";
 import { useFileDrop } from "./useFileDrop";
+import { useDictation } from "../../../lib/dictation";
 import type { SessionDraft } from "./AgentSessionsProvider";
 
 /** Where a new session runs: the project folder, or a new git worktree of it. */
@@ -451,6 +452,7 @@ export default function NewSession({
   };
 
   const locked = review !== null || busy;
+  const dictation = useDictation({ value: text, onChange: setText, enabled: !locked });
   // Files belong to a project's draft. Until the projects load there is none,
   // and files attached then would be lost once one is chosen.
   const canAttach = !locked && chosenProject !== "";
@@ -536,6 +538,10 @@ export default function NewSession({
                   : (path) => updateDraft(chosenProject, (d) => ({ ...d, files: d.files.filter((f) => f !== path) }))
               }
               onSkills={locked || chosenProject === "" ? undefined : () => setSkillsOpen(true)}
+              onDictate={!locked && dictation.available ? dictation.toggle : undefined}
+              dictating={dictation.listening}
+              dictationNotice={dictation.notice}
+              onDismissDictationNotice={dictation.dismissNotice}
               right={
                 <ModelPicker
                   agents={offered.map((a) => ({ agent: a.agent, label: a.label }))}

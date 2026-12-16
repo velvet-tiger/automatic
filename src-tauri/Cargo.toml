@@ -135,10 +135,44 @@ winreg = "0.56"
 # and NSError, which the module uses to find a bundled app and read errors.
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
-objc2 = "0.6"
+# `exception` lets `speech.rs` catch the Objective-C exceptions AVAudioEngine
+# raises, which would otherwise abort the app. objc2-exception-helper is
+# already in the lock.
+objc2 = { version = "0.6", features = ["exception"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSRunningApplication"] }
 objc2-foundation = { version = "0.3", features = ["NSBundle", "NSError", "NSString"] }
 objc2-user-notifications = "0.3"
+# Dictation in the agent session composer. See `speech.rs`. Speech provides
+# SFSpeechRecognizer, AVFAudio the microphone tap, and AVFoundation the
+# microphone permission (AVCaptureDevice). Only the classes the module uses.
+objc2-speech = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-avf-audio",
+    "SFErrors",
+    "SFSpeechRecognitionRequest",
+    "SFSpeechRecognitionResult",
+    "SFSpeechRecognitionTask",
+    "SFSpeechRecognizer",
+    "SFTranscription",
+] }
+objc2-avf-audio = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "AVAudioBuffer",
+    "AVAudioEngine",
+    "AVAudioFormat",
+    "AVAudioIONode",
+    "AVAudioNode",
+    "AVAudioTime",
+    "AVAudioTypes",
+] }
+objc2-av-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "AVCaptureDevice",
+    "AVMediaFormat",
+] }
 # Secrets live in the login keychain, as generic passwords named by service
 # and account.
 apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }

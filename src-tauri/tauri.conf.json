@@ -50,7 +50,8 @@
       "icons/icon.ico"
     ],
     "macOS": {
-      "signingIdentity": "Developer ID Application: Christopher Skene (668BQY2X33)"
+      "signingIdentity": "Developer ID Application: Christopher Skene (668BQY2X33)",
+      "entitlements": "Entitlements.plist"
     }
   }
 }
