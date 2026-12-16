@@ -59,7 +59,7 @@ import {
 import { useSessionStartLayers } from "../../../lib/sessionDefaultsSetting";
 import SessionTitleInput from "./SessionTitleInput";
 import SessionDot from "./SessionDot";
-import EngineMessageCard, { OrchestratorMessageCard, type EngineLinks } from "./EngineMessageCard";
+import EngineMessageCard, { OrchestratorMessageCard, SubagentMessageCard, type EngineLinks } from "./EngineMessageCard";
 import UserBubble from "./UserBubble";
 import ModelPicker, { useAgentModels } from "./ModelPicker";
 import { addAttachments, type ComposerAttachment } from "./attachments";
@@ -848,7 +848,7 @@ function EntryView({ entry, engineLinks, onRunCommand, renderDetail, waiting }: 
     case "orchestrator":
       return <OrchestratorMessageCard text={entry.text} name={entry.name} />;
     case "brief":
-      return <OrchestratorMessageCard text={entry.text} name="the main agent" />;
+      return <SubagentMessageCard text={entry.text} />;
     case "answers":
       return <AnswersEntry entry={entry} />;
     case "assistant":

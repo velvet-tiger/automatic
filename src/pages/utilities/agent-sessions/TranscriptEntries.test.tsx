@@ -96,7 +96,7 @@ describe("TranscriptEntries subagent rows", () => {
     expect(screen.queryByText("Found two.")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Show transcript" }));
     const transcript = screen.getByLabelText("Transcript of Count files");
-    expect(within(transcript).getByText("From the main agent")).toBeInTheDocument();
+    expect(within(transcript).getByText("Message to the subagent")).toBeInTheDocument();
     expect(within(transcript).getByText("Count the files in src")).toBeInTheDocument();
     expect(within(transcript).getByText("Glob")).toBeInTheDocument();
     expect(within(transcript).getByText("Found two.")).toBeInTheDocument();

@@ -147,3 +147,18 @@ export function OrchestratorMessageCard({ text, name }: { text: string; name: st
     </MessageCard>
   );
 }
+
+/**
+ * A message a subagent received in its own conversation: its brief, or a
+ * later message. Claude can add its own text to these, so the heading
+ * does not claim the main agent wrote it.
+ */
+export function SubagentMessageCard({ text }: { text: string }) {
+  return (
+    <MessageCard heading="Message to the subagent">
+      <p className="text-[13px] leading-relaxed text-text-base whitespace-pre-wrap break-words max-h-80 overflow-y-auto custom-scrollbar">
+        {text}
+      </p>
+    </MessageCard>
+  );
+}
