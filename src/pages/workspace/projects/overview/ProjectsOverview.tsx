@@ -22,6 +22,7 @@ import { ProjectNameLabel } from "../../../../components/ProjectNameLabel";
 import {
   TOOLBAR_FIELD,
   TOOLBAR_ICON_SIZE,
+  TOOLBAR_LABEL,
   TOOLBAR_SEGMENTED_GROUP,
   toolbarButton,
   toolbarSegment,
@@ -810,10 +811,15 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
     />
   ) : null;
 
+  const syncAllLabel = syncAllStatus === "syncing" ? "Syncing…" : "Sync all";
+
   return (
     <div className="flex-1 h-full overflow-y-auto custom-scrollbar bg-bg-base">
       {/* Top bar */}
-      <div className="px-6 py-3 border-b border-border-strong/40 flex items-center justify-between bg-bg-base/50 flex-shrink-0">
+      {/* The bar is a size container. Below 1200px the text buttons show only
+          their icons, and if that still does not fit, the controls wrap to a
+          second row instead of drawing over the area switcher. */}
+      <div className="@container px-6 py-3 border-b border-border-strong/40 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 bg-bg-base/50 flex-shrink-0">
         <div className="flex min-w-0 items-center gap-3">
           {scopeSwitcher}
           {/* The plain Workspace page shows no title. Only a group or Other Projects is named. */}
@@ -833,14 +839,14 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
             </button>
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
           <div className="relative">
             <Search size={TOOLBAR_ICON_SIZE} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-text-muted" />
             <input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search projects"
-              className={`${TOOLBAR_FIELD} w-44 pl-7 pr-2`}
+              className={`${TOOLBAR_FIELD} w-32 @[1200px]:w-44 pl-7 pr-2`}
             />
           </div>
           <div className={TOOLBAR_SEGMENTED_GROUP} role="group" aria-label="Project view mode">
@@ -867,11 +873,12 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
             <button
               onClick={toggleShowGroups}
               aria-pressed={showGroups}
+              aria-label="Show Groups"
               title={showGroups ? "Show all projects in one list" : "Group projects by Project Group"}
               className={toolbarButton(showGroups ? "active" : "default")}
             >
               <Layers size={TOOLBAR_ICON_SIZE} />
-              Show Groups
+              <span className={TOOLBAR_LABEL}>Show Groups</span>
             </button>
           )}
           <div className="relative">
@@ -895,19 +902,21 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
             <button
               onClick={onSyncAll}
               disabled={syncAllStatus === "syncing"}
+              aria-label={syncAllLabel}
+              title={syncAllLabel}
               className={toolbarButton()}
             >
               <RefreshCw size={TOOLBAR_ICON_SIZE} className={syncAllStatus === "syncing" ? "animate-spin" : ""} />
-              {syncAllStatus === "syncing" ? "Syncing…" : "Sync all"}
+              <span className={TOOLBAR_LABEL}>{syncAllLabel}</span>
             </button>
           )}
           {onFindProjects && (
-            <button onClick={onFindProjects} className={toolbarButton()}>
-              <FolderSearch size={TOOLBAR_ICON_SIZE} /> Find Projects
+            <button onClick={onFindProjects} aria-label="Find Projects" title="Find Projects" className={toolbarButton()}>
+              <FolderSearch size={TOOLBAR_ICON_SIZE} /> <span className={TOOLBAR_LABEL}>Find Projects</span>
             </button>
           )}
-          <button onClick={onCreate} className={toolbarButton("primary")}>
-            <Plus size={TOOLBAR_ICON_SIZE} /> Add Project
+          <button onClick={onCreate} aria-label="Add Project" title="Add Project" className={toolbarButton("primary")}>
+            <Plus size={TOOLBAR_ICON_SIZE} /> <span className={TOOLBAR_LABEL}>Add Project</span>
           </button>
         </div>
       </div>

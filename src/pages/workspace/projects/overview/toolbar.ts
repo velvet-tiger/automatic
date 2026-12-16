@@ -37,6 +37,13 @@ export function toolbarButton(variant: ToolbarButtonVariant = "default"): string
   return `${ITEM_BASE} flex flex-shrink-0 items-center gap-1.5 px-3 font-medium disabled:cursor-not-allowed disabled:opacity-60 ${BUTTON_VARIANTS[variant]}`;
 }
 
+/**
+ * The text of a top bar button. It shows only when the bar (an `@container`)
+ * is at least 1200px wide, so a narrow bar shows icon-only buttons. A button
+ * using it must carry an `aria-label` and a `title` with the same text.
+ */
+export const TOOLBAR_LABEL = "hidden @[1200px]:inline";
+
 /** Outer box of a segmented control. Its segments fill the 28px height inside the padding. */
 export const TOOLBAR_SEGMENTED_GROUP =
   "flex h-7 items-stretch rounded-md border border-border-strong/50 bg-bg-input p-0.5";
