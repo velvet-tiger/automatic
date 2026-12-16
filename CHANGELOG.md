@@ -2,7 +2,9 @@
 
 All notable changes to Automatic are documented here.
 
-## [1.53.0] - 2026-12-17
+## [1.53.1] - 2026-12-17
+
+Version 1.53.0 was tagged but never published, because its build failed. Its changes ship in this release.
 
 ### Added
 
