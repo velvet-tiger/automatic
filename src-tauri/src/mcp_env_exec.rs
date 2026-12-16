@@ -286,6 +286,31 @@ mod tests {
         assert_eq!(plan.args, strings(&["a;b", "$(x)", "-y", ""]));
     }
 
+    #[test]
+    fn parse_refuses_env_names_that_are_not_plain() {
+        for name in ["PATH;id", "FOO$BAR", "$(id)", "`id`", "FOO-BAR", "0FOO", "FOO\nBAR", "FOO\0BAR", "FOO\rBAR", ""] {
+            let pair = format!("{}=AUTOMATIC_MCP_TOKEN_1", name);
+            assert!(parse(&strings(&["--env", &pair, "--", "x"])).is_err(), "{:?} was accepted", name);
+        }
+        let plan = parse(&strings(&["--env", "_FOO1=AUTOMATIC_MCP_TOKEN_0", "--", "x"])).unwrap();
+        assert_eq!(plan.renames[0].0, "_FOO1");
+    }
+
+    /// A command that reads like a shell line is one file name. It is
+    /// refused because no such file exists, and no shell runs it.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_with_shell_metacharacters_is_one_file_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let self_exe = executable(dir.path(), "automatic");
+        let marker = dir.path().join("pwned");
+        let command = format!("/nonexistent; touch {}", marker.display());
+        let plan = parse(&strings(&["--", &command])).unwrap();
+        assert_eq!(plan.command, command);
+        assert!(resolve_command(&plan.command, None, &self_exe).is_err());
+        assert!(!marker.exists(), "a shell would have created {}", marker.display());
+    }
+
     #[cfg(unix)]
     fn executable(dir: &Path, name: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
