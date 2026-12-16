@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  bufferText,
+  terminalChatMessage,
+  type TerminalBuffer,
   checkChatCommand,
   shellFolderFor,
   sessionShellFolder,
@@ -285,5 +288,63 @@ describe("sessionShellFolder", () => {
     expect(sessionShellFolder("gone", sessions, projectDirectory)).toBeNull();
     expect(sessionShellFolder("s3", sessions, projectDirectory)).toBeNull();
     expect(sessionShellFolder("s2", sessions, () => null)).toBeNull();
+  });
+});
+
+describe("bufferText", () => {
+  /** A buffer of rows, where a row starting with "+" continues the row above. */
+  const buffer = (rows: string[]): TerminalBuffer => ({
+    length: rows.length,
+    getLine: (y) => {
+      const row = rows[y];
+      if (row === undefined) return undefined;
+      const isWrapped = row.startsWith("+");
+      const text = isWrapped ? row.slice(1) : row;
+      return { isWrapped, translateToString: (trimRight) => (trimRight ? text.trimEnd() : text) };
+    },
+  });
+
+  it("joins wrapped rows, keeping spaces at the wrap", () => {
+    expect(bufferText(buffer(["$ echo hello ", "+world", "hello world"]))).toBe("$ echo hello world\nhello world");
+  });
+
+  it("drops trailing spaces and the empty rows under the output", () => {
+    expect(bufferText(buffer(["one   ", "", "two", "", "   ", ""]))).toBe("one\n\ntwo");
+  });
+
+  it("is empty for an empty screen", () => {
+    expect(bufferText(buffer(["", ""]))).toBe("");
+  });
+});
+
+describe("terminalChatMessage", () => {
+  it("names the folder of a shell and fences its output", () => {
+    expect(terminalChatMessage({ cwd: "/work/tree", command: null, text: "$ ls\nREADME.md" })).toBe(
+      "Output from the terminal in /work/tree:\n\n```text\n$ ls\nREADME.md\n```",
+    );
+  });
+
+  it("names the command of a command tab, and the home folder", () => {
+    expect(terminalChatMessage({ cwd: null, command: "npm test", text: "ok" })).toBe(
+      "Output from this command, run in the home folder:\nnpm test\n\n```text\nok\n```",
+    );
+  });
+
+  it("uses a fence longer than any backtick run in the output", () => {
+    const message = terminalChatMessage({ cwd: "/w", command: null, text: "a ```` b" });
+    expect(message).toContain("\n`````text\na ```` b\n`````");
+  });
+
+  it("keeps the end of long output from a whole line, and says how much was left out", () => {
+    const text = ["first line", "second line", "last line"].join("\n");
+    const message = terminalChatMessage({ cwd: "/w", command: null, text }, 15);
+    expect(message).toContain("The first 23 characters are left out.");
+    expect(message).toContain("```text\nlast line\n```");
+    expect(message).not.toContain("second");
+  });
+
+  it("removes control, bidirectional and zero-width characters", () => {
+    const message = terminalChatMessage({ cwd: "/w", command: null, text: "safe‮evil​\u0007\r\nnext" });
+    expect(message).toContain("safeevil\nnext");
   });
 });

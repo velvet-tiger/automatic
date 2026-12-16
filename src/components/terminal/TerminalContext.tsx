@@ -38,6 +38,20 @@ export interface TerminalSink {
   write: (data: string) => void;
 }
 
+/** Reads the text a terminal view shows: its scrollback and screen. */
+export type TerminalReader = () => string;
+
+/**
+ * Where "Send to chat" puts a terminal tab's output: the message box of
+ * the open session chat. Nothing is sent until the user sends it.
+ */
+export interface ChatTarget {
+  /** The session's name, shown in the button's tooltip. */
+  label: string;
+  /** Add `text` to the message box. */
+  insert: (text: string) => void;
+}
+
 /** A command from chat, and the folder it runs in. */
 export interface ChatCommand {
   /** The session's working folder: its worktree, or the project folder. */
@@ -95,6 +109,18 @@ export interface TerminalState {
   answerConfirm: (run: boolean) => void;
   /** Connect a view to the terminal `terminalId`. Returns the disconnect. */
   attachSink: (terminalId: string, sink: TerminalSink) => () => void;
+  /** Let the panel read the text of the view for `terminalId`. Returns the disconnect. */
+  attachReader: (terminalId: string, read: TerminalReader) => () => void;
+  /** The text the view for `terminalId` shows, or null when no view is connected. */
+  readTerminal: (terminalId: string) => string | null;
+  /** The open session chat, or null when none is open. */
+  chatTarget: ChatTarget | null;
+  /**
+   * Make `target` the chat that "Send to chat" fills, for as long as it
+   * stays registered. The newest registered target is used. Returns the
+   * unregister.
+   */
+  registerChatTarget: (target: ChatTarget) => () => void;
 }
 
 const TerminalContext = createContext<TerminalState | null>(null);
@@ -165,6 +191,10 @@ export function TerminalProvider({
   const nextKey = useRef(0);
   const nextConfirm = useRef(0);
   const sinks = useRef(new Map<string, TerminalSink>());
+  const readers = useRef(new Map<string, TerminalReader>());
+  /** Registered chat targets, oldest first. The last one is in use. */
+  const chatTargets = useRef<ChatTarget[]>([]);
+  const [chatTarget, setChatTarget] = useState<ChatTarget | null>(null);
   const buffered = useRef(new Map<string, string>());
   /** Terminals whose tab closed. Their late output and exit are dropped. */
   const closedIds = useRef(new Set<string>());
@@ -322,6 +352,7 @@ export function TerminalProvider({
       closedIds.current.add(terminalId);
       earlyExits.current.delete(terminalId);
       sinks.current.delete(terminalId);
+      readers.current.delete(terminalId);
       buffered.current.delete(terminalId);
       closeTerminal(terminalId).catch((e: unknown) => console.warn(`[terminal] could not close ${terminalId}`, e));
     }
@@ -430,6 +461,24 @@ export function TerminalProvider({
     };
   }, []);
 
+  const attachReader = useCallback((terminalId: string, read: TerminalReader) => {
+    readers.current.set(terminalId, read);
+    return () => {
+      if (readers.current.get(terminalId) === read) readers.current.delete(terminalId);
+    };
+  }, []);
+
+  const readTerminal = useCallback((terminalId: string) => readers.current.get(terminalId)?.() ?? null, []);
+
+  const registerChatTarget = useCallback((target: ChatTarget) => {
+    chatTargets.current = [...chatTargets.current, target];
+    setChatTarget(target);
+    return () => {
+      chatTargets.current = chatTargets.current.filter((t) => t !== target);
+      setChatTarget(chatTargets.current[chatTargets.current.length - 1] ?? null);
+    };
+  }, []);
+
   const value = useMemo<TerminalState>(
     () => ({
       isOpen,
@@ -450,8 +499,12 @@ export function TerminalProvider({
       requestRun,
       answerConfirm,
       attachSink,
+      attachReader,
+      readTerminal,
+      chatTarget,
+      registerChatTarget,
     }),
-    [activeKey, answerConfirm, attachSink, closeTab, confirm, focusRequest, focusTab, height, hide, isOpen, newTab, requestRun, runCommand, saveHeight, setHeight, show, tabs, toggle],
+    [activeKey, answerConfirm, attachReader, attachSink, chatTarget, closeTab, confirm, focusRequest, focusTab, height, hide, isOpen, newTab, readTerminal, registerChatTarget, requestRun, runCommand, saveHeight, setHeight, show, tabs, toggle],
   );
 
   return <TerminalContext.Provider value={value}>{children}</TerminalContext.Provider>;

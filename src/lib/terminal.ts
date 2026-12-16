@@ -449,3 +449,81 @@ export function describeExit(exit: TerminalExit, what: "Shell" | "Command" = "Sh
 export function isTerminalShortcut(event: Pick<KeyboardEvent, "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "code" | "key">): boolean {
   return event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && (event.code === "Backquote" || event.key === "`");
 }
+
+// ── Send to chat ──────────────────────────────────────────────────────────────
+
+/** The longest terminal output put in a chat message, in characters. The end is kept. */
+export const MAX_CHAT_OUTPUT = 20_000;
+
+/** One line of a terminal's screen. Matches xterm's `IBufferLine`. */
+export interface TerminalBufferLine {
+  /** Whether this line continues the line above, which was too long for the screen. */
+  isWrapped: boolean;
+  translateToString(trimRight?: boolean): string;
+}
+
+/** A terminal's scrollback and screen. Matches xterm's `IBuffer`. */
+export interface TerminalBuffer {
+  length: number;
+  getLine(y: number): TerminalBufferLine | undefined;
+}
+
+/**
+ * The text of a terminal's scrollback and screen, as the user sees it.
+ * Lines the screen wrapped are joined again, trailing spaces are dropped,
+ * and empty lines at the end (the unused part of the screen) are left out.
+ */
+export function bufferText(buffer: TerminalBuffer): string {
+  const lines: string[] = [];
+  for (let y = 0; y < buffer.length; y++) {
+    const line = buffer.getLine(y);
+    if (!line) continue;
+    // A line that continues on the next row keeps its trailing spaces, which are part of the text.
+    const continues = buffer.getLine(y + 1)?.isWrapped === true;
+    const text = line.translateToString(!continues);
+    if (line.isWrapped && lines.length > 0) lines[lines.length - 1] += text;
+    else lines.push(text);
+  }
+  while (lines.length > 0 && lines[lines.length - 1].trim() === "") lines.pop();
+  return lines.join("\n");
+}
+
+/** What a terminal tab holds, for {@link terminalChatMessage}. */
+export interface TerminalChatSource {
+  /** The folder the tab started in. Null for the home folder. */
+  cwd: string | null;
+  /** The command a command tab runs. Null for an interactive shell. */
+  command: string | null;
+  /** The tab's output, or why its terminal could not start. */
+  text: string;
+}
+
+/**
+ * A chat message holding a terminal tab's output: where it ran, then the
+ * output in a code block. The fence is longer than any run of backticks in
+ * the output, so the output cannot end the block early. Output longer than
+ * `maxChars` keeps its end, where errors usually are, and says how much was
+ * left out. Control, bidirectional and zero-width characters are removed
+ * (see {@link sanitizeTerminalText}), so the user reviews the same text the
+ * agent reads.
+ */
+export function terminalChatMessage(source: TerminalChatSource, maxChars: number = MAX_CHAT_OUTPUT): string {
+  let text = sanitizeTerminalText(source.text);
+  let note = "";
+  if (text.length > maxChars) {
+    const cut = text.length - maxChars;
+    // Start at the next whole line, so the first line is not a fragment.
+    const lineStart = text.indexOf("\n", cut);
+    const start = lineStart >= 0 && lineStart < text.length - 1 ? lineStart + 1 : cut;
+    text = text.slice(start);
+    note = `The first ${start.toLocaleString("en")} characters are left out.\n`;
+  }
+  const longestRun = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(Math.max(3, longestRun + 1));
+  const where = source.cwd ?? "the home folder";
+  const header =
+    source.command === null
+      ? `Output from the terminal in ${where}:`
+      : `Output from this command, run in ${where}:\n${source.command}`;
+  return `${header}\n${note}\n${fence}text\n${text}\n${fence}`;
+}

@@ -84,6 +84,7 @@ import { PinnedPanels } from "./rail/RailPanel";
 import { SaveMemoryDialog } from "./rail/SaveMemoryDialog";
 import { ASSISTANT_REPLY_ATTR, SelectionMenu } from "./rail/SelectionMenu";
 import { useDictation } from "../../../lib/dictation";
+import { useOptionalTerminal } from "../../../components/terminal/TerminalContext";
 
 /**
  * One session, laid out like Claude Code: a slim title line, the
@@ -247,6 +248,18 @@ export default function SessionPanel({
   /** Add text to the message box for the user to review. Nothing is sent. */
   const insert = (text: string) => setInput((current) => appendToMessage(current, text));
   const hasRail = projectDirectory !== null;
+
+  // The terminal panel's "Send to chat" fills this message box while the
+  // session can take messages. A message box that cannot send is no target.
+  const registerChatTarget = useOptionalTerminal()?.registerChatTarget;
+  const chatLabel = session.title ?? "New session";
+  useEffect(() => {
+    if (!registerChatTarget || !running) return;
+    return registerChatTarget({
+      label: chatLabel,
+      insert: (text) => setInput((current) => appendToMessage(current, text)),
+    });
+  }, [chatLabel, registerChatTarget, running]);
 
   const pickVerbosity = (next: Verbosity) => {
     setVerbosity(next);
