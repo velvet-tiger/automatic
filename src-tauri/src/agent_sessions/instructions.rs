@@ -72,8 +72,11 @@ const WINDOW_TAIL: &str = "\
 clickable chips.
 - A message the user sends while you work changes the current task. It is not a separate task \
 in a queue.
-- Commands the user runs from the chat open in their own terminal tabs. You cannot see those tabs \
-or type into them.";
+- When the user needs to run a command, give it in its own ```bash block on one line, in plain \
+ASCII, under 500 characters. The chat adds a Run button, and the command starts in a terminal tab \
+after the user confirms it. A block of several lines cannot run, so give each command its own block.
+- You cannot see terminal tabs or their output. Messages that start with `!` run there and never \
+reach you. Ask the user to paste any output you need.";
 
 /// The most uncommitted files listed by name. The rest are counted.
 pub const MAX_LISTED_FILES: usize = 20;
@@ -299,6 +302,15 @@ mod tests {
         assert!(!text.contains("Archiving"));
     }
 
+    /// The Run button's limits are stated in the text, so they must match
+    /// the limit the terminal enforces (`checked_command` in shell.rs).
+    #[test]
+    fn the_run_button_limit_matches_the_terminal() {
+        let limit = crate::terminal::shell::MAX_CHAT_COMMAND;
+        assert!(WINDOW_TAIL.contains(&format!("under {limit} characters")));
+        assert!(WINDOW_TAIL.contains("Messages that start with `!` run there and never reach you."));
+    }
+
     #[test]
     fn the_worktree_lines_follow_the_facts() {
         let mut facts = all_facts(0);
@@ -407,8 +419,11 @@ mod tests {
 
     #[test]
     fn the_text_with_every_fact_stays_short() {
+        // The text rides in the system prompt on every turn. The budget
+        // allows the fixed text, all facts, 20 short paths and the terminal
+        // lines; growing it should be a choice, not a side effect.
         let text = session_instructions(&all_facts(MAX_LISTED_FILES));
-        assert!(text.chars().count() < 3_500, "{} characters", text.chars().count());
+        assert!(text.chars().count() < 4_000, "{} characters", text.chars().count());
     }
 
     #[test]
