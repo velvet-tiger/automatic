@@ -2,6 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import {
   buildMapModel,
   chainOf,
+  chooseSides,
+  laneOffset,
+  polylineHits,
+  roundedPath,
+  segmentHitsRect,
   CLUSTER_AT,
   clusterBuckets,
   clusterMembers,
@@ -79,11 +84,6 @@ describe("buildMapModel", () => {
       ["recent", "ended"],
       ["staged", "waiting"],
     ]);
-  });
-
-  it("lists projects with nothing on the map as quiet, by name", () => {
-    const model = buildMapModel(input([sessionFixture("a", "app")]));
-    expect(model.quiet).toEqual(["aura", "cli", "idle"]);
   });
 
   it("matches a session saved under a project name to the project's key", () => {
@@ -264,23 +264,34 @@ describe("layoutMap: clusters", () => {
 });
 
 describe("layoutMap: orchestrators", () => {
-  it("puts an orchestrator on the side nearer its scope", () => {
-    const sessions = [sessionFixture("a", "aura"), sessionFixture("b", "app"), sessionFixture("c", "cli")];
-    const layout = layoutMap(buildMapModel(input(sessions, [orchestratorFixture("left", ["aura"]), orchestratorFixture("right", ["cli"])])), new Set());
-    expect(layout.orchestrators.get("left")!.x).toBe(100);
-    expect(layout.orchestrators.get("right")!.x).toBe(1115);
+  // Two groups side by side on one shelf: Aurabox on the left, Automatic on the right.
+  const sideBySide = () => [sessionFixture("a", "aura", {}, 1), sessionFixture("b", "app", {}, 2), sessionFixture("c", "cli", {}, 3)];
+
+  it("puts an orchestrator on the side nearer the centre of its scope's regions", () => {
+    const orchs = [orchestratorFixture("toLeft", ["aura"]), orchestratorFixture("toRight", ["cli"])];
+    const model = buildMapModel(input(sideBySide(), orchs));
+    const layout = layoutMap(model, new Set());
+    const sides = chooseSides(model.orchestrators, layout.regions);
+    expect(Object.fromEntries(sides)).toEqual({ toLeft: "left", toRight: "right" });
+    expect(layout.orchestrators.get("toLeft")!.x).toBeLessThan(layout.hulls[0]!.x);
+    expect(layout.orchestrators.get("toRight")!.x).toBeGreaterThan(Math.max(...layout.hulls.map((h) => h.x + h.w)));
+  });
+
+  it("sends orchestrators with nothing on the map to the side with fewer orchestrators", () => {
+    const orchs = [orchestratorFixture("r1", ["cli"]), orchestratorFixture("r2", ["cli"]), orchestratorFixture("idle1", ["idle"]), orchestratorFixture("idle2", ["idle"])];
+    const model = buildMapModel(input(sideBySide(), orchs));
+    const sides = chooseSides(model.orchestrators, layoutMap(model, new Set()).regions);
+    expect([sides.get("idle1"), sides.get("idle2")]).toEqual(["left", "left"]);
   });
 
   it("keeps orchestrators on one side at least ORCH_GAP apart", () => {
     const sessions = [sessionFixture("a", "app")];
     const orchs = ["a", "b", "c", "d"].map((id) => orchestratorFixture(id, ["app"]));
     const layout = layoutMap(buildMapModel(input(sessions, orchs)), new Set());
-    for (const x of [100, 1115]) {
-      const ys = [...layout.orchestrators.values()].filter((p) => p.x === x).map((p) => p.y).sort((m, n) => m - n);
-      expect(ys).toHaveLength(2);
-      expect(ys[1]! - ys[0]!).toBeGreaterThanOrEqual(ORCH_GAP);
-    }
-    expect(layout.height).toBeGreaterThanOrEqual(Math.max(...[...layout.orchestrators.values()].map((p) => p.y)));
+    const ys = [...layout.orchestrators.values()].map((p) => p.y).sort((m, n) => m - n);
+    expect(new Set([...layout.orchestrators.values()].map((p) => p.x)).size).toBe(1);
+    for (let i = 1; i < ys.length; i++) expect(ys[i]! - ys[i - 1]!).toBeGreaterThanOrEqual(ORCH_GAP);
+    expect(layout.height).toBeGreaterThanOrEqual(Math.max(...ys));
   });
 });
 
@@ -395,3 +406,144 @@ describe("needsYouItems and statusLine", () => {
     expect(model.sessions.map(statusLine)).toEqual(["Working · 2 subagents", "Merging", "Asked a question", "On hold"]);
   });
 });
+
+describe("orchestrator routes", () => {
+  const projects: MapProject[] = [
+    { key: "app", name: "automatic-app", group: "Automatic" },
+    { key: "cli", name: "automatic-cli", group: "Automatic" },
+    { key: "web", name: "automatic-webapp", group: "Automatic" },
+    { key: "aura", name: "aura", group: "Aurabox" },
+    { key: "uhura", name: "uhura", group: "Aurabox" },
+    { key: "story", name: "storybook", group: "Sirius" },
+    { key: "stray", name: "stray", group: null },
+  ];
+  const keys = projects.map((p) => p.key);
+
+  /** Several shelves; regions side by side inside a block; blocks side by side on a shelf. */
+  function busyLayout() {
+    const sessions = [
+      ...many(4, "app", { orchestratorId: "west" }),
+      ...many(4, "cli", { orchestratorId: "east" }),
+      ...many(4, "web"),
+      ...many(2, "aura", { orchestratorId: "east" }),
+      ...many(2, "uhura", { orchestratorId: "west" }),
+      sessionFixture("s1", "story", { orchestratorId: "east" }),
+      sessionFixture("x1", "stray", { orchestratorId: "west" }),
+    ];
+    const orchs = [
+      orchestratorFixture("west", keys),
+      orchestratorFixture("east", keys),
+      orchestratorFixture("west2", ["aura"]),
+      orchestratorFixture("east2", ["web"]),
+    ];
+    const model = buildMapModel(input(sessions, orchs, { projects, groups: ["Aurabox", "Automatic", "Sirius"] }));
+    return layoutMap(model, new Set());
+  }
+
+  it("never touches a region or hull other than its target and the target's hull", () => {
+    const layout = busyLayout();
+    expect(new Set(layout.hulls.map((h) => h.y)).size).toBeGreaterThan(1);
+    const routed = layout.routes.filter((r) => r.kind === "beam" || r.kind === "trunk");
+    expect(routed.length).toBeGreaterThan(10);
+    for (const route of routed) {
+      const target = layout.regions.find((r) => r.key === route.target)!;
+      const hull = layout.hulls.find((h) => target.x >= h.x && target.x + target.w <= h.x + h.w && target.y >= h.y && target.y + target.h <= h.y + h.h)!;
+      const others = [...layout.regions.filter((r) => r !== target), ...layout.hulls.filter((h) => h !== hull)];
+      expect(polylineHits(route.points, others), route.id).toBe(false);
+      // Every run is horizontal or vertical.
+      for (let i = 1; i < route.points.length; i++) {
+        const [a, b] = [route.points[i - 1]!, route.points[i]!];
+        expect(a.x === b.x || a.y === b.y, route.id).toBe(true);
+      }
+      // It ends on the region's edge, on the header line.
+      const end = route.points[route.points.length - 1]!;
+      expect([target.x, target.x + target.w]).toContain(end.x);
+      expect(end.y).toBeGreaterThan(target.y);
+      expect(end.y).toBeLessThan(target.y + HEAD);
+    }
+  });
+
+  it("takes the gutter when a neighbour blocks the header line", () => {
+    const layout = busyLayout();
+    const aura = layout.regions.find((r) => r.key === "aura")!;
+    const uhura = layout.regions.find((r) => r.key === "uhura")!;
+    expect(aura.y).toBe(uhura.y);
+    const west = layout.orchestrators.get("west")!;
+    const blocked = layout.routes.find((r) => r.id === `trunk:west:${aura.x < uhura.x ? "uhura" : "aura"}`)!;
+    // It rises above the region's top before going in.
+    expect(Math.min(...blocked.points.map((p) => p.y))).toBeLessThan(Math.min(aura.y, uhura.y));
+    expect(west.x).toBeLessThan(aura.x);
+  });
+
+  it("gives each orchestrator on a side its own channel, and each its own lane into a region", () => {
+    const layout = busyLayout();
+    const channel = (id: string) => layout.routes.find((r) => r.id.startsWith(`beam:${id}:`))!.points[2]!.x;
+    const sides = new Map<number, string[]>();
+    for (const id of ["west", "east", "west2", "east2"]) {
+      const x = layout.orchestrators.get(id)!.x;
+      sides.set(x, [...(sides.get(x) ?? []), id]);
+    }
+    for (const ids of sides.values()) expect(new Set(ids.map(channel)).size).toBe(ids.length);
+    const last = (id: string) => {
+      const points = layout.routes.find((r) => r.id === id)!.points;
+      return points[points.length - 1]!;
+    };
+    const ends = ["west", "east", "east2"].map((id) => last(`beam:${id}:web`).y);
+    expect(new Set(ends).size).toBe(3);
+  });
+
+  it("keeps every entry inside the header when many orchestrators scope one project", () => {
+    const orchs = Array.from({ length: 7 }, (_, i) => orchestratorFixture(`o${i}`, ["app"]));
+    const layout = layoutMap(buildMapModel(input(many(4, "app", { orchestratorId: "o0" }), orchs)), new Set());
+    const app = layout.regions[0]!;
+    const ends = layout.routes.filter((r) => r.kind === "beam").map((r) => r.points[r.points.length - 1]!.y);
+    expect(ends).toHaveLength(7);
+    for (const y of ends) {
+      expect(y).toBeGreaterThan(app.y + 22);
+      expect(y).toBeLessThanOrEqual(app.y + HEAD - 4);
+    }
+    expect(new Set(ends.slice(0, 4)).size).toBe(4);
+  });
+
+  it("gives every orchestrator on a side its own channel outside the content, however many there are", () => {
+    const orchs = Array.from({ length: 24 }, (_, i) => orchestratorFixture(`o${i}`, [i % 2 === 0 ? "aura" : "cli"]));
+    const sessions = [sessionFixture("a", "aura", {}, 1), sessionFixture("b", "app", {}, 2), sessionFixture("c", "cli", {}, 3)];
+    const layout = layoutMap(buildMapModel(input(sessions, orchs)), new Set());
+    const left = Math.min(...layout.hulls.map((h) => h.x));
+    const right = Math.max(...layout.hulls.map((h) => h.x + h.w));
+    for (const side of [90, 1155]) {
+      const ids = orchs.map((o) => o.id).filter((id) => layout.orchestrators.get(id)!.x === side);
+      expect(ids.length).toBeGreaterThan(9);
+      const channels = ids.map((id) => layout.routes.find((r) => r.id.startsWith(`beam:${id}:`))!.points[2]!.x);
+      expect(new Set(channels).size).toBe(ids.length);
+      for (const x of channels) expect(x > right || x < left).toBe(true);
+    }
+  });
+
+  it("spreads lanes evenly in the room they have", () => {
+    expect(laneOffset(0, 1, 16, 4)).toBe(0);
+    expect(laneOffset(3, 4, 16, 4)).toBe(12);
+    expect(laneOffset(9, 10, 18, 4)).toBe(18);
+  });
+
+  it("draws scope beams thin with a connector dot, and trunks wider on the same route", () => {
+    const layout = busyLayout();
+    const beam = layout.routes.find((r) => r.id === "beam:west:app")!;
+    const trunk = layout.routes.find((r) => r.id === "trunk:west:app")!;
+    expect(beam.width).toBeLessThan(1.5);
+    expect(beam.dot).toEqual(beam.points[beam.points.length - 1]);
+    expect(trunk.dot).toBeNull();
+    expect(trunk.width).toBe(3);
+    expect(trunk.d).toBe(beam.d);
+  });
+
+  it("checks segments against rectangles and rounds corners", () => {
+    const rect = { x: 10, y: 10, w: 10, h: 10 };
+    expect(segmentHitsRect({ x: 0, y: 15 }, { x: 30, y: 15 }, rect)).toBe(true);
+    expect(segmentHitsRect({ x: 0, y: 25 }, { x: 30, y: 25 }, rect)).toBe(false);
+    expect(segmentHitsRect({ x: 0, y: 0 }, { x: 30, y: 30 }, rect)).toBe(true);
+    expect(segmentHitsRect({ x: 0, y: 8 }, { x: 8, y: 0 }, rect)).toBe(false);
+    expect(roundedPath([{ x: 0, y: 0 }, { x: 20, y: 0 }, { x: 20, y: 20 }])).toBe("M0 0 L14 0 Q20 0 20 6 L20 20");
+  });
+});
+
