@@ -1,7 +1,8 @@
 /**
  * The Workspace front page's "Needs you / Running" strip, as Projects
- * mounts it: shown while agents are on, hidden while they are off, and a
- * row opens its project's Sessions area.
+ * mounts it: shown while agents are on, hidden while they are off, a
+ * row opens its project's Sessions area, and on a group's page or Other
+ * Projects it lists only the sessions of that scope.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen } from "@testing-library/react";
@@ -64,6 +65,49 @@ async function mount(agentsEnabled: boolean, sessions: SessionSummary[] = SESSIO
   return { onOpenProjectArea, onShowAllSessions };
 }
 
+const BETA_RUNNING: SessionSummary = {
+  ...SESSIONS[0]!,
+  id: "s-beta",
+  project: "key-beta",
+  folder: "/tmp/beta",
+  title: "Beta work",
+  activity: null,
+};
+
+/** Name-keyed session saved before keys existed, for a project in the group. */
+const ALPHA_BY_NAME: SessionSummary = { ...BETA_RUNNING, id: "s-alpha-name", project: "alpha", title: "Alpha by name" };
+
+/**
+ * Mounts Projects on a group filter: alpha is in group Core, beta is in no
+ * group. `readGroup` answers read_group, so a test can make it fail.
+ */
+async function mountScoped(
+  filterGroup: string,
+  readGroup: () => string = () => JSON.stringify({ name: "Core", projects: ["key-alpha"] }),
+) {
+  mockInvoke({
+    read_settings: { agent_sessions_enabled: true },
+    get_project_summaries: [
+      { name: "alpha", local_key: "key-alpha", id: "id-alpha", directory: "/tmp/alpha" },
+      { name: "beta", local_key: "key-beta", id: "id-beta", directory: "/tmp/beta" },
+    ],
+    list_groups: ["Core"],
+    read_group: readGroup,
+    agent_session_transcript: [],
+  });
+  await act(() => loadAgentSessionsEnabled());
+  const onShowAllSessions = vi.fn();
+  const onShowScopeSessions = vi.fn();
+  renderProjects({
+    onOpenProjectArea: vi.fn(),
+    onShowAllSessions,
+    onShowScopeSessions,
+    sessions: [...SESSIONS, BETA_RUNNING, ALPHA_BY_NAME],
+    filterGroup,
+  });
+  return { onShowAllSessions, onShowScopeSessions };
+}
+
 describe("Projects front page sessions strip", () => {
   beforeEach(() => {
     resetInvokeMock();
@@ -97,5 +141,40 @@ describe("Projects front page sessions strip", () => {
     await mount(false);
     expect(screen.queryByRole("region", { name: "Sessions that need you or are running" })).toBeNull();
     expect(screen.queryByText("Asks first")).toBeNull();
+  });
+
+  it("lists only the group's sessions on a group's page, and Show all opens the group's sessions", async () => {
+    const { onShowAllSessions, onShowScopeSessions } = await mountScoped("Core");
+    await screen.findByRole("button", { name: /Asks first/ });
+    expect(screen.getByRole("button", { name: /Alpha by name/ })).toBeTruthy();
+    expect(screen.queryByText("Beta work")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show all 3 sessions" }));
+    expect(onShowScopeSessions).toHaveBeenCalled();
+    expect(onShowAllSessions).not.toHaveBeenCalled();
+  });
+
+  it("lists only ungrouped projects' sessions on Other Projects", async () => {
+    await mountScoped("__ungrouped__");
+    await screen.findByRole("button", { name: /Beta work/ });
+    expect(screen.queryByText("Asks first")).toBeNull();
+    expect(screen.queryByText("Alpha by name")).toBeNull();
+    expect(screen.getByRole("button", { name: "Show all 1 session" })).toBeTruthy();
+  });
+
+  it("shows the error, not every session, when the group cannot be read", async () => {
+    // A group file that fails to read is left out of the groups, so the
+    // scope reads as empty. Failing list_groups fails the whole read.
+    mockInvoke({
+      read_settings: { agent_sessions_enabled: true },
+      get_project_summaries: [{ name: "alpha", local_key: "key-alpha", id: "id-alpha", directory: "/tmp/alpha" }],
+      list_groups: () => { throw new Error("disk gone"); },
+      agent_session_transcript: [],
+    });
+    await act(() => loadAgentSessionsEnabled());
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    renderProjects({ onOpenProjectArea: vi.fn(), onShowAllSessions: vi.fn(), onShowScopeSessions: vi.fn(), sessions: SESSIONS, filterGroup: "Core" });
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Could not read the projects of this group/);
+    expect(screen.queryByText("Asks first")).toBeNull();
+    warn.mockRestore();
   });
 });
