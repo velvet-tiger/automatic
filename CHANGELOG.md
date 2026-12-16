@@ -4,6 +4,19 @@ All notable changes to Automatic are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- A new `automatic-subagent-workflow` skill runs large or review-worthy tasks through development, QA and security subagents. It replaces the `automatic-workflow` rule. The first time this version starts, Automatic swaps the rule for the skill in your profiles and projects. If you attach the rule again later, it stays.
+
+### Changed
+
+- The bundled library is now v0.3.0. Its default rules are shorter, so they take up less of an agent's context. The `automatic-process` rule tells agents to use the new skill.
+- The Automatic Defaults profile lists the `automatic-subagent-workflow` skill instead of the `automatic-workflow` rule.
+
+### Fixed
+
+- Updating Automatic now refreshes the bundled library rules, instructions and sub-agents, such as the `automatic-general`, `automatic-code` and `automatic-prose` rules. Before, an update kept the older copies.
+
 ## [1.52.0] - 2026-12-15
 
 ### Added
