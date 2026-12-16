@@ -61,12 +61,20 @@ export default function MapCanvas({ model, layout, view, focus, selected, hovere
   return (
     <svg className="block h-full w-full" role="group" aria-label="Agent map" onClick={() => onSelect(null)}>
       <defs>
-        <pattern id="agent-map-dots" width="22" height="22" patternUnits="userSpaceOnUse">
+        {/* The pattern takes the view's pan and zoom, so the dots move with the map. */}
+        <pattern
+          id="agent-map-dots"
+          width="22"
+          height="22"
+          patternUnits="userSpaceOnUse"
+          patternTransform={`translate(${view.x} ${view.y}) scale(${view.k})`}
+        >
           <circle cx="1" cy="1" r="1" fill="var(--text-muted)" opacity={0.18} />
         </pattern>
       </defs>
+      {/* The dot grid fills the whole viewport, outside the panned group, so it never ends when zoomed out. */}
+      <rect data-layer="grid" width="100%" height="100%" fill="url(#agent-map-dots)" />
       <g data-layer="view" transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
-      <rect width={layout.width} height={layout.height} fill="url(#agent-map-dots)" />
 
       <g data-layer="hulls">
         {layout.hulls.map((h) => (

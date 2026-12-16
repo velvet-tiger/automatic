@@ -28,6 +28,16 @@ function renderMap(sessions: SessionSummary[], orchestrators: OrchestratorSummar
 const node = (container: HTMLElement, id: string) => container.querySelector(`[data-node-id="${id}"]`)!;
 
 describe("AgentMapView", () => {
+  it("tiles the dot grid over the whole viewport, outside the panned group, with the pattern following the view", () => {
+    const { container } = renderMap([sessionFixture("w", "app")]);
+    const grid = container.querySelector('[data-layer="grid"]')!;
+    expect(grid.getAttribute("width")).toBe("100%");
+    expect(grid.getAttribute("height")).toBe("100%");
+    expect(grid.closest('[data-layer="view"]')).toBeNull();
+    const view = container.querySelector('[data-layer="view"]')!.getAttribute("transform");
+    expect(container.querySelector("#agent-map-dots")!.getAttribute("patternTransform")).toBe(view);
+  });
+
   it("says so when nothing is running", () => {
     renderMap([]);
     expect(screen.getByText(/Nothing is running here/)).toBeInTheDocument();
