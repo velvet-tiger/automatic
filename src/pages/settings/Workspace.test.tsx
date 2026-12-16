@@ -8,6 +8,7 @@ import { render, screen, waitFor, fireEvent, act, within } from "@testing-librar
 import SettingsWorkspace from "./Workspace";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../lib/agentSessionsSetting";
 import { loadOrchestratorsEnabled, resetOrchestratorsEnabledForTests } from "../../lib/orchestratorsSetting";
+import { loadAgentMapEnabled, resetAgentMapEnabledForTests } from "../../lib/agentMapSetting";
 import { resetSessionDefaultsForTests } from "../../lib/sessionDefaultsSetting";
 import {
   loadPullRequestRefreshRates,
@@ -30,6 +31,7 @@ describe("SettingsWorkspace", () => {
     resetInvokeMock();
     resetAgentSessionsEnabledForTests();
     resetOrchestratorsEnabledForTests();
+    resetAgentMapEnabledForTests();
     resetSessionDefaultsForTests();
   });
 
@@ -98,6 +100,31 @@ describe("SettingsWorkspace", () => {
 
     fireEvent.click(screen.getByRole("checkbox", { name: /Enable agents/ }));
     expect(await screen.findByRole("checkbox", { name: /Enable orchestrators/ })).toBeTruthy();
+  });
+
+  it("shows Enable agent map only while agents are on, and saves it with every other setting kept", async () => {
+    let stored: Record<string, unknown> = { sync_mode: "copy", nvm_enabled: true, agent_sessions_enabled: false };
+    mockInvoke({
+      read_settings: () => stored,
+      write_settings: (args: InvokeArgs) => {
+        stored = (args as { settings: Record<string, unknown> }).settings;
+        return null;
+      },
+      agent_session_models: [],
+    });
+    await act(() => loadAgentSessionsEnabled());
+    await act(() => loadAgentMapEnabled());
+    render(<SettingsWorkspace />);
+    expect(screen.queryByRole("checkbox", { name: /Enable agent map/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: /Enable agents/ }));
+    const box = (await screen.findByRole("checkbox", { name: /Enable agent map/ })) as HTMLInputElement;
+    await waitFor(() => expect(box.disabled).toBe(false));
+    expect(box.checked).toBe(false);
+    fireEvent.click(box);
+    await waitFor(() => expect(stored.agent_map_enabled).toBe(true));
+    expect(stored).toEqual({ sync_mode: "copy", nvm_enabled: true, agent_sessions_enabled: true, agent_map_enabled: true });
+    await waitFor(() => expect(box.checked).toBe(true));
   });
 
   it("saves Enable orchestrators and keeps every other setting", async () => {

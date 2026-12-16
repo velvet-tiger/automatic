@@ -8,6 +8,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { useEffect, useState, type ReactNode } from "react";
 import { mockInvoke, resetInvokeMock } from "./test/tauriMock";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "./lib/agentSessionsSetting";
+import { loadAgentMapEnabled, resetAgentMapEnabledForTests } from "./lib/agentMapSetting";
 import { resetSessionColumnWidthsForTests } from "./lib/useSessionColumnWidths";
 import { refreshPlugins, resetPluginsForTests } from "./plugins/usePlugin";
 import type { ScopeKeysState } from "./lib/sessionScope";
@@ -56,6 +57,14 @@ vi.mock("./pages/workspace/AllSessions", () => ({
     </div>
   ),
 }));
+vi.mock("./pages/workspace/AllAgentMap", () => ({
+  default: ({ scope, onShowScopeSessions, onOpenScopeSettings }: { scope: string | null; onShowScopeSessions: () => void; onOpenScopeSettings: () => void }) => (
+    <div data-testid="all-map" data-scope={scope ?? ""}>
+      <button onClick={onShowScopeSessions}>map to sessions</button>
+      <button onClick={onOpenScopeSettings}>back from map</button>
+    </div>
+  ),
+}));
 vi.mock("./plugins/github-prs/useInboxPoller", () => ({
   InboxPoller: () => <div data-testid="inbox-poller" />,
 }));
@@ -89,6 +98,7 @@ vi.mock("./pages/workspace/Projects", () => ({
     projectArea?: ProjectArea;
     onOpenProjectArea?: (key: string, area: ProjectArea) => void;
     onShowAllSessions?: () => void;
+    onShowScopeMap?: () => void;
     onShowScopePulls?: () => void;
   }) {
     const [key, setKey] = useState<string | null>(null);
@@ -115,6 +125,7 @@ vi.mock("./pages/workspace/Projects", () => ({
         <button onClick={() => key && props.onOpenProjectArea?.(key, "settings")}>to settings</button>
         <button onClick={() => setKey(null)}>to front page</button>
         <button onClick={() => props.onShowAllSessions?.()}>show all</button>
+        {props.onShowScopeMap && <button onClick={() => props.onShowScopeMap?.()}>show scope map</button>}
       </div>
     );
   },
@@ -146,9 +157,9 @@ vi.mock("./lib/analytics", () => ({
 import App from "./App";
 
 /** Invoke routes for a mounted App: settings, the GitHub plugin, and a group "Core" holding key-a. */
-function appRoutes(agentsEnabled: boolean, pullsEnabled: boolean) {
+function appRoutes(agentsEnabled: boolean, pullsEnabled: boolean, mapEnabled: boolean) {
   return {
-    read_settings: { agent_sessions_enabled: agentsEnabled, wizard_completed: true },
+    read_settings: { agent_sessions_enabled: agentsEnabled, agent_map_enabled: mapEnabled, wizard_completed: true },
     agent_session_list: [],
     list_app_plugins: [{ id: "github_prs", enabled: pullsEnabled }],
     get_project_summaries: [
@@ -160,9 +171,10 @@ function appRoutes(agentsEnabled: boolean, pullsEnabled: boolean) {
   };
 }
 
-async function mountApp(agentsEnabled: boolean, pullsEnabled = false) {
-  mockInvoke(appRoutes(agentsEnabled, pullsEnabled));
+async function mountApp(agentsEnabled: boolean, pullsEnabled = false, mapEnabled = true) {
+  mockInvoke(appRoutes(agentsEnabled, pullsEnabled, mapEnabled));
   await act(() => loadAgentSessionsEnabled());
+  await act(() => loadAgentMapEnabled());
   await act(() => refreshPlugins());
   render(<App />);
   await screen.findByTestId("projects");
@@ -179,6 +191,7 @@ describe("App Workspace navigation", () => {
   beforeEach(() => {
     resetInvokeMock();
     resetAgentSessionsEnabledForTests();
+    resetAgentMapEnabledForTests();
     resetPluginsForTests();
     localStorage.clear();
     resetSessionColumnWidthsForTests();
@@ -271,6 +284,39 @@ describe("App Workspace navigation", () => {
     expect(screen.queryByText("Loading sessions…")).toBeNull();
   });
 
+  it("opens the Agent Map with the session provider on for every project, then Sessions and back to the front page", async () => {
+    await mountApp(true);
+    fireEvent.click(screen.getByRole("button", { name: "show scope map" }));
+    expect(await screen.findByTestId("all-map")).toBeInTheDocument();
+    expect(provider).toEqual({ active: true, project: null });
+    expect(localStorage.getItem("automatic.activeTab")).toBe("all-map");
+
+    fireEvent.click(screen.getByRole("button", { name: "map to sessions" }));
+    expect(await screen.findByTestId("all-sessions")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "back from all sessions" }));
+    await screen.findByTestId("projects");
+    fireEvent.click(screen.getByRole("button", { name: "show scope map" }));
+    fireEvent.click(await screen.findByRole("button", { name: "back from map" }));
+    await screen.findByTestId("projects");
+    expect(provider.active).toBe(false);
+  });
+
+  it("hides the Map button and leaves a saved Agent Map tab when the map setting is off", async () => {
+    localStorage.setItem("automatic.activeTab", "all-map");
+    await mountApp(true, false, false);
+    expect(screen.queryByRole("button", { name: "show scope map" })).toBeNull();
+    expect(screen.queryByTestId("all-map")).toBeNull();
+    await waitFor(() => expect(localStorage.getItem("automatic.activeTab")).toBe("projects"));
+  });
+
+  it("leaves a saved Agent Map tab for the front page when agents are off", async () => {
+    localStorage.setItem("automatic.activeTab", "all-map");
+    await mountApp(false);
+    expect(screen.queryByTestId("all-map")).toBeNull();
+    await waitFor(() => expect(localStorage.getItem("automatic.activeTab")).toBe("projects"));
+  });
+
   it("leaves a saved All sessions tab for the front page when agents are off", async () => {
     localStorage.setItem("automatic.activeTab", "all-sessions");
     await mountApp(false);
@@ -284,7 +330,7 @@ describe("App Workspace navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "show all" }));
     expect(await screen.findByTestId("all-sessions")).toHaveAttribute("data-pulls", "false");
 
-    mockInvoke(appRoutes(true, true));
+    mockInvoke(appRoutes(true, true, true));
     await act(() => refreshPlugins());
     expect(screen.getByTestId("all-sessions")).toHaveAttribute("data-pulls", "true");
     // The background refresh of the inbox runs only while the plugin is on.
@@ -300,7 +346,7 @@ describe("App Workspace navigation", () => {
     await mountApp(true, true);
     expect(localStorage.getItem(INBOX_STORAGE_KEY)).toBe("stored list");
 
-    mockInvoke(appRoutes(true, false));
+    mockInvoke(appRoutes(true, false, true));
     await act(() => refreshPlugins());
     await waitFor(() => expect(localStorage.getItem(INBOX_STORAGE_KEY)).toBeNull());
   });
@@ -348,7 +394,7 @@ describe("App Workspace navigation", () => {
 
   it("shows a loading state for a saved All pull requests tab until plugin state loads, without moving", async () => {
     localStorage.setItem("automatic.activeTab", "all-pulls");
-    mockInvoke(appRoutes(false, true));
+    mockInvoke(appRoutes(false, true, false));
     await act(() => loadAgentSessionsEnabled());
     render(<App />);
     expect(screen.getByText("Loading pull requests…")).toBeInTheDocument();

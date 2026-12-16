@@ -62,11 +62,21 @@ describe("AllSessions", () => {
     const { unmount } = render(<AllSessions scope={null} onOpenScopeSettings={() => {}} onShowScopeProjects={() => {}} onOpenSettings={() => {}} />);
     expect(within(screen.getByRole("group", { name: "Workspace area" })).queryByRole("button", { name: "Pull Requests" })).toBeNull();
     unmount();
-    render(<AllSessions scope={null} onOpenScopeSettings={() => {}} onShowScopeProjects={() => {}} onShowScopePulls={onShowScopePulls} onOpenSettings={() => {}} />);
+    render(<AllSessions scope={null} onOpenScopeSettings={() => {}} onShowScopeProjects={() => {}} onShowScopeMap={() => {}} onShowScopePulls={onShowScopePulls} onOpenSettings={() => {}} />);
     const switcher = screen.getByRole("group", { name: "Workspace area" });
-    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Settings", "Pull Requests"]);
+    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Map", "Settings", "Pull Requests"]);
     fireEvent.click(within(switcher).getByRole("button", { name: "Pull Requests" }));
     expect(onShowScopePulls).toHaveBeenCalled();
+  });
+
+  it("shows Map only while it can open the scope's map, and it opens the map", () => {
+    const onShowScopeMap = vi.fn();
+    const { unmount } = render(<AllSessions scope={null} onOpenScopeSettings={() => {}} onShowScopeProjects={() => {}} onOpenSettings={() => {}} />);
+    expect(within(screen.getByRole("group", { name: "Workspace area" })).queryByRole("button", { name: "Map" })).toBeNull();
+    unmount();
+    render(<AllSessions scope={null} onOpenScopeSettings={() => {}} onShowScopeProjects={() => {}} onShowScopeMap={onShowScopeMap} onOpenSettings={() => {}} />);
+    fireEvent.click(within(screen.getByRole("group", { name: "Workspace area" })).getByRole("button", { name: "Map" }));
+    expect(onShowScopeMap).toHaveBeenCalledTimes(1);
   });
 
   it("names the group and marks the switcher as the group's", () => {
@@ -75,7 +85,7 @@ describe("AllSessions", () => {
     expect(screen.getByRole("heading", { name: "Aura sessions" })).toBeInTheDocument();
   });
 
-  it("shows a group's Projects between Sessions and Settings, and it opens the group's project list", () => {
+  it("shows a group's Projects between Map and Settings, and it opens the group's project list", () => {
     const onShowScopeProjects = vi.fn();
     const onOpenScopeSettings = vi.fn();
     render(
@@ -83,12 +93,13 @@ describe("AllSessions", () => {
         scope="Aura"
         onOpenScopeSettings={onOpenScopeSettings}
         onShowScopeProjects={onShowScopeProjects}
+        onShowScopeMap={() => {}}
         onShowScopePulls={() => {}}
         onOpenSettings={() => {}}
       />,
     );
     const switcher = screen.getByRole("group", { name: "Group area" });
-    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Projects", "Settings", "Pull Requests"]);
+    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Map", "Projects", "Settings", "Pull Requests"]);
     fireEvent.click(within(switcher).getByRole("button", { name: "Projects" }));
     expect(onShowScopeProjects).toHaveBeenCalledTimes(1);
     expect(onOpenScopeSettings).not.toHaveBeenCalled();

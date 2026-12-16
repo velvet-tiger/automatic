@@ -1,0 +1,102 @@
+import { useEffect, useMemo, useState } from "react";
+import { chainOf, layoutMap, needsYouItems, type MapLayout, type MapModel } from "../../../lib/agentMap";
+import DetailPanel from "./DetailPanel";
+import MapCanvas from "./MapCanvas";
+import MapLegend from "./MapLegend";
+import NeedsYouChip from "./NeedsYouChip";
+
+/** Whether node `id` is drawn in `layout`. */
+function isDrawn(layout: MapLayout, id: string): boolean {
+  if (id.startsWith("session:")) return layout.sessions.has(id.slice("session:".length));
+  if (id.startsWith("orch:")) return layout.orchestrators.has(id.slice("orch:".length));
+  if (id.startsWith("cluster:")) return layout.clusters.has(id.slice("cluster:".length));
+  return false;
+}
+
+/**
+ * The Agent Map with its key, its needs-you chip and the details card.
+ * It holds what the user did on the map: which busy projects they
+ * unfolded, the hovered node and the selected one. Hover lights the
+ * hovered node's chain; with nothing hovered the selection's chain stays
+ * lit. A selection whose node left the map is dropped. With no sessions
+ * and no orchestrators it says so instead. `motion` false draws the map
+ * still.
+ */
+export default function AgentMapView({ model, motion, onOpenSession, onOpenOrchestrator }: {
+  model: MapModel;
+  motion: boolean;
+  onOpenSession: (sessionId: string) => void;
+  onOpenOrchestrator: (orchestratorId: string) => void;
+}) {
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const [selected, setSelected] = useState<string | null>(null);
+  const [hovered, setHovered] = useState<string | null>(null);
+  const [needsCursor, setNeedsCursor] = useState(-1);
+
+  const layout = useMemo(() => layoutMap(model, expanded), [model, expanded]);
+  const needs = useMemo(() => needsYouItems(model, layout), [model, layout]);
+
+  const shownSelected = selected !== null && isDrawn(layout, selected) ? selected : null;
+  const shownHovered = hovered !== null && isDrawn(layout, hovered) ? hovered : null;
+  useEffect(() => {
+    if (selected !== null && shownSelected === null) setSelected(null);
+  }, [selected, shownSelected]);
+
+  const focusId = shownHovered ?? shownSelected;
+  const focus = useMemo(() => (focusId === null ? null : chainOf(model, layout, focusId)), [model, layout, focusId]);
+
+  if (model.sessions.length === 0 && model.orchestrators.length === 0) {
+    return (
+      <div className="flex h-full items-center justify-center p-8 text-center text-[13px] text-text-muted">
+        Nothing is running here. Sessions and orchestrators show on the map while they work.
+      </div>
+    );
+  }
+
+  const step = () => {
+    if (needs.length === 0) return;
+    const next = (needsCursor + 1) % needs.length;
+    setNeedsCursor(next);
+    setSelected(needs[next]!);
+  };
+  const expand = (key: string) => {
+    setExpanded((prev) => new Set([...prev, key]));
+    setSelected(null);
+    setHovered(null);
+  };
+  const collapse = (key: string) => {
+    setExpanded((prev) => new Set([...prev].filter((k) => k !== key)));
+    setSelected(null);
+    setHovered(null);
+  };
+
+  return (
+    <div className="relative min-h-full bg-bg-base">
+      <MapCanvas
+        model={model}
+        layout={layout}
+        focus={focus}
+        selected={shownSelected}
+        hovered={shownHovered}
+        motion={motion}
+        onHover={setHovered}
+        onSelect={setSelected}
+        onExpand={expand}
+        onCollapse={collapse}
+      />
+      <MapLegend />
+      <div className="absolute left-1/2 top-3 -translate-x-1/2">
+        <NeedsYouChip count={needs.length} motion={motion} onStep={step} />
+      </div>
+      {shownSelected !== null && (
+        <DetailPanel
+          model={model}
+          selected={shownSelected}
+          onClose={() => setSelected(null)}
+          onOpenSession={onOpenSession}
+          onOpenOrchestrator={onOpenOrchestrator}
+        />
+      )}
+    </div>
+  );
+}

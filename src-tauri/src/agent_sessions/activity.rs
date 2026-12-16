@@ -120,6 +120,14 @@ impl Activity {
         self.background_tasks
     }
 
+    /// The ids of the subagents that are running now, sorted so callers
+    /// get the same order for the same set.
+    pub fn running_subagents(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.subagents.iter().cloned().collect();
+        ids.sort();
+        ids
+    }
+
     /// Take one event the session emitted at `now`. Returns what the user
     /// should hear about, if the event left the session waiting for them.
     pub fn apply(&mut self, event: &SessionEvent, now: &str) -> Option<Attention> {
@@ -350,6 +358,23 @@ mod tests {
         assert_eq!(activity.state(), SessionActivity::NeedsApproval);
         activity.apply(&SessionEvent::Exited { code: Some(0), requested: true }, "t4");
         assert_eq!(activity.state(), SessionActivity::Waiting);
+    }
+
+    #[test]
+    fn running_subagents_are_listed_sorted_and_leave_when_they_stop() {
+        let mut activity = Activity::new("t0");
+        assert!(activity.running_subagents().is_empty());
+        activity.apply(&subagent("b2", SubagentStatus::Running), "t1");
+        activity.apply(&subagent("a1", SubagentStatus::Running), "t2");
+        activity.apply(&subagent("c3", SubagentStatus::Running), "t3");
+        assert_eq!(activity.running_subagents(), vec!["a1", "b2", "c3"]);
+
+        activity.apply(&subagent("b2", SubagentStatus::Completed), "t4");
+        activity.apply(&subagent("c3", SubagentStatus::Failed), "t5");
+        assert_eq!(activity.running_subagents(), vec!["a1"]);
+
+        activity.apply(&SessionEvent::Exited { code: Some(0), requested: false }, "t6");
+        assert!(activity.running_subagents().is_empty(), "an exit ends every subagent");
     }
 
     #[test]

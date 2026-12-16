@@ -657,6 +657,9 @@ export interface SessionSummary {
   /** Open background tasks that are not subagents, such as shell commands.
    * The agent starts a turn by itself when one ends. 0 when not running. */
   backgroundTasks: number;
+  /** The ids of the subagents running now, sorted. Empty when not running.
+   * Missing from builds before the field existed. */
+  runningSubagents?: string[];
   /** The user archived the session. Missing in records saved before archiving existed. */
   archived?: boolean;
   /** The user put the session On hold. Missing in records saved before holds existed. */

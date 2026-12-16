@@ -64,6 +64,9 @@ pub struct SessionSummary {
     /// Open background tasks that are not subagents, such as shell
     /// commands. 0 when it is not running.
     background_tasks: usize,
+    /// The ids of the subagents running now, sorted. Empty when it is not
+    /// running. The Agent Map draws one moon per id.
+    running_subagents: Vec<String>,
     /// For an orchestrator's worker: its stage when it waits for a review
     /// or a merge, or was merged. `None` otherwise, and whenever the
     /// orchestrator service is not running.
@@ -77,6 +80,7 @@ impl SessionSummary {
             running: activity.is_some(),
             activity: activity.as_ref().map(|a| a.state),
             background_tasks: activity.as_ref().map_or(0, |a| a.background_tasks),
+            running_subagents: activity.as_ref().map_or_else(Vec::new, |a| a.running_subagents.clone()),
             activity_since: activity.map(|a| a.since),
             record,
             work_stage: None,
@@ -1907,6 +1911,21 @@ mod tests {
         assert_eq!(json.len(), 2, "the run shows in its orchestrator's view only");
         assert_eq!((json[0]["id"].as_str(), json[0]["workStage"].as_str()), (Some("worker"), Some("mergeQueue")));
         assert_eq!((json[1]["id"].as_str(), &json[1]["workStage"]), (Some("mine"), &serde_json::Value::Null));
+    }
+
+    #[test]
+    fn the_list_carries_the_running_subagents_of_running_sessions_only() {
+        let record = |id: &str| SessionRecord::new(id, AgentKind::Claude, "proj", "/work/proj", &ModelChoice::default(), PermissionMode::Ask, "t0");
+        let live = registry::LiveActivity {
+            state: SessionActivity::Working,
+            since: "t1".into(),
+            background_tasks: 0,
+            running_subagents: vec!["a1".into(), "b2".into()],
+        };
+        let listed = summaries(vec![record("live"), record("ended")], HashMap::from([("live".to_string(), live)]), &HashMap::new());
+        let json: Vec<serde_json::Value> = listed.iter().map(|s| serde_json::to_value(s).unwrap()).collect();
+        assert_eq!(json[0]["runningSubagents"], serde_json::json!(["a1", "b2"]));
+        assert_eq!(json[1]["runningSubagents"], serde_json::json!([]), "a session that is not running has none");
     }
 
     #[test]

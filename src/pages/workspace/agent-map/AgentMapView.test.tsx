@@ -1,0 +1,146 @@
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { buildMapModel, CLUSTER_AT, DENSE_AT, type MapProject } from "../../../lib/agentMap";
+import type { SessionSummary } from "../../../lib/agentSessions";
+import type { OrchestratorSummary } from "../../../lib/orchestrators";
+import { runningSubagentsOf, NO_LIVE_SUBAGENTS } from "../../../lib/useRunningSubagents";
+import { NOW, orchestratorFixture, sessionFixture } from "../../../test/agentMapFixtures";
+import AgentMapView from "./AgentMapView";
+
+const PROJECTS: MapProject[] = [
+  { key: "app", name: "automatic-app", group: "Automatic" },
+  { key: "cli", name: "automatic-cli", group: "Automatic" },
+];
+
+function model(sessions: SessionSummary[], orchestrators: OrchestratorSummary[] = []) {
+  return buildMapModel({ sessions, orchestrators, projects: PROJECTS, groups: ["Automatic"], runningSubagents: runningSubagentsOf(sessions, NO_LIVE_SUBAGENTS), now: NOW });
+}
+
+function renderMap(sessions: SessionSummary[], orchestrators: OrchestratorSummary[] = [], motion = true) {
+  const onOpenSession = vi.fn();
+  const onOpenOrchestrator = vi.fn();
+  const view = render(
+    <AgentMapView model={model(sessions, orchestrators)} motion={motion} onOpenSession={onOpenSession} onOpenOrchestrator={onOpenOrchestrator} />,
+  );
+  return { ...view, onOpenSession, onOpenOrchestrator };
+}
+
+const node = (container: HTMLElement, id: string) => container.querySelector(`[data-node-id="${id}"]`)!;
+
+describe("AgentMapView", () => {
+  it("says so when nothing is running", () => {
+    renderMap([]);
+    expect(screen.getByText(/Nothing is running here/)).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Agent map" })).toBeNull();
+  });
+
+  it("opens a session's details on click, and Open session opens it", () => {
+    const orch = orchestratorFixture("o", ["app"], { name: "Dispatcher" });
+    const { onOpenSession } = renderMap(
+      [sessionFixture("w", "app", { title: "Chat box keeps the last draft", externalRef: "VEL-702", orchestratorId: "o", workStage: "review" })],
+      [orch],
+    );
+    fireEvent.click(screen.getByRole("button", { name: /VEL-702 Chat box keeps the last draft/ }));
+    const panel = screen.getByRole("region", { name: "Session details" });
+    expect(within(panel).getByRole("heading", { name: "VEL-702 Chat box keeps the last draft" })).toBeInTheDocument();
+    expect(panel).toHaveTextContent("automatic-app");
+    expect(panel).toHaveTextContent("started by Dispatcher");
+    expect(within(panel).getByText("Review")).toHaveAttribute("aria-current", "step");
+    fireEvent.click(within(panel).getByRole("button", { name: "Open session" }));
+    expect(onOpenSession).toHaveBeenCalledWith("w");
+
+    fireEvent.click(within(panel).getByRole("button", { name: "Close details" }));
+    expect(screen.queryByRole("region", { name: "Session details" })).toBeNull();
+  });
+
+  it("opens an orchestrator's details with its workers and items, and Open orchestrator opens it", () => {
+    const orch = orchestratorFixture("o", ["app"], {
+      name: "Dispatcher",
+      scopeName: "Group: Automatic",
+      needsYou: 1,
+      approvals: [{ key: "k", summary: "Merge VEL-690 into main?", detail: null, sessionId: null, since: "", updatedAt: "" }],
+    });
+    const { onOpenOrchestrator } = renderMap([sessionFixture("w", "app", { orchestratorId: "o", title: "Pin ports" })], [orch]);
+    fireEvent.click(screen.getByRole("button", { name: /^Orchestrator Dispatcher/ }));
+    const panel = screen.getByRole("region", { name: "Orchestrator details" });
+    expect(panel).toHaveTextContent("Group: Automatic");
+    expect(panel).toHaveTextContent("Workers · 1");
+    expect(panel).toHaveTextContent("Pin ports");
+    expect(panel).toHaveTextContent("Merge VEL-690 into main?");
+    fireEvent.click(within(panel).getByRole("button", { name: "Open orchestrator" }));
+    expect(onOpenOrchestrator).toHaveBeenCalledWith("o");
+  });
+
+  it("dims everything outside the hovered session's chain", () => {
+    const { container } = renderMap(
+      [sessionFixture("a", "app", { orchestratorId: "o" }, 1), sessionFixture("b", "cli", {}, 2)],
+      [orchestratorFixture("o", ["app"])],
+    );
+    fireEvent.mouseEnter(node(container, "session:a"));
+    expect(node(container, "session:a")).toHaveAttribute("opacity", "1");
+    expect(node(container, "orch:o")).toHaveAttribute("opacity", "1");
+    expect(node(container, "session:b")).toHaveAttribute("opacity", "0.1");
+    fireEvent.mouseLeave(node(container, "session:a"));
+    expect(node(container, "session:b")).toHaveAttribute("opacity", "1");
+  });
+
+  it("steps through what waits on the user from the chip", () => {
+    renderMap([
+      sessionFixture("a", "app", { activity: "question", title: "First" }, 1),
+      sessionFixture("b", "app", { activity: "needsApproval", title: "Second" }, 2),
+      sessionFixture("c", "app", { title: "Calm" }, 3),
+    ]);
+    const chip = screen.getByRole("button", { name: "2 waiting on you" });
+    fireEvent.click(chip);
+    expect(screen.getByRole("region", { name: "Session details" })).toHaveTextContent("First");
+    fireEvent.click(chip);
+    expect(screen.getByRole("region", { name: "Session details" })).toHaveTextContent("Second");
+    fireEvent.click(chip);
+    expect(screen.getByRole("region", { name: "Session details" })).toHaveTextContent("First");
+  });
+
+  it("folds a busy project into a cluster that expands on click and collapses again", () => {
+    const sessions = [
+      ...Array.from({ length: CLUSTER_AT }, (_, i) => sessionFixture(`s${i}`, "app", {}, i)),
+      sessionFixture("asks", "app", { activity: "question" }, 30),
+    ];
+    const { container } = renderMap(sessions);
+    expect(node(container, "session:s0")).toBeNull();
+    expect(node(container, "session:asks")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^8 sessions in automatic-app/ }));
+    expect(node(container, "session:s0")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Collapse automatic-app" }));
+    expect(node(container, "session:s0")).toBeNull();
+  });
+
+  it("shows only the ref on a dense map until a node is hovered", () => {
+    const sessions = Array.from({ length: DENSE_AT + 1 }, (_, i) =>
+      sessionFixture(`s${i}`, i % 2 === 0 ? "app" : "cli", { externalRef: `VEL-${i}`, title: `Task number ${i}` }, i),
+    );
+    const { container } = renderMap(sessions);
+    const target = node(container, "session:s0");
+    expect(target).toHaveTextContent(/^C?VEL-0$/);
+    fireEvent.mouseEnter(target);
+    expect(node(container, "session:s0")).toHaveTextContent("Task number 0");
+  });
+
+  it("draws no animation when motion is reduced", () => {
+    const sessions = [sessionFixture("a", "app", { orchestratorId: "o", runningSubagents: ["x"] }), sessionFixture("q", "app", { activity: "question" })];
+    const orchs = [orchestratorFixture("o", ["app"], { run: sessionFixture("run", "app") }), orchestratorFixture("p", ["app"])];
+    const moving = renderMap(sessions, orchs, true);
+    expect(moving.container.querySelectorAll("animate, animateTransform").length).toBeGreaterThan(0);
+    moving.unmount();
+    const still = renderMap(sessions, orchs, false);
+    expect(still.container.querySelectorAll("animate, animateTransform")).toHaveLength(0);
+  });
+
+  it("drops a selection whose node left the map", () => {
+    const onOpen = vi.fn();
+    const sessions = [sessionFixture("a", "app", { title: "Leaves" }), sessionFixture("b", "app")];
+    const { rerender } = render(<AgentMapView model={model(sessions)} motion onOpenSession={onOpen} onOpenOrchestrator={onOpen} />);
+    fireEvent.click(screen.getByRole("button", { name: /Leaves/ }));
+    expect(screen.getByRole("region", { name: "Session details" })).toBeInTheDocument();
+    rerender(<AgentMapView model={model([sessions[1]!])} motion onOpenSession={onOpen} onOpenOrchestrator={onOpen} />);
+    expect(screen.queryByRole("region", { name: "Session details" })).toBeNull();
+  });
+});

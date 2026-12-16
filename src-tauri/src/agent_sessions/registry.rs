@@ -86,6 +86,8 @@ pub struct LiveActivity {
     pub since: String,
     /// Open background tasks that are not subagents, such as shells.
     pub background_tasks: usize,
+    /// The ids of the subagents running now, sorted.
+    pub running_subagents: Vec<String>,
 }
 
 fn now() -> String {
@@ -265,6 +267,7 @@ impl SessionRegistry {
                     state: handle.activity.state(),
                     since: handle.activity.since().to_string(),
                     background_tasks: handle.activity.background_tasks(),
+                    running_subagents: handle.activity.running_subagents(),
                 };
                 (id.clone(), activity)
             })

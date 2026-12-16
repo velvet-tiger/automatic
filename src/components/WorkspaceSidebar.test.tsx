@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { mockInvoke, resetInvokeMock } from "../test/tauriMock";
 import type { SessionSummary } from "../lib/agentSessions";
-import { ALL_PULLS_TAB, ALL_SESSIONS_TAB } from "../lib/sections";
+import { ALL_MAP_TAB, ALL_PULLS_TAB, ALL_SESSIONS_TAB } from "../lib/sections";
 import WorkspaceSidebar from "./WorkspaceSidebar";
 
 const running = (id: string, project: string, activity: SessionSummary["activity"]): SessionSummary => ({
@@ -169,6 +169,15 @@ describe("WorkspaceSidebar scopes in the Sessions view", () => {
     renderOn(ALL_PULLS_TAB, "Core");
     const core = (await screen.findByText("Core")).closest("button")!;
     expect(core.className).toContain("bg-bg-sidebar text-text-base");
+  });
+
+  it("keeps the Map when another scope is picked there, and highlights the scope it shows", async () => {
+    const { onTabClick, onFilterByGroup } = renderOn(ALL_MAP_TAB, "Core");
+    const core = (await screen.findByText("Core")).closest("button")!;
+    expect(core.className).toContain("bg-bg-sidebar text-text-base");
+    fireEvent.click(await screen.findByText("View All"));
+    expect(onFilterByGroup).toHaveBeenLastCalledWith(null);
+    expect(onTabClick).toHaveBeenLastCalledWith(ALL_MAP_TAB);
   });
 
   it("highlights the scope the Sessions view shows", async () => {
