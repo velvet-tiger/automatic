@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
+import { usePanZoom } from "../../../lib/usePanZoom";
 import { chainOf, layoutMap, needsYouItems, type MapLayout, type MapModel } from "../../../lib/agentMap";
 import DetailPanel from "./DetailPanel";
 import MapCanvas from "./MapCanvas";
-import MapLegend from "./MapLegend";
+import MapToolbar from "./MapToolbar";
 import NeedsYouChip from "./NeedsYouChip";
 
 /** Whether node `id` is drawn in `layout`. */
@@ -19,7 +20,9 @@ function isDrawn(layout: MapLayout, id: string): boolean {
  * unfolded, the hovered node and the selected one. Hover lights the
  * hovered node's chain; with nothing hovered the selection's chain stays
  * lit. A selection whose node left the map is dropped. With no sessions
- * and no orchestrators it says so instead. `motion` false draws the map
+ * and no orchestrators it says so instead. The map draws 1:1 in a
+ * viewport the user pans and zooms (usePanZoom), with the zoom controls and
+ * the legend in a toolbar at the bottom right. `motion` false draws the map
  * still.
  */
 export default function AgentMapView({ model, motion, onOpenSession, onOpenOrchestrator }: {
@@ -44,14 +47,9 @@ export default function AgentMapView({ model, motion, onOpenSession, onOpenOrche
 
   const focusId = shownHovered ?? shownSelected;
   const focus = useMemo(() => (focusId === null ? null : chainOf(model, layout, focusId)), [model, layout, focusId]);
-
-  if (model.sessions.length === 0 && model.orchestrators.length === 0) {
-    return (
-      <div className="flex h-full items-center justify-center p-8 text-center text-[13px] text-text-muted">
-        Nothing is running here. Sessions and orchestrators show on the map while they work.
-      </div>
-    );
-  }
+  const content = useMemo(() => ({ w: layout.width, h: layout.height }), [layout.width, layout.height]);
+  const panZoom = usePanZoom(content);
+  const empty = model.sessions.length === 0 && model.orchestrators.length === 0;
 
   const step = () => {
     if (needs.length === 0) return;
@@ -71,31 +69,54 @@ export default function AgentMapView({ model, motion, onOpenSession, onOpenOrche
   };
 
   return (
-    <div className="relative min-h-full bg-bg-base">
-      <MapCanvas
-        model={model}
-        layout={layout}
-        focus={focus}
-        selected={shownSelected}
-        hovered={shownHovered}
-        motion={motion}
-        onHover={setHovered}
-        onSelect={setSelected}
-        onExpand={expand}
-        onCollapse={collapse}
-      />
-      <MapLegend />
-      <div className="absolute left-1/2 top-3 -translate-x-1/2">
-        <NeedsYouChip count={needs.length} motion={motion} onStep={step} />
+    <div className="relative h-full overflow-hidden bg-bg-base">
+      {/* The viewport stays mounted while empty, so its wheel listener is in place when the map fills. */}
+      <div
+        ref={panZoom.ref}
+        role="region"
+        tabIndex={empty ? -1 : 0}
+        aria-label="Agent map view. Drag or scroll to move, pinch or Cmd and scroll to zoom, plus and minus keys to zoom, 0 to reset"
+        className="h-full w-full cursor-grab touch-none select-none outline-none active:cursor-grabbing focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand/50"
+        {...panZoom.handlers}
+      >
+        {!empty && (
+          <MapCanvas
+            model={model}
+            layout={layout}
+            view={panZoom.view}
+            focus={focus}
+            selected={shownSelected}
+            hovered={shownHovered}
+            motion={motion}
+            onHover={setHovered}
+            onSelect={setSelected}
+            onExpand={expand}
+            onCollapse={collapse}
+          />
+        )}
       </div>
-      {shownSelected !== null && (
-        <DetailPanel
-          model={model}
-          selected={shownSelected}
-          onClose={() => setSelected(null)}
-          onOpenSession={onOpenSession}
-          onOpenOrchestrator={onOpenOrchestrator}
-        />
+      {empty ? (
+        <div className="absolute inset-0 flex items-center justify-center p-8 text-center text-[13px] text-text-muted">
+          Nothing is running here. Sessions and orchestrators show on the map while they work.
+        </div>
+      ) : (
+        <>
+          <div className="absolute left-1/2 top-3 -translate-x-1/2">
+            <NeedsYouChip count={needs.length} motion={motion} onStep={step} />
+          </div>
+          <div className="absolute bottom-3 right-3">
+            <MapToolbar zoom={panZoom.view.k} onZoomIn={panZoom.zoomIn} onZoomOut={panZoom.zoomOut} onReset={panZoom.reset} onFit={panZoom.fit} />
+          </div>
+          {shownSelected !== null && (
+            <DetailPanel
+              model={model}
+              selected={shownSelected}
+              onClose={() => setSelected(null)}
+              onOpenSession={onOpenSession}
+              onOpenOrchestrator={onOpenOrchestrator}
+            />
+          )}
+        </>
       )}
     </div>
   );

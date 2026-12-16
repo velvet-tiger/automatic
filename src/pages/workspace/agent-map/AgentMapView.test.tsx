@@ -143,4 +143,19 @@ describe("AgentMapView", () => {
     rerender(<AgentMapView model={model([sessions[1]!])} motion onOpenSession={onOpen} onOpenOrchestrator={onOpen} />);
     expect(screen.queryByRole("region", { name: "Session details" })).toBeNull();
   });
+
+  it("draws scope lines dotted with a connector dot, and worker trunks solid, without quiet chips or a floating legend", () => {
+    const { container } = renderMap([sessionFixture("w", "app", { orchestratorId: "o" })], [orchestratorFixture("o", ["app", "cli"])]);
+    const beam = container.querySelector('[data-route="beam"]')!;
+    const trunk = container.querySelector('[data-route="trunk"]')!;
+    expect(beam.getAttribute("stroke-dasharray")).not.toBeNull();
+    expect(Number(beam.getAttribute("stroke-width"))).toBeLessThan(1.5);
+    expect(trunk.getAttribute("stroke-dasharray")).toBeNull();
+    expect(trunk.getAttribute("d")).toBe(beam.getAttribute("d"));
+    expect(container.querySelectorAll('[data-connector="app"]')).toHaveLength(1);
+    expect(container.querySelector('[data-layer="quiet"]')).toBeNull();
+    expect(screen.queryByRole("complementary", { name: "Map key" })).toBeNull();
+    expect(screen.getByRole("toolbar", { name: "Map view" })).toBeInTheDocument();
+  });
 });
+

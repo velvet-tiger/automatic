@@ -40,8 +40,14 @@ export const VIEW_W = 1200;
 const X0 = 195;
 const X1 = 1050;
 const TOP = 60;
-const ORCH_LEFT = 100;
-const ORCH_RIGHT = 1115;
+const ORCH_LEFT = 90;
+const ORCH_RIGHT = 1125;
+/** Where the first orchestrator's channel runs on each side, and how far apart the channels are. */
+const CHANNEL_LEFT = 135;
+const CHANNEL_RIGHT = 1090;
+const CHANNEL_STEP = 6;
+/** The radius of a route's rounded corners. */
+const CORNER_R = 6;
 /** The least vertical distance between two orchestrators on one side. */
 export const ORCH_GAP = 125;
 /** The height of a region's header: its name and counts. */
@@ -176,8 +182,6 @@ export interface MapModel {
   projects: ReadonlyMap<string, MapProject>;
   /** Group names in the order their blocks are drawn. */
   groupOrder: string[];
-  /** The keys of the projects in view with no session on the map, in name order. */
-  quiet: string[];
   /** Archived sessions per project key. */
   archived: ReadonlyMap<string, number>;
 }
@@ -399,13 +403,7 @@ export function buildMapModel(input: MapInput): MapModel {
   for (const p of input.projects) projects.set(p.key, p);
   for (const s of sessions) if (!projects.has(s.project)) projects.set(s.project, { key: s.project, name: s.project, group: null });
 
-  const busy = new Set(sessions.map((s) => s.project));
-  const quiet = input.projects
-    .filter((p) => !busy.has(p.key))
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .map((p) => p.key);
-
-  return { sessions, orchestrators, projects, groupOrder: [...input.groups], quiet, archived };
+  return { sessions, orchestrators, projects, groupOrder: [...input.groups], archived };
 }
 
 // ── Layout ───────────────────────────────────────────────────────────────────
@@ -464,27 +462,25 @@ export interface MapHull {
   h: number;
 }
 
-/** A project with nothing on the map, as a small chip under the regions. */
-export interface QuietChip {
-  key: string;
-  name: string;
-  colour: string;
-  x: number;
-  y: number;
-  w: number;
-}
-
 /**
- * A path the map draws between nodes. `beam`: an orchestrator's scope.
- * `trunk`: the bundle from an orchestrator to a project. `link`: from the
- * trunk's entry to one node. `tie`: a reviewer to its author. `keys`: the
- * node ids that must all be lit for the path to be lit.
+ * A path the map draws between nodes. `beam`: an orchestrator's scope,
+ * thin and dotted, ending in a connector dot on the region's edge.
+ * `trunk`: the bundle from an orchestrator to a project, on the same
+ * route. Both run orthogonally like circuit traces (see `orchestratorRoute`).
+ * `link`: from the trunk's entry to one node. `tie`: a reviewer to its
+ * author. `keys`: the node ids that must all be lit for the path to be lit.
  */
 export interface MapRoute {
   id: string;
   kind: "beam" | "trunk" | "link" | "tie";
   d: string;
   keys: string[];
+  /** For a beam or trunk: the corners of its route, start to end. Empty for links and ties. */
+  points: Point[];
+  /** For a beam or trunk: the key of the project it ends in. Null for links and ties. */
+  target: string | null;
+  /** For a beam: where its connector dot sits on the region's edge. Null otherwise. */
+  dot: Point | null;
   /** A trunk's stroke width: wider for more workers. */
   width: number;
   /** A link with working sessions, drawn with moving dashes on a calm map. */
@@ -508,9 +504,6 @@ export interface MapLayout {
   /** Orchestrator nodes by orchestrator id. */
   orchestrators: Map<string, Point>;
   routes: MapRoute[];
-  quiet: QuietChip[];
-  /** Where the quiet chips' "Quiet" label sits, or null with none. */
-  quietLabel: Point | null;
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -559,15 +552,6 @@ export function hexPoints(r: number): string {
   }).join(" ");
 }
 
-/** A gentle curve from `a` to `b`, as an SVG path. */
-export function curve(a: Point, b: Point, bend = 0.05): string {
-  const mx = (a.x + b.x) / 2;
-  const my = (a.y + b.y) / 2;
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  return `M${a.x} ${a.y} Q${(mx - dy * bend).toFixed(1)} ${(my + dx * bend).toFixed(1)} ${b.x} ${b.y}`;
-}
-
 /** Where a link from an orchestrator enters a region, and which way it then runs. */
 export interface Entry extends Point {
   /** 1: the link runs right from the region's left edge. -1: left from its right edge. */
@@ -609,6 +593,8 @@ interface Block {
   label: string;
   colour: string;
   regions: (MapRegion & { ox: number; oy: number })[];
+  /** The top of the shelf the block sits on. */
+  shelfY: number;
   w: number;
   h: number;
   x: number;
@@ -686,7 +672,7 @@ function packBlocks(regions: (MapRegion & { ox: number; oy: number })[], groupOr
       rowH = Math.max(rowH, r.h);
       w = Math.max(w, x - 16);
     }
-    blocks.push({ label: g ?? UNGROUPED_LABEL, colour: rs[0]!.colour, regions: rs, w: w + 2 * PAD, h: y + rowH + 2 * PAD, x: 0, y: 0 });
+    blocks.push({ label: g ?? UNGROUPED_LABEL, colour: rs[0]!.colour, regions: rs, shelfY: 0, w: w + 2 * PAD, h: y + rowH + 2 * PAD, x: 0, y: 0 });
   }
   const shelves: { items: Block[]; w: number; h: number }[] = [];
   for (const b of blocks) {
@@ -703,6 +689,7 @@ function packBlocks(regions: (MapRegion & { ox: number; oy: number })[], groupOr
     for (const b of shelf.items) {
       b.x = x;
       b.y = y;
+      b.shelfY = y;
       for (const r of b.regions) {
         r.x = x + PAD + r.ox;
         r.y = y + PAD + r.oy;
@@ -736,41 +723,200 @@ function placeNodes(regions: readonly MapRegion[], dense: boolean): { sessions: 
   return { sessions, clusters };
 }
 
+/** Which edge an orchestrator sits on. */
+export type MapSide = "left" | "right";
+
+/** The horizontal centre of the content, between the two orchestrator columns. */
+const CONTENT_CENTRE_X = (X0 + X1) / 2;
+
 /**
- * Put the orchestrators on the left and right edges. They are ranked by
- * the centre of their scope's regions: the left half goes left. On each
- * side they sit level with their scope, at least ORCH_GAP apart, moved up
- * together when they would run past the content, as far as the top margin.
+ * The side each orchestrator sits on: the side nearer the centre of its
+ * scope's regions on the map, left when the centre is exactly in the middle. Orchestrators with no region on the map go,
+ * one at a time in model order, to the side with fewer orchestrators so
+ * far, left on a tie.
  */
-function placeOrchestrators(model: MapModel, regions: readonly MapRegion[], bottom: number): Map<string, Point> {
-  const out = new Map<string, Point>();
-  const centre = { x: (X0 + X1) / 2, y: (TOP + bottom) / 2 };
-  const centroid = (o: MapOrchestrator): Point => {
+export function chooseSides(orchestrators: readonly MapOrchestrator[], regions: readonly MapRegion[]): Map<string, MapSide> {
+  const out = new Map<string, MapSide>();
+  const homeless: MapOrchestrator[] = [];
+  for (const o of orchestrators) {
     const rs = regions.filter((r) => o.projects.includes(r.key));
-    return rs.length > 0 ? { x: avg(rs.map((r) => r.x + r.w / 2)), y: avg(rs.map((r) => r.y + r.h / 2)) } : centre;
-  };
-  const ranked = model.orchestrators.map((o) => ({ o, c: centroid(o) })).sort((a, b) => a.c.x - b.c.x);
-  const half = Math.ceil(ranked.length / 2);
-  [ranked.slice(0, half), ranked.slice(half)].forEach((side, i) => {
-    if (side.length === 0) return;
-    side.sort((a, b) => a.c.y - b.c.y);
-    const x = i === 0 ? ORCH_LEFT : ORCH_RIGHT;
-    let prev = -Infinity;
-    const ys = side.map((e) => (prev = Math.max(e.c.y - 30, prev + ORCH_GAP)));
-    // Move the side up when it runs past the content, but never above the
-    // top margin: the gap matters more than the content's height, which grows to fit.
-    const overflow = clamp(ys[ys.length - 1]! - (bottom - 40), 0, Math.max(0, ys[0]! - (TOP + 40)));
-    side.forEach((e, j) => out.set(e.o.id, { x, y: ys[j]! - overflow }));
-  });
+    if (rs.length === 0) homeless.push(o);
+    else out.set(o.id, avg(rs.map((r) => r.x + r.w / 2)) <= CONTENT_CENTRE_X ? "left" : "right");
+  }
+  for (const o of homeless) {
+    const left = [...out.values()].filter((v) => v === "left").length;
+    out.set(o.id, left <= out.size - left ? "left" : "right");
+  }
   return out;
 }
 
 /**
+ * Put the orchestrators on the side `chooseSides` picks. On each side
+ * they sit level with the middle of their scope, at least ORCH_GAP apart,
+ * moved up together when they would run past the content, as far as the
+ * top margin.
+ */
+function placeOrchestrators(model: MapModel, regions: readonly MapRegion[], bottom: number, sides: ReadonlyMap<string, MapSide>): Map<string, Point> {
+  const out = new Map<string, Point>();
+  const centreY = (TOP + bottom) / 2;
+  const middleY = (o: MapOrchestrator): number => {
+    const rs = regions.filter((r) => o.projects.includes(r.key));
+    return rs.length > 0 ? avg(rs.map((r) => r.y + r.h / 2)) : centreY;
+  };
+  for (const side of ["left", "right"] as const) {
+    const list = model.orchestrators
+      .filter((o) => sides.get(o.id) === side)
+      .map((o) => ({ o, y: middleY(o) }))
+      .sort((a, b) => a.y - b.y);
+    if (list.length === 0) continue;
+    const x = side === "left" ? ORCH_LEFT : ORCH_RIGHT;
+    let prev = -Infinity;
+    const ys = list.map((e) => (prev = Math.max(e.y - 30, prev + ORCH_GAP)));
+    // Move the side up when it runs past the content, but never above the
+    // top margin: the gap matters more than the content's height, which grows to fit.
+    const overflow = clamp(ys[ys.length - 1]! - (bottom - 40), 0, Math.max(0, ys[0]! - (TOP + 40)));
+    list.forEach((e, j) => out.set(e.o.id, { x, y: ys[j]! - overflow }));
+  }
+  return out;
+}
+
+/** An axis-aligned rectangle. */
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * Whether the straight segment from `a` to `b` touches `rect`, edges
+ * included. Works for any segment; the map's routes only use horizontal
+ * and vertical ones.
+ */
+export function segmentHitsRect(a: Point, b: Point, rect: Rect): boolean {
+  const minX = Math.min(a.x, b.x);
+  const maxX = Math.max(a.x, b.x);
+  const minY = Math.min(a.y, b.y);
+  const maxY = Math.max(a.y, b.y);
+  if (maxX < rect.x || minX > rect.x + rect.w || maxY < rect.y || minY > rect.y + rect.h) return false;
+  if (a.x === b.x || a.y === b.y) return true;
+  // A slanted segment: clip it to the rectangle's x range and test the y range there.
+  const t0 = (Math.max(minX, rect.x) - a.x) / (b.x - a.x);
+  const t1 = (Math.min(maxX, rect.x + rect.w) - a.x) / (b.x - a.x);
+  const y0 = a.y + (b.y - a.y) * t0;
+  const y1 = a.y + (b.y - a.y) * t1;
+  return Math.max(y0, y1) >= rect.y && Math.min(y0, y1) <= rect.y + rect.h;
+}
+
+/** Whether any segment of the polyline `points` touches any of `rects`. */
+export function polylineHits(points: readonly Point[], rects: readonly Rect[]): boolean {
+  for (let i = 1; i < points.length; i++) {
+    for (const r of rects) if (segmentHitsRect(points[i - 1]!, points[i]!, r)) return true;
+  }
+  return false;
+}
+
+/**
+ * An SVG path through `points` with straight runs and rounded corners of
+ * up to `radius`. A corner on a short run gets a smaller radius, so runs
+ * never overlap.
+ */
+export function roundedPath(points: readonly Point[], radius = CORNER_R): string {
+  if (points.length === 0) return "";
+  const fmt = (n: number) => String(Math.round(n * 100) / 100);
+  let d = `M${fmt(points[0]!.x)} ${fmt(points[0]!.y)}`;
+  for (let i = 1; i < points.length - 1; i++) {
+    const prev = points[i - 1]!;
+    const at = points[i]!;
+    const next = points[i + 1]!;
+    const inLen = Math.hypot(at.x - prev.x, at.y - prev.y);
+    const outLen = Math.hypot(next.x - at.x, next.y - at.y);
+    const r = Math.min(radius, inLen / 2, outLen / 2);
+    if (r <= 0) continue;
+    const before = { x: at.x - ((at.x - prev.x) / inLen) * r, y: at.y - ((at.y - prev.y) / inLen) * r };
+    const after = { x: at.x + ((next.x - at.x) / outLen) * r, y: at.y + ((next.y - at.y) / outLen) * r };
+    d += ` L${fmt(before.x)} ${fmt(before.y)} Q${fmt(at.x)} ${fmt(at.y)} ${fmt(after.x)} ${fmt(after.y)}`;
+  }
+  const last = points[points.length - 1]!;
+  return `${d} L${fmt(last.x)} ${fmt(last.y)}`;
+}
+
+/** Drop corners that do not turn, so a straight run is one segment. */
+function simplify(points: readonly Point[]): Point[] {
+  const out: Point[] = [];
+  for (const p of points) {
+    const prev = out[out.length - 1];
+    if (prev && prev.x === p.x && prev.y === p.y) continue;
+    const before = out[out.length - 2];
+    if (before && prev && ((before.x === prev.x && prev.x === p.x) || (before.y === prev.y && prev.y === p.y))) out.pop();
+    out.push(p);
+  }
+  return out;
+}
+
+/** What `orchestratorRoute` needs to know about one orchestrator. */
+export interface RouteStart {
+  at: Point;
+  side: MapSide;
+  /** The x of its own vertical channel between its column and the content. */
+  channelX: number;
+  /** Its offset in the shelf gutters, 0 upwards. */
+  gutterLane: number;
+}
+
+/** The space the map routes around: every region and group hull, with the hull of each region. */
+export interface RouteObstacles {
+  regions: readonly MapRegion[];
+  hulls: readonly (MapHull & { shelfY: number })[];
+  hullOf: ReadonlyMap<string, MapHull & { shelfY: number }>;
+}
+
+/**
+ * The orthogonal route from an orchestrator to entry point `e` of
+ * `region`. It leaves the orchestrator sideways into its channel, runs
+ * along the channel, then goes in. It runs straight in along the header
+ * line when nothing lies between the channel and the region on that line.
+ * Otherwise it takes the gutter above the region's shelf, drops down the
+ * inside edge of the region's group hull, and, when another region of the
+ * group is in the way, follows the gap above the region's row and the gap
+ * beside the region. The route never touches a region or hull other than
+ * its target and the target's hull.
+ */
+export function orchestratorRoute(start: RouteStart, region: MapRegion, e: Entry, obstacles: RouteObstacles): Point[] {
+  const hull = obstacles.hullOf.get(region.key);
+  const others: Rect[] = [...obstacles.regions.filter((r) => r.key !== region.key), ...obstacles.hulls.filter((h) => h !== hull)];
+  const left = start.side === "left";
+  const dir = left ? 1 : -1;
+  const out = { x: start.at.x + dir * ORCH_R, y: start.at.y };
+  const head = [start.at, out, { x: start.channelX, y: start.at.y }];
+  const direct = simplify([...head, { x: start.channelX, y: e.y }, { x: e.x, y: e.y }]);
+  if (!polylineHits(direct, others) || !hull) return direct;
+
+  const gutterY = Math.max(6, hull.shelfY - 20 - start.gutterLane * 4);
+  const edgeX = left ? hull.x + 4 + Math.min(start.gutterLane, 2) * 2 : hull.x + hull.w - 4 - Math.min(start.gutterLane, 2) * 2;
+  const viaEdge = simplify([...head, { x: start.channelX, y: gutterY }, { x: edgeX, y: gutterY }, { x: edgeX, y: e.y }, { x: e.x, y: e.y }]);
+  if (!polylineHits(viaEdge, others)) return viaEdge;
+
+  const rowGapY = region.y - 8;
+  const besideX = left ? region.x - 8 : region.x + region.w + 8;
+  return simplify([
+    ...head,
+    { x: start.channelX, y: gutterY },
+    { x: edgeX, y: gutterY },
+    { x: edgeX, y: rowGapY },
+    { x: besideX, y: rowGapY },
+    { x: besideX, y: e.y },
+    { x: e.x, y: e.y },
+  ]);
+}
+
+/**
  * The lane an orchestrator takes into a region: its place among the
- * orchestrators, in model order, that have a worker there. 0 when none.
+ * orchestrators, in model order, that have the region in scope or a worker
+ * there. 0 when it has neither.
  */
 export function laneOf(orchestratorId: string, region: MapRegion, orchestrators: readonly MapOrchestrator[]): number {
-  const users = orchestrators.filter((o) => region.list.some((s) => s.orchestratorId === o.id));
+  const users = orchestrators.filter((o) => o.projects.includes(region.key) || region.list.some((s) => s.orchestratorId === o.id));
   return Math.max(0, users.findIndex((o) => o.id === orchestratorId));
 }
 
@@ -779,25 +925,54 @@ export function nodeIdOf(layout: MapLayout, session: MapSession): string {
   return layout.sessions.has(session.id) ? nodeIds.session(session.id) : nodeIds.cluster(session.project);
 }
 
-function routesFor(model: MapModel, layout: MapLayout): MapRoute[] {
+/** Each orchestrator's channel and gutter lane, from its side and its place on that side. */
+function routeStarts(model: MapModel, layout: MapLayout, sides: ReadonlyMap<string, MapSide>): Map<string, RouteStart> {
+  const out = new Map<string, RouteStart>();
+  for (const side of ["left", "right"] as const) {
+    const onSide = model.orchestrators
+      .filter((o) => sides.get(o.id) === side && layout.orchestrators.has(o.id))
+      .sort((a, b) => layout.orchestrators.get(a.id)!.y - layout.orchestrators.get(b.id)!.y);
+    onSide.forEach((o, i) => {
+      const step = Math.min(i, 8) * CHANNEL_STEP;
+      out.set(o.id, {
+        at: layout.orchestrators.get(o.id)!,
+        side,
+        channelX: side === "left" ? CHANNEL_LEFT + step : CHANNEL_RIGHT - step,
+        gutterLane: model.orchestrators.indexOf(o) % 5,
+      });
+    });
+  }
+  return out;
+}
+
+function routesFor(model: MapModel, layout: MapLayout, sides: ReadonlyMap<string, MapSide>, obstacles: RouteObstacles): MapRoute[] {
   const routes: MapRoute[] = [];
+  const starts = routeStarts(model, layout, sides);
+  const none = { points: [], target: null, dot: null };
   for (const o of model.orchestrators) {
-    const op = layout.orchestrators.get(o.id);
-    if (!op) continue;
+    const start = starts.get(o.id);
+    if (!start) continue;
     const oid = nodeIds.orchestrator(o.id);
     for (const r of layout.regions) {
-      const e = entry(op, r, laneOf(o.id, r, model.orchestrators));
-      const pid = nodeIds.project(r.key);
-      if (o.projects.includes(r.key)) {
-        routes.push({ id: `beam:${o.id}:${r.key}`, kind: "beam", d: curve(op, e), keys: [oid, pid], width: 12, flow: false, ask: false });
-      }
       const members = r.list.filter((s) => s.orchestratorId === o.id);
+      const inScope = o.projects.includes(r.key);
+      if (!inScope && members.length === 0) continue;
+      const e = entry(start.at, r, laneOf(o.id, r, model.orchestrators));
+      const points = orchestratorRoute(start, r, e, obstacles);
+      const d = roundedPath(points);
+      const pid = nodeIds.project(r.key);
+      if (inScope) {
+        routes.push({ id: `beam:${o.id}:${r.key}`, kind: "beam", d, keys: [oid, pid], points, target: r.key, dot: { x: e.x, y: e.y }, width: 1.2, flow: false, ask: false });
+      }
       if (members.length === 0) continue;
       routes.push({
         id: `trunk:${o.id}:${r.key}`,
         kind: "trunk",
-        d: curve(op, e),
+        d,
         keys: [oid, pid],
+        points,
+        target: r.key,
+        dot: null,
         width: Math.min(5, 1 + members.length * 0.5),
         flow: false,
         ask: false,
@@ -815,6 +990,7 @@ function routesFor(model: MapModel, layout: MapLayout): MapRoute[] {
           kind: "link",
           d: fan(e, slot, layout.dense),
           keys: [oid, nid],
+          ...none,
           width: 1.3,
           flow: !layout.dense && ms.some((s) => s.activity === "working"),
           ask: ms.some((s) => s.need !== null),
@@ -832,6 +1008,9 @@ function routesFor(model: MapModel, layout: MapLayout): MapRoute[] {
       kind: "tie",
       d: `M${a.x} ${a.y} L${b.x} ${b.y}`,
       keys: [nodeIds.session(s.id), nodeIds.session(s.reviews)],
+      points: [],
+      target: null,
+      dot: null,
       width: 1.3,
       flow: false,
       ask: false,
@@ -840,32 +1019,10 @@ function routesFor(model: MapModel, layout: MapLayout): MapRoute[] {
   return routes;
 }
 
-/** Lay the quiet projects out as chips under the regions. Returns the chips and the bottom of the last row. */
-function placeQuiet(model: MapModel, top: number): { chips: QuietChip[]; label: Point | null; bottom: number } {
-  if (model.quiet.length === 0) return { chips: [], label: null, bottom: top };
-  const groupIndex = new Map(model.groupOrder.map((g, i) => [g, i]));
-  let x = X0;
-  let y = top + 34;
-  const label = { x: X0 - 12, y: y + 15 };
-  const chips: QuietChip[] = [];
-  for (const key of model.quiet) {
-    const p = model.projects.get(key) ?? { key, name: key, group: null };
-    const w = p.name.length * 6.2 + 26;
-    if (x > X0 && x + w > X1 + 60) {
-      x = X0;
-      y += 30;
-    }
-    const gi = p.group === null ? undefined : groupIndex.get(p.group);
-    chips.push({ key, name: p.name, colour: gi === undefined ? UNGROUPED_COLOUR : groupColour(gi), x, y, w });
-    x += w + 6;
-  }
-  return { chips, label, bottom: y + 22 };
-}
-
 /**
  * Lay out `model`. `expanded` holds the project keys the user unfolded.
  * The map goes dense past DENSE_AT live sessions. The height grows to fit the
- * regions, the quiet chips and the orchestrators, and is never below 640.
+ * regions and the orchestrators, and is never below 640.
  */
 export function layoutMap(model: MapModel, expanded: ReadonlySet<string>): MapLayout {
   const dense = model.sessions.filter((s) => s.activity !== "ended").length > DENSE_AT;
@@ -873,23 +1030,24 @@ export function layoutMap(model: MapModel, expanded: ReadonlySet<string>): MapLa
   const { blocks, bottom } = packBlocks(sized, model.groupOrder);
   const regions: MapRegion[] = sized.map(({ ox: _ox, oy: _oy, ...r }) => r);
   const { sessions, clusters } = placeNodes(regions, dense);
-  const orchestrators = placeOrchestrators(model, regions, bottom);
-  const quiet = placeQuiet(model, bottom);
+  const sides = chooseSides(model.orchestrators, regions);
+  const orchestrators = placeOrchestrators(model, regions, bottom, sides);
   const orchBottom = Math.max(0, ...[...orchestrators.values()].map((p) => p.y + 70));
+  const hulls = blocks.map((b) => ({ label: b.label, colour: b.colour, x: b.x, y: b.y, w: b.w, h: b.h, shelfY: b.shelfY }));
+  const hullOf = new Map<string, (typeof hulls)[number]>();
+  blocks.forEach((b, i) => b.regions.forEach((r) => hullOf.set(r.key, hulls[i]!)));
   const layout: MapLayout = {
     dense,
     width: VIEW_W,
-    height: Math.max(MIN_HEIGHT, quiet.bottom + 24, orchBottom),
+    height: Math.max(MIN_HEIGHT, bottom + 40, orchBottom),
     regions,
-    hulls: blocks.map((b) => ({ label: b.label, colour: b.colour, x: b.x, y: b.y, w: b.w, h: b.h })),
+    hulls: hulls.map(({ shelfY: _shelfY, ...h }) => h),
     sessions,
     clusters,
     orchestrators,
     routes: [],
-    quiet: quiet.chips,
-    quietLabel: quiet.label,
   };
-  layout.routes = routesFor(model, layout);
+  layout.routes = routesFor(model, layout, sides, { regions, hulls, hullOf });
   return layout;
 }
 

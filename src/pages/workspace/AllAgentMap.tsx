@@ -101,7 +101,7 @@ export default function AllAgentMap({ scope, onShowScopeSessions, onOpenScopeSet
       </div>
       {/* Screen readers only. The page shows no title row. */}
       <h1 className="sr-only">{scopeTitle(scope)}</h1>
-      <div className="flex-1 min-h-0 overflow-auto custom-scrollbar">
+      <div className="flex-1 min-h-0">
         <AgentMapView
           model={model}
           motion={!reducedMotion}
