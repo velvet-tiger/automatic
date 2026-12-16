@@ -9,6 +9,7 @@ function subagent(fields: Partial<SubagentEntry>): SubagentEntry {
   const startedAtMs = fields.startedAtMs ?? NOW - 46_000;
   return {
     kind: "subagent",
+    entries: [],
     subagentId: "a",
     toolCallId: null,
     title: "Province table",

@@ -1288,6 +1288,7 @@ mod tests {
                     secret: false,
                 }],
                 answer_as_message: false,
+                subagent_id: None,
             })
             .unwrap(),
             at: "2026-12-12T10:00:00Z".into(),

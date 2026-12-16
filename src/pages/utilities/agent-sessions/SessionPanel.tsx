@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertCircle,
   ArrowDown,
+  Bot,
   Brain,
   CircleCheck,
   CircleHelp,
   CircleSlash,
   CircleX,
+  ChevronRight,
   Folder,
   GitBranch,
   Loader2,
@@ -30,6 +32,7 @@ import {
   hasConversation,
   isEntryVisible,
   providerLabel,
+  requestAskerLabel,
   runningSubagents,
   saveLastDefaultModel,
   savedDetailsSidebarOpen,
@@ -48,6 +51,7 @@ import {
   sessionDotState,
   type SessionSummary,
   type SessionView,
+  type SubagentEntry,
   type ToolEntryStatus,
   type TranscriptEntry,
   type Verbosity,
@@ -55,7 +59,7 @@ import {
 import { useSessionStartLayers } from "../../../lib/sessionDefaultsSetting";
 import SessionTitleInput from "./SessionTitleInput";
 import SessionDot from "./SessionDot";
-import EngineMessageCard, { OrchestratorMessageCard, type EngineLinks } from "./EngineMessageCard";
+import EngineMessageCard, { OrchestratorMessageCard, SubagentMessageCard, type EngineLinks } from "./EngineMessageCard";
 import UserBubble from "./UserBubble";
 import ModelPicker, { useAgentModels } from "./ModelPicker";
 import { addAttachments, type ComposerAttachment } from "./attachments";
@@ -414,11 +418,18 @@ export default function SessionPanel({
                 verbosity={verbosity}
                 engineLinks={engineLinks}
                 onRunCommand={onRunCommand}
+                requests={{
+                  permissions: view.permissions,
+                  questions: view.questions,
+                  onAnswer,
+                  onAnswerQuestion,
+                }}
               />
               {view.permissions.map((permission) => (
                 <PermissionCard
                   key={permission.requestId}
                   permission={permission}
+                  asker={requestAskerLabel(view.entries, permission)}
                   onAnswer={(optionId) => onAnswer(permission.requestId, optionId)}
                 />
               ))}
@@ -426,6 +437,7 @@ export default function SessionPanel({
                 <QuestionCard
                   key={pending.requestId}
                   pending={pending}
+                  asker={requestAskerLabel(view.entries, pending)}
                   onAnswer={(answers) => onAnswerQuestion(pending.requestId, answers)}
                 />
               ))}
@@ -630,43 +642,204 @@ function WorktreeLabel({ branch, folder }: { branch: string; folder: string }) {
 }
 
 /**
+ * The session's open requests and how to answer them, so a subagent's own
+ * requests can be answered inside its row as well as below the chat.
+ */
+interface OpenRequests {
+  permissions: PendingPermission[];
+  questions: PendingQuestion[];
+  onAnswer: (requestId: string, optionId: string) => void;
+  onAnswerQuestion: (requestId: string, answers: Answers | null) => void;
+}
+
+/**
  * The conversation's entries at `verbosity`, with runs of subagents grouped.
  * File chips in replies and subagent reports open the session's files.
+ * Each subagent row opens to its own transcript, and to the open
+ * `requests` it raised.
  */
-export function TranscriptEntries({ sessionId, entries, verbosity, engineLinks, onRunCommand }: {
+export function TranscriptEntries({ sessionId, entries, verbosity, engineLinks, onRunCommand, requests }: {
   sessionId: string;
   entries: TranscriptEntry[];
   verbosity: Verbosity;
   engineLinks?: EngineLinks;
   onRunCommand?: (command: string) => Promise<string | null>;
+  requests?: OpenRequests;
 }) {
+  // The parent passes new closures on every render. Stable ones let the
+  // memoised entries skip a render when only another entry changed, such
+  // as a subagent's streamed text.
+  const runCommand = useLatestCallback((command: string) => onRunCommand?.(command) ?? Promise.resolve(null));
+  const answer = useLatestCallback((requestId: string, optionId: string) => requests?.onAnswer(requestId, optionId));
+  const answerQuestion = useLatestCallback((requestId: string, answers: Answers | null) =>
+    requests?.onAnswerQuestion(requestId, answers),
+  );
+  const permissions = requests?.permissions;
+  const questions = requests?.questions;
+  const stableRequests = useMemo<OpenRequests | undefined>(
+    () =>
+      permissions === undefined || questions === undefined
+        ? undefined
+        : { permissions, questions, onAnswer: answer, onAnswerQuestion: answerQuestion },
+    [permissions, questions, answer, answerQuestion],
+  );
   return (
     <SessionFileRefActions sessionId={sessionId}>
+      <EntryList
+        entries={entries}
+        verbosity={verbosity}
+        engineLinks={engineLinks}
+        onRunCommand={onRunCommand === undefined ? undefined : runCommand}
+        requests={stableRequests}
+      />
+    </SessionFileRefActions>
+  );
+}
+
+/**
+ * A function with one identity for the component's life that calls the
+ * latest `fn`. Only for handlers called after render, such as on a click.
+ */
+function useLatestCallback<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+  const latest = useRef(fn);
+  useLayoutEffect(() => {
+    latest.current = fn;
+  });
+  return useCallback((...args: A) => latest.current(...args), []);
+}
+
+/** The entries of one transcript: the main one, or a subagent's own. */
+function EntryList({ entries, verbosity, engineLinks, onRunCommand, requests }: {
+  entries: TranscriptEntry[];
+  verbosity: Verbosity;
+  engineLinks?: EngineLinks;
+  onRunCommand?: (command: string) => Promise<string | null>;
+  requests?: OpenRequests;
+}) {
+  const waiting = useMemo(
+    () =>
+      new Set(
+        [...(requests?.permissions ?? []), ...(requests?.questions ?? [])].flatMap((r) =>
+          r.subagentId === undefined ? [] : [r.subagentId],
+        ),
+      ),
+    [requests],
+  );
+  const renderDetail = useCallback(
+    (subagent: SubagentEntry) => (
+      <SubagentDetail subagent={subagent} verbosity={verbosity} onRunCommand={onRunCommand} requests={requests} />
+    ),
+    [verbosity, onRunCommand, requests],
+  );
+  return (
+    <>
       {groupSubagents(
         entries
           .map((entry, index) => ({ entry, index }))
           .filter(({ entry }) => isEntryVisible(entry, verbosity)),
       ).map((item) =>
         item.kind === "subagents" ? (
-          <SubagentGroup key={item.key} subagents={item.subagents} />
+          <SubagentGroup key={item.key} subagents={item.subagents} renderDetail={renderDetail} waiting={waiting} />
         ) : (
-          <Entry key={item.key} entry={item.entry} engineLinks={engineLinks} onRunCommand={onRunCommand} />
+          <Entry
+            key={item.key}
+            entry={item.entry}
+            engineLinks={engineLinks}
+            onRunCommand={onRunCommand}
+            renderDetail={renderDetail}
+            waiting={waiting}
+          />
         ),
       )}
-    </SessionFileRefActions>
+    </>
   );
 }
 
-function Entry({
-  entry,
-  engineLinks,
-  onRunCommand,
-}: {
+/**
+ * Inside an open subagent row: the requests the subagent raised, which
+ * can be answered here or below the chat, and its own transcript behind a
+ * toggle, drawn like the main one.
+ */
+function SubagentDetail({ subagent, verbosity, onRunCommand, requests }: {
+  subagent: SubagentEntry;
+  verbosity: Verbosity;
+  onRunCommand?: (command: string) => Promise<string | null>;
+  requests?: OpenRequests;
+}) {
+  const [open, setOpen] = useState(false);
+  const permissions = requests?.permissions.filter((p) => p.subagentId === subagent.subagentId) ?? [];
+  const questions = requests?.questions.filter((q) => q.subagentId === subagent.subagentId) ?? [];
+  if (permissions.length === 0 && questions.length === 0 && subagent.entries.length === 0) return null;
+  return (
+    <div className="mt-3 space-y-3">
+      {requests &&
+        permissions.map((permission) => (
+          <PermissionCard
+            key={permission.requestId}
+            permission={permission}
+            onAnswer={(optionId) => requests.onAnswer(permission.requestId, optionId)}
+          />
+        ))}
+      {requests &&
+        questions.map((pending) => (
+          <QuestionCard
+            key={pending.requestId}
+            pending={pending}
+            onAnswer={(answers) => requests.onAnswerQuestion(pending.requestId, answers)}
+          />
+        ))}
+      {subagent.entries.length > 0 && (
+        <>
+          <button
+            type="button"
+            onClick={() => setOpen((o) => !o)}
+            aria-expanded={open}
+            className="flex items-center gap-1 text-text-muted hover:text-text-base transition-colors"
+          >
+            <ChevronRight size={12} className={`transition-transform ${open ? "rotate-90" : ""}`} />
+            {open ? "Hide transcript" : "Show transcript"}
+          </button>
+          {open && (
+            <div
+              aria-label={`Transcript of ${subagent.title}`}
+              className="space-y-3 border-l border-border-strong/40 pl-3 text-[13px]"
+            >
+              <EntryList entries={subagent.entries} verbosity={verbosity} onRunCommand={onRunCommand} />
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+interface EntryProps {
   entry: TranscriptEntry;
   engineLinks?: EngineLinks;
   /** Offer a reply's shell command in the terminal panel. Undefined hides the Run buttons. */
   onRunCommand?: (command: string) => Promise<string | null>;
-}) {
+  renderDetail?: (subagent: SubagentEntry) => ReactNode;
+  waiting?: ReadonlySet<string>;
+}
+
+/**
+ * Whether an entry would draw the same. The reducer keeps an unchanged
+ * entry's object, so identity says it did not change. `engineLinks` is a
+ * new object on each render of the page, and only engine cards read it.
+ */
+function sameEntryProps(before: EntryProps, after: EntryProps): boolean {
+  return (
+    before.entry === after.entry &&
+    before.onRunCommand === after.onRunCommand &&
+    before.renderDetail === after.renderDetail &&
+    before.waiting === after.waiting &&
+    (after.entry.kind !== "engine" || before.engineLinks === after.engineLinks)
+  );
+}
+
+const Entry = memo(EntryView, sameEntryProps);
+
+function EntryView({ entry, engineLinks, onRunCommand, renderDetail, waiting }: EntryProps) {
   switch (entry.kind) {
     case "user":
       return <UserBubble text={entry.text} attachments={entry.attachments} />;
@@ -674,6 +847,8 @@ function Entry({
       return <EngineMessageCard text={entry.text} message={entry.message} links={engineLinks} />;
     case "orchestrator":
       return <OrchestratorMessageCard text={entry.text} name={entry.name} />;
+    case "brief":
+      return <SubagentMessageCard text={entry.text} />;
     case "answers":
       return <AnswersEntry entry={entry} />;
     case "assistant":
@@ -713,7 +888,7 @@ function Entry({
         </details>
       );
     case "subagent":
-      return <SubagentGroup subagents={[entry]} />;
+      return <SubagentGroup subagents={[entry]} renderDetail={renderDetail} waiting={waiting} />;
     case "notice":
       return <p className={`text-[12px] ${entry.tone === "error" ? "text-danger" : "text-text-muted"}`}>{entry.text}</p>;
   }
@@ -777,15 +952,29 @@ function ToolStatusIcon({ status }: { status: ToolEntryStatus }) {
   }
 }
 
+/** Which subagent asked, above a request card. */
+function AskerLine({ label }: { label: string }) {
+  return (
+    <p className="flex items-center gap-1.5 text-[12px] text-text-muted">
+      <Bot size={12} className="shrink-0" />
+      <span className="truncate">{label}</span>
+    </p>
+  );
+}
+
+/** `asker` names the subagent that asked, when one did. */
 function PermissionCard({
   permission,
+  asker = null,
   onAnswer,
 }: {
   permission: PendingPermission;
+  asker?: string | null;
   onAnswer: (optionId: string) => void;
 }) {
   return (
     <div className="rounded-xl border border-border-strong/60 bg-bg-input px-4 py-3 text-[12px] space-y-2.5 shadow-sm">
+      {asker && <AskerLine label={asker} />}
       <p className="text-[13px] font-medium text-text-base">{permission.title}</p>
       <pre className="font-mono text-[11px] text-text-base whitespace-pre-wrap break-words max-h-64 overflow-y-auto custom-scrollbar rounded-md bg-bg-base px-3 py-2">
         {permission.detail}
@@ -819,13 +1008,16 @@ function PermissionCard({
 
 /**
  * The agent's questions, one block each, with Submit and Skip. Submit is
- * ready once every question has an answer.
+ * ready once every question has an answer. `asker` names the subagent that
+ * asked, when one did.
  */
 function QuestionCard({
   pending,
+  asker = null,
   onAnswer,
 }: {
   pending: PendingQuestion;
+  asker?: string | null;
   onAnswer: (answers: Answers | null) => void;
 }) {
   const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({});
@@ -835,6 +1027,7 @@ function QuestionCard({
 
   return (
     <div className="rounded-xl border border-warning/40 bg-bg-input px-4 py-3 text-[12px] space-y-4 shadow-sm">
+      {asker && <AskerLine label={asker} />}
       <p className="flex items-center gap-1.5 text-[13px] font-medium text-text-base">
         <CircleHelp size={14} className="text-warning shrink-0" />
         {pending.questions.length === 1 ? "The agent has a question" : "The agent has some questions"}

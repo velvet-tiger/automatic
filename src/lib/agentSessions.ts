@@ -504,10 +504,15 @@ export type SessionEvent =
    * the copy the agent read. Missing when there are none. `origin`: who
    * sent it, when it was not the user. Missing for the user's own. */
   | { type: "userPrompt"; text: string; attachments?: { name: string; path: string }[]; origin?: PromptOrigin }
-  | { type: "messageChunk"; text: string }
-  | { type: "thoughtChunk"; text: string }
-  | { type: "toolCall"; toolCallId: string; name: string; title: string }
-  | { type: "toolCallUpdate"; toolCallId: string; status: ToolStatus; output: string }
+  /** `subagentId` on this and the next three events: the subagent whose own
+   * transcript it belongs to. Missing for the main conversation, and in
+   * transcripts saved before subagents had transcripts. */
+  | { type: "messageChunk"; text: string; subagentId?: string }
+  | { type: "thoughtChunk"; text: string; subagentId?: string }
+  | { type: "toolCall"; toolCallId: string; name: string; title: string; subagentId?: string }
+  | { type: "toolCallUpdate"; toolCallId: string; status: ToolStatus; output: string; subagentId?: string }
+  /** What the main agent told a subagent: its brief, or a later message. */
+  | { type: "subagentPrompt"; subagentId: string; text: string }
   /** A subagent started or changed. A null field did not change.
    * `toolCallId`: the call that started it, shown in its place.
    * `atMs`: when this was reported, in milliseconds since the Unix epoch. */
@@ -537,6 +542,8 @@ export type SessionEvent =
       options: PermissionOption[];
       /** False when `detail` was cut short. Only refusing options are offered then. */
       complete: boolean;
+      /** The subagent that asked. Missing when the main agent asked. */
+      subagentId?: string;
     }
   | {
       type: "questionAsked";
@@ -544,6 +551,8 @@ export type SessionEvent =
       questions: Question[];
       /** The answer goes back as the user's next message. It stays open after the turn ends. */
       answerAsMessage: boolean;
+      /** The subagent that asked. Missing when the main agent asked. */
+      subagentId?: string;
     }
   /** The user answered or skipped a question. Comes before the
    * `permissionResolved` that closes the card, and keeps the answers in
@@ -2237,6 +2246,8 @@ export type TranscriptEntry =
   | { kind: "engine"; text: string; message: EngineMessage | null }
   /** A message an orchestrator sent to a worker: its brief, or a message. */
   | { kind: "orchestrator"; text: string; name: string }
+  /** What the main agent told a subagent. Only in a subagent's own entries. */
+  | { kind: "brief"; text: string }
   | { kind: "assistant"; text: string }
   | { kind: "thought"; text: string }
   | { kind: "tool"; toolCallId: string; name: string; title: string; status: ToolEntryStatus; output: string }
@@ -2276,6 +2287,9 @@ export interface SubagentEntry {
   finishedRunsMs: number;
   /** Null while it runs, and when its end time is not known. */
   endedAtMs: number | null;
+  /** Its own transcript: its brief, replies, thinking and tool calls. Built
+   * from the events tagged with its id, the same way as the main one. */
+  entries: TranscriptEntry[];
 }
 
 export interface PendingPermission {
@@ -2285,12 +2299,16 @@ export interface PendingPermission {
   reason: string | null;
   options: PermissionOption[];
   complete: boolean;
+  /** The subagent that asked. Missing when the main agent asked. */
+  subagentId?: string;
 }
 
 export interface PendingQuestion {
   requestId: string;
   questions: Question[];
   answerAsMessage: boolean;
+  /** The subagent that asked. Missing when the main agent asked. */
+  subagentId?: string;
 }
 
 /** What the user has picked or typed for one question on a question card. */
@@ -2359,6 +2377,10 @@ export interface SessionView {
   /** Automatic quit while a turn ran, and the user has not restarted it or
    * sent anything since. Offers to restart the turn. */
   interruptedTurn: boolean;
+  /** Entries of subagents the transcript does not show yet, by subagent id.
+   * The protocols report a subagent before its own events, but a subagent
+   * entry that arrives late takes these when it is made. */
+  unplacedSubagentEntries: Record<string, TranscriptEntry[]>;
 }
 
 export const EMPTY_SESSION: SessionView = {
@@ -2373,12 +2395,14 @@ export const EMPTY_SESSION: SessionView = {
   permissions: [],
   questions: [],
   interruptedTurn: false,
+  unplacedSubagentEntries: {},
 };
 
 /**
  * Apply one session event to the view. Pure: returns a new view.
  * Text and thought chunks join the entry before them when it is the same
- * kind, so a streamed reply shows as one block.
+ * kind, so a streamed reply shows as one block. An event tagged with a
+ * subagent goes into that subagent's own entries, built the same way.
  */
 export function applyEvent(view: SessionView, event: SessionEvent): SessionView {
   switch (event.type) {
@@ -2397,41 +2421,22 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
     case "turnStarted":
       return { ...view, turnActive: true, interruptedTurn: false };
     case "messageChunk":
-      return { ...view, entries: appendText(view.entries, "assistant", event.text) };
     case "thoughtChunk":
-      return { ...view, entries: appendText(view.entries, "thought", event.text) };
     case "toolCall":
-      return {
-        ...view,
-        entries: [
-          ...view.entries,
-          { kind: "tool", toolCallId: event.toolCallId, name: event.name, title: event.title, status: "running", output: "" },
-        ],
-      };
     case "toolCallUpdate":
+      return event.subagentId === undefined
+        ? { ...view, entries: applyEntryEvent(view.entries, event) }
+        : withSubagentEntries(view, event.subagentId, (entries) => applyEntryEvent(entries, event));
+    case "subagentPrompt":
+      return withSubagentEntries(view, event.subagentId, (entries) => applyEntryEvent(entries, event));
+    case "subagentUpdated": {
+      const { [event.subagentId]: unplaced = [], ...stillUnplaced } = view.unplacedSubagentEntries;
       return {
         ...view,
-        entries: view.entries.map((entry) => {
-          if (entry.kind === "tool" && entry.toolCallId === event.toolCallId) {
-            return { ...entry, status: event.status, output: event.output };
-          }
-          // The call that started a subagent returns its reply once it has
-          // stopped. A background subagent's call returns at once with a
-          // launch note while it still runs, so a running subagent keeps
-          // no report until its reply arrives.
-          if (
-            entry.kind === "subagent" &&
-            entry.status !== "running" &&
-            entry.toolCallId === event.toolCallId &&
-            event.output.trim() !== ""
-          ) {
-            return { ...entry, report: event.output };
-          }
-          return entry;
-        }),
+        entries: applySubagent(view.entries, event, unplaced),
+        unplacedSubagentEntries: stillUnplaced,
       };
-    case "subagentUpdated":
-      return { ...view, entries: applySubagent(view.entries, event) };
+    }
     case "permissionRequested":
       return {
         ...view,
@@ -2444,6 +2449,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
             reason: event.reason,
             options: event.options,
             complete: event.complete,
+            ...(event.subagentId === undefined ? {} : { subagentId: event.subagentId }),
           },
         ],
       };
@@ -2452,14 +2458,23 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         ...view,
         questions: [
           ...view.questions.filter((q) => q.requestId !== event.requestId),
-          { requestId: event.requestId, questions: event.questions, answerAsMessage: event.answerAsMessage },
+          {
+            requestId: event.requestId,
+            questions: event.questions,
+            answerAsMessage: event.answerAsMessage,
+            ...(event.subagentId === undefined ? {} : { subagentId: event.subagentId }),
+          },
         ],
       };
-    case "questionAnswered":
-      return {
-        ...view,
-        entries: [...view.entries, { kind: "answers", questions: event.questions, skipped: event.skipped }],
-      };
+    case "questionAnswered": {
+      // The answers go where the question was asked: a subagent's question
+      // is answered in its own transcript.
+      const answers: TranscriptEntry = { kind: "answers", questions: event.questions, skipped: event.skipped };
+      const asker = view.questions.find((q) => q.requestId === event.requestId)?.subagentId;
+      return asker === undefined
+        ? { ...view, entries: [...view.entries, answers] }
+        : withSubagentEntries(view, asker, (entries) => [...entries, answers]);
+    }
     case "permissionResolved":
       return {
         ...view,
@@ -2588,12 +2603,105 @@ const ENDED_TEXT = "The session has ended.";
 
 type SubagentUpdate = Extract<SessionEvent, { type: "subagentUpdated" }>;
 
+/** The events that add to a transcript, the main one or a subagent's own. */
+type EntryEvent = Extract<
+  SessionEvent,
+  { type: "messageChunk" | "thoughtChunk" | "toolCall" | "toolCallUpdate" | "subagentPrompt" }
+>;
+
+/**
+ * The entries after an event that adds to a transcript. The main
+ * conversation and each subagent's own transcript are built with this.
+ */
+function applyEntryEvent(entries: TranscriptEntry[], event: EntryEvent): TranscriptEntry[] {
+  switch (event.type) {
+    case "messageChunk":
+      return appendText(entries, "assistant", event.text);
+    case "thoughtChunk":
+      return appendText(entries, "thought", event.text);
+    case "subagentPrompt":
+      return [...entries, { kind: "brief", text: event.text }];
+    case "toolCall":
+      return [
+        ...entries,
+        { kind: "tool", toolCallId: event.toolCallId, name: event.name, title: event.title, status: "running", output: "" },
+      ];
+    case "toolCallUpdate":
+      return entries.map((entry) => {
+        if (entry.kind === "tool" && entry.toolCallId === event.toolCallId) {
+          return { ...entry, status: event.status, output: event.output };
+        }
+        // The call that started a subagent returns its reply once it has
+        // stopped. A background subagent's call returns at once with a
+        // launch note while it still runs, so a running subagent keeps
+        // no report until its reply arrives.
+        if (
+          entry.kind === "subagent" &&
+          entry.status !== "running" &&
+          entry.toolCallId === event.toolCallId &&
+          event.output.trim() !== ""
+        ) {
+          return { ...entry, report: event.output };
+        }
+        return entry;
+      });
+  }
+}
+
+/**
+ * The view after `change` is applied to subagent `subagentId`'s own
+ * entries. A subagent the transcript does not show yet keeps them in
+ * `unplacedSubagentEntries` until its entry is made.
+ */
+function withSubagentEntries(
+  view: SessionView,
+  subagentId: string,
+  change: (entries: TranscriptEntry[]) => TranscriptEntry[],
+): SessionView {
+  const index = view.entries.findIndex((e) => e.kind === "subagent" && e.subagentId === subagentId);
+  if (index < 0) {
+    const unplaced = view.unplacedSubagentEntries[subagentId] ?? [];
+    return { ...view, unplacedSubagentEntries: { ...view.unplacedSubagentEntries, [subagentId]: change(unplaced) } };
+  }
+  return {
+    ...view,
+    entries: view.entries.map((entry, i) =>
+      i === index && entry.kind === "subagent" ? { ...entry, entries: change(entry.entries) } : entry,
+    ),
+  };
+}
+
+/** The subagent entry with id `subagentId`, if the transcript shows it. */
+export function findSubagent(entries: readonly TranscriptEntry[], subagentId: string): SubagentEntry | undefined {
+  return entries.find((e): e is SubagentEntry => e.kind === "subagent" && e.subagentId === subagentId);
+}
+
+/**
+ * Who asked a pending request, for its card: "Subagent: <task> (<type>)",
+ * or "A subagent" when the transcript does not show it. Null when the main
+ * agent asked.
+ */
+export function requestAskerLabel(
+  entries: readonly TranscriptEntry[],
+  request: { subagentId?: string },
+): string | null {
+  if (request.subagentId === undefined) return null;
+  const subagent = findSubagent(entries, request.subagentId);
+  if (subagent === undefined) return "A subagent";
+  return subagent.agentType ? `Subagent: ${subagent.title} (${subagent.agentType})` : `Subagent: ${subagent.title}`;
+}
+
 /**
  * The entries after a subagent update. An update to a known subagent
  * changes its entry. A new subagent takes the place of the tool call that
- * started it, or else goes at the end.
+ * started it, or else goes at the end. A new one starts with `unplaced`,
+ * the entries of its own that arrived before it.
  */
-function applySubagent(entries: TranscriptEntry[], event: SubagentUpdate): TranscriptEntry[] {
+function applySubagent(
+  entries: TranscriptEntry[],
+  event: SubagentUpdate,
+  unplaced: TranscriptEntry[],
+): TranscriptEntry[] {
   const known = entries.findIndex((e) => e.kind === "subagent" && e.subagentId === event.subagentId);
   if (known >= 0) {
     return entries.map((entry, i) => (i === known && entry.kind === "subagent" ? updatedSubagent(entry, event) : entry));
@@ -2620,6 +2728,7 @@ function applySubagent(entries: TranscriptEntry[], event: SubagentUpdate): Trans
       runStartedAtMs: event.atMs,
       finishedRunsMs: 0,
       endedAtMs: null,
+      entries: unplaced,
     },
     event,
   );

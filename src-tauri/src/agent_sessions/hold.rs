@@ -9,10 +9,12 @@
 //! ([`continue_prompt`]). The user's own hold keeps nothing: the user
 //! stopped the work and picks it up themselves.
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 
 use super::activity::SessionActivity;
-use super::events::{is_format_or_separator, SessionEvent};
+use super::events::{is_format_or_separator, SessionEvent, SubagentStatus};
 
 /// Who put a session on hold, and how.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,30 +71,64 @@ pub fn held_with(activity: Option<SessionActivity>, background_tasks: usize, eve
     }
 }
 
+/// One open request, as [`open_requests`] tracks it.
+struct OpenRequest {
+    id: String,
+    approval: bool,
+    /// The subagent that asked. `None`: the main agent asked.
+    asker: Option<String>,
+    description: String,
+}
+
 /// The approvals and questions still open at the end of `events`, as the
-/// session's activity tracks them: a turn's end withdraws approvals, and
-/// the end or restart of the CLI withdraws everything.
+/// session's activity tracks them: a turn's end withdraws approvals, except
+/// a running subagent's, a subagent's end withdraws its own, and the end or
+/// restart of the CLI withdraws everything.
 fn open_requests(events: &[SessionEvent]) -> Vec<String> {
-    // (request id, is an approval, description), in the order asked.
-    let mut open: Vec<(String, bool, String)> = Vec::new();
+    // In the order asked.
+    let mut open: Vec<OpenRequest> = Vec::new();
+    let mut running: HashSet<&str> = HashSet::new();
     for event in events {
         match event {
-            SessionEvent::PermissionRequested { request_id, title, .. } => {
-                open.retain(|(id, ..)| id != request_id);
-                open.push((request_id.clone(), true, format!("an approval for {}", clip(title))));
+            SessionEvent::PermissionRequested { request_id, title, subagent_id, .. } => {
+                open.retain(|r| r.id != *request_id);
+                open.push(OpenRequest {
+                    id: request_id.clone(),
+                    approval: true,
+                    asker: subagent_id.clone(),
+                    description: format!("an approval for {}", clip(title)),
+                });
             }
-            SessionEvent::QuestionAsked { request_id, questions, .. } => {
+            SessionEvent::QuestionAsked { request_id, questions, subagent_id, .. } => {
                 let asked = questions.iter().map(|q| q.question.as_str()).collect::<Vec<_>>().join(" / ");
-                open.retain(|(id, ..)| id != request_id);
-                open.push((request_id.clone(), false, format!("a question: {}", clip(&asked))));
+                open.retain(|r| r.id != *request_id);
+                open.push(OpenRequest {
+                    id: request_id.clone(),
+                    approval: false,
+                    asker: subagent_id.clone(),
+                    description: format!("a question: {}", clip(&asked)),
+                });
             }
-            SessionEvent::PermissionResolved { request_id } => open.retain(|(id, ..)| id != request_id),
-            SessionEvent::TurnEnded { .. } => open.retain(|(_, approval, _)| !approval),
-            SessionEvent::Exited { .. } | SessionEvent::Resumed | SessionEvent::ResumedAfterRestart { .. } => open.clear(),
+            SessionEvent::SubagentUpdated { subagent_id, status, .. } => {
+                if *status == SubagentStatus::Running {
+                    running.insert(subagent_id);
+                } else {
+                    running.remove(subagent_id.as_str());
+                    open.retain(|r| r.asker.as_deref() != Some(subagent_id.as_str()));
+                }
+            }
+            SessionEvent::PermissionResolved { request_id } => open.retain(|r| r.id != *request_id),
+            SessionEvent::TurnEnded { .. } => {
+                open.retain(|r| !r.approval || r.asker.as_deref().is_some_and(|id| running.contains(id)))
+            }
+            SessionEvent::Exited { .. } | SessionEvent::Resumed | SessionEvent::ResumedAfterRestart { .. } => {
+                open.clear();
+                running.clear();
+            }
             _ => {}
         }
     }
-    open.into_iter().take(MAX_REQUESTS).map(|(_, _, text)| text).collect()
+    open.into_iter().take(MAX_REQUESTS).map(|r| r.description).collect()
 }
 
 /// `text` on one line, cut to [`REQUEST_CHARS`]. The worker wrote it, and
@@ -144,6 +180,7 @@ mod tests {
             reason: None,
             options: Vec::new(),
             complete: true,
+            subagent_id: None,
         }
     }
 
@@ -157,7 +194,7 @@ mod tests {
             allow_other: true,
             secret: false,
         };
-        SessionEvent::QuestionAsked { request_id: id.into(), questions: vec![q], answer_as_message: false }
+        SessionEvent::QuestionAsked { request_id: id.into(), questions: vec![q], answer_as_message: false, subagent_id: None }
     }
 
     #[test]
@@ -231,5 +268,22 @@ mod tests {
         let held = held_with(Some(SessionActivity::NeedsApproval), 0, &[approval("a", &long)]);
         assert!(held.open_requests[0].chars().count() < 230);
         assert!(held.open_requests[0].ends_with('…'));
+    }
+
+    #[test]
+    fn a_running_subagent_s_approval_outlives_the_turn_until_the_subagent_ends() {
+        let started = crate::agent_sessions::events::SubagentChange::new("a1").into_event();
+        let mut done = crate::agent_sessions::events::SubagentChange::new("a1");
+        done.status = SubagentStatus::Completed;
+        let SessionEvent::PermissionRequested { request_id, title, detail, reason, options, complete, .. } = approval("s1", "Run ls") else {
+            unreachable!()
+        };
+        let from_subagent =
+            SessionEvent::PermissionRequested { request_id, title, detail, reason, options, complete, subagent_id: Some("a1".into()) };
+        let turn_end = SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None };
+        let open = open_requests(&[started.clone(), from_subagent.clone(), approval("m1", "Main"), turn_end.clone()]);
+        assert_eq!(open, vec!["an approval for Run ls"]);
+        let open = open_requests(&[started, from_subagent, turn_end, done.into_event()]);
+        assert!(open.is_empty(), "the subagent's end withdraws it");
     }
 }

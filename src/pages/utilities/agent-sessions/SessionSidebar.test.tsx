@@ -131,6 +131,7 @@ describe("SessionPanel right sidebar", () => {
 
   const subagent = (status: SubagentEntry["status"]): SubagentEntry => ({
     kind: "subagent",
+    entries: [],
     subagentId: "a1",
     toolCallId: null,
     title: "Build plugin core",
@@ -232,6 +233,7 @@ describe("SessionSidebar Compact now", () => {
 describe("SessionSidebar subagents", () => {
   const running: SubagentEntry = {
     kind: "subagent",
+    entries: [],
     subagentId: "a1",
     toolCallId: null,
     title: "Build plugin core",
