@@ -475,7 +475,9 @@ export interface MapHull {
 
 /**
  * A path the map draws between nodes. `beam`: an orchestrator's scope,
- * thin and dotted, ending in a connector dot on the region's edge.
+ * thin and dotted, ending in a connector dot on the region's edge. The
+ * layout always routes beams, so lanes stay put, but the canvas draws one
+ * only while its orchestrator's chain is hovered or selected.
  * `trunk`: the bundle from an orchestrator to a project, on the same
  * route. Both run orthogonally like circuit traces (see `orchestratorRoute`).
  * `link`: from the trunk's entry to one node. `tie`: a reviewer to its
