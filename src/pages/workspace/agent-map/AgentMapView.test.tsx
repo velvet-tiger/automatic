@@ -201,5 +201,36 @@ describe("AgentMapView", () => {
       rect.mockRestore();
     }
   });
+
+  it("pans to a node that keyboard focus reaches, but not to one a pointer press focuses", () => {
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+      { x: 0, y: 0, left: 0, top: 0, right: 800, bottom: 400, width: 800, height: 400, toJSON: () => ({}) } satisfies DOMRect,
+    );
+    try {
+      const projects: MapProject[] = ["a", "b", "c", "d", "e"].map((g) => ({ key: g, name: `project-${g}`, group: `Group ${g}` }));
+      const far = buildMapModel({
+        sessions: [...["a", "b", "c", "d"].map((p, i) => sessionFixture(`s-${p}`, p, {}, i)), sessionFixture("far", "e", {}, 9)],
+        orchestrators: [],
+        projects,
+        groups: projects.map((p) => p.group!),
+        runningSubagents: new Map(),
+        now: NOW,
+      });
+      const { container } = render(<AgentMapView model={far} motion={false} onOpenSession={() => {}} onOpenOrchestrator={() => {}} />);
+      const transform = () => container.querySelector('[data-layer="view"]')!.getAttribute("transform");
+      const before = transform();
+      const farNode = node(container, "session:far");
+
+      fireEvent.pointerDown(farNode);
+      fireEvent.focus(farNode);
+      expect(transform()).toBe(before);
+
+      fireEvent.keyDown(farNode, { key: "Tab" });
+      fireEvent.focus(farNode);
+      expect(transform()).not.toBe(before);
+    } finally {
+      rect.mockRestore();
+    }
+  });
 });
 

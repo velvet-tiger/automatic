@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { usePanZoom } from "../../../lib/usePanZoom";
 import { chainOf, layoutMap, needsYouItems, nodePoint, type MapLayout, type MapModel } from "../../../lib/agentMap";
 import DetailPanel from "./DetailPanel";
@@ -49,6 +49,9 @@ export default function AgentMapView({ model, motion, onOpenSession, onOpenOrche
   const focus = useMemo(() => (focusId === null ? null : chainOf(model, layout, focusId)), [model, layout, focusId]);
   const content = useMemo(() => ({ w: layout.width, h: layout.height }), [layout.width, layout.height]);
   const panZoom = usePanZoom(content);
+  // True from a pointer press until the next key press. Focus that a press
+  // gives a node must not pan the map under the pointer mid-click.
+  const pointerFocus = useRef(false);
   const empty = model.sessions.length === 0 && model.orchestrators.length === 0;
 
   const step = () => {
@@ -88,8 +91,15 @@ export default function AgentMapView({ model, motion, onOpenSession, onOpenOrche
         aria-label="Agent map view. Drag or scroll to move, pinch or Cmd and scroll to zoom, plus and minus keys to zoom, 0 to reset"
         className="h-full w-full cursor-grab touch-none select-none outline-none active:cursor-grabbing focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand/50"
         {...panZoom.handlers}
+        onPointerDownCapture={() => {
+          pointerFocus.current = true;
+        }}
+        onKeyDownCapture={() => {
+          pointerFocus.current = false;
+        }}
         onFocus={(e) => {
-          // A node reached with Tab pans into view.
+          // A node reached with Tab pans into view. A node a press focused is already under the pointer.
+          if (pointerFocus.current) return;
           const id = e.target instanceof Element ? e.target.closest("[data-node-id]")?.getAttribute("data-node-id") : null;
           const at = id ? nodePoint(layout, id) : null;
           if (at !== null) panZoom.reveal(at);
