@@ -2,7 +2,7 @@
 
 All notable changes to Automatic are documented here.
 
-## [Unreleased]
+## [1.53.0] - 2026-12-17
 
 ### Added
 
