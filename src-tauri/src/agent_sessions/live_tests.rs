@@ -878,3 +878,38 @@ async fn live_claude_large_image() {
     live.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;
     let _ = std::fs::remove_dir_all(super::attachments::session_dir(&root, &live.id).unwrap());
 }
+
+/// A foreground subagent asks to write a file. Records the shape of a
+/// subagent's `can_use_tool` request, which `fixtures/
+/// claude_subagent_permission.jsonl` keeps. Every request is allowed.
+#[tokio::test]
+#[ignore = "drives the real Claude Code CLI with the user's plan"]
+async fn live_claude_subagent_permission() {
+    let project = project_with("CLAUDE.md");
+    let mut live =
+        Live::start_with(AgentKind::Claude, project.path(), None, PermissionMode::Ask, Some("claude_subagent_permission")).await;
+    live.send(SessionCommand::text(
+        "Use the Agent tool once to start one general-purpose subagent in the foreground, not in the background. \
+         Tell it to use the Write tool to create the file note.txt in the current folder containing the word hi, \
+         and nothing else. Do not write any file yourself. When it returns, reply with the single word done."
+            .into(),
+    ));
+    let mut asked = Vec::new();
+    loop {
+        let event = live
+            .until("a permission request or the turn's end", |e| {
+                matches!(e, SessionEvent::PermissionRequested { .. }) || turn_ended(e)
+            })
+            .await;
+        let SessionEvent::PermissionRequested { request_id, subagent_id, title, .. } = event else {
+            break;
+        };
+        eprintln!("request {} ({}) from subagent {:?}", request_id, title, subagent_id);
+        asked.push(subagent_id);
+        live.send(SessionCommand::RespondPermission { request_id, option_id: "allow".into() });
+    }
+    assert!(project.path().join("note.txt").exists(), "the subagent wrote the file");
+    assert!(asked.iter().any(Option::is_some), "a request named its subagent: {:?}", asked);
+    live.send(SessionCommand::Stop);
+    live.until("the process to exit", |e| matches!(e, SessionEvent::Exited { .. })).await;
+}

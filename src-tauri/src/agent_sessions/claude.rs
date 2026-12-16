@@ -48,10 +48,11 @@
 //!   `<agent-message from="ID">` and `[Subagent hand-back]`. See
 //!   [`parse_hand_back`].
 //! - `control_request` with subtype `can_use_tool`: a permission request.
-//!   It names the tool call in `tool_use_id`. A request whose call is one a
-//!   subagent made, or that names a subagent in `agent_id`, is tagged with
-//!   that subagent. No recording shows a subagent's request yet, so both
-//!   are checked. For the `AskUserQuestion` tool it is a question instead. Its input is
+//!   It names the tool call in `tool_use_id`. A subagent's request also
+//!   carries `agent_id` in `request`, equal to its task id; recorded from
+//!   2.1.332 in `fixtures/claude_subagent_permission.jsonl`. The request
+//!   is tagged with the subagent `agent_id` names, or else with the one
+//!   that made the tool call `tool_use_id` names. For the `AskUserQuestion` tool it is a question instead. Its input is
 //!   `{questions:[{question, header, options:[{label, description}],
 //!   multiSelect}]}`, and the answer goes back as `allow` with the input
 //!   plus `answers`, a map from each question's text to the chosen labels
@@ -3134,5 +3135,76 @@ mod tests {
             1,
             "a later message with the brief's text is a message of its own"
         );
+    }
+
+    /// Replay `fixture` after the prompt the recorder sent, up to and with
+    /// the first permission request. Lines `skip` matches are left out.
+    fn replay_to_request(fixture: &str, skip: impl Fn(&Value) -> bool) -> (ClaudeProtocol, Vec<SessionEvent>) {
+        let mut claude = ClaudeProtocol::new();
+        let mut events = claude.prompt("Start a subagent that writes a file", &[]).unwrap().events;
+        for line in fixture.lines() {
+            let message: Value = serde_json::from_str(line).unwrap();
+            if skip(&message) {
+                continue;
+            }
+            events.extend(claude.on_message(&message).events);
+            if matches!(events.last(), Some(SessionEvent::PermissionRequested { .. })) {
+                break;
+            }
+        }
+        (claude, events)
+    }
+
+    #[test]
+    fn a_recorded_subagent_permission_request_names_the_subagent_and_can_be_answered() {
+        // Recorded from 2.1.332: a foreground subagent's Write asks for
+        // permission. The request carries `agent_id`, equal to the task id.
+        let fixture = include_str!("fixtures/claude_subagent_permission.jsonl");
+        let request: Value = fixture
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .find(|m| m.pointer("/request/subtype").and_then(Value::as_str) == Some("can_use_tool"))
+            .unwrap();
+        assert_eq!(request.pointer("/request/agent_id"), Some(&json!("a1f6acc35b021ea20")));
+
+        let (mut claude, events) = replay_to_request(fixture, |_| false);
+        let Some(SessionEvent::PermissionRequested { request_id, title, subagent_id, .. }) = events.last() else {
+            panic!("expected a permission request, got {:?}", events.last());
+        };
+        assert_eq!(title, "Allow Write?");
+        assert_eq!(subagent_id.as_deref(), Some("a1f6acc35b021ea20"));
+        assert!(events.iter().any(|e| matches!(e,
+            SessionEvent::SubagentUpdated { subagent_id, agent_type: Some(t), .. } if subagent_id == "a1f6acc35b021ea20" && t == "general-purpose")));
+
+        let step = claude.respond_permission(request_id, ALLOW).unwrap();
+        assert_eq!(step.events, vec![SessionEvent::PermissionResolved { request_id: request_id.clone() }]);
+        assert_eq!(step.send[0].pointer("/response/request_id"), Some(&json!(request_id)));
+        assert_eq!(step.send[0].pointer("/response/response/behavior"), Some(&json!("allow")));
+        assert_eq!(step.send[0].pointer("/response/response/updatedInput/content"), Some(&json!("hi")));
+
+        // The rest of the recording runs to the end of the turn.
+        let mut rest = Vec::new();
+        let mut after = false;
+        for line in fixture.lines() {
+            let message: Value = serde_json::from_str(line).unwrap();
+            if after {
+                rest.extend(claude.on_message(&message).events);
+            }
+            after |= message.pointer("/request/subtype").and_then(Value::as_str) == Some("can_use_tool");
+        }
+        assert!(matches!(rest.last(), Some(SessionEvent::TurnEnded { stop: TurnStop::Completed, .. })));
+        assert!(rest.iter().any(|e| matches!(e,
+            SessionEvent::ToolCallUpdate { status: ToolStatus::Completed, subagent_id: Some(id), .. } if id == "a1f6acc35b021ea20")));
+        assert!(claude.request_subagents.is_empty() && claude.pending_permissions.is_empty());
+    }
+
+    #[test]
+    fn a_recorded_subagent_request_is_named_by_agent_id_alone() {
+        // Without the subagent's own tool call, `agent_id` still names it.
+        let (_, events) = replay_to_request(include_str!("fixtures/claude_subagent_permission.jsonl"), |m| {
+            str_at(m, "type") == Some("assistant") && m.get("parent_tool_use_id").is_some_and(|v| !v.is_null())
+        });
+        assert!(matches!(events.last(),
+            Some(SessionEvent::PermissionRequested { subagent_id: Some(id), .. }) if id == "a1f6acc35b021ea20"));
     }
 }
