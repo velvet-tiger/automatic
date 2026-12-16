@@ -46,6 +46,8 @@ pub(crate) async fn app_server_call(program: PathBuf, method: &str, limit: Durat
         // Unused: the call starts no thread.
         mode: PermissionMode::Ask,
         extra_env: Vec::new(),
+        // Unused: no thread starts, so the agent never reads them.
+        instructions: String::new(),
     };
     let mut child = launch::spawn_cli(&spec)?;
     let pid = child.id();

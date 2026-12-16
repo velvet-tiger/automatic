@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use super::choice::ModelChoice;
 use super::mode::PermissionMode;
 use super::extra_mcp::{self, ExtraServer};
-use super::{claude, codex, instructions, AgentKind};
+use super::{claude, codex, AgentKind};
 
 /// Variables removed from the CLI's environment.
 ///
@@ -53,6 +53,12 @@ pub struct LaunchSpec {
     /// Variables set in the CLI's environment, such as an orchestrator
     /// run's bearer token. Secrets go here, never in `args`.
     pub extra_env: Vec<(String, EnvValue)>,
+    /// Automatic's instructions for the agent. Claude reads them from a
+    /// private file ([`LaunchSpec::with_instructions_file`]), so the
+    /// project name and file names never show in its command line, which
+    /// other users of the machine can read. Codex gets them over the
+    /// protocol.
+    pub instructions: String,
 }
 
 /// A value for the CLI's environment. Its `Debug` hides the value, so a
@@ -67,6 +73,27 @@ impl std::fmt::Debug for EnvValue {
 }
 
 impl LaunchSpec {
+    /// This launch with Claude told to read [`LaunchSpec::instructions`]
+    /// from a file. `write_file` stores the text where only the user can
+    /// read it and returns the path. Codex gets the text over the protocol,
+    /// so nothing is written for it. Nothing is written for empty text.
+    pub fn with_instructions_file(
+        mut self,
+        kind: AgentKind,
+        write_file: impl FnOnce(&str) -> Result<PathBuf, String>,
+    ) -> Result<Self, String> {
+        if kind != AgentKind::Claude || self.instructions.is_empty() {
+            return Ok(self);
+        }
+        let path = write_file(&self.instructions)?;
+        // Sent on resume too. Claude's system prompt snapshot (on by
+        // default) still keeps the first launch's text, so the facts in it
+        // are worded as true when the session started.
+        self.args.push("--append-system-prompt-file".into());
+        self.args.push(path.to_string_lossy().into_owned());
+        Ok(self)
+    }
+
     /// This launch with `servers` added for the agent. See [`extra_mcp`]
     /// for how each CLI gets them. For Claude, `write_config` stores the
     /// config file, which holds secrets, and returns its path.
@@ -91,9 +118,68 @@ impl LaunchSpec {
     }
 }
 
+/// The folder for the session instructions files:
+/// `<automatic dir>/agent-sessions/instructions`.
+pub fn instructions_root() -> Result<PathBuf, String> {
+    Ok(crate::core::get_automatic_dir()?.join("agent-sessions").join("instructions"))
+}
+
+/// The instructions file of session `session_id` in `root`. Refuses an id
+/// that is not a UUID, so it cannot name a file outside `root`.
+pub fn instructions_file(root: &Path, session_id: &str) -> Result<PathBuf, String> {
+    uuid::Uuid::parse_str(session_id).map_err(|_| format!("'{}' is not a session id", session_id))?;
+    Ok(root.join(format!("{}.md", session_id)))
+}
+
+/// Write `text` as session `session_id`'s instructions file in `root`,
+/// readable only by the user, and return its path. Makes `root` and its
+/// parent when missing.
+pub fn write_instructions_file(root: &Path, session_id: &str, text: &str) -> Result<PathBuf, String> {
+    let path = instructions_file(root, session_id)?;
+    if let Some(parent) = root.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {}", parent.display(), e))?;
+    }
+    crate::orchestrators::record::write_private(&path, text)?;
+    Ok(path)
+}
+
+/// Remove session `session_id`'s instructions file. A file that is already
+/// gone is fine; any other failure is logged.
+pub fn remove_instructions_file(root: &Path, session_id: &str) {
+    let Ok(path) = instructions_file(root, session_id) else { return };
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => eprintln!("[automatic] could not remove {}: {}", path.display(), e),
+    }
+}
+
+/// Remove the instructions files a crash left behind: those last written
+/// before `cutoff` whose session `running` does not name. A file written at
+/// or after `cutoff` belongs to a session started since, so it stays, as
+/// does a file whose time cannot be read. For startup. Callers hold the
+/// registry lock around it ([`super::registry::SessionRegistry::while_locked`]),
+/// so no start can write a file between the checks and the removal.
+pub fn clear_instructions_files(root: &Path, cutoff: std::time::SystemTime, running: impl Fn(&str) -> bool) {
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        let id = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default().to_string();
+        let stale = entry.metadata().and_then(|m| m.modified()).is_ok_and(|written| written < cutoff);
+        if !stale || running(&id) {
+            continue;
+        }
+        if let Err(e) = std::fs::remove_file(&path) {
+            eprintln!("[automatic] could not remove {}: {}", path.display(), e);
+        }
+    }
+}
+
 /// The launch for `kind`, run from `program`, in `project_dir`, with the
 /// model and effort in `choice` and the permission `mode`, continuing the
-/// CLI's session `resume` when given. Refuses a `choice` that
+/// CLI's session `resume` when given. `instructions` is Automatic's text
+/// for the agent, from [`super::instructions`]; Claude gets it through
+/// [`LaunchSpec::with_instructions_file`]. Refuses a `choice` that
 /// [`ModelChoice::check`] refuses.
 pub fn launch_spec(
     kind: AgentKind,
@@ -102,6 +188,7 @@ pub fn launch_spec(
     resume: Option<&str>,
     choice: &ModelChoice,
     mode: PermissionMode,
+    instructions: String,
 ) -> Result<LaunchSpec, String> {
     choice.check(kind)?;
     let args = match kind {
@@ -109,9 +196,6 @@ pub fn launch_spec(
             let mut args = claude::claude_args();
             args.push("--permission-mode".into());
             args.push(mode.claude().into());
-            // Sent on resume too: Claude does not keep it with the session.
-            args.push("--append-system-prompt".into());
-            args.push(instructions::SESSION_INSTRUCTIONS.into());
             if let Some(model) = &choice.model {
                 args.push("--model".into());
                 args.push(model.clone());
@@ -140,6 +224,7 @@ pub fn launch_spec(
         choice: choice.clone(),
         mode,
         extra_env: Vec::new(),
+        instructions,
     })
 }
 
@@ -285,6 +370,9 @@ pub fn terminate_group(_pid: u32) {
 mod tests {
     use super::*;
 
+    /// Stands in for the rendered session instructions.
+    const TEXT: &str = "Automatic's instructions for this session.";
+
     #[cfg(unix)]
     #[test]
     fn a_check_past_its_limit_is_killed_and_fails() {
@@ -312,7 +400,7 @@ mod tests {
 
     #[test]
     fn claude_spec_routes_permissions_to_the_host_and_strips_api_keys() {
-        let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/work/proj"), None, &ModelChoice::default(), PermissionMode::Ask).unwrap();
+        let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/work/proj"), None, &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).unwrap();
         assert_eq!(spec.cwd, PathBuf::from("/work/proj"));
         let args = spec.args.join(" ");
         assert!(args.contains("--input-format stream-json"));
@@ -327,36 +415,104 @@ mod tests {
     fn claude_spec_asks_for_question_buttons_on_start_and_resume() {
         let resume = "0b6e4b9e-2f4c-4a8e-9a57-3f1f2d1c7b10";
         for id in [None, Some(resume)] {
-            let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), id, &ModelChoice::default(), PermissionMode::Ask).unwrap();
-            let at = spec.args.iter().position(|a| a == "--append-system-prompt").expect("the flag is passed");
-            assert_eq!(spec.args[at + 1], instructions::SESSION_INSTRUCTIONS);
+            let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), id, &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).unwrap();
+            assert_eq!(spec.instructions, TEXT);
+            assert!(!spec.args.iter().any(|a| a.contains(TEXT)), "the text stays off the command line");
+            let written = std::cell::RefCell::new(String::new());
+            let spec = spec
+                .with_instructions_file(AgentKind::Claude, |text| {
+                    *written.borrow_mut() = text.to_string();
+                    Ok(PathBuf::from("/private/s.md"))
+                })
+                .unwrap();
+            let at = spec.args.iter().position(|a| a == "--append-system-prompt-file").expect("the flag is passed");
+            assert_eq!(spec.args[at + 1], "/private/s.md");
+            assert_eq!(*written.borrow(), TEXT);
         }
+    }
+
+    #[test]
+    fn nothing_is_written_for_codex_or_empty_instructions() {
+        let codex = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).unwrap();
+        let unchanged = codex.clone().with_instructions_file(AgentKind::Codex, |_| panic!("Codex gets no file")).unwrap();
+        assert_eq!(unchanged, codex);
+        let empty = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Ask, String::new()).unwrap();
+        let unchanged = empty.clone().with_instructions_file(AgentKind::Claude, |_| panic!("nothing to write")).unwrap();
+        assert_eq!(unchanged, empty);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_instructions_file_is_private_and_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("agent-sessions").join("instructions");
+        let id = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+        let path = write_instructions_file(&root, id, TEXT).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), TEXT);
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(&root).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(write_instructions_file(&root, "../escape", TEXT).is_err());
+        remove_instructions_file(&root, id);
+        assert!(!path.exists());
+        remove_instructions_file(&root, id);
+    }
+
+    #[test]
+    fn startup_keeps_only_running_sessions_files() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("agent-sessions").join("instructions");
+        let live = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+        let left = "6f0c1e3a-2b4d-4c8e-9a7b-1d2e3f405162";
+        let fresh = "9b1d6c2e-3f4a-4b5c-8d6e-7f8091a2b3c4";
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        let age = |path: &Path| {
+            std::fs::File::options().write(true).open(path).unwrap().set_modified(hour_ago).unwrap();
+        };
+        let kept = write_instructions_file(&root, live, TEXT).unwrap();
+        age(&kept);
+        let stale = write_instructions_file(&root, left, TEXT).unwrap();
+        age(&stale);
+        let cutoff = std::time::SystemTime::now() - Duration::from_secs(60);
+        // Written after the sweep began, as by a session the user just started.
+        let new = write_instructions_file(&root, fresh, TEXT).unwrap();
+        clear_instructions_files(&root, cutoff, |id| id == live);
+        assert!(kept.exists(), "a running session keeps its file");
+        assert!(new.exists(), "a file newer than the cutoff stays");
+        assert!(!stale.exists());
+    }
+
+    #[test]
+    fn codex_keeps_the_instructions_for_the_protocol() {
+        let spec = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).unwrap();
+        assert_eq!(spec.instructions, TEXT);
+        assert!(!spec.args.iter().any(|a| a == TEXT), "Codex gets them over the protocol");
     }
 
     #[test]
     fn claude_spec_passes_the_chosen_model_and_effort() {
         let choice = ModelChoice { model: Some("opus".into()), effort: Some("xhigh".into()) };
-        let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), None, &choice, PermissionMode::Ask).unwrap();
+        let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), None, &choice, PermissionMode::Ask, TEXT.into()).unwrap();
         assert!(spec.args.join(" ").ends_with("--model opus"));
         assert!(!spec.args.iter().any(|a| a == "--effort"), "the protocol sets the effort");
         assert_eq!(spec.choice, choice);
-        let none = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Ask).unwrap();
+        let none = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).unwrap();
         assert!(!none.args.iter().any(|a| a == "--model" || a == "--effort"));
         let bad = ModelChoice { model: Some("--dangerously-skip-permissions".into()), effort: None };
-        assert!(launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), None, &bad, PermissionMode::Ask).is_err());
+        assert!(launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), None, &bad, PermissionMode::Ask, TEXT.into()).is_err());
     }
 
     #[test]
     fn codex_spec_keeps_the_choice_for_the_protocol() {
         let choice = ModelChoice { model: Some("gpt-x".into()), effort: Some("high".into()) };
-        let spec = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/p"), None, &choice, PermissionMode::Ask).unwrap();
+        let spec = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/p"), None, &choice, PermissionMode::Ask, TEXT.into()).unwrap();
         assert_eq!(spec.args, vec!["app-server".to_string()]);
         assert_eq!(spec.choice, choice);
     }
 
     #[test]
     fn codex_spec_runs_the_app_server() {
-        let spec = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/work/proj"), None, &ModelChoice::default(), PermissionMode::Ask).unwrap();
+        let spec = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/work/proj"), None, &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).unwrap();
         assert_eq!(spec.args.first().map(String::as_str), Some("app-server"));
     }
 
@@ -379,20 +535,20 @@ mod tests {
     #[test]
     fn claude_resumes_only_a_real_session_id() {
         let id = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
-        let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), Some(id), &ModelChoice::default(), PermissionMode::Ask).unwrap();
+        let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), Some(id), &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).unwrap();
         assert_eq!(spec.args[spec.args.len() - 2..], ["--resume".to_string(), id.to_string()]);
-        assert!(launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), Some("--dangerously-skip-permissions"), &ModelChoice::default(), PermissionMode::Ask).is_err());
+        assert!(launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), Some("--dangerously-skip-permissions"), &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).is_err());
     }
 
     #[test]
     fn codex_resume_keeps_the_same_command_line() {
-        let spec = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/p"), Some("thread-1"), &ModelChoice::default(), PermissionMode::Ask).unwrap();
+        let spec = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/p"), Some("thread-1"), &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).unwrap();
         assert_eq!(spec.args, codex::codex_args());
         assert_eq!(spec.resume.as_deref(), Some("thread-1"));
     }
 
     fn base(kind: AgentKind) -> LaunchSpec {
-        launch_spec(kind, PathBuf::from("/bin/x"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Ask).unwrap()
+        launch_spec(kind, PathBuf::from("/bin/x"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Ask, TEXT.into()).unwrap()
     }
 
     fn tools() -> ExtraServer {
@@ -440,11 +596,11 @@ mod tests {
 
     #[test]
     fn claude_starts_in_the_chosen_mode() {
-        let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Plan).unwrap();
+        let spec = launch_spec(AgentKind::Claude, PathBuf::from("/bin/claude"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Plan, TEXT.into()).unwrap();
         let args = spec.args.join(" ");
         assert!(args.contains("--permission-mode plan"), "{}", args);
         assert!(args.contains("--allow-dangerously-skip-permissions"), "{}", args);
-        let codex = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Plan).unwrap();
+        let codex = launch_spec(AgentKind::Codex, PathBuf::from("/bin/codex"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Plan, TEXT.into()).unwrap();
         assert_eq!(codex.args, codex::codex_args(), "Codex gets the mode over the protocol");
         assert_eq!(codex.mode, PermissionMode::Plan);
     }

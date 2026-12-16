@@ -17,7 +17,10 @@ use crate::agent_sessions::defaults;
 use crate::agent_sessions::activity::{Attention, SessionActivity};
 use crate::agent_sessions::events::{Answers, PromptOrigin, SessionEvent};
 use crate::agent_sessions::handover::{handover_text, HANDOVER_LIMIT};
+use crate::agent_sessions::before_session::{self, FileFingerprints};
+use crate::agent_sessions::guarded_git::GuardedGit;
 use crate::agent_sessions::hold::{self, HeldWith, HoldReason};
+use crate::agent_sessions::instructions::{SessionFacts, WorktreeFacts};
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::model_list;
 use crate::agent_sessions::next_step::{self, NextStep, NextStepState};
@@ -529,7 +532,8 @@ pub async fn agent_session_switch_agent(
     let check = record.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let trust = TrustStore::default_location()?;
-        registry::prepare_launch(kind, Path::new(&check.folder), &trust, None, &check.choice(), check.permission_mode)
+        // Only checks: the launch that follows renders the real facts.
+        registry::prepare_launch(kind, Path::new(&check.folder), &trust, None, &check.choice(), check.permission_mode, &SessionFacts::default())
     })
     .await
     .map_err(|e| format!("could not check the agent: {}", e))??;
@@ -592,6 +596,26 @@ pub async fn resume_live_sessions(app: AppHandle) {
         }
     };
     let sessions = app.state::<SessionRegistry>();
+    // Instructions files a crash left behind. A session the user started
+    // meanwhile keeps its own: its file is newer than the cutoff, or it is
+    // running. The registry lock keeps a start from writing a file between
+    // the check and the removal.
+    let cutoff = std::time::SystemTime::now();
+    match crate::agent_sessions::launch::instructions_root() {
+        Ok(root) => {
+            let registry = sessions.inner().clone();
+            let cleared = tauri::async_runtime::spawn_blocking(move || {
+                registry.while_locked(|running| {
+                    crate::agent_sessions::launch::clear_instructions_files(&root, cutoff, running)
+                })
+            })
+            .await;
+            if let Err(e) = cleared {
+                eprintln!("[automatic] could not clear old session instructions: {}", e);
+            }
+        }
+        Err(e) => eprintln!("[automatic] could not find the session instructions folder: {}", e),
+    }
     for record in records.into_iter().filter(|r| r.live) {
         let id = record.id.clone();
         // A run's token died with the app. End it; the next event starts a
@@ -727,7 +751,18 @@ async fn launch_with(
                     &record.id,
                 )?
             }
-            None => registry::prepare_launch(kind, Path::new(&record.folder), &trust, resume.as_deref(), &record.choice(), record.permission_mode)?,
+            None => {
+                let facts = launch_facts(&record);
+                registry::prepare_launch(
+                    kind,
+                    Path::new(&record.folder),
+                    &trust,
+                    resume.as_deref(),
+                    &record.choice(),
+                    record.permission_mode,
+                    &facts,
+                )?
+            }
         };
         let last_seq = store.last_seq(&record.id)?;
         store.save_record(&record)?;
@@ -767,6 +802,99 @@ async fn launch_with(
         sink(&id, notice);
     }
     Ok(())
+}
+
+/// What launch reads from disk and git for [`facts_from`]. Each read that
+/// failed is `None` (or `false`), and its fact is left out.
+#[derive(Debug, Default)]
+struct LaunchReads {
+    /// The project's name.
+    project_name: Option<String>,
+    /// The main checkout of the session's worktree.
+    main_checkout: Option<PathBuf>,
+    /// The branch the main checkout has out now.
+    main_branch: Option<String>,
+    /// The fingerprints, now, of the files in `dirty_at_start`.
+    dirty_now: Option<FileFingerprints>,
+    /// The user's "archive removes the worktree" setting.
+    archive_setting_on: bool,
+}
+
+/// What the agent is told about `record` when it launches. Reads the
+/// project, the settings, and the session's git through guarded,
+/// time-limited reads. Blocks. A fact that cannot be read is logged and
+/// left out, so the launch goes on.
+fn launch_facts(record: &SessionRecord) -> SessionFacts {
+    facts_from(record, read_for_launch(record))
+}
+
+/// The reads [`launch_facts`] needs for `record`. Blocks.
+fn read_for_launch(record: &SessionRecord) -> LaunchReads {
+    let log = |what: &str, e: String| eprintln!("[automatic] could not read {} for agent session {}: {}", what, record.id, e);
+    let project_name = crate::core::canonical_project_ident(&record.project)
+        .and_then(|ident| crate::agent_sessions::rail::read_project(&ident))
+        .map(|project| project.name)
+        .map_err(|e| log("the project", e))
+        .ok();
+    let main_checkout = record.worktree_branch.as_ref().and_then(|_| {
+        crate::sync::main_checkout_of(Path::new(&record.folder)).map_err(|e| log("the main checkout", e)).ok()
+    });
+    let main_branch = main_checkout
+        .as_deref()
+        .and_then(|main| checked_out_branch(main).map_err(|e| log("the main checkout's branch", e)).ok().flatten());
+    let dirty_now = record
+        .dirty_at_start
+        .as_ref()
+        .filter(|at_start| !at_start.is_empty())
+        .and_then(|at_start| dirty_files_now(Path::new(&record.folder), at_start).map_err(|e| log("the uncommitted files", e)).ok());
+    let archive_setting_on = crate::core::read_settings()
+        .map(|settings| settings.agent_sessions_archive_removes_worktree)
+        .map_err(|e| log("the settings", e))
+        .unwrap_or(false);
+    LaunchReads { project_name, main_checkout, main_branch, dirty_now, archive_setting_on }
+}
+
+/// The facts for `record`, given what was read for it. Files uncommitted
+/// at the start are listed only while unchanged since, since a file the
+/// session has edited counts as the session's work. Pure.
+fn facts_from(record: &SessionRecord, reads: LaunchReads) -> SessionFacts {
+    let worktree = record.worktree_branch.as_ref().map(|branch| WorktreeFacts {
+        branch: branch.clone(),
+        main_checkout: reads.main_checkout.map(|path| path.to_string_lossy().into_owned()),
+        main_branch: reads.main_branch,
+    });
+    let uncommitted_at_start = match (&record.dirty_at_start, &reads.dirty_now) {
+        (Some(at_start), Some(now)) => before_session::unchanged_since_start(at_start, now).into_iter().collect(),
+        _ => Vec::new(),
+    };
+    SessionFacts {
+        project_name: reads.project_name.filter(|name| !name.trim().is_empty()),
+        folder: Some(record.folder.clone()),
+        worktree,
+        uncommitted_at_start,
+        handover: record.handover_pending,
+        archive_removes_worktree: removable_worktree_branch(record, reads.archive_setting_on).is_some(),
+    }
+}
+
+/// Why launch reads git, for the "Update git to ..." message.
+const LAUNCH_GIT_PURPOSE: &str = "tell a session's agent about its folder";
+
+/// The branch checked out in `folder`, read with guarded, time-limited git.
+/// `Ok(None)` when git is missing or HEAD is detached. Blocks.
+fn checked_out_branch(folder: &Path) -> Result<Option<String>, String> {
+    let Some(install) = crate::core::git_guard::git_install() else { return Ok(None) };
+    GuardedGit::open(install, folder, LAUNCH_GIT_PURPOSE)?.current_branch()
+}
+
+/// The fingerprints, now, of the files `at_start` holds, in the session
+/// `folder`. Errors when git is missing, so no file is called unchanged on
+/// a guess. Blocks.
+fn dirty_files_now(folder: &Path, at_start: &FileFingerprints) -> Result<FileFingerprints, String> {
+    let install = crate::core::git_guard::git_install().ok_or("git is not installed")?;
+    let git = GuardedGit::open(install, folder, LAUNCH_GIT_PURPOSE)?;
+    let paths: Vec<&str> = at_start.keys().map(String::as_str).collect();
+    before_session::fingerprints(&git, folder, &paths)
 }
 
 /// A sink that passes each event to the orchestrators, then to `sink`. A
@@ -1890,6 +2018,7 @@ mod tests {
             choice: ModelChoice::default(),
             mode: PermissionMode::Ask,
             extra_env: Vec::new(),
+            instructions: String::new(),
         };
         let registry = SessionRegistry::default();
         registry.start(AgentKind::Claude, &spec, ID, Arc::new(|_: &str, _: SessionEvent| {}), Arc::new(|_: &str, _| {})).unwrap();
@@ -2065,6 +2194,67 @@ mod tests {
             SessionRecord::new(id, AgentKind::Claude, "proj", folder, &ModelChoice::default(), PermissionMode::Ask, "t0");
         record.worktree_branch = Some("session/x".into());
         record
+    }
+
+    fn launch_reads() -> LaunchReads {
+        LaunchReads {
+            project_name: Some("Web shop".into()),
+            main_checkout: Some(PathBuf::from("/work/proj")),
+            main_branch: Some("main".into()),
+            dirty_now: None,
+            archive_setting_on: true,
+        }
+    }
+
+    fn prints(entries: &[(&str, &str)]) -> FileFingerprints {
+        entries.iter().map(|(p, h)| (p.to_string(), h.to_string())).collect()
+    }
+
+    #[test]
+    fn launch_facts_map_a_worktree_session() {
+        let mut record = worktree_record(ID, "/work/proj/.automatic/worktrees/session-x");
+        record.handover_pending = true;
+        let facts = facts_from(&record, launch_reads());
+        assert_eq!(
+            facts,
+            SessionFacts {
+                project_name: Some("Web shop".into()),
+                folder: Some("/work/proj/.automatic/worktrees/session-x".into()),
+                worktree: Some(WorktreeFacts {
+                    branch: "session/x".into(),
+                    main_checkout: Some("/work/proj".into()),
+                    main_branch: Some("main".into()),
+                }),
+                uncommitted_at_start: Vec::new(),
+                handover: true,
+                archive_removes_worktree: true,
+            }
+        );
+        let kept = facts_from(&record, LaunchReads { archive_setting_on: false, ..launch_reads() });
+        assert!(!kept.archive_removes_worktree, "the setting is off");
+    }
+
+    #[test]
+    fn launch_facts_for_a_project_folder_session_have_no_worktree() {
+        let record = SessionRecord::new(ID, AgentKind::Claude, "proj", "/work/proj", &ModelChoice::default(), PermissionMode::Ask, "t0");
+        let facts = facts_from(&record, LaunchReads { project_name: Some("  ".into()), ..launch_reads() });
+        assert_eq!(facts.worktree, None);
+        assert!(!facts.archive_removes_worktree);
+        assert!(!facts.handover);
+        assert_eq!(facts.project_name, None, "a blank name is left out");
+        assert_eq!(facts.folder.as_deref(), Some("/work/proj"));
+    }
+
+    #[test]
+    fn launch_facts_list_only_files_unchanged_since_the_start() {
+        let mut record = worktree_record(ID, "/work/proj/.automatic/worktrees/session-x");
+        record.dirty_at_start = Some(prints(&[("a.rs", "1"), ("b.rs", "2"), ("c.rs", "3")]));
+        // On resume, the session has edited b.rs and deleted c.rs.
+        let now = prints(&[("a.rs", "1"), ("b.rs", "9")]);
+        let facts = facts_from(&record, LaunchReads { dirty_now: Some(now), ..launch_reads() });
+        assert_eq!(facts.uncommitted_at_start, vec!["a.rs".to_string()]);
+        let unread = facts_from(&record, launch_reads());
+        assert!(unread.uncommitted_at_start.is_empty(), "a failed read lists nothing");
     }
 
     #[test]

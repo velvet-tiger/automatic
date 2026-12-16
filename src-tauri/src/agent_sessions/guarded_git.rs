@@ -202,6 +202,22 @@ impl<'a> GuardedGit<'a> {
         Ok(String::from_utf8_lossy(&output.stdout).lines().filter(|l| !l.is_empty()).count())
     }
 
+    /// The branch checked out in this folder. `None` when HEAD is detached.
+    /// Any other failure, such as a folder that is not a repository, is an
+    /// error.
+    pub(crate) fn current_branch(&self) -> Result<Option<String>, String> {
+        let output = self.run(&["symbolic-ref", "--quiet", "--short", "HEAD"], "symbolic-ref")?;
+        match output.status.code() {
+            Some(0) => {
+                let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                Ok(Some(name).filter(|name| !name.is_empty()))
+            }
+            // `--quiet` exits 1 without a message when HEAD is detached.
+            Some(1) => Ok(None),
+            _ => Err(self.failure("symbolic-ref", &output)),
+        }
+    }
+
     /// Whether this folder is inside a git working tree.
     pub(crate) fn is_work_tree(&self) -> Result<bool, String> {
         let output = self.run(&["rev-parse", "--is-inside-work-tree"], "rev-parse")?;
@@ -374,5 +390,45 @@ u UU N... 100644 100644 100644 100644 {h} {h} {h} both.rs\0\
             vec!["src/a b.rs", "new.rs", "both.rs", "notes/new file.md"]
         );
         assert!(parse_status_paths(b"").is_empty());
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git");
+        assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+    }
+
+    const PURPOSE: &str = "test the branch read";
+
+    #[test]
+    fn current_branch_names_the_branch_and_none_when_detached() {
+        let Some(install) = crate::core::git_guard::git_install() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        git(&root, &["init", "-q", "-b", "trunk"]);
+        std::fs::write(root.join("a.txt"), "a\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "first"]);
+        let repo = GuardedGit::open(install, &root, PURPOSE).unwrap();
+        assert_eq!(repo.current_branch().unwrap().as_deref(), Some("trunk"));
+        git(&root, &["checkout", "-q", "--detach"]);
+        assert_eq!(repo.current_branch().unwrap(), None, "a detached HEAD has no branch");
+    }
+
+    #[test]
+    fn current_branch_fails_outside_a_repository() {
+        let Some(install) = crate::core::git_guard::git_install() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let folder = std::fs::canonicalize(dir.path()).unwrap();
+        git(&folder, &["init", "-q", "-b", "trunk"]);
+        let opened = GuardedGit::open(install, &folder, PURPOSE).unwrap();
+        // The folder stops being a repository after it was opened.
+        std::fs::remove_dir_all(folder.join(".git")).unwrap();
+        let err = opened.current_branch().unwrap_err();
+        assert!(err.contains("symbolic-ref"), "{}", err);
     }
 }

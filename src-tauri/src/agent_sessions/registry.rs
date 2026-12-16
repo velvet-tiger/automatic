@@ -21,6 +21,7 @@ use super::next_step::NextStepState;
 use super::claude::ClaudeProtocol;
 use super::codex::CodexProtocol;
 use super::events::SessionEvent;
+use super::instructions::{self, SessionFacts};
 use super::launch::{self, LaunchSpec};
 use super::session::{run_session, AgentProtocol, SessionCommand, SessionEnd};
 use super::setup;
@@ -39,7 +40,8 @@ const STDERR_DRAIN: Duration = Duration::from_secs(1);
 const STDERR_TAIL: usize = 20;
 
 /// The launch for a session of `kind` in `project_dir`, with the model and
-/// effort in `choice` and the permission `mode`. Blocks.
+/// effort in `choice` and the permission `mode`. The agent's instructions
+/// are rendered from `facts`. Blocks.
 ///
 /// Refuses a folder the user has not trusted in `trust`: the CLI would
 /// apply that folder's own hooks, MCP servers and permissions at once.
@@ -50,6 +52,7 @@ pub fn prepare_launch(
     resume: Option<&str>,
     choice: &ModelChoice,
     mode: PermissionMode,
+    facts: &SessionFacts,
 ) -> Result<LaunchSpec, String> {
     if !project_dir.is_dir() {
         return Err(format!("The project folder '{}' does not exist", project_dir.display()));
@@ -61,7 +64,7 @@ pub fn prepare_launch(
         ));
     }
     let program = setup::ready_program(kind)?;
-    launch::launch_spec(kind, program, project_dir, resume, choice, mode)
+    launch::launch_spec(kind, program, project_dir, resume, choice, mode, instructions::session_instructions(facts))
 }
 
 /// Receives every event of every session, tagged with the session id.
@@ -153,19 +156,40 @@ impl SessionRegistry {
                         .with_attachments_dir(attachments_dir),
                 )
             }
-            AgentKind::Codex => Box::new(CodexProtocol::new(
-                spec.cwd.clone(),
-                spec.resume.clone(),
-                spec.choice.clone(),
-                spec.mode,
-            )),
+            AgentKind::Codex => Box::new(CodexProtocol::from_spec(spec)),
         };
 
-        let mut child = launch::spawn_cli(spec)?;
+        // Claude reads its instructions from a private file, kept until the
+        // session ends: `None` when nothing was written.
+        let mut written_root = None;
+        let spec = spec.clone().with_instructions_file(kind, |text| {
+            let root = launch::instructions_root()?;
+            let path = launch::write_instructions_file(&root, session_id, text)?;
+            written_root = Some(root);
+            Ok(path)
+        })?;
+        let remove_instructions = {
+            let session_id = session_id.to_string();
+            move || {
+                if let Some(root) = &written_root {
+                    launch::remove_instructions_file(root, &session_id);
+                }
+            }
+        };
+        let spawned = launch::spawn_cli(&spec).and_then(|mut child| {
+            let stdin = child.stdin.take().ok_or("The agent's input was not piped")?;
+            let stdout = child.stdout.take().ok_or("The agent's output was not piped")?;
+            let stderr = child.stderr.take().ok_or("The agent's error output was not piped")?;
+            Ok((child, stdin, stdout, stderr))
+        });
+        let (mut child, stdin, stdout, stderr) = match spawned {
+            Ok(parts) => parts,
+            Err(e) => {
+                remove_instructions();
+                return Err(e);
+            }
+        };
         let pid = child.id();
-        let stdin = child.stdin.take().ok_or("The agent's input was not piped")?;
-        let stdout = child.stdout.take().ok_or("The agent's output was not piped")?;
-        let stderr = child.stderr.take().ok_or("The agent's error output was not piped")?;
 
         let session_id = session_id.to_string();
         let (commands, receiver) = mpsc::channel(COMMAND_QUEUE);
@@ -222,6 +246,7 @@ impl SessionRegistry {
             // The session has dropped the CLI's stdin, so a CLI waiting for
             // input sees end of file and exits by itself.
             let code = wait_or_terminate(&mut child, pid).await;
+            remove_instructions();
             if quitting() {
                 sessions.lock().unwrap().remove(&id);
                 return;
@@ -245,6 +270,15 @@ impl SessionRegistry {
         });
 
         Ok(())
+    }
+
+    /// Run `f` with the live sessions locked, passing it a check for
+    /// whether a session id is running. A start writes its files and
+    /// registers its id under this lock, so a check and an action in `f`
+    /// cannot interleave with a start. Keep `f` short: starts wait for it.
+    pub fn while_locked<R>(&self, f: impl FnOnce(&dyn Fn(&str) -> bool) -> R) -> R {
+        let live = self.sessions.lock().unwrap();
+        f(&|id: &str| live.contains_key(id))
     }
 
     pub fn is_running(&self, session_id: &str) -> bool {
@@ -496,7 +530,7 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         let trust = TrustStore::at(data.path().join("trusted-folders.json"));
-        let err = prepare_launch(AgentKind::Claude, project.path(), &trust, None, &ModelChoice::default(), PermissionMode::Ask).unwrap_err();
+        let err = prepare_launch(AgentKind::Claude, project.path(), &trust, None, &ModelChoice::default(), PermissionMode::Ask, &SessionFacts::default()).unwrap_err();
         assert!(err.contains("Trust the folder"), "{}", err);
     }
 
@@ -513,6 +547,7 @@ mod tests {
             choice: ModelChoice::default(),
             mode: PermissionMode::Ask,
             extra_env: Vec::new(),
+            instructions: String::new(),
         };
         let sink: EventSink = Arc::new(|_: &str, _: SessionEvent| {});
         let registry = SessionRegistry::default();
@@ -539,6 +574,7 @@ mod tests {
             choice: ModelChoice::default(),
             mode: PermissionMode::Ask,
             extra_env: Vec::new(),
+            instructions: String::new(),
         }
     }
 
