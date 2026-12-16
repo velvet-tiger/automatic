@@ -201,6 +201,33 @@ describe("useDictation", () => {
     expect(hook.result.current.listening).toBe(false);
   });
 
+  it("stops when the user edits back to an earlier dictated text", async () => {
+    let value = "";
+    const hook = renderHook(() =>
+      useDictation({
+        value,
+        onChange: (next) => {
+          value = next;
+        },
+        enabled: true,
+      }),
+    );
+    await waitFor(() => expect(hook.result.current.available).toBe(true));
+    act(() => hook.result.current.toggle());
+    const id = startedId();
+
+    act(() => send({ kind: "text", id, text: "fix", isFinal: false }));
+    hook.rerender();
+    act(() => send({ kind: "text", id, text: "fix the", isFinal: false }));
+    hook.rerender();
+    expect(hook.result.current.listening).toBe(true);
+
+    // Deleting the last word matches an earlier result, but it is an edit.
+    value = "fix";
+    hook.rerender();
+    expect(hook.result.current.listening).toBe(false);
+  });
+
   it("shows a recognizer error", async () => {
     const { hook } = setup("");
     await waitFor(() => expect(hook.result.current.available).toBe(true));

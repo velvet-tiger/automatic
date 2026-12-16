@@ -106,10 +106,12 @@ export function useDictation({
   const active = useRef<number | null>(null);
   // The text typed before the dictation started.
   const typed = useRef("");
-  // Every text this dictation wrote. A render can show an older one than the
-  // last, since updates can arrive faster than React renders, so any of them
-  // counts as the hook's own and only other text is the user's.
-  const written = useRef(new Set<string>());
+  // The texts this dictation wrote that no render has passed yet, oldest
+  // first, after the last one a render showed. Updates can arrive faster
+  // than React renders, so a render may show any of them. Once a render
+  // shows one, older ones are dropped, so an edit back to an earlier result
+  // counts as the user's.
+  const written = useRef<string[]>([]);
   const change = useRef(onChange);
   change.current = onChange;
 
@@ -136,7 +138,7 @@ export function useDictation({
     const id = ++lastId;
     active.current = id;
     typed.current = value;
-    written.current = new Set([value]);
+    written.current = [value];
     setNotice(null);
     setListening(true);
     startDictation(id).then(
@@ -168,7 +170,7 @@ export function useDictation({
       switch (payload.kind) {
         case "text": {
           const next = mergeDictation(typed.current, payload.text);
-          written.current.add(next);
+          written.current.push(next);
           change.current(next);
           break;
         }
@@ -189,7 +191,10 @@ export function useDictation({
   // Text changed by anything but dictation stops it, so dictation never
   // overwrites the user's edits or refills a box a send just cleared.
   useEffect(() => {
-    if (active.current !== null && !written.current.has(value)) stop();
+    if (active.current === null) return;
+    const shown = written.current.indexOf(value);
+    if (shown === -1) stop();
+    else written.current = written.current.slice(shown);
   }, [value, stop]);
 
   useEffect(() => {
