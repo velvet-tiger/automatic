@@ -2,16 +2,18 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { buildMapModel, type MapSession } from "../../../lib/agentMap";
 import type { SessionSummary } from "../../../lib/agentSessions";
+import { runningSubagentsOf, NO_LIVE_SUBAGENTS } from "../../../lib/useRunningSubagents";
 import { NOW, sessionFixture } from "../../../test/agentMapFixtures";
 import SessionNode from "./SessionNode";
 
 function mapSession(over: Partial<SessionSummary>): MapSession {
+  const sessions = [sessionFixture("s", "app", over)];
   const model = buildMapModel({
-    sessions: [sessionFixture("s", "app", over)],
+    sessions,
     orchestrators: [],
     projects: [{ key: "app", name: "app", group: null }],
     groups: [],
-    runningSubagents: new Map(),
+    runningSubagents: runningSubagentsOf(sessions, NO_LIVE_SUBAGENTS),
     now: NOW,
   });
   return model.sessions[0]!;

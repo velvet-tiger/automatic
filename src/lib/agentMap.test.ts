@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   buildMapModel,
   chainOf,
@@ -24,6 +24,7 @@ import {
 import type { SessionSummary } from "./agentSessions";
 import type { OrchestratorSummary } from "./orchestrators";
 import { NOW, orchestratorFixture, sessionFixture } from "../test/agentMapFixtures";
+import { applySubagentEvent, NO_LIVE_SUBAGENTS, runningSubagentsOf } from "./useRunningSubagents";
 
 const PROJECTS: MapProject[] = [
   { key: "app", name: "automatic-app", group: "Automatic" },
@@ -38,7 +39,7 @@ function input(sessions: SessionSummary[], orchestrators: OrchestratorSummary[] 
     orchestrators,
     projects: PROJECTS,
     groups: ["Aurabox", "Automatic"],
-    runningSubagents: new Map(),
+    runningSubagents: runningSubagentsOf(sessions, NO_LIVE_SUBAGENTS),
     now: NOW,
     ...over,
   };
@@ -126,19 +127,31 @@ describe("buildMapModel", () => {
     expect(model.orchestrators.map((o) => o.state)).toEqual(["paused", "thinking", "watching"]);
   });
 
-  it("takes running subagents from live events before the summary, and none for a stopped session", () => {
-    const model = buildMapModel(
-      input(
-        [
-          sessionFixture("a", "app", { runningSubagents: ["x"] }),
-          sessionFixture("b", "app", { runningSubagents: ["y"] }),
-          sessionFixture("c", "app", { running: false, activity: null, runningSubagents: ["z"], updatedAt: new Date(NOW).toISOString() }),
-        ],
-        [],
-        { runningSubagents: new Map([["a", ["p", "q"]]]) },
-      ),
-    );
-    expect(model.sessions.map((s) => s.subagents)).toEqual([["p", "q"], ["y"], []]);
+  it("takes running subagents only from the live map, so the last one stopping removes the moons", () => {
+    const sessions = [
+      sessionFixture("a", "app", { runningSubagents: ["x"] }),
+      sessionFixture("c", "app", { running: false, activity: null, runningSubagents: ["z"], updatedAt: new Date(NOW).toISOString() }),
+    ];
+    const seeded = buildMapModel(input(sessions));
+    expect(seeded.sessions.map((s) => s.subagents)).toEqual([["x"], []]);
+
+    const live = applySubagentEvent(NO_LIVE_SUBAGENTS, {
+      sessionId: "a",
+      seq: 2,
+      event: { type: "subagentUpdated", subagentId: "x", toolCallId: null, title: null, agentType: null, activity: null, report: null, usage: null, model: null, status: "completed", atMs: 0 },
+    });
+    const after = buildMapModel(input(sessions, [], { runningSubagents: runningSubagentsOf(sessions, live) }));
+    expect(after.sessions[0]!.subagents).toEqual([]);
+    expect(statusLine(after.sessions[0]!)).toBe("Working");
+  });
+
+  it("keeps a session with an unreadable timestamp on the map and says so", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const model = buildMapModel(input([sessionFixture("bad", "app", { running: false, activity: null, updatedAt: "not a time", startedAt: "nor this" })]));
+    expect(model.sessions.map((s) => s.id)).toEqual(["bad"]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("bad"), "not a time");
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("bad"), "nor this");
+    warn.mockRestore();
   });
 });
 
@@ -207,9 +220,15 @@ describe("layoutMap: regions", () => {
     expect(layout.routes.find((x) => x.kind === "tie")!.keys).toEqual([nodeIds.session("review"), nodeIds.session("author")]);
   });
 
-  it("goes dense past DENSE_AT sessions", () => {
-    expect(layoutMap(buildMapModel(input(many(DENSE_AT, "app").slice(0, 6).concat(many(6, "cli")))), new Set()).dense).toBe(false);
-    expect(layoutMap(buildMapModel(input([...many(7, "app"), ...many(6, "cli")])), new Set()).dense).toBe(true);
+  it("goes dense past DENSE_AT live sessions, and ended ones do not count", () => {
+    expect(layoutMap(buildMapModel(input([...many(DENSE_AT - 6, "app"), ...many(6, "cli")])), new Set()).dense).toBe(false);
+    expect(layoutMap(buildMapModel(input([...many(DENSE_AT - 5, "app"), ...many(6, "cli")])), new Set()).dense).toBe(true);
+    const ended = Array.from({ length: 4 }, (_, i) =>
+      sessionFixture(`e${i}`, "aura", { running: false, activity: null, updatedAt: new Date(NOW - 60_000).toISOString() }, i),
+    );
+    const model = buildMapModel(input([...many(DENSE_AT - 3, "cli"), ...ended]));
+    expect(model.sessions).toHaveLength(DENSE_AT + 1);
+    expect(layoutMap(model, new Set()).dense).toBe(false);
   });
 });
 

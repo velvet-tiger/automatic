@@ -60,7 +60,7 @@ function SessionDetails({ session, model, onOpenSession }: { session: MapSession
   const starter =
     session.orchestratorId === null
       ? "you"
-      : (model.orchestrators.find((o) => o.id === session.orchestratorId)?.name ?? "an orchestrator that no longer exists");
+      : (model.orchestrators.find((o) => o.id === session.orchestratorId)?.name ?? "an orchestrator");
   const reviewers = model.sessions.filter((s) => s.reviews === session.id);
   const author = session.reviews === null ? null : model.sessions.find((s) => s.id === session.reviews) ?? null;
   const title = session.reviews !== null ? "Review" : session.title;

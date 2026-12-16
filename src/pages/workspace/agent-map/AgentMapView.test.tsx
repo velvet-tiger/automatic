@@ -3,6 +3,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { buildMapModel, CLUSTER_AT, DENSE_AT, type MapProject } from "../../../lib/agentMap";
 import type { SessionSummary } from "../../../lib/agentSessions";
 import type { OrchestratorSummary } from "../../../lib/orchestrators";
+import { runningSubagentsOf, NO_LIVE_SUBAGENTS } from "../../../lib/useRunningSubagents";
 import { NOW, orchestratorFixture, sessionFixture } from "../../../test/agentMapFixtures";
 import AgentMapView from "./AgentMapView";
 
@@ -12,7 +13,7 @@ const PROJECTS: MapProject[] = [
 ];
 
 function model(sessions: SessionSummary[], orchestrators: OrchestratorSummary[] = []) {
-  return buildMapModel({ sessions, orchestrators, projects: PROJECTS, groups: ["Automatic"], runningSubagents: new Map(), now: NOW });
+  return buildMapModel({ sessions, orchestrators, projects: PROJECTS, groups: ["Automatic"], runningSubagents: runningSubagentsOf(sessions, NO_LIVE_SUBAGENTS), now: NOW });
 }
 
 function renderMap(sessions: SessionSummary[], orchestrators: OrchestratorSummary[] = [], motion = true) {

@@ -22,7 +22,7 @@ import type { OrchestratorSummary } from "./orchestrators";
 
 // ── Thresholds ───────────────────────────────────────────────────────────────
 
-/** More sessions on the map than this switches it to dense mode. */
+/** More live sessions (not ended) than this switches the map to dense mode. */
 export const DENSE_AT = 12;
 /** A project with more sessions than this folds into a cluster. */
 export const CLUSTER_AT = 8;
@@ -192,7 +192,11 @@ export interface MapInput {
   projects: readonly MapProject[];
   /** Every group name, sorted. Fixes the group colours and the block order. */
   groups: readonly string[];
-  /** Running subagent ids by session id, from live events. Falls back to the summary's own list. */
+  /**
+   * Running subagent ids by session id: the only source for the moons. It
+   * starts from the session list and follows live events
+   * (`useRunningSubagents`). A session missing here runs none.
+   */
   runningSubagents: ReadonlyMap<string, readonly string[]>;
   /** Now, in milliseconds since the epoch. */
   now: number;
@@ -237,9 +241,16 @@ function resolveProject(project: string, projects: readonly MapProject[]): strin
   return named.length === 1 ? named[0]!.key : project;
 }
 
-function parseTime(value: string): number {
+/**
+ * Milliseconds since the epoch for a session's timestamp, or null when it
+ * does not parse. A bad timestamp is logged with the session id, so the
+ * fault shows instead of quietly moving the session.
+ */
+function parseTime(value: string, sessionId: string, field: "startedAt" | "updatedAt"): number | null {
   const t = Date.parse(value);
-  return Number.isNaN(t) ? 0 : t;
+  if (!Number.isNaN(t)) return t;
+  console.warn(`[agent-map] session ${sessionId} has an unreadable ${field}`, value);
+  return null;
 }
 
 /** The stage ring part for a worker's stage. */
@@ -254,12 +265,14 @@ function stageIndex(stage: SessionWorkStage | null): number {
  * Whether a session belongs on the map: not archived, and running, waiting
  * on review or a merge, named by an orchestrator's item, or ended within
  * ENDED_FADE_MS. Archived sessions follow `isArchivedSession`, so a
- * running one stays, as in the session list.
+ * running one stays, as in the session list. A session whose end time
+ * does not parse stays, so the fault is visible.
  */
 export function isOnMap(session: SessionSummary, now: number, namedByApproval: boolean): boolean {
   if (isArchivedSession(session)) return false;
   if (session.running || isStagedWork(session) || namedByApproval) return true;
-  return now - parseTime(session.updatedAt) <= ENDED_FADE_MS;
+  const updated = parseTime(session.updatedAt, session.id, "updatedAt");
+  return updated === null || now - updated <= ENDED_FADE_MS;
 }
 
 /**
@@ -277,78 +290,110 @@ export function mapActivity(session: SessionSummary, need: MapNeed | null): MapA
   return "ended";
 }
 
-/**
- * Build the map model. Sessions not on the map (see `isOnMap`) are left
- * out. Archived sessions are only counted per project. A reviewer keeps
- * its link to its author only while the author is on the map.
- */
-export function buildMapModel(input: MapInput): MapModel {
-  const approvalsBySession = new Map<string, MapApproval[]>();
-  for (const o of input.orchestrators) {
+/** The orchestrator items that name a session, by session id. */
+function approvalsBySession(orchestrators: readonly OrchestratorSummary[]): Map<string, MapApproval[]> {
+  const out = new Map<string, MapApproval[]>();
+  for (const o of orchestrators) {
     for (const a of o.approvals) {
       if (a.sessionId === null) continue;
-      const list = approvalsBySession.get(a.sessionId) ?? [];
+      const list = out.get(a.sessionId) ?? [];
       list.push({ orchestratorId: o.id, orchestratorName: o.name, summary: a.summary, detail: a.detail, options: a.options ?? [] });
-      approvalsBySession.set(a.sessionId, list);
+      out.set(a.sessionId, list);
     }
   }
+  return out;
+}
 
+/** A session that stays on the map, with its resolved project and the items that name it. */
+interface KeptSession {
+  summary: SessionSummary;
+  project: string;
+  approvals: MapApproval[];
+}
+
+/** Split the sessions into those on the map and a count of archived ones per project. */
+function keepSessions(input: MapInput, approvals: ReadonlyMap<string, MapApproval[]>): { kept: KeptSession[]; archived: Map<string, number> } {
   const archived = new Map<string, number>();
-  const kept: { summary: SessionSummary; project: string; approvals: MapApproval[] }[] = [];
+  const kept: KeptSession[] = [];
   for (const s of input.sessions) {
     const project = resolveProject(s.project, input.projects);
     if (isArchivedSession(s)) {
       archived.set(project, (archived.get(project) ?? 0) + 1);
       continue;
     }
-    const approvals = approvalsBySession.get(s.id) ?? [];
-    if (isOnMap(s, input.now, approvals.length > 0)) kept.push({ summary: s, project, approvals });
+    const named = approvals.get(s.id) ?? [];
+    if (isOnMap(s, input.now, named.length > 0)) kept.push({ summary: s, project, approvals: named });
   }
-  const ids = new Set(kept.map((k) => k.summary.id));
+  return { kept, archived };
+}
 
-  const sessions: MapSession[] = kept.map(({ summary: s, project, approvals }) => {
-    const asks = s.running && (s.activity === "question" || s.activity === "needsApproval");
-    const need: MapNeed | null =
-      asks || approvals.length > 0
-        ? {
-            kind: asks ? (s.activity === "question" ? "question" : "approval") : approvals.some((a) => a.options.length > 0) ? "question" : "approval",
-            approvals,
-          }
-        : null;
-    const reviews = typeof s.reviews === "string" && s.reviews !== s.id && ids.has(s.reviews) ? s.reviews : null;
-    const orchestratorId = s.orchestratorId ?? null;
-    const workStage = s.workStage ?? null;
-    const subagents = s.running ? [...(input.runningSubagents.get(s.id) ?? s.runningSubagents ?? [])] : [];
-    return {
-      id: s.id,
-      project,
-      ref: s.externalRef ?? null,
-      title: s.title ?? "New session",
-      agent: s.agent,
-      orchestratorId,
-      reviews,
-      activity: mapActivity(s, need),
-      stage: orchestratorId !== null && (s.reviews ?? null) === null ? stageIndex(workStage) : null,
-      workStage,
-      need,
-      subagents,
-      startedAt: parseTime(s.startedAt),
-    };
-  });
+/** Why a session needs the user: its own question or approval, or an orchestrator item naming it. */
+function needOf(s: SessionSummary, approvals: MapApproval[]): MapNeed | null {
+  const asks = s.running && (s.activity === "question" || s.activity === "needsApproval");
+  if (!asks && approvals.length === 0) return null;
+  const kind = asks
+    ? s.activity === "question"
+      ? "question"
+      : "approval"
+    : approvals.some((a) => a.options.length > 0)
+      ? "question"
+      : "approval";
+  return { kind, approvals };
+}
 
-  const shownSessionIds = new Set(sessions.map((s) => s.id));
-  const orchestrators: MapOrchestrator[] = input.orchestrators.map((o) => {
-    const loose = o.approvals.filter((a) => a.sessionId === null || !shownSessionIds.has(a.sessionId)).length;
-    return {
-      id: o.id,
-      name: o.name,
-      scopeName: o.scopeName,
-      projects: o.projects.map((p) => resolveProject(p, input.projects)),
-      state: o.paused ? "paused" : o.run !== null && o.run.running ? "thinking" : "watching",
-      needsYou: loose > 0 || o.needsYou > o.approvals.length,
-      approvals: o.approvals,
-    };
-  });
+/**
+ * One kept session as the map draws it. `onMap` holds the ids of every
+ * kept session, for the reviewer link. Running subagents come only from
+ * `running`, which already starts from the session list.
+ */
+function toMapSession(k: KeptSession, onMap: ReadonlySet<string>, running: MapInput["runningSubagents"]): MapSession {
+  const s = k.summary;
+  const need = needOf(s, k.approvals);
+  const orchestratorId = s.orchestratorId ?? null;
+  const workStage = s.workStage ?? null;
+  // A start time that does not parse sorts last, so the session still shows.
+  const startedAt = parseTime(s.startedAt, s.id, "startedAt") ?? Number.MAX_SAFE_INTEGER;
+  return {
+    id: s.id,
+    project: k.project,
+    ref: s.externalRef ?? null,
+    title: s.title ?? "New session",
+    agent: s.agent,
+    orchestratorId,
+    reviews: typeof s.reviews === "string" && s.reviews !== s.id && onMap.has(s.reviews) ? s.reviews : null,
+    activity: mapActivity(s, need),
+    stage: orchestratorId !== null && (s.reviews ?? null) === null ? stageIndex(workStage) : null,
+    workStage,
+    need,
+    subagents: s.running ? [...(running.get(s.id) ?? [])] : [],
+    startedAt,
+  };
+}
+
+/** One orchestrator as the map draws it. `shown` holds the ids of the sessions on the map. */
+function toMapOrchestrator(o: OrchestratorSummary, shown: ReadonlySet<string>, projects: readonly MapProject[]): MapOrchestrator {
+  const loose = o.approvals.filter((a) => a.sessionId === null || !shown.has(a.sessionId)).length;
+  return {
+    id: o.id,
+    name: o.name,
+    scopeName: o.scopeName,
+    projects: o.projects.map((p) => resolveProject(p, projects)),
+    state: o.paused ? "paused" : o.run !== null && o.run.running ? "thinking" : "watching",
+    needsYou: loose > 0 || o.needsYou > o.approvals.length,
+    approvals: o.approvals,
+  };
+}
+
+/**
+ * Build the map model. Sessions not on the map (see `isOnMap`) are left
+ * out. Archived sessions are only counted per project. A reviewer keeps
+ * its link to its author only while the author is on the map.
+ */
+export function buildMapModel(input: MapInput): MapModel {
+  const { kept, archived } = keepSessions(input, approvalsBySession(input.orchestrators));
+  const onMap = new Set(kept.map((k) => k.summary.id));
+  const sessions = kept.map((k) => toMapSession(k, onMap, input.runningSubagents));
+  const orchestrators = input.orchestrators.map((o) => toMapOrchestrator(o, onMap, input.projects));
 
   const projects = new Map<string, MapProject>();
   for (const p of input.projects) projects.set(p.key, p);
@@ -450,7 +495,7 @@ export interface MapRoute {
 
 /** The map, laid out. */
 export interface MapLayout {
-  /** True when the map holds more than DENSE_AT sessions. */
+  /** True when the map holds more than DENSE_AT live sessions. Ended ones do not count. */
   dense: boolean;
   width: number;
   height: number;
@@ -819,11 +864,11 @@ function placeQuiet(model: MapModel, top: number): { chips: QuietChip[]; label: 
 
 /**
  * Lay out `model`. `expanded` holds the project keys the user unfolded.
- * The map goes dense past DENSE_AT sessions. The height grows to fit the
+ * The map goes dense past DENSE_AT live sessions. The height grows to fit the
  * regions, the quiet chips and the orchestrators, and is never below 640.
  */
 export function layoutMap(model: MapModel, expanded: ReadonlySet<string>): MapLayout {
-  const dense = model.sessions.length > DENSE_AT;
+  const dense = model.sessions.filter((s) => s.activity !== "ended").length > DENSE_AT;
   const sized = sizeRegions(model, expanded, dense);
   const { blocks, bottom } = packBlocks(sized, model.groupOrder);
   const regions: MapRegion[] = sized.map(({ ox: _ox, oy: _oy, ...r }) => r);

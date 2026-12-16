@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { SessionSummary } from "../../lib/agentSessions";
 import type { OrchestratorSummary } from "../../lib/orchestrators";
@@ -122,5 +122,39 @@ describe("AllAgentMap", () => {
     expect(screen.getByRole("button", { name: /Inside/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Outside/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Elsewhere/ })).toBeNull();
+  });
+
+  describe("with reduced motion asked for", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it("draws the map still", () => {
+      const reduce = (on: boolean) =>
+        vi.spyOn(window, "matchMedia").mockImplementation(
+          (query: string) =>
+            ({
+              matches: on && query === "(prefers-reduced-motion: reduce)",
+              media: query,
+              onchange: null,
+              addEventListener: () => {},
+              removeEventListener: () => {},
+              addListener: () => {},
+              removeListener: () => {},
+              dispatchEvent: () => false,
+            }) as MediaQueryList,
+        );
+      provider.sessions = [sessionFixture("s1", "key-app", { orchestratorId: "o", runningSubagents: ["x"] })];
+      provider.orchestrators = [orchestratorFixture("o", ["key-app"], { run: sessionFixture("run", "key-app") })];
+
+      reduce(false);
+      const moving = render(<AllAgentMap scope={null} onShowScopeSessions={() => {}} onOpenScopeSettings={() => {}} onShowScopeProjects={() => {}} />);
+      expect(moving.container.querySelectorAll("animate, animateTransform").length).toBeGreaterThan(0);
+      moving.unmount();
+
+      vi.restoreAllMocks();
+      reduce(true);
+      const still = render(<AllAgentMap scope={null} onShowScopeSessions={() => {}} onOpenScopeSettings={() => {}} onShowScopeProjects={() => {}} />);
+      expect(still.container.querySelector("svg")).not.toBeNull();
+      expect(still.container.querySelectorAll("animate, animateTransform")).toHaveLength(0);
+    });
   });
 });

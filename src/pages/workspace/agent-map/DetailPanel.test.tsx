@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import { buildMapModel } from "../../../lib/agentMap";
+import { runningSubagentsOf, NO_LIVE_SUBAGENTS } from "../../../lib/useRunningSubagents";
 import { NOW, orchestratorFixture, sessionFixture } from "../../../test/agentMapFixtures";
 import DetailPanel from "./DetailPanel";
 
@@ -9,16 +10,17 @@ const orch = orchestratorFixture("o", ["app"], {
   needsYou: 1,
   approvals: [{ key: "k", summary: "Run the check command for VEL-702?", detail: "In its worktree", sessionId: "w", since: "", updatedAt: "" }],
 });
-const model = buildMapModel({
-  sessions: [
+const sessions = [
     sessionFixture("w", "app", { externalRef: "VEL-702", title: "Chat box keeps the last draft", orchestratorId: "o", runningSubagents: ["a", "b"] }, 1),
     sessionFixture("r", "app", { externalRef: "VEL-702", agent: "codex", orchestratorId: "o", reviews: "w" }, 2),
     sessionFixture("mine", "app", { title: "My own question" }, 3),
-  ],
+];
+const model = buildMapModel({
+  sessions,
   orchestrators: [orch],
   projects: [{ key: "app", name: "automatic-app", group: null }],
   groups: [],
-  runningSubagents: new Map(),
+  runningSubagents: runningSubagentsOf(sessions, NO_LIVE_SUBAGENTS),
   now: NOW,
 });
 

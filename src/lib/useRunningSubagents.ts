@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { AGENT_SESSION_EVENT, type SessionEventPayload, type SessionSummary } from "./agentSessions";
 
@@ -6,63 +6,79 @@ import { AGENT_SESSION_EVENT, type SessionEventPayload, type SessionSummary } fr
 export type RunningSubagents = ReadonlyMap<string, readonly string[]>;
 
 /**
- * Each running session's subagent ids as the session list last reported
- * them. Sessions that are not running, or run none, are left out.
+ * What live events said since the hook started listening. `status` holds
+ * the latest word on each subagent of a session: true while it runs.
+ * `exited` holds the sessions that exited while listening: their list
+ * entries are stale, so only events count for them from then on.
+ *
+ * An event is never older than a list read that misses it: the read
+ * either started before the event, or reflects it. So event words always
+ * win over the list, including over a read that was in flight when the
+ * event came.
  */
-export function seedRunningSubagents(sessions: readonly SessionSummary[]): RunningSubagents {
+export interface LiveSubagents {
+  status: ReadonlyMap<string, ReadonlyMap<string, boolean>>;
+  exited: ReadonlySet<string>;
+}
+
+/** No events seen yet. */
+export const NO_LIVE_SUBAGENTS: LiveSubagents = { status: new Map(), exited: new Set() };
+
+/**
+ * `live` after one session event. A subagent update records whether that
+ * subagent runs. An exit forgets the session's subagents and marks it
+ * exited. Other events return `live` itself, so React skips the render.
+ */
+export function applySubagentEvent(live: LiveSubagents, payload: SessionEventPayload): LiveSubagents {
+  const { sessionId, event } = payload;
+  if (event.type === "exited") {
+    if (live.exited.has(sessionId) && !live.status.has(sessionId)) return live;
+    const status = new Map(live.status);
+    status.delete(sessionId);
+    return { status, exited: new Set([...live.exited, sessionId]) };
+  }
+  if (event.type !== "subagentUpdated") return live;
+  const running = event.status === "running";
+  const known = live.status.get(sessionId);
+  if (known?.get(event.subagentId) === running) return live;
+  const status = new Map(live.status);
+  status.set(sessionId, new Map(known ?? []).set(event.subagentId, running));
+  return { status, exited: live.exited };
+}
+
+/**
+ * Each running session's subagent ids, sorted: the list's
+ * `runningSubagents`, with what live events said on top. Sessions that
+ * are not running, or run none, are left out.
+ */
+export function runningSubagentsOf(sessions: readonly SessionSummary[], live: LiveSubagents): RunningSubagents {
   const out = new Map<string, readonly string[]>();
   for (const s of sessions) {
-    const ids = s.runningSubagents ?? [];
-    if (s.running && ids.length > 0) out.set(s.id, [...ids].sort());
+    if (!s.running) continue;
+    const ids = new Set(live.exited.has(s.id) ? [] : (s.runningSubagents ?? []));
+    for (const [id, running] of live.status.get(s.id) ?? []) {
+      if (running) ids.add(id);
+      else ids.delete(id);
+    }
+    if (ids.size > 0) out.set(s.id, [...ids].sort());
   }
   return out;
 }
 
 /**
- * `current` after one session event. A subagent update that says running
- * adds its id; any other status removes it. An exit ends every subagent of
- * the session. Other events change nothing and return `current` itself, so
- * React skips the render.
- */
-export function applySubagentEvent(current: RunningSubagents, payload: SessionEventPayload): RunningSubagents {
-  const { sessionId, event } = payload;
-  if (event.type === "exited") {
-    if (!current.has(sessionId)) return current;
-    const next = new Map(current);
-    next.delete(sessionId);
-    return next;
-  }
-  if (event.type !== "subagentUpdated") return current;
-  const ids = current.get(sessionId) ?? [];
-  const has = ids.includes(event.subagentId);
-  const running = event.status === "running";
-  if (running === has) return current;
-  const nextIds = running ? [...ids, event.subagentId].sort() : ids.filter((id) => id !== event.subagentId);
-  const next = new Map(current);
-  if (nextIds.length > 0) next.set(sessionId, nextIds);
-  else next.delete(sessionId);
-  return next;
-}
-
-/**
- * The running subagents of each session, kept live. It starts from the
- * session list's `runningSubagents` and starts again from it whenever the
- * list is read again. In between, `subagentUpdated` and `exited` events
- * move it on, so the map's moons follow without reading the whole list on
+ * The running subagents of each session, kept live. It reads the session
+ * list's `runningSubagents` and lays `subagentUpdated` and `exited` events
+ * over it, so the map's moons follow without reading the whole list on
  * every subagent update.
  */
 export function useRunningSubagents(sessions: readonly SessionSummary[]): RunningSubagents {
-  const [state, setState] = useState<RunningSubagents>(() => seedRunningSubagents(sessions));
-
-  useEffect(() => {
-    setState(seedRunningSubagents(sessions));
-  }, [sessions]);
+  const [live, setLive] = useState<LiveSubagents>(NO_LIVE_SUBAGENTS);
 
   useEffect(() => {
     let subscribed = true;
     let unlisten: UnlistenFn | null = null;
     listen<SessionEventPayload>(AGENT_SESSION_EVENT, ({ payload }) => {
-      setState((prev) => applySubagentEvent(prev, payload));
+      setLive((prev) => applySubagentEvent(prev, payload));
     })
       .then((fn) => {
         if (subscribed) unlisten = fn;
@@ -75,5 +91,5 @@ export function useRunningSubagents(sessions: readonly SessionSummary[]): Runnin
     };
   }, []);
 
-  return state;
+  return useMemo(() => runningSubagentsOf(sessions, live), [sessions, live]);
 }
