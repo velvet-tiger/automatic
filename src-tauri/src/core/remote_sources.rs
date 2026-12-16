@@ -7,8 +7,8 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::asset_security::{
-    enforce_text_asset, resolve_path_within_root, should_scan_text_file,
-    validate_relative_asset_path, AssetKind,
+    enforce_text_asset, must_be_text, resolve_path_within_root, scan_undecodable_file,
+    scan_text_file_report, validate_relative_asset_path, AssetKind, AssetSecurityReport,
 };
 use super::deletion_guards::{protection_of, LibraryAssetKind};
 use super::paths::{get_automatic_dir, is_valid_name};
@@ -391,7 +391,7 @@ pub fn get_sources_dir() -> Result<PathBuf, String> {
 /// These are the characters GitHub uses. The check is looser than GitHub's
 /// own rules, which is safe: a slug GitHub would refuse only makes the clone
 /// fail.
-fn split_repo_slug(repo: &str) -> Result<(&str, &str), String> {
+pub(crate) fn split_repo_slug(repo: &str) -> Result<(&str, &str), String> {
     let invalid = || format!("Invalid repo format '{}', expected 'owner/repo'", repo);
 
     let (owner, name) = repo.split_once('/').ok_or_else(invalid)?;
@@ -1231,6 +1231,19 @@ pub(crate) fn run_git_limited(
     what: &str,
     repo: &str,
 ) -> Result<std::process::Output, String> {
+    run_git_watched(command, limit, what, repo, &mut || None)
+}
+
+/// [`run_git_limited`] that also calls `watch` while git runs. When it
+/// returns a reason, git is stopped and the reason is the error. Used to stop
+/// a download that grows past a size cap.
+pub(crate) fn run_git_watched(
+    command: &mut Command,
+    limit: Duration,
+    what: &str,
+    repo: &str,
+    watch: &mut dyn FnMut() -> Option<String>,
+) -> Result<std::process::Output, String> {
     #[cfg(unix)]
     {
         // git hands the network to a child process, which must die with it.
@@ -1259,7 +1272,18 @@ pub(crate) fn run_git_limited(
         if let Some(status) = polled {
             break status;
         }
-        if started.elapsed() >= limit {
+        let stop_reason = if started.elapsed() >= limit {
+            Some(format!(
+                "git {} for {} was stopped after {} seconds with no result. \
+                 Check your connection and try again.",
+                what,
+                repo,
+                limit.as_secs()
+            ))
+        } else {
+            watch()
+        };
+        if let Some(reason) = stop_reason {
             #[cfg(unix)]
             crate::path_env::kill_process_group(&mut child);
             #[cfg(not(unix))]
@@ -1267,13 +1291,7 @@ pub(crate) fn run_git_limited(
                 let _ = child.kill();
                 let _ = child.wait();
             }
-            return Err(format!(
-                "git {} for {} was stopped after {} seconds with no result. \
-                 Check your connection and try again.",
-                what,
-                repo,
-                limit.as_secs()
-            ));
+            return Err(reason);
         }
         std::thread::sleep(Duration::from_millis(100));
     };
@@ -1766,6 +1784,17 @@ fn conflict_for(
         None => format!("Replaces your own '{}'", name),
     };
     Ok(Some(conflict(existing, existing_source, false, reason)))
+}
+
+/// The existing skill that installing a skill named `name` from outside the
+/// remote sources (a GitHub skill import) would collide with, judged by the
+/// rules a source install uses, see [`conflict_for`]. A protected skill, or
+/// one whose name differs only in letter case or Unicode form, comes back
+/// `blocked`. `None` when the name is free.
+pub(crate) fn skill_import_conflict(name: &str) -> Result<Option<ConflictInfo>, String> {
+    // No source repo is named, so no existing skill counts as this
+    // install's own: the caller decides that from the skill source record.
+    conflict_for("", &read_provenance()?, "skill", name, &skill_entries()?)
 }
 
 /// A name folded the way a case- and normalisation-insensitive file system
@@ -3698,21 +3727,41 @@ fn install_skill(
     scan_skill_tree(&skill_source, &skill.name)?;
 
     let skills_dir = super::paths::get_library_skills_dir()?;
-    fs::create_dir_all(&skills_dir)
+    write_skill_folder(&skill_source, &skills_dir, &skill.name, mode.replaces())
+}
+
+/// Copy the skill folder `source` to `skills_dir/name`.
+///
+/// With `replace` and an existing entry, the copy is staged and swapped in by
+/// [`replace_skill_folder`], so a failure leaves the old folder as it was and
+/// a success leaves no file of the old folder behind. A symlink there is
+/// never replaced. Otherwise the folder is created with `create_dir`, which
+/// fails on any existing entry the file system treats as this name, and is
+/// removed again if the copy fails.
+///
+/// Returns a warning when the replaced folder could not be deleted after the
+/// swap. The new skill is in place either way.
+pub(crate) fn write_skill_folder(
+    source: &Path,
+    skills_dir: &Path,
+    name: &str,
+    replace: bool,
+) -> Result<Option<String>, String> {
+    fs::create_dir_all(skills_dir)
         .map_err(|e| format!("Failed to create skills directory: {}", e))?;
-    let dest = skills_dir.join(&skill.name);
-    if mode.replaces() && fs::symlink_metadata(&dest).is_ok() {
-        refuse_symlink(&dest, "skill", &skill.name)?;
-        return replace_skill_folder(&skill_source, &skills_dir, &dest);
+    let dest = skills_dir.join(name);
+    if replace && fs::symlink_metadata(&dest).is_ok() {
+        refuse_symlink(&dest, "skill", name)?;
+        return replace_skill_folder(source, skills_dir, &dest);
     }
 
     fs::create_dir(&dest).map_err(|e| match e.kind() {
         std::io::ErrorKind::AlreadyExists => {
-            format!("skill '{}' already exists in the library", skill.name)
+            format!("skill '{}' already exists in the library", name)
         }
         _ => format!("Failed to create skill directory: {}", e),
     })?;
-    if let Err(e) = copy_dir_recursive(&skill_source, &dest) {
+    if let Err(e) = copy_dir_recursive(source, &dest) {
         // This call created the folder, so a half-copied skill is removed
         // rather than left looking installed.
         let _ = fs::remove_dir_all(&dest);
@@ -3785,11 +3834,66 @@ fn refuse_symlink(path: &Path, what: &str, name: &str) -> Result<(), String> {
     }
 }
 
-/// Walk a skill directory and run the asset security scanner on every
-/// scannable text file. Rejects symlinks outright. Returns the first
+/// Walk a skill directory and run the asset security scanner on every file,
+/// see [`walk_skill_files`]. Rejects symlinks outright. Returns the first
 /// blocking finding as an `Err`.
 pub(crate) fn scan_skill_tree(root: &Path, skill_name: &str) -> Result<(), String> {
-    fn walk(root: &Path, dir: &Path, skill_name: &str) -> Result<(), String> {
+    walk_skill_files(root, skill_name, &mut |rel, report| {
+        if report.blocked() {
+            return Err(report.to_display_message(&format!(
+                "skill '{}' file '{}'",
+                skill_name, rel
+            )));
+        }
+        Ok(())
+    })
+}
+
+/// Scan every file in a skill directory and gather all the findings in one
+/// report, so a caller can show warnings as well as blocks. A finding from
+/// a file other than the top-level `SKILL.md` names that file at the start
+/// of its message.
+///
+/// Fails on a symlink or a file that cannot be read. A blocked file does not
+/// fail the call: check [`AssetSecurityReport::blocked`].
+pub(crate) fn scan_skill_tree_report(
+    root: &Path,
+    skill_name: &str,
+) -> Result<AssetSecurityReport, String> {
+    let mut findings = Vec::new();
+    walk_skill_files(root, skill_name, &mut |rel, report| {
+        findings.extend(report.findings.into_iter().map(|mut finding| {
+            if rel != "SKILL.md" {
+                finding.message = format!("{}: {}", rel, finding.message);
+            }
+            finding
+        }));
+        Ok(())
+    })?;
+    Ok(AssetSecurityReport { findings })
+}
+
+/// Call `visit` with the path relative to `root` and the scan report of
+/// every file under `root`. `.git` folders are skipped. A symlink anywhere
+/// fails the walk.
+///
+/// A file is scanned as text when its name or extension is a known text
+/// type, or when its content is UTF-8 whatever its name, so an
+/// extensionless script or a `.php` file is scanned too. `SKILL.md` is
+/// scanned as [`AssetKind::Skill`], everything else as
+/// [`AssetKind::CompanionFile`]. A file that is not UTF-8 goes to
+/// [`scan_binary_file_report`], which blocks it when it is executable.
+fn walk_skill_files(
+    root: &Path,
+    skill_name: &str,
+    visit: &mut dyn FnMut(&str, AssetSecurityReport) -> Result<(), String>,
+) -> Result<(), String> {
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        skill_name: &str,
+        visit: &mut dyn FnMut(&str, AssetSecurityReport) -> Result<(), String>,
+    ) -> Result<(), String> {
         for entry in fs::read_dir(dir)
             .map_err(|e| format!("Failed to read skill directory {}: {}", dir.display(), e))?
         {
@@ -3811,15 +3915,11 @@ pub(crate) fn scan_skill_tree(root: &Path, skill_name: &str) -> Result<(), Strin
                 if entry.file_name() == ".git" {
                     continue;
                 }
-                walk(root, &path, skill_name)?;
+                walk(root, &path, skill_name, visit)?;
                 continue;
             }
 
             if !file_type.is_file() {
-                continue;
-            }
-
-            if !should_scan_text_file(&path) {
                 continue;
             }
 
@@ -3828,24 +3928,61 @@ pub(crate) fn scan_skill_tree(root: &Path, skill_name: &str) -> Result<(), Strin
                 .unwrap_or(&path)
                 .to_string_lossy()
                 .to_string();
-            let content = fs::read_to_string(&path)
-                .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
-
-            let kind = if path.file_name().and_then(|n| n.to_str()) == Some("SKILL.md") {
-                AssetKind::Skill
-            } else {
-                AssetKind::CompanionFile
+            let bytes =
+                fs::read(&path).map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
+            let report = match String::from_utf8(bytes) {
+                Ok(content) if content.contains('\0') && must_be_text(&path, content.as_bytes()) => {
+                    // A text type or script with a NUL byte cannot be
+                    // scanned as text, so it is refused like invalid UTF-8.
+                    return Err(format!(
+                        "Failed to read {}: a text or script file holds a NUL byte",
+                        path.display()
+                    ));
+                }
+                Ok(content) => {
+                    let kind = if path.file_name().and_then(|n| n.to_str()) == Some("SKILL.md") {
+                        AssetKind::Skill
+                    } else {
+                        AssetKind::CompanionFile
+                    };
+                    scan_text_file_report(kind, &path, &content)
+                }
+                Err(error) => {
+                    if must_be_text(&path, error.as_bytes()) {
+                        // A text type or a script that is not UTF-8 cannot
+                        // be scanned, so it is refused.
+                        return Err(format!(
+                            "Failed to read {}: stream did not contain valid UTF-8",
+                            path.display()
+                        ));
+                    }
+                    let kind = AssetKind::CompanionFile;
+                    scan_undecodable_file(kind, &path, error.as_bytes(), is_executable(&entry)?)
+                }
             };
-            enforce_text_asset(
-                kind,
-                &format!("skill '{}' file '{}'", skill_name, rel),
-                &content,
-            )?;
+            visit(&rel, report)?;
         }
         Ok(())
     }
 
-    walk(root, root, skill_name)
+    walk(root, root, skill_name, visit)
+}
+
+/// Whether a file has any execute permission bit. Windows has none.
+fn is_executable(entry: &fs::DirEntry) -> Result<bool, String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = entry
+            .metadata()
+            .map_err(|e| format!("Failed to inspect {}: {}", entry.path().display(), e))?;
+        Ok(meta.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = entry;
+        Ok(false)
+    }
 }
 
 /// Install a rule: read .md file, wrap in JSON, write to rules dir. See
@@ -4359,7 +4496,7 @@ fn remove_library_template(name: &str) -> Result<Vec<String>, String> {
 /// Whether `dir` holds an entry named exactly `file_name`, compared byte
 /// for byte. An entry that differs only in case is an error that names it.
 /// A missing `dir` holds nothing.
-fn has_exact_entry(dir: &Path, file_name: &str) -> Result<bool, String> {
+pub(crate) fn has_exact_entry(dir: &Path, file_name: &str) -> Result<bool, String> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),

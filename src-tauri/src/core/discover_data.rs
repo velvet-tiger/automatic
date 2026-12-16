@@ -693,6 +693,46 @@ mod tests {
         with_test_home(temp.path().to_path_buf(), test)
     }
 
+    /// The config name the Discover MCP page saves a featured server under:
+    /// `configName` in `DiscoverMcp.tsx`.
+    fn discover_config_name(title: &str) -> String {
+        let mut out = String::new();
+        for c in title.to_lowercase().chars() {
+            if c.is_ascii_lowercase() || c.is_ascii_digit() {
+                out.push(c);
+            } else if !out.ends_with('-') {
+                out.push('-');
+            }
+        }
+        out.trim_matches('-').to_string()
+    }
+
+    #[test]
+    fn collection_mcp_servers_match_their_featured_server() {
+        let featured: Vec<serde_json::Value> = serde_json::from_str(SEED_MCP_SERVERS).unwrap();
+        let collections: Vec<serde_json::Value> = serde_json::from_str(SEED_COLLECTIONS).unwrap();
+        for collection in &collections {
+            for server in collection["mcp_servers"].as_array().into_iter().flatten() {
+                let name = server["name"].as_str().unwrap();
+                let url = server["config"]["url"].as_str();
+                let matched = featured.iter().find(|entry| {
+                    discover_config_name(entry["title"].as_str().unwrap_or_default()) == name
+                        || (url.is_some() && entry["remote"]["url"].as_str() == url)
+                });
+                let Some(entry) = matched else { continue };
+                let slug = collection["slug"].as_str().unwrap_or_default();
+                assert_eq!(
+                    name,
+                    discover_config_name(entry["title"].as_str().unwrap()),
+                    "{slug}: the server name must be the name Discover saves it under"
+                );
+                assert_eq!(url, entry["remote"]["url"].as_str(), "{slug}: {name} URL");
+            }
+        }
+        let cloudflare = collections.iter().find(|c| c["slug"] == "cloudflare").unwrap();
+        assert_eq!(cloudflare["mcp_servers"][0]["name"], "cloudflare");
+    }
+
     #[test]
     fn a_stale_mcp_catalogue_is_replaced_without_force() {
         with_temp_home(|| {

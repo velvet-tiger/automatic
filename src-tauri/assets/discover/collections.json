@@ -96,5 +96,243 @@
     ],
     "mcp_servers": [],
     "templates": []
+  },
+  {
+    "id": "cloudflare/skills",
+    "name": "Cloudflare",
+    "slug": "cloudflare",
+    "description": "Cloudflare's official skills for building on its developer platform: Workers, Durable Objects, the Agents SDK, Sandbox, Zero Trust, and the cf and Wrangler CLIs. Includes the Cloudflare MCP server, which covers the whole Cloudflare API.",
+    "author": {
+      "type": "provider",
+      "name": "Cloudflare",
+      "url": "https://www.cloudflare.com",
+      "repository_url": "https://github.com/cloudflare/skills"
+    },
+    "icon": "cloudflare.com",
+    "tags": [
+      "official",
+      "cloudflare",
+      "workers",
+      "serverless",
+      "edge"
+    ],
+    "skills": [
+      {
+        "name": "agents-sdk",
+        "display_name": "Agents SDK",
+        "description": "Build, debug, or review Cloudflare Agents SDK applications using the agents package.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/agents-sdk",
+        "kind": "github"
+      },
+      {
+        "name": "artifacts",
+        "display_name": "Artifacts",
+        "description": "Build, debug, or review code that uses Cloudflare Artifacts, Git-compatible versioned storage. Covers the ARTIFACTS binding, repositories, repo-scoped tokens, and pushing commits from a Worker.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/artifacts",
+        "kind": "github"
+      },
+      {
+        "name": "basin",
+        "display_name": "Basin",
+        "description": "Build and troubleshoot Cloudflare Basin analytics workflows with Basin Pipelines, Catalog, and SQL. Use for streaming data into R2 Iceberg tables and querying them.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/basin",
+        "kind": "github"
+      },
+      {
+        "name": "cf-cli",
+        "display_name": "Cloudflare CLI (cf)",
+        "description": "Find and run Cloudflare commands with the official cf CLI, the default CLI for Cloudflare projects. Covers sign-in, project setup and deploys, migrating from Wrangler, and resource commands.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/cf-cli",
+        "kind": "github"
+      },
+      {
+        "name": "cloudflare-app-bootstrap",
+        "display_name": "App Bootstrap",
+        "description": "Get a Cloudflare Workers app to a working local request by connecting its bindings, secrets, and initial data. Use for app setup or onboarding after the project exists.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/cloudflare-app-bootstrap",
+        "kind": "github"
+      },
+      {
+        "name": "cloudflare-email-service",
+        "display_name": "Email Service",
+        "description": "Implement or troubleshoot Cloudflare Email Sending and Email Routing integrations and their delivery configuration.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/cloudflare-email-service",
+        "kind": "github"
+      },
+      {
+        "name": "cloudflare-one-migrations",
+        "display_name": "Cloudflare One Migrations",
+        "description": "Assess and plan migrations from existing VPN, SWG, or SASE platforms to Cloudflare One, including policy mapping, parity gaps, and rollout.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/cloudflare-one-migrations",
+        "kind": "github"
+      },
+      {
+        "name": "cloudflare-one",
+        "display_name": "Cloudflare One",
+        "description": "Design, configure, troubleshoot, or review Cloudflare One Zero Trust and SASE deployments. Also covers reaching pages or APIs protected by Cloudflare Access from scripts and agents.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/cloudflare-one",
+        "kind": "github"
+      },
+      {
+        "name": "cloudflare",
+        "display_name": "Cloudflare",
+        "description": "Discover and choose Cloudflare products for apps, APIs, AI agents, storage, networking, and security. Also helps diagnose Cloudflare error pages, 52x statuses, and 1xxx error codes.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/cloudflare",
+        "kind": "github"
+      },
+      {
+        "name": "durable-objects",
+        "display_name": "Durable Objects",
+        "description": "Build, debug, or review Cloudflare Durable Objects code for persistent state and coordination.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/durable-objects",
+        "kind": "github"
+      },
+      {
+        "name": "flagship",
+        "display_name": "Flagship",
+        "description": "Build, debug, or review code that uses Cloudflare Flagship feature flags. Covers targeting rules, percentage rollouts, A/B splits, and kill switches.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/flagship",
+        "kind": "github"
+      },
+      {
+        "name": "frameworks-on-cloudflare",
+        "display_name": "Frameworks on Cloudflare",
+        "description": "Build, migrate, and deploy web-framework applications on Cloudflare Workers. Covers Astro, SvelteKit, React Router, TanStack Start, Nuxt, Hono, and React or Vue SPAs.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/frameworks-on-cloudflare",
+        "kind": "github"
+      },
+      {
+        "name": "gateway-workers",
+        "display_name": "Gateway Workers",
+        "description": "Build, debug, or review Cloudflare Workers invoked by the Forward action in Gateway HTTP policies.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/gateway-workers",
+        "kind": "github"
+      },
+      {
+        "name": "k2",
+        "display_name": "K2",
+        "description": "Build and troubleshoot Cloudflare K2 and K2 Streams durable logs. Covers stream setup, producing from Workers or HTTP, retention, and subscriptions.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/k2",
+        "kind": "github"
+      },
+      {
+        "name": "nextjs-on-cloudflare",
+        "display_name": "Next.js on Cloudflare",
+        "description": "Build, migrate, and deploy Next.js apps on Cloudflare Workers with vinext. Use when starting or moving a Next.js app to Workers.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/nextjs-on-cloudflare",
+        "kind": "github"
+      },
+      {
+        "name": "programmable-flow-protection",
+        "display_name": "Programmable Flow Protection",
+        "description": "Write, test, debug, and deploy Cloudflare Programmable Flow Protection programs, C compiled to eBPF that filters UDP packets for Magic Transit.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/programmable-flow-protection",
+        "kind": "github"
+      },
+      {
+        "name": "sandbox-migrate-to-next",
+        "display_name": "Sandbox: Migrate to Next",
+        "description": "Migrate Cloudflare Sandbox apps from the stable @cloudflare/sandbox package to the @cloudflare/sandbox@next SDK 1.0 preview.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/sandbox-migrate-to-next",
+        "kind": "github"
+      },
+      {
+        "name": "sandbox-next",
+        "display_name": "Sandbox (Next)",
+        "description": "Build or maintain Cloudflare Sandbox apps on the @cloudflare/sandbox@next SDK 1.0 preview.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/sandbox-next",
+        "kind": "github"
+      },
+      {
+        "name": "sandbox-stable",
+        "display_name": "Sandbox (Stable)",
+        "description": "Build or maintain Cloudflare Sandbox apps on the stable @cloudflare/sandbox package.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/sandbox-stable",
+        "kind": "github"
+      },
+      {
+        "name": "turnstile-spin",
+        "display_name": "Turnstile",
+        "description": "Set up, repair, or migrate to Cloudflare Turnstile bot verification in an existing frontend and backend, including server-side Siteverify.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/turnstile-spin",
+        "kind": "github"
+      },
+      {
+        "name": "web-perf",
+        "display_name": "Web Performance",
+        "description": "Audit, diagnose, or optimize website loading and interaction performance, Core Web Vitals, and Lighthouse scores.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/web-perf",
+        "kind": "github"
+      },
+      {
+        "name": "workers-best-practices",
+        "display_name": "Workers Best Practices",
+        "description": "Cloudflare Workers best practices for production applications. Use when writing, reviewing, or configuring Workers.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/workers-best-practices",
+        "kind": "github"
+      },
+      {
+        "name": "workers-development",
+        "display_name": "Workers Development",
+        "description": "Run, inspect, and debug Cloudflare Workers during local development with cf dev, wrangler dev, or the Cloudflare Vite plugin. Also routes production debugging to Workers observability.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/workers-development",
+        "kind": "github"
+      },
+      {
+        "name": "workers-profiling",
+        "display_name": "Workers Profiling",
+        "description": "Profile CPU usage and memory allocation in deployed Cloudflare Workers and Durable Objects, then use the results to optimize code.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/workers-profiling",
+        "kind": "github"
+      },
+      {
+        "name": "wrangler",
+        "display_name": "Wrangler",
+        "description": "Run or troubleshoot Wrangler CLI commands in existing projects that still have a Wrangler config file. Covers local development, previews, deployment, and resource management.",
+        "source": "cloudflare/skills",
+        "id": "cloudflare/skills/wrangler",
+        "kind": "github"
+      }
+    ],
+    "mcp_servers": [
+      {
+        "name": "cloudflare",
+        "display_name": "Cloudflare",
+        "description": "The whole Cloudflare API in one remote server: Workers, KV, R2, D1, DNS and more. Signs in with OAuth.",
+        "config": {
+          "type": "http",
+          "url": "https://mcp.cloudflare.com/mcp",
+          "_author": {
+            "name": "Cloudflare",
+            "repository_url": "https://github.com/cloudflare/mcp"
+          }
+        }
+      }
+    ],
+    "templates": []
   }
 ]

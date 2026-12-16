@@ -18,8 +18,8 @@ import featuredSkillsData from "../../../src-tauri/assets/discover/featured-skil
 import { SkillAvatar } from "../../components/SkillAvatar";
 import {
   formatAssetScanResult,
-  scanAssetContent,
   warningFindings,
+  type AssetSecurityScanResult,
 } from "../../lib/assetSecurity";
 import { parseFrontmatter } from "../../lib/frontmatter";
 
@@ -425,18 +425,20 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
     setActionError(null);
     setPreviewNotice(null);
     try {
-      const scan = await scanAssetContent("skill", rawContent);
+      // The engine fetches the whole skill folder and scans every file. A
+      // blocked result means nothing was written. `previewed` makes the
+      // engine refuse a SKILL.md other than the one shown here.
+      const scan = await invoke<AssetSecurityScanResult>("import_remote_skill", {
+        source: selected.source,
+        id: selected.id,
+        name: selected.name,
+        previewed: rawContent,
+      });
       if (scan.blocked) {
         setActionError(formatAssetScanResult(scan, "skill"));
         return;
       }
       const warnings = warningFindings(scan);
-      await invoke("import_remote_skill", {
-        name: selected.name,
-        content: rawContent,
-        source: selected.source,
-        id: selected.id,
-      });
       trackSkillInstalled(selected.name, selected.source);
       // Update local registry mirror
       setRegistry((prev) => ({
@@ -454,7 +456,7 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
   }, [selected, rawContent]);
 
   // ── Update ───────────────────────────────────────────────────────────────
-  // Re-fetches remote SKILL.md and overwrites the local copy.
+  // Re-fetches the remote skill folder and replaces the local copy.
 
   const updateSkill = useCallback(async () => {
     if (!selected || !rawContent) return;
@@ -462,25 +464,29 @@ export default function SkillStore({ resetKey, initialSkillId, onInitialSkillIdC
     setActionError(null);
     setPreviewNotice(null);
     try {
-      // Re-fetch latest content first
-      const fresh: string = await invoke("fetch_remote_skill_content", {
+      const scan = await invoke<AssetSecurityScanResult>("import_remote_skill", {
         source: selected.source,
+        id: selected.id,
         name: selected.name,
+        previewed: rawContent,
       });
-      const scan = await scanAssetContent("skill", fresh);
       if (scan.blocked) {
         setActionError(formatAssetScanResult(scan, "skill"));
         return;
       }
       const warnings = warningFindings(scan);
-      await invoke("import_remote_skill", {
-        name: selected.name,
-        content: fresh,
-        source: selected.source,
-        id: selected.id,
-      });
       trackSkillUpdated(selected.name);
-      setRawContent(fresh);
+      // Refresh the preview. The update is already installed, so a failure
+      // here only affects the preview.
+      try {
+        const fresh: string = await invoke("fetch_remote_skill_content", {
+          source: selected.source,
+          name: selected.name,
+        });
+        setRawContent(fresh);
+      } catch (err: any) {
+        setPreviewError(`Could not load preview: ${err}`);
+      }
       setPreviewNotice(
         warnings.length > 0 ? formatAssetScanResult(scan, "skill") : null,
       );

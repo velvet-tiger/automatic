@@ -276,7 +276,7 @@ pub struct BundledProjectTemplate {
     /// Maps community skill name → GitHub source (e.g. `"wshobson/agents"`).
     /// Used during template import to auto-fetch skills that are not bundled
     /// with the app.  Bundled skills are installed without a network call;
-    /// community skills listed here are fetched from raw.githubusercontent.com.
+    /// community skills listed here are cloned from GitHub as whole folders.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub skill_sources: HashMap<String, String>,
 }
@@ -420,6 +420,20 @@ pub async fn import_bundled_template(name: &str) -> Result<(), String> {
 /// All errors are logged to stderr; none propagate so a single failed fetch
 /// never aborts the overall template import.
 async fn install_community_skills(template: &BundledProjectTemplate) {
+    install_community_skills_with(template, &super::remote_skill_folders::github_clone_url, true)
+        .await;
+}
+
+/// [`install_community_skills`] with the clone URL of each source from
+/// `clone_url`. Each skill is installed as its whole folder through
+/// [`super::skill_store::import_remote_skill_from`], scanned and recorded
+/// as any GitHub skill import is. `lookup_version` false keeps tests off
+/// the network.
+async fn install_community_skills_with(
+    template: &BundledProjectTemplate,
+    clone_url: &(dyn Fn(&str) -> Result<String, String> + Sync),
+    lookup_version: bool,
+) {
     if template.skill_sources.is_empty() {
         return;
     }
@@ -444,26 +458,37 @@ async fn install_community_skills(template: &BundledProjectTemplate) {
             continue;
         };
 
-        match fetch_remote_skill_content(source, skill_name).await {
-            Ok(content) => {
-                if let Err(e) = super::user_writes::save_skill(skill_name, &content) {
-                    eprintln!(
-                        "[automatic] template import: failed to save community skill '{}': {}",
-                        skill_name, e
-                    );
-                } else {
-                    let id = format!("{}/{}", source, skill_name);
-                    if let Err(e) = record_skill_source(skill_name, source, &id, "github") {
-                        eprintln!(
-                            "[automatic] template import: failed to record source for '{}': {}",
-                            skill_name, e
-                        );
-                    }
-                }
+        let id = format!("{}/{}", source, skill_name);
+        let imported = match clone_url(source) {
+            Ok(url) => {
+                super::skill_store::import_remote_skill_from(
+                    url,
+                    source,
+                    &id,
+                    skill_name,
+                    super::remote_skill_folders::SkillInstaller::Source(source),
+                    None,
+                    lookup_version,
+                )
+                .await
             }
+            Err(e) => Err(e),
+        };
+        match imported {
+            Ok(scan) if scan.blocked => {
+                let report = AssetSecurityReport {
+                    findings: scan.findings,
+                };
+                eprintln!(
+                    "[automatic] template import: community skill '{}' was not installed: {}",
+                    skill_name,
+                    report.to_display_message(&format!("skill '{}'", skill_name))
+                );
+            }
+            Ok(_) => {}
             Err(e) => {
                 eprintln!(
-                    "[automatic] template import: failed to fetch community skill '{}' from '{}': {}",
+                    "[automatic] template import: failed to install community skill '{}' from '{}': {}",
                     skill_name, source, e
                 );
             }
@@ -743,6 +768,31 @@ mod tests {
     use super::*;
     use crate::core::paths::with_test_home;
     use std::fs;
+
+    #[tokio::test]
+    async fn community_skills_install_as_whole_folders() {
+        use crate::core::remote_skill_folders::test_support::FixtureRepo;
+        let repo = FixtureRepo::new(&[
+            ("skills/community-demo/SKILL.md", "---\nname: community-demo\n---\n# Demo\n"),
+            ("skills/community-demo/references/deep/a.md", "# A\n"),
+        ]);
+        let _home = crate::core::temp_test_home();
+        let template: BundledProjectTemplate = serde_json::from_value(serde_json::json!({
+            "name": "t", "display_name": "T", "description": "", "category": "",
+            "tags": [], "skills": ["community-demo"], "mcp_servers": [], "providers": [],
+            "agents": [], "project_files": [],
+            "skill_sources": { "community-demo": "example/skills" }
+        }))
+        .unwrap();
+        let url = repo.url();
+        install_community_skills_with(&template, &|_| Ok(url.clone()), false).await;
+
+        let dir = get_library_skills_dir().unwrap().join("community-demo");
+        assert!(dir.join("references/deep/a.md").is_file());
+        let record = read_skill_sources().unwrap()["community-demo"].clone();
+        assert_eq!(record.source, "example/skills");
+        assert!(record.installed_tree_sha.is_some());
+    }
 
     fn empty_project() -> Project {
         Project {

@@ -470,29 +470,26 @@ fn sync_plugin_skills(manifests: &[PluginManifest], state: &PluginState) {
                         if super::skills::skill_exists(name) {
                             continue;
                         }
-                        match super::skill_store::fetch_remote_skill_content(source, name).await {
-                            Ok(content) => {
-                                if let Err(e) = super::skills::save_skill(name, &content) {
-                                    eprintln!(
-                                        "[automatic] failed to save remote skill '{}' for plugin '{}': {}",
-                                        name, plugin_id, e
-                                    );
-                                } else {
-                                    let id = format!("{}/{}", source, name);
-                                    if let Err(e) = super::skill_store::record_skill_source(
-                                        name, source, &id, "github",
-                                    ) {
-                                        eprintln!(
-                                            "[automatic] failed to record source for skill '{}': {}",
-                                            name, e
-                                        );
-                                    }
-                                }
+                        let id = format!("{}/{}", source, name);
+                        match super::skill_store::import_plugin_remote_skill(&plugin_id, source, &id, name)
+                            .await
+                        {
+                            Ok(scan) if scan.blocked => {
+                                let report = super::AssetSecurityReport {
+                                    findings: scan.findings,
+                                };
+                                eprintln!(
+                                    "[automatic] remote skill '{}' for plugin '{}' was not installed: {}",
+                                    name,
+                                    plugin_id,
+                                    report.to_display_message(&format!("skill '{}'", name))
+                                );
                             }
+                            Ok(_) => {}
                             Err(e) => {
                                 eprintln!(
-                                    "[automatic] failed to fetch remote skill '{}' from '{}': {}",
-                                    name, source, e
+                                    "[automatic] failed to install remote skill '{}' from '{}' for plugin '{}': {}",
+                                    name, source, plugin_id, e
                                 );
                             }
                         }
@@ -607,6 +604,28 @@ fn get_plugin_rule_content(plugin_id: &str, machine_name: &str) -> Option<String
 
 /// If the named skill is declared by an enabled plugin, return that plugin's
 /// id.  Returns `None` if no enabled plugin owns the skill.
+/// The GitHub source (`owner/repo`) the bundled plugin `plugin_id` declares
+/// for its skill `skill_name`, or `None` for a bundled skill, an unknown
+/// plugin or a skill it does not declare.
+pub fn plugin_skill_source(plugin_id: &str, skill_name: &str) -> Option<String> {
+    bundled_plugins()
+        .into_iter()
+        .find(|manifest| manifest.id == plugin_id)?
+        .skills
+        .into_iter()
+        .find(|skill| skill.name == skill_name)?
+        .source
+}
+
+/// Test support: record `plugin_id` as enabled or not, without syncing the
+/// plugin's resources the way [`set_app_plugin_enabled`] does.
+#[cfg(test)]
+pub(crate) fn set_plugin_state_for_test(plugin_id: &str, enabled: bool) {
+    let mut state = read_state().expect("read plugin state");
+    state.plugins.insert(plugin_id.to_string(), enabled);
+    write_state(&state).expect("write plugin state");
+}
+
 pub fn plugin_id_for_skill(skill_name: &str) -> Option<String> {
     let state = read_state().ok()?;
     for manifest in bundled_plugins() {

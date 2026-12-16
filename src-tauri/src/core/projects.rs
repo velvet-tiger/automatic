@@ -1567,6 +1567,7 @@ mod tests {
                 kind: "github".into(),
                 installed_sha: None,
                 installed_version: None,
+                installed_tree_sha: None,
                 installed_at: None,
             },
         );

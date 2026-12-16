@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::asset_security::{
-    enforce_text_asset, resolve_path_within_root, scan_text_asset_report, should_scan_text_file,
+    enforce_companion_file, enforce_text_asset, resolve_path_within_root, scan_text_asset_report,
     validate_relative_asset_path, AssetKind, AssetSecurityScanRecord, MAX_ARCHIVE_ENTRIES,
     MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_TOTAL_BYTES,
 };
@@ -234,6 +234,7 @@ pub fn list_skills() -> Result<Vec<SkillEntry>, String> {
                         kind: "github".to_string(),
                         installed_sha: None,
                         installed_version: None,
+                        installed_tree_sha: None,
                         installed_at: None,
                     })
             });
@@ -1224,20 +1225,10 @@ fn copy_companion_files(source: &std::path::Path, dest: &std::path::Path) -> Res
                         let rel_path =
                             format!("{}/{}", dir_name, entry.file_name().to_string_lossy());
                         validate_relative_asset_path(&rel_path, "companion file")?;
-                        if should_scan_text_file(&src_file) {
-                            let content = fs::read_to_string(&src_file).map_err(|e| {
-                                format!(
-                                    "Failed to read companion file {}: {}",
-                                    src_file.display(),
-                                    e
-                                )
-                            })?;
-                            enforce_text_asset(
-                                AssetKind::CompanionFile,
-                                &format!("companion file '{}'", rel_path),
-                                &content,
-                            )?;
-                        }
+                        enforce_companion_file(
+                            &format!("companion file '{}'", rel_path),
+                            &src_file,
+                        )?;
                         fs::copy(&src_file, &dest_file)
                             .map_err(|e| format!("Failed to copy file: {}", e))?;
                     }
@@ -1261,15 +1252,7 @@ fn copy_companion_files(source: &std::path::Path, dest: &std::path::Path) -> Res
             ));
         }
         if metadata.is_file() {
-            if should_scan_text_file(&src_file) {
-                let content = fs::read_to_string(&src_file)
-                    .map_err(|e| format!("Failed to read {}: {}", src_file.display(), e))?;
-                enforce_text_asset(
-                    AssetKind::CompanionFile,
-                    &format!("companion file '{}'", file_name),
-                    &content,
-                )?;
-            }
+            enforce_companion_file(&format!("companion file '{}'", file_name), &src_file)?;
             let dest_file = dest.join(file_name);
             fs::copy(&src_file, &dest_file)
                 .map_err(|e| format!("Failed to copy {}: {}", file_name, e))?;
