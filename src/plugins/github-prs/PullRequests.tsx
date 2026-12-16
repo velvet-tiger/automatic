@@ -138,6 +138,20 @@ export default function PullRequests({
     refresh();
   }, [signedIn, login, stored.inbox, refresh, readStatus]);
 
+  // A list that loaded after an unconfirmed sign-in check shows that
+  // GitHub answers again, so read the sign-in again to clear the warning.
+  // Only a successful refresh moves `refreshedAt`, so this cannot loop.
+  const confirmedAt = useRef(stored.refreshedAt);
+  useEffect(() => {
+    if (stored.refreshedAt === confirmedAt.current) return;
+    confirmedAt.current = stored.refreshedAt;
+    if (unconfirmed) void readStatus();
+  }, [stored.refreshedAt, unconfirmed, readStatus]);
+
+  // The stored list's account differs from the sign-in, or the sign-in
+  // check failed: Refresh reads the sign-in again as well.
+  const statusStale = unconfirmed || statusError !== null || (stored.inbox !== null && stored.inbox.login !== login);
+
   const projectOptions = useMemo(
     () => [
       { value: ALL_PROJECTS, label: "All projects" },
@@ -184,7 +198,7 @@ export default function PullRequests({
             <UpdatedAge refreshedAt={inbox !== null ? stored.refreshedAt : null} />
             <button
               onClick={() => {
-                if (unconfirmed) void readStatus();
+                if (statusStale) void readStatus();
                 refresh();
               }}
               disabled={loading}
@@ -233,6 +247,12 @@ export default function PullRequests({
             <span className="break-words">
               Could not check your GitHub sign-in, so this is the last list that loaded. {status.problem}
             </span>
+          </div>
+        )}
+        {statusError && (
+          <div className="flex items-start gap-2 px-4 py-2 text-[12px] text-danger border-b border-border-strong/40">
+            <AlertCircle size={13} className="mt-0.5 shrink-0" />
+            <span className="break-words">Could not check your GitHub sign-in. {statusError}</span>
           </div>
         )}
         {error && (

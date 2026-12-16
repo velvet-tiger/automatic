@@ -6,7 +6,7 @@ import { AgentSessionsProvider } from "../../pages/utilities/agent-sessions/Agen
 import PullRequests from "./PullRequests";
 import { startsOpen } from "./PullDetailPane";
 import { deferred, detail, inbox, OFFLINE, REJECTED, SIGNED_IN, SIGNED_OUT, summary, TAG } from "./fixtures";
-import { INBOX_STORAGE_KEY, INBOX_STORAGE_VERSION, inboxState, resetInboxStoreForTests } from "./inboxStore";
+import { INBOX_STORAGE_KEY, INBOX_STORAGE_VERSION, inboxState, refreshInbox, resetInboxStoreForTests } from "./inboxStore";
 import { InboxPoller } from "./useInboxPoller";
 import { loadPullRequestRefreshRates, resetPullRequestRefreshRatesForTests } from "../../lib/pullRequestRefreshSetting";
 import type { PullScope } from "./logic";
@@ -146,6 +146,27 @@ describe("inbox loading", () => {
     await waitFor(() => expect(inboxCalls()).toBe(1));
     for (let i = 0; i < 5; i++) await act(async () => {});
     expect(inboxCalls()).toBe(1);
+    expect(statusReads).toBe(2);
+    // The failed read shows, and Refresh tries the sign-in again.
+    expect(screen.getByText(/Could not check your GitHub sign-in/)).toHaveTextContent("keychain locked");
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(statusReads).toBe(3));
+  });
+
+  it("clears the sign-in warning once a background refresh reaches GitHub", async () => {
+    storeInbox(inbox(summary(1, "Stored change")), 1);
+    let statusReads = 0;
+    mockInvoke({
+      github_status: () => (++statusReads === 1 ? OFFLINE : SIGNED_IN),
+      github_inbox: inbox(summary(2, "Fresh change")),
+    });
+    renderPage();
+    expect(await screen.findByText(/Could not check your GitHub sign-in/)).toBeInTheDocument();
+    await act(async () => {
+      await refreshInbox();
+    });
+    expect(await screen.findByText("Fresh change")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText(/Could not check your GitHub sign-in/)).not.toBeInTheDocument());
     expect(statusReads).toBe(2);
   });
 
