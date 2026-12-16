@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Git Area: Design Mockup</title>
+  <!--
+    Static design mockup for the Git area of a project (Phase 0 of the Git UI plan).
+    Not loaded by the app. Open the file in a browser.
+
+    The first toggle switches the folder state: normal, untrusted, a merge
+    with conflicts, and a push in progress. The tabs switch the area's view.
+    "Session rail" shows the Git panel inside an agent session.
+    History has a List / Tree switch. Tree draws branch lanes, forks and merges.
+
+    Decisions this mockup follows (2026-12-16):
+    - Trusted folders run git the way the terminal does: hooks, signing and
+      credential helpers on. Untrusted folders are read-only.
+    - The Git area sits beside Pull Requests. Sessions get direct actions.
+    - The feature is an app plugin, off by default.
+  -->
+  <style>
+    :root {
+      --brand: #6366f1;
+      --brand-hover: #5558e6;
+      --bg-base: #232328;
+      --bg-sidebar: #18181b;
+      --bg-input: #2e2e34;
+      --surface-hover: #3a3a42;
+      --border: rgba(63,63,70,.55);
+      --text: #fafafa;
+      --muted: #a1a1aa;
+      --faint: #71717a;
+      --warning: #f59e0b;
+      --success: #22c55e;
+      --danger: #ef4444;
+      --add-bg: rgba(34,197,94,.12);
+      --del-bg: rgba(239,68,68,.12);
+      --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; background: #0c0c0e; color: var(--text); font-family: var(--font); }
+    body { display: flex; flex-direction: column; padding: 24px; gap: 16px; }
+    button, input, textarea { font-family: inherit; }
+
+    .banner {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+      padding: 12px 16px; border-radius: 10px; background: #151518; border: 1px solid #2a2a30;
+    }
+    .banner h1 { margin: 0; font-size: 14px; font-weight: 600; }
+    .banner p { margin: 4px 0 0; font-size: 12px; color: var(--muted); max-width: 760px; }
+    .toggle { display: inline-flex; padding: 3px; border-radius: 8px; background: var(--bg-input); border: 1px solid var(--border); flex-wrap: wrap; }
+    .toggle button { border: 0; background: transparent; color: var(--muted); font-size: 12px; padding: 6px 12px; border-radius: 6px; cursor: pointer; }
+    .toggle button.active { background: var(--bg-sidebar); color: var(--text); }
+
+    .shell {
+      min-height: 680px; display: grid; grid-template-columns: 220px 1fr;
+      border-radius: 12px; overflow: hidden; border: 1px solid var(--border); background: var(--bg-base);
+    }
+    .nav { background: var(--bg-sidebar); border-right: 1px solid var(--border); padding: 12px 8px; font-size: 12px; }
+    .nav h3 { margin: 4px 8px 8px; font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+    .nav .row { padding: 6px 8px; border-radius: 6px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+    .nav .row.on { background: var(--bg-input); color: var(--text); }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: #52525b; flex-shrink: 0; }
+    .dot.ok { background: var(--success); }
+
+    .main { display: flex; flex-direction: column; min-width: 0; }
+    .areas { display: flex; gap: 2px; padding: 8px 16px 0; border-bottom: 1px solid rgba(63,63,70,.3); font-size: 12px; }
+    .areas span { padding: 8px 12px; color: var(--muted); border-bottom: 2px solid transparent; }
+    .areas span.on { color: var(--text); border-bottom-color: var(--brand); }
+
+    /* Repository header: branch, upstream, sync buttons */
+    .repo { display: flex; align-items: center; gap: 10px; padding: 12px 20px; border-bottom: 1px solid rgba(63,63,70,.3); flex-wrap: wrap; }
+    .branch-pick {
+      display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 7px;
+      background: var(--bg-input); border: 1px solid var(--border); font-family: var(--mono); font-size: 12px; cursor: pointer;
+    }
+    .repo .up { font-size: 12px; color: var(--muted); }
+    .repo .up b { color: var(--text); font-weight: 500; }
+    .repo .spacer { flex: 1; }
+    .btn {
+      height: 30px; padding: 0 12px; border-radius: 7px; font-size: 12px; cursor: pointer;
+      border: 1px solid var(--border); background: var(--bg-input); color: var(--text);
+      display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+    }
+    .btn:hover { background: var(--surface-hover); }
+    .btn.primary { background: var(--brand); border-color: var(--brand); }
+    .btn.primary:hover { background: var(--brand-hover); }
+    .btn.danger { color: #fca5a5; }
+    .btn.small { height: 24px; padding: 0 8px; font-size: 11px; }
+    .btn[disabled] { opacity: .4; cursor: not-allowed; }
+    .badge { font-size: 10px; padding: 1px 6px; border-radius: 4px; background: rgba(99,102,241,.18); color: #c7c8fb; font-variant-numeric: tabular-nums; }
+    .pill { font-size: 10px; padding: 1px 6px; border-radius: 4px; }
+    .pill.warn { background: rgba(245,158,11,.15); color: var(--warning); }
+    .pill.ok { background: rgba(34,197,94,.15); color: var(--success); }
+    .pill.info { background: rgba(99,102,241,.18); color: #c7c8fb; }
+    .pill.bad { background: rgba(239,68,68,.15); color: #fca5a5; }
+
+    .notice {
+      margin: 12px 20px 0; padding: 10px 12px; border-radius: 8px; font-size: 12px; line-height: 1.5;
+      display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+    }
+    .notice.warn { background: rgba(245,158,11,.08); border: 1px solid rgba(245,158,11,.3); }
+    .notice.info { background: rgba(99,102,241,.08); border: 1px solid rgba(99,102,241,.3); }
+    .notice.bad { background: rgba(239,68,68,.08); border: 1px solid rgba(239,68,68,.3); }
+    .notice .grow { flex: 1; min-width: 240px; }
+    .progress { height: 4px; border-radius: 2px; background: var(--bg-input); overflow: hidden; margin-top: 6px; }
+    .progress i { display: block; height: 100%; width: 62%; background: var(--brand); }
+
+    .tabs { display: flex; gap: 4px; padding: 12px 20px 0; }
+    .tabs button {
+      border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 12px;
+      padding: 6px 10px; border-radius: 6px; cursor: pointer; display: inline-flex; gap: 6px; align-items: center;
+    }
+    .tabs button.active { background: var(--bg-input); border-color: var(--border); color: var(--text); }
+
+    .view { flex: 1; padding: 12px 20px 20px; min-height: 0; }
+    .hidden { display: none !important; }
+
+    .section-head { display: flex; align-items: center; gap: 8px; margin: 14px 0 6px; }
+    .section-head .label { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+    .section-head .spacer { flex: 1; }
+    .box { background: var(--bg-input); border: 1px solid rgba(63,63,70,.4); border-radius: 8px; overflow: hidden; }
+    .line {
+      display: flex; align-items: center; gap: 10px; padding: 8px 12px; font-size: 12px;
+      border-top: 1px solid rgba(63,63,70,.3);
+    }
+    .line:first-child { border-top: 0; }
+    .line:hover { background: rgba(255,255,255,.02); }
+    .line.sel { background: rgba(99,102,241,.1); }
+    .line .mono { font-family: var(--mono); font-size: 12px; }
+    .line .sub { color: var(--muted); font-size: 11px; }
+    .line .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .line .acts { display: flex; gap: 4px; opacity: .0; }
+    .line:hover .acts, .line.sel .acts { opacity: 1; }
+    .st { width: 16px; text-align: center; font-family: var(--mono); font-size: 11px; font-weight: 600; }
+    .st.M { color: var(--warning); } .st.A { color: var(--success); } .st.D { color: var(--danger); } .st.U { color: #c7c8fb; } .st.C { color: var(--danger); }
+    .check { width: 14px; height: 14px; border-radius: 4px; border: 1px solid #52525b; flex-shrink: 0; }
+    .check.on { background: var(--brand); border-color: var(--brand); }
+
+    /* Changes: list + diff */
+    .split { display: grid; grid-template-columns: 340px 1fr; gap: 16px; }
+    .diff { font-family: var(--mono); font-size: 12px; line-height: 1.55; }
+    .diff .hunk { padding: 4px 12px; color: var(--muted); background: rgba(99,102,241,.06); border-top: 1px solid rgba(63,63,70,.3); }
+    .diff .l { padding: 0 12px; white-space: pre; }
+    .diff .l.add { background: var(--add-bg); }
+    .diff .l.del { background: var(--del-bg); }
+    .diff-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: 12px; border-bottom: 1px solid rgba(63,63,70,.3); }
+    .commit-box { margin-top: 12px; padding: 12px; }
+    .commit-box textarea {
+      width: 100%; min-height: 64px; resize: vertical; border-radius: 6px; border: 1px solid var(--border);
+      background: var(--bg-sidebar); color: var(--text); padding: 8px; font-size: 12px;
+    }
+    .commit-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+    .commit-row .spacer { flex: 1; }
+    .hint { font-size: 11px; color: var(--faint); margin-top: 6px; }
+
+    /* History */
+    .ref { font-family: var(--mono); font-size: 10px; padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border); color: var(--muted); }
+    .ref.head { color: #c7c8fb; border-color: rgba(99,102,241,.5); }
+    .ref.lane1 { color: #86efac; border-color: rgba(34,197,94,.45); }
+    .ref.tag { color: #fcd34d; border-color: rgba(245,158,11,.4); }
+    .hist-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+    .hist-bar .spacer { flex: 1; }
+    .toggle.small button { padding: 4px 10px; font-size: 11px; }
+    .find {
+      height: 26px; width: 240px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg-input);
+      color: var(--text); font-size: 11px; padding: 0 8px;
+    }
+    /* Tree: rows are a fixed 34px so the SVG lanes line up with them. */
+    .tree { position: relative; }
+    .tree .lanes { position: absolute; left: 0; top: 0; pointer-events: none; }
+    .trow {
+      height: 34px; display: flex; align-items: center; gap: 10px; padding: 0 12px 0 76px; font-size: 12px;
+      border-top: 1px solid rgba(63,63,70,.2);
+    }
+    .trow:first-of-type { border-top: 0; }
+    .trow:hover { background: rgba(255,255,255,.02); }
+    .trow.sel { background: rgba(99,102,241,.1); }
+    .trow .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .trow .sub { color: var(--muted); font-size: 11px; white-space: nowrap; }
+    .trow .mono { font-family: var(--mono); font-size: 12px; }
+
+    /* Menu preview */
+    .menu {
+      position: absolute; right: 12px; top: 36px; width: 220px; z-index: 5; padding: 4px;
+      background: var(--bg-sidebar); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 12px 32px rgba(0,0,0,.5);
+      font-size: 12px;
+    }
+    .menu div { padding: 6px 10px; border-radius: 5px; color: var(--text); }
+    .menu div:hover { background: var(--bg-input); }
+    .menu hr { border: 0; border-top: 1px solid var(--border); margin: 4px 0; }
+    .menu .d { color: #fca5a5; }
+
+    /* Session rail preview */
+    .rail-shell { display: grid; grid-template-columns: 1fr 340px; min-height: 680px; border-radius: 12px; overflow: hidden; border: 1px solid var(--border); background: var(--bg-base); }
+    .transcript { padding: 20px 28px; font-size: 13px; line-height: 1.6; color: var(--muted); }
+    .rail { background: var(--bg-sidebar); border-left: 1px solid var(--border); padding: 14px; font-size: 12px; }
+    .rail h4 { margin: 0 0 10px; font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+    .rail .note { padding: 8px 10px; border-radius: 6px; background: var(--bg-input); color: var(--muted); margin-bottom: 10px; line-height: 1.5; }
+    .rail .acts { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0; }
+    .rail a { color: #c7c8fb; text-decoration: none; }
+
+    .annot { font-size: 11px; color: var(--warning); margin-top: 8px; line-height: 1.5; }
+    .empty { padding: 24px; text-align: center; color: var(--muted); font-size: 12px; }
+  </style>
+</head>
+<body>
+
+<div class="banner">
+  <div>
+    <h1>Git area: design mockup (Phase 0)</h1>
+    <p>A project's Git area, beside Settings, Sessions, Servers and Pull Requests. Hover a row to see its actions.
+       Notes in amber explain behaviour the static page cannot show.</p>
+  </div>
+  <div class="toggle" id="state-toggle">
+    <button data-state="normal" class="active">Normal</button>
+    <button data-state="untrusted">Untrusted folder</button>
+    <button data-state="conflict">Merge conflict</button>
+    <button data-state="pushing">Pushing</button>
+  </div>
+  <div class="toggle" id="screen-toggle">
+    <button data-screen="area" class="active">Git area</button>
+    <button data-screen="rail">Session rail</button>
+  </div>
+</div>
+
+<!-- ═════════════════════ Git area ═════════════════════ -->
+<div class="shell" id="screen-area">
+  <aside class="nav">
+    <h3>Projects</h3>
+    <div class="row"><span class="dot ok"></span>automatic-cli</div>
+    <div class="row on"><span class="dot ok"></span>automatic-app</div>
+    <div class="row"><span class="dot ok"></span>automatic-webapp</div>
+    <div class="row"><span class="dot"></span>automatic-website</div>
+  </aside>
+
+  <section class="main">
+    <nav class="areas">
+      <span>Settings</span><span>Sessions</span><span>Servers</span><span>Pull Requests</span><span class="on">Git</span>
+    </nav>
+
+    <!-- Repository header -->
+    <div class="repo">
+      <span class="branch-pick">⑂ main ▾</span>
+      <span class="up">tracks <b class="mono">origin/main</b> · <span class="pill info">2 to push</span> <span class="pill warn">3 to pull</span></span>
+      <span class="sub" style="font-size:11px;color:var(--faint)">Fetched 4 minutes ago</span>
+      <span class="spacer"></span>
+      <button class="btn needs-trust">Fetch</button>
+      <button class="btn needs-trust" title="Fast-forward only. Change in the menu.">Pull ▾</button>
+      <button class="btn primary needs-trust">Push 2</button>
+      <button class="btn" title="Open a terminal tab in this folder">Terminal</button>
+    </div>
+
+    <!-- State notices -->
+    <div class="notice warn state-untrusted hidden">
+      <span class="grow"><b>This folder is not trusted, so the Git area is read-only.</b>
+        Trusting it lets Automatic run git here the way your terminal does, with this repository's hooks and settings.
+        This repository's config sets <span class="mono">core.sshCommand</span> and a <span class="mono">pre-commit</span> hook.</span>
+      <button class="btn">Review and trust</button>
+    </div>
+    <div class="notice bad state-conflict hidden">
+      <span class="grow"><b>Merging <span class="mono">feature/remotes</span> into <span class="mono">main</span> stopped on 2 conflicts.</b>
+        Resolve each file, then continue the merge.</span>
+      <button class="btn">Ask an agent to resolve</button>
+      <button class="btn">Abort merge</button>
+      <button class="btn primary" disabled>Continue merge</button>
+    </div>
+    <div class="notice info state-pushing hidden">
+      <span class="grow"><b>Pushing 2 commits to origin/main</b>
+        <span style="color:var(--muted)"> · Writing objects 62%</span>
+        <div class="progress"><i></i></div></span>
+      <button class="btn">Cancel</button>
+    </div>
+
+    <div class="tabs" id="tabs">
+      <button data-tab="changes" class="active">Changes <span class="badge">4</span></button>
+      <button data-tab="branches">Branches</button>
+      <button data-tab="remotes">Remotes</button>
+      <button data-tab="history">History</button>
+      <button data-tab="stashes">Stashes <span class="badge">1</span></button>
+      <button data-tab="tags">Tags</button>
+      <button data-tab="tools">Tools</button>
+    </div>
+
+    <!-- ── Changes ── -->
+    <div class="view" data-view="changes">
+      <div class="split">
+        <div>
+          <div class="state-conflict hidden">
+            <div class="section-head"><span class="label">Conflicts</span><span class="spacer"></span></div>
+            <div class="box">
+              <div class="line sel"><span class="st C">!</span><span class="grow mono">src-tauri/src/lib.rs</span>
+                <span class="acts"><button class="btn small">Keep mine</button><button class="btn small">Keep theirs</button></span></div>
+              <div class="line"><span class="st C">!</span><span class="grow mono">src/lib/projectAreas.ts</span>
+                <span class="acts"><button class="btn small">Open in editor</button><button class="btn small">Mark resolved</button></span></div>
+            </div>
+          </div>
+
+          <div class="section-head"><span class="label">Staged</span><span class="spacer"></span>
+            <button class="btn small needs-trust">Unstage all</button></div>
+          <div class="box">
+            <div class="line"><span class="check on"></span><span class="st A">A</span><span class="grow mono">src-tauri/src/core/git_ops/mod.rs</span></div>
+          </div>
+
+          <div class="section-head"><span class="label">Not staged</span><span class="spacer"></span>
+            <button class="btn small needs-trust">Stage all</button></div>
+          <div class="box">
+            <div class="line sel"><span class="check"></span><span class="st M">M</span><span class="grow mono">src/lib/projectAreas.ts</span>
+              <span class="acts"><button class="btn small danger needs-trust" title="Asks first. Shows the lines you will lose.">Discard</button></span></div>
+            <div class="line"><span class="check"></span><span class="st M">M</span><span class="grow mono">src-tauri/src/lib.rs</span>
+              <span class="acts"><button class="btn small danger needs-trust">Discard</button></span></div>
+            <div class="line"><span class="check"></span><span class="st U">?</span><span class="grow mono">src/pages/workspace/projects/git/</span>
+              <span class="acts"><button class="btn small needs-trust">Ignore…</button></span></div>
+          </div>
+
+          <div class="box commit-box">
+            <textarea class="needs-trust-input" placeholder="Describe the change">feat(git): add the Git project area</textarea>
+            <div class="commit-row">
+              <label><input type="checkbox" class="needs-trust-input" /> Change the last commit</label>
+              <span class="spacer"></span>
+              <button class="btn small needs-trust">Write message with AI</button>
+              <button class="btn primary needs-trust">Commit 1 file</button>
+            </div>
+            <div class="hint">Commits run this repository's hooks and signing, like your terminal. Hook output shows here if a hook fails.</div>
+          </div>
+        </div>
+
+        <div class="box">
+          <div class="diff-head"><span class="mono">src/lib/projectAreas.ts</span><span class="pill warn">Not staged</span>
+            <span style="flex:1"></span><button class="btn small">Open in editor</button></div>
+          <div class="diff">
+            <div class="hunk">@@ -8,7 +8,7 @@</div>
+            <div class="l"> */</div>
+            <div class="l"></div>
+            <div class="l">/** An area of an open project. */</div>
+            <div class="l del">-export type ProjectArea = "settings" | "sessions" | "servers" | "pulls";</div>
+            <div class="l add">+export type ProjectArea = "settings" | "sessions" | "servers" | "pulls" | "git";</div>
+            <div class="l"></div>
+            <div class="l">/** Where the last area of each project is kept, keyed by local_key. */</div>
+            <div class="hunk">@@ -21,5 +21,5 @@</div>
+            <div class="l">function isProjectArea(value: unknown): value is ProjectArea {</div>
+            <div class="l del">-  return value === "settings" || value === "sessions" || value === "servers" || value === "pulls";</div>
+            <div class="l add">+  return AREAS.includes(value as ProjectArea);</div>
+            <div class="l">}</div>
+          </div>
+          <div class="annot" style="padding:0 12px 12px">Reuses the session Changes diff component. Staging single hunks is out of scope for v1.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ── Branches ── -->
+    <div class="view hidden" data-view="branches">
+      <div class="section-head"><span class="label">Local branches</span><span class="spacer"></span>
+        <button class="btn small needs-trust">New branch</button></div>
+      <div class="box" style="position:relative;overflow:visible;margin-bottom:150px">
+        <div class="line sel"><span class="grow"><span class="mono">main</span> <span class="ref head">current</span></span>
+          <span class="sub">origin/main · 2 to push · 3 to pull</span></div>
+        <div class="line"><span class="grow"><span class="mono">feature/remotes</span></span>
+          <span class="sub">origin/feature/remotes · up to date</span>
+          <span class="acts"><button class="btn small needs-trust">Switch</button><button class="btn small">⋯</button></span></div>
+        <div class="line"><span class="grow"><span class="mono">session/20261216-b41f</span> <span class="pill info">session worktree</span></span>
+          <span class="sub">no upstream · 3 commits not on main</span>
+          <span class="acts"><button class="btn small">Open session</button><button class="btn small">⋯</button></span></div>
+        <div class="line"><span class="grow"><span class="mono">fix/old-thing</span> <span class="pill ok">merged</span></span>
+          <span class="sub">upstream gone</span>
+          <span class="acts"><button class="btn small needs-trust">Delete</button><button class="btn small">⋯</button></span></div>
+        <div class="menu" style="top:84px">
+          <div>Switch to this branch</div>
+          <div>Merge into main</div>
+          <div>Rebase onto main</div>
+          <div>Push and track origin</div>
+          <div>Rename…</div>
+          <div>Copy name</div>
+          <hr />
+          <div class="d">Delete…</div>
+        </div>
+      </div>
+      <div class="annot">A branch checked out in a worktree cannot be switched to here. The row links to its session instead.
+        Switching with uncommitted work asks: bring the changes, stash them, or cancel.</div>
+
+      <div class="section-head"><span class="label">Remote branches</span><span class="spacer"></span>
+        <span class="sub" style="font-size:11px;color:var(--faint)">origin</span></div>
+      <div class="box">
+        <div class="line"><span class="grow mono">origin/main</span><span class="acts"><button class="btn small needs-trust">Check out</button></span></div>
+        <div class="line"><span class="grow mono">origin/release/1.x</span><span class="acts"><button class="btn small needs-trust">Check out</button></span></div>
+      </div>
+    </div>
+
+    <!-- ── Remotes ── -->
+    <div class="view hidden" data-view="remotes">
+      <div class="section-head"><span class="label">Remotes</span><span class="spacer"></span>
+        <button class="btn small needs-trust">Add remote</button></div>
+      <div class="box">
+        <div class="line"><span class="grow"><span class="mono">origin</span>
+          <span class="sub"> · git@github.com:velvet-tiger/automatic.git</span></span>
+          <span class="pill info">GitHub</span>
+          <span class="acts"><button class="btn small">Pull requests</button><button class="btn small needs-trust">Fetch</button><button class="btn small needs-trust">Edit</button><button class="btn small danger needs-trust">Remove</button></span></div>
+        <div class="line"><span class="grow"><span class="mono">upstream</span>
+          <span class="sub"> · https://github.com/example/automatic.git (fetch only)</span></span>
+          <span class="acts"><button class="btn small needs-trust">Fetch</button><button class="btn small needs-trust">Edit</button></span></div>
+      </div>
+      <div class="annot">Fetch, pull and push use your own git credentials (SSH keys, credential helper). Automatic never stores them.
+        A remote whose push address differs from its fetch address shows both.</div>
+    </div>
+
+    <!-- ── History ── -->
+    <div class="view hidden" data-view="history">
+      <div class="hist-bar">
+        <div class="toggle small" id="hist-toggle">
+          <button data-hist="list">List</button>
+          <button data-hist="tree" class="active">Tree</button>
+        </div>
+        <span class="branch-pick" style="height:26px;font-family:var(--font);font-size:11px">All branches ▾</span>
+        <input class="find" placeholder="Find a commit, author or file" />
+        <span class="spacer"></span>
+        <span class="sub" style="font-size:11px;color:var(--faint)">Showing 9 of 2,000 · loads more as you scroll</span>
+      </div>
+      <div class="split" style="grid-template-columns: 1fr 360px">
+        <!-- List view -->
+        <div class="box hidden" data-hist-view="list">
+          <div class="line"><span class="grow">feat(git): add read-only Git area <span class="ref lane1">session/20261216-b41f</span></span><span class="sub">Christopher · 20m</span><span class="mono sub">9a1c2e4</span></div>
+          <div class="line sel"><span class="grow">Merge branch 'session/20261216-49e2' <span class="ref head">main</span></span><span class="sub">Christopher · 2h</span><span class="mono sub">cd308d0</span></div>
+          <div class="line"><span class="grow">feat(git): add git_ops status parser</span><span class="sub">Christopher · 2h</span><span class="mono sub">4b7f0a1</span></div>
+          <div class="line"><span class="grow">test(workspace): cover Favourites drag, star reveal classes and section order</span><span class="sub">Christopher · 3h</span><span class="mono sub">11126f6</span></div>
+          <div class="line"><span class="grow">feat(agent-sessions): tell session agents how the chat's terminal Run button works <span class="ref">origin/main</span></span><span class="sub">Christopher · 5h</span><span class="mono sub">55a6737</span></div>
+          <div class="line"><span class="grow">feat(workspace): star projects into a Favourites section in the sidebar</span><span class="sub">Christopher · 6h</span><span class="mono sub">cce3db2</span></div>
+          <div class="line"><span class="grow">fix(sessions): keep the rail open after archiving a chat</span><span class="sub">Christopher · 1d</span><span class="mono sub">3e91d0b</span></div>
+          <div class="line"><span class="grow">chore: release 1.51.0 <span class="ref tag">1.51.0</span></span><span class="sub">Christopher · 4d</span><span class="mono sub">7a2b9c3</span></div>
+          <div class="line"><span class="grow">feat(github-prs): refresh the inbox in the background</span><span class="sub">Christopher · 4d</span><span class="mono sub">1ea517f</span></div>
+        </div>
+
+        <!-- Tree view -->
+        <div class="box tree" data-hist-view="tree">
+          <svg class="lanes" width="70" height="306" viewBox="0 0 70 306" aria-hidden="true">
+            <!-- main (lane 0) -->
+            <path d="M14 51 L14 306" stroke="#6366f1" stroke-width="2" fill="none" />
+            <!-- session/20261216-b41f (lane 1): forks from 55a6737 -->
+            <path d="M32 17 L32 85 C32 125, 14 120, 14 153" stroke="#22c55e" stroke-width="2" fill="none" />
+            <!-- session/20261216-49e2 (lane 2): forks from 3e91d0b, merged by cd308d0 -->
+            <path d="M14 51 C14 90, 50 80, 50 119 L50 187 C50 210, 14 200, 14 221" stroke="#f59e0b" stroke-width="2" fill="none" />
+            <!-- commits -->
+            <circle cx="32" cy="17" r="5" fill="#22c55e" />
+            <circle cx="14" cy="51" r="6" fill="#232328" stroke="#6366f1" stroke-width="2.5" />
+            <circle cx="14" cy="51" r="9.5" fill="none" stroke="rgba(199,200,251,.5)" stroke-width="1.5" />
+            <circle cx="32" cy="85" r="5" fill="#22c55e" />
+            <circle cx="50" cy="119" r="5" fill="#f59e0b" />
+            <circle cx="14" cy="153" r="5" fill="#6366f1" />
+            <circle cx="50" cy="187" r="5" fill="#f59e0b" />
+            <circle cx="14" cy="221" r="5" fill="#6366f1" />
+            <circle cx="14" cy="255" r="5" fill="#6366f1" />
+            <circle cx="14" cy="289" r="5" fill="#6366f1" />
+          </svg>
+          <div class="trow"><span class="grow">feat(git): add read-only Git area <span class="ref lane1">session/20261216-b41f</span> <span class="pill info">session</span></span><span class="sub">Christopher · 20m</span><span class="mono sub">9a1c2e4</span></div>
+          <div class="trow sel"><span class="grow">Merge branch 'session/20261216-49e2' <span class="ref head">HEAD → main</span></span><span class="sub">Christopher · 2h</span><span class="mono sub">cd308d0</span></div>
+          <div class="trow"><span class="grow">feat(git): add git_ops status parser</span><span class="sub">Christopher · 2h</span><span class="mono sub">4b7f0a1</span></div>
+          <div class="trow"><span class="grow">test(workspace): cover Favourites drag, star reveal classes and section order</span><span class="sub">Christopher · 3h</span><span class="mono sub">11126f6</span></div>
+          <div class="trow"><span class="grow">feat(agent-sessions): tell session agents how the chat's terminal Run button works <span class="ref">origin/main</span></span><span class="sub">Christopher · 5h</span><span class="mono sub">55a6737</span></div>
+          <div class="trow"><span class="grow">feat(workspace): star projects into a Favourites section in the sidebar</span><span class="sub">Christopher · 6h</span><span class="mono sub">cce3db2</span></div>
+          <div class="trow"><span class="grow">fix(sessions): keep the rail open after archiving a chat</span><span class="sub">Christopher · 1d</span><span class="mono sub">3e91d0b</span></div>
+          <div class="trow"><span class="grow">chore: release 1.51.0 <span class="ref tag">1.51.0</span></span><span class="sub">Christopher · 4d</span><span class="mono sub">7a2b9c3</span></div>
+          <div class="trow"><span class="grow">feat(github-prs): refresh the inbox in the background</span><span class="sub">Christopher · 4d</span><span class="mono sub">1ea517f</span></div>
+        </div>
+
+        <div class="box" style="padding:12px;font-size:12px">
+          <div style="font-weight:500;margin-bottom:4px">Merge branch 'session/20261216-49e2'</div>
+          <div class="sub" style="color:var(--muted)">cd308d0d · Christopher Skene · 16 Dec 2026, 10:42</div>
+          <div class="sub" style="color:var(--muted);margin-top:4px">Parents <span class="mono">55a6737</span> (main) and <span class="mono">11126f6</span> (session/20261216-49e2)</div>
+          <div class="section-head"><span class="label">Files</span></div>
+          <div class="mono" style="color:var(--muted);line-height:1.8">M src/App.tsx<br />A src/lib/favourites.ts</div>
+          <div class="acts" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:12px">
+            <button class="btn small">Copy hash</button>
+            <button class="btn small">Compare with current</button>
+            <button class="btn small needs-trust">New branch here</button>
+            <button class="btn small needs-trust">Tag…</button>
+            <button class="btn small needs-trust">Cherry-pick</button>
+            <button class="btn small needs-trust">Revert</button>
+          </div>
+        </div>
+      </div>
+      <div class="annot">Tree draws one lane per branch line, with a curve where a branch forks or merges. Lane colours follow the branch, and labels show
+        branches, tags, the upstream and HEAD. "All branches" can narrow to the current branch, or to one branch and main.
+        Clicking a label scrolls to that commit. The engine reads <span class="mono">git log --topo-order</span> with parent hashes.
+        The app lays out the lanes in a pure function, and draws only the rows on screen, so large histories stay fast.</div>
+    </div>
+
+    <!-- ── Stashes ── -->
+    <div class="view hidden" data-view="stashes">
+      <div class="section-head"><span class="label">Stashes</span><span class="spacer"></span>
+        <button class="btn small needs-trust">Stash changes…</button></div>
+      <div class="box">
+        <div class="line"><span class="grow">WIP before rebase <span class="sub">· on main · 2 days ago · 3 files</span></span>
+          <span class="acts"><button class="btn small">Show</button><button class="btn small needs-trust">Apply</button><button class="btn small needs-trust">Apply and drop</button><button class="btn small danger needs-trust">Drop</button></span></div>
+      </div>
+      <div class="annot">The stash list is shared with every worktree and agent session. Rows show their full message so you can tell whose stash it is.
+        Actions use the stash hash, never a position like stash@{0}, so another session cannot change which stash you drop.</div>
+    </div>
+
+    <!-- ── Tags ── -->
+    <div class="view hidden" data-view="tags">
+      <div class="section-head"><span class="label">Tags</span><span class="spacer"></span>
+        <button class="btn small needs-trust">New tag</button></div>
+      <div class="box">
+        <div class="line"><span class="grow mono">1.51.0</span><span class="sub">annotated · 12 Dec · on origin</span>
+          <span class="acts"><button class="btn small">Copy</button><button class="btn small danger needs-trust">Delete…</button></span></div>
+        <div class="line"><span class="grow mono">1.52.0</span><span class="pill warn">not pushed</span><span class="sub">annotated · today</span>
+          <span class="acts"><button class="btn small needs-trust">Push tag</button><button class="btn small danger needs-trust">Delete…</button></span></div>
+      </div>
+    </div>
+
+    <!-- ── Tools ── -->
+    <div class="view hidden" data-view="tools">
+      <div class="box">
+        <div class="line"><span class="grow"><b>Undo last action</b><div class="sub">Commit "feat(git): add the Git project area", 2 minutes ago</div></span><button class="btn small needs-trust">Undo…</button></div>
+        <div class="line"><span class="grow"><b>Remove untracked files</b><div class="sub">Shows the list of files first. Ignored files are kept.</div></span><button class="btn small needs-trust">Preview…</button></div>
+        <div class="line"><span class="grow"><b>Ignored files</b><div class="sub">Edit .gitignore. The block Automatic manages is shown but locked.</div></span><button class="btn small needs-trust">Edit</button></div>
+        <div class="line"><span class="grow"><b>Prune remote branches</b><div class="sub">Removes local copies of branches deleted on the remote.</div></span><button class="btn small needs-trust">Prune</button></div>
+        <div class="line"><span class="grow"><b>Ask an agent</b><div class="sub">Start a session to review changes, write a commit message, or explain the history.</div></span><button class="btn small">Start…</button></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- ═════════════════════ Session rail ═════════════════════ -->
+<div class="rail-shell hidden" id="screen-rail">
+  <div class="transcript">
+    <p>…agent transcript…</p>
+    <p>The session's Git panel gets direct buttons. "Ask the agent" stays for work that needs judgement.</p>
+  </div>
+  <aside class="rail">
+    <h4>⑂ Git</h4>
+    <div class="note">This session runs in the worktree <span class="mono">.automatic/worktrees/session-20261216-b41f</span> on <span class="mono">session/20261216-b41f</span>.</div>
+    <div class="box">
+      <div class="line"><span class="grow mono">session/20261216-b41f</span><span class="sub">4 uncommitted · 3 not on main</span></div>
+    </div>
+    <div class="acts">
+      <button class="btn small primary needs-trust">Commit…</button>
+      <button class="btn small needs-trust">Merge into main…</button>
+      <button class="btn small needs-trust">Push</button>
+      <button class="btn small">Ask the agent to review</button>
+    </div>
+    <div class="annot">Commit opens the same commit box as the Git area. Merge shows the files it would change, and any conflicts, before it runs.</div>
+    <div class="section-head"><span class="label">Recent commits</span></div>
+    <div class="box">
+      <div class="line"><span class="grow">feat(git): add read-only Git area</span><span class="mono sub">a1b2c3d</span></div>
+      <div class="line"><span class="grow">feat(git): add git_ops status parser</span><span class="mono sub">9f8e7d6</span></div>
+    </div>
+    <p style="margin-top:12px"><a href="#">Open the Git area →</a></p>
+  </aside>
+</div>
+
+<script>
+  const stateButtons = document.querySelectorAll("#state-toggle button");
+  const screenButtons = document.querySelectorAll("#screen-toggle button");
+  const tabButtons = document.querySelectorAll("#tabs button");
+
+  function setState(state) {
+    stateButtons.forEach((b) => b.classList.toggle("active", b.dataset.state === state));
+    for (const s of ["untrusted", "conflict", "pushing"]) {
+      document.querySelectorAll(".state-" + s).forEach((el) => el.classList.toggle("hidden", s !== state));
+    }
+    const readOnly = state === "untrusted";
+    document.querySelectorAll(".needs-trust").forEach((el) => {
+      el.disabled = readOnly || (state === "pushing" && el.closest(".repo") !== null);
+      el.title = readOnly ? "Trust this folder to use git actions" : el.title;
+    });
+    document.querySelectorAll(".needs-trust-input").forEach((el) => (el.disabled = readOnly));
+  }
+
+  function setScreen(screen) {
+    screenButtons.forEach((b) => b.classList.toggle("active", b.dataset.screen === screen));
+    document.getElementById("screen-area").classList.toggle("hidden", screen !== "area");
+    document.getElementById("screen-rail").classList.toggle("hidden", screen !== "rail");
+  }
+
+  function setTab(tab) {
+    tabButtons.forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+    document.querySelectorAll("[data-view]").forEach((v) => v.classList.toggle("hidden", v.dataset.view !== tab));
+  }
+
+  const histButtons = document.querySelectorAll("#hist-toggle button");
+  function setHist(mode) {
+    histButtons.forEach((b) => b.classList.toggle("active", b.dataset.hist === mode));
+    document.querySelectorAll("[data-hist-view]").forEach((v) => v.classList.toggle("hidden", v.dataset.histView !== mode));
+  }
+  histButtons.forEach((b) => b.addEventListener("click", () => setHist(b.dataset.hist)));
+
+  stateButtons.forEach((b) => b.addEventListener("click", () => setState(b.dataset.state)));
+  screenButtons.forEach((b) => b.addEventListener("click", () => setScreen(b.dataset.screen)));
+  tabButtons.forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
+</script>
+</body>
+</html>
