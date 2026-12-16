@@ -1,4 +1,4 @@
-.PHONY: help dev build install-app check clean install test tauri-dev tauri-build frontend-dev frontend-build rust-check cli dev-signing-setup dev-secrets-import licenses fresh
+.PHONY: help dev build install-app check clean install test tauri-dev tauri-build frontend-dev frontend-build rust-check cli dev-signing-setup dev-secrets-import licenses licenses-check fresh
 
 # Default target
 .DEFAULT_GOAL := help
@@ -34,7 +34,7 @@ frontend-build: ## Build frontend (TypeScript check + Vite bundle)
 rust-check: ## Check Rust code compilation
 	cd src-tauri && cargo check
 
-check: frontend-build rust-check ## Run all checks (frontend + backend)
+check: frontend-build rust-check licenses-check ## Run all checks (frontend + backend + Rust crate licences)
 
 build: ## Build the full Tauri application
 	npm run tauri build
@@ -77,6 +77,25 @@ cli: ## Run the CLI locally (usage: make cli ARGS="projects list")
 
 licenses: ## Write each release platform's Rust crate licence file to src-tauri/target/licenses/ (needs cargo-about 0.9.2)
 	bash scripts/third-party-licenses.sh src-tauri/target/licenses
+
+# The release workflow runs the licence script on every tag, so a new crate
+# whose licence about.toml does not accept fails the release. make check runs
+# the same script, but only when one of its inputs has changed, because a full
+# run takes about 40 seconds. Cargo.toml is listed because a feature change can
+# alter the crate graph without changing Cargo.lock.
+LICENSES_STAMP := src-tauri/target/licenses/.checked
+LICENSES_INPUTS := src-tauri/Cargo.lock src-tauri/Cargo.toml about.toml about.hbs THIRD_PARTY_NOTICES.md scripts/third-party-licenses.sh
+
+licenses-check: $(LICENSES_STAMP) ## Run the licence script when Cargo.lock, about.toml or its other inputs changed (needs cargo-about 0.9.2)
+
+$(LICENSES_STAMP): $(LICENSES_INPUTS)
+	@cargo about --version 2>/dev/null | grep -qx 'cargo-about 0.9.2' || { \
+		echo "make check needs cargo-about 0.9.2, the version release.yml uses. Install it with:"; \
+		echo "  cargo install cargo-about --locked --features cli --version 0.9.2"; \
+		exit 1; }
+	@rm -f $@
+	bash scripts/third-party-licenses.sh src-tauri/target/licenses
+	@touch $@
 
 format: ## Format code (Rust)
 	cd src-tauri && cargo fmt
