@@ -48,6 +48,7 @@ pub use plugins::build::features;
 pub mod recommendations;
 pub mod sync;
 pub mod terminal;
+pub mod window_fit;
 
 mod commands;
 
@@ -69,6 +70,7 @@ pub fn run() {
         .manage(agent_sessions::attachments::OfferedFiles::default())
         .manage(orchestrators::Hub::default())
         .manage(terminal::TerminalRegistry::default())
+        .manage(window_fit::ScreenFit::default())
         .setup(|app| {
             // ── Deep-link handler ────────────────────────────���────────────
             // Listens for automatic:// URLs from the OS and emits a Tauri
@@ -208,6 +210,16 @@ pub fn run() {
                     }
                 }
             });
+
+            // A window that opens bigger than the screen (1400x900 on a small
+            // laptop display) is shrunk to fit.
+            {
+                use tauri::Manager;
+                if let Some(window) = app.get_webview_window(window_fit::MAIN_WINDOW) {
+                    app.state::<window_fit::ScreenFit>()
+                        .fit_now(&window.as_ref().window());
+                }
+            }
 
             Ok(())
         })
@@ -643,6 +655,9 @@ pub fn run() {
 ///
 /// Files dropped on the window are remembered as offered by the user, so
 /// an agent session message can attach them.
+///
+/// A window moved to another display is shrunk to fit it when too big
+/// (see [`window_fit`]).
 fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
         tauri::Manager::state::<agent_sessions::attachments::OfferedFiles>(window)
@@ -655,6 +670,13 @@ fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
     ) {
         stop_dictation();
+    }
+    // macOS does not resize a window dragged to a smaller display.
+    if matches!(
+        event,
+        tauri::WindowEvent::Moved(_) | tauri::WindowEvent::ScaleFactorChanged { .. }
+    ) {
+        window_fit::ScreenFit::window_moved(window);
     }
     #[cfg(target_os = "macos")]
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
