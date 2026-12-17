@@ -506,6 +506,33 @@ async fn a_failed_archive_after_a_merge_keeps_the_merge_and_the_worktree() {
 }
 
 #[tokio::test]
+async fn a_pause_after_the_merge_archives_nothing() {
+    if git_missing() {
+        return;
+    }
+    let (f, _engine, _tmp, _main, _wt) = queue_with_repo();
+    // The merge reads the record before the pause; the archive step after it.
+    let lock = f.toolbox.pause_lock(ORCH);
+    let held = lock.write().await;
+    let merging = {
+        let (toolbox, grant) = (Arc::clone(&f.toolbox), f.grant.clone());
+        tokio::spawn(async move { toolbox.merge(&grant, merge_params()).await })
+    };
+    // Wait until the merge is logged, so the pause comes after it.
+    for _ in 0..200 {
+        if f.ledgers.read(ORCH).unwrap().decisions.iter().any(|d| d.tool == "orch_merge") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    f.records.update(ORCH, |o| o.pause_at("2026-12-12T12:00:00Z")).unwrap();
+    drop(held);
+    let text = merging.await.unwrap().unwrap();
+    assert!(text.contains("paused, so no session was archived"), "{}", text);
+    assert!(f.control.archived.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_refused_merge_archives_nothing() {
     let Some((f, _tmp)) = conflict_with_send_off() else { return };
     f.toolbox.merge(&f.grant, merge_params()).await.unwrap_err();

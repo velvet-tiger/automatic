@@ -884,6 +884,12 @@ impl Toolbox {
         let me = scope.orchestrator.id.clone();
         let lock = self.pause_lock(&me);
         let acting = lock.read().await;
+        // Read again under the lock: a pause that came after the merge stops
+        // the archives, as it stops every acting tool.
+        let owner = me.clone();
+        if self.off(move |t| t.records.load(&owner)).await??.paused {
+            return Ok("The orchestrator was paused, so no session was archived.".into());
+        }
         let workers = self.workers_off_thread().await?;
         let due = merged_work_to_archive(author, &workers);
         let mut archived = Vec::new();
@@ -895,8 +901,11 @@ impl Toolbox {
             .map(|w| w.id.clone())
             .collect();
         for worker in due {
-            // Only workers this orchestrator may act on, as for orch_archive.
-            if self.controlled_worker_a(scope, &worker.id).await?.is_err() {
+            // Only workers this orchestrator may act on, as for orch_archive,
+            // and still free now: one may have started a turn since the list
+            // was read.
+            let fresh = self.controlled_worker_a(scope, &worker.id).await?;
+            if !fresh.as_ref().is_ok_and(|w| merged_work_to_archive(author, std::slice::from_ref(w)).len() == 1) {
                 kept.push(worker.id.clone());
                 continue;
             }
@@ -927,7 +936,9 @@ impl Toolbox {
             if let Ok(Some(problem)) | Err(problem) = self.control.remove_merged_worktree(author.to_string()).await {
                 let outcome = format!("archived; kept the worktree: {}", work_list::plain_line(&problem));
                 self.log_merged_archive(&me, author, &outcome).await;
-                text.push_str(&format!(" The worktree was kept: {}", problem));
+                // The problem can quote names from the worker's repository,
+                // so the run gets a fixed note and the ledger the detail.
+                text.push_str(" Its worktree was kept. The ledger says why.");
             }
         }
         Ok(text)
