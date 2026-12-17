@@ -29,6 +29,10 @@ pub struct McpServerProjectUse {
     pub profiles: Vec<String>,
     /// True when nothing may be written into this checkout.
     pub read_only: bool,
+    /// True when this checkout is archived on this machine, so it is not
+    /// synced.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
 }
 
 /// Every project and profile that uses a library MCP server.
@@ -90,6 +94,7 @@ pub fn mcp_server_use_in_project(
         enabled: !project.disabled_mcp_servers.contains(attached),
         profiles: profiles_providing_mcp_server(project, server),
         read_only: project.is_read_only_here(),
+        archived: project.local_archived,
     })
 }
 

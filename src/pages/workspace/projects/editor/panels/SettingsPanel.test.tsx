@@ -220,7 +220,25 @@ describe("SettingsPanel archive action", () => {
     const props = renderArchive();
     fireEvent.click(screen.getByRole("button", { name: "Archive project" }));
     await waitFor(() => expect(screen.getByText(/could not archive this project/)).toBeTruthy());
-    expect(props.onArchivedChanged).not.toHaveBeenCalled();
+    // The project is read again either way, so the page shows what is stored.
+    expect(props.onArchivedChanged).toHaveBeenCalledWith([]);
+  });
+
+  it("passes on the library items an unarchived project still names", async () => {
+    mockInvoke({ read_settings: {}, set_project_archived: ["skill gone"] });
+    const props = renderArchive({ local_archived: true });
+    fireEvent.click(screen.getByRole("button", { name: "Unarchive project" }));
+    await waitFor(() => expect(props.onArchivedChanged).toHaveBeenCalledWith(["skill gone"]));
+  });
+
+  it("waits for unsaved edits to be saved, since the change reloads the project", () => {
+    const onArchivedChanged = vi.fn().mockResolvedValue(undefined);
+    renderPanel({ projectKey: "app-key", onArchivedChanged, hasUnsavedChanges: true });
+    const button = screen.getByRole("button", { name: "Archive project" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(screen.getAllByText(/Save your changes first/)).toHaveLength(2);
+    fireEvent.click(button);
+    expect(archiveCalls()).toEqual([]);
   });
 
   it("is not shown without a project key", () => {

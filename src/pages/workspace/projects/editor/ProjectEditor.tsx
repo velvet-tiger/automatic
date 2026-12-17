@@ -608,6 +608,11 @@ export function ProjectEditor({
   // saved, but every Sync action is off until it is unarchived.
   const archived = !isCreating && project?.local_archived === true;
   const [archiveBusy, setArchiveBusy] = useState(false);
+  // Items an unarchived project still names that the library no longer has.
+  // Sweeps skipped the project while it was archived, so renames and
+  // removals made then did not reach it.
+  const [missingAfterUnarchive, setMissingAfterUnarchive] = useState<string[]>([]);
+  useEffect(() => setMissingAfterUnarchive([]), [selectedKey]);
   useEffect(() => {
     if (!readOnlyNotice) return;
     const timer = window.setTimeout(() => setReadOnlyNotice(false), 5000);
@@ -2397,18 +2402,21 @@ export function ProjectEditor({
   const handleArchivedChange = async (next: boolean) => {
     if (!selectedKey) return;
     setArchiveBusy(true);
+    let missing: string[] = [];
     try {
-      await invoke("set_project_archived", { name: selectedKey, archived: next });
+      const reply = await invoke<string[] | null>("set_project_archived", { name: selectedKey, archived: next });
+      if (Array.isArray(reply)) missing = reply;
     } catch (err: unknown) {
       setError(`Could not ${next ? "archive" : "unarchive"} the project: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setArchiveBusy(false);
     }
-    await afterArchivedChange(selectedKey);
+    await afterArchivedChange(selectedKey, missing);
   };
 
   /** Show the new archive state here, in the lists and in the sidebar. */
-  const afterArchivedChange = async (projectKey: string) => {
+  const afterArchivedChange = async (projectKey: string, missing: string[]) => {
+    setMissingAfterUnarchive(missing);
     await reloadProject(projectKey);
     window.dispatchEvent(new CustomEvent("project-updated", { detail: { local_key: projectKey } }));
   };
@@ -3727,10 +3735,31 @@ export function ProjectEditor({
                 <button
                   type="button"
                   onClick={() => void handleArchivedChange(false)}
-                  disabled={archiveBusy}
+                  // Unarchiving reloads the project, which would drop unsaved edits.
+                  disabled={archiveBusy || dirty || projectFileDirty}
+                  title={dirty || projectFileDirty ? "Save your changes first" : undefined}
                   className="flex flex-shrink-0 items-center gap-1.5 rounded-md border border-border-strong/40 px-2 py-0.5 text-[11px] font-medium text-text-base transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   Unarchive
+                </button>
+              </div>
+            )}
+            {/* ── Library items gone while the project was archived ── */}
+            {!archived && missingAfterUnarchive.length > 0 && (
+              <div
+                role="status"
+                className="flex flex-shrink-0 items-start justify-between gap-3 border-b border-border-strong/35 bg-bg-input px-6 py-2 text-[12px] text-warning"
+              >
+                <span className="min-w-0">
+                  This project uses items that are no longer in the library: {missingAfterUnarchive.join(", ")}.
+                  Remove them from the project, or add them back to the library.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setMissingAfterUnarchive([])}
+                  className="flex flex-shrink-0 items-center rounded-md border border-border-strong/40 px-2 py-0.5 text-[11px] font-medium text-text-base transition-colors hover:bg-surface-hover"
+                >
+                  Dismiss
                 </button>
               </div>
             )}
@@ -4844,8 +4873,8 @@ export function ProjectEditor({
                     setProject={setProject}
                     setDirty={markDirty}
                     onReadOnlyChange={handleReadOnlyChange}
-                    onArchivedChanged={async () => {
-                      if (selectedKey) await afterArchivedChange(selectedKey);
+                    onArchivedChanged={async (missing) => {
+                      if (selectedKey) await afterArchivedChange(selectedKey, missing);
                     }}
                     hasUnsavedChanges={dirty || projectFileDirty}
                     projectKey={selectedKey}

@@ -275,13 +275,18 @@ pub fn read_project_for_app(name: &str) -> Result<String, String> {
 /// no folder or a missing one, since writing would recreate the folder.
 ///
 /// The committed `name` is left as the folder has it, so a refresh never
-/// renames a project a teammate renamed upstream. A read-only project is
-/// skipped.
+/// renames a project a teammate renamed upstream. A read-only or archived
+/// project is skipped.
 pub fn refresh_project_files(name: &str) -> Result<(), String> {
     let _writes = super::hold_library_writes();
     let resolved = resolve_project(name)?;
     let project = resolved.project;
-    if project.directory.is_empty() || project.directory_missing || project_is_read_only(&project)? {
+    // An archived project gets no updates: unarchiving refreshes it.
+    if project.directory.is_empty()
+        || project.directory_missing
+        || project.local_archived
+        || project_is_read_only(&project)?
+    {
         return Ok(());
     }
     write_project_files(&project)
@@ -2959,6 +2964,43 @@ mod tests {
                 files.iter().map(|f| fs::read_to_string(f).unwrap()).collect();
             assert_eq!(before, after, "a second run changes nothing");
             assert_eq!(load("with-dir").id, with_dir.id);
+        });
+    }
+
+    /// An archived project gets no updates: the key backfill caches its keys
+    /// in the pointer only, and the startup refresh skips it. Both reach the
+    /// folder once it is unarchived and refreshed.
+    #[test]
+    fn backfill_and_refresh_leave_an_archived_folder_alone() {
+        use crate::core::paths::with_test_home;
+
+        let home = tempfile::tempdir().expect("tempdir");
+        with_test_home(home.path().to_path_buf(), || {
+            let dir = home.path().join("repo");
+            fs::create_dir_all(&dir).expect("mkdir");
+            save_project(
+                "shelved",
+                &serde_json::to_string(&project_with_dir("shelved", &dir)).unwrap(),
+            )
+            .expect("save");
+            set_project_archived("shelved", true).expect("archive");
+            let state_path = dir.join(".automatic").join("project.json");
+            let config_before = fs::read(dir.join(CONFIG_FILE_NAME)).unwrap();
+            let state_before = fs::read(&state_path).unwrap();
+
+            ensure_project_keys().expect("backfill");
+            let id = load("shelved").id;
+            assert!(uuid::Uuid::parse_str(&id).is_ok(), "the keys are minted");
+            assert_eq!(fs::read(dir.join(CONFIG_FILE_NAME)).unwrap(), config_before);
+            assert_eq!(fs::read(&state_path).unwrap(), state_before);
+
+            refresh_all_project_files().expect("refresh");
+            assert_eq!(fs::read(dir.join(CONFIG_FILE_NAME)).unwrap(), config_before);
+            assert_eq!(fs::read(&state_path).unwrap(), state_before);
+
+            set_project_archived(&load("shelved").local_key, false).expect("unarchive");
+            refresh_all_project_files().expect("refresh");
+            assert_eq!(read_json(&dir.join(CONFIG_FILE_NAME))["id"], id.as_str());
         });
     }
 

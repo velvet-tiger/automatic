@@ -10,6 +10,8 @@ export interface McpCheckout {
   id: string;
   name: string;
   directory: string;
+  /** Archived on this machine. Not offered in the pickers. */
+  archived?: boolean;
 }
 
 /** How one project uses the server. Mirrors `core::McpServerProjectUse`. */
@@ -21,6 +23,8 @@ interface McpServerProjectUse {
   /** Profiles that provide the server here. Empty means the project added it. */
   profiles: string[];
   read_only: boolean;
+  /** Archived on this machine. Absent means not archived. */
+  archived?: boolean;
 }
 
 /** Mirrors `core::McpServerUsage`. */
@@ -154,7 +158,11 @@ export function McpServerProjectsTab({
     );
   };
 
-  const sortedCheckouts = [...checkouts].sort((a, b) => a.name.localeCompare(b.name));
+  // Archived checkouts are not offered: they are not synced. Rows of the
+  // ones that already use the server stay, with an Archived tag.
+  const sortedCheckouts = checkouts
+    .filter((c) => c.archived !== true)
+    .sort((a, b) => a.name.localeCompare(b.name));
   const usedKeys = new Set((usage?.projects ?? []).map((p) => p.local_key).filter(Boolean));
   // A project server can only go to a checkout that accepted its project's servers.
   const addableCheckouts = sortedCheckouts.filter(
@@ -256,6 +264,11 @@ export function McpServerProjectsTab({
                     {project.read_only && (
                       <span className="shrink-0 px-1.5 py-0.5 rounded bg-surface text-text-muted text-[10px] font-medium">
                         Read-only
+                      </span>
+                    )}
+                    {project.archived === true && (
+                      <span className="shrink-0 px-1.5 py-0.5 rounded bg-surface text-text-muted text-[10px] font-medium">
+                        Archived
                       </span>
                     )}
                   </div>

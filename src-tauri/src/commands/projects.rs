@@ -715,28 +715,39 @@ pub fn set_project_read_only(name: &str, read_only: bool) -> Result<(), String> 
 /// identifier. Archiving edits only the registry pointer: nothing in the
 /// folder changes, and files already synced there stay.
 ///
-/// Unarchiving catches up on what sweeps skipped while it was archived:
-/// group profiles and plugin-owned resources are reconciled, and a project
-/// the reconcile changes is synced. Renames and removals of library items
-/// made in the meantime are not replayed. The project is not otherwise
+/// Unarchiving catches up on what was skipped while it was archived: the
+/// folder's files are refreshed (keys and enrichment), and the project's
+/// group profiles and plugin-owned resources are reconciled. A project the
+/// reconcile changes is synced. Renames and removals of library items made
+/// in the meantime are not replayed, so the items the project still names
+/// but the library no longer has are returned, as "kind name", for the user
+/// to fix. Archiving returns an empty list. The project is not otherwise
 /// synced, so its drift shows and the user syncs when ready.
 #[tauri::command(async)]
-pub fn set_project_archived(name: &str, archived: bool) -> Result<(), String> {
+pub fn set_project_archived(name: &str, archived: bool) -> Result<Vec<String>, String> {
     // A sweep holds this while it works on a project, so the toggle lands
     // between projects, never during one.
     let writes = hold_library_writes();
     core::set_project_archived(name, archived)?;
-    drop(writes);
     if archived {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let ident = core::canonical_project_ident(name)?;
+    core::refresh_project_files(&ident).map_err(|e| {
+        format!(
+            "The project is unarchived, but its files could not be updated: {}",
+            e
+        )
+    })?;
+    drop(writes);
     reconcile_group_profiles_for_projects(
         std::slice::from_ref(&ident),
         &SweepProgress::silent(),
     );
-    reconcile_plugin_resources_in_projects();
-    Ok(())
+    reconcile_plugin_resources_for(vec![ident.clone()]);
+    let project: core::Project = serde_json::from_str(&core::read_project(&ident)?)
+        .map_err(|e| format!("Invalid project data: {}", e))?;
+    Ok(missing_library_references(&project))
 }
 
 /// Report what the Automatic config in `directory` would use from this
@@ -1735,27 +1746,6 @@ pub(crate) fn ensure_writable(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// [`with_each_project_mut`] for updates: skips projects that are read-only
-/// on this machine, since nothing may be written into their folders, and
-/// archived projects, which get no updates. Use
-/// [`with_each_project_mut`] to look at every project, read-only or not.
-pub(crate) fn with_each_writable_project_mut<F>(mut f: F)
-where
-    F: FnMut(&str, &mut core::Project),
-{
-    let progress = SweepProgress::silent();
-    sweep_projects(
-        all_project_idents(&progress),
-        &progress,
-        Unreadable::Log,
-        |_, _| true,
-        |project_name, project| {
-            f(project_name, project);
-            Ok(())
-        },
-    );
-}
-
 fn all_project_idents(progress: &SweepProgress) -> Vec<String> {
     core::list_project_idents().unwrap_or_else(|e| {
         progress.report_failure("Project list", format!("Could not list projects: {}", e));
@@ -2235,6 +2225,12 @@ pub(crate) fn resync_all_projects(progress: &SweepProgress) {
 /// then save and re-sync the projects that changed. Run once on startup,
 /// after the plugin registries are reconciled.
 pub(crate) fn reconcile_plugin_resources_in_projects() {
+    reconcile_plugin_resources_for(all_project_idents(&SweepProgress::silent()));
+}
+
+/// [`reconcile_plugin_resources_in_projects`] for the projects in `idents`.
+/// Read-only and archived projects are skipped, as in every sweep.
+fn reconcile_plugin_resources_for(idents: Vec<String>) {
     let plugins = match core::list_app_plugins() {
         Ok(plugins) => plugins,
         Err(e) => {
@@ -2246,27 +2242,29 @@ pub(crate) fn reconcile_plugin_resources_in_projects() {
         }
     };
 
-    with_each_writable_project_mut(|project_name, project| {
+    let progress = SweepProgress::silent();
+    sweep_projects(idents, &progress, Unreadable::Log, |_, _| true, |project_name, project| {
         if !core::reconcile_project_plugin_resources(project, &plugins) {
-            return;
+            return Ok(());
         }
         project.updated_at = chrono::Utc::now().to_rfc3339();
         let data = match serde_json::to_string_pretty(project) {
             Ok(data) => data,
             Err(e) => {
                 eprintln!("Failed to serialize project '{}': {}", project_name, e);
-                return;
+                return Ok(());
             }
         };
         if let Err(e) = core::save_project(project_name, &data) {
             eprintln!("Failed to update project '{}': {}", project_name, e);
-            return;
+            return Ok(());
         }
         eprintln!(
             "[automatic] reconciled plugin rules and skills for project '{}'",
             project_name
         );
         sync_project_if_configured(project_name, project);
+        Ok(())
     });
 }
 
@@ -5911,7 +5909,17 @@ fn detach_profile_from_projects_removes_provided_entries() {
             );
 
             let mut visited = Vec::new();
-            with_each_writable_project_mut(|_, project| visited.push(project.name.clone()));
+            let progress = SweepProgress::silent();
+            sweep_projects(
+                all_project_idents(&progress),
+                &progress,
+                Unreadable::Log,
+                |_, _| true,
+                |_, project| {
+                    visited.push(project.name.clone());
+                    Ok(())
+                },
+            );
             assert_eq!(visited, vec!["project-a".to_string()]);
 
             let mut b = read_back("project-b");
@@ -7101,7 +7109,7 @@ mod identifier_tests {
 
 #[cfg(test)]
 mod read_only_tests {
-    use super::propagation_tests::{make_project, with_temp_home};
+    use super::propagation_tests::{make_project, read_back, with_temp_home};
     use super::*;
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
@@ -7209,6 +7217,121 @@ mod read_only_tests {
             core::rename_project("ro", "ro-renamed").expect("rename");
             core::delete_project("ro-renamed").expect("delete");
             assert_eq!(snapshot(&dir), before, "rename and delete leave the folder alone");
+        });
+    }
+
+    /// The promise of archiving: once a project is archived, nothing
+    /// Automatic runs in the background changes its folder, and the agent
+    /// files synced before stay byte for byte. The folder is synced, then
+    /// made stale, so every path below would write if it were not guarded.
+    /// An editor save still writes the project's settings, but no agent file.
+    #[test]
+    fn archived_project_folder_is_never_synced() {
+        with_temp_home(|home| {
+            core::save_rule("test-rule", "Test Rule", "Rule body.\n").expect("save rule");
+            let (_keep, dir) = make_project("arc", |p| {
+                p.file_rules
+                    .insert("_unified".to_string(), vec!["test-rule".to_string()]);
+            });
+            sync_project("arc").expect("initial sync");
+            let other = tempfile::tempdir_in(home).expect("other folder");
+            core::set_project_writable_folders("arc", &[other.path().display().to_string()])
+                .expect("extra folder");
+            core::set_writable_folders_user_consent(true).expect("consent");
+            let agent_files_synced = snapshot(&dir);
+            assert!(dir.join(".claude").exists(), "the first sync wrote agent files");
+            set_project_archived("arc", true).expect("archive");
+            assert_eq!(snapshot(&dir), agent_files_synced, "archiving writes nothing");
+
+            // Make the folder stale: a sync would rewrite the rule file, and
+            // a refresh would re-sort the config.
+            core::save_rule("test-rule", "Test Rule", "Changed body.\n").expect("edit rule");
+            let config = dir.join(core::CONFIG_FILE_NAME);
+            let stale_config = std::fs::read_to_string(&config).expect("config");
+            std::fs::write(&config, format!("{}\n\n", stale_config.trim_end())).expect("stale config");
+            let before = snapshot(&dir);
+
+            core::refresh_all_project_files().expect("refresh");
+            core::ensure_project_keys().expect("backfill");
+            let queued = core::ensure_automatic_in_global_mcp().expect("global mcp");
+            assert!(queued.iter().all(|name| name != "arc"), "{:?}", queued);
+            let _ = check_project_drift("arc");
+            sync_projects_referencing_rule("test-rule", &SweepProgress::silent());
+            resync_all_projects(&SweepProgress::silent());
+            reconcile_plugin_resources_in_projects();
+            crate::commands::refresh_writable_folders(&["arc".to_string()], &SweepProgress::silent());
+            let err = sync_project("arc").expect_err("a direct sync is refused");
+            assert_eq!(err, core::archived_error("arc"));
+            assert_eq!(snapshot(&dir), before, "the folder is unchanged");
+
+            // An editor save writes the settings files and nothing else.
+            let mut edited = read_back("arc");
+            edited.description = "edited".into();
+            let key = edited.local_key.clone();
+            save_project(&key, &serde_json::to_string(&edited).unwrap(), None).expect("save");
+            let is_settings = |path: &PathBuf| {
+                path == Path::new(core::CONFIG_FILE_NAME) || path.starts_with(".automatic")
+            };
+            let agent_files = |snap: BTreeMap<PathBuf, (Vec<u8>, Option<SystemTime>)>| {
+                snap.into_iter()
+                    .filter(|(path, _)| !is_settings(path))
+                    .map(|(path, (bytes, _))| (path, bytes))
+                    .collect::<BTreeMap<_, _>>()
+            };
+            assert_eq!(
+                agent_files(snapshot(&dir)),
+                agent_files(agent_files_synced),
+                "the synced agent files are byte for byte as before"
+            );
+        });
+    }
+
+    /// The Rules page's Update refuses an archived project, so the page never
+    /// marks it updated, and its usage list reports the project archived.
+    #[test]
+    fn the_rule_update_refuses_an_archived_project() {
+        with_temp_home(|_| {
+            core::save_rule("test-rule", "Test Rule", "Rule body.\n").expect("save rule");
+            let (_keep, _dir) = make_project("arc", |p| {
+                p.file_rules
+                    .insert("_unified".to_string(), vec!["test-rule".to_string()]);
+            });
+            set_project_archived("arc", true).expect("archive");
+
+            let rows = crate::commands::get_projects_referencing_rule("test-rule").expect("rows");
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].archived);
+            let err = crate::commands::sync_rule_to_project("test-rule", "arc")
+                .expect_err("refused");
+            assert_eq!(err, core::archived_error("arc"));
+
+            set_project_archived("arc", false).expect("unarchive");
+            let rows = crate::commands::get_projects_referencing_rule("test-rule").expect("rows");
+            assert!(!rows[0].archived);
+            crate::commands::sync_rule_to_project("test-rule", "arc").expect("an unarchived project updates");
+        });
+    }
+
+    /// Sweeps skip an archived project, so a library item deleted meanwhile
+    /// stays in its settings. Unarchiving reports it, and only for that
+    /// project.
+    #[test]
+    fn unarchiving_reports_library_items_removed_while_archived() {
+        with_temp_home(|_| {
+            core::save_skill("doomed", "---\nname: doomed\ndescription: d\n---\nBody.\n")
+                .expect("save skill");
+            let (_keep, _dir) = make_project("arc", |p| p.skills.push("doomed".into()));
+            let (_keep_other, _other) = make_project("live", |p| p.skills.push("doomed".into()));
+            set_project_archived("arc", true).expect("archive");
+
+            core::delete_skill("doomed").expect("delete skill");
+            prune_skill_from_projects("doomed", &SweepProgress::silent());
+            assert!(read_back("arc").skills.contains(&"doomed".to_string()), "the sweep skipped it");
+            assert!(!read_back("live").skills.contains(&"doomed".to_string()));
+
+            let missing = set_project_archived("arc", false).expect("unarchive");
+            assert_eq!(missing, vec!["skill doomed".to_string()]);
+            assert!(set_project_archived("arc", true).expect("archive").is_empty());
         });
     }
 

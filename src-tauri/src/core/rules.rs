@@ -566,9 +566,10 @@ fn migrate_checklist_to_process(rules_dir: &Path) -> Result<(), String> {
             .map(|d| d.to_string());
         // A read-only project's folder, or one inside it, is never edited,
         // and its pointer holds no config to edit. A failed check counts as
-        // read-only.
+        // read-only. An archived project gets no updates either.
         if let Some(ref dir) = project_dir {
             if super::pointer_is_read_only(&value)
+                || super::pointer_is_archived(&value)
                 || super::is_directory_read_only(dir).unwrap_or(true)
             {
                 continue;
@@ -698,9 +699,10 @@ fn migrate_remove_default_rules(rules_dir: &Path, removed: &[&str]) -> Result<()
             .map(|d| d.to_string());
         // A read-only project's folder, or one inside it, is never edited,
         // and its pointer holds no config to edit. A failed check counts as
-        // read-only.
+        // read-only. An archived project gets no updates either.
         if let Some(ref dir) = project_dir {
             if super::pointer_is_read_only(&value)
+                || super::pointer_is_archived(&value)
                 || super::is_directory_read_only(dir).unwrap_or(true)
             {
                 continue;
@@ -1634,6 +1636,53 @@ mod tests {
                 serde_json::json!(["keep"]),
                 "stale reference scrubbed even when the rule file was already gone"
             );
+        });
+    }
+    /// An archived project gets no updates: neither rule migration edits its
+    /// config or deletes its synced rule files.
+    #[test]
+    fn rule_migrations_leave_an_archived_project_alone() {
+        with_temp_home(|_home| {
+            let rules_dir = get_rules_dir().expect("rules dir");
+            fs::create_dir_all(&rules_dir).expect("create rules dir");
+            let projects_dir = super::super::paths::get_projects_dir().expect("projects dir");
+            fs::create_dir_all(&projects_dir).expect("create projects dir");
+            let proj_tmp = tempfile::tempdir().expect("project dir");
+            let proj_dir = proj_tmp.path().to_path_buf();
+            fs::write(
+                projects_dir.join("demo.json"),
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "name": "demo",
+                    "directory": proj_dir.to_string_lossy(),
+                    "local_archived": true,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let config_dir = proj_dir.join(".automatic");
+            fs::create_dir_all(&config_dir).unwrap();
+            let config_path = config_dir.join("project.json");
+            fs::write(
+                &config_path,
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "name": "demo",
+                    "directory": proj_dir.to_string_lossy(),
+                    "file_rules": { "_project": ["automatic-commands", "automatic-checklist"] }
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let claude_rules = proj_dir.join(".claude").join("rules");
+            fs::create_dir_all(&claude_rules).unwrap();
+            let managed_rule = claude_rules.join("automatic-commands.md");
+            fs::write(&managed_rule, format!("{}commands body", MANAGED_HEADER)).unwrap();
+            let config_before = fs::read(&config_path).unwrap();
+
+            migrate_checklist_to_process(&rules_dir).unwrap();
+            migrate_remove_default_rules(&rules_dir, &["automatic-commands"]).unwrap();
+
+            assert_eq!(fs::read(&config_path).unwrap(), config_before, "config untouched");
+            assert!(managed_rule.exists(), "synced rule file kept");
         });
     }
 }

@@ -436,10 +436,11 @@ fn ensure_keys_for_project(path: &Path) -> Result<bool, String> {
         return Ok(false);
     }
 
-    if project.directory_missing || project.is_read_only_here() {
-        // Saving would recreate the folder, or write into a read-only one.
-        // Cache the keys in the pointer; the startup refresh after the
-        // folder returns, or read-only mode is turned off, writes them in.
+    if project.directory_missing || project.is_read_only_here() || project.local_archived {
+        // Saving would recreate the folder, or write into a read-only or
+        // archived one. Cache the keys in the pointer; the refresh after the
+        // folder returns, read-only mode is turned off, or the project is
+        // unarchived writes them in.
         write_registry_pointer(&entry.path, &project)?;
     } else {
         let data = serde_json::to_string(&project)

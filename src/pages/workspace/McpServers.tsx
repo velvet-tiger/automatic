@@ -28,7 +28,7 @@ import {
   type McpConnectionStatusDoneEvent,
 } from "../../components/McpConnectionBadge";
 import { matchDiscoverEntry, tokenLinksFor, type SavedMcpConnection } from "../../lib/discoverMcpMatch";
-import { McpServerProjectsTab } from "./mcp/McpServerProjectsTab";
+import { McpServerProjectsTab, type McpCheckout } from "./mcp/McpServerProjectsTab";
 import { McpCatalogueCard } from "./mcp/McpCatalogueCard";
 import {
   fillUrlTemplate,
@@ -741,7 +741,7 @@ export default function McpServers({
   // Registered checkouts for the "Limit to one project" picker. A server is
   // limited by the checkout's local_key, so the backend knows which checkout
   // to accept for its id.
-  const [checkouts, setCheckouts] = useState<{ local_key: string; id: string; name: string; directory: string }[]>([]);
+  const [checkouts, setCheckouts] = useState<McpCheckout[]>([]);
   // Checkout local_key → the project id whose servers it accepted.
   const [acceptedIds, setAcceptedIds] = useState<Record<string, string>>({});
   const [scopeBusy, setScopeBusy] = useState(false);
@@ -887,7 +887,7 @@ export default function McpServers({
     try {
       const [scopeMap, summaries, accepted] = await Promise.all([
         invoke<Record<string, string>>("list_mcp_server_scopes"),
-        invoke<{ id: string; name: string; local_key: string; directory: string }[]>("get_project_summaries"),
+        invoke<McpCheckout[]>("get_project_summaries"),
         invoke<Record<string, string>>("list_accepted_mcp_scope_ids"),
       ]);
       setScopes(scopeMap);
@@ -902,7 +902,7 @@ export default function McpServers({
       setCheckouts(
         summaries
           .filter((summary) => summary.id && summary.local_key)
-          .map(({ local_key, id, name, directory }) => ({ local_key, id, name, directory })),
+          .map(({ local_key, id, name, directory, archived }) => ({ local_key, id, name, directory, archived })),
       );
     } catch (err: unknown) {
       setError(`Failed to load project servers: ${err}`);

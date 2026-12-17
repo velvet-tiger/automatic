@@ -210,8 +210,8 @@ fn mark_synced_or_log(worktree: &Path) {
 }
 
 /// The root of the linked worktree that holds `dir`, when that worktree
-/// belongs to a registered, writable project, is not registered itself and
-/// has no [`SYNCED_MARKER_FILE`]. `None` in every other case, including any
+/// belongs to a registered, writable, unarchived project, is not registered
+/// itself and has no [`SYNCED_MARKER_FILE`]. `None` in every other case, including any
 /// error, because the caller is a session-start hook that must stay silent
 /// outside the worktrees it can help.
 ///
@@ -238,6 +238,8 @@ pub fn unsynced_linked_worktree(dir: &Path) -> Option<PathBuf> {
     let project: Project =
         serde_json::from_str(&core::read_project(core::checkout_ident(parent)).ok()?).ok()?;
     core::ensure_project_writable(&project).ok()?;
+    // An archived parent is not synced, so the hook has nothing to offer.
+    core::ensure_project_syncable(&project).ok()?;
     Some(root.to_path_buf())
 }
 
@@ -2753,6 +2755,11 @@ mod tests {
 
         let err = sync_linked_worktree(&f.worktree).expect_err("a direct sync is refused");
         assert!(err.contains("is archived"), "{}", err);
+        assert_eq!(
+            unsynced_linked_worktree(&f.worktree),
+            None,
+            "the session-start hook does not offer a sync it cannot do"
+        );
         assert!(!f.worktree.join(".mcp.json").exists());
     }
 
