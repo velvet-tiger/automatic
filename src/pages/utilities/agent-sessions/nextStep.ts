@@ -203,7 +203,16 @@ function doneOnMain(step: NextStep): boolean {
   );
 }
 
+/**
+ * Archive is offered in every state with a bar, whatever the branch. Work
+ * merged into a branch other than the main one, or kept on purpose, must not
+ * block it. Archiving keeps a worktree that has changes and a branch that is
+ * not merged, so nothing is lost.
+ */
 const ARCHIVE: NextStepAction = { id: "archive", label: "Archive chat", kind: "archive" };
+
+/** Archive as a small link in a quiet note. */
+const QUIET_ARCHIVE: NextStepAction = { id: "archive", label: "Archive", kind: "archive" };
 
 /** The message that asks the agent to delete `step`'s worktree. */
 function deleteWorktreeMessage(step: NextStep, branch: string, reason: string): string {
@@ -270,6 +279,7 @@ export function nextStepActions(step: NextStep): NextStepActions | null {
               "Say what I should check before I commit. Do not change any files." +
               pathsToLeave(step, "Leave these file paths out of the explanation."),
           },
+          ARCHIVE,
         ],
       };
     case "unmerged":
@@ -285,6 +295,7 @@ export function nextStepActions(step: NextStep): NextStepActions | null {
               `Explain what the commits on ${branch} that are not in ${main} do and why, in plain words. ` +
               "Say what I should check before I merge. Do not change any files.",
           },
+          ARCHIVE,
         ],
       };
     case "merged":
@@ -310,10 +321,11 @@ export function nextStepActions(step: NextStep): NextStepActions | null {
             kind: "send",
             message: deleteWorktreeMessage(step, branch, "The worktree has no changes."),
           },
+          QUIET_ARCHIVE,
         ],
       };
     case "finished":
-      return { quiet: true, actions: [{ id: "archive", label: "Archive", kind: "archive" }] };
+      return { quiet: true, actions: [QUIET_ARCHIVE] };
     case "clean":
       return { quiet: doneOnMain(step), actions: [ARCHIVE] };
     case "none":

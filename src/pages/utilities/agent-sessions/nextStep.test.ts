@@ -77,6 +77,7 @@ describe("nextStepActions", () => {
     expect(actions?.actions.map((a) => [a.id, a.label])).toEqual([
       ["commit", "Commit"],
       ["explain", "Explain changes"],
+      ["archive", "Archive chat"],
     ]);
     const explain = message(actions?.actions[1]);
     expect(explain).toBe(
@@ -112,7 +113,7 @@ describe("nextStepActions", () => {
     expect(JSON.parse(quoted.slice(1, -1))).toBe(hostile);
 
     const actions = nextStepActions(step({ state: "uncommitted", uncommittedFiles: 1, beforeSessionFiles: [hostile] }));
-    for (const action of actions?.actions ?? []) {
+    for (const action of (actions?.actions ?? []).filter((a) => a.kind === "send")) {
       const text = message(action);
       expect(text).not.toMatch(/[\n\r]/);
       expect(text).toContain(quoted);
@@ -137,6 +138,7 @@ describe("nextStepActions", () => {
     expect(actions?.actions.map((a) => [a.id, a.label])).toEqual([
       ["merge", "Merge to main"],
       ["explain", "Explain changes"],
+      ["archive", "Archive chat"],
     ]);
     expect(message(actions?.actions[1])).toBe(
       "Explain what the commits on fix/scroll that are not in main do and why, in plain words. " +
@@ -183,10 +185,13 @@ describe("nextStepActions", () => {
     expect(message(first(actions))).toContain("fix/scroll is merged into main");
   });
 
-  it("shows an untouched worktree as a quiet note with one delete link", () => {
+  it("shows an untouched worktree as a quiet note with delete and archive links", () => {
     const actions = nextStepActions(step({ state: "untouched", aheadOfMain: 0 }));
     expect(actions?.quiet).toBe(true);
-    expect(actions?.actions.map((a) => a.id)).toEqual(["deleteWorktree"]);
+    expect(actions?.actions.map((a) => [a.id, a.label])).toEqual([
+      ["deleteWorktree", "Delete"],
+      ["archive", "Archive"],
+    ]);
     expect(message(first(actions))).toContain(`Delete the worktree ${WORKTREE} and the branch fix/scroll`);
   });
 
@@ -203,6 +208,13 @@ describe("nextStepActions", () => {
     expect(first(nextStepActions(step({ state: "clean" })))?.kind).toBe("archive");
     expect(nextStepActions(step({ state: "clean" }))?.quiet).toBe(false);
     expect(nextStepActions(step({ state: "none" }))).toBeNull();
+  });
+
+  it("offers archive last in every state with a bar, so unmerged work never blocks it", () => {
+    for (const state of ["uncommitted", "unmerged", "merged", "untouched", "finished", "clean"] as const) {
+      const actions = nextStepActions(step({ state }))?.actions ?? [];
+      expect(actions[actions.length - 1]?.kind, state).toBe("archive");
+    }
   });
 
   it("shows work done on main as a quiet note with one archive button", () => {
