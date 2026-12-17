@@ -981,6 +981,22 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_keeps_a_plan_id_and_refuses_anything_else() {
+        let o = Orchestrator::create(ID, draft(), "t0").unwrap();
+        assert_eq!(o.plan, None);
+        let work = o.edited(OrchestratorDraft { plan: Some("0123456789abcdef0123456789abcdef".into()), ..draft() }).unwrap();
+        assert_eq!(work.plan.as_deref(), Some("0123456789abcdef0123456789abcdef"));
+        assert!(o.edited(OrchestratorDraft { plan: Some("../elsewhere".into()), ..draft() }).is_err());
+        assert_eq!(work.edited(draft()).unwrap().plan, None, "an edit to the Default plan clears it");
+
+        // Workers of its own agent run on its plan; another agent's on that agent's Default.
+        let other = if work.agent == AgentKind::Claude { AgentKind::Codex } else { AgentKind::Claude };
+        assert_eq!(crate::orchestrators::tools::worker_plan(&work, work.agent).as_deref(), Some("0123456789abcdef0123456789abcdef"));
+        assert_eq!(crate::orchestrators::tools::worker_plan(&work, other), None);
+        assert_eq!(crate::orchestrators::tools::worker_plan(&o, o.agent), None);
+    }
+
+    #[test]
     fn an_edit_keeps_the_id_time_and_pause() {
         let mut o = Orchestrator::create(ID, draft(), "t0").unwrap();
         o.pause_at("t1");

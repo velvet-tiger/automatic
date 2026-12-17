@@ -237,9 +237,9 @@ pub trait SessionControl: Send + Sync {
     /// author's worktree. Returns why the worktree was kept, when something
     /// went wrong. Blocks on git, so never call it under a lock.
     fn remove_merged_worktree(&self, session_id: String) -> Pending<'_, Option<String>>;
-    /// What `agent` last reported about its plan's weekly use, kept across
-    /// restarts.
-    fn plan_use(&self, agent: AgentKind) -> super::policy::PlanUse;
+    /// What `agent` on `plan` (`None`: the Default plan) last reported
+    /// about its weekly use, kept across restarts.
+    fn plan_use(&self, agent: AgentKind, plan: Option<&str>) -> super::policy::PlanUse;
     /// Start a run with the orchestrator tools and send its first message.
     fn start_run(&self, start: RunStart) -> Pending<'_, ()>;
     /// Send a message to a live run, with what the engine records beside it.

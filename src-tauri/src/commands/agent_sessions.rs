@@ -173,10 +173,13 @@ pub async fn agent_session_remove_plan(
     let removing = plan.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let plan = removing;
-        let records = store.list_records()?;
-        // Under the registry lock, so no session of the plan starts running
-        // between the check and the removal.
+        // The whole check and removal hold the registry lock. A session
+        // start checks its plan again under the same lock (see
+        // `SessionRegistry::start`), so a start either finished first, and
+        // its saved record and running entry make the plan in use, or it
+        // runs after and finds the plan gone.
         registry.while_locked(|running| {
+            let records = store.list_records()?;
             setup::remove_plan(kind, &plan, delete_folder, |id| plan_in_use(&records, kind, id, running))
         })
     })
@@ -378,11 +381,21 @@ pub async fn agent_session_models(agent: String, plan: Option<String>) -> Result
             let (program, found) = tauri::async_runtime::spawn_blocking(move || setup::ready_program(AgentKind::Codex, wanted.as_deref()))
                 .await
                 .map_err(|e| format!("could not find Codex: {}", e))??;
-            let models = model_list::read_codex_models(program, setup::plan_env(AgentKind::Codex, found.as_ref())).await?;
-            CODEX_MODELS.lock().unwrap().insert(plan, models.clone());
-            Ok(models)
+            read_codex_models_on(plan, program, found).await
         }
     }
+}
+
+/// Ask Codex at `program` for the models of plan `found` (`None`: the
+/// Default plan), whose id is `plan`, and keep the list for that plan.
+async fn read_codex_models_on(
+    plan: Option<String>,
+    program: PathBuf,
+    found: Option<crate::core::AgentPlan>,
+) -> Result<Vec<ModelOption>, String> {
+    let models = model_list::read_codex_models(program, setup::plan_env(AgentKind::Codex, found.as_ref())).await?;
+    CODEX_MODELS.lock().unwrap().insert(plan, models.clone());
+    Ok(models)
 }
 
 /// The model and effort `agent`'s CLI picks in `project`'s folder when a
@@ -815,19 +828,7 @@ async fn launch_with(
                     &record.id,
                 )?
             }
-            None => {
-                let facts = launch_facts(&record);
-                registry::prepare_launch(
-                    kind,
-                    record.plan.as_deref(),
-                    Path::new(&record.folder),
-                    &trust,
-                    resume.as_deref(),
-                    &record.choice(),
-                    record.permission_mode,
-                    &facts,
-                )?
-            }
+            None => session_launch_spec(&record, &trust, resume.as_deref(), &launch_facts(&record))?,
         };
         let last_seq = store.last_seq(&record.id)?;
         store.save_record(&record)?;
@@ -867,6 +868,28 @@ async fn launch_with(
         sink(&id, notice);
     }
     Ok(())
+}
+
+/// The launch of session `record`, not an orchestrator run: its agent on
+/// its plan, in its folder, with its choice and mode, continuing the CLI's
+/// session `resume` when given. A resume therefore runs on the plan the
+/// session started on, whose folder holds the CLI's own session. Blocks.
+fn session_launch_spec(
+    record: &SessionRecord,
+    trust: &TrustStore,
+    resume: Option<&str>,
+    facts: &SessionFacts,
+) -> Result<crate::agent_sessions::launch::LaunchSpec, String> {
+    registry::prepare_launch(
+        record.agent,
+        record.plan.as_deref(),
+        Path::new(&record.folder),
+        trust,
+        resume,
+        &record.choice(),
+        record.permission_mode,
+        facts,
+    )
 }
 
 /// What launch reads from disk and git for [`facts_from`]. Each read that
@@ -972,6 +995,7 @@ fn observed_sink(app: AppHandle, record: &SessionRecord, sink: registry::EventSi
         run_of: record.orchestrator_run.clone(),
         started_by: record.orchestrator_id.clone(),
         agent: record.agent,
+        plan: record.plan.clone(),
     };
     Arc::new(move |session_id: &str, event: SessionEvent| {
         app.state::<Hub>().observe(&origin, &event);
@@ -2104,6 +2128,7 @@ mod tests {
     use super::*;
 
     const ID: &str = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+    const WORK: &str = "0123456789abcdef0123456789abcdef";
 
     #[tokio::test]
     async fn archiving_or_deleting_a_running_session_stops_it_first() {
@@ -2119,6 +2144,7 @@ mod tests {
             choice: ModelChoice::default(),
             mode: PermissionMode::Ask,
             extra_env: Vec::new(),
+            plan: None,
             instructions: String::new(),
         };
         let registry = SessionRegistry::default();
@@ -2242,6 +2268,77 @@ mod tests {
         assert_eq!(switched.choice(), choice);
         assert!(switched.handover_pending);
         assert_eq!((switched.permission_mode, switched.title.as_deref()), (PermissionMode::Auto, Some("Fix the build")));
+    }
+
+    #[test]
+    fn a_switch_to_another_plan_records_it() {
+        let switched = switched_record(&claude_record(), AgentKind::Claude, Some(WORK.into()), &ModelChoice::default());
+        assert_eq!((switched.agent, switched.plan.as_deref()), (AgentKind::Claude, Some(WORK)));
+        assert!(switched.handover_pending && switched.agent_session_id.is_none());
+        let back = switched_record(&switched, AgentKind::Codex, None, &ModelChoice::default());
+        assert_eq!(back.plan, None, "a switch to another agent's Default plan clears it");
+    }
+
+    #[test]
+    fn a_plan_is_in_use_only_while_a_session_of_it_runs() {
+        let mut work = SessionRecord::new(ID, AgentKind::Claude, "proj", "/work/proj", &ModelChoice::default(), PermissionMode::Ask, "t0");
+        work.plan = Some(WORK.into());
+        let records = vec![work];
+        let running = |id: &str| id == ID;
+        let stopped = |_: &str| false;
+        assert!(plan_in_use(&records, AgentKind::Claude, WORK, &running));
+        assert!(!plan_in_use(&records, AgentKind::Claude, WORK, &stopped), "a saved session that is not running");
+        assert!(!plan_in_use(&records, AgentKind::Codex, WORK, &running), "another agent's plan");
+        assert!(!plan_in_use(&records, AgentKind::Claude, "ffffffffffffffffffffffffffffffff", &running), "another plan");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_resume_runs_on_the_plan_the_session_started_on() {
+        let _home = crate::core::temp_test_home();
+        let bin = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let trust = TrustStore::at(data.path().join("trusted-folders.json"));
+        trust.trust(project.path(), &trust.folder_trust(project.path()).unwrap().fingerprint).unwrap();
+        let program = setup::test_cli::stub(bin.path(), AgentKind::Claude);
+        setup::save_cli_location(AgentKind::Claude, Some(program.to_string_lossy().into_owned())).unwrap();
+        let plan = setup::add_plan(AgentKind::Claude, "Work").unwrap();
+        let mut record = claude_record();
+        record.folder = project.path().to_string_lossy().into_owned();
+        record.plan = Some(plan.id.clone());
+        let resume = "0b6e4b9e-2f4c-4a8e-9a57-3f1f2d1c7b10";
+        let spec = session_launch_spec(&record, &trust, Some(resume), &SessionFacts::default()).unwrap();
+        assert!(spec.extra_env.iter().any(|(name, value)| name == "CLAUDE_CONFIG_DIR" && value.0 == plan.home));
+        assert!(spec.args.windows(2).any(|w| w[0] == "--resume" && w[1] == resume));
+
+        setup::remove_plan(AgentKind::Claude, &plan.id, false, |_| false).unwrap();
+        let err = session_launch_spec(&record, &trust, Some(resume), &SessionFacts::default()).unwrap_err();
+        assert!(err.contains("was removed"), "a removed plan refuses to resume: {}", err);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_models_are_read_and_kept_for_each_plan() {
+        let _home = crate::core::temp_test_home();
+        let bin = tempfile::tempdir().unwrap();
+        let program = setup::test_cli::stub(bin.path(), AgentKind::Codex);
+        setup::save_cli_location(AgentKind::Codex, Some(program.to_string_lossy().into_owned())).unwrap();
+        let plan = setup::add_plan(AgentKind::Codex, "Work").unwrap();
+        CODEX_MODELS.lock().unwrap().clear();
+        // `ready_program` reads this thread's test home, so it runs here
+        // rather than on the command's blocking thread.
+        let (program, found) = setup::ready_program(AgentKind::Codex, Some(&plan.id)).unwrap();
+        let models = read_codex_models_on(Some(plan.id.clone()), program, found).await.unwrap();
+        assert_eq!(models.iter().map(|m| m.id.clone()).collect::<Vec<_>>(), vec![format!("m{}", plan.id)]);
+        // The cached list answers without the CLI.
+        let cached = agent_session_models("codex".into(), Some(plan.id.clone())).await.unwrap();
+        assert_eq!(cached, models);
+        let (program, found) = setup::ready_program(AgentKind::Codex, None).unwrap();
+        let default = read_codex_models_on(None, program, found).await.unwrap();
+        assert_eq!(default.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["mdefault"]);
+        assert_eq!(CODEX_MODELS.lock().unwrap().len(), 2, "each plan keeps its own list");
+        CODEX_MODELS.lock().unwrap().clear();
     }
 
     #[test]

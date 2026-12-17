@@ -891,6 +891,10 @@ mod tests {
                 json!({ "type": "agentChanged", "agent": "codex", "model": null, "effort": "high" }),
             ),
             (
+                SessionEvent::AgentChanged { agent: AgentKind::Claude, plan: Some("0123456789abcdef0123456789abcdef".into()), model: None, effort: None },
+                json!({ "type": "agentChanged", "agent": "claude", "plan": "0123456789abcdef0123456789abcdef", "model": null, "effort": null }),
+            ),
+            (
                 SessionEvent::Renamed { title: "Fix the build".into() },
                 json!({ "type": "renamed", "title": "Fix the build" }),
             ),

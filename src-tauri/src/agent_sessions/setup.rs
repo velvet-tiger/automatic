@@ -354,6 +354,9 @@ pub fn ready_program(kind: AgentKind, plan: Option<&str>) -> Result<(PathBuf, Op
     let settings = crate::core::read_settings()?;
     let cli = cli_settings(&settings, kind);
     let plan = find_plan(kind, cli, plan)?.cloned();
+    if let Some(plan) = &plan {
+        check_plan_folder(kind, plan)?;
+    }
     let checked = check_agent(kind, cli, plan.as_ref());
     if !checked.state.can_start() {
         let message = checked.message.unwrap_or_else(|| format!("{} is not ready", plan_name(kind, plan.as_ref())));
@@ -542,33 +545,70 @@ pub fn remove_plan(kind: AgentKind, id: &str, delete_folder: bool, in_use: impl 
 /// make this delete anything else. A folder that is already gone is fine.
 pub fn delete_plan_folder(root: &Path, kind: AgentKind, plan: &AgentPlan) -> Result<(), String> {
     let home = Path::new(&plan.home);
-    let refuse = |why: &str| Err(format!("The plan was removed, but its folder {} was kept: {}", home.display(), why));
-    if !crate::core::is_plan_id(&plan.id) {
-        return refuse("its id is not one Automatic makes.");
+    match real_plan_folder(root, kind, plan) {
+        Ok(None) => Ok(()),
+        Ok(Some(real_home)) => std::fs::remove_dir_all(&real_home)
+            .map_err(|e| format!("The plan was removed, but its folder {} could not be deleted: {}", home.display(), e)),
+        Err(why) => Err(format!("The plan was removed, but its folder {} was kept: {}", home.display(), why)),
     }
+}
+
+/// The real path of `plan`'s folder when it is `<root>/<agent>/<id>`
+/// itself, `None` when it does not exist, or why it cannot be used: an id
+/// Automatic does not make, a link, not a folder, or a real path anywhere
+/// else. A settings file edited by hand therefore cannot point a CLI at,
+/// or have Automatic delete, any other folder.
+fn real_plan_folder(root: &Path, kind: AgentKind, plan: &AgentPlan) -> Result<Option<PathBuf>, String> {
+    if !crate::core::is_plan_id(&plan.id) {
+        return Err("its id is not one Automatic makes.".into());
+    }
+    let home = Path::new(&plan.home);
     let meta = match std::fs::symlink_metadata(home) {
         Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return refuse(&e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
     };
     if meta.file_type().is_symlink() {
-        return refuse("it is a link.");
+        return Err("it is a link.".into());
     }
     if !meta.is_dir() {
-        return refuse("it is not a folder.");
+        return Err("it is not a folder.".into());
     }
-    let real_root = match root.canonicalize() {
-        Ok(path) => path,
-        Err(e) => return refuse(&format!("could not resolve {}: {}", root.display(), e)),
-    };
-    let real_home = match home.canonicalize() {
-        Ok(path) => path,
-        Err(e) => return refuse(&e.to_string()),
-    };
+    let real_root = root.canonicalize().map_err(|e| format!("could not resolve {}: {}", root.display(), e))?;
+    let real_home = home.canonicalize().map_err(|e| e.to_string())?;
     if real_home != real_root.join(kind.id()).join(&plan.id) {
-        return refuse("it is not inside Automatic's plan folders.");
+        return Err("it is not inside Automatic's plan folders.".into());
     }
-    std::fs::remove_dir_all(&real_home).map_err(|e| format!("The plan was removed, but its folder {} could not be deleted: {}", home.display(), e))
+    Ok(Some(real_home))
+}
+
+/// Refuse `plan` unless its folder is the one Automatic made for it under
+/// [`agent_homes_root`] and still exists. Every CLI run for a plan checks
+/// this first, so the CLI never gets another folder, or makes a missing
+/// one with its own permissions.
+pub fn check_plan_folder(kind: AgentKind, plan: &AgentPlan) -> Result<(), String> {
+    let name = plan_name(kind, Some(plan));
+    match real_plan_folder(&agent_homes_root()?, kind, plan) {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(format!(
+            "The folder of {} is missing, so it has no sign-in. Remove the plan in Settings > Coding agents and add it again.",
+            name
+        )),
+        Err(why) => Err(format!("The folder of {} cannot be used: {} Remove the plan and add it again.", name, why)),
+    }
+}
+
+/// Refuse to start a CLI on `plan` unless `kind` still has it, with the
+/// same folder, and the folder passes [`check_plan_folder`]. The registry
+/// runs this under its lock, which [`remove_plan`]'s caller also holds, so
+/// a removal and a start cannot interleave. Reads the settings. Blocks.
+pub fn confirm_plan(kind: AgentKind, plan: &AgentPlan) -> Result<(), String> {
+    let settings = crate::core::read_settings()?;
+    let stored = find_plan(kind, cli_settings(&settings, kind), Some(&plan.id))?;
+    if stored.map(|p| p.home.as_str()) != Some(plan.home.as_str()) {
+        return Err(format!("The folder of {} changed while the session started. Try again.", plan_name(kind, Some(plan))));
+    }
+    check_plan_folder(kind, plan)
 }
 
 /// The setup for `state`. `found` is the CLI checked and whether it is the
@@ -738,6 +778,9 @@ fn read_sign_in(kind: AgentKind, program: &Path, plan: Option<&AgentPlan>) -> Re
     for name in REMOVED_ENV {
         command.env_remove(name);
     }
+    if let Some(plan) = plan {
+        check_plan_folder(kind, plan)?;
+    }
     for (name, value) in plan_env(kind, plan) {
         command.env(name, value);
     }
@@ -761,7 +804,12 @@ pub async fn read_account(kind: AgentKind, program: PathBuf, plan: Option<AgentP
             .await
             .map_err(|e| format!("Could not check the Claude Code account: {}", e))?
             .map(|(_, account)| account),
-        AgentKind::Codex => account::read_codex_account(program, plan_env(kind, plan.as_ref())).await,
+        AgentKind::Codex => {
+            if let Some(plan) = &plan {
+                check_plan_folder(kind, plan)?;
+            }
+            account::read_codex_account(program, plan_env(kind, plan.as_ref())).await
+        }
     }
 }
 
@@ -788,6 +836,49 @@ pub fn parse_codex_login(success: bool, stdout: &str) -> SetupState {
         SetupState::ApiKey
     } else {
         SetupState::Ready
+    }
+}
+
+/// Stand-in agent CLIs for tests that run them.
+#[cfg(all(test, unix))]
+pub(crate) mod test_cli {
+    use std::path::{Path, PathBuf};
+
+    use super::AgentKind;
+
+    /// A stub of `kind`'s CLI in `dir`, new enough and signed in with a
+    /// plan. Claude Code's sign-in names the plan folder it was given as the
+    /// email. Codex's app-server answers `account/read` with the folder as
+    /// the email, and `model/list` with one model named after the folder.
+    pub(crate) fn stub(dir: &Path, kind: AgentKind) -> PathBuf {
+        let body = match kind {
+            AgentKind::Claude => r#"case "$1" in
+  --version) echo "9.9.9 (Claude Code)" ;;
+  auth) printf '{"loggedIn":true,"authMethod":"claude.ai","email":"%s"}\n' "${CLAUDE_CONFIG_DIR:-default}" ;;
+  *) cat >/dev/null ;;
+esac
+"#
+            .to_string(),
+            AgentKind::Codex => r#"case "$1" in
+  --version) echo "codex-cli 9.9.9" ;;
+  login) echo "Logged in using ChatGPT" ;;
+  app-server)
+    while read -r line; do
+      case "$line" in
+        *'"id":1,'*|*'"id":1}'*) echo '{"jsonrpc":"2.0","id":1,"result":{}}' ;;
+        *'"method":"account/read"'*) printf '{"jsonrpc":"2.0","id":2,"result":{"account":{"email":"%s"}}}\n' "${CODEX_HOME:-default}" ;;
+        *'"method":"model/list"'*) printf '{"jsonrpc":"2.0","id":2,"result":{"data":[{"model":"m%s"}]}}\n' "$(basename "${CODEX_HOME:-default}")" ;;
+      esac
+    done ;;
+esac
+"#
+            .to_string(),
+        };
+        let path = dir.join(kind.binary());
+        std::fs::write(&path, format!("#!/bin/sh\n{}", body)).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
     }
 }
 
@@ -1310,5 +1401,64 @@ esac
         remove_plan(AgentKind::Claude, &work.id, true, |_| false).unwrap();
         let err = ready_program(AgentKind::Claude, Some(&work.id)).unwrap_err();
         assert!(err.contains(&format!("The plan {} was removed", work.id)), "{}", err);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_plan_folder_outside_the_root_or_missing_never_runs() {
+        let _home = crate::core::temp_test_home();
+        let dir = tempfile::tempdir().unwrap();
+        let program = test_cli::stub(dir.path(), AgentKind::Claude);
+        save_cli_location(AgentKind::Claude, Some(program.to_string_lossy().into_owned())).unwrap();
+        let work = add_plan(AgentKind::Claude, "Work").unwrap();
+        // A hand-edited settings file points the plan elsewhere.
+        let elsewhere = tempfile::tempdir().unwrap();
+        crate::core::update_settings(crate::core::SettingsRead::Strict, |mut s| {
+            s.agent_clis.claude.plans[0].home = elsewhere.path().to_string_lossy().into_owned();
+            s
+        })
+        .unwrap();
+        let err = ready_program(AgentKind::Claude, Some(&work.id)).unwrap_err();
+        assert!(err.contains("cannot be used") && err.contains("not inside"), "{}", err);
+        let settings = crate::core::read_settings().unwrap();
+        let checked = check_agent_plans(AgentKind::Claude, cli_settings(&settings, AgentKind::Claude));
+        assert_eq!(checked[1].state, SetupState::Unknown, "the sign-in check never runs there");
+        assert!(checked[1].account.is_none());
+
+        // Back in place, but the folder was deleted: the CLI would make it again.
+        crate::core::update_settings(crate::core::SettingsRead::Strict, |mut s| {
+            s.agent_clis.claude.plans[0].home = work.home.clone();
+            s
+        })
+        .unwrap();
+        assert!(ready_program(AgentKind::Claude, Some(&work.id)).is_ok());
+        std::fs::remove_dir(&work.home).unwrap();
+        let err = ready_program(AgentKind::Claude, Some(&work.id)).unwrap_err();
+        assert!(err.contains("is missing"), "{}", err);
+        assert!(!Path::new(&work.home).exists(), "the check makes nothing");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confirm_plan_refuses_a_removed_or_moved_plan() {
+        let _home = crate::core::temp_test_home();
+        let work = add_plan(AgentKind::Codex, "Work").unwrap();
+        assert!(confirm_plan(AgentKind::Codex, &work).is_ok());
+        let moved = AgentPlan { home: "/tmp".into(), ..work.clone() };
+        assert!(confirm_plan(AgentKind::Codex, &moved).unwrap_err().contains("changed"));
+        remove_plan(AgentKind::Codex, &work.id, false, |_| false).unwrap();
+        assert!(confirm_plan(AgentKind::Codex, &work).unwrap_err().contains("was removed"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_reads_the_account_of_the_plan_it_is_given() {
+        let _home = crate::core::temp_test_home();
+        let dir = tempfile::tempdir().unwrap();
+        let program = test_cli::stub(dir.path(), AgentKind::Codex);
+        let work = add_plan(AgentKind::Codex, "Work").unwrap();
+        let account = read_account(AgentKind::Codex, program.clone(), Some(work.clone())).await.unwrap().unwrap();
+        assert_eq!(account.email, work.home);
+        let account = read_account(AgentKind::Codex, program, None).await.unwrap().unwrap();
+        assert_eq!(account.email, "default", "the Default plan sets no folder");
     }
 }

@@ -430,6 +430,28 @@ describe("SettingsWorkspace", () => {
       expect(saved.worktree).toBe(true);
     });
 
+    it("saves the plan picked with the agent, and shows a removed plan as the Default", async () => {
+      const box = storeWith({
+        agent_sessions_enabled: true,
+        agent_clis: { claude: { plans: [{ id: "0123456789abcdef0123456789abcdef", label: "Work", home: "/h" }] } },
+      });
+      await act(() => loadAgentSessionsEnabled());
+      const { unmount } = render(<SettingsWorkspace />);
+      await screen.findByRole("region", { name: "New session defaults" });
+      fireEvent.click(await agentInPicker("Claude Code · Work"));
+      await waitFor(() => expect(writes()).toHaveLength(1));
+      expect((box.stored.agent_session_defaults as Record<string, unknown>).plan).toBe("0123456789abcdef0123456789abcdef");
+      expect(calls("agent_session_models").some(([, a]) => (a as InvokeArgs)?.plan === "0123456789abcdef0123456789abcdef")).toBe(true);
+      unmount();
+
+      // The plan is removed in Coding agents: the card shows the Default plan.
+      box.stored = { ...box.stored, agent_clis: {} };
+      resetSessionDefaultsForTests();
+      render(<SettingsWorkspace />);
+      await screen.findByRole("region", { name: "New session defaults" });
+      await waitFor(async () => expect(await agentInPicker("Claude Code")).toHaveAttribute("aria-pressed", "true"));
+    });
+
     it("shows a failed save and goes back to the saved value", async () => {
       mockInvoke({
         read_settings: { agent_sessions_enabled: true },

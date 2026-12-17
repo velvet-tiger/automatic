@@ -150,6 +150,11 @@ impl SessionRegistry {
         if live.contains_key(session_id) {
             return Err("This session is already running".into());
         }
+        // Checked again under the lock that removing a plan also holds, so
+        // a plan removed since the launch was prepared never runs.
+        if let Some(plan) = &spec.plan {
+            setup::confirm_plan(kind, plan)?;
+        }
         let protocol: Box<dyn AgentProtocol> = match kind {
             AgentKind::Claude => {
                 // Claude may read this session's attachments without asking.
@@ -551,6 +556,7 @@ mod tests {
             choice: ModelChoice::default(),
             mode: PermissionMode::Ask,
             extra_env: Vec::new(),
+            plan: None,
             instructions: String::new(),
         };
         let sink: EventSink = Arc::new(|_: &str, _: SessionEvent| {});
@@ -578,6 +584,7 @@ mod tests {
             choice: ModelChoice::default(),
             mode: PermissionMode::Ask,
             extra_env: Vec::new(),
+            plan: None,
             instructions: String::new(),
         }
     }
@@ -738,5 +745,46 @@ mod tests {
         });
         registry.stop_and_wait(S1, Duration::from_secs(5)).await.unwrap();
         assert!(!registry.is_running(S1));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_launch_on_a_plan_removed_since_it_was_prepared_never_starts() {
+        let _home = crate::core::temp_test_home();
+        let dir = tempfile::tempdir().unwrap();
+        let work = setup::add_plan(AgentKind::Claude, "Work").unwrap();
+        let spec = cat_spec(dir.path()).with_plan(AgentKind::Claude, Some(&work));
+        setup::remove_plan(AgentKind::Claude, &work.id, true, |_| false).unwrap();
+        let registry = SessionRegistry::default();
+        let err = registry.start(AgentKind::Claude, &spec, S1, Arc::new(|_: &str, _: SessionEvent| {}), quiet()).unwrap_err();
+        assert!(err.contains("was removed"), "{}", err);
+        assert!(!registry.is_running(S1));
+        assert!(!Path::new(&work.home).exists(), "the CLI never made the folder again");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepare_launch_points_the_cli_at_the_plan_and_refuses_a_removed_one() {
+        let _home = crate::core::temp_test_home();
+        let bin = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let trust = TrustStore::at(data.path().join("trusted-folders.json"));
+        let fingerprint = trust.folder_trust(project.path()).unwrap().fingerprint;
+        trust.trust(project.path(), &fingerprint).unwrap();
+        for kind in AgentKind::ALL {
+            let program = setup::test_cli::stub(bin.path(), kind);
+            setup::save_cli_location(kind, Some(program.to_string_lossy().into_owned())).unwrap();
+            let work = setup::add_plan(kind, "Work").unwrap();
+            let name = setup::plan_env_name(kind);
+            let spec = prepare_launch(kind, Some(&work.id), project.path(), &trust, None, &ModelChoice::default(), PermissionMode::Ask, &SessionFacts::default()).unwrap();
+            assert_eq!(spec.extra_env, vec![(name.to_string(), launch::EnvValue(work.home.clone()))]);
+            assert_eq!(spec.plan.as_ref(), Some(&work));
+            let default = prepare_launch(kind, None, project.path(), &trust, None, &ModelChoice::default(), PermissionMode::Ask, &SessionFacts::default()).unwrap();
+            assert!(default.extra_env.is_empty() && default.plan.is_none());
+            setup::remove_plan(kind, &work.id, false, |_| false).unwrap();
+            let err = prepare_launch(kind, Some(&work.id), project.path(), &trust, None, &ModelChoice::default(), PermissionMode::Ask, &SessionFacts::default()).unwrap_err();
+            assert!(err.contains("was removed"), "{}", err);
+        }
     }
 }

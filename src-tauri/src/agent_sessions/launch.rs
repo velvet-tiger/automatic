@@ -53,6 +53,10 @@ pub struct LaunchSpec {
     /// Variables set in the CLI's environment, such as an orchestrator
     /// run's bearer token. Secrets go here, never in `args`.
     pub extra_env: Vec<(String, EnvValue)>,
+    /// The plan the CLI runs on, set by [`LaunchSpec::with_plan`]. `None`:
+    /// the Default plan. The registry checks it again just before the CLI
+    /// starts, under its lock, so a plan removed meanwhile cannot run.
+    pub plan: Option<crate::core::AgentPlan>,
     /// Automatic's instructions for the agent. Claude reads them from a
     /// private file ([`LaunchSpec::with_instructions_file`]), so the
     /// project name and file names never show in its command line, which
@@ -100,6 +104,7 @@ impl LaunchSpec {
     pub fn with_plan(mut self, kind: AgentKind, plan: Option<&crate::core::AgentPlan>) -> Self {
         let env = super::setup::plan_env(kind, plan);
         self.extra_env.extend(env.into_iter().map(|(name, value)| (name, EnvValue(value))));
+        self.plan = plan.cloned();
         self
     }
 
@@ -233,6 +238,7 @@ pub fn launch_spec(
         choice: choice.clone(),
         mode,
         extra_env: Vec::new(),
+        plan: None,
         instructions,
     })
 }

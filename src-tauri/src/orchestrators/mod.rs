@@ -255,6 +255,44 @@ pub fn weekly_percent(limits: &[crate::agent_sessions::usage::UsageLimit]) -> Op
         })
 }
 
+/// Whose weekly use a figure is: an agent on one plan. Each plan is its own
+/// account with its own limits. Written as the agent id for the Default
+/// plan, as files saved before plans existed have it, and as
+/// `<agent>:<plan id>` for another plan.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UsageKey {
+    pub agent: AgentKind,
+    /// `None`: the Default plan.
+    pub plan: Option<String>,
+}
+
+impl UsageKey {
+    pub fn new(agent: AgentKind, plan: Option<&str>) -> Self {
+        Self { agent, plan: plan.map(str::to_string) }
+    }
+}
+
+impl serde::Serialize for UsageKey {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match &self.plan {
+            None => serializer.serialize_str(self.agent.id()),
+            Some(plan) => serializer.serialize_str(&format!("{}:{}", self.agent.id(), plan)),
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for UsageKey {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        let (agent, plan) = match text.split_once(':') {
+            Some((agent, plan)) if crate::core::is_plan_id(plan) => (agent, Some(plan.to_string())),
+            Some(_) => return Err(serde::de::Error::custom(format!("'{}' is not an agent and plan", text))),
+            None => (text.as_str(), None),
+        };
+        Ok(Self { agent: AgentKind::parse(agent).map_err(serde::de::Error::custom)?, plan })
+    }
+}
+
 /// The file the last known weekly use is kept in, so the limit holds after
 /// a restart: `<automatic dir>/orchestrators/usage.json`.
 fn usage_file() -> Result<PathBuf, String> {
@@ -262,7 +300,7 @@ fn usage_file() -> Result<PathBuf, String> {
 }
 
 /// The plan use kept in `path`. A missing file is none. Blocks.
-pub fn load_usage(path: &Path) -> Result<HashMap<AgentKind, KnownUse>, String> {
+pub fn load_usage(path: &Path) -> Result<HashMap<UsageKey, KnownUse>, String> {
     match std::fs::read_to_string(path) {
         Ok(text) => serde_json::from_str(&text).map_err(|e| format!("The plan use file {} is damaged: {}", path.display(), e)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
@@ -273,13 +311,13 @@ pub fn load_usage(path: &Path) -> Result<HashMap<AgentKind, KnownUse>, String> {
 /// Keep `usage`, copy number `generation`, in `path`. Blocks. One save at
 /// a time, and a copy older than the last one written is dropped, so a
 /// late save never puts back an older figure.
-pub fn save_usage(path: &Path, usage: &HashMap<AgentKind, KnownUse>, generation: u64) -> Result<(), String> {
+pub fn save_usage(path: &Path, usage: &HashMap<UsageKey, KnownUse>, generation: u64) -> Result<(), String> {
     static LAST_WRITTEN: Mutex<u64> = Mutex::new(0);
     save_usage_after(path, usage, generation, &LAST_WRITTEN)
 }
 
 /// [`save_usage`], with the last written copy's number in `last_written`.
-fn save_usage_after(path: &Path, usage: &HashMap<AgentKind, KnownUse>, generation: u64, last_written: &Mutex<u64>) -> Result<(), String> {
+fn save_usage_after(path: &Path, usage: &HashMap<UsageKey, KnownUse>, generation: u64, last_written: &Mutex<u64>) -> Result<(), String> {
     let mut last = last_written.lock().unwrap();
     if generation <= *last {
         return Ok(());
@@ -492,6 +530,8 @@ pub struct SessionOrigin {
     pub started_by: Option<String>,
     /// The agent the session runs, for its plan use.
     pub agent: AgentKind,
+    /// The plan of `agent` it runs on, for its plan use. `None`: the Default plan.
+    pub plan: Option<String>,
 }
 
 /// The orchestrator service in the app. Held in app state from the start;
@@ -505,9 +545,9 @@ pub struct Hub {
     sinks: Mutex<HashMap<String, EventSink>>,
     /// The session the user has open, as the GUI last reported it.
     focused: Mutex<Option<String>>,
-    /// What each agent last reported about its weekly plan use, kept on
-    /// disk too.
-    weekly_use: Mutex<HashMap<AgentKind, KnownUse>>,
+    /// What each agent on each plan last reported about its weekly use,
+    /// kept on disk too.
+    weekly_use: Mutex<HashMap<UsageKey, KnownUse>>,
     /// Numbers each copy of `weekly_use` handed to a save.
     usage_generation: std::sync::atomic::AtomicU64,
 }
@@ -598,10 +638,11 @@ impl Hub {
         Ok(running)
     }
 
-    /// The plan use `agent` last reported, as the policy checks it.
-    pub fn weekly_use(&self, agent: AgentKind) -> PlanUse {
+    /// The use `agent` on `plan` (`None`: the Default plan) last reported,
+    /// as the policy checks it.
+    pub fn weekly_use(&self, agent: AgentKind, plan: Option<&str>) -> PlanUse {
         let now = chrono::Utc::now().timestamp();
-        self.weekly_use.lock().unwrap().get(&agent).map_or(PlanUse::Unknown, |u| u.at(now))
+        self.weekly_use.lock().unwrap().get(&UsageKey::new(agent, plan)).map_or(PlanUse::Unknown, |u| u.at(now))
     }
 
     /// Remember the session the user has open, or none.
@@ -652,8 +693,9 @@ impl Hub {
         if let SessionEvent::UsageUpdated { limits: Some(limits), .. } = event {
             let changed = {
                 let mut known = self.weekly_use.lock().unwrap();
-                KnownUse::merged(known.get(&origin.agent).copied(), limits).map(|merged| {
-                    known.insert(origin.agent, merged);
+                let key = UsageKey::new(origin.agent, origin.plan.as_deref());
+                KnownUse::merged(known.get(&key).copied(), limits).map(|merged| {
+                    known.insert(key, merged);
                     // Numbered under the same lock, so the newest copy is
                     // the one that ends up on disk.
                     let generation = self.usage_generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1018,11 +1060,55 @@ mod tests {
         assert!(load_usage(&path).unwrap().is_empty());
         let used = KnownUse::Weekly(WeeklyUse { percent: 40.0, resets_at: Some(2_000) });
         let last = Mutex::new(0);
-        save_usage_after(&path, &HashMap::from([(AgentKind::Claude, used), (AgentKind::Codex, KnownUse::NoWeeklyLimit)]), 1, &last).unwrap();
+        save_usage_after(&path, &HashMap::from([(claude(), used), (UsageKey::new(AgentKind::Codex, None), KnownUse::NoWeeklyLimit)]), 1, &last).unwrap();
         let loaded = load_usage(&path).unwrap();
-        assert_eq!(loaded[&AgentKind::Claude].at(1_000), PlanUse::Used(40.0));
-        assert_eq!(loaded[&AgentKind::Claude].at(2_000), PlanUse::Used(0.0), "after the reset nothing is used yet");
-        assert_eq!(loaded[&AgentKind::Codex].at(1_000), PlanUse::NoWeeklyLimit, "a plan with no weekly limit is kept as such");
+        assert_eq!(loaded[&claude()].at(1_000), PlanUse::Used(40.0));
+        assert_eq!(loaded[&claude()].at(2_000), PlanUse::Used(0.0), "after the reset nothing is used yet");
+        assert_eq!(loaded[&UsageKey::new(AgentKind::Codex, None)].at(1_000), PlanUse::NoWeeklyLimit, "a plan with no weekly limit is kept as such");
+    }
+
+    /// The Default plan of Claude Code, as a usage key.
+    fn claude() -> UsageKey {
+        UsageKey::new(AgentKind::Claude, None)
+    }
+
+    #[test]
+    fn each_plan_keeps_its_own_use_and_old_files_still_load() {
+        const WORK: &str = "0123456789abcdef0123456789abcdef";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("usage.json");
+        // A file from before plans existed: keyed by agent alone.
+        std::fs::write(&path, r#"{"claude":{"kind":"weekly","percent":40.0,"resets_at":null}}"#).unwrap();
+        assert_eq!(load_usage(&path).unwrap()[&claude()].at(0), PlanUse::Used(40.0));
+
+        let work = UsageKey::new(AgentKind::Claude, Some(WORK));
+        let at = |p: f64| KnownUse::Weekly(WeeklyUse { percent: p, resets_at: None });
+        save_usage_after(&path, &HashMap::from([(claude(), at(40.0)), (work.clone(), at(90.0))]), 1, &Mutex::new(0)).unwrap();
+        let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(raw.get("claude").is_some() && raw.get(format!("claude:{}", WORK)).is_some(), "{}", raw);
+        let loaded = load_usage(&path).unwrap();
+        assert_eq!((loaded[&claude()].at(0), loaded[&work].at(0)), (PlanUse::Used(40.0), PlanUse::Used(90.0)));
+
+        // A report from a Work session leaves the Default plan's figure alone.
+        let hub = Hub::default();
+        let origin = |plan: Option<&str>| SessionOrigin {
+            session_id: "s".into(),
+            project: "p".into(),
+            run_of: None,
+            started_by: None,
+            agent: AgentKind::Claude,
+            plan: plan.map(str::to_string),
+        };
+        let report = |p: f64| SessionEvent::UsageUpdated {
+            plan: None,
+            limits: Some(vec![crate::agent_sessions::usage::UsageLimit { resets_at: None, ..limit("Weekly", p, 10_080, None) }]),
+            context: None,
+        };
+        hub.observe(&origin(None), &report(10.0));
+        hub.observe(&origin(Some(WORK)), &report(80.0));
+        assert_eq!(hub.weekly_use(AgentKind::Claude, None), PlanUse::Used(10.0));
+        assert_eq!(hub.weekly_use(AgentKind::Claude, Some(WORK)), PlanUse::Used(80.0));
+        assert_eq!(hub.weekly_use(AgentKind::Codex, None), PlanUse::Unknown);
     }
 
     #[test]
@@ -1048,14 +1134,14 @@ mod tests {
                 let (path, last) = (path.clone(), Arc::clone(&last));
                 std::thread::spawn(move || {
                     let used = KnownUse::Weekly(WeeklyUse { percent: n as f64, resets_at: None });
-                    save_usage_after(&path, &HashMap::from([(AgentKind::Claude, used)]), n, &last).unwrap();
+                    save_usage_after(&path, &HashMap::from([(claude(), used)]), n, &last).unwrap();
                 })
             })
             .collect();
         for t in threads {
             t.join().unwrap();
         }
-        let kept = load_usage(&path).unwrap()[&AgentKind::Claude].at(0);
+        let kept = load_usage(&path).unwrap()[&claude()].at(0);
         assert_eq!(kept, PlanUse::Used(f64::from(*last.lock().unwrap() as u32)), "the file holds the last copy written");
     }
 
@@ -1064,10 +1150,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("usage.json");
         let last = Mutex::new(0);
-        let at = |p: f64| HashMap::from([(AgentKind::Claude, KnownUse::Weekly(WeeklyUse { percent: p, resets_at: None }))]);
+        let at = |p: f64| HashMap::from([(claude(), KnownUse::Weekly(WeeklyUse { percent: p, resets_at: None }))]);
         save_usage_after(&path, &at(20.0), 2, &last).unwrap();
         save_usage_after(&path, &at(10.0), 1, &last).unwrap();
-        assert_eq!(load_usage(&path).unwrap()[&AgentKind::Claude].at(0), PlanUse::Used(20.0));
+        assert_eq!(load_usage(&path).unwrap()[&claude()].at(0), PlanUse::Used(20.0));
     }
 
     #[test]

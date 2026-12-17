@@ -54,6 +54,8 @@ pub(crate) async fn app_server_call(
         // Unused: the call starts no thread.
         mode: PermissionMode::Ask,
         extra_env: env.into_iter().map(|(name, value)| (name, EnvValue(value))).collect(),
+        // The caller checked the plan's folder and passes it in `env`.
+        plan: None,
         // Unused: no thread starts, so the agent never reads them.
         instructions: String::new(),
     };

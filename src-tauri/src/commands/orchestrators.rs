@@ -465,8 +465,8 @@ impl SessionControl for AppControl {
         })
     }
 
-    fn plan_use(&self, agent: crate::agent_sessions::AgentKind) -> crate::orchestrators::policy::PlanUse {
-        self.hub().weekly_use(agent)
+    fn plan_use(&self, agent: crate::agent_sessions::AgentKind, plan: Option<&str>) -> crate::orchestrators::policy::PlanUse {
+        self.hub().weekly_use(agent, plan)
     }
 
     fn release_worker(&self, session_id: String, by: String, reason: Option<HoldReason>) -> Pending<'_, ()> {
@@ -1708,6 +1708,28 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("no longer exists"), "{}", err);
         assert!(!gone.parent().unwrap().exists());
+        std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_on_a_plan_points_the_cli_at_its_folder() {
+        let _home = crate::core::temp_test_home();
+        let bin = tempfile::tempdir().unwrap();
+        let kind = crate::agent_sessions::AgentKind::Claude;
+        let program = crate::agent_sessions::setup::test_cli::stub(bin.path(), kind);
+        crate::agent_sessions::setup::save_cli_location(kind, Some(program.to_string_lossy().into_owned())).unwrap();
+        let plan = crate::agent_sessions::setup::add_plan(kind, "Work").unwrap();
+        let access = crate::orchestrators::control::RunAccess { url: "http://127.0.0.1:1/mcp".into(), token: "t".into() };
+        let records = crate::orchestrators::record::OrchestratorStore::default_location().unwrap();
+        let folder = records.run_folder(&uuid::Uuid::new_v4().to_string()).unwrap();
+        std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+        let run = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+        let spec = orchestrators::run_launch_spec(kind, Some(&plan.id), &folder, &ModelChoice::default(), PermissionMode::Ask, &access, &[], run).unwrap();
+        assert!(spec.extra_env.iter().any(|(name, value)| name == "CLAUDE_CONFIG_DIR" && value.0 == plan.home));
+        assert_eq!(spec.plan.as_ref(), Some(&plan));
+        let default = orchestrators::run_launch_spec(kind, None, &folder, &ModelChoice::default(), PermissionMode::Ask, &access, &[], run).unwrap();
+        assert!(!default.extra_env.iter().any(|(name, _)| name == "CLAUDE_CONFIG_DIR"));
         std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
     }
 

@@ -913,6 +913,38 @@ describe("AgentSessions", () => {
     });
   });
 
+  it("starts a new chat on the plan picked in the agent rail", async () => {
+    const trusted = { folder: "/work/app", trusted: true, fingerprint: "fp", settings: [] };
+    const work = agentSetup({ plan: "0123456789abcdef0123456789abcdef", planLabel: "Work" });
+    mockInvoke(
+      routes({
+        agent_session_list_agents: [ready("claude", "Claude Code"), work, ready("codex", "Codex")],
+        agent_session_folder_trust: trusted,
+        agent_session_start: SESSION_ID,
+        agent_session_prompt: "sent",
+      }),
+    );
+    render(page());
+    await screen.findByRole("button", { name: "Model" });
+    expect(await agentInPicker("Claude Code · Default")).toHaveAttribute("aria-pressed", "true");
+    await chooseAgent("Claude Code · Work");
+    await waitFor(() => expect(callsTo("agent_session_models").some(([, a]) => (a as InvokeArgs)?.plan === "0123456789abcdef0123456789abcdef")).toBe(true));
+    typeAndSend("Hello");
+    await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
+    expect(callsTo("agent_session_start")[0][1]).toMatchObject({ agent: "claude", plan: "0123456789abcdef0123456789abcdef" });
+  });
+
+  it("switches a running session to another plan of the same agent", async () => {
+    vi.mocked(message).mockReset();
+    vi.mocked(message).mockResolvedValue("Switch agent");
+    const work = agentSetup({ plan: "0123456789abcdef0123456789abcdef", planLabel: "Work" });
+    await openForSwitch(undefined, [ready("claude", "Claude Code"), work, ready("codex", "Codex")]);
+    await chooseAgent("Claude · Work");
+    await waitFor(() => expect(callsTo("agent_session_switch_agent")).toHaveLength(1));
+    expect(callsTo("agent_session_switch_agent")[0][1]).toMatchObject({ sessionId: SESSION_ID, agent: "claude", plan: "0123456789abcdef0123456789abcdef" });
+    expect(callsTo("agent_session_models").some(([, a]) => (a as InvokeArgs)?.plan === "0123456789abcdef0123456789abcdef")).toBe(true);
+  });
+
   it("keeps the agent when the switch is cancelled", async () => {
     vi.mocked(message).mockReset();
     vi.mocked(message).mockResolvedValue("Cancel");

@@ -1,6 +1,7 @@
 import { invokeMock, mockInvoke, resetInvokeMock } from "../../test/tauriMock";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { loadSessionDefaults, resetSessionDefaultsForTests } from "../../lib/sessionDefaultsSetting";
 import { AgentSessionsProvider } from "../../pages/utilities/agent-sessions/AgentSessionsProvider";
 import { saveMode, savedMode } from "../../lib/agentSessions";
 import { useReviewWithAgent } from "./useReviewWithAgent";
@@ -24,7 +25,17 @@ function Harness() {
 beforeEach(() => {
   resetInvokeMock();
   localStorage.clear();
+  resetSessionDefaultsForTests();
 });
+
+/**
+ * The routes already mocked, with `read_settings` answering `settings`, so
+ * the new session defaults name a plan.
+ */
+function wrapSettings(settings: Record<string, unknown>) {
+  const routed = invokeMock.getMockImplementation()!;
+  return (command: string, args?: unknown) => (command === "read_settings" ? Promise.resolve(settings) : routed(command, args));
+}
 
 describe("useReviewWithAgent", () => {
   it("waits for trust, then starts in Plan mode with the pull request it was made for", async () => {
@@ -101,5 +112,28 @@ describe("useReviewWithAgent", () => {
     fireEvent.click(screen.getByText("review first"));
     expect(await screen.findByText(/Every coding agent is turned off/)).toBeTruthy();
     expect(invokeMock.mock.calls.some(([cmd]) => cmd === "agent_session_start")).toBe(false);
+  });
+
+  it("starts on the plan the new session defaults name", async () => {
+    const defaults = { agent_session_defaults: { agent: "claude", plan: "0123456789abcdef0123456789abcdef" } };
+    mockTrustedReview([agentSetup({ label: "Claude" }), agentSetup({ label: "Claude", plan: "0123456789abcdef0123456789abcdef", planLabel: "Work" })]);
+    invokeMock.mockImplementation(wrapSettings(defaults));
+    await act(() => loadSessionDefaults());
+    fireEvent.click(screen.getByText("review first"));
+    await waitFor(() => expect(invokeMock.mock.calls.some(([cmd]) => cmd === "agent_session_start")).toBe(true));
+    const start = invokeMock.mock.calls.find(([cmd]) => cmd === "agent_session_start")![1] as Record<string, unknown>;
+    expect(start.plan).toBe("0123456789abcdef0123456789abcdef");
+    expect(invokeMock.mock.calls.some(([cmd, args]) => cmd === "agent_session_models" && (args as Record<string, unknown>).plan === "0123456789abcdef0123456789abcdef")).toBe(true);
+  });
+
+  it("starts on the Default plan when the default plan was removed", async () => {
+    const defaults = { agent_session_defaults: { agent: "claude", plan: "0123456789abcdef0123456789abcdef" } };
+    mockTrustedReview([agentSetup({ label: "Claude" })]);
+    invokeMock.mockImplementation(wrapSettings(defaults));
+    await act(() => loadSessionDefaults());
+    fireEvent.click(screen.getByText("review first"));
+    await waitFor(() => expect(invokeMock.mock.calls.some(([cmd]) => cmd === "agent_session_start")).toBe(true));
+    const start = invokeMock.mock.calls.find(([cmd]) => cmd === "agent_session_start")![1] as Record<string, unknown>;
+    expect(start.plan).toBeNull();
   });
 });
