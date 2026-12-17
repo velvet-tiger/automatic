@@ -1008,6 +1008,22 @@ fn shown_claude_path(path: &Path, default: &str) -> String {
     }
 }
 
+/// The folders Claude Code's user settings list in
+/// `permissions.additionalDirectories`, as written. Claude Code applies them
+/// to a session in any folder. Reads the file, which follows
+/// `CLAUDE_CONFIG_DIR`. A missing file lists nothing. A file that cannot be
+/// read or parsed is an error. Entries that are not strings are skipped.
+pub fn user_settings_directories() -> Result<Vec<String>, String> {
+    let loaded = load(&user_settings_path()?)?;
+    Ok(loaded
+        .root
+        .get(PERMISSIONS_KEY)
+        .and_then(|permissions| permissions.get(DIRECTORIES_KEY))
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default())
+}
+
 /// The user settings file and Claude Code's state file as messages name
 /// them: `~` paths, or the real paths when `CLAUDE_CONFIG_DIR` moved them.
 pub fn shown_claude_files() -> (String, String) {

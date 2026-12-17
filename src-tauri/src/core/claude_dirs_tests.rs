@@ -1362,3 +1362,21 @@ fn a_worktree_does_not_take_its_main_checkouts_record() {
     assert_eq!(moved, None);
     assert_eq!(record_of(&records.local_settings, "k", &main_key), owned(&["/ours"], &[]));
 }
+
+#[test]
+fn user_settings_directories_lists_the_folders_in_the_moved_user_file() {
+    let _home = temp_test_home();
+    let ws = workspace();
+    let config = ws.base.join("claude-config");
+    fs::create_dir_all(&config).unwrap();
+    super::super::paths::with_test_claude_config_dir(config.clone(), || {
+        assert!(user_settings_directories().unwrap().is_empty(), "a missing file lists nothing");
+
+        let text = json!({"permissions": {"additionalDirectories": ["/a", 3, "/b"], "allow": ["Bash(ls)"]}});
+        fs::write(config.join("settings.json"), text.to_string()).unwrap();
+        assert_eq!(user_settings_directories().unwrap(), vec!["/a".to_string(), "/b".to_string()]);
+
+        fs::write(config.join("settings.json"), "{ not json").unwrap();
+        assert!(user_settings_directories().is_err(), "a damaged file must not read as an empty list");
+    });
+}
