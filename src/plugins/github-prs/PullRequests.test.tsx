@@ -239,6 +239,30 @@ describe("the page with the background refresh", () => {
   });
 });
 
+describe("reason chips", () => {
+  it("opens with Review requested and Mine on, and shows everything when both are off", async () => {
+    mockInvoke({
+      github_status: SIGNED_IN,
+      github_inbox: inbox(
+        summary(1, "Waiting on me"),
+        { ...summary(2, "My change"), reasons: ["authored"] },
+        { ...summary(3, "Mentions me"), reasons: ["mentioned"] },
+      ),
+    });
+    renderPage();
+    expect(await screen.findByText("Waiting on me")).toBeInTheDocument();
+    expect(screen.getByText("My change")).toBeInTheDocument();
+    expect(screen.queryByText("Mentions me")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Review requested" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Mine" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Mentioned" })).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(screen.getByRole("button", { name: "Review requested" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mine" }));
+    expect(screen.getByText("Mentions me")).toBeInTheDocument();
+  });
+});
+
 describe("switching pull requests", () => {
   it("does not report an earlier pull request's merge on the next one", async () => {
     const merge = deferred<MergeOutcome>();

@@ -4,6 +4,7 @@ import { FooterSelect } from "../../components/FooterSelect";
 import { useAgentSessionsEnabled } from "../../lib/agentSessionsSetting";
 import {
   ALL_PROJECTS,
+  DEFAULT_REASONS,
   filterPulls,
   projectChoices,
   pullsInScope,
@@ -64,7 +65,7 @@ export default function PullRequests({
   const [status, setStatus] = useState<GitHubStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const stored = useInboxState();
-  const [filter, setFilter] = useState<InboxFilter>({ reasons: [], project: ALL_PROJECTS });
+  const [filter, setFilter] = useState<InboxFilter>({ reasons: [...DEFAULT_REASONS], project: ALL_PROJECTS });
   const [selected, setSelected] = useState<{ repo: string; number: number } | null>(null);
   const agentsEnabled = useAgentSessionsEnabled() === true;
 
