@@ -123,6 +123,27 @@ describe("Next Step bar", () => {
     expect(screen.getByLabelText("Message")).toHaveValue("half typed");
   });
 
+  it("sends a squash merge from the Merge button's menu", async () => {
+    const onSend = vi.fn(() => Promise.resolve(true));
+    renderPanel(ended, { onSend });
+    fireEvent.click(await screen.findByRole("button", { name: "Other ways to merge to main" }));
+    const menu = screen.getByRole("menu", { name: "Merge to main" });
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Merge", "Squash and merge"]);
+
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Squash and merge" }));
+    expect(onSend).toHaveBeenCalledWith(expect.stringContaining("Squash-merge fix/scroll into main"), []);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("closes the Merge menu on Escape without sending", async () => {
+    const onSend = vi.fn(() => Promise.resolve(true));
+    renderPanel(ended, { onSend });
+    fireEvent.click(await screen.findByRole("button", { name: "Other ways to merge to main" }));
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
   it("runs nothing on Return in an empty message box", async () => {
     const onSend = vi.fn(() => Promise.resolve(true));
     renderPanel(ended, { onSend });

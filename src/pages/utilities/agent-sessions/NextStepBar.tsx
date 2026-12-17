@@ -1,12 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { X } from "lucide-react";
+import { ChevronDown, X } from "lucide-react";
+import { DropdownMenu } from "../../../components/DropdownMenu";
 import {
   nextStepSummary,
   parseNextStep,
   type NextStep,
   type NextStepAction,
   type NextStepActions,
+  type NextStepSend,
   type NextStepSummary,
 } from "./nextStep";
 import { useOptionalRail } from "./rail/RailContext";
@@ -44,9 +46,106 @@ function describe(action: NextStepAction): string {
   }
 }
 
+/** The border, text and hover every next-step button shares. */
+const ACTION_BUTTON_BASE =
+  "shrink-0 py-0.5 border border-border-strong/40 text-[11px] text-text-base hover:bg-surface-hover transition-colors";
+
 /** The bordered button every next-step action uses, quiet or not. */
-const ACTION_BUTTON_CLASS =
-  "shrink-0 px-2 py-0.5 rounded-md border border-border-strong/40 text-[11px] text-text-base hover:bg-surface-hover transition-colors";
+const ACTION_BUTTON_CLASS = `${ACTION_BUTTON_BASE} px-2 rounded-md`;
+
+/**
+ * A button with other ways to do its step: the button runs the default,
+ * and the arrow beside it opens a menu of all the choices. Escape or a
+ * press outside closes the menu.
+ */
+function SplitActionButton({ action, onRun }: { action: NextStepSend; onRun: (action: NextStepAction) => void }) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const closeOnOutsidePress = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", closeOnOutsidePress);
+    menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+    return () => document.removeEventListener("mousedown", closeOnOutsidePress);
+  }, [open]);
+
+  const onMenuKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setOpen(false);
+      triggerRef.current?.focus();
+      return;
+    }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    const items = Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const next = (at + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+    items[next]?.focus();
+  };
+
+  return (
+    <div ref={rootRef} className="relative shrink-0 flex items-stretch">
+      <button
+        type="button"
+        onClick={() => onRun(action)}
+        title={describe(action)}
+        className={`${ACTION_BUTTON_BASE} px-2 rounded-l-md`}
+      >
+        {action.label}
+      </button>
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-label={`Other ways to ${action.label.toLowerCase()}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className={`${ACTION_BUTTON_BASE} -ml-px px-1 rounded-r-md flex items-center`}
+      >
+        <ChevronDown size={11} className={`transition-transform ${open ? "rotate-180" : ""}`} />
+      </button>
+      {open && (
+        <DropdownMenu className="absolute left-0 z-50 min-w-[180px] rounded-md bg-bg-input border border-border-strong/40 shadow-lg overflow-hidden">
+          <div ref={menuRef} role="menu" aria-label={action.label} onKeyDown={onMenuKey}>
+            {action.choices?.map((choice) => (
+              <button
+                key={choice.id}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpen(false);
+                  onRun(choice);
+                }}
+                title={describe(choice)}
+                className="w-full px-3 py-1.5 text-[12px] text-left text-text-muted hover:bg-bg-sidebar hover:text-text-base focus:bg-bg-sidebar focus:text-text-base focus:outline-none transition-colors"
+              >
+                {choice.label}
+              </button>
+            ))}
+          </div>
+        </DropdownMenu>
+      )}
+    </div>
+  );
+}
+
+/** One next-step button, split into a button and a menu when it has choices. */
+function ActionButton({ action, onRun }: { action: NextStepAction; onRun: (action: NextStepAction) => void }) {
+  if (action.kind === "send" && action.choices && action.choices.length > 0) {
+    return <SplitActionButton action={action} onRun={onRun} />;
+  }
+  return (
+    <button type="button" onClick={() => onRun(action)} title={describe(action)} className={ACTION_BUTTON_CLASS}>
+      {action.label}
+    </button>
+  );
+}
 
 /** The header. Its file count is a link that opens the Changes panel. */
 function SummaryText({ summary, onOpenChanges }: { summary: NextStepSummary; onOpenChanges: () => void }) {
@@ -102,15 +201,7 @@ export default function NextStepBar({
           <SummaryText summary={summary} onOpenChanges={openChanges} />
         </span>
         {actions.actions.map((action) => (
-          <button
-            key={action.id}
-            type="button"
-            onClick={() => onRun(action)}
-            title={describe(action)}
-            className={ACTION_BUTTON_CLASS}
-          >
-            {action.label}
-          </button>
+          <ActionButton key={action.id} action={action} onRun={onRun} />
         ))}
       </p>
     );
@@ -122,15 +213,7 @@ export default function NextStepBar({
         <SummaryText summary={summary} onOpenChanges={openChanges} />
       </span>
       {actions.actions.map((action) => (
-        <button
-          key={action.id}
-          type="button"
-          onClick={() => onRun(action)}
-          title={describe(action)}
-          className={ACTION_BUTTON_CLASS}
-        >
-          {action.label}
-        </button>
+        <ActionButton key={action.id} action={action} onRun={onRun} />
       ))}
       <button
         type="button"
