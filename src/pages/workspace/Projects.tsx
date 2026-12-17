@@ -20,7 +20,7 @@ import { useDriftSweep } from "./projects/useDriftSweep";
 import { trackProjectCreated, trackProjectSynced } from "../../lib/analytics";
 import { ProjectDiscoveryDialog } from "../../components/ProjectDiscoveryDialog";
 import { announceAddedProjects, type AddedProject } from "../../components/ProjectDiscovery";
-import { loadProjectSummaries, projectKeyOf, projectNameForKey, resolveProjectKey } from "../../lib/projectIdentity";
+import { isArchived, loadProjectSummaries, projectKeyOf, projectNameForKey, resolveProjectKey } from "../../lib/projectIdentity";
 import { PROJECT_ORDER_STORAGE_KEY, SELECTED_PROJECT_STORAGE_KEY } from "../../lib/projectStorageMigration";
 import { countSessions, sessionsForProject, sessionsForProjects, type SessionCounts, type SessionSummary } from "../../lib/agentSessions";
 import { useScopeProjectKeysState } from "../../lib/sessionScope";
@@ -214,9 +214,10 @@ export default function Projects({
     void loadProjects();
   }, []);
 
-  // Read-only projects are never synced, so drift is not checked for them.
+  // Read-only and archived projects are never synced, so drift is not
+  // checked for them.
   const readOnlyKeys = useMemo(
-    () => new Set(summaries.filter((s) => s.read_only === true).map(projectKeyOf)),
+    () => new Set(summaries.filter((s) => s.read_only === true || isArchived(s)).map(projectKeyOf)),
     [summaries],
   );
 

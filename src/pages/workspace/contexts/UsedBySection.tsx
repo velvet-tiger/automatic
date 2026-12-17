@@ -5,6 +5,7 @@ import { ContextDialog, DialogError, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLAS
 import type { ContextProjectRef, ContextReferences, ContextTarget } from "./types";
 import type { ProjectSummary } from "../projects/types";
 import {
+  isArchived,
   loadProjectSummaries,
   projectKeyOf,
   projectLabelFor,
@@ -245,7 +246,10 @@ function AttachDialog({
   };
 
   const visibleGroups = groups.filter(match);
-  const visibleProjects = projects.filter((p) => match(projectLabelText(projectLabelFor(labels, projectKeyOf(p), p.name))));
+  // Archived projects are not offered for a new attachment.
+  const visibleProjects = projects.filter(
+    (p) => !isArchived(p) && match(projectLabelText(projectLabelFor(labels, projectKeyOf(p), p.name))),
+  );
   const attachedProjectKeys = new Set(referencedProjects(attached).map(({ key }) => key));
 
   return (

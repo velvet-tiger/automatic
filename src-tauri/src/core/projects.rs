@@ -140,6 +140,10 @@ pub struct ProjectSummary {
     /// inside a read-only project.
     #[serde(default)]
     pub read_only: bool,
+    /// Whether this machine has archived the project (see `archive.rs`).
+    /// Lists hide it unless the user asks to see archived projects.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
     /// An agent registered this project and the user has not kept it. See
     /// [`Project::local_awaiting_confirmation`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -189,6 +193,7 @@ pub(crate) fn project_summary(entry: &RegistryEntry) -> ProjectSummary {
                 name: entry.name.clone(),
                 directory: String::new(),
                 read_only: false,
+                archived: false,
                 awaiting_confirmation: false,
             };
         }
@@ -218,6 +223,7 @@ pub(crate) fn project_summary(entry: &RegistryEntry) -> ProjectSummary {
         name: entry.name.clone(),
         directory,
         read_only: entry.local_read_only(),
+        archived: entry.local_archived(),
         awaiting_confirmation: entry.awaiting_confirmation(),
     }
 }
@@ -269,13 +275,18 @@ pub fn read_project_for_app(name: &str) -> Result<String, String> {
 /// no folder or a missing one, since writing would recreate the folder.
 ///
 /// The committed `name` is left as the folder has it, so a refresh never
-/// renames a project a teammate renamed upstream. A read-only project is
-/// skipped.
+/// renames a project a teammate renamed upstream. A read-only or archived
+/// project is skipped.
 pub fn refresh_project_files(name: &str) -> Result<(), String> {
     let _writes = super::hold_library_writes();
     let resolved = resolve_project(name)?;
     let project = resolved.project;
-    if project.directory.is_empty() || project.directory_missing || project_is_read_only(&project)? {
+    // An archived project gets no updates: unarchiving refreshes it.
+    if project.directory.is_empty()
+        || project.directory_missing
+        || project.local_archived
+        || project_is_read_only(&project)?
+    {
         return Ok(());
     }
     write_project_files(&project)
@@ -1017,6 +1028,9 @@ pub fn save_project(name: &str, data: &str) -> Result<(), String> {
     project.local_read_only = existing.as_ref().is_some_and(|e| e.local_read_only());
     // Profile decisions work the same way: see `core::profile_confirmation`.
     keep_entry_profile_decisions(existing.as_ref(), &mut project);
+    // So does the archive flag, which only `set_project_archived` changes. A
+    // new entry is never archived by its incoming data.
+    project.local_archived = existing.as_ref().is_some_and(|e| e.local_archived());
     if !project.directory.is_empty() {
         if project.local_read_only {
             let shown = existing.as_ref().map_or(name, |e| e.name.as_str());
@@ -2953,6 +2967,43 @@ mod tests {
         });
     }
 
+    /// An archived project gets no updates: the key backfill caches its keys
+    /// in the pointer only, and the startup refresh skips it. Both reach the
+    /// folder once it is unarchived and refreshed.
+    #[test]
+    fn backfill_and_refresh_leave_an_archived_folder_alone() {
+        use crate::core::paths::with_test_home;
+
+        let home = tempfile::tempdir().expect("tempdir");
+        with_test_home(home.path().to_path_buf(), || {
+            let dir = home.path().join("repo");
+            fs::create_dir_all(&dir).expect("mkdir");
+            save_project(
+                "shelved",
+                &serde_json::to_string(&project_with_dir("shelved", &dir)).unwrap(),
+            )
+            .expect("save");
+            set_project_archived("shelved", true).expect("archive");
+            let state_path = dir.join(".automatic").join("project.json");
+            let config_before = fs::read(dir.join(CONFIG_FILE_NAME)).unwrap();
+            let state_before = fs::read(&state_path).unwrap();
+
+            ensure_project_keys().expect("backfill");
+            let id = load("shelved").id;
+            assert!(uuid::Uuid::parse_str(&id).is_ok(), "the keys are minted");
+            assert_eq!(fs::read(dir.join(CONFIG_FILE_NAME)).unwrap(), config_before);
+            assert_eq!(fs::read(&state_path).unwrap(), state_before);
+
+            refresh_all_project_files().expect("refresh");
+            assert_eq!(fs::read(dir.join(CONFIG_FILE_NAME)).unwrap(), config_before);
+            assert_eq!(fs::read(&state_path).unwrap(), state_before);
+
+            set_project_archived(&load("shelved").local_key, false).expect("unarchive");
+            refresh_all_project_files().expect("refresh");
+            assert_eq!(read_json(&dir.join(CONFIG_FILE_NAME))["id"], id.as_str());
+        });
+    }
+
     #[test]
     fn backfill_keeps_an_id_already_committed() {
         use crate::core::paths::with_test_home;
@@ -3622,6 +3673,7 @@ mod tests {
                         name: "alpha".into(),
                         directory: String::new(),
                         read_only: false,
+                        archived: false,
                         awaiting_confirmation: false,
                     },
                     ProjectSummary {
@@ -3630,6 +3682,7 @@ mod tests {
                         name: "broken".into(),
                         directory: String::new(),
                         read_only: false,
+                        archived: false,
                         awaiting_confirmation: false,
                     },
                     ProjectSummary {
@@ -3638,6 +3691,7 @@ mod tests {
                         name: "zeta".into(),
                         directory: dir.to_str().unwrap().to_string(),
                         read_only: false,
+                        archived: false,
                         awaiting_confirmation: false,
                     },
                 ]

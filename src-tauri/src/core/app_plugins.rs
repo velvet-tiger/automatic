@@ -373,9 +373,10 @@ fn scrub_tools_from_projects(tool_names: &[String]) {
             .map(|d| d.to_string());
         // A read-only project's folder, or one inside it, is never edited,
         // and its pointer holds no config to edit. A failed check counts as
-        // read-only.
+        // read-only. An archived project gets no updates either.
         if let Some(ref dir) = project_dir {
             if super::pointer_is_read_only(&value)
+                || super::pointer_is_archived(&value)
                 || super::is_directory_read_only(dir).unwrap_or(true)
             {
                 continue;
@@ -929,6 +930,35 @@ mod tests {
     use crate::core::paths::{get_library_dir, get_projects_dir, with_test_home};
     use std::path::Path;
     use tempfile::TempDir;
+
+    /// Removing an orphaned plugin tool does not edit an archived project.
+    #[test]
+    fn scrubbing_tools_leaves_an_archived_project_alone() {
+        let home = TempDir::new().expect("home");
+        with_test_home(home.path().to_path_buf(), || {
+            let projects_dir = get_projects_dir().expect("projects dir");
+            std::fs::create_dir_all(&projects_dir).expect("mkdir");
+            let dir = home.path().join("repo");
+            std::fs::create_dir_all(&dir).expect("mkdir repo");
+            std::fs::write(
+                projects_dir.join("repo.json"),
+                serde_json::json!({
+                    "name": "repo",
+                    "directory": dir.to_string_lossy(),
+                    "local_archived": true,
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let config_path = dir.join(crate::core::CONFIG_FILE_NAME);
+            let config = serde_json::json!({ "name": "repo", "tools": ["gone-tool"] }).to_string();
+            std::fs::write(&config_path, &config).unwrap();
+
+            scrub_tools_from_projects(&["gone-tool".to_string()]);
+
+            assert_eq!(std::fs::read_to_string(&config_path).unwrap(), config);
+        });
+    }
 
     /// A startup after a library upgrade force-writes every bundled rule
     /// (`install_default_rules_inner(true)`). A plugin rule with a bundled

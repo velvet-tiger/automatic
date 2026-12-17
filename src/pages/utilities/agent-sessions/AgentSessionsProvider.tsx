@@ -35,7 +35,7 @@ import {
 } from "../../../lib/orchestrators";
 import { useAgentSessionsEnabled } from "../../../lib/agentSessionsSetting";
 import { useOrchestratorsEnabled } from "../../../lib/orchestratorsSetting";
-import { loadProjectSummaries, projectKeyOf } from "../../../lib/projectIdentity";
+import { isArchived, loadProjectSummaries, projectKeyOf } from "../../../lib/projectIdentity";
 import type { ProjectOption } from "./NewSession";
 
 /**
@@ -225,15 +225,22 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     return () => window.removeEventListener(AGENT_CLIS_CHANGED_EVENT, handler);
   }, []);
 
-  // Only projects with a folder can host a session. Read-only ones stay
-  // listed, so their sessions keep their names, and are marked.
+  // Only projects with a folder can host a session. Read-only and archived
+  // ones stay listed, so their sessions keep their names, and are marked.
+  // The pickers leave archived ones out.
   const refreshProjects = useCallback(async () => {
     try {
       const summaries = await loadProjectSummaries();
       setProjects(
         summaries
           .filter((s) => s.directory)
-          .map((s) => ({ key: projectKeyOf(s), name: s.name, directory: s.directory, readOnly: s.read_only === true })),
+          .map((s) => ({
+            key: projectKeyOf(s),
+            name: s.name,
+            directory: s.directory,
+            readOnly: s.read_only === true,
+            archived: isArchived(s),
+          })),
       );
     } catch (e: unknown) {
       setError(`Could not load projects: ${String(e)}`);

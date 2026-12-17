@@ -33,6 +33,9 @@ const AWAITING_FIELD: &str = "local_awaiting_confirmation";
 const WRITABLE_FOLDERS_FIELD: &str = "local_writable_folders";
 const WRITABLE_NOTICE_FIELD: &str = "local_writable_folders_notice_hidden";
 const AUTO_COMMIT_FIELD: &str = "local_auto_commit";
+/// Whether this checkout is archived. Changed only by
+/// `core::set_project_archived`; kept here so every pointer write keeps it.
+const ARCHIVED_FIELD: &str = "local_archived";
 const PROJECT_SERVERS_FIELD: &str = "local_confirmed_project_servers_id";
 const IGNORED_PROJECT_SERVERS_FIELD: &str = "local_ignored_project_servers_id";
 const MIGRATION_MARKER: &str = "profiles_confirmed_migrated";
@@ -54,6 +57,7 @@ pub(crate) struct ProfileDecisions {
     auto_commit: Option<bool>,
     project_servers_id: Option<String>,
     ignored_project_servers_id: Option<String>,
+    archived: bool,
 }
 
 impl ProfileDecisions {
@@ -78,6 +82,7 @@ impl ProfileDecisions {
             auto_commit: pointer.get(AUTO_COMMIT_FIELD).and_then(|v| v.as_bool()),
             project_servers_id: pointer_id(pointer, PROJECT_SERVERS_FIELD),
             ignored_project_servers_id: pointer_id(pointer, IGNORED_PROJECT_SERVERS_FIELD),
+            archived: pointer_is_archived(pointer),
         }
     }
 
@@ -109,6 +114,7 @@ impl ProfileDecisions {
             auto_commit: project.local_auto_commit,
             project_servers_id: project.local_confirmed_project_servers_id.clone(),
             ignored_project_servers_id: project.local_ignored_project_servers_id.clone(),
+            archived: project.local_archived,
         }
     }
 
@@ -126,6 +132,7 @@ impl ProfileDecisions {
         project.local_auto_commit = self.auto_commit;
         project.local_confirmed_project_servers_id = self.project_servers_id;
         project.local_ignored_project_servers_id = self.ignored_project_servers_id;
+        project.local_archived = self.archived;
     }
 
     fn write_to(&self, map: &mut serde_json::Map<String, serde_json::Value>) {
@@ -148,6 +155,7 @@ impl ProfileDecisions {
         for (field, on) in [
             (AWAITING_FIELD, self.awaiting_confirmation),
             (WRITABLE_NOTICE_FIELD, self.writable_notice_hidden),
+            (ARCHIVED_FIELD, self.archived),
         ] {
             if on {
                 map.insert(field.into(), true.into());

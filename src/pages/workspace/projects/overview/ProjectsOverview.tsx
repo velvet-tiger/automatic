@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useMemo, type ReactNode } from "react
 import { invoke } from "@tauri-apps/api/core";
 import { AgentIcon } from "../../../../components/AgentIcon";
 import {
-  AlertCircle, ChevronDown, FolderOpen, FolderSearch, Layers, LayoutGrid, MessagesSquare, Plus, RefreshCw, Search, Settings, Table2,
+  AlertCircle, Archive, ChevronDown, FolderOpen, FolderSearch, Layers, LayoutGrid, MessagesSquare, Plus, RefreshCw, Search, Settings, Table2,
 } from "lucide-react";
 import { mostUrgentState, type SessionCounts, type SessionState } from "../../../../lib/agentSessions";
 import AreaSwitcher, { type SwitcherArea } from "../AreaSwitcher";
@@ -12,6 +12,7 @@ import SessionDot from "../../../utilities/agent-sessions/SessionDot";
 import { isCheckFailed, isDrifted, isInSync, relativeTime } from "../helpers";
 import type { Project, ProjectDriftState, ProjectSummary } from "../types";
 import {
+  archivedProjectKeys,
   projectKeyOf,
   projectLabelFor,
   projectLabels,
@@ -19,6 +20,7 @@ import {
   type ProjectLabel,
 } from "../../../../lib/projectIdentity";
 import { ProjectNameLabel } from "../../../../components/ProjectNameLabel";
+import { useShowArchivedProjects } from "../../../../lib/showArchivedProjects";
 import {
   TOOLBAR_FIELD,
   TOOLBAR_ICON_SIZE,
@@ -106,15 +108,31 @@ function isReadOnlyHere(project: Project | undefined): boolean {
   return project?.local_read_only === true || Boolean(project?.read_only_owner);
 }
 
+/** The label an archived project shows in place of its sync state. */
+function ArchivedBadge() {
+  return (
+    <span className="inline-flex items-center gap-1 text-[11px] text-text-muted/60">
+      <Archive size={10} className="flex-shrink-0" />
+      Archived
+    </span>
+  );
+}
+
 function ProjectStatusBadge({
   drift,
   missingDir,
   readOnly,
+  archived,
 }: {
   drift: ProjectDriftState | undefined;
   missingDir?: boolean;
   readOnly?: boolean;
+  archived?: boolean;
 }) {
+  // Archived projects are not synced or checked for drift.
+  if (archived) {
+    return <ArchivedBadge />;
+  }
   if (missingDir) {
     return <span className="text-[11px] text-danger">Missing folder</span>;
   }
@@ -200,10 +218,13 @@ function ProjectCard({
   onSelect,
   sessionCounts,
   onShowSessions,
+  archived,
 }: {
   projectKey: string;
   /** Name, plus a folder hint where another project has the same name. */
   label: ProjectLabel;
+  /** Archived on this machine: shown with an Archived label, not a sync state. */
+  archived: boolean;
   project: Project | undefined;
   drift: ProjectDriftState | undefined;
   onSelect: (projectKey: string) => void;
@@ -214,9 +235,12 @@ function ProjectCard({
 }) {
   const isMissingDir = project?.directory_missing === true;
   const isConfigured = !!(project?.directory && (project?.agents?.length ?? 0) > 0);
-  // Read-only projects are never checked, so a leftover failure is not shown.
+  // Read-only and archived projects are never checked, so a leftover
+  // failure is not shown.
   const checkError =
-    isConfigured && !isMissingDir && !isReadOnlyHere(project) && isCheckFailed(drift) ? drift.error : null;
+    isConfigured && !isMissingDir && !isReadOnlyHere(project) && !archived && isCheckFailed(drift)
+      ? drift.error
+      : null;
 
   const totalSkills = (project?.skills?.length ?? 0) + (project?.custom_skills?.length ?? 0);
   const mcpCount = project?.mcp_servers?.length ?? 0;
@@ -267,11 +291,12 @@ function ProjectCard({
                 label={label}
                 className="block text-[13px] font-medium text-text-base leading-snug truncate"
               />
-              {isConfigured ? (
+              {isConfigured || archived ? (
                 <ProjectStatusBadge
                   drift={drift}
                   missingDir={isMissingDir}
                   readOnly={isReadOnlyHere(project)}
+                  archived={archived}
                 />
               ) : (
                 <div className="text-[11px] text-warning/80">No agents configured</div>
@@ -474,10 +499,21 @@ function GroupSectionHeader({
 export function ProjectsOverview({ projects, summaries, projectsLoading, projectDetails, driftByProject, onSelect, onCreate, onFindProjects, onSyncAll, syncAllStatus, onRefreshChecks, checksRunning = false, lastCheckedAt = null, filterGroup = null, onOpenGroupSettings, sessionCounts, onShowSessions, sessionsStrip, onShowScopeSessions, onShowScopeMap, onShowScopePulls }: ProjectsOverviewProps) {
   const nameByKey = new Map(summaries.map((s) => [projectKeyOf(s), s.name] as const));
   const displayName = (key: string): string => nameByKey.get(key) ?? key;
-  const labels = useMemo(() => projectLabels(summaries), [summaries]);
+  // Cards and rows mark archived projects with a badge, so labels leave them plain.
+  const labels = useMemo(() => projectLabels(summaries, { markArchived: false }), [summaries]);
   const labelFor = (key: string): ProjectLabel => projectLabelFor(labels, key, displayName(key));
 
   const [searchQuery, setSearchQuery] = useState("");
+  // Archived projects are hidden unless the user turns on Show archived.
+  // The choice is shared with the sidebar (see showArchivedProjects.ts).
+  const [showArchived, setShowArchived] = useShowArchivedProjects();
+  const archivedKeys = useMemo(() => archivedProjectKeys(summaries), [summaries]);
+  const shownProjects = useMemo(
+    () => (showArchived ? projects : projects.filter((key) => !archivedKeys.has(key))),
+    [projects, showArchived, archivedKeys],
+  );
+  /** Keys whose sync state is counted: archived projects are never checked. */
+  const countable = (keys: string[]): string[] => keys.filter((key) => !archivedKeys.has(key));
   const [sortOrder, setSortOrder] = useState<"alphabetical" | "created" | "updated" | "last_activity">("alphabetical");
   // Projects can be displayed as a card grid or a compact table. The choice is
   // persisted per-machine so it survives navigation and restarts.
@@ -597,16 +633,16 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
       return;
     }
     let cancelled = false;
-    loadGroupSections(projects).then((sections) => {
+    loadGroupSections(shownProjects).then((sections) => {
       if (!cancelled) setGroupSections(sections);
     });
     return () => { cancelled = true; };
-  }, [groupingActive, projects, loadGroupSections]);
+  }, [groupingActive, shownProjects, loadGroupSections]);
 
   useEffect(() => {
     if (!groupingActive) return;
     const handler = () => {
-      loadGroupSections(projects).then(setGroupSections);
+      loadGroupSections(shownProjects).then(setGroupSections);
     };
     window.addEventListener("groups-updated", handler);
     window.addEventListener("project-added", handler);
@@ -616,7 +652,7 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
       window.removeEventListener("project-added", handler);
       window.removeEventListener("project-removed", handler);
     };
-  }, [groupingActive, projects, loadGroupSections]);
+  }, [groupingActive, shownProjects, loadGroupSections]);
 
   const getSortTimestamp = (project: Project | undefined, key: "created" | "updated" | "last_activity"): number => {
     if (!project) return 0;
@@ -645,12 +681,15 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
     );
   };
 
-  // Apply group filter then search filter
-  const baseProjects = filterGroup === "__ungrouped__" && allGroupedNames
+  // Apply group filter then search filter. `scopeProjects` keeps archived
+  // projects, so the empty state can tell "none here" from "all hidden".
+  const scopeProjects = filterGroup === "__ungrouped__" && allGroupedNames
     ? projects.filter((n) => !allGroupedNames.has(n))
     : groupProjectNames
       ? projects.filter((n) => groupProjectNames.has(n))
       : projects;
+  const baseProjects = showArchived ? scopeProjects : scopeProjects.filter((n) => !archivedKeys.has(n));
+  const hiddenArchivedCount = scopeProjects.length - baseProjects.length;
   const filteredProjects = sortNames(baseProjects.filter(matchesSearch));
 
   // Grouped view: same search + sort, but partitioned into sections
@@ -677,6 +716,7 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
           onSelect={onSelect}
           sessionCounts={sessionCounts?.get(key)}
           onShowSessions={onShowSessions}
+          archived={archivedKeys.has(key)}
         />
       ))}
     </div>
@@ -743,7 +783,9 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
                   </div>
                 </td>
                 <td className="px-3 py-2">
-                  {isMissingDir ? (
+                  {archivedKeys.has(key) ? (
+                    <ArchivedBadge />
+                  ) : isMissingDir ? (
                     <span className="text-[11px] text-danger">Missing folder</span>
                   ) : !isConfigured ? (
                     <span className="text-[11px] text-warning/80">No agents</span>
@@ -881,6 +923,18 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
               <span className={TOOLBAR_LABEL}>Show Groups</span>
             </button>
           )}
+          {(showArchived || archivedKeys.size > 0) && (
+            <button
+              onClick={() => setShowArchived(!showArchived)}
+              aria-pressed={showArchived}
+              aria-label="Show archived"
+              title={showArchived ? "Hide archived projects" : "Show archived projects"}
+              className={toolbarButton(showArchived ? "active" : "default")}
+            >
+              <Archive size={TOOLBAR_ICON_SIZE} />
+              <span className={TOOLBAR_LABEL}>Show archived</span>
+            </button>
+          )}
           <div className="relative">
             <select
               value={sortOrder}
@@ -924,7 +978,7 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
       {/* Health overview bar — flush full-width */}
       {!projectsLoading && baseProjects.length > 0 && (
         <ProjectsHealthBar
-          projects={baseProjects}
+          projects={countable(baseProjects)}
           projectDetails={projectDetails}
           driftByProject={driftByProject}
           label={filterGroup === "__ungrouped__" ? "Other Projects" : filterGroup ? filterGroup : "Projects"}
@@ -936,8 +990,21 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
 
       <div className="p-6 space-y-5">
         {sessionsStrip}
-        {/* Empty state */}
-        {!projectsLoading && baseProjects.length === 0 ? (
+        {/* Every project here is archived and hidden. */}
+        {!projectsLoading && baseProjects.length === 0 && hiddenArchivedCount > 0 ? (
+          <div className="flex flex-col items-center justify-center py-16 text-center border border-border-strong/30 rounded-lg bg-bg-input/40">
+            <p className="text-[13px] text-text-base mb-1">
+              {hiddenArchivedCount === 1 ? "1 archived project is hidden" : `${hiddenArchivedCount} archived projects are hidden`}
+            </p>
+            <button
+              onClick={() => setShowArchived(true)}
+              className="text-[12px] text-text-muted hover:text-text-base underline-offset-2 hover:underline"
+            >
+              Show archived projects
+            </button>
+          </div>
+        ) : /* Empty state */
+        !projectsLoading && baseProjects.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-24 text-center">
             <div className="w-16 h-16 rounded-2xl border border-brand/20 bg-brand/10 flex items-center justify-center mb-5">
               <FolderOpen size={24} className="text-brand" />
@@ -973,7 +1040,7 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
                 <section key={section.id} className="space-y-3">
                   <GroupSectionHeader
                     label={section.label}
-                    projects={section.projects}
+                    projects={countable(section.projects)}
                     projectDetails={projectDetails}
                     driftByProject={driftByProject}
                   />

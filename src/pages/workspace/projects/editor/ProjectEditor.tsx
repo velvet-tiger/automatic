@@ -22,7 +22,7 @@ import {
   sharedNameNote,
   withCheckoutDecisions,
 } from "../../../../lib/projectIdentity";
-import type { ProjectSummary } from "../types";
+import type { ArchiveChange, ProjectSummary } from "../types";
 import { SELECTED_PROJECT_STORAGE_KEY } from "../../../../lib/projectStorageMigration";
 import {
   trackProjectCreated,
@@ -148,6 +148,7 @@ import {
   RotateCcw,
   Copy,
   Lock,
+  Archive,
 } from "lucide-react";
 
 /** Last path segment of a typed or picked directory. Accepts `/` and `\`
@@ -603,6 +604,15 @@ export function ProjectEditor({
   const readOnly =
     !isCreating && (project?.local_read_only === true || Boolean(project?.read_only_owner));
   const [readOnlyNotice, setReadOnlyNotice] = useState(false);
+  // An archived project is not synced. Its settings can still be edited and
+  // saved, but every Sync action is off until it is unarchived.
+  const archived = !isCreating && project?.local_archived === true;
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  // Items an unarchived project still names that the library no longer has.
+  // Sweeps skipped the project while it was archived, so renames and
+  // removals made then did not reach it.
+  const [missingAfterUnarchive, setMissingAfterUnarchive] = useState<string[]>([]);
+  useEffect(() => setMissingAfterUnarchive([]), [selectedKey]);
   useEffect(() => {
     if (!readOnlyNotice) return;
     const timer = window.setTimeout(() => setReadOnlyNotice(false), 5000);
@@ -1131,7 +1141,8 @@ export function ProjectEditor({
     }
     autosaveInFlight.current = true;
     const name = selectedKey;
-    const synced = Boolean(project.directory) && project.agents.length > 0;
+    // The backend saves an archived project without syncing it.
+    const synced = Boolean(project.directory) && project.agents.length > 0 && project.local_archived !== true;
     setSyncStatus("syncing");
     saveProjectSnapshot(project)
       .then(async (ok) => {
@@ -2306,6 +2317,7 @@ export function ProjectEditor({
         manage_gitignore: stored.manage_gitignore === true,
         read_only: stored.read_only === true,
         local_read_only: stored.local_read_only === true,
+        local_archived: stored.local_archived === true,
         id: stored.id,
         local_key: stored.local_key,
         local_ignored_profiles: stored.local_ignored_profiles || [],
@@ -2385,6 +2397,32 @@ export function ProjectEditor({
     window.dispatchEvent(new CustomEvent("project-updated", { detail: { local_key: selectedKey } }));
   };
 
+  // Archiving changes outside the normal save: it is stored on this machine
+  // only, and nothing in the project folder changes.
+  const handleArchivedChange = async (next: boolean) => {
+    if (!selectedKey) return;
+    setArchiveBusy(true);
+    let missing: string[] = [];
+    try {
+      const reply = await invoke<ArchiveChange>("set_project_archived", { name: selectedKey, archived: next });
+      missing = reply.missing;
+      // The flag changed. Only the follow-up refresh of the folder failed.
+      if (reply.refresh_error) setError(reply.refresh_error);
+    } catch (err: unknown) {
+      setError(`Could not ${next ? "archive" : "unarchive"} the project: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setArchiveBusy(false);
+    }
+    await afterArchivedChange(selectedKey, missing);
+  };
+
+  /** Show the new archive state here, in the lists and in the sidebar. */
+  const afterArchivedChange = async (projectKey: string, missing: string[]) => {
+    setMissingAfterUnarchive(missing);
+    await reloadProject(projectKey);
+    window.dispatchEvent(new CustomEvent("project-updated", { detail: { local_key: projectKey } }));
+  };
+
   const reloadProject = async (projectKey: string) => {
     try {
       const raw: string = await invoke("read_project", { name: projectKey, includePending: true });
@@ -2422,6 +2460,7 @@ export function ProjectEditor({
         manage_gitignore: parsed.manage_gitignore === true,
         read_only: parsed.read_only === true,
         local_read_only: parsed.local_read_only === true,
+        local_archived: parsed.local_archived === true,
         id: parsed.id,
         local_key: parsed.local_key,
         local_ignored_profiles: parsed.local_ignored_profiles || [],
@@ -2609,10 +2648,10 @@ export function ProjectEditor({
       }
       setError(null);
 
-      setSyncStatus(toSave.directory && toSave.agents.length > 0
-        ? "Saved & synced"
-        : "Saved");
-      if (toSave.directory && toSave.agents.length > 0) {
+      // The backend saves an archived project without syncing it.
+      const synced = toSave.directory && toSave.agents.length > 0 && !archived;
+      setSyncStatus(synced ? "Saved & synced" : "Saved");
+      if (synced) {
         markSynced(name);
       }
 
@@ -3021,7 +3060,7 @@ export function ProjectEditor({
       // while the save ran. Either way the editor state is newer than `saved`.
       const stillOpen = isCreating || selectedKeyRef.current === name;
       if (stillOpen) {
-        setSyncStatus(saved.directory && saved.agents.length > 0 ? "Saved & synced" : "Saved");
+        setSyncStatus(saved.directory && saved.agents.length > 0 && !archived ? "Saved & synced" : "Saved");
         if (editSeq.current === seq) {
           if (reread) setProject(saved);
           // Template instruction content still waiting to be written keeps
@@ -3367,6 +3406,8 @@ export function ProjectEditor({
   const handleSync = async () => {
     const name = isCreating ? newName.trim() : selectedKey;
     if (!name || !project) return;
+    // An archived project is not synced. A dirty one is still saved.
+    if (archived && !dirty) return;
 
     // Save first if dirty — handleSave already includes sync
     if (dirty) {
@@ -3599,8 +3640,19 @@ export function ProjectEditor({
                     )}
                   </span>
                 )}
+                {/* Archived projects are not synced: the Sync button stays, turned off. */}
+                {archived && !readOnly && !dirty && (
+                  <button
+                    disabled
+                    aria-label="Sync Configs"
+                    className="flex items-center gap-1.5 px-3 py-1 bg-bg-input text-text-muted rounded text-[12px] font-medium opacity-60 cursor-not-allowed"
+                    title="This project is archived. Unarchive it to sync."
+                  >
+                    <Archive size={12} /> Archived
+                  </button>
+                )}
                 {/* Sync / in-sync indicator — shown when project has directory + agents configured */}
-                {!readOnly && !dirty && project.directory && project.agents.length > 0 && (
+                {!readOnly && !archived && !dirty && project.directory && project.agents.length > 0 && (
                   syncStatus === "syncing" ? (
                     <button
                       disabled
@@ -3672,6 +3724,47 @@ export function ProjectEditor({
             {/* The editor body stays mounted under `areaContent`, so unsaved edits and the open tab are kept. */}
             {project && (
             <div className={areaContent === undefined ? "flex flex-1 min-h-0 flex-col" : "hidden"}>
+            {/* ── Archived notice ─────────────────────────────────── */}
+            {archived && (
+              <div
+                role="status"
+                className="flex flex-shrink-0 items-center justify-between gap-3 border-b border-border-strong/35 bg-bg-input px-6 py-2 text-[12px] text-text-muted"
+              >
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <Archive size={12} className="flex-shrink-0" />
+                  This project is archived. Automatic does not sync it.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleArchivedChange(false)}
+                  // Unarchiving reloads the project, which would drop unsaved edits.
+                  disabled={archiveBusy || dirty || projectFileDirty}
+                  title={dirty || projectFileDirty ? "Save your changes first" : undefined}
+                  className="flex flex-shrink-0 items-center gap-1.5 rounded-md border border-border-strong/40 px-2 py-0.5 text-[11px] font-medium text-text-base transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  Unarchive
+                </button>
+              </div>
+            )}
+            {/* ── Library items gone while the project was archived ── */}
+            {!archived && missingAfterUnarchive.length > 0 && (
+              <div
+                role="status"
+                className="flex flex-shrink-0 items-start justify-between gap-3 border-b border-border-strong/35 bg-bg-input px-6 py-2 text-[12px] text-warning"
+              >
+                <span className="min-w-0">
+                  This project uses items that are no longer in the library: {missingAfterUnarchive.join(", ")}.
+                  Remove them from the project, or add them back to the library.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setMissingAfterUnarchive([])}
+                  className="flex flex-shrink-0 items-center rounded-md border border-border-strong/40 px-2 py-0.5 text-[11px] font-medium text-text-base transition-colors hover:bg-surface-hover"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
             {/* ── Project title ───────────────────────────────────── */}
             {!isCreating && (
               <div className="flex flex-shrink-0 items-start justify-between gap-4 border-b border-border-strong/35 px-6 pt-4 pb-3">
@@ -3776,7 +3869,7 @@ export function ProjectEditor({
                     notice={notice}
                     project={project}
                     selectedKey={selectedKey}
-                    readOnly={readOnly}
+                    readOnly={readOnly || archived}
                     dirty={dirty || projectFileDirty}
                     syncing={syncStatus === "syncing"}
                     onSync={handleSync}
@@ -4596,7 +4689,7 @@ export function ProjectEditor({
                       await refreshCheckoutDecisions(selectedKey);
                       // As the notice does: sync now unless edits are unsaved,
                       // so the accepted servers reach the agent files.
-                      if (!readOnly && !dirty && !projectFileDirty) handleSync();
+                      if (!readOnly && !archived && !dirty && !projectFileDirty) handleSync();
                     }}
                     profileLocks={profileLocks}
                     addItem={addItem}
@@ -4782,6 +4875,9 @@ export function ProjectEditor({
                     setProject={setProject}
                     setDirty={markDirty}
                     onReadOnlyChange={handleReadOnlyChange}
+                    onArchivedChanged={async (missing) => {
+                      if (selectedKey) await afterArchivedChange(selectedKey, missing);
+                    }}
                     hasUnsavedChanges={dirty || projectFileDirty}
                     projectKey={selectedKey}
                     onCheckoutChanged={async () => {

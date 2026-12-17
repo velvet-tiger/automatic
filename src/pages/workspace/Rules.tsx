@@ -49,6 +49,8 @@ interface RuleProjectStatus {
   synced: boolean;
   /** Read-only on this machine: shown, but never updated. */
   read_only?: boolean;
+  /** Archived on this machine: shown, but never updated. */
+  archived?: boolean;
 }
 
 // Per-project sync state.
@@ -57,7 +59,12 @@ interface RuleProjectStatus {
 // "synced"     = project is up to date with the current rule content (green).
 // "error"      = last sync attempt failed.
 // "read-only"  = project is read-only on this machine and is never updated.
-type SyncState = "needs-sync" | "syncing" | "synced" | "error" | "read-only";
+// "archived"   = project is archived on this machine and is never updated.
+type SyncState = "needs-sync" | "syncing" | "synced" | "error" | "read-only" | "archived";
+
+/** States a row keeps whatever happens to the rule: the project is never updated. */
+const isFrozen = (state: SyncState | undefined): state is "read-only" | "archived" =>
+  state === "read-only" || state === "archived";
 
 /** Default rules are those Automatic ships, as reported by the backend. A user rule may use any name, including "automatic-*". */
 const isDefaultRule = (entry: RuleEntry | undefined) => entry?.bundled === true;
@@ -158,7 +165,13 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
       setReferencingProjects(refs);
       const initial: Record<string, SyncState> = {};
       for (const s of sorted) {
-        initial[s.local_key || s.name] = s.read_only ? "read-only" : s.synced ? "synced" : "needs-sync";
+        initial[s.local_key || s.name] = s.read_only
+          ? "read-only"
+          : s.archived
+            ? "archived"
+            : s.synced
+              ? "synced"
+              : "needs-sync";
       }
       setProjectSyncState(prev => {
         if (!keepRows) return initial;
@@ -169,7 +182,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
         return next;
       });
       // Aggregate: all writable projects synced → "synced", otherwise "needs-sync".
-      const allSynced = sorted.length > 0 && sorted.every(s => s.read_only || s.synced);
+      const allSynced = sorted.length > 0 && sorted.every(s => s.read_only || s.archived || s.synced);
       setSyncAllState(prev => (keepRows && prev === "syncing" ? prev : allSynced ? "synced" : "needs-sync"));
     } catch (err: any) {
       if (request !== referencingRequest.current) return;
@@ -209,7 +222,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
   const markAllNeedsSync = () => {
     setProjectSyncState(prev => {
       const next: Record<string, SyncState> = {};
-      for (const p of Object.keys(prev)) next[p] = "needs-sync";
+      for (const p of Object.keys(prev)) next[p] = isFrozen(prev[p]) ? prev[p] : "needs-sync";
       return next;
     });
     setSyncAllState("needs-sync");
@@ -396,13 +409,14 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
     setSyncAllState("syncing");
     const initialStates: Record<string, SyncState> = {};
     for (const p of referencingProjects) {
-      initialStates[p.key] = projectSyncState[p.key] === "read-only" ? "read-only" : "syncing";
+      const current = projectSyncState[p.key];
+      initialStates[p.key] = isFrozen(current) ? current : "syncing";
     }
     setProjectSyncState(initialStates);
 
     let hadError = false;
     for (const { key: projectKey, name: projectName } of referencingProjects) {
-      if (initialStates[projectKey] === "read-only") continue;
+      if (isFrozen(initialStates[projectKey])) continue;
       try {
         await invoke("sync_rule_to_project", { ruleName: selectedId, projectName: projectKey });
         setProjectSyncState(prev => ({ ...prev, [projectKey]: "synced" }));
@@ -828,7 +842,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                                     ? "bg-success"
                                     : state === "error"
                                     ? "bg-danger"
-                                    : state === "read-only"
+                                    : isFrozen(state)
                                     ? "bg-text-muted/40"
                                     : "bg-warning"
                                 }`} />
@@ -837,7 +851,7 @@ export default function Rules({ initialRule = null, onInitialRuleConsumed }: Rul
                               {state === "read-only" && (
                                 <span className="text-[11px] text-text-muted flex-shrink-0">Read only</span>
                               )}
-                              {state !== "synced" && state !== "read-only" && (
+                              {state !== "synced" && !isFrozen(state) && (
                                 <button
                                   onClick={() => handleSyncProject(projectKey, projectName)}
                                   disabled={state === "syncing"}

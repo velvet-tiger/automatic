@@ -919,7 +919,9 @@ pub struct DriftReport {
 /// and any instruction files that have external content Automatic was not aware of.
 /// This is a read-only operation — nothing is written.
 pub fn check_project_drift(project: &Project) -> Result<DriftReport, String> {
-    if project.directory.is_empty() || project.agents.is_empty() {
+    // An archived project is not synced, so its files are not compared with
+    // what a sync would write. It reports no drift.
+    if project.directory.is_empty() || project.agents.is_empty() || project.local_archived {
         return Ok(DriftReport {
             drifted: false,
             agents: vec![],
@@ -4877,6 +4879,7 @@ mod tests {
             name: name.to_string(),
             directory: format!("/work/{}", project.name),
             read_only: false,
+            archived: false,
             awaiting_confirmation: false,
         }
     }

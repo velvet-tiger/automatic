@@ -372,3 +372,49 @@ describe("NewSession unsent message", () => {
     expect(messageBox().value).toBe("");
   });
 });
+
+describe("NewSession archived projects", () => {
+  const WITH_ARCHIVED = [
+    { key: "key-old", name: "Old", directory: "/tmp/old", readOnly: false, archived: true },
+    { key: "key-app", name: "App", directory: "/tmp/app", readOnly: false },
+  ];
+
+  function renderFor(preferredProject: string | null) {
+    render(
+      <NewSession
+        agents={AGENTS}
+        projects={WITH_ARCHIVED}
+        preferredProject={preferredProject}
+        onRecheck={async () => {}}
+        onStarted={() => {}}
+      />,
+    );
+  }
+
+  const options = () =>
+    within(screen.getByRole("listbox", { name: "Project" }))
+      .getAllByRole("option")
+      .map((o) => o.textContent);
+
+  beforeEach(() => {
+    resetInvokeMock();
+    resetSessionDefaultsForTests();
+    localStorage.clear();
+    sessionStorage.clear();
+    mockScreen(() => ({}));
+  });
+
+  it("does not offer an archived project, and does not start on one", () => {
+    renderFor(null);
+    expect(projectButton()).toHaveTextContent("App");
+    fireEvent.click(projectButton());
+    expect(options().some((text) => text?.includes("Old"))).toBe(false);
+  });
+
+  it("keeps an archived project that is already chosen", () => {
+    renderFor("key-old");
+    expect(projectButton()).toHaveTextContent("Old");
+    fireEvent.click(projectButton());
+    expect(options().some((text) => text?.includes("Old"))).toBe(true);
+  });
+});

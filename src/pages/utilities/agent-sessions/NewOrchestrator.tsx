@@ -196,7 +196,9 @@ export default function NewOrchestrator({
     }
   }
 
-  const projectOptions = projects.filter((p) => !p.readOnly).map((p) => ({ value: p.key, label: p.name }));
+  const projectOptions = projects
+    .filter((p) => !p.readOnly && p.archived !== true)
+    .map((p) => ({ value: p.key, label: p.name }));
 
   // The sidebar's project seeds a new orchestrator only once the form knows
   // it is a project the user can pick. Projects load after the first render.

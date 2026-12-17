@@ -2,10 +2,10 @@
 
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Copy, Layers, Lock } from "lucide-react";
+import { Archive, Copy, Layers, Lock } from "lucide-react";
 import { AutoCommitProjectSetting } from "../../../../../components/AutoCommitSetting";
 import { RulesFolderProjectSetting } from "../../../../../components/RulesFolderSetting";
-import type { Project } from "../../types";
+import type { ArchiveChange, Project } from "../../types";
 import { SettingSwitch } from "../SettingSwitch";
 import { WritableFoldersCard } from "./WritableFoldersCard";
 
@@ -19,8 +19,16 @@ interface SettingsPanelProps {
    */
   onReadOnlyChange: (readOnly: boolean) => Promise<void>;
   /**
-   * The editor holds edits not yet saved. Turning read-only on would drop
-   * them, so it waits until they are saved.
+   * Called after the project was archived or unarchived on this machine,
+   * which takes effect at once, outside the normal save. `missing` lists
+   * the items ("kind name") an unarchived project names that the library no
+   * longer has. Without it, the Archive card is not shown.
+   */
+  onArchivedChanged?: (missing: string[]) => Promise<void>;
+  /**
+   * The editor holds edits not yet saved. Turning read-only on, and
+   * archiving or unarchiving, reload the project and would drop them, so
+   * they wait until the edits are saved.
    */
   hasUnsavedChanges?: boolean;
   /** local_key of the open project, or null while it is being created. */
@@ -37,6 +45,7 @@ export function SettingsPanel({
   setProject,
   setDirty,
   onReadOnlyChange,
+  onArchivedChanged,
   hasUnsavedChanges = false,
   projectKey = null,
   onCheckoutChanged,
@@ -53,6 +62,9 @@ export function SettingsPanel({
   const toggleDisabled =
     Boolean(inheritedFrom) || (!ownReadOnly && (!hasFolder || hasUnsavedChanges));
   const [readOnlyBusy, setReadOnlyBusy] = useState(false);
+  const archived = project.local_archived === true;
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
   // The global rules folder default, so "Use default" can say what it means.
   const [rulesFolderDefault, setRulesFolderDefault] = useState<boolean | null>(null);
   // The global commit default, so "Follow global setting" can say what it means.
@@ -103,6 +115,27 @@ export function SettingsPanel({
     }
   };
 
+  const toggleArchived = async () => {
+    if (!projectKey || !onArchivedChanged) return;
+    setArchiveBusy(true);
+    setArchiveError(null);
+    let missing: string[] = [];
+    try {
+      const reply = await invoke<ArchiveChange>("set_project_archived", { name: projectKey, archived: !archived });
+      missing = reply.missing;
+      // The flag changed. Only the follow-up refresh of the folder failed.
+      if (reply.refresh_error) setArchiveError(reply.refresh_error);
+    } catch (e: unknown) {
+      setArchiveError(`Automatic could not ${archived ? "unarchive" : "archive"} this project. ${String(e)}`);
+    }
+    // Reload either way, so the page shows what is stored.
+    try {
+      await onArchivedChanged(missing);
+    } finally {
+      setArchiveBusy(false);
+    }
+  };
+
   return (
     <section className="flex gap-6">
       <div className="flex-1 min-w-0 space-y-4">
@@ -139,6 +172,35 @@ export function SettingsPanel({
             />
           </div>
         </div>
+
+        {/* Archive (this machine) */}
+        {projectKey && onArchivedChanged && (
+          <div className="bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden">
+            <div className="px-4 py-3 flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-[13px] font-medium text-text-base">
+                  <Archive size={12} className="text-text-muted" />
+                  {archived ? "Archived" : "Archive"}
+                </div>
+                <div className="text-[11px] text-text-muted mt-0.5 leading-relaxed">
+                  {archived
+                    ? "Automatic does not sync this project, and project lists hide it. Files already in the folder stay as they are."
+                    : "Stop syncing this project and hide it from project lists. Nothing in the folder is deleted. This applies on this computer only."}
+                  {hasUnsavedChanges && " Save your changes first."}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void toggleArchived()}
+                disabled={archiveBusy || hasUnsavedChanges}
+                className="flex flex-shrink-0 items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded-md border border-border-strong/40 bg-bg-input text-text-muted hover:text-text-base hover:border-border-strong/60 transition-colors disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {archived ? "Unarchive project" : "Archive project"}
+              </button>
+            </div>
+            {archiveError && <p className="px-4 pb-3 text-[11px] text-danger">{archiveError}</p>}
+          </div>
+        )}
 
         {/* Read-only hint for new checkouts (committed) */}
         <div className="bg-bg-input border border-border-strong/40 rounded-lg overflow-hidden">

@@ -74,6 +74,10 @@ pub struct RuleProjectStatus {
     /// be updated whatever `synced` says.
     #[serde(default)]
     pub read_only: bool,
+    /// `true` when the project is archived on this machine, so it is not
+    /// synced whatever `synced` says.
+    #[serde(default)]
+    pub archived: bool,
 }
 
 /// Whether `project` uses `rule_name`: listed in its `file_rules`, or added
@@ -107,6 +111,7 @@ pub fn get_projects_referencing_rule(rule_name: &str) -> Result<Vec<RuleProjectS
             local_key: core::local_key_of(project),
             synced: crate::sync::project_rule_current(project, rule_name),
             read_only: project.is_read_only_here(),
+            archived: project.local_archived,
         });
     });
     Ok(referencing)
@@ -133,6 +138,9 @@ pub fn sync_rule_to_project(rule_name: &str, project_name: &str) -> Result<(), S
             project.name, rule_name
         ));
     }
+    // This command only syncs, so an archived project is refused rather
+    // than skipped: the caller must not report it as updated.
+    core::ensure_project_syncable(&project)?;
 
     sync_project_if_configured(project_name, &mut project);
     Ok(())

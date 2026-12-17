@@ -340,3 +340,56 @@ describe("WorkspaceSidebar favourites drag", () => {
     expect(saveGroupArgs()).toEqual([]);
   });
 });
+
+describe("WorkspaceSidebar archived projects", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    localStorage.clear();
+    mockInvoke({
+      get_project_summaries: [
+        { name: "app", local_key: "key-app", id: "id-app", directory: "/app" },
+        { name: "old", local_key: "key-old", id: "id-old", directory: "/old", archived: true },
+        { name: "gone", local_key: "key-gone", id: "id-gone", directory: "/gone", archived: true },
+      ],
+      list_groups: ["Core"],
+      read_group: JSON.stringify({ name: "Core", projects: ["key-app", "key-old"] }),
+    });
+  });
+
+  function renderWith(activeProjectKey: string | null) {
+    render(
+      <WorkspaceSidebar
+        activeTab="projects"
+        onTabClick={() => {}}
+        onNavigateToProject={() => {}}
+        activeGroupFilter={null}
+        onFilterByGroup={() => {}}
+        activeProjectKey={activeProjectKey}
+        sessions={null}
+      />,
+    );
+  }
+
+  it("hides archived projects unless Show archived is on", async () => {
+    renderWith(null);
+    await screen.findByText("app");
+    expect(screen.queryByText("old")).toBeNull();
+    expect(screen.queryByText("gone")).toBeNull();
+  });
+
+  it("keeps the open archived project listed", async () => {
+    renderWith("key-old");
+    await screen.findByText("app");
+    expect(screen.getByText("old")).toBeInTheDocument();
+    expect(screen.getByLabelText("Archived")).toBeInTheDocument();
+    expect(screen.queryByText("gone")).toBeNull();
+  });
+
+  it("lists archived projects with an icon once Show archived is on", async () => {
+    localStorage.setItem("automatic.projects.showArchived", "true");
+    renderWith(null);
+    expect(await screen.findByText("old")).toBeInTheDocument();
+    expect(screen.getByText("gone")).toBeInTheDocument();
+    expect(screen.getAllByLabelText("Archived")).toHaveLength(2);
+  });
+});

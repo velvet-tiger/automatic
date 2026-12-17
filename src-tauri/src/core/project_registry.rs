@@ -70,6 +70,16 @@ impl RegistryEntry {
             .unwrap_or(false)
     }
 
+    /// Whether this machine has archived the entry's project. An entry that
+    /// could not be parsed reports `false`; sync re-reads it through
+    /// [`super::ensure_project_syncable`].
+    pub fn local_archived(&self) -> bool {
+        self.contents
+            .as_ref()
+            .ok()
+            .is_some_and(super::pointer_is_archived)
+    }
+
     /// Whether the entry's project waits for the user to keep it. An entry
     /// that could not be parsed reports `false`, and reads as nothing anyway.
     pub fn awaiting_confirmation(&self) -> bool {
@@ -104,6 +114,7 @@ impl RegistryEntry {
             name: self.name.clone(),
             directory: self.directory().ok().flatten().unwrap_or_default(),
             read_only: self.local_read_only(),
+            archived: self.local_archived(),
             awaiting_confirmation: self.awaiting_confirmation(),
         }
     }

@@ -35,6 +35,7 @@ import {
   projectLabelFor,
   projectLabels,
   projectLabelText,
+  visibleProjects,
   type ProjectLabel,
 } from "../../lib/projectIdentity";
 import { ProjectNameLabel } from "../../components/ProjectNameLabel";
@@ -992,7 +993,7 @@ export default function Profiles({
 
       {showAttachPicker && profile && (
         <AttachToProjectModal
-          projects={allProjects}
+          projects={visibleProjects(allProjects, false)}
           attachedProjectKeys={referencingProjects.map(refKey)}
           labels={labels}
           selected={attachTargets}

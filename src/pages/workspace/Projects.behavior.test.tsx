@@ -801,3 +801,65 @@ describe("addProjectsToGroup", () => {
     expect(saved?.[1]).toMatchObject({ name: "team", joining: ["fresh"] });
   });
 });
+
+describe("ProjectEditor — an archived project", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    localStorage.clear();
+    clearDriftSweepCache();
+    // Show archived projects, so the card can be opened from the overview.
+    localStorage.setItem("automatic.projects.showArchived", "true");
+  });
+
+  function archivedRoutes(overrides: Record<string, unknown> = {}) {
+    return baselineRoutes({
+      get_project_summaries: [{ ...summary("alpha"), archived: true }],
+      read_project: (args: any) =>
+        JSON.stringify({
+          ...emptyProject(nameFromIdentifier(args?.name)),
+          local_key: args?.name ?? "x",
+          local_archived: true,
+        }),
+      ...overrides,
+    });
+  }
+
+  it("shows the archived notice, turns Sync off and never syncs", async () => {
+    mockInvoke(archivedRoutes());
+    renderProjects();
+    await userEvent.click(await screen.findByRole("button", { name: /alpha/i }));
+
+    expect(await screen.findByText("This project is archived. Automatic does not sync it.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Unarchive" })).toBeEnabled();
+    const sync = screen.getByRole("button", { name: "Sync Configs" });
+    expect(sync).toBeDisabled();
+    expect(screen.queryByText("In Sync")).toBeNull();
+    await userEvent.click(sync);
+    expect(invokeMock.mock.calls.some(([cmd]) => cmd === "sync_project")).toBe(false);
+  });
+
+  it("unarchives from the notice and lists library items the project lost meanwhile", async () => {
+    let archived = true;
+    mockInvoke(
+      archivedRoutes({
+        read_project: (args: any) =>
+          JSON.stringify({
+            ...emptyProject(nameFromIdentifier(args?.name)),
+            local_key: args?.name ?? "x",
+            local_archived: archived,
+          }),
+        set_project_archived: (args?: InvokeArgs) => {
+          archived = args?.archived === true;
+          return { missing: ["skill renamed-away"], refresh_error: null };
+        },
+      }),
+    );
+    renderProjects();
+    await userEvent.click(await screen.findByRole("button", { name: /alpha/i }));
+    await userEvent.click(await screen.findByRole("button", { name: "Unarchive" }));
+
+    expect(invokeMock.mock.calls.some(([cmd, a]) => cmd === "set_project_archived" && (a as InvokeArgs)?.archived === false)).toBe(true);
+    expect(await screen.findByText(/no longer in the library: skill renamed-away/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("This project is archived. Automatic does not sync it.")).toBeNull());
+  });
+});

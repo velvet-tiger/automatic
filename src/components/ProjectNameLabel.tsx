@@ -8,17 +8,20 @@ interface ProjectNameLabelProps {
 
 /**
  * A project's name, followed by a muted folder hint when another project
- * has the same name (see `projectLabels`). A unique name renders as the
- * plain name in one span, exactly as before.
+ * has the same name (see `projectLabels`), and a muted "Archived" tag for a
+ * project archived on this machine. A unique, unarchived name renders as
+ * the plain name in one span, exactly as before.
  */
 export function ProjectNameLabel({ label, className }: ProjectNameLabelProps) {
-  if (label.hint === null) {
+  if (label.hint === null && label.archived !== true) {
     return <span className={className}>{label.name}</span>;
   }
+  const title = [label.name, label.hint, label.archived ? "Archived" : null].filter(Boolean).join(" · ");
   return (
-    <span className={className} title={`${label.name} · ${label.hint}`}>
+    <span className={className} title={title}>
       {label.name}
-      <span className="font-normal text-text-muted"> · {label.hint}</span>
+      {label.hint !== null && <span className="font-normal text-text-muted"> · {label.hint}</span>}
+      {label.archived && <span className="font-normal text-text-muted/70"> · Archived</span>}
     </span>
   );
 }
