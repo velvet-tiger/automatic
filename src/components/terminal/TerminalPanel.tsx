@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { AlertCircle, ChevronDown, Play, Plus, SquareTerminal, X } from "lucide-react";
-import { describeExit, isTerminalShortcut } from "../../lib/terminal";
+import { AlertCircle, ChevronDown, MessageSquareShare, Play, Plus, SquareTerminal, X } from "lucide-react";
+import { describeExit, isTerminalShortcut, terminalChatMessage } from "../../lib/terminal";
 import { useTerminal, type PendingConfirm, type TerminalTab } from "./TerminalContext";
 import TerminalView from "./TerminalView";
 
@@ -210,6 +210,48 @@ function TabButton({ tab, active, onSelect, onClose }: { tab: TerminalTab; activ
 }
 
 /**
+ * Puts the active tab's output, or why it could not start, in the open
+ * session's message box. The user reviews it there and sends it, so no
+ * output reaches the agent unseen. Shown only while a session chat is open.
+ */
+function SendToChatButton({ tab }: { tab: TerminalTab | null }) {
+  const { chatTarget, readTerminal } = useTerminal();
+  const [notice, setNotice] = useState<string | null>(null);
+  if (chatTarget === null) return null;
+  const canSend = tab !== null && (tab.error !== null || tab.terminalId !== null);
+  const send = () => {
+    if (tab === null) return;
+    const text = tab.error ?? (tab.terminalId === null ? null : readTerminal(tab.terminalId));
+    if (text === null || text.trim() === "") {
+      setNotice("This terminal has no output to send.");
+      return;
+    }
+    setNotice(null);
+    chatTarget.insert(terminalChatMessage({ cwd: tab.cwd, command: tab.command, text }));
+  };
+  const label = `Add this terminal's output to the message box of "${chatTarget.label}". Nothing is sent until you send it.`;
+  return (
+    <>
+      {notice !== null && (
+        <span role="status" className="text-[11px] text-text-muted shrink-0">
+          {notice}
+        </span>
+      )}
+      <button
+        onClick={send}
+        disabled={!canSend}
+        className="flex items-center gap-1.5 h-[26px] px-2 rounded-md text-[12px] text-text-muted hover:bg-bg-sidebar hover:text-text-base shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+        aria-label="Send to chat"
+        title={label}
+      >
+        <MessageSquareShare size={14} />
+        Send to chat
+      </button>
+    </>
+  );
+}
+
+/**
  * The terminal panel. TerminalDockProvider places it in the active dock,
  * under the main area or a screen's working pane. It slides up when shown
  * and its top edge sets its height. Every tab stays mounted while hidden,
@@ -253,9 +295,11 @@ export default function TerminalPanel() {
         >
           <Plus size={14} />
         </button>
+        <div className="ml-auto" />
+        <SendToChatButton key={activeKey} tab={tabs.find((tab) => tab.key === activeKey) ?? null} />
         <button
           onClick={hide}
-          className="ml-auto flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base shrink-0"
+          className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted hover:bg-bg-sidebar hover:text-text-base shrink-0"
           aria-label="Hide terminal"
           title="Hide terminal. Shells keep running."
         >

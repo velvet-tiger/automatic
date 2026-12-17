@@ -3,6 +3,7 @@
  * The xterm view is replaced, since it needs a real canvas.
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
+import { useEffect } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { invokeMock, mockInvoke, resetInvokeMock } from "../../test/tauriMock";
 import { listen } from "@tauri-apps/api/event";
@@ -11,6 +12,8 @@ import TerminalPanel, { TerminalToggleButton, useTerminalShortcut } from "./Term
 
 /** What each stand-in view's sink received, as [terminal id, data]. */
 const sinkWrites = vi.hoisted(() => [] as [string, string][]);
+/** The text each stand-in view shows, by terminal id. */
+const screenText = vi.hoisted(() => new Map<string, string>());
 
 // The stand-in attaches a real sink, as TerminalView does, and shows the exit it is given.
 vi.mock("./TerminalView", async () => {
@@ -29,8 +32,9 @@ vi.mock("./TerminalView", async () => {
     isCommand?: boolean;
     focusNonce: number | null;
   }) {
-    const { attachSink } = useTerminal();
+    const { attachSink, attachReader } = useTerminal();
     useEffect(() => attachSink(terminalId, { write: (data) => sinkWrites.push([terminalId, data]) }), [attachSink, terminalId]);
+    useEffect(() => attachReader(terminalId, () => screenText.get(terminalId) ?? ""), [attachReader, terminalId]);
     return <div data-testid={`view-${terminalId}`} data-exit={exit ? describeExit(exit, isCommand ? "Command" : "Shell") : ""}
         data-focus={focusNonce === null ? "none" : "requested"}
       />;
@@ -64,9 +68,20 @@ function ChatButtons({ command = "npm test" }: { command?: string }) {
   );
 }
 
-function renderPanel(command?: string) {
+/** What the stand-in chat's message box received. */
+const inserted: string[] = [];
+
+/** Registers a session chat as "Send to chat"'s target, as SessionPanel does while it can take messages. */
+function Chat() {
+  const { registerChatTarget } = useTerminal();
+  useEffect(() => registerChatTarget({ label: "Fix the build", insert: (text) => inserted.push(text) }), [registerChatTarget]);
+  return null;
+}
+
+function renderPanel(command?: string, { chat = false }: { chat?: boolean } = {}) {
   return render(
     <TerminalProvider defaultFolder={async () => "/projects/foo"}>
+      {chat && <Chat />}
       <Shortcut />
       <TerminalToggleButton />
       <ChatButtons command={command} />
@@ -98,6 +113,8 @@ describe("TerminalPanel", () => {
     vi.mocked(listen).mockClear();
     localStorage.clear();
     sinkWrites.length = 0;
+    screenText.clear();
+    inserted.length = 0;
     lastResult = "pending";
     let next = 0;
     mockInvoke({
@@ -124,6 +141,53 @@ describe("TerminalPanel", () => {
     expect(panel()).toHaveAttribute("aria-hidden", "false");
     expect(calls("terminal_open")).toHaveLength(1);
     expect(calls("terminal_close")).toHaveLength(0);
+  });
+
+  it("offers Send to chat only while a session chat is open", async () => {
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "Show terminal (Ctrl+`)" }));
+    await screen.findByTestId("view-term-1");
+    expect(screen.queryByRole("button", { name: "Send to chat" })).toBeNull();
+  });
+
+  it("adds the active tab's output to the chat's message box, without sending it", async () => {
+    renderPanel(undefined, { chat: true });
+    fireEvent.click(screen.getByRole("button", { name: "Show terminal (Ctrl+`)" }));
+    await screen.findByTestId("view-term-1");
+    screenText.set("term-1", "$ make\nerror: no rule");
+
+    const send = screen.getByRole("button", { name: "Send to chat" });
+    expect(send.getAttribute("title")).toContain("Fix the build");
+    fireEvent.click(send);
+    expect(inserted).toEqual(["Output from the terminal in /projects/foo:\n\n```text\n$ make\nerror: no rule\n```"]);
+    expect(writes()).toHaveLength(0);
+  });
+
+  it("sends why a tab could not start, with its command", async () => {
+    mockInvoke({
+      terminal_list: [],
+      terminal_run_command: () => {
+        throw new Error("Cannot start a terminal in '/gone': No such file or directory (os error 2).");
+      },
+    });
+    renderPanel("npm test", { chat: true });
+    fireEvent.click(screen.getByRole("button", { name: "bang" }));
+    await screen.findByText(/Cannot start a terminal/);
+
+    fireEvent.click(screen.getByRole("button", { name: "Send to chat" }));
+    expect(inserted).toHaveLength(1);
+    expect(inserted[0]).toContain("Output from this command, run in /work/tree:\nnpm test");
+    expect(inserted[0]).toContain("Cannot start a terminal in '/gone'");
+  });
+
+  it("says so and adds nothing when the tab has no output", async () => {
+    renderPanel(undefined, { chat: true });
+    fireEvent.click(screen.getByRole("button", { name: "Show terminal (Ctrl+`)" }));
+    await screen.findByTestId("view-term-1");
+
+    fireEvent.click(screen.getByRole("button", { name: "Send to chat" }));
+    expect(inserted).toHaveLength(0);
+    expect(screen.getByRole("status")).toHaveTextContent("This terminal has no output to send.");
   });
 
   it("toggles on Ctrl+`", async () => {

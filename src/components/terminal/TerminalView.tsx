@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
-import { describeExit, isTerminalShortcut, resizeTerminal, writeTerminal, type TerminalExit } from "../../lib/terminal";
+import { bufferText, describeExit, isTerminalShortcut, resizeTerminal, writeTerminal, type TerminalExit } from "../../lib/terminal";
 import { useTerminal } from "./TerminalContext";
 import { openExternalUrl } from "../../lib/externalLinks";
 import { monoFont, themeFromTokens } from "./terminalTheme";
@@ -30,7 +30,7 @@ export default function TerminalView({
   /** The tab runs one command from chat, so its end is the command's. */
   isCommand?: boolean;
 }) {
-  const { attachSink } = useTerminal();
+  const { attachSink, attachReader } = useTerminal();
   const host = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal | null>(null);
   const fit = useRef<FitAddon | null>(null);
@@ -69,6 +69,8 @@ export default function TerminalView({
     const detach = attachSink(terminalId, {
       write: (data) => term.write(data),
     });
+    // The normal buffer holds the scrollback. A full-screen program shows the alternate one.
+    const detachReader = attachReader(terminalId, () => bufferText(term.buffer.active));
 
     // Measure again whenever the panel or window changes size.
     const observer = new ResizeObserver(() => {
@@ -87,13 +89,14 @@ export default function TerminalView({
       themeObserver.disconnect();
       observer.disconnect();
       detach();
+      detachReader();
       input.dispose();
       resized.dispose();
       term.dispose();
       terminal.current = null;
       fit.current = null;
     };
-  }, [attachSink, terminalId]);
+  }, [attachReader, attachSink, terminalId]);
 
   useEffect(() => {
     if (visible && host.current && host.current.clientHeight > 0) fit.current?.fit();
