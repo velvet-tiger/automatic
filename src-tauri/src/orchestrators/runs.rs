@@ -388,6 +388,13 @@ The user's pick comes back as a message naming the item's subject, and the pick 
 If the user answers in a message instead, call orch_resolve with the same subject once you have acted on it. \
 Never escalate again to mark something resolved.";
 
+/// How every run closes finished workers. Part of the fixed run text, so
+/// every orchestrator follows it whatever its playbook says.
+pub const ARCHIVE_RULE: &str = "\
+When orch_merge merges work, Automatic archives the author and its reviews, and says so in the result. \
+Archive any other worker of yours with orch_archive once you no longer need it, such as one that failed or whose task was dropped. \
+Do not archive a worker that is still working, or one the user is still dealing with.";
+
 /// How every run keeps facts for later runs. Part of the fixed run text, so
 /// every orchestrator follows it whatever its playbook says.
 pub const NOTE_RULE: &str = "\
@@ -420,6 +427,7 @@ pub fn first_message(
          Give every acting tool a short reason.\n\
          {escalate}\n\
          {notes}\n\
+         {archive}\n\
          {rule}\n\n\
          ## Projects in scope\n{scope}\n## Ledger\n{handled}{ledger}\n\n## New events\n{events}",
         playbook = orchestrator.playbook,
@@ -428,6 +436,7 @@ pub fn first_message(
         rule = WORKER_DATA_RULE,
         escalate = ESCALATE_RULE,
         notes = NOTE_RULE,
+        archive = ARCHIVE_RULE,
         handled = handled,
         ledger = fence("ledger", ledger),
         events = render_events(events),
@@ -1364,6 +1373,7 @@ mod tests {
         assert_ne!(second.run_id, first.run_id);
         assert!(second.first_message.contains("- db (by an orchestrator run, updated t): Postgres everywhere"), "{}", second.first_message);
         assert!(second.first_message.contains(NOTE_RULE), "{}", second.first_message);
+        assert!(second.first_message.contains(ARCHIVE_RULE), "{}", second.first_message);
         assert!(second.first_message.contains("Now: "), "{}", second.first_message);
         assert!(second.first_message.contains("question r3"));
         assert_eq!(f.ledgers.read(ORCH).unwrap().cursors.events_handled, 3);

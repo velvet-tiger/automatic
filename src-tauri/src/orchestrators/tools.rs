@@ -851,13 +851,94 @@ impl Toolbox {
             }
             Ok(text) => {
                 self.decide_a(&scope.orchestrator.id, "orch_merge", Some(&target), &params.reason, &text, |_| {}).await?;
-                Ok(text)
+                let archived = self.archive_merged(&scope, &target).await;
+                Ok(format!("{} {}", text, archived))
             }
             Err(Refused::Policy(refusal)) => Err(self.refuse_a(&scope, "orch_merge", Some(&target), &params.reason, refusal).await),
             Err(Refused::Other(text)) => {
                 self.decide_a(&scope.orchestrator.id, "orch_merge", Some(&target), &params.reason, &format!("refused: {}", text), |_| {}).await?;
                 Err(text)
             }
+        }
+    }
+
+    /// Archive `author`'s finished work once it is merged: its reviews,
+    /// then `author`, then remove `author`'s worktree under the user's
+    /// setting. Each archive is logged as `orch_archive`. Never fails the
+    /// merge, which has already happened: a failure is logged and said in
+    /// the returned text, for the run to read.
+    async fn archive_merged(self: &Arc<Self>, scope: &CallScope, author: &str) -> String {
+        match self.try_archive_merged(scope, author).await {
+            Ok(text) => text,
+            Err(e) => {
+                eprintln!("[automatic] could not archive the merged work of session {}: {}", author, e);
+                format!("Automatic could not archive the finished sessions: {}", e)
+            }
+        }
+    }
+
+    /// [`Toolbox::archive_merged`]. The archives run under the pause lock,
+    /// as `orch_archive` does. The worktree removal reads git, so it runs
+    /// after the lock is free.
+    async fn try_archive_merged(self: &Arc<Self>, scope: &CallScope, author: &str) -> Result<String, String> {
+        let me = scope.orchestrator.id.clone();
+        let lock = self.pause_lock(&me);
+        let acting = lock.read().await;
+        let workers = self.workers_off_thread().await?;
+        let due = merged_work_to_archive(author, &workers);
+        let mut archived = Vec::new();
+        // Busy or user-held ones are named too, so the run can close them later.
+        let mut kept: Vec<String> = workers
+            .iter()
+            .filter(|w| !w.archived && (w.id == author || w.reviews.as_deref() == Some(author)))
+            .filter(|w| !due.iter().any(|d| d.id == w.id))
+            .map(|w| w.id.clone())
+            .collect();
+        for worker in due {
+            // Only workers this orchestrator may act on, as for orch_archive.
+            if self.controlled_worker_a(scope, &worker.id).await?.is_err() {
+                kept.push(worker.id.clone());
+                continue;
+            }
+            let outcome = match self.control.archive_worker(worker.id.clone()).await {
+                Ok(()) => {
+                    archived.push(worker.id.clone());
+                    StateChange::Archive.done().to_string()
+                }
+                Err(e) => {
+                    kept.push(worker.id.clone());
+                    format!("failed: {}", e)
+                }
+            };
+            self.log_merged_archive(&me, &worker.id, &outcome).await;
+        }
+        drop(acting);
+        for id in &archived {
+            self.refresh_stage(id).await;
+        }
+        let mut text = match archived.len() {
+            0 => "No session was archived.".to_string(),
+            n => format!("Automatic archived {} finished session(s): {}.", n, archived.join(", ")),
+        };
+        if !kept.is_empty() {
+            text.push_str(&format!(" Still open (busy, held by the user, not yours, or the archive failed): {}.", kept.join(", ")));
+        }
+        if archived.iter().any(|id| id == author) {
+            if let Ok(Some(problem)) | Err(problem) = self.control.remove_merged_worktree(author.to_string()).await {
+                let outcome = format!("archived; kept the worktree: {}", work_list::plain_line(&problem));
+                self.log_merged_archive(&me, author, &outcome).await;
+                text.push_str(&format!(" The worktree was kept: {}", problem));
+            }
+        }
+        Ok(text)
+    }
+
+    /// Log one archive after a merge in orchestrator `me`'s ledger. A
+    /// ledger that cannot be written is logged and skipped, so one failed
+    /// write does not hide the archives that did happen.
+    async fn log_merged_archive(self: &Arc<Self>, me: &str, session_id: &str, outcome: &str) {
+        if let Err(e) = self.decide_a(me, "orch_archive", Some(session_id), MERGED_ARCHIVE_REASON, outcome, |_| {}).await {
+            eprintln!("[automatic] could not log archiving merged session {}: {}", session_id, e);
         }
     }
 
@@ -1887,6 +1968,21 @@ enum Reserved {
     Refused(Refusal),
 }
 
+/// Why Automatic archives a worker after a merge, as the ledger logs it.
+const MERGED_ARCHIVE_REASON: &str = "its work was merged, so Automatic archived it";
+
+/// The workers to archive once `author`'s work is merged: its reviews that
+/// are not archived, then `author`. A worker that is busy (a turn, a
+/// question, an approval or a background task) or on the user's hold is
+/// left open, since archiving would cut off what it does or overrule the
+/// user. Pure.
+fn merged_work_to_archive<'a>(author: &str, workers: &'a [WorkerInfo]) -> Vec<&'a WorkerInfo> {
+    let free = |w: &&WorkerInfo| !w.archived && !w.holds_slot() && !(w.on_hold && w.held_by.is_none());
+    let reviews = workers.iter().filter(|w| w.reviews.as_deref() == Some(author)).filter(free);
+    let the_author = workers.iter().filter(|w| w.id == author).filter(free);
+    reviews.chain(the_author).collect()
+}
+
 /// A state an orchestrator can set on a worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StateChange {
@@ -2794,7 +2890,7 @@ impl OrchestratorMcp {
         self.limited(&grant, "orch_run_checks", async move { toolbox.run_checks(&call, params.0).await }).await
     }
 
-    #[tool(name = "orch_merge", description = "Merge a worker's branch into its target in the project's main checkout. Automatic checks the policy, an approved review and passing checks on the current head (when the project has a check command), conflicts, and a clean main checkout first. Never pushes. A conflict is sent back to the author, even when this orchestrator may not send messages. The reply says whether it was sent or held, and why. \"Already merged\" is a success.")]
+    #[tool(name = "orch_merge", description = "Merge a worker's branch into its target in the project's main checkout. Automatic checks the policy, an approved review and passing checks on the current head (when the project has a check command), conflicts, and a clean main checkout first. Never pushes. A conflict is sent back to the author, even when this orchestrator may not send messages. The reply says whether it was sent or held, and why. \"Already merged\" is a success. After a merge, Automatic archives the author and its reviews, unless one is busy or held by the user, and the reply names them.")]
     async fn orch_merge(
         &self,
         Extension(parts): Extension<http::request::Parts>,
@@ -2921,6 +3017,10 @@ pub(crate) mod tests {
         pub viewing: Mutex<Option<String>>,
         pub places: Mutex<HashMap<String, crate::orchestrators::control::WorkPlace>>,
         pub archived: Mutex<Vec<String>>,
+        /// Workers whose worktree removal after a merge was asked for.
+        pub removed_worktrees: Mutex<Vec<String>>,
+        /// Every archive fails, as one whose CLI will not stop does.
+        pub fail_archives: Mutex<bool>,
         pub plan_use: Mutex<Option<policy::PlanUse>>,
         /// When set, each hold waits for one permit before it holds, so a
         /// test can act while a hold is in flight.
@@ -3112,12 +3212,21 @@ pub(crate) mod tests {
         }
         fn archive_worker(&self, session_id: String) -> Pending<'_, ()> {
             Box::pin(async move {
+                if *self.fail_archives.lock().unwrap() {
+                    return Err("the session did not stop".into());
+                }
                 self.archived.lock().unwrap().push(session_id.clone());
                 if let Some(w) = self.workers.lock().unwrap().iter_mut().find(|w| w.id == session_id) {
                     w.archived = true;
                     w.running = false;
                 }
                 Ok(())
+            })
+        }
+        fn remove_merged_worktree(&self, session_id: String) -> Pending<'_, Option<String>> {
+            Box::pin(async move {
+                self.removed_worktrees.lock().unwrap().push(session_id);
+                Ok(None)
             })
         }
         fn plan_use(&self, _agent: AgentKind) -> policy::PlanUse {
@@ -5060,6 +5169,21 @@ pub(crate) mod tests {
         assert!(waited.is_err());
         assert!(started.elapsed() < Duration::from_millis(400), "the runtime thread waited on the ledger lock");
         holder.join().unwrap();
+    }
+
+    #[test]
+    fn merged_work_archives_idle_reviews_first_then_the_author_and_leaves_busy_or_user_held_ones() {
+        let author = my_worker("a", "p");
+        let review = WorkerInfo { reviews: Some("a".into()), ..my_worker("r1", "p") };
+        let working = WorkerInfo { activity: Some(SessionActivity::Working), ..review.clone() };
+        let busy = WorkerInfo { id: "r2".into(), ..working };
+        let held = WorkerInfo { id: "r3".into(), on_hold: true, running: false, activity: None, ..review.clone() };
+        let paused = WorkerInfo { id: "r4".into(), held_by: Some(ORCH.into()), ..held.clone() };
+        let gone = WorkerInfo { id: "r5".into(), archived: true, ..review.clone() };
+        let other = WorkerInfo { reviews: Some("b".into()), ..my_worker("r6", "p") };
+        let workers = vec![author, review, busy, held, paused, gone, other];
+        let ids: Vec<&str> = merged_work_to_archive("a", &workers).iter().map(|w| w.id.as_str()).collect();
+        assert_eq!(ids, vec!["r1", "r4", "a"], "reviews before the author; busy, user-held, archived and others' reviews left");
     }
 
     #[test]

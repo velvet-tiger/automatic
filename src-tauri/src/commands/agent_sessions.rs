@@ -1111,13 +1111,32 @@ pub struct ArchiveCleanup {
     removal: crate::sync::SessionWorktreeRemoval,
 }
 
+impl ArchiveCleanup {
+    /// What went wrong while removing the worktree or branch, if anything.
+    pub(crate) fn problem(&self) -> Option<&str> {
+        self.removal.problem.as_deref()
+    }
+}
+
 /// The branch of the worktree archiving may remove for `record`, or `None`
 /// when it must leave the folder alone: the setting is off, the session runs
 /// in a folder Automatic did not make for it, or an orchestrator runs or
-/// directs it. An orchestrator archives its workers itself and keeps their
-/// worktrees.
+/// directs it. An orchestrator's worker keeps its worktree when archived,
+/// since a review may still run in it, until its work is merged: see
+/// [`merged_worker_cleanup`].
 fn removable_worktree_branch(record: &SessionRecord, setting_on: bool) -> Option<&str> {
     if !setting_on || record.orchestrator_run.is_some() || record.orchestrator_id.is_some() {
+        return None;
+    }
+    record.worktree_branch.as_deref()
+}
+
+/// The branch of the worktree archiving may remove for orchestrator worker
+/// `record` once its work is merged, or `None` when the setting is off or
+/// it is not an author with a worktree of its own. A review runs in its
+/// author's worktree, so it never removes one.
+fn merged_worker_worktree_branch(record: &SessionRecord, setting_on: bool) -> Option<&str> {
+    if !setting_on || record.orchestrator_run.is_some() || record.orchestrator_id.is_none() || record.reviews.is_some() {
         return None;
     }
     record.worktree_branch.as_deref()
@@ -1165,6 +1184,23 @@ fn archive_cleanup(sessions: &SessionRegistry, session_id: &str, archived: bool)
     if !archived {
         return None;
     }
+    cleanup_archived(sessions, session_id, removable_worktree_branch)
+}
+
+/// [`archive_cleanup`] for an orchestrator worker the orchestrator archived
+/// after merging its work. Removes the worktree under the same setting and
+/// checks as archiving by hand. Blocks.
+pub(crate) fn merged_worker_cleanup(sessions: &SessionRegistry, session_id: &str) -> Option<ArchiveCleanup> {
+    cleanup_archived(sessions, session_id, merged_worker_worktree_branch)
+}
+
+/// Remove archived session `session_id`'s worktree when `branch_of` names
+/// one it may remove. See [`archive_cleanup`]. Blocks.
+fn cleanup_archived(
+    sessions: &SessionRegistry,
+    session_id: &str,
+    branch_of: for<'r> fn(&'r SessionRecord, bool) -> Option<&'r str>,
+) -> Option<ArchiveCleanup> {
     let record = match TranscriptStore::default_location().and_then(|store| store.load_record(session_id)) {
         Ok(record) => record,
         Err(e) => {
@@ -1175,7 +1211,7 @@ fn archive_cleanup(sessions: &SessionRegistry, session_id: &str, archived: bool)
     };
     let setting = crate::core::read_settings().map(|s| s.agent_sessions_archive_removes_worktree);
     let setting_on = *setting.as_ref().unwrap_or(&true);
-    let branch = removable_worktree_branch(&record, setting_on)?.to_string();
+    let branch = branch_of(&record, setting_on)?.to_string();
     let cleanup = |removal| ArchiveCleanup { folder: record.folder.clone(), branch_name: branch.clone(), removal };
     if let Err(e) = setting {
         let problem = format!("Could not read your settings: {}", e);
@@ -2268,6 +2304,19 @@ mod tests {
         assert_eq!(removable_worktree_branch(&worker, true), None);
         let run = SessionRecord { orchestrator_run: Some("o1".into()), ..record };
         assert_eq!(removable_worktree_branch(&run, true), None);
+    }
+
+    #[test]
+    fn a_merged_orchestrator_author_removes_its_worktree_but_its_review_never_does() {
+        let record = worktree_record(ID, "/work/proj/.automatic/worktrees/session-x");
+        let author = SessionRecord { orchestrator_id: Some("o1".into()), ..record.clone() };
+        assert_eq!(merged_worker_worktree_branch(&author, true), Some("session/x"));
+        assert_eq!(merged_worker_worktree_branch(&author, false), None, "the setting is off");
+        let review = SessionRecord { reviews: Some("author".into()), ..author.clone() };
+        assert_eq!(merged_worker_worktree_branch(&review, true), None, "a review shares its author's folder");
+        assert_eq!(merged_worker_worktree_branch(&record, true), None, "the user's own session goes through archive_cleanup");
+        let run = SessionRecord { orchestrator_run: Some("o1".into()), ..author };
+        assert_eq!(merged_worker_worktree_branch(&run, true), None);
     }
 
     #[test]
