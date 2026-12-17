@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Archive, Copy, Layers, Lock } from "lucide-react";
 import { AutoCommitProjectSetting } from "../../../../../components/AutoCommitSetting";
 import { RulesFolderProjectSetting } from "../../../../../components/RulesFolderSetting";
-import type { Project } from "../../types";
+import type { ArchiveChange, Project } from "../../types";
 import { SettingSwitch } from "../SettingSwitch";
 import { WritableFoldersCard } from "./WritableFoldersCard";
 
@@ -121,13 +121,14 @@ export function SettingsPanel({
     setArchiveError(null);
     let missing: string[] = [];
     try {
-      const reply = await invoke<string[] | null>("set_project_archived", { name: projectKey, archived: !archived });
-      if (Array.isArray(reply)) missing = reply;
+      const reply = await invoke<ArchiveChange>("set_project_archived", { name: projectKey, archived: !archived });
+      missing = reply.missing;
+      // The flag changed. Only the follow-up refresh of the folder failed.
+      if (reply.refresh_error) setArchiveError(reply.refresh_error);
     } catch (e: unknown) {
       setArchiveError(`Automatic could not ${archived ? "unarchive" : "archive"} this project. ${String(e)}`);
     }
-    // Reload either way: unarchiving can succeed and still report that the
-    // folder's files could not be updated.
+    // Reload either way, so the page shows what is stored.
     try {
       await onArchivedChanged(missing);
     } finally {

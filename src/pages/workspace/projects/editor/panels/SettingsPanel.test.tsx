@@ -182,7 +182,7 @@ describe("SettingsPanel commit setting", () => {
 describe("SettingsPanel archive action", () => {
   beforeEach(() => {
     resetInvokeMock();
-    mockInvoke({ read_settings: {} });
+    mockInvoke({ read_settings: {}, set_project_archived: { missing: [], refresh_error: null } });
   });
 
   function renderArchive(overrides: Partial<Project> = {}) {
@@ -224,8 +224,23 @@ describe("SettingsPanel archive action", () => {
     expect(props.onArchivedChanged).toHaveBeenCalledWith([]);
   });
 
+  it("shows a failed file refresh without saying the unarchive failed", async () => {
+    mockInvoke({
+      read_settings: {},
+      set_project_archived: {
+        missing: ["skill gone"],
+        refresh_error: "The project is unarchived, but its files could not be updated: disk full",
+      },
+    });
+    const props = renderArchive({ local_archived: true });
+    fireEvent.click(screen.getByRole("button", { name: "Unarchive project" }));
+    await waitFor(() => expect(props.onArchivedChanged).toHaveBeenCalledWith(["skill gone"]));
+    expect(screen.getByText(/The project is unarchived, but its files could not be updated: disk full/)).toBeTruthy();
+    expect(screen.queryByText(/could not unarchive/)).toBeNull();
+  });
+
   it("passes on the library items an unarchived project still names", async () => {
-    mockInvoke({ read_settings: {}, set_project_archived: ["skill gone"] });
+    mockInvoke({ read_settings: {}, set_project_archived: { missing: ["skill gone"], refresh_error: null } });
     const props = renderArchive({ local_archived: true });
     fireEvent.click(screen.getByRole("button", { name: "Unarchive project" }));
     await waitFor(() => expect(props.onArchivedChanged).toHaveBeenCalledWith(["skill gone"]));

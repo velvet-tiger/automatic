@@ -514,6 +514,14 @@ export interface ProjectSummary {
   awaiting_confirmation?: boolean;
 }
 
+/** What `set_project_archived` reports. Mirrors `commands::projects::ArchiveChange`. */
+export interface ArchiveChange {
+  /** Library items an unarchived project still names but the library no longer has, as "kind name". */
+  missing: string[];
+  /** Why the folder's files could not be refreshed on unarchive. The project is unarchived either way. */
+  refresh_error: string | null;
+}
+
 /** One commit that touched the project folder. Mirrors `core::git_activity::GitCommit`. */
 export interface GitCommit {
   hash: string;

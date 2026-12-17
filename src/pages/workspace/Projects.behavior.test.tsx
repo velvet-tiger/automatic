@@ -850,7 +850,7 @@ describe("ProjectEditor — an archived project", () => {
           }),
         set_project_archived: (args?: InvokeArgs) => {
           archived = args?.archived === true;
-          return ["skill renamed-away"];
+          return { missing: ["skill renamed-away"], refresh_error: null };
         },
       }),
     );

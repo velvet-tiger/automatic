@@ -723,22 +723,26 @@ pub fn set_project_read_only(name: &str, read_only: bool) -> Result<(), String> 
 /// but the library no longer has are returned, as "kind name", for the user
 /// to fix. Archiving returns an empty list. The project is not otherwise
 /// synced, so its drift shows and the user syncs when ready.
+///
+/// Once the flag is cleared the project is unarchived, so a failed file
+/// refresh does not end the command: the reconciles still run, and the
+/// failure comes back in [`ArchiveChange::refresh_error`].
 #[tauri::command(async)]
-pub fn set_project_archived(name: &str, archived: bool) -> Result<Vec<String>, String> {
+pub fn set_project_archived(name: &str, archived: bool) -> Result<ArchiveChange, String> {
     // A sweep holds this while it works on a project, so the toggle lands
     // between projects, never during one.
     let writes = hold_library_writes();
     core::set_project_archived(name, archived)?;
     if archived {
-        return Ok(Vec::new());
+        return Ok(ArchiveChange::default());
     }
     let ident = core::canonical_project_ident(name)?;
-    core::refresh_project_files(&ident).map_err(|e| {
+    let refresh_error = core::refresh_project_files(&ident).err().map(|e| {
         format!(
             "The project is unarchived, but its files could not be updated: {}",
             e
         )
-    })?;
+    });
     drop(writes);
     reconcile_group_profiles_for_projects(
         std::slice::from_ref(&ident),
@@ -747,7 +751,22 @@ pub fn set_project_archived(name: &str, archived: bool) -> Result<Vec<String>, S
     reconcile_plugin_resources_for(vec![ident.clone()]);
     let project: core::Project = serde_json::from_str(&core::read_project(&ident)?)
         .map_err(|e| format!("Invalid project data: {}", e))?;
-    Ok(missing_library_references(&project))
+    Ok(ArchiveChange {
+        missing: missing_library_references(&project),
+        refresh_error,
+    })
+}
+
+/// What [`set_project_archived`] reports after the flag changed. Archiving
+/// reports nothing.
+#[derive(Debug, Default, Serialize)]
+pub struct ArchiveChange {
+    /// Library items the unarchived project still names but the library no
+    /// longer has, as "kind name".
+    pub missing: Vec<String>,
+    /// Why the folder's files could not be refreshed on unarchive. The
+    /// project is unarchived either way.
+    pub refresh_error: Option<String>,
 }
 
 /// Report what the Automatic config in `directory` would use from this
@@ -7329,9 +7348,11 @@ mod read_only_tests {
             assert!(read_back("arc").skills.contains(&"doomed".to_string()), "the sweep skipped it");
             assert!(!read_back("live").skills.contains(&"doomed".to_string()));
 
-            let missing = set_project_archived("arc", false).expect("unarchive");
-            assert_eq!(missing, vec!["skill doomed".to_string()]);
-            assert!(set_project_archived("arc", true).expect("archive").is_empty());
+            let change = set_project_archived("arc", false).expect("unarchive");
+            assert_eq!(change.missing, vec!["skill doomed".to_string()]);
+            assert_eq!(change.refresh_error, None);
+            let archived = set_project_archived("arc", true).expect("archive");
+            assert!(archived.missing.is_empty() && archived.refresh_error.is_none());
         });
     }
 

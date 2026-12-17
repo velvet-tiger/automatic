@@ -22,7 +22,7 @@ import {
   sharedNameNote,
   withCheckoutDecisions,
 } from "../../../../lib/projectIdentity";
-import type { ProjectSummary } from "../types";
+import type { ArchiveChange, ProjectSummary } from "../types";
 import { SELECTED_PROJECT_STORAGE_KEY } from "../../../../lib/projectStorageMigration";
 import {
   trackProjectCreated,
@@ -2404,8 +2404,10 @@ export function ProjectEditor({
     setArchiveBusy(true);
     let missing: string[] = [];
     try {
-      const reply = await invoke<string[] | null>("set_project_archived", { name: selectedKey, archived: next });
-      if (Array.isArray(reply)) missing = reply;
+      const reply = await invoke<ArchiveChange>("set_project_archived", { name: selectedKey, archived: next });
+      missing = reply.missing;
+      // The flag changed. Only the follow-up refresh of the folder failed.
+      if (reply.refresh_error) setError(reply.refresh_error);
     } catch (err: unknown) {
       setError(`Could not ${next ? "archive" : "unarchive"} the project: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
