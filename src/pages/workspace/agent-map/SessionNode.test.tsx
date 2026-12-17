@@ -84,4 +84,15 @@ describe("SessionNode", () => {
     fireEvent.keyDown(screen.getByRole("button", { name: /Keyboard/ }), { key: "Enter" });
     expect(onSelect).toHaveBeenCalledTimes(1);
   });
+
+  it("shortens a long external ref so the label fits its column, and keeps the full name in the tooltip", () => {
+    const session = mapSession({ externalRef: "aikido:velvet-tiger:kelpie-cloud", title: "Aikido: bump @hono/node-server" });
+    const calm = renderNode(session);
+    const label = calm.container.querySelector('[data-part="label"] text')!;
+    expect(label.textContent).toBe("aikido:ve… Aikido: bu…");
+    expect(calm.container.querySelector("title")).toHaveTextContent("aikido:velvet-tiger:kelpie-cloud Aikido: bump @hono/node-server");
+    calm.unmount();
+    const dense = renderNode(session, { dense: true });
+    expect(dense.container.querySelector('[data-part="label"] text')!.textContent).toBe("aikido:velvet…");
+  });
 });

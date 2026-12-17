@@ -2,10 +2,13 @@ import type { KeyboardEvent } from "react";
 import {
   activityColour,
   arc,
+  DENSE_LABEL_CHARS,
   DENSE_MAX_MOONS,
   MAX_MOONS,
   REVIEWER_R,
+  SESSION_LABEL_CHARS,
   SESSION_R,
+  sessionLabel,
   statusLine,
   truncate,
   type MapSession,
@@ -68,6 +71,7 @@ export default function SessionNode({ session, slot, dense, motion, selected, ho
   const full = !dense || hovered || selected;
   const title = session.reviews !== null ? "Review" : session.title;
   const name = session.ref !== null ? `${session.ref} ${title}` : title;
+  const label = sessionLabel(session.ref, title, SESSION_LABEL_CHARS);
 
   return (
     <g
@@ -90,6 +94,7 @@ export default function SessionNode({ session, slot, dense, motion, selected, ho
       }}
       onKeyDown={(e) => activateOnKey(e, onSelect)}
     >
+      <title>{name}</title>
       {needs ? (
         <circle r={r + 8} fill="none" stroke="var(--warning)" strokeWidth={2} data-part="needs-ring">
           {motion && <animate attributeName="r" values={`${r + 6};${r + 16}`} dur="1.8s" repeatCount="indefinite" />}
@@ -182,16 +187,16 @@ export default function SessionNode({ session, slot, dense, motion, selected, ho
         </g>
       )}
 
-      <g pointerEvents="none" aria-hidden="true">
+      <g pointerEvents="none" aria-hidden="true" data-part="label">
         {full ? (
           <>
             <text y={labelY} textAnchor="middle" fontSize={11} fontWeight={500} fill="var(--text-base)" style={LABEL_HALO}>
-              {session.ref !== null && (
+              {label.ref !== null && (
                 <tspan fontFamily="var(--font-mono)" fontSize={10} fill="var(--text-muted)">
-                  {`${session.ref} `}
+                  {`${label.ref} `}
                 </tspan>
               )}
-              {truncate(title, session.ref !== null ? 15 : 22)}
+              {label.title}
             </text>
             <text y={labelY + 13} textAnchor="middle" fontSize={10} fill="var(--text-muted)" style={LABEL_HALO}>
               {status}
@@ -199,7 +204,7 @@ export default function SessionNode({ session, slot, dense, motion, selected, ho
           </>
         ) : (
           <text y={labelY} textAnchor="middle" fontSize={11} fontWeight={500} fill="var(--text-base)" style={LABEL_HALO}>
-            {session.reviews !== null ? "Review" : (session.ref ?? truncate(session.title, 14))}
+            {session.reviews !== null ? "Review" : truncate(session.ref ?? session.title, DENSE_LABEL_CHARS)}
           </text>
         )}
       </g>

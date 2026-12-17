@@ -129,9 +129,10 @@ describe("AgentMapView", () => {
     );
     const { container } = renderMap(sessions);
     const target = node(container, "session:s0");
-    expect(target).toHaveTextContent(/^C?VEL-0$/);
+    const label = () => node(container, "session:s0").querySelector('[data-part="label"]');
+    expect(label()).toHaveTextContent(/^VEL-0$/);
     fireEvent.mouseEnter(target);
-    expect(node(container, "session:s0")).toHaveTextContent("Task number 0");
+    expect(label()).toHaveTextContent("Task number 0");
   });
 
   it("draws no animation when motion is reduced", () => {

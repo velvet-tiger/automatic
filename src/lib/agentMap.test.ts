@@ -7,6 +7,8 @@ import {
   polylineHits,
   roundedPath,
   segmentHitsRect,
+  sessionLabel,
+  SESSION_LABEL_CHARS,
   CLUSTER_AT,
   clusterBuckets,
   clusterMembers,
@@ -547,3 +549,19 @@ describe("orchestrator routes", () => {
   });
 });
 
+describe("sessionLabel", () => {
+  it("keeps a short ref whole and gives the title the rest of the budget", () => {
+    expect(sessionLabel("VEL-12", "Fix the drift check", SESSION_LABEL_CHARS)).toEqual({ ref: "VEL-12", title: "Fix the drift " + "…" });
+  });
+
+  it("shortens a long ref so the whole label stays inside the budget", () => {
+    const label = sessionLabel("aikido:velvet-tiger:kelpie", "Aikido: bump hono", SESSION_LABEL_CHARS);
+    expect(label.ref).toBe("aikido:ve…");
+    expect(`${label.ref} ${label.title}`.length).toBeLessThanOrEqual(SESSION_LABEL_CHARS);
+  });
+
+  it("gives the whole budget to the title when there is no ref", () => {
+    expect(sessionLabel(null, "A title that is far too long to fit", SESSION_LABEL_CHARS).title).toHaveLength(SESSION_LABEL_CHARS);
+    expect(sessionLabel(null, "Short", SESSION_LABEL_CHARS)).toEqual({ ref: null, title: "Short" });
+  });
+});

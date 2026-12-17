@@ -1,8 +1,10 @@
 import {
   hexPoints,
+  ORCH_LABEL_CHARS,
   ORCH_R,
   ORCHESTRATOR_STATE_LABELS,
   orchestratorColour,
+  truncate,
   type MapOrchestrator,
   type Point,
 } from "../../../lib/agentMap";
@@ -50,6 +52,7 @@ export default function OrchestratorNode({ orchestrator, at, workers, motion, se
       }}
       onKeyDown={(e) => activateOnKey(e, onSelect)}
     >
+      <title>{orchestrator.name}</title>
       {orchestrator.state === "thinking" && (
         <polygon points={hexPoints(34)} fill="none" stroke={colour} strokeWidth={1.2} strokeDasharray="4 6" strokeOpacity={0.7} data-part="ring">
           {motion && (
@@ -85,7 +88,7 @@ export default function OrchestratorNode({ orchestrator, at, workers, motion, se
           </g>
         )}
         <text y={50} textAnchor="middle" fontSize={11} fontWeight={500} fill="var(--text-base)" style={LABEL_HALO}>
-          {orchestrator.name}
+          {truncate(orchestrator.name, ORCH_LABEL_CHARS)}
         </text>
         <text y={63} textAnchor="middle" fontSize={10} fill="var(--text-muted)" style={LABEL_HALO}>
           {sub}

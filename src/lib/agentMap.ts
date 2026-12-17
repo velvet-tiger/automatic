@@ -1186,6 +1186,27 @@ export function truncate(s: string, n: number): string {
   return s.length > n ? `${s.slice(0, n - 1)}…` : s;
 }
 
+/** Characters a session's full label may use: about one node column (145 px at 11 px type). */
+export const SESSION_LABEL_CHARS = 22;
+/** Characters a session's short label on a dense map may use: one dense column (100 px). */
+export const DENSE_LABEL_CHARS = 14;
+/** Characters an external ref may use inside a session label. Refs come from any source, so their length is unknown. */
+export const REF_LABEL_CHARS = 10;
+/** Characters an orchestrator's name may use: the side margin the hubs sit in (about 180 px). */
+export const ORCH_LABEL_CHARS = 26;
+
+/**
+ * Split a label's character budget between a session's external ref and
+ * its title, so the label stays inside its node's column. The ref takes
+ * at most `REF_LABEL_CHARS` and the space after it; the title takes the
+ * rest. Returns the shortened parts; `ref` is null when there is none.
+ */
+export function sessionLabel(ref: string | null, title: string, budget: number): { ref: string | null; title: string } {
+  if (ref === null) return { ref: null, title: truncate(title, budget) };
+  const shortRef = truncate(ref, REF_LABEL_CHARS);
+  return { ref: shortRef, title: truncate(title, Math.max(1, budget - shortRef.length - 1)) };
+}
+
 /** One slice of a cluster's donut. */
 export interface ClusterBucket {
   label: string;
