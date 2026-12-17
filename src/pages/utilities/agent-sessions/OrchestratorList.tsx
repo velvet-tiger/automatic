@@ -3,12 +3,12 @@ import { orchestratorSummaryLine, orchestratorsForView } from "../../../lib/orch
 import { useAgentSessions } from "./AgentSessionsProvider";
 
 /**
- * The orchestrators pinned above the session list. Each row shows the
- * orchestrator's name and one line about its work, such as
- * "3 working, 1 needs you". A count of items that need the user shows as
- * an amber badge, muted while the orchestrator is paused. Selecting a row
- * opens the orchestrator's view. The plus button opens the form for a new
- * one.
+ * The orchestrators pinned above the session list. Each row is one line: the
+ * orchestrator's name, then its work, such as "3 working, 1 needs you". The
+ * name shortens first; the full text shows on hover. A count of items that
+ * need the user shows as an amber badge, muted while the orchestrator is
+ * paused. Selecting a row opens the orchestrator's view. The plus button
+ * opens the form for a new one.
  *
  * In a project's Sessions area only orchestrators whose scope holds the
  * project show; in a group view, those that share a project with it.
@@ -50,20 +50,19 @@ export default function OrchestratorList() {
               <button
                 type="button"
                 onClick={() => openOrchestrator(o.id)}
-                className={`w-full flex items-start gap-2 text-left px-3 py-1.5 rounded-md transition-colors ${
+                title={`${o.name}: ${orchestratorSummaryLine(o)}`}
+                className={`w-full flex items-center gap-2 text-left px-3 py-1 rounded-md transition-colors ${
                   o.id === orchestratorId ? "bg-bg-sidebar" : "hover:bg-bg-sidebar"
                 }`}
               >
-                <Workflow size={14} aria-hidden="true" className={`mt-0.5 shrink-0 ${o.paused ? "text-text-muted" : "text-brand"}`} />
-                <span className="flex-1 min-w-0">
-                  <span className="block text-[13px] font-medium text-text-base truncate">{o.name}</span>
-                  <span className="block text-[11px] text-text-muted truncate">{orchestratorSummaryLine(o)}</span>
-                </span>
+                <Workflow size={14} aria-hidden="true" className={`shrink-0 ${o.paused ? "text-text-muted" : "text-brand"}`} />
+                <span className="flex-1 min-w-0 truncate text-[13px] font-medium text-text-base">{o.name}</span>
+                <span className="max-w-[55%] truncate text-[11px] text-text-muted">{orchestratorSummaryLine(o)}</span>
                 {o.needsYou > 0 && (
                   <span
                     aria-label={`${o.needsYou} need you`}
                     title={o.paused ? "Waiting on you. Resume the orchestrator to answer." : "Waiting on you"}
-                    className={`mt-0.5 shrink-0 min-w-[18px] px-1 rounded-full text-[10px] font-semibold leading-[18px] text-center ${
+                    className={`shrink-0 min-w-[18px] px-1 rounded-full text-[10px] font-semibold leading-[18px] text-center ${
                       o.paused ? "bg-bg-sidebar text-text-muted" : "bg-warning/15 text-warning"
                     }`}
                   >
