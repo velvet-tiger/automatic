@@ -13,6 +13,9 @@ export const REASONS: { value: InboxReason; label: string }[] = [
   { value: "mentioned", label: "Mentioned" },
 ];
 
+/** Chips that are on when the page opens: the pull requests that wait on the user, and their own. */
+export const DEFAULT_REASONS: readonly InboxReason[] = ["reviewRequested", "authored"];
+
 /** The project picker value that shows every pull request. */
 export const ALL_PROJECTS = "";
 
