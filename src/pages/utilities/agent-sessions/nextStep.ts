@@ -42,9 +42,21 @@ export interface NextStep {
   head: string | null;
 }
 
+/** A button that sends `message` to the agent. */
+export interface NextStepSend {
+  id: string;
+  label: string;
+  kind: "send";
+  message: string;
+  /**
+   * Other ways to do the same step, shown in a menu beside the button. The
+   * button itself runs the first of them.
+   */
+  choices?: NextStepSend[];
+}
+
 export type NextStepAction =
-  /** Sends `message` to the agent. */
-  | { id: string; label: string; kind: "send"; message: string }
+  | NextStepSend
   /** Archives the chat. */
   | { id: string; label: string; kind: "archive" };
 
@@ -202,6 +214,32 @@ function deleteWorktreeMessage(step: NextStep, branch: string, reason: string): 
 }
 
 /**
+ * The Merge button for an unmerged branch. It merges with a merge commit,
+ * and its menu also offers a squash merge.
+ */
+function mergeAction(step: NextStep, branch: string, main: string): NextStepSend {
+  const cleanUp = step.inWorktree ? ` Then delete the worktree ${step.folder} and the branch ${branch}.` : "";
+  const merge: NextStepSend = {
+    id: "merge",
+    label: "Merge",
+    kind: "send",
+    message: `Merge ${branch} into ${main} and run the project's checks on ${main}.${cleanUp}`,
+  };
+  const squash: NextStepSend = {
+    id: "squash",
+    label: "Squash and merge",
+    kind: "send",
+    message:
+      `Squash-merge ${branch} into ${main} as one commit, with a message that sums up the branch's commits. ` +
+      `Run the project's checks on ${main}.` +
+      (step.inWorktree
+        ? `${cleanUp} Git will not see a squashed branch as merged, so confirm that ${main} has its changes before you force-delete it.`
+        : ""),
+  };
+  return { ...merge, label: `Merge to ${main}`, choices: [merge, squash] };
+}
+
+/**
  * The buttons for `step`, most likely first. `null` for a state that shows
  * no bar.
  */
@@ -238,14 +276,7 @@ export function nextStepActions(step: NextStep): NextStepActions | null {
       return {
         quiet: false,
         actions: [
-          {
-            id: "merge",
-            label: `Merge to ${main}`,
-            kind: "send",
-            message:
-              `Merge ${branch} into ${main} and run the project's checks on ${main}.` +
-              (step.inWorktree ? ` Then delete the worktree ${step.folder} and the branch ${branch}.` : ""),
-          },
+          mergeAction(step, branch, main),
           {
             id: "explain",
             label: "Explain changes",

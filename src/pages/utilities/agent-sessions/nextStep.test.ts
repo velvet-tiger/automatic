@@ -149,6 +149,29 @@ describe("nextStepActions", () => {
     expect(message(first(actions))).not.toContain("worktree");
   });
 
+  it("offers merge and squash merge in the Merge button's menu", () => {
+    const merge = first(nextStepActions(step()));
+    const choices = merge?.kind === "send" ? merge.choices : undefined;
+    expect(choices?.map((c) => [c.id, c.label])).toEqual([
+      ["merge", "Merge"],
+      ["squash", "Squash and merge"],
+    ]);
+    // The button itself runs the plain merge.
+    expect(choices?.[0]?.message).toBe(message(merge));
+    const squash = choices?.[1]?.message;
+    expect(squash).toContain("Squash-merge fix/scroll into main as one commit");
+    expect(squash).toContain(`delete the worktree ${WORKTREE} and the branch fix/scroll`);
+    expect(squash).toContain("confirm that main has its changes before you force-delete it");
+  });
+
+  it("does not ask to delete anything after a squash merge in the project folder", () => {
+    const merge = first(nextStepActions(step({ inWorktree: false, folder: SESSION })));
+    const squash = merge?.kind === "send" ? merge.choices?.[1]?.message : undefined;
+    expect(squash).toContain("Squash-merge fix/scroll into main");
+    expect(squash).not.toContain("worktree");
+    expect(squash).not.toContain("delete");
+  });
+
   it("uses the repository's own main branch name", () => {
     expect(first(nextStepActions(step({ mainBranch: "master" })))?.label).toBe("Merge to master");
   });
