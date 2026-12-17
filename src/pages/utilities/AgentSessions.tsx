@@ -46,13 +46,17 @@ import type { EngineLinks } from "./agent-sessions/EngineMessageCard";
  * `newSessionBlocked` says why the project cannot take a new session; the
  * reason then shows in place of the form. `onOpenSettings` opens the open
  * session's project in its Settings area, at a tab when given, from the
- * session's Context Rail.
+ * session's Context Rail. `onShowInProject` opens the open session in its
+ * project's own Sessions area. Views that show more than one project pass
+ * it; the button shows only for a session whose project is known.
  */
 export default function AgentSessions({
   onOpenSettings,
+  onShowInProject,
   newSessionBlocked = null,
 }: {
   onOpenSettings: (projectKey: string, tab?: ProjectEditorTab) => void;
+  onShowInProject?: (project: string) => void;
   newSessionBlocked?: string | null;
 }) {
   const {
@@ -108,7 +112,12 @@ export default function AgentSessions({
   };
 
   /** The chat pane for `openSession`, whose live feed is `feed`. `aboveComposer` shows right above its message box. */
-  const panelFor = (openSession: SessionSummary, feed: SessionFeed, aboveComposer: ReactNode = null) => (
+  const panelFor = (
+    openSession: SessionSummary,
+    feed: SessionFeed,
+    aboveComposer: ReactNode = null,
+    showInProject?: () => void,
+  ) => (
     <SessionPanel
       key={openSession.id}
       session={openSession}
@@ -118,6 +127,7 @@ export default function AgentSessions({
       projectName={projectName(openSession.project)}
       projectDirectory={projectDirectory(openSession.project)}
       onOpenProject={(tab) => onOpenSettings(openSession.project, tab)}
+      onShowInProject={showInProject}
       view={feed.view}
       loading={!feed.loaded}
       error={sessionError}
@@ -229,7 +239,16 @@ export default function AgentSessions({
             }
           />
         ) : feed && openSession ? (
-          panelFor(openSession, feed)
+          panelFor(
+            openSession,
+            feed,
+            null,
+            // A project's own area has nowhere to jump to. A session whose
+            // project was removed has no project page to open.
+            onShowInProject && projectFilter === null && projectDirectory(openSession.project) !== null
+              ? () => onShowInProject(openSession.project)
+              : undefined,
+          )
         ) : newSessionBlocked !== null ? (
           <div className="flex-1 flex items-center justify-center p-8">
             <p className="max-w-sm text-center text-[13px] text-text-muted">{newSessionBlocked}</p>

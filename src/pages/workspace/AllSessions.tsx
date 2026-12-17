@@ -29,16 +29,18 @@ function scopeTitle(scope: SessionScope): string {
  * `onShowScopeMap` is its Map, the Agent Map, shown only while it is set.
  * `onShowScopePulls` is its Pull Requests, shown only while it is set (the
  * GitHub plugin is on). `onOpenSettings` opens a session's project in its
- * Settings area. A session saved under a project name passes that
- * project's key.
+ * Settings area. `onShowInProject` opens a session's project in its
+ * Sessions area, where the same session stays open. A session saved under
+ * a project name passes that project's key.
  */
-export default function AllSessions({ scope, onOpenScopeSettings, onShowScopeProjects, onShowScopeMap, onShowScopePulls, onOpenSettings }: {
+export default function AllSessions({ scope, onOpenScopeSettings, onShowScopeProjects, onShowScopeMap, onShowScopePulls, onOpenSettings, onShowInProject }: {
   scope: SessionScope;
   onOpenScopeSettings: () => void;
   onShowScopeProjects: () => void;
   onShowScopeMap?: () => void;
   onShowScopePulls?: () => void;
   onOpenSettings: (projectKey: string, tab?: ProjectEditorTab) => void;
+  onShowInProject: (projectKey: string) => void;
 }) {
   const { projects, sessions, scopeFilter, projectName } = useAgentSessions();
 
@@ -74,7 +76,10 @@ export default function AllSessions({ scope, onOpenScopeSettings, onShowScopePro
           {/* Screen readers only. The page shows no title row. */}
           <h1 className="sr-only">{scopeTitle(scope)}</h1>
           <div className="flex-1 min-h-0">
-            <AgentSessions onOpenSettings={(project, tab) => onOpenSettings(sessionProjectKey(project, projects), tab)} />
+            <AgentSessions
+              onOpenSettings={(project, tab) => onOpenSettings(sessionProjectKey(project, projects), tab)}
+              onShowInProject={(project) => onShowInProject(sessionProjectKey(project, projects))}
+            />
           </div>
         </SessionListLayout>
       </div>

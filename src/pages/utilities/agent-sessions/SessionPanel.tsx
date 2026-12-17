@@ -10,6 +10,7 @@ import {
   CircleX,
   ChevronRight,
   Folder,
+  FolderOpen,
   GitBranch,
   Loader2,
   PanelRight,
@@ -107,6 +108,7 @@ export default function SessionPanel({
   projectName,
   projectDirectory,
   onOpenProject,
+  onShowInProject,
   view,
   loading,
   error,
@@ -135,6 +137,9 @@ export default function SessionPanel({
   projectDirectory: string | null;
   /** Open the session's project in the project editor, at `tab` when given. */
   onOpenProject: (tab?: ProjectEditorTab) => void;
+  /** Open this session in its project's own Sessions area. Undefined hides
+   * the button, as in a project's own area or for an unknown project. */
+  onShowInProject?: () => void;
   view: SessionView;
   loading: boolean;
   error: string | null;
@@ -387,6 +392,17 @@ export default function SessionPanel({
               >
                 {resuming ? <Loader2 size={11} className="animate-spin" /> : <Play size={11} />}
                 Resume
+              </button>
+            )}
+            {onShowInProject && (
+              <button
+                type="button"
+                onClick={onShowInProject}
+                aria-label={`Show in ${projectName}`}
+                title={`Show in ${projectName}`}
+                className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted transition-colors hover:bg-surface-hover hover:text-text-base"
+              >
+                <FolderOpen size={14} />
               </button>
             )}
             <button
