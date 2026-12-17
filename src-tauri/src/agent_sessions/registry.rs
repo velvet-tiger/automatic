@@ -39,14 +39,17 @@ const STDERR_DRAIN: Duration = Duration::from_secs(1);
 /// Stderr lines kept for the "process ended" message.
 const STDERR_TAIL: usize = 20;
 
-/// The launch for a session of `kind` in `project_dir`, with the model and
-/// effort in `choice` and the permission `mode`. The agent's instructions
-/// are rendered from `facts`. Blocks.
+/// The launch for a session of `kind` on `plan` (`None`: the Default plan)
+/// in `project_dir`, with the model and effort in `choice` and the
+/// permission `mode`. The agent's instructions are rendered from `facts`.
+/// Refuses a plan that was removed. Blocks.
 ///
 /// Refuses a folder the user has not trusted in `trust`: the CLI would
 /// apply that folder's own hooks, MCP servers and permissions at once.
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_launch(
     kind: AgentKind,
+    plan: Option<&str>,
     project_dir: &Path,
     trust: &TrustStore,
     resume: Option<&str>,
@@ -63,8 +66,9 @@ pub fn prepare_launch(
             project_dir.display()
         ));
     }
-    let program = setup::ready_program(kind)?;
-    launch::launch_spec(kind, program, project_dir, resume, choice, mode, instructions::session_instructions(facts))
+    let (program, plan) = setup::ready_program(kind, plan)?;
+    Ok(launch::launch_spec(kind, program, project_dir, resume, choice, mode, instructions::session_instructions(facts))?
+        .with_plan(kind, plan.as_ref()))
 }
 
 /// Receives every event of every session, tagged with the session id.
@@ -530,7 +534,7 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         let trust = TrustStore::at(data.path().join("trusted-folders.json"));
-        let err = prepare_launch(AgentKind::Claude, project.path(), &trust, None, &ModelChoice::default(), PermissionMode::Ask, &SessionFacts::default()).unwrap_err();
+        let err = prepare_launch(AgentKind::Claude, None, project.path(), &trust, None, &ModelChoice::default(), PermissionMode::Ask, &SessionFacts::default()).unwrap_err();
         assert!(err.contains("Trust the folder"), "{}", err);
     }
 

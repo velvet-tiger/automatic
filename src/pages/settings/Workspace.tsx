@@ -4,7 +4,13 @@ import { GitBranch, RefreshCw } from "lucide-react";
 import { setAgentSessionsEnabled, useAgentSessionsEnabled } from "../../lib/agentSessionsSetting";
 import { setOrchestratorsEnabled, useOrchestratorsEnabled } from "../../lib/orchestratorsSetting";
 import { setAgentMapEnabled, useAgentMapEnabled } from "../../lib/agentMapSetting";
-import { agentEnabledIn, FALLBACK_SESSION_DEFAULTS, type AgentId, type SessionDefaults } from "../../lib/agentSessions";
+import {
+  agentChoicesIn,
+  FALLBACK_SESSION_DEFAULTS,
+  type AgentChoice,
+  type AgentId,
+  type SessionDefaults,
+} from "../../lib/agentSessions";
 import { loadSessionDefaults, saveSessionDefaults, useSessionDefaults } from "../../lib/sessionDefaultsSetting";
 import { FooterSelect } from "../../components/FooterSelect";
 import {
@@ -15,7 +21,7 @@ import {
 } from "../../lib/pullRequestRefreshSetting";
 import { usePlugin } from "../../plugins/usePlugin";
 import ModeSelect from "../utilities/agent-sessions/ModeSelect";
-import ModelPicker, { useAgentModels, type AgentChoice } from "../utilities/agent-sessions/ModelPicker";
+import ModelPicker, { useAgentModels } from "../utilities/agent-sessions/ModelPicker";
 
 /** The settings.json field for session notifications. Missing means on. */
 const NOTIFICATIONS_FIELD = "session_notifications_enabled";
@@ -387,10 +393,13 @@ function NotificationPermissionNotice() {
   );
 }
 
-/** The agents a new session can start with, as the model picker lists them. */
+/** The agent names the model picker shows. */
+const AGENT_LABELS: Record<AgentId, string> = { claude: "Claude Code", codex: "Codex" };
+
+/** The agents a new session can start with, each on its Default plan, before settings are read. */
 const SESSION_AGENTS: AgentChoice[] = [
-  { agent: "claude", label: "Claude Code" },
-  { agent: "codex", label: "Codex" },
+  { agent: "claude", plan: null, label: AGENT_LABELS.claude },
+  { agent: "codex", plan: null, label: AGENT_LABELS.codex },
 ];
 
 /** Where a new session runs, as the new-session screen names it. */
@@ -414,7 +423,6 @@ function SessionDefaultsCard() {
   const queue = useRef<Promise<void>>(Promise.resolve());
   const latest = useRef(0);
   const shown = draft ?? saved;
-  const models = useAgentModels(shown?.agent ?? FALLBACK_SESSION_DEFAULTS.agent);
   /** The agents turned on in Settings > Coding agents. Every agent until read. */
   const [offered, setOffered] = useState<AgentChoice[]>(SESSION_AGENTS);
 
@@ -426,7 +434,7 @@ function SessionDefaultsCard() {
     });
     invoke<Record<string, unknown>>("read_settings")
       .then((settings) => {
-        const on = SESSION_AGENTS.filter((a) => agentEnabledIn(settings, a.agent));
+        const on = agentChoicesIn(settings, AGENT_LABELS);
         // With every agent off there is nothing better to offer, so all stay listed.
         if (!cancelled) setOffered(on.length > 0 ? on : SESSION_AGENTS);
       })
@@ -457,6 +465,10 @@ function SessionDefaultsCard() {
 
   const loading = shown === null;
   const agent: AgentId = shown?.agent ?? FALLBACK_SESSION_DEFAULTS.agent;
+  // A plan removed since it was saved shows as the Default plan.
+  const savedPlan = shown?.plan ?? null;
+  const plan = offered.some((a) => a.agent === agent && a.plan === savedPlan) ? savedPlan : null;
+  const models = useAgentModels(agent, plan);
 
   return (
     <>
@@ -477,7 +489,8 @@ function SessionDefaultsCard() {
             <ModelPicker
               agents={offered}
               agent={agent}
-              onAgentChange={(next) => change({ agent: next })}
+              plan={plan}
+              onAgentChange={(next, nextPlan) => change({ agent: next, plan: nextPlan })}
               models={models}
               value={shown?.[agent] ?? FALLBACK_SESSION_DEFAULTS[agent]}
               onChange={(choice) => change({ [agent]: choice })}

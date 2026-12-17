@@ -360,6 +360,10 @@ pub struct Orchestrator {
     pub preset: Preset,
     /// The agent CLI each run uses.
     pub agent: AgentKind,
+    /// The plan of `agent` each run uses, by id, and the workers of the
+    /// same agent. `None`: the Default plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -402,6 +406,9 @@ pub struct OrchestratorDraft {
     pub playbook: String,
     pub preset: Preset,
     pub agent: AgentKind,
+    /// The plan of `agent`, by id. `None`: the Default plan.
+    #[serde(default)]
+    pub plan: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -425,6 +432,7 @@ impl Orchestrator {
             playbook: String::new(),
             preset: draft.preset,
             agent: draft.agent,
+            plan: None,
             model: None,
             effort: None,
             policy: draft.policy.clone(),
@@ -461,6 +469,9 @@ impl Orchestrator {
             }
         }
         let check_commands = checked_commands(draft.check_commands.clone())?;
+        if draft.plan.as_deref().is_some_and(|id| !crate::core::is_plan_id(id)) {
+            return Err("The orchestrator's plan is not a plan id".into());
+        }
         Ok(Self {
             mcp_servers,
             check_commands,
@@ -470,6 +481,7 @@ impl Orchestrator {
             scope,
             preset: draft.preset,
             agent: draft.agent,
+            plan: draft.plan,
             model: draft.model,
             effort: draft.effort,
             policy,
@@ -857,6 +869,7 @@ mod tests {
             playbook: TRIAGE_PLAYBOOK.into(),
             preset: Preset::Triage,
             agent: AgentKind::Claude,
+            plan: None,
             model: Some("opus".into()),
             effort: None,
             policy: Policy::for_preset(Preset::Triage, PermissionMode::Ask),

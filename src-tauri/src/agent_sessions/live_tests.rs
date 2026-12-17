@@ -90,7 +90,7 @@ impl Live {
         trust
             .trust(project, &super::trust::settings_fingerprint(project))
             .expect("folder trusted");
-        let mut spec = prepare_launch(kind, project, &trust, resume, choice, mode, &SessionFacts::default())
+        let mut spec = prepare_launch(kind, None, project, &trust, resume, choice, mode, &SessionFacts::default())
             .expect("agent is installed and new enough");
         if let (Some(name), Ok(dir)) = (record, std::env::var("AGENT_SESSIONS_RECORD_DIR")) {
             spec.program = recording_wrapper(&spec.program, &Path::new(&dir).join(format!("{}.jsonl", name)));
@@ -320,7 +320,7 @@ async fn live_probe_repo_settings() {
 #[ignore = "runs the real CLIs' version and sign-in checks (no plan quota)"]
 fn live_setup_reports_signed_in_clis_as_ready() {
     for kind in AgentKind::ALL {
-        let setup = super::setup::check_agent(kind, &crate::core::AgentCli::default());
+        let setup = super::setup::check_agent(kind, &crate::core::AgentCli::default(), None);
         eprintln!("{:?}", setup);
         assert_eq!(setup.state, super::setup::SetupState::Ready, "{:?}", setup);
     }
@@ -365,8 +365,8 @@ async fn live_codex_resume() {
 #[tokio::test]
 #[ignore = "runs the real Codex CLI"]
 async fn codex_lists_its_models() {
-    let program = super::setup::ready_program(AgentKind::Codex).expect("Codex is installed and signed in");
-    let models = super::model_list::read_codex_models(program).await.expect("Codex lists its models");
+    let (program, _) = super::setup::ready_program(AgentKind::Codex, None).expect("Codex is installed and signed in");
+    let models = super::model_list::read_codex_models(program, Vec::new()).await.expect("Codex lists its models");
     eprintln!("{:#?}", models);
     assert!(!models.is_empty());
     assert!(models.iter().any(|m| !m.efforts.is_empty()));
@@ -376,8 +376,8 @@ async fn codex_lists_its_models() {
 #[tokio::test]
 #[ignore = "runs the real Codex CLI"]
 async fn codex_reads_its_account() {
-    let program = super::setup::ready_program(AgentKind::Codex).expect("Codex is installed and signed in");
-    let account = super::account::read_codex_account(program).await.expect("Codex reads its account");
+    let (program, _) = super::setup::ready_program(AgentKind::Codex, None).expect("Codex is installed and signed in");
+    let account = super::account::read_codex_account(program, Vec::new()).await.expect("Codex reads its account");
     eprintln!("{:#?}", account);
     assert!(account.is_some(), "a signed-in Codex has an account");
 }
@@ -599,8 +599,8 @@ async fn live_claude_choice_changes() {
 #[tokio::test]
 #[ignore = "drives the real Codex CLI with the user's plan"]
 async fn live_codex_choice_changes() {
-    let program = super::setup::ready_program(AgentKind::Codex).expect("Codex is installed and signed in");
-    let models = super::model_list::read_codex_models(program).await.expect("Codex lists its models");
+    let (program, _) = super::setup::ready_program(AgentKind::Codex, None).expect("Codex is installed and signed in");
+    let models = super::model_list::read_codex_models(program, Vec::new()).await.expect("Codex lists its models");
     // A model other than the default, at an effort it lists.
     let other = models
         .iter()

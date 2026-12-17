@@ -19,6 +19,8 @@ export function agentSetup(over: Partial<AgentSetup> = {}): AgentSetup {
     actions: [],
     actionsProblem: null,
     account: null,
+    plan: null,
+    planLabel: null,
     ...over,
   };
 }

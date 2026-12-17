@@ -94,6 +94,15 @@ impl LaunchSpec {
         Ok(self)
     }
 
+    /// This launch pointed at `plan`'s folder, with the variable
+    /// [`super::setup::plan_env`] gives. The Default plan (`None`) adds
+    /// nothing, so the CLI keeps whatever folder the login shell set.
+    pub fn with_plan(mut self, kind: AgentKind, plan: Option<&crate::core::AgentPlan>) -> Self {
+        let env = super::setup::plan_env(kind, plan);
+        self.extra_env.extend(env.into_iter().map(|(name, value)| (name, EnvValue(value))));
+        self
+    }
+
     /// This launch with `servers` added for the agent. See [`extra_mcp`]
     /// for how each CLI gets them. For Claude, `write_config` stores the
     /// config file, which holds secrets, and returns its path.
@@ -408,6 +417,22 @@ mod tests {
         assert!(args.contains("--setting-sources user,project,local"));
         for key in ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY", "CLAUDECODE"] {
             assert!(spec.removed_env.contains(&key), "{} is removed", key);
+        }
+    }
+
+    #[test]
+    fn a_plan_points_the_cli_at_its_folder() {
+        let plan = crate::core::AgentPlan { id: "0123456789abcdef0123456789abcdef".into(), label: "Work".into(), home: "/homes/work".into() };
+        for (kind, name) in [(AgentKind::Claude, "CLAUDE_CONFIG_DIR"), (AgentKind::Codex, "CODEX_HOME")] {
+            let spec = launch_spec(kind, PathBuf::from("/bin/x"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Ask, TEXT.into())
+                .unwrap()
+                .with_plan(kind, Some(&plan));
+            assert_eq!(spec.extra_env, vec![(name.to_string(), EnvValue("/homes/work".into()))]);
+            assert!(!spec.args.iter().any(|a| a.contains("/homes/work")), "the folder stays off the command line");
+            let default = launch_spec(kind, PathBuf::from("/bin/x"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Ask, TEXT.into())
+                .unwrap()
+                .with_plan(kind, None);
+            assert!(default.extra_env.is_empty(), "the Default plan sets nothing");
         }
     }
 

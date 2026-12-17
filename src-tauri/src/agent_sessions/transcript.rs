@@ -39,6 +39,11 @@ static RECORD_CHANGES: Mutex<()> = Mutex::new(());
 pub struct SessionRecord {
     pub id: String,
     pub agent: AgentKind,
+    /// The plan of `agent` the session runs on, by id. `None` is the
+    /// Default plan, as in records saved before plans existed. Resume uses
+    /// the same plan, because the CLI keeps the session in the plan's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
     /// The project's local key or name, as the GUI passed it.
     pub project: String,
     /// The folder the CLI ran in.
@@ -347,6 +352,7 @@ impl SessionRecord {
         Self {
             id: id.to_string(),
             agent,
+            plan: None,
             project: project.to_string(),
             folder: folder.to_string(),
             title: None,
@@ -576,6 +582,7 @@ mod tests {
         SessionRecord {
             id: ID.into(),
             agent: AgentKind::Claude,
+            plan: None,
             project: "proj".into(),
             folder: "/work/proj".into(),
             title: None,
@@ -603,6 +610,18 @@ mod tests {
             work_state: None,
             complete_override: None,
         }
+    }
+
+    #[test]
+    fn a_record_without_a_plan_runs_on_the_default_plan() {
+        let mut saved = serde_json::to_value(record()).unwrap();
+        assert!(saved.get("plan").is_none(), "the Default plan is not written");
+        saved.as_object_mut().unwrap().remove("plan");
+        let loaded: SessionRecord = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(loaded.plan, None);
+        saved["plan"] = serde_json::json!("0123456789abcdef0123456789abcdef");
+        let loaded: SessionRecord = serde_json::from_value(saved).unwrap();
+        assert_eq!(loaded.plan.as_deref(), Some("0123456789abcdef0123456789abcdef"));
     }
 
     #[test]

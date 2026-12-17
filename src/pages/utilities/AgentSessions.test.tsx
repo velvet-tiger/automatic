@@ -282,6 +282,7 @@ describe("AgentSessions", () => {
     expect(callsTo("agent_session_start")[0][1]).toEqual({
       project: "key-app",
       agent: "claude",
+      plan: null,
       model: "opus",
       effort: "xhigh",
       permissionMode: "ask",
@@ -344,6 +345,7 @@ describe("AgentSessions", () => {
     expect(callsTo("agent_session_start")[0][1]).toEqual({
       project: "key-app",
       agent: "claude",
+      plan: null,
       model: null,
       effort: null,
       permissionMode: "ask",
@@ -869,6 +871,7 @@ describe("AgentSessions", () => {
     expect(callsTo("agent_session_switch_agent")[0][1]).toEqual({
       sessionId: SESSION_ID,
       agent: "codex",
+      plan: null,
       model: "gpt-b",
       effort: "medium",
     });
@@ -904,6 +907,7 @@ describe("AgentSessions", () => {
     expect(callsTo("agent_session_switch_agent")[0][1]).toEqual({
       sessionId: SESSION_ID,
       agent: "codex",
+      plan: null,
       model: "gpt-a",
       effort: "ultra",
     });

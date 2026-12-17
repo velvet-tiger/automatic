@@ -5,6 +5,13 @@
 //! the user set in Settings > Coding agents, or the one on the login
 //! shell's `PATH`. The `parse_*`, `*_state` and `actions` functions are
 //! pure.
+//!
+//! An agent can have more than one plan (account). The Default plan is the
+//! CLI's own folder. Each extra plan is a folder Automatic made under
+//! [`agent_homes_root`], which the CLI is pointed at with [`plan_env`]:
+//! Claude Code keeps its sign-in and sessions in `CLAUDE_CONFIG_DIR`, Codex
+//! in `CODEX_HOME`. Only [`add_plan`], [`rename_plan`] and [`remove_plan`]
+//! change the list.
 
 use std::path::{Path, PathBuf};
 
@@ -14,7 +21,7 @@ use serde_json::Value;
 use super::account::{self, AgentAccount};
 use super::launch::{self, REMOVED_ENV};
 use super::AgentKind;
-use crate::core::{AgentCli, Settings};
+use crate::core::{AgentCli, AgentPlan, Settings};
 
 /// How ready an agent CLI is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -98,6 +105,10 @@ pub struct AgentSetup {
     /// The account Claude Code is signed in to. Always `None` for Codex,
     /// whose account is read on request (see [`account::read_codex_account`]).
     pub account: Option<AgentAccount>,
+    /// The plan checked, by id. `None` for the Default plan.
+    pub plan: Option<String>,
+    /// The plan's label. `None` for the Default plan.
+    pub plan_label: Option<String>,
 }
 
 /// Which CLI a session of an agent runs.
@@ -213,39 +224,76 @@ pub fn choose_program(kind: AgentKind, cli: &AgentCli, lookup: impl FnOnce(&str)
     }
 }
 
-/// Find, version-check and sign-in-check `kind`'s CLI, with its settings
-/// `cli`. Blocks.
-pub fn check_agent(kind: AgentKind, cli: &AgentCli) -> AgentSetup {
-    let choice = choose_program(kind, cli, crate::core::tools::find_binary_on_path_or_reprobe);
-    let (program, from_override) = match choice {
+/// What [`check_install`] found: the CLI, new enough to run, or why not.
+enum InstallCheck {
+    Installed { program: PathBuf, from_override: bool, version: String },
+    Failed { found: Option<(PathBuf, bool)>, state: SetupState, version: Option<String>, message: Option<String> },
+}
+
+/// Find and version-check `kind`'s CLI, with its settings `cli`. Blocks.
+fn check_install(kind: AgentKind, cli: &AgentCli) -> InstallCheck {
+    let failed = |found: Option<(PathBuf, bool)>, state, version, message| InstallCheck::Failed { found, state, version, message };
+    let (program, from_override) = match choose_program(kind, cli, crate::core::tools::find_binary_on_path_or_reprobe) {
         ProgramChoice::Found { program, from_override } => (program, from_override),
-        ProgramChoice::NotFound => return setup(kind, cli, None, SetupState::NotInstalled, None),
-        ProgramChoice::Invalid(message) => {
-            let mut checked = setup(kind, cli, None, SetupState::LocationInvalid, None);
-            checked.message = Some(message);
-            return checked;
-        }
+        ProgramChoice::NotFound => return failed(None, SetupState::NotInstalled, None, None),
+        ProgramChoice::Invalid(message) => return failed(None, SetupState::LocationInvalid, None, Some(message)),
     };
-    let found = Some((program.as_path(), from_override));
-    let version = match launch::read_version(&program) {
+    let found = Some((program.clone(), from_override));
+    let output = match launch::read_version(&program) {
         Ok(output) => output,
-        Err(message) => return unknown(kind, cli, found, None, message),
+        Err(message) => return failed(found, SetupState::Unknown, None, Some(message)),
     };
-    let version = match launch::check_version(kind, &version) {
-        Ok((major, minor, patch)) => format!("{}.{}.{}", major, minor, patch),
-        Err(message) => match launch::parse_version(&version) {
-            Some(_) => return setup(kind, cli, found, SetupState::TooOld, Some(version.trim().to_string())),
-            None => return unknown(kind, cli, found, None, message),
+    match launch::check_version(kind, &output) {
+        Ok((major, minor, patch)) => InstallCheck::Installed { program, from_override, version: format!("{}.{}.{}", major, minor, patch) },
+        Err(message) => match launch::parse_version(&output) {
+            Some(_) => failed(found, SetupState::TooOld, Some(output.trim().to_string()), None),
+            None => failed(found, SetupState::Unknown, None, Some(message)),
         },
-    };
-    match read_sign_in(kind, &program) {
-        Ok((state, account)) => {
-            let mut checked = setup(kind, cli, found, state, Some(version));
-            checked.account = account;
+    }
+}
+
+/// The setup of `plan` (`None`: the Default plan) given what
+/// [`check_install`] found. Runs the sign-in check when the CLI is
+/// installed. Blocks.
+fn plan_setup(kind: AgentKind, cli: &AgentCli, plan: Option<&AgentPlan>, install: &InstallCheck) -> AgentSetup {
+    match install {
+        InstallCheck::Failed { found, state, version, message } => {
+            let found = found.as_ref().map(|(program, from_override)| (program.as_path(), *from_override));
+            let mut checked = setup(kind, cli, found, *state, version.clone(), plan);
+            if message.is_some() {
+                checked.message = message.clone();
+            }
             checked
         }
-        Err(message) => unknown(kind, cli, found, Some(version), message),
+        InstallCheck::Installed { program, from_override, version } => {
+            let found = Some((program.as_path(), *from_override));
+            match read_sign_in(kind, program, plan) {
+                Ok((state, account)) => {
+                    let mut checked = setup(kind, cli, found, state, Some(version.clone()), plan);
+                    checked.account = account;
+                    checked
+                }
+                Err(message) => unknown(kind, cli, found, Some(version.clone()), message, plan),
+            }
+        }
     }
+}
+
+/// Find, version-check and sign-in-check `kind`'s CLI for `plan` (`None`:
+/// the Default plan), with its settings `cli`. Blocks.
+pub fn check_agent(kind: AgentKind, cli: &AgentCli, plan: Option<&AgentPlan>) -> AgentSetup {
+    plan_setup(kind, cli, plan, &check_install(kind, cli))
+}
+
+/// [`check_agent`] for the Default plan and then each of `cli`'s plans, in
+/// the order they were added. The CLI is found and version-checked once.
+/// Blocks.
+pub fn check_agent_plans(kind: AgentKind, cli: &AgentCli) -> Vec<AgentSetup> {
+    let install = check_install(kind, cli);
+    std::iter::once(None)
+        .chain(cli.plans.iter().map(Some))
+        .map(|plan| plan_setup(kind, cli, plan, &install))
+        .collect()
 }
 
 /// Save where `kind`'s CLI is. An empty or blank `path` clears the
@@ -285,29 +333,248 @@ fn cli_settings_mut(settings: &mut Settings, kind: AgentKind) -> &mut AgentCli {
     }
 }
 
-/// The CLI a session of `kind` runs, refused unless a session can start.
-/// Reads the agent's settings, and fails when they cannot be read rather
-/// than guess. Blocks.
-pub fn ready_program(kind: AgentKind) -> Result<PathBuf, String> {
+/// `id`'s plan among `cli`'s plans. `None` for the Default plan. Refuses an
+/// id that is not there, such as a plan the user removed.
+pub fn find_plan<'a>(kind: AgentKind, cli: &'a AgentCli, id: Option<&str>) -> Result<Option<&'a AgentPlan>, String> {
+    let Some(id) = id else { return Ok(None) };
+    cli.plans.iter().find(|p| p.id == id).map(Some).ok_or_else(|| {
+        format!(
+            "The plan {} was removed from {}. Start a new session with another plan, or add the plan again in Settings > Coding agents.",
+            id,
+            kind.label()
+        )
+    })
+}
+
+/// The CLI a session of `kind` on `plan` (`None`: the Default plan) runs,
+/// and the plan, refused unless a session can start. Reads the agent's
+/// settings, and fails when they cannot be read rather than guess. Refuses
+/// a plan that was removed. Blocks.
+pub fn ready_program(kind: AgentKind, plan: Option<&str>) -> Result<(PathBuf, Option<AgentPlan>), String> {
     let settings = crate::core::read_settings()?;
-    let checked = check_agent(kind, cli_settings(&settings, kind));
+    let cli = cli_settings(&settings, kind);
+    let plan = find_plan(kind, cli, plan)?.cloned();
+    let checked = check_agent(kind, cli, plan.as_ref());
     if !checked.state.can_start() {
-        let message = checked.message.unwrap_or_else(|| format!("{} is not ready", kind.label()));
+        let message = checked.message.unwrap_or_else(|| format!("{} is not ready", plan_name(kind, plan.as_ref())));
         return Err(match checked.fix {
             Some(fix) => format!("{} Run: {}", message, fix),
             None => message,
         });
     }
-    checked
+    let program = checked
         .program
         .map(PathBuf::from)
-        .ok_or_else(|| format!("{} was checked, but its path was not kept", kind.label()))
+        .ok_or_else(|| format!("{} was checked, but its path was not kept", kind.label()))?;
+    Ok((program, plan))
+}
+
+/// The name of `kind` on `plan` for messages: "Claude Code" for the
+/// Default plan, "Claude Code · Work" for a plan labelled Work.
+pub fn plan_name(kind: AgentKind, plan: Option<&AgentPlan>) -> String {
+    match plan {
+        None => kind.label().to_string(),
+        Some(plan) => format!("{} · {}", kind.label(), plan.label),
+    }
+}
+
+/// The variables that point `kind`'s CLI at `plan`'s folder:
+/// `CLAUDE_CONFIG_DIR` for Claude Code, `CODEX_HOME` for Codex. None for
+/// the Default plan, which keeps whatever the login shell set.
+pub fn plan_env(kind: AgentKind, plan: Option<&AgentPlan>) -> Vec<(String, String)> {
+    match plan {
+        None => Vec::new(),
+        Some(plan) => vec![(plan_env_name(kind).to_string(), plan.home.clone())],
+    }
+}
+
+/// The variable that names a plan's folder for `kind`'s CLI.
+pub fn plan_env_name(kind: AgentKind) -> &'static str {
+    match kind {
+        AgentKind::Claude => "CLAUDE_CONFIG_DIR",
+        AgentKind::Codex => "CODEX_HOME",
+    }
+}
+
+/// The folder every plan folder is in: `<automatic dir>/agent-homes`. A
+/// plan's folder is `<root>/<agent>/<id>`.
+pub fn agent_homes_root() -> Result<PathBuf, String> {
+    Ok(crate::core::get_automatic_dir()?.join("agent-homes"))
+}
+
+/// The longest plan label, in characters.
+pub const MAX_PLAN_LABEL: usize = 40;
+
+/// `label`, trimmed, when it can name a new plan of `kind` among `cli`'s
+/// plans, or why not. It must be 1 to [`MAX_PLAN_LABEL`] characters on one
+/// line, not "Default", and not the label of another plan, ignoring case.
+/// `renaming` is the id of the plan being renamed, whose own label is
+/// allowed.
+pub fn checked_plan_label(kind: AgentKind, cli: &AgentCli, label: &str, renaming: Option<&str>) -> Result<String, String> {
+    let label = label.trim();
+    if label.is_empty() {
+        return Err("Give the plan a name.".into());
+    }
+    let length = label.chars().count();
+    if length > MAX_PLAN_LABEL {
+        return Err(format!("A plan name can be at most {} characters. This one has {}.", MAX_PLAN_LABEL, length));
+    }
+    if label.chars().any(char::is_control) {
+        return Err("A plan name must be one line of text.".into());
+    }
+    if label.eq_ignore_ascii_case("default") {
+        return Err("\"Default\" is the name of the plan the CLI uses on its own. Choose another name.".into());
+    }
+    let folded = label.to_lowercase();
+    if cli.plans.iter().any(|p| Some(p.id.as_str()) != renaming && p.label.to_lowercase() == folded) {
+        return Err(format!("{} already has a plan called \"{}\". Choose another name.", kind.label(), label));
+    }
+    Ok(label.to_string())
+}
+
+/// Add a plan called `label` to `kind`: make its folder under
+/// [`agent_homes_root`], readable only by the user, and save it. Returns
+/// the plan. The folder is removed again when the save fails. The new plan
+/// is signed out until the user signs in with its Sign in action.
+pub fn add_plan(kind: AgentKind, label: &str) -> Result<AgentPlan, String> {
+    let root = agent_homes_root()?;
+    add_plan_in(&root, kind, label, &uuid::Uuid::new_v4().simple().to_string())
+}
+
+/// [`add_plan`] with the folder root and the new id given.
+fn add_plan_in(root: &Path, kind: AgentKind, label: &str, id: &str) -> Result<AgentPlan, String> {
+    // Checked before the folder is made, so a refused name leaves nothing.
+    checked_plan_label(kind, cli_settings(&crate::core::read_settings()?, kind), label, None)?;
+    let home = root.join(kind.id()).join(id);
+    let text = home.to_string_lossy().into_owned();
+    if let Some(bad) = text.chars().find(|c| !is_safe_path_char(*c)) {
+        return Err(format!(
+            "The plan folder '{}' holds '{}', so Automatic could not sign it in from a terminal tab.",
+            text,
+            bad.escape_default()
+        ));
+    }
+    make_private_folder(&home)?;
+    let added = std::cell::RefCell::new(None);
+    let saved = crate::core::try_update_settings(crate::core::SettingsRead::Strict, |mut settings| {
+        let cli = cli_settings_mut(&mut settings, kind);
+        let label = checked_plan_label(kind, cli, label, None)?;
+        let plan = AgentPlan { id: id.to_string(), label, home: text.clone() };
+        cli.plans.push(plan.clone());
+        *added.borrow_mut() = Some(plan);
+        Ok(settings)
+    });
+    match (saved, added.into_inner()) {
+        (Ok(()), Some(plan)) => Ok(plan),
+        (Ok(()), None) => Err("The plan was not saved.".into()),
+        (Err(e), _) => {
+            if let Err(cleanup) = std::fs::remove_dir(&home) {
+                eprintln!("[automatic] could not remove the unused plan folder {}: {}", home.display(), cleanup);
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Make `folder`, which must not exist, and any missing parents. On Unix
+/// they are made readable only by the user, since the folder holds a sign-in.
+fn make_private_folder(folder: &Path) -> Result<(), String> {
+    let parent = folder.parent().ok_or_else(|| format!("{} has no parent folder", folder.display()))?;
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .recursive(true)
+        .create(parent)
+        .map_err(|e| format!("Could not create {}: {}", parent.display(), e))?;
+    builder
+        .recursive(false)
+        .create(folder)
+        .map_err(|e| format!("Could not create {}: {}", folder.display(), e))
+}
+
+/// Rename `kind`'s plan `id` to `label`, checked as for a new plan.
+pub fn rename_plan(kind: AgentKind, id: &str, label: &str) -> Result<(), String> {
+    crate::core::try_update_settings(crate::core::SettingsRead::Strict, |mut settings| {
+        let cli = cli_settings_mut(&mut settings, kind);
+        let label = checked_plan_label(kind, cli, label, Some(id))?;
+        let plan = cli
+            .plans
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| format!("{} has no plan {}. It may have been removed.", kind.label(), id))?;
+        plan.label = label;
+        Ok(settings)
+    })
+}
+
+/// Remove `kind`'s plan `id`. Refused while `in_use` says a running session
+/// uses it. With `delete_folder`, its folder goes too, with the sign-in and
+/// the sessions the CLI kept there; see [`delete_plan_folder`]. The plan is
+/// removed from the settings first, so no session starts on it meanwhile.
+pub fn remove_plan(kind: AgentKind, id: &str, delete_folder: bool, in_use: impl Fn(&str) -> bool) -> Result<(), String> {
+    if in_use(id) {
+        return Err("A running session uses this plan. Stop the session, then remove the plan.".into());
+    }
+    let removed: std::cell::RefCell<Option<AgentPlan>> = std::cell::RefCell::new(None);
+    crate::core::try_update_settings(crate::core::SettingsRead::Strict, |mut settings| {
+        let cli = cli_settings_mut(&mut settings, kind);
+        let at = cli
+            .plans
+            .iter()
+            .position(|p| p.id == id)
+            .ok_or_else(|| format!("{} has no plan {}. It may have been removed already.", kind.label(), id))?;
+        *removed.borrow_mut() = Some(cli.plans.remove(at));
+        Ok(settings)
+    })?;
+    match removed.into_inner() {
+        Some(plan) if delete_folder => delete_plan_folder(&agent_homes_root()?, kind, &plan),
+        _ => Ok(()),
+    }
+}
+
+/// Delete `plan`'s folder, only when it is `<root>/<agent>/<id>` itself:
+/// the folder must not be a symlink, and its real path must be that path
+/// under the real `root`. A settings file edited by hand therefore cannot
+/// make this delete anything else. A folder that is already gone is fine.
+pub fn delete_plan_folder(root: &Path, kind: AgentKind, plan: &AgentPlan) -> Result<(), String> {
+    let home = Path::new(&plan.home);
+    let refuse = |why: &str| Err(format!("The plan was removed, but its folder {} was kept: {}", home.display(), why));
+    if !crate::core::is_plan_id(&plan.id) {
+        return refuse("its id is not one Automatic makes.");
+    }
+    let meta = match std::fs::symlink_metadata(home) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return refuse(&e.to_string()),
+    };
+    if meta.file_type().is_symlink() {
+        return refuse("it is a link.");
+    }
+    if !meta.is_dir() {
+        return refuse("it is not a folder.");
+    }
+    let real_root = match root.canonicalize() {
+        Ok(path) => path,
+        Err(e) => return refuse(&format!("could not resolve {}: {}", root.display(), e)),
+    };
+    let real_home = match home.canonicalize() {
+        Ok(path) => path,
+        Err(e) => return refuse(&e.to_string()),
+    };
+    if real_home != real_root.join(kind.id()).join(&plan.id) {
+        return refuse("it is not inside Automatic's plan folders.");
+    }
+    std::fs::remove_dir_all(&real_home).map_err(|e| format!("The plan was removed, but its folder {} could not be deleted: {}", home.display(), e))
 }
 
 /// The setup for `state`. `found` is the CLI checked and whether it is the
 /// location the user set; `None` when there is none.
-fn setup(kind: AgentKind, cli: &AgentCli, found: Option<(&Path, bool)>, state: SetupState, version: Option<String>) -> AgentSetup {
-    let (actions, actions_problem) = match actions(kind, state, found.map(|(program, _)| program)) {
+fn setup(kind: AgentKind, cli: &AgentCli, found: Option<(&Path, bool)>, state: SetupState, version: Option<String>, plan: Option<&AgentPlan>) -> AgentSetup {
+    let (actions, actions_problem) = match actions(kind, state, found.map(|(program, _)| program), plan) {
         Ok(actions) => (actions, None),
         Err(problem) => (Vec::new(), Some(problem)),
     };
@@ -317,7 +584,7 @@ fn setup(kind: AgentKind, cli: &AgentCli, found: Option<(&Path, bool)>, state: S
         label: kind.label(),
         state,
         version,
-        message: advice(kind, state),
+        message: advice(kind, state, plan),
         fix,
         program: found.map(|(program, _)| program.to_string_lossy().into_owned()),
         from_override: found.is_some_and(|(_, from_override)| from_override),
@@ -326,29 +593,33 @@ fn setup(kind: AgentKind, cli: &AgentCli, found: Option<(&Path, bool)>, state: S
         actions,
         actions_problem,
         account: None,
+        plan: plan.map(|p| p.id.clone()),
+        plan_label: plan.map(|p| p.label.clone()),
     }
 }
 
-fn unknown(kind: AgentKind, cli: &AgentCli, found: Option<(&Path, bool)>, version: Option<String>, message: String) -> AgentSetup {
-    let mut checked = setup(kind, cli, found, SetupState::Unknown, version);
+fn unknown(kind: AgentKind, cli: &AgentCli, found: Option<(&Path, bool)>, version: Option<String>, message: String, plan: Option<&AgentPlan>) -> AgentSetup {
+    let mut checked = setup(kind, cli, found, SetupState::Unknown, version, plan);
     checked.message = Some(message);
     checked
 }
 
 /// The sentence that says what is wrong in `state`. `None` when ready.
 /// [`check_agent`] replaces it for [`SetupState::LocationInvalid`] and
-/// [`SetupState::Unknown`], whose cause it knows.
-pub fn advice(kind: AgentKind, state: SetupState) -> Option<String> {
+/// [`SetupState::Unknown`], whose cause it knows. A sign-in message names
+/// `plan` when it is not the Default plan.
+pub fn advice(kind: AgentKind, state: SetupState, plan: Option<&AgentPlan>) -> Option<String> {
     let (min_major, min_minor, min_patch) = kind.minimum_version();
     let label = kind.label();
+    let signed_in = plan_name(kind, plan);
     match state {
         SetupState::Ready => None,
         SetupState::NotInstalled => Some(format!("{} is not installed.", label)),
         SetupState::TooOld => Some(format!("{} is older than {}.{}.{}.", label, min_major, min_minor, min_patch)),
-        SetupState::SignedOut => Some(format!("{} is not signed in.", label)),
+        SetupState::SignedOut => Some(format!("{} is not signed in.", signed_in)),
         SetupState::ApiKey => Some(match kind {
-            AgentKind::Claude => "Claude Code is signed in with an API key, so sessions bill your API account, not your Claude plan.".into(),
-            AgentKind::Codex => "Codex is signed in with an API key, so sessions bill your API account, not your ChatGPT plan.".into(),
+            AgentKind::Claude => format!("{} is signed in with an API key, so sessions bill your API account, not your Claude plan.", signed_in),
+            AgentKind::Codex => format!("{} is signed in with an API key, so sessions bill your API account, not your ChatGPT plan.", signed_in),
         }),
         SetupState::LocationInvalid => Some(format!("The {} location you set cannot be used.", label)),
         SetupState::Unknown => Some(format!("{} did not answer as expected.", label)),
@@ -381,11 +652,17 @@ fn action_args(kind: AgentKind, id: ActionId) -> &'static str {
 /// outside [`is_safe_path_char`], so the quoted path means the same in
 /// bash, zsh and fish, or when the command is not one the terminal accepts.
 ///
+/// For a `plan` other than the Default, Sign in and Sign out start with the
+/// plan's variable, as `CLAUDE_CONFIG_DIR='<folder>' '<program>' auth login`,
+/// so they act on that plan's folder. Its folder must pass
+/// [`is_safe_path_char`] too. Update runs as for the Default plan: it
+/// changes the one program every plan shares.
+///
 /// TODO(agent-sessions): on Windows the terminal runs PowerShell, where a
 /// quoted path needs `& '<path>' args` to run. Agent sessions exclude
 /// Windows for now (see `launch::terminate_group`), so the actions are
 /// built for POSIX shells only.
-pub fn actions(kind: AgentKind, state: SetupState, program: Option<&Path>) -> Result<Vec<AgentAction>, String> {
+pub fn actions(kind: AgentKind, state: SetupState, program: Option<&Path>, plan: Option<&AgentPlan>) -> Result<Vec<AgentAction>, String> {
     let wanted: &[(ActionId, &'static str)] = match state {
         SetupState::Ready => &[(ActionId::Update, "Update"), (ActionId::SignIn, "Switch account"), (ActionId::SignOut, "Sign out")],
         SetupState::ApiKey => &[(ActionId::SignIn, "Sign in with your plan")],
@@ -409,7 +686,20 @@ pub fn actions(kind: AgentKind, state: SetupState, program: Option<&Path>) -> Re
                             kind.binary()
                         ));
                     }
-                    format!("{} {}", shell_quote(&text), action_args(kind, id))
+                    let run = format!("{} {}", shell_quote(&text), action_args(kind, id));
+                    match plan.filter(|_| matches!(id, ActionId::SignIn | ActionId::SignOut)) {
+                        Some(plan) => {
+                            if let Some(bad) = plan.home.chars().find(|c| !is_safe_path_char(*c)) {
+                                return Err(format!(
+                                    "The folder of the plan {} holds '{}', so Automatic cannot sign it in safely from a terminal tab.",
+                                    plan.label,
+                                    bad.escape_default()
+                                ));
+                            }
+                            format!("{}={} {}", plan_env_name(kind), shell_quote(&plan.home), run)
+                        }
+                        None => run,
+                    }
                 }
                 (_, None) => return Err(format!("No {} program was found to run.", kind.label())),
             };
@@ -436,9 +726,9 @@ pub fn shell_quote(text: &str) -> String {
 }
 
 /// Run the CLI's sign-in status command with the same environment a
-/// session gets, so the answer matches what the session will use. Blocks,
-/// for at most [`launch::CLI_CHECK_LIMIT`].
-fn read_sign_in(kind: AgentKind, program: &Path) -> Result<(SetupState, Option<AgentAccount>), String> {
+/// session gets, so the answer matches what the session will use, `plan`'s
+/// folder included. Blocks, for at most [`launch::CLI_CHECK_LIMIT`].
+fn read_sign_in(kind: AgentKind, program: &Path, plan: Option<&AgentPlan>) -> Result<(SetupState, Option<AgentAccount>), String> {
     let args: &[&str] = match kind {
         AgentKind::Claude => &["auth", "status", "--json"],
         AgentKind::Codex => &["login", "status"],
@@ -447,6 +737,9 @@ fn read_sign_in(kind: AgentKind, program: &Path) -> Result<(SetupState, Option<A
     command.args(args);
     for name in REMOVED_ENV {
         command.env_remove(name);
+    }
+    for (name, value) in plan_env(kind, plan) {
+        command.env(name, value);
     }
     let what = format!("the {} sign-in check", kind.label());
     let output = launch::output_within(command, launch::CLI_CHECK_LIMIT, &what)
@@ -458,17 +751,17 @@ fn read_sign_in(kind: AgentKind, program: &Path) -> Result<(SetupState, Option<A
     }
 }
 
-/// The account `kind`'s CLI at `program` is signed in to, or `None` when
-/// it is signed out. Claude Code answers through its sign-in status;
-/// Codex through its app-server, which takes about a second. Each is
-/// time-limited to [`launch::CLI_CHECK_LIMIT`].
-pub async fn read_account(kind: AgentKind, program: PathBuf) -> Result<Option<AgentAccount>, String> {
+/// The account `kind`'s CLI at `program` is signed in to on `plan`, or
+/// `None` when it is signed out. Claude Code answers through its sign-in
+/// status; Codex through its app-server, which takes about a second. Each
+/// is time-limited to [`launch::CLI_CHECK_LIMIT`].
+pub async fn read_account(kind: AgentKind, program: PathBuf, plan: Option<AgentPlan>) -> Result<Option<AgentAccount>, String> {
     match kind {
-        AgentKind::Claude => tokio::task::spawn_blocking(move || read_sign_in(kind, &program))
+        AgentKind::Claude => tokio::task::spawn_blocking(move || read_sign_in(kind, &program, plan.as_ref()))
             .await
             .map_err(|e| format!("Could not check the Claude Code account: {}", e))?
             .map(|(_, account)| account),
-        AgentKind::Codex => account::read_codex_account(program).await,
+        AgentKind::Codex => account::read_codex_account(program, plan_env(kind, plan.as_ref())).await,
     }
 }
 
@@ -533,11 +826,11 @@ mod tests {
         for kind in AgentKind::ALL {
             for state in [SetupState::NotInstalled, SetupState::TooOld, SetupState::SignedOut, SetupState::ApiKey] {
                 let found = (state != SetupState::NotInstalled).then_some((program, false));
-                let checked = setup(kind, &AgentCli::default(), found, state, None);
+                let checked = setup(kind, &AgentCli::default(), found, state, None, None);
                 assert!(checked.message.is_some() && checked.fix.is_some(), "{:?} {:?}", kind, state);
                 assert_eq!(checked.fix.as_deref(), checked.actions.first().map(|a| a.command.as_str()));
             }
-            let ready = setup(kind, &AgentCli::default(), Some((program, false)), SetupState::Ready, None);
+            let ready = setup(kind, &AgentCli::default(), Some((program, false)), SetupState::Ready, None, None);
             assert_eq!((ready.message, ready.fix), (None, None));
         }
     }
@@ -545,7 +838,7 @@ mod tests {
     #[test]
     fn each_state_offers_its_actions() {
         let program = Some(Path::new("/opt/bin/claude"));
-        let ids = |state| actions(AgentKind::Claude, state, program).unwrap().iter().map(|a| (a.id, a.label)).collect::<Vec<_>>();
+        let ids = |state| actions(AgentKind::Claude, state, program, None).unwrap().iter().map(|a| (a.id, a.label)).collect::<Vec<_>>();
         assert_eq!(
             ids(SetupState::Ready),
             vec![(ActionId::Update, "Update"), (ActionId::SignIn, "Switch account"), (ActionId::SignOut, "Sign out")]
@@ -555,16 +848,16 @@ mod tests {
         assert_eq!(ids(SetupState::TooOld), vec![(ActionId::Update, "Update")]);
         assert!(ids(SetupState::LocationInvalid).is_empty());
         assert!(ids(SetupState::Unknown).is_empty());
-        let install = actions(AgentKind::Codex, SetupState::NotInstalled, None).unwrap();
+        let install = actions(AgentKind::Codex, SetupState::NotInstalled, None, None).unwrap();
         assert_eq!(install[0].command, "npm install -g @openai/codex");
     }
 
     #[test]
     fn action_commands_run_the_chosen_program() {
-        let claude = actions(AgentKind::Claude, SetupState::Ready, Some(Path::new("/opt/bin/claude"))).unwrap();
+        let claude = actions(AgentKind::Claude, SetupState::Ready, Some(Path::new("/opt/bin/claude")), None).unwrap();
         let commands: Vec<&str> = claude.iter().map(|a| a.command.as_str()).collect();
         assert_eq!(commands, ["'/opt/bin/claude' update", "'/opt/bin/claude' auth login", "'/opt/bin/claude' auth logout"]);
-        let codex = actions(AgentKind::Codex, SetupState::Ready, Some(Path::new("/opt/bin/codex"))).unwrap();
+        let codex = actions(AgentKind::Codex, SetupState::Ready, Some(Path::new("/opt/bin/codex")), None).unwrap();
         let commands: Vec<&str> = codex.iter().map(|a| a.command.as_str()).collect();
         assert_eq!(commands, ["'/opt/bin/codex' update", "'/opt/bin/codex' login", "'/opt/bin/codex' logout"]);
     }
@@ -573,9 +866,9 @@ mod tests {
     fn quotes_paths_with_spaces() {
         assert_eq!(shell_quote("/Applications/My Tools/claude"), "'/Applications/My Tools/claude'");
         assert_eq!(shell_quote("/Users/o'brien/bin/claude"), "'/Users/o'\\''brien/bin/claude'");
-        let checked = actions(AgentKind::Claude, SetupState::SignedOut, Some(Path::new("/Users/me/My Tools/claude"))).unwrap();
+        let checked = actions(AgentKind::Claude, SetupState::SignedOut, Some(Path::new("/Users/me/My Tools/claude")), None).unwrap();
         assert_eq!(checked[0].command, "'/Users/me/My Tools/claude' auth login");
-        let checked = actions(AgentKind::Claude, SetupState::SignedOut, Some(Path::new("/opt/a+b/x@1,y~/claude-2.1_x"))).unwrap();
+        let checked = actions(AgentKind::Claude, SetupState::SignedOut, Some(Path::new("/opt/a+b/x@1,y~/claude-2.1_x")), None).unwrap();
         assert_eq!(checked[0].command, "'/opt/a+b/x@1,y~/claude-2.1_x' auth login");
     }
 
@@ -583,16 +876,16 @@ mod tests {
     fn a_path_with_shell_characters_gives_no_actions() {
         for bad in ["\\", "'", "\"", "$", "`", ";", "&", "|", "<", ">", "(", ")", "*", "?", "[", "]", "{", "}", "!", "#", "\n", "\t"] {
             let path = format!("/Users/me/x{}y/claude", bad);
-            let err = actions(AgentKind::Claude, SetupState::Ready, Some(Path::new(&path))).unwrap_err();
+            let err = actions(AgentKind::Claude, SetupState::Ready, Some(Path::new(&path)), None).unwrap_err();
             assert!(err.contains("cannot run it safely"), "{:?}: {}", bad, err);
         }
         // The fish break-out from the review: `\'` then a command.
-        let err = actions(AgentKind::Codex, SetupState::SignedOut, Some(Path::new("/tmp/a\\';touch x;'/codex"))).unwrap_err();
+        let err = actions(AgentKind::Codex, SetupState::SignedOut, Some(Path::new("/tmp/a\\';touch x;'/codex")), None).unwrap_err();
         assert!(err.contains("cannot run it safely"), "{}", err);
-        let checked = setup(AgentKind::Claude, &AgentCli::default(), Some((Path::new("/x/$(id)/claude"), true)), SetupState::Ready, None);
+        let checked = setup(AgentKind::Claude, &AgentCli::default(), Some((Path::new("/x/$(id)/claude"), true)), SetupState::Ready, None, None);
         assert!(checked.actions.is_empty() && checked.actions_problem.is_some());
         // Install runs no path, so it is still offered.
-        assert_eq!(actions(AgentKind::Codex, SetupState::NotInstalled, None).unwrap().len(), 1);
+        assert_eq!(actions(AgentKind::Codex, SetupState::NotInstalled, None, None).unwrap().len(), 1);
     }
 
     #[cfg(unix)]
@@ -605,16 +898,16 @@ mod tests {
         std::fs::write(&script, "#!/bin/sh\necho \"ran $1 $2\"\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let command = actions(AgentKind::Claude, SetupState::SignedOut, Some(&script)).unwrap().remove(0).command;
+        let command = actions(AgentKind::Claude, SetupState::SignedOut, Some(&script), None).unwrap().remove(0).command;
         let output = std::process::Command::new("/bin/sh").args(["-c", &command]).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&output.stdout), "ran auth login\n");
     }
 
     #[test]
     fn a_path_the_terminal_refuses_gives_no_actions() {
-        let err = actions(AgentKind::Claude, SetupState::SignedOut, Some(Path::new("/Users/zoë/bin/claude"))).unwrap_err();
+        let err = actions(AgentKind::Claude, SetupState::SignedOut, Some(Path::new("/Users/zoë/bin/claude")), None).unwrap_err();
         assert!(err.contains("cannot run it safely"), "{}", err);
-        let checked = setup(AgentKind::Claude, &AgentCli::default(), Some((Path::new("/Users/zoë/bin/claude"), true)), SetupState::SignedOut, None);
+        let checked = setup(AgentKind::Claude, &AgentCli::default(), Some((Path::new("/Users/zoë/bin/claude"), true)), SetupState::SignedOut, None, None);
         assert!(checked.actions.is_empty() && checked.fix.is_none() && checked.actions_problem.is_some());
     }
 
@@ -634,7 +927,7 @@ mod tests {
         std::fs::write(&program, "#!/bin/sh\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let cli = AgentCli { path: Some(program.to_string_lossy().into_owned()), enabled: true };
+        let cli = AgentCli { path: Some(program.to_string_lossy().into_owned()), enabled: true, plans: Vec::new() };
         let chosen = choose_program(AgentKind::Claude, &cli, |_| panic!("PATH is not searched"));
         assert_eq!(chosen, ProgramChoice::Found { program, from_override: true });
     }
@@ -649,7 +942,7 @@ mod tests {
             (dir.path().to_string_lossy().into_owned(), "is not a file"),
         ];
         for (location, problem) in cases {
-            let cli = AgentCli { path: Some(location.clone()), enabled: true };
+            let cli = AgentCli { path: Some(location.clone()), enabled: true, plans: Vec::new() };
             match choose_program(AgentKind::Claude, &cli, |_| panic!("PATH is not searched")) {
                 ProgramChoice::Invalid(message) => {
                     assert!(message.contains(&location) && message.contains(problem), "{}", message)
@@ -673,8 +966,8 @@ mod tests {
 
     #[test]
     fn an_invalid_location_cannot_start_and_says_why() {
-        let cli = AgentCli { path: Some("/nowhere/claude".into()), enabled: true };
-        let checked = check_agent(AgentKind::Claude, &cli);
+        let cli = AgentCli { path: Some("/nowhere/claude".into()), enabled: true, plans: Vec::new() };
+        let checked = check_agent(AgentKind::Claude, &cli, None);
         assert_eq!(checked.state, SetupState::LocationInvalid);
         assert!(!checked.state.can_start());
         assert!(checked.message.unwrap().contains("/nowhere/claude"));
@@ -713,7 +1006,7 @@ mod tests {
 
         save_cli_location(AgentKind::Codex, Some(format!("  {}  ", location))).unwrap();
         let stored = crate::core::read_settings().unwrap();
-        assert_eq!(stored.agent_clis.codex, AgentCli { path: Some(location.clone()), enabled: false }, "the switch is kept");
+        assert_eq!(stored.agent_clis.codex, AgentCli { path: Some(location.clone()), enabled: false, plans: Vec::new() }, "the switch is kept");
         assert_eq!(stored.agent_clis.claude, AgentCli::default());
         assert_eq!(stored.sync_mode, "copy");
 
@@ -728,7 +1021,7 @@ mod tests {
 
         // Blank clears it.
         save_cli_location(AgentKind::Codex, Some("   ".into())).unwrap();
-        assert_eq!(crate::core::read_settings().unwrap().agent_clis.codex, AgentCli { path: None, enabled: false });
+        assert_eq!(crate::core::read_settings().unwrap().agent_clis.codex, AgentCli { path: None, enabled: false, plans: Vec::new() });
     }
 
     #[cfg(unix)]
@@ -741,12 +1034,12 @@ mod tests {
         save_cli_enabled(AgentKind::Claude, false).unwrap();
         assert_eq!(
             crate::core::read_settings().unwrap().agent_clis.claude,
-            AgentCli { path: Some(location.clone()), enabled: false }
+            AgentCli { path: Some(location.clone()), enabled: false, plans: Vec::new() }
         );
         // The location went wrong meanwhile: the switch still saves and keeps it.
         std::fs::remove_dir_all(dir.path()).unwrap();
         save_cli_enabled(AgentKind::Claude, true).unwrap();
-        assert_eq!(crate::core::read_settings().unwrap().agent_clis.claude, AgentCli { path: Some(location), enabled: true });
+        assert_eq!(crate::core::read_settings().unwrap().agent_clis.claude, AgentCli { path: Some(location), enabled: true, plans: Vec::new() });
     }
 
     #[cfg(unix)]
@@ -808,7 +1101,7 @@ mod tests {
             s
         })
         .unwrap();
-        let err = ready_program(AgentKind::Claude).unwrap_err();
+        let err = ready_program(AgentKind::Claude, None).unwrap_err();
         assert!(err.contains("/nowhere/claude") && err.contains("cannot be used"), "{}", err);
     }
 
@@ -828,14 +1121,194 @@ esac
 "#,
         );
         save_cli_location(AgentKind::Claude, Some(program.to_string_lossy().into_owned())).unwrap();
-        assert_eq!(ready_program(AgentKind::Claude).unwrap(), program);
+        assert_eq!(ready_program(AgentKind::Claude, None).unwrap(), (program.clone(), None));
 
         let settings = crate::core::read_settings().unwrap();
-        let checked = check_agent(AgentKind::Claude, cli_settings(&settings, AgentKind::Claude));
+        let checked = check_agent(AgentKind::Claude, cli_settings(&settings, AgentKind::Claude), None);
         assert_eq!(checked.state, SetupState::Ready);
         assert!(checked.from_override);
         assert_eq!(checked.version.as_deref(), Some("9.9.9"));
         let account = checked.account.expect("the account from auth status");
         assert_eq!((account.email.as_str(), account.plan.as_deref()), ("you@example.com", Some("Max (5x)")));
+    }
+    // ── Plans ────────────────────────────────────────────────────────────────
+
+    fn plan(id: &str, label: &str, home: &str) -> AgentPlan {
+        AgentPlan { id: id.into(), label: label.into(), home: home.into() }
+    }
+
+    const PLAN_ID: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn plan_labels_are_checked() {
+        let cli = AgentCli { plans: vec![plan(PLAN_ID, "Work", "/h")], ..AgentCli::default() };
+        let check = |label: &str, renaming: Option<&str>| checked_plan_label(AgentKind::Claude, &cli, label, renaming);
+        assert_eq!(check("  Personal  ", None), Ok("Personal".to_string()));
+        assert!(check("   ", None).unwrap_err().contains("Give the plan a name"));
+        assert!(check(&"x".repeat(41), None).unwrap_err().contains("at most 40"));
+        assert_eq!(check(&"é".repeat(40), None).map(|l| l.chars().count()), Ok(40), "characters, not bytes");
+        assert!(check("default", None).unwrap_err().contains("Default"));
+        assert!(check("DEFAULT", None).is_err());
+        assert!(check("work", None).unwrap_err().contains("already has a plan"));
+        assert!(check("a\nb", None).unwrap_err().contains("one line"));
+        assert_eq!(check("WORK", Some(PLAN_ID)), Ok("WORK".to_string()), "a plan may keep its own name");
+    }
+
+    #[test]
+    fn the_plan_env_names_each_cli_folder() {
+        let work = plan(PLAN_ID, "Work", "/homes/work");
+        assert_eq!(plan_env(AgentKind::Claude, Some(&work)), vec![("CLAUDE_CONFIG_DIR".to_string(), "/homes/work".to_string())]);
+        assert_eq!(plan_env(AgentKind::Codex, Some(&work)), vec![("CODEX_HOME".to_string(), "/homes/work".to_string())]);
+        assert!(plan_env(AgentKind::Claude, None).is_empty(), "the Default plan sets nothing");
+    }
+
+    #[test]
+    fn plan_actions_sign_in_with_the_plan_folder() {
+        let work = plan(PLAN_ID, "Work", "/Users/me/.automatic/agent-homes/claude/x");
+        let claude = actions(AgentKind::Claude, SetupState::Ready, Some(Path::new("/opt/bin/claude")), Some(&work)).unwrap();
+        let commands: Vec<&str> = claude.iter().map(|a| a.command.as_str()).collect();
+        assert_eq!(
+            commands,
+            [
+                "'/opt/bin/claude' update",
+                "CLAUDE_CONFIG_DIR='/Users/me/.automatic/agent-homes/claude/x' '/opt/bin/claude' auth login",
+                "CLAUDE_CONFIG_DIR='/Users/me/.automatic/agent-homes/claude/x' '/opt/bin/claude' auth logout",
+            ]
+        );
+        let codex = actions(AgentKind::Codex, SetupState::SignedOut, Some(Path::new("/opt/bin/codex")), Some(&work)).unwrap();
+        assert_eq!(codex[0].command, "CODEX_HOME='/Users/me/.automatic/agent-homes/claude/x' '/opt/bin/codex' login");
+        let bad = plan(PLAN_ID, "Work", "/Users/x$(id)/h");
+        let err = actions(AgentKind::Claude, SetupState::SignedOut, Some(Path::new("/opt/bin/claude")), Some(&bad)).unwrap_err();
+        assert!(err.contains("plan Work") && err.contains("cannot sign it in safely"), "{}", err);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plan_action_reaches_the_cli_with_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = script(dir.path(), "claude", "echo \"$CLAUDE_CONFIG_DIR $1 $2\"\n");
+        let home = dir.path().join("my plan");
+        let work = plan(PLAN_ID, "Work", &home.to_string_lossy());
+        let command = actions(AgentKind::Claude, SetupState::SignedOut, Some(&program), Some(&work)).unwrap().remove(0).command;
+        let output = std::process::Command::new("/bin/sh").args(["-c", &command]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout), format!("{} auth login\n", home.display()));
+    }
+
+    #[test]
+    fn a_plan_setup_names_its_plan() {
+        let work = plan(PLAN_ID, "Work", "/h");
+        let checked = setup(AgentKind::Codex, &AgentCli::default(), Some((Path::new("/opt/codex"), false)), SetupState::SignedOut, None, Some(&work));
+        assert_eq!((checked.plan.as_deref(), checked.plan_label.as_deref()), (Some(PLAN_ID), Some("Work")));
+        assert_eq!(checked.message.as_deref(), Some("Codex · Work is not signed in."));
+        let default = setup(AgentKind::Codex, &AgentCli::default(), Some((Path::new("/opt/codex"), false)), SetupState::SignedOut, None, None);
+        assert_eq!((default.plan, default.plan_label), (None, None));
+        assert_eq!(default.message.as_deref(), Some("Codex is not signed in."));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plans_are_added_renamed_and_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = crate::core::temp_test_home();
+        let added = add_plan(AgentKind::Claude, " Work ").unwrap();
+        assert_eq!(added.label, "Work");
+        assert!(crate::core::is_plan_id(&added.id));
+        let root = agent_homes_root().unwrap();
+        assert_eq!(PathBuf::from(&added.home), root.join("claude").join(&added.id));
+        let mode = std::fs::metadata(&added.home).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700, "only the user can read the sign-in");
+
+        assert!(add_plan(AgentKind::Claude, "work").unwrap_err().contains("already has a plan"));
+        assert!(add_plan(AgentKind::Codex, "work").is_ok(), "labels are unique per agent only");
+        assert_eq!(std::fs::read_dir(root.join("claude")).unwrap().count(), 1, "a refused name makes no folder");
+
+        rename_plan(AgentKind::Claude, &added.id, "Team").unwrap();
+        assert!(rename_plan(AgentKind::Claude, "ffffffffffffffffffffffffffffffff", "X").is_err());
+        let settings = crate::core::read_settings().unwrap();
+        assert_eq!(settings.agent_clis.claude.plans[0].label, "Team");
+
+        // Kept folder: the plan goes, the sign-in stays on disk.
+        let kept = add_plan(AgentKind::Claude, "Spare").unwrap();
+        remove_plan(AgentKind::Claude, &kept.id, false, |_| false).unwrap();
+        assert!(Path::new(&kept.home).is_dir());
+
+        let err = remove_plan(AgentKind::Claude, &added.id, true, |id| id == added.id).unwrap_err();
+        assert!(err.contains("running session"), "{}", err);
+        assert_eq!(crate::core::read_settings().unwrap().agent_clis.claude.plans.len(), 1, "nothing removed while live");
+
+        remove_plan(AgentKind::Claude, &added.id, true, |_| false).unwrap();
+        assert!(!Path::new(&added.home).exists());
+        assert!(crate::core::read_settings().unwrap().agent_clis.claude.plans.is_empty());
+        assert!(remove_plan(AgentKind::Claude, &added.id, true, |_| false).is_err(), "already gone");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plan_folder_outside_the_root_is_never_deleted() {
+        let root = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let outside = elsewhere.path().join(PLAN_ID);
+        std::fs::create_dir(&outside).unwrap();
+        let err = delete_plan_folder(root.path(), AgentKind::Claude, &plan(PLAN_ID, "W", &outside.to_string_lossy())).unwrap_err();
+        assert!(err.contains("not inside"), "{}", err);
+        assert!(outside.is_dir());
+
+        // A link inside the root that points out is refused too.
+        std::fs::create_dir(root.path().join("claude")).unwrap();
+        let link = root.path().join("claude").join(PLAN_ID);
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let err = delete_plan_folder(root.path(), AgentKind::Claude, &plan(PLAN_ID, "W", &link.to_string_lossy())).unwrap_err();
+        assert!(err.contains("is a link"), "{}", err);
+        assert!(outside.is_dir());
+
+        // Another agent's folder, or a path that climbs out, is not this plan's.
+        std::fs::remove_file(&link).unwrap();
+        std::fs::create_dir(&link).unwrap();
+        let err = delete_plan_folder(root.path(), AgentKind::Codex, &plan(PLAN_ID, "W", &link.to_string_lossy())).unwrap_err();
+        assert!(err.contains("not inside"), "{}", err);
+        let climbing = root.path().join("claude").join("..").join("..").join(elsewhere.path().file_name().unwrap()).join(PLAN_ID);
+        assert!(delete_plan_folder(root.path(), AgentKind::Claude, &plan(PLAN_ID, "W", &climbing.to_string_lossy())).is_err());
+        assert!(outside.is_dir());
+        // A made-up id is refused before anything is read.
+        assert!(delete_plan_folder(root.path(), AgentKind::Claude, &plan("..", "W", &link.to_string_lossy())).is_err());
+
+        delete_plan_folder(root.path(), AgentKind::Claude, &plan(PLAN_ID, "W", &link.to_string_lossy())).unwrap();
+        assert!(!link.exists());
+        delete_plan_folder(root.path(), AgentKind::Claude, &plan(PLAN_ID, "W", &link.to_string_lossy())).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ready_program_runs_the_plan_and_refuses_a_removed_one() {
+        let _home = crate::core::temp_test_home();
+        let dir = tempfile::tempdir().unwrap();
+        // Signed in only when the plan's folder is set.
+        let program = script(
+            dir.path(),
+            "claude",
+            r#"case "$1" in
+  --version) echo "9.9.9 (Claude Code)" ;;
+  auth) if [ -n "$CLAUDE_CONFIG_DIR" ] && [ "$CLAUDE_CONFIG_DIR" != "$DEFAULT_DIR" ]; then
+          echo '{"loggedIn":true,"authMethod":"claude.ai","email":"work@example.com"}'
+        else
+          echo '{"loggedIn":false}'
+        fi ;;
+  *) exit 2 ;;
+esac
+"#,
+        );
+        save_cli_location(AgentKind::Claude, Some(program.to_string_lossy().into_owned())).unwrap();
+        let work = add_plan(AgentKind::Claude, "Work").unwrap();
+        assert_eq!(ready_program(AgentKind::Claude, Some(&work.id)).unwrap(), (program.clone(), Some(work.clone())));
+
+        let settings = crate::core::read_settings().unwrap();
+        let all = check_agent_plans(AgentKind::Claude, cli_settings(&settings, AgentKind::Claude));
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[1].plan.as_deref(), Some(work.id.as_str()));
+        assert_eq!(all[1].account.as_ref().map(|a| a.email.as_str()), Some("work@example.com"));
+
+        remove_plan(AgentKind::Claude, &work.id, true, |_| false).unwrap();
+        let err = ready_program(AgentKind::Claude, Some(&work.id)).unwrap_err();
+        assert!(err.contains(&format!("The plan {} was removed", work.id)), "{}", err);
     }
 }

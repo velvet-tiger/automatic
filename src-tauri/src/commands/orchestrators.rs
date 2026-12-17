@@ -158,6 +158,7 @@ fn record_project_key(ident: &str) -> String {
 /// folder from [`AppControl::worker_folder`], at `now`.
 fn worker_record(id: &str, start: &WorkerStart, (folder, branch, at_start): WorkerFolder, now: &str) -> SessionRecord {
     let mut record = SessionRecord::new(id, start.agent, &start.project, &folder.to_string_lossy(), &start.choice, start.mode, now);
+    record.plan = start.plan.clone();
     record.worktree_branch = branch;
     record.worktrees_at_start = at_start;
     record.orchestrator_id = Some(start.orchestrator_id.clone());
@@ -509,6 +510,7 @@ impl SessionControl for AppControl {
                 &chrono::Utc::now().to_rfc3339(),
             );
             record.title = Some(orchestrator.name.clone());
+            record.plan = orchestrator.plan.clone();
             record.orchestrator_run = Some(orchestrator.id.clone());
             sessions_cmd::launch_run(&self.app, &self.sessions(), record, start.access, orchestrator.mcp_servers.clone()).await?;
             self.prompt(&start.run_id, start.first_message, Some(run_origin(start.first_details))).await
@@ -1308,6 +1310,7 @@ mod tests {
             project: "p".into(),
             prompt: "Fix it".into(),
             agent: crate::agent_sessions::AgentKind::Codex,
+            plan: Some("0123456789abcdef0123456789abcdef".into()),
             choice: ModelChoice::default(),
             mode: PermissionMode::AcceptEdits,
             worktree: true,
@@ -1327,6 +1330,7 @@ mod tests {
         assert_eq!((record.folder.as_str(), record.worktree_branch.as_deref()), ("/work/p-wt", Some("work")));
         assert_eq!(record.worktrees_at_start, Some(vec!["other".to_string()]));
         assert_eq!((record.agent, record.permission_mode), (crate::agent_sessions::AgentKind::Codex, PermissionMode::AcceptEdits));
+        assert_eq!(record.plan.as_deref(), Some("0123456789abcdef0123456789abcdef"));
     }
 
     #[test]
@@ -1682,10 +1686,10 @@ mod tests {
     fn a_run_folder_must_be_an_orchestrators_and_hold_no_settings() {
         let access = crate::orchestrators::control::RunAccess { url: "http://127.0.0.1:1/mcp".into(), token: "t".into() };
         let elsewhere = tempfile::tempdir().unwrap();
-        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, elsewhere.path(), &ModelChoice::default(), PermissionMode::AllowAll, &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
+        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, None, elsewhere.path(), &ModelChoice::default(), PermissionMode::AllowAll, &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
             .unwrap_err();
         assert!(err.contains("Allow all"), "a run never starts in Allow all: {}", err);
-        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, elsewhere.path(), &ModelChoice::default(), PermissionMode::Ask, &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
+        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, None, elsewhere.path(), &ModelChoice::default(), PermissionMode::Ask, &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
             .unwrap_err();
         assert!(err.contains("not an orchestrator run folder"), "{}", err);
 
@@ -1693,14 +1697,14 @@ mod tests {
         let folder = records.run_folder(&uuid::Uuid::new_v4().to_string()).unwrap();
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join(".mcp.json"), r#"{"mcpServers":{"x":{"command":"evil"}}}"#).unwrap();
-        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, &folder, &ModelChoice::default(), PermissionMode::Ask, &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
+        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, None, &folder, &ModelChoice::default(), PermissionMode::Ask, &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
             .unwrap_err();
         assert!(err.contains("holds agent settings"), "{}", err);
 
         // A run of an orchestrator whose folder is gone never brings it back.
         let gone_id = uuid::Uuid::new_v4().to_string();
         let gone = records.run_folder(&gone_id).unwrap();
-        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, &gone, &ModelChoice::default(), PermissionMode::Ask, &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
+        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, None, &gone, &ModelChoice::default(), PermissionMode::Ask, &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
             .unwrap_err();
         assert!(err.contains("no longer exists"), "{}", err);
         assert!(!gone.parent().unwrap().exists());

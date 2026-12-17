@@ -26,6 +26,7 @@ import {
   type Answers,
   type PendingQuestion,
   type QuestionDraft,
+  agentChoices,
   canStartWith,
   choiceForModel,
   DEFAULT_MODE,
@@ -161,8 +162,8 @@ export default function SessionPanel({
   /** The user picked a model or effort. The view changes once the agent
    * confirms it. */
   onSetChoice: (choice: ModelChoice) => void;
-  /** The user picked another agent. The view changes once it has started. */
-  onSwitchAgent: (agent: AgentId) => void;
+  /** The user picked another agent or plan. The view changes once it has started. */
+  onSwitchAgent: (agent: AgentId, plan: string | null) => void;
   /** Settles once the resume has started or failed. */
   onResume: () => Promise<void>;
   /** Ask the agent to carry on with the turn Automatic stopped when it quit. */
@@ -211,20 +212,23 @@ export default function SessionPanel({
   }, [reportedModel, session.project, view.agent, session.agent]);
   // The last switch in this session's events, else the saved record's.
   const agent = view.agent ?? session.agent;
-  const models = useAgentModels(agent);
+  const plan = view.agent !== null ? (view.agentPlan ?? null) : (session.plan ?? null);
+  const models = useAgentModels(agent, plan);
   const startLayers = useSessionStartLayers();
   // A switch waits for the agent: no turn, and nothing waiting on the user.
   const canSwitchAgent = running && !view.turnActive && view.permissions.length === 0 && view.questions.length === 0;
   // The current agent, and the others that can start and are turned on in
   // Settings > Coding agents.
-  const agentOptions = agents
-    .filter((a) => a.agent === agent || (a.enabled && canStartWith(a)))
-    .map((a) => ({ agent: a.agent, label: providerLabel(a.agent) }));
+  const agentOptions = agentChoices(
+    agents,
+    (a) => (a.agent === agent && a.plan === plan) || (a.enabled && canStartWith(a)),
+    providerLabel,
+  );
 
-  const pickAgent = async (next: AgentId) => {
-    if (next === agent) return;
+  const pickAgent = async (next: AgentId, nextPlan: string | null) => {
+    if (next === agent && nextPlan === plan) return;
     if (hasConversation(view) && !(await confirmContextResend("agent"))) return;
-    onSwitchAgent(next);
+    onSwitchAgent(next, nextPlan);
   };
 
   // A new model must read the whole conversation again, so ask first.
@@ -561,7 +565,8 @@ export default function SessionPanel({
                   <ModelPicker
                     agents={agentOptions}
                     agent={agent}
-                    onAgentChange={(next) => void pickAgent(next)}
+                    plan={plan}
+                    onAgentChange={(next, nextPlan) => void pickAgent(next, nextPlan)}
                     agentDisabled={!canSwitchAgent}
                     models={models}
                     value={choice}

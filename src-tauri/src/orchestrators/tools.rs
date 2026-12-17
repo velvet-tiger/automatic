@@ -1476,6 +1476,9 @@ impl Toolbox {
             Some(id) => AgentKind::parse(id).map_err(other)?,
             None => orchestrator.agent,
         };
+        // A worker of the orchestrator's own agent runs on its plan; another
+        // agent's worker runs on that agent's Default plan.
+        let plan = orchestrator.plan.clone().filter(|_| agent == orchestrator.agent);
         let choice = ModelChoice { model: params.model.clone(), effort: params.effort.clone() };
         choice.check(agent).map_err(other)?;
         if let Some(reference) = external_ref.as_ref().filter(|_| dedupe) {
@@ -1553,6 +1556,7 @@ impl Toolbox {
             project: project.clone(),
             prompt,
             agent,
+            plan,
             choice,
             mode,
             worktree: !in_main,
@@ -3313,6 +3317,7 @@ pub(crate) mod tests {
             playbook: TRIAGE_PLAYBOOK.into(),
             preset,
             agent: AgentKind::Claude,
+            plan: None,
             model: None,
             effort: None,
             policy: Policy::for_preset(preset, crate::agent_sessions::mode::PermissionMode::Ask),
@@ -3653,6 +3658,7 @@ pub(crate) mod tests {
             playbook: TRIAGE_PLAYBOOK.into(),
             preset: Preset::Reviewer,
             agent: AgentKind::Claude,
+            plan: None,
             model: None,
             effort: None,
             policy: Policy::for_preset(Preset::Reviewer, crate::agent_sessions::mode::PermissionMode::Ask),

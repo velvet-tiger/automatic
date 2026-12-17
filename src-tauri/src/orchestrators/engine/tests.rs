@@ -388,6 +388,7 @@ fn another_orchestrators_work_merges_only_when_handed_off_and_its_author_allows_
         playbook: "p".into(),
         preset: Preset::Dispatcher,
         agent: crate::agent_sessions::AgentKind::Claude,
+        plan: None,
         model: None,
         effort: None,
         policy: Policy::for_preset(Preset::Dispatcher, PermissionMode::Ask),

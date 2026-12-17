@@ -316,8 +316,12 @@ pub enum SessionEvent {
     /// The session moved to another agent CLI. The new one has none of the
     /// conversation; the user's next message carries it over as text.
     /// `model` and `effort` are the new agent's choice; `None` is its default.
+    /// `plan` is the new agent's plan; `None` is its Default plan, as in
+    /// events saved before plans existed.
     AgentChanged {
         agent: AgentKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<String>,
         model: Option<String>,
         effort: Option<String>,
     },
@@ -883,7 +887,7 @@ mod tests {
                 json!({ "type": "modeChanged", "mode": "allowAll", "nextTurn": true }),
             ),
             (
-                SessionEvent::AgentChanged { agent: AgentKind::Codex, model: None, effort: Some("high".into()) },
+                SessionEvent::AgentChanged { agent: AgentKind::Codex, plan: None, model: None, effort: Some("high".into()) },
                 json!({ "type": "agentChanged", "agent": "codex", "model": null, "effort": "high" }),
             ),
             (

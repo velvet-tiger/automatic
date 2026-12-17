@@ -2,6 +2,8 @@ import { useState } from "react";
 import {
   canStartWith,
   enabledAgentFor,
+  knownPlan,
+  setupFor,
   lastPickLayer,
   listAgents,
   listModels,
@@ -55,21 +57,24 @@ export function useReviewWithAgent(onOpenSession: (projectKey: string) => void) 
   const startIn = async (pull: PullDetail, tag: ProjectTag, worktree: SessionWorktree) => {
     const agents = await listAgents();
     // An agent turned off in Settings > Coding agents gives way to the first one that is on.
-    const agent = enabledAgentFor(agents, resolveStart([lastPickLayer(tag.key), ...layers]).agent);
+    const start = resolveStart([lastPickLayer(tag.key), ...layers]);
+    const agent = enabledAgentFor(agents, start.agent);
     if (agent === null) {
       throw new Error("Every coding agent is turned off. Turn one on in Settings > Coding agents.");
     }
-    const setup = agents.find((a) => a.agent === agent);
+    // The default plan belongs to the default agent; a removed one gives way to the Default plan.
+    const plan = knownPlan(agents, agent, agent === start.agent ? (start.plan ?? null) : null);
+    const setup = setupFor(agents, agent, plan);
     if (!setup || !canStartWith(setup)) {
       throw new Error(setup?.message ?? `The ${agent} CLI is not ready. Check Agent Sessions for the fix.`);
     }
-    const models: ModelOption[] = await listModels(agent).catch((e: unknown) => {
+    const models: ModelOption[] = await listModels(agent, plan).catch((e: unknown) => {
       console.warn(`[github-prs] could not list the ${agent} models`, e);
       return [];
     });
     const choice = startingChoice(tag.key, agent, models, layers);
     const mode: PermissionMode = REVIEW_MODE;
-    const id = await startSession(tag.key, agent, choice, mode, { folder: worktree.folder, branch: worktree.branch });
+    const id = await startSession(tag.key, agent, choice, mode, { folder: worktree.folder, branch: worktree.branch }, plan);
     const problems: string[] = [];
     if (worktree.warnings.length > 0) problems.push(`The worktree was created, but: ${worktree.warnings.join(" ")}`);
     try {

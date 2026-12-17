@@ -92,28 +92,31 @@ impl SessionSummary {
 }
 
 /// Whether each supported agent CLI is installed, new enough and signed
-/// in, with the command that fixes it when not.
+/// in, with the command that fixes it when not. One entry per plan: each
+/// agent's Default plan first, then its other plans.
 #[tauri::command]
 pub async fn agent_session_list_agents() -> Result<Vec<AgentSetup>, String> {
     let settings = crate::core::read_settings()?;
     tauri::async_runtime::spawn_blocking(move || {
         AgentKind::ALL
             .iter()
-            .map(|k| setup::check_agent(*k, setup::cli_settings(&settings, *k)))
+            .flat_map(|k| setup::check_agent_plans(*k, setup::cli_settings(&settings, *k)))
             .collect()
     })
     .await
     .map_err(|e| format!("could not check the agent CLIs: {}", e))
 }
 
-/// The account `agent`'s CLI is signed in to, or `None` when it is signed
-/// out. Runs the CLI it would run for a session. For Codex this starts its
-/// app-server for about a second, so the GUI asks only when the user opens
-/// Codex in Settings > Coding agents.
+/// The account `agent`'s CLI is signed in to on `plan` (`None`: the
+/// Default plan), or `None` when it is signed out. Runs the CLI it would
+/// run for a session. For Codex this starts its app-server for about a
+/// second, so the GUI asks only when the user opens Codex in Settings >
+/// Coding agents.
 #[tauri::command]
-pub async fn agent_session_agent_account(agent: String) -> Result<Option<AgentAccount>, String> {
+pub async fn agent_session_agent_account(agent: String, plan: Option<String>) -> Result<Option<AgentAccount>, String> {
     let kind = AgentKind::parse(&agent)?;
     let settings = crate::core::read_settings()?;
+    let plan = setup::find_plan(kind, setup::cli_settings(&settings, kind), plan.as_deref())?.cloned();
     let chosen = tauri::async_runtime::spawn_blocking(move || {
         setup::choose_program(kind, setup::cli_settings(&settings, kind), crate::core::tools::find_binary_on_path_or_reprobe)
     })
@@ -124,7 +127,7 @@ pub async fn agent_session_agent_account(agent: String) -> Result<Option<AgentAc
         ProgramChoice::NotFound => return Err(format!("{} is not installed.", kind.label())),
         ProgramChoice::Invalid(message) => return Err(message),
     };
-    setup::read_account(kind, program).await
+    setup::read_account(kind, program, plan).await
 }
 
 /// Save where `agent`'s CLI is. See [`setup::save_cli_location`].
@@ -133,10 +136,59 @@ pub fn agent_session_set_cli_location(agent: String, path: Option<String>) -> Re
     let kind = AgentKind::parse(&agent)?;
     setup::save_cli_location(kind, path)?;
     if kind == AgentKind::Codex {
-        // The list came from the CLI that ran before; the next read asks the new one.
-        *CODEX_MODELS.lock().unwrap() = None;
+        // The lists came from the CLI that ran before; the next read asks the new one.
+        CODEX_MODELS.lock().unwrap().clear();
     }
     Ok(())
+}
+
+/// Add a plan called `label` to `agent`, with a folder of its own, and
+/// return it. See [`setup::add_plan`].
+#[tauri::command]
+pub async fn agent_session_add_plan(agent: String, label: String) -> Result<crate::core::AgentPlan, String> {
+    let kind = AgentKind::parse(&agent)?;
+    tauri::async_runtime::spawn_blocking(move || setup::add_plan(kind, &label))
+        .await
+        .map_err(|e| format!("could not add the plan: {}", e))?
+}
+
+/// Rename `agent`'s plan `plan` to `label`. See [`setup::rename_plan`].
+#[tauri::command]
+pub fn agent_session_rename_plan(agent: String, plan: String, label: String) -> Result<(), String> {
+    setup::rename_plan(AgentKind::parse(&agent)?, &plan, &label)
+}
+
+/// Remove `agent`'s plan `plan`, and its folder too with `delete_folder`.
+/// Refused while a running session uses it. See [`setup::remove_plan`].
+#[tauri::command]
+pub async fn agent_session_remove_plan(
+    sessions: State<'_, SessionRegistry>,
+    agent: String,
+    plan: String,
+    delete_folder: bool,
+) -> Result<(), String> {
+    let kind = AgentKind::parse(&agent)?;
+    let store = TranscriptStore::default_location()?;
+    let registry = sessions.inner().clone();
+    let removing = plan.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let plan = removing;
+        let records = store.list_records()?;
+        // Under the registry lock, so no session of the plan starts running
+        // between the check and the removal.
+        registry.while_locked(|running| {
+            setup::remove_plan(kind, &plan, delete_folder, |id| plan_in_use(&records, kind, id, running))
+        })
+    })
+    .await
+    .map_err(|e| format!("could not remove the plan: {}", e))??;
+    CODEX_MODELS.lock().unwrap().retain(|cached, _| cached.as_deref() != Some(plan.as_str()));
+    Ok(())
+}
+
+/// Whether a session in `records` that `running` names runs `kind`'s plan `id`.
+fn plan_in_use(records: &[SessionRecord], kind: AgentKind, id: &str, running: &dyn Fn(&str) -> bool) -> bool {
+    records.iter().any(|r| r.agent == kind && r.plan.as_deref() == Some(id) && running(&r.id))
 }
 
 /// Save whether new sessions offer `agent`. See [`setup::save_cli_enabled`].
@@ -304,25 +356,30 @@ pub struct StartWorktree {
     branch: String,
 }
 
-/// Codex's model list, kept after the first successful read until the
-/// app restarts. A failed read is not kept, so the next call tries again.
-static CODEX_MODELS: Mutex<Option<Vec<ModelOption>>> = Mutex::new(None);
+/// Codex's model lists by plan (`None`: the Default plan), each kept after
+/// its first successful read until the app restarts. The list depends on
+/// the account, so each plan has its own. A failed read is not kept, so the
+/// next call tries again.
+static CODEX_MODELS: std::sync::LazyLock<Mutex<HashMap<Option<String>, Vec<ModelOption>>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// The models a session of `agent` can choose, with the effort levels each
-/// accepts. Codex is asked once per app run; Claude Code's list is fixed.
+/// The models a session of `agent` on `plan` (`None`: the Default plan) can
+/// choose, with the effort levels each accepts. Codex is asked once per
+/// plan per app run; Claude Code's list is fixed.
 #[tauri::command]
-pub async fn agent_session_models(agent: String) -> Result<Vec<ModelOption>, String> {
+pub async fn agent_session_models(agent: String, plan: Option<String>) -> Result<Vec<ModelOption>, String> {
     match AgentKind::parse(&agent)? {
         AgentKind::Claude => Ok(choice::claude_models()),
         AgentKind::Codex => {
-            if let Some(models) = CODEX_MODELS.lock().unwrap().clone() {
+            if let Some(models) = CODEX_MODELS.lock().unwrap().get(&plan).cloned() {
                 return Ok(models);
             }
-            let program = tauri::async_runtime::spawn_blocking(|| setup::ready_program(AgentKind::Codex))
+            let wanted = plan.clone();
+            let (program, found) = tauri::async_runtime::spawn_blocking(move || setup::ready_program(AgentKind::Codex, wanted.as_deref()))
                 .await
                 .map_err(|e| format!("could not find Codex: {}", e))??;
-            let models = model_list::read_codex_models(program).await?;
-            *CODEX_MODELS.lock().unwrap() = Some(models.clone());
+            let models = model_list::read_codex_models(program, setup::plan_env(AgentKind::Codex, found.as_ref())).await?;
+            CODEX_MODELS.lock().unwrap().insert(plan, models.clone());
             Ok(models)
         }
     }
@@ -346,7 +403,8 @@ pub async fn agent_session_default_choice(project: String, agent: String) -> Res
     }
 }
 
-/// Start a session of `agent` in `project`'s folder and return its id.
+/// Start a session of `agent` on `plan` (`None`: the Default plan) in
+/// `project`'s folder and return its id.
 /// `model` and `effort` are optional; `None` keeps the CLI's own setting.
 /// `permission_mode` is how much the agent asks before it acts.
 /// `worktree`, when given, is a worktree of the project to run in instead
@@ -358,6 +416,7 @@ pub async fn agent_session_start(
     sessions: State<'_, SessionRegistry>,
     project: String,
     agent: String,
+    plan: Option<String>,
     model: Option<String>,
     effort: Option<String>,
     permission_mode: PermissionMode,
@@ -394,6 +453,7 @@ pub async fn agent_session_start(
         permission_mode,
         &chrono::Utc::now().to_rfc3339(),
     );
+    record.plan = plan;
     record.worktree_branch = worktree_branch;
     record.worktrees_at_start = worktrees_at_start;
     // Before the agent starts, so the Changes view's starting point holds
@@ -496,8 +556,9 @@ fn path_taken(path: &Path) -> bool {
 /// How long a switch waits for the old agent to stop.
 const SWITCH_STOP_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// Move a running session to another agent CLI, with the model and effort
-/// in `model` and `effort`. The permission mode carries over. The new CLI
+/// Move a running session to another agent CLI or plan, with the model and
+/// effort in `model` and `effort`. `plan` is the plan of `agent`; `None`
+/// is its Default plan. The permission mode carries over. The new CLI
 /// starts fresh in the same folder and transcript; the user's next message
 /// carries the conversation so far to it.
 ///
@@ -510,6 +571,7 @@ pub async fn agent_session_switch_agent(
     sessions: State<'_, SessionRegistry>,
     session_id: String,
     agent: String,
+    plan: Option<String>,
     model: Option<String>,
     effort: Option<String>,
 ) -> Result<(), String> {
@@ -524,22 +586,22 @@ pub async fn agent_session_switch_agent(
     let store = TranscriptStore::default_location()?;
     let old = store.load_record(&session_id)?;
     refuse_orchestrator_run(&old)?;
-    if old.agent == kind {
-        return Err(format!("This session already uses {}", kind.label()));
+    if old.agent == kind && old.plan == plan {
+        return Err(format!("This session already uses {} on this plan", kind.label()));
     }
-    let record = switched_record(&old, kind, &choice);
+    let record = switched_record(&old, kind, plan.clone(), &choice);
     // The same checks the launch makes, before anything stops.
     let check = record.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let trust = TrustStore::default_location()?;
         // Only checks: the launch that follows renders the real facts.
-        registry::prepare_launch(kind, Path::new(&check.folder), &trust, None, &check.choice(), check.permission_mode, &SessionFacts::default())
+        registry::prepare_launch(kind, check.plan.as_deref(), Path::new(&check.folder), &trust, None, &check.choice(), check.permission_mode, &SessionFacts::default())
     })
     .await
     .map_err(|e| format!("could not check the agent: {}", e))??;
 
     sessions.stop_and_wait(&session_id, SWITCH_STOP_LIMIT).await?;
-    let changed = SessionEvent::AgentChanged { agent: kind, model: choice.model, effort: choice.effort };
+    let changed = SessionEvent::AgentChanged { agent: kind, plan, model: choice.model, effort: choice.effort };
     launch(&app, &sessions, record, None, vec![changed]).await
 }
 
@@ -553,11 +615,12 @@ fn refuse_orchestrator_run(record: &SessionRecord) -> Result<(), String> {
     Ok(())
 }
 
-/// `old` moved to `kind`: a new CLI session, the new choice, and the
-/// conversation still to hand over.
-fn switched_record(old: &SessionRecord, kind: AgentKind, choice: &ModelChoice) -> SessionRecord {
+/// `old` moved to `kind` on `plan`: a new CLI session, the new choice, and
+/// the conversation still to hand over.
+fn switched_record(old: &SessionRecord, kind: AgentKind, plan: Option<String>, choice: &ModelChoice) -> SessionRecord {
     SessionRecord {
         agent: kind,
+        plan,
         agent_session_id: None,
         model: choice.model.clone(),
         effort: choice.effort.clone(),
@@ -743,6 +806,7 @@ async fn launch_with(
             Some((access, servers)) => {
                 crate::orchestrators::run_launch_spec(
                     kind,
+                    record.plan.as_deref(),
                     Path::new(&record.folder),
                     &record.choice(),
                     record.permission_mode,
@@ -755,6 +819,7 @@ async fn launch_with(
                 let facts = launch_facts(&record);
                 registry::prepare_launch(
                     kind,
+                    record.plan.as_deref(),
                     Path::new(&record.folder),
                     &trust,
                     resume.as_deref(),
@@ -2171,7 +2236,7 @@ mod tests {
     #[test]
     fn a_switched_record_starts_fresh_and_keeps_the_rest() {
         let choice = ModelChoice { model: None, effort: Some("low".into()) };
-        let switched = switched_record(&claude_record(), AgentKind::Codex, &choice);
+        let switched = switched_record(&claude_record(), AgentKind::Codex, None, &choice);
         assert_eq!(switched.agent, AgentKind::Codex);
         assert_eq!(switched.agent_session_id, None, "the old CLI's session cannot be resumed by the new one");
         assert_eq!(switched.choice(), choice);
@@ -2187,7 +2252,7 @@ mod tests {
         recorder.record(&SessionEvent::UserPrompt { text: "The codeword is HERON".into(), attachments: vec![], origin: None });
         assert_eq!(pending_handover(&store, ID).unwrap(), None);
 
-        let switched = switched_record(&store.load_record(ID).unwrap(), AgentKind::Codex, &ModelChoice::default());
+        let switched = switched_record(&store.load_record(ID).unwrap(), AgentKind::Codex, None, &ModelChoice::default());
         store.save_record(&switched).unwrap();
         let text = pending_handover(&store, ID).unwrap().expect("a handover");
         assert!(text.contains("User: The codeword is HERON"), "{}", text);

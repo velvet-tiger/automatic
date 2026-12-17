@@ -77,8 +77,10 @@ pub const TOOLS_SERVER: &str = "automatic_orchestrator";
 /// only the user can read, in a private folder outside the run folder,
 /// removed when run `run_id` ends; for Codex in variables its shell cannot
 /// see. See [`extra_mcp`].
+#[allow(clippy::too_many_arguments)]
 pub fn run_launch_spec(
     kind: AgentKind,
+    plan: Option<&str>,
     folder: &Path,
     choice: &ModelChoice,
     mode: PermissionMode,
@@ -117,9 +119,10 @@ pub fn run_launch_spec(
     }
     let mut servers = vec![tools_server(access)];
     servers.extend(library_servers(mcp_servers)?);
-    let program = crate::agent_sessions::setup::ready_program(kind)?;
+    let (program, plan) = crate::agent_sessions::setup::ready_program(kind, plan)?;
     let private = root.private_file(id, run_id)?;
-    let spec = isolate_run_settings(kind, launch::launch_spec(kind, program, folder, None, choice, mode, run_instructions())?)?;
+    let spec = isolate_run_settings(kind, launch::launch_spec(kind, program, folder, None, choice, mode, run_instructions())?)?
+        .with_plan(kind, plan.as_ref());
     spec.with_extra_servers(kind, &servers, |text| {
         record::write_private(&private, text)?;
         Ok(private.clone())

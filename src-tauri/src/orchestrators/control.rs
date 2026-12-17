@@ -131,6 +131,8 @@ pub struct WorkerStart {
     /// The worker's first message.
     pub prompt: String,
     pub agent: AgentKind,
+    /// The plan of `agent` it runs on, by id. `None`: the Default plan.
+    pub plan: Option<String>,
     pub choice: ModelChoice,
     /// The permission mode it starts in, from the policy. Never Allow all.
     pub mode: PermissionMode,
