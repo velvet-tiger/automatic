@@ -218,21 +218,26 @@ pub fn settings_fingerprint(folder: &Path) -> String {
 }
 
 /// Whether the agent settings in `worktree` add nothing to those in
-/// `parent`, its main checkout. Reads files.
+/// `parent`, its main checkout. `user_folders` are the folders Claude Code's
+/// user settings already give every session. Reads files.
 ///
 /// Each settings file in the worktree must be in the parent with the same
 /// content. A file the worktree lacks only makes the session do less. Three
 /// differences are allowed in Claude Code settings files, because
 /// Automatic's own sync makes them (see `core::claude_dirs`):
 /// `permissions.additionalDirectories` entries that the parent's file
-/// also lists, or that name a folder from [`own_folders`]; a file the
-/// parent lacks that holds nothing else; and a `permissions.allow` list
-/// with fewer entries than the parent's. The sync writes the worktree's
-/// `settings.local.json` afresh, so it never carries the tools the user
-/// allowed in the parent. A file that cannot be read counts as adding
-/// something, so the user reviews it.
-fn worktree_adds_nothing(parent: &Path, worktree: &Path) -> bool {
-    let own = own_folders(parent, worktree);
+/// also lists, that name a folder from [`own_folders`], or that are in
+/// `user_folders`; a file the parent lacks that holds nothing else; and a
+/// `permissions.allow` list with fewer entries than the parent's. The sync
+/// writes the worktree's `settings.local.json` afresh, so it never carries
+/// the tools the user allowed in the parent. When the parent has no local
+/// file, the sync puts a group's folders in user settings for the parent
+/// but in the worktree's local file, which is why `user_folders` count. A
+/// file that cannot be read counts as adding something, so the user
+/// reviews it.
+fn worktree_adds_nothing(parent: &Path, worktree: &Path, user_folders: &[String]) -> bool {
+    let mut own = own_folders(parent, worktree);
+    own.extend(user_folders.iter().cloned());
     let parent_files: BTreeMap<String, PathBuf> = settings_files(parent).into_iter().collect();
     settings_files(worktree).into_iter().all(|(name, path)| {
         let ours = match read_present(&path) {
@@ -684,7 +689,21 @@ impl TrustStore {
     /// [`worktree_adds_nothing`]). The user already accepted those settings
     /// for `parent`. Returns whether `worktree` is now trusted. Any other
     /// difference leaves it to the user's review.
+    ///
+    /// Folders in Claude Code's user settings count as the parent's (see
+    /// [`worktree_adds_nothing`]). When that file cannot be read, none
+    /// count, so the user reviews any such folder.
     pub fn trust_matching_worktree(&self, parent: &Path, worktree: &Path) -> Result<bool, String> {
+        let user_folders = crate::core::user_settings_directories().unwrap_or_else(|e| {
+            eprintln!("[automatic] worktree trust: could not read Claude Code user settings: {}", e);
+            Vec::new()
+        });
+        self.trust_matching_worktree_with(parent, worktree, &user_folders)
+    }
+
+    /// [`Self::trust_matching_worktree`] with the user settings folders
+    /// passed in, so tests need no Claude Code settings file.
+    fn trust_matching_worktree_with(&self, parent: &Path, worktree: &Path, user_folders: &[String]) -> Result<bool, String> {
         let parent = canonical(parent)?;
         let worktree = canonical(worktree)?;
         let _changing = lock_changes();
@@ -692,7 +711,7 @@ impl TrustStore {
         if current.contains(&worktree) {
             return Ok(true);
         }
-        if !current.contains(&parent) || !worktree_adds_nothing(&parent, &worktree) {
+        if !current.contains(&parent) || !worktree_adds_nothing(&parent, &worktree, user_folders) {
             return Ok(false);
         }
         self.save(&current.with(&worktree, &chrono::Utc::now().to_rfc3339()))?;
@@ -1091,6 +1110,37 @@ mod tests {
         let dirs = json!({ "permissions": { "additionalDirectories": [repo.to_string_lossy()] } });
         write(&worktree, ".claude/settings.local.json", &dirs.to_string());
         assert!(!store.trust_matching_worktree(project.path(), &worktree).unwrap());
+    }
+
+    /// The parent has no local file, so the sync put the group's folders in
+    /// user settings for it and in the worktree's local file.
+    #[test]
+    fn a_worktree_listing_folders_from_user_settings_is_trusted() {
+        let (store, _data, parent, worktree) = trusted_parent();
+        let dirs = json!({ "permissions": { "additionalDirectories": [canonical_str(parent.path()), "/sib-a", "/sib-b"] } });
+        write(worktree.path(), ".claude/settings.local.json", &dirs.to_string());
+        let user = vec!["/sib-a".to_string(), "/sib-b".to_string(), "/unrelated".to_string()];
+        assert!(store.trust_matching_worktree_with(parent.path(), worktree.path(), &user).unwrap());
+    }
+
+    #[test]
+    fn a_worktree_listing_a_folder_missing_from_user_settings_is_left_to_the_user() {
+        let (store, _data, parent, worktree) = trusted_parent();
+        let dirs = json!({ "permissions": { "additionalDirectories": ["/sib-a", "/elsewhere"] } });
+        write(worktree.path(), ".claude/settings.local.json", &dirs.to_string());
+        let user = vec!["/sib-a".to_string()];
+        assert!(!store.trust_matching_worktree_with(parent.path(), worktree.path(), &user).unwrap());
+    }
+
+    /// User settings only cover folders. A worktree that also allows a tool
+    /// still adds something.
+    #[test]
+    fn user_settings_folders_do_not_cover_other_settings() {
+        let (store, _data, parent, worktree) = trusted_parent();
+        let local = json!({ "permissions": { "additionalDirectories": ["/sib-a"], "allow": ["Bash(*)"] } });
+        write(worktree.path(), ".claude/settings.local.json", &local.to_string());
+        let user = vec!["/sib-a".to_string()];
+        assert!(!store.trust_matching_worktree_with(parent.path(), worktree.path(), &user).unwrap());
     }
 
     #[test]
