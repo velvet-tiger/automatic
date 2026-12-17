@@ -229,6 +229,12 @@ pub trait SessionControl: Send + Sync {
     fn release_worker(&self, session_id: String, by: String, reason: Option<HoldReason>) -> Pending<'_, ()>;
     /// End a worker if it runs and archive it.
     fn archive_worker(&self, session_id: String) -> Pending<'_, ()>;
+    /// After an archived worker's branch is merged, remove the worktree
+    /// Automatic made for it, and its branch, as archiving by hand does
+    /// under the user's setting. Only for an author: a review runs in its
+    /// author's worktree. Returns why the worktree was kept, when something
+    /// went wrong. Blocks on git, so never call it under a lock.
+    fn remove_merged_worktree(&self, session_id: String) -> Pending<'_, Option<String>>;
     /// What `agent` last reported about its plan's weekly use, kept across
     /// restarts.
     fn plan_use(&self, agent: AgentKind) -> super::policy::PlanUse;

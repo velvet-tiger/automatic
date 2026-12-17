@@ -464,6 +464,56 @@ async fn orch_merge_sends_a_conflict_back_with_send_messages_off_and_says_so() {
 }
 
 #[tokio::test]
+async fn orch_merge_archives_the_author_and_its_idle_reviews_then_removes_the_worktree() {
+    if git_missing() {
+        return;
+    }
+    const BUSY: &str = "9d9d9d9d-2222-4333-8444-555566667777";
+    let (f, _engine, _tmp, _main, _wt) = queue_with_repo();
+    let review = WorkerInfo { reviews: Some(AUTHOR.into()), ..my_worker(REVIEWER, "p") };
+    let busy = WorkerInfo { activity: Some(crate::agent_sessions::activity::SessionActivity::Working), ..review.clone() };
+    f.control.workers.lock().unwrap().extend([review, WorkerInfo { id: BUSY.into(), ..busy }]);
+
+    let text = f.toolbox.merge(&f.grant, merge_params()).await.unwrap();
+    assert!(text.starts_with("Merged work into main."), "{}", text);
+    assert!(text.contains(&format!("archived 2 finished session(s): {}, {}", REVIEWER, AUTHOR)), "{}", text);
+    assert!(text.contains(&format!("Still open (busy, held by the user, not yours, or the archive failed): {}", BUSY)), "{}", text);
+    assert_eq!(*f.control.archived.lock().unwrap(), vec![REVIEWER.to_string(), AUTHOR.to_string()]);
+    assert_eq!(*f.control.removed_worktrees.lock().unwrap(), vec![AUTHOR.to_string()], "only the author's own worktree");
+    let ledger = f.ledgers.read(ORCH).unwrap();
+    let logged: Vec<(&str, &str)> = ledger
+        .decisions
+        .iter()
+        .filter(|d| d.tool == "orch_archive")
+        .map(|d| (d.target.as_deref().unwrap(), d.outcome.as_str()))
+        .collect();
+    assert_eq!(logged, vec![(REVIEWER, "Archived."), (AUTHOR, "Archived.")]);
+}
+
+#[tokio::test]
+async fn a_failed_archive_after_a_merge_keeps_the_merge_and_the_worktree() {
+    if git_missing() {
+        return;
+    }
+    let (f, _engine, _tmp, main, _wt) = queue_with_repo();
+    *f.control.fail_archives.lock().unwrap() = true;
+    let text = f.toolbox.merge(&f.grant, merge_params()).await.unwrap();
+    assert!(text.starts_with("Merged work into main.") && text.contains(&format!("Still open (busy, held by the user, not yours, or the archive failed): {}", AUTHOR)), "{}", text);
+    assert!(git(&main, &["log", "--oneline", "-1"]).contains("Merge work"));
+    assert!(f.control.removed_worktrees.lock().unwrap().is_empty(), "an author still open keeps its worktree");
+    let ledger = f.ledgers.read(ORCH).unwrap();
+    assert!(ledger.decisions.iter().any(|d| d.tool == "orch_archive" && d.outcome.starts_with("failed:")));
+}
+
+#[tokio::test]
+async fn a_refused_merge_archives_nothing() {
+    let Some((f, _tmp)) = conflict_with_send_off() else { return };
+    f.toolbox.merge(&f.grant, merge_params()).await.unwrap_err();
+    assert!(f.control.archived.lock().unwrap().is_empty());
+    assert!(f.control.removed_worktrees.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn orch_merge_says_why_a_conflict_was_held_and_lists_it_once() {
     let Some((f, _tmp)) = conflict_with_send_off() else { return };
     *f.control.viewing.lock().unwrap() = Some(AUTHOR.into());
@@ -544,7 +594,7 @@ async fn a_queue_rebase_that_conflicts_sends_the_next_item_back_with_send_messag
     f.records.update(ORCH, |o| o.policy.send_message.allow = false).unwrap();
 
     let text = f.toolbox.merge(&f.grant, merge_params()).await.unwrap();
-    assert_eq!(text, "Merged work into main.");
+    assert!(text.starts_with("Merged work into main."), "{}", text);
     let sent = f.control.sent.lock().unwrap().clone();
     assert_eq!(sent.len(), 1, "{:?}", sent);
     assert_eq!(sent[0].0, REVIEWER);

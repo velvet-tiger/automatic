@@ -452,6 +452,18 @@ impl SessionControl for AppControl {
         Box::pin(async move { sessions_cmd::set_archived(&self.sessions(), &session_id, true).await })
     }
 
+    fn remove_merged_worktree(&self, session_id: String) -> Pending<'_, Option<String>> {
+        Box::pin(async move {
+            let live = self.sessions().inner().clone();
+            let id = session_id.clone();
+            let cleanup = tauri::async_runtime::spawn_blocking(move || sessions_cmd::merged_worker_cleanup(&live, &id))
+                .await
+                .map_err(|e| format!("the worktree removal stopped before it finished: {}", e))?;
+            self.hub().refresh_work(&session_id);
+            Ok(cleanup.and_then(|c| c.problem().map(str::to_string)))
+        })
+    }
+
     fn plan_use(&self, agent: crate::agent_sessions::AgentKind) -> crate::orchestrators::policy::PlanUse {
         self.hub().weekly_use(agent)
     }
