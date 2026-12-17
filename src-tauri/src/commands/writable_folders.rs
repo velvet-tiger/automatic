@@ -9,14 +9,17 @@ use super::project_sweeps::{queue_sweep, SweepProgress};
 
 /// Bring the writable folders of each project in `idents` in step, read-only
 /// projects included: their entries go to user settings and their folders are
-/// never written. Unlike the sync sweeps, this writes nothing else.
+/// never written. Archived projects are skipped, since they get no updates.
+/// Unlike the sync sweeps, this writes nothing else.
 pub(crate) fn refresh_writable_folders(idents: &[String], progress: &SweepProgress) {
     let mut seen = HashSet::new();
     let targets: Vec<core::Project> = idents
         .iter()
         .filter(|ident| seen.insert(ident.as_str()))
         .filter_map(|ident| match read_parsed(ident) {
-            Ok(project) if core::writable_folders_apply(&project) => Some(project),
+            Ok(project) if !project.local_archived && core::writable_folders_apply(&project) => {
+                Some(project)
+            }
             Ok(_) => None,
             Err(e) => {
                 eprintln!("Skipping the writable folders of '{}': {}", ident, e);

@@ -178,6 +178,11 @@ export function withCheckoutDecisions<T extends CheckoutDecisions>(
 export interface ProjectLabel {
   name: string;
   hint: string | null;
+  /**
+   * The project is archived on this machine. `ProjectNameLabel` then shows
+   * a muted "Archived" tag, so a list of references stays accurate.
+   */
+  archived?: true;
 }
 
 /** Split a folder path into its non-empty components (`/` or `\`). */
@@ -214,8 +219,14 @@ function distinguishingHint(own: ProjectSummary, peers: readonly ProjectSummary[
  * repeats, each project also gets a hint: the shortest trailing part of its
  * folder that tells it apart from the others with that name, for example
  * `consultmed/website` next to `_active/website`.
+ *
+ * Archived projects are marked (see `ProjectLabel.archived`) unless
+ * `markArchived` is false, for a list that marks them its own way.
  */
-export function projectLabels(summaries: readonly ProjectSummary[]): Map<string, ProjectLabel> {
+export function projectLabels(
+  summaries: readonly ProjectSummary[],
+  { markArchived = true }: { markArchived?: boolean } = {},
+): Map<string, ProjectLabel> {
   const byName = new Map<string, ProjectSummary[]>();
   for (const summary of summaries) {
     const lower = summary.name.toLowerCase();
@@ -229,6 +240,7 @@ export function projectLabels(summaries: readonly ProjectSummary[]): Map<string,
     labels.set(projectKeyOf(summary), {
       name: summary.name,
       hint: peers.length > 1 ? distinguishingHint(summary, peers) : null,
+      ...(markArchived && isArchived(summary) ? { archived: true as const } : {}),
     });
   }
   return labels;
@@ -286,6 +298,31 @@ export function sharedNameNote(name: string, others: readonly ProjectSummary[]):
 /** A label as one line of plain text: `name · hint`, or the name alone. */
 export function projectLabelText(label: ProjectLabel): string {
   return label.hint === null ? label.name : `${label.name} · ${label.hint}`;
+}
+
+/** Whether this machine has archived the project. */
+export function isArchived(summary: Pick<ProjectSummary, "archived">): boolean {
+  return summary.archived === true;
+}
+
+/**
+ * The projects a list or picker shows: every project when `showArchived` is
+ * on, otherwise only the ones that are not archived. Lists that show where
+ * something is used keep archived projects, so references stay accurate.
+ */
+export function visibleProjects<T extends Pick<ProjectSummary, "archived">>(
+  summaries: readonly T[],
+  showArchived: boolean,
+): T[] {
+  return showArchived ? [...summaries] : summaries.filter((summary) => !isArchived(summary));
+}
+
+/**
+ * The keys (see `projectKeyOf`) of the archived projects in `summaries`.
+ * For code that holds keys rather than summaries, such as drift sweeps.
+ */
+export function archivedProjectKeys(summaries: readonly ProjectSummary[]): Set<string> {
+  return new Set(summaries.filter(isArchived).map(projectKeyOf));
 }
 
 /**

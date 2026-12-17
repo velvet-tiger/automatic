@@ -699,6 +699,10 @@ struct ProjectListRow {
     id: String,
     directory: String,
     current: bool,
+    /// Present and true for a project archived on this machine, which
+    /// Automatic does not sync.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    archived: bool,
 }
 
 fn project_list_rows(
@@ -713,6 +717,7 @@ fn project_list_rows(
             id: s.id.clone(),
             directory: s.directory.clone(),
             current: current.includes(s),
+            archived: s.archived,
         })
         .collect()
 }
@@ -1686,8 +1691,9 @@ impl AutomaticMcpServer {
                        `name`, `local_key` (one checkout on this machine), `id` (the project, \
                        shared by every checkout of it), `directory`, and `current`. `current` \
                        is true for the project this agent is working in, which tools use when \
-                       `project` is omitted. Any of `local_key`, `id` or `name` can be passed \
-                       as `project`."
+                       `project` is omitted. A project archived on this machine also has \
+                       `archived: true`; Automatic does not sync it, but it can still be read. \
+                       Any of `local_key`, `id` or `name` can be passed as `project`."
     )]
     async fn list_projects(&self) -> Result<CallToolResult, McpError> {
         match self.reading_scope().await {
@@ -3317,7 +3323,7 @@ impl AutomaticMcpServer {
 
     #[tool(
         name = "automatic_sync_project",
-        description = "Sync a project's MCP server configs to its directory for all configured agent tools. Omit `name` to sync the current project. The project must have a directory path. A project with no agent tools configured syncs nothing; agents are never added by a sync."
+        description = "Sync a project's MCP server configs to its directory for all configured agent tools. Omit `name` to sync the current project. The project must have a directory path. A project with no agent tools configured syncs nothing; agents are never added by a sync. A project archived on this machine is refused until it is unarchived."
     )]
     async fn sync_project(
         &self,
@@ -4410,6 +4416,7 @@ mod tests {
             local_key: key.into(),
             directory: String::new(),
             read_only: false,
+            archived: false,
             awaiting_confirmation: false,
         };
         let empty = ReadingScope::default();
@@ -4804,6 +4811,7 @@ mod tests {
             local_key: key.into(),
             directory: String::new(),
             read_only: false,
+            archived: false,
             awaiting_confirmation: held,
         };
         let target = |checkouts| crate::core::ProjectTarget::Project { id: SITE_ID.into(), checkouts };
@@ -5608,6 +5616,26 @@ mod tests {
     }
 
     #[test]
+    fn list_rows_mark_only_archived_projects() {
+        let summary = |name: &str, archived: bool| crate::core::ProjectSummary {
+            local_key: format!("{name}-key"),
+            id: String::new(),
+            name: name.into(),
+            directory: format!("/w/{name}"),
+            read_only: false,
+            archived,
+            awaiting_confirmation: false,
+        };
+        let rows = project_list_rows(
+            &[summary("live", false), summary("old", true)],
+            &crate::core::CurrentProject::None,
+        );
+        let json = serde_json::to_value(&rows).expect("json");
+        assert!(json[0].get("archived").is_none(), "a live project has no field");
+        assert_eq!(json[1]["archived"], true);
+    }
+
+    #[test]
     fn related_peers_show_every_checkout_with_its_folder() {
         const ID_A: &str = "11111111-1111-4111-8111-111111111111";
         const ID_B: &str = "22222222-2222-4222-8222-222222222222";
@@ -5618,6 +5646,7 @@ mod tests {
             name: name.into(),
             directory: dir.into(),
             read_only: false,
+            archived: false,
             awaiting_confirmation: false,
         };
         let this = summary("api", ID_A, "aaaaaaaa-0000-4000-8000-000000000001", "/w/api");

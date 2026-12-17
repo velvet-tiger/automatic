@@ -1122,8 +1122,9 @@ pub fn ensure_automatic_in_global_mcp() -> Result<Vec<String>, String> {
             let _writes = super::hold_library_writes();
             if let Ok(raw) = super::read_project(&name) {
                 if let Ok(mut project) = serde_json::from_str::<super::Project>(&raw) {
-                    // Nothing may be written into a read-only project.
-                    if project.is_read_only_here() {
+                    // Nothing may be written into a read-only project, and
+                    // an archived project gets no updates.
+                    if project.is_read_only_here() || project.local_archived {
                         continue;
                     }
                     let mut changed = false;

@@ -7,6 +7,7 @@ import {
   projectLabelFor,
   projectLabels,
   projectLabelText,
+  visibleProjects,
   type ProjectLabel,
 } from "../../lib/projectIdentity";
 import { ProjectNameLabel } from "../../components/ProjectNameLabel";
@@ -437,7 +438,9 @@ export default function ProjectGroups({ onNavigateToProject, initialGroup, onIni
 
   // ── Projects not yet in this group ───────────────────────────────────────
 
-  const availableProjects = summaries
+  // Archived projects are not offered. Members already in the group stay
+  // listed with an Archived tag.
+  const availableProjects = visibleProjects(summaries, false)
     .map(projectKeyOf)
     .filter((key) => group && !group.projects.includes(key))
     .map((key) => ({ key, label: projectLabelFor(labels, key) }));

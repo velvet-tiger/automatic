@@ -3,7 +3,7 @@ import { DropdownMenu } from "../../components/DropdownMenu";
 import { invoke } from "@tauri-apps/api/core";
 import { Send, Trash2, AlertCircle, ChevronDown, ChevronUp, Bot, Check, FolderOpen } from "lucide-react";
 import { flag } from "../../lib/flags";
-import { loadProjectSummaries, projectKeyOf } from "../../lib/projectIdentity";
+import { loadProjectSummaries, projectKeyOf, visibleProjects } from "../../lib/projectIdentity";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -205,7 +205,10 @@ export default function AiPlayground() {
     if (!toolsEnabled) return;
     loadProjectSummaries()
       .then((summaries) =>
-        summaries.map((s): ProjectOption => ({ key: projectKeyOf(s), name: s.name, directory: s.directory })),
+        // Archived projects are not offered as a working folder.
+        visibleProjects(summaries, false).map(
+          (s): ProjectOption => ({ key: projectKeyOf(s), name: s.name, directory: s.directory }),
+        ),
       )
       .then((all) => {
         const withDir = all.filter((p) => p.directory);

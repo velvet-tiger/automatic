@@ -907,7 +907,7 @@
     "name": "automatic_list_profiles"
   },
   {
-    "description": "List the project this folder belongs to and the projects in the groups it joined. An unregistered folder lists nothing. Each entry has `name`, `local_key` (one checkout on this machine), `id` (the project, shared by every checkout of it), `directory`, and `current`. `current` is true for the project this agent is working in, which tools use when `project` is omitted. Any of `local_key`, `id` or `name` can be passed as `project`.",
+    "description": "List the project this folder belongs to and the projects in the groups it joined. An unregistered folder lists nothing. Each entry has `name`, `local_key` (one checkout on this machine), `id` (the project, shared by every checkout of it), `directory`, and `current`. `current` is true for the project this agent is working in, which tools use when `project` is omitted. A project archived on this machine also has `archived: true`; Automatic does not sync it, but it can still be read. Any of `local_key`, `id` or `name` can be passed as `project`.",
     "inputSchema": {
       "properties": {},
       "type": "object"
@@ -1326,7 +1326,7 @@
     "name": "automatic_store_memory"
   },
   {
-    "description": "Sync a project's MCP server configs to its directory for all configured agent tools. Omit `name` to sync the current project. The project must have a directory path. A project with no agent tools configured syncs nothing; agents are never added by a sync.",
+    "description": "Sync a project's MCP server configs to its directory for all configured agent tools. Omit `name` to sync the current project. The project must have a directory path. A project with no agent tools configured syncs nothing; agents are never added by a sync. A project archived on this machine is refused until it is unarchived.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {

@@ -79,12 +79,13 @@ const STATE_FIELDS: &[&str] = &[
 const PROFILE_RECORD_FIELD: &str = "profile_contributions";
 
 /// Fields that neither file stores: runtime flags (including the computed
-/// `read_only_owner` and `pending_profiles`), and `local_read_only` and the
-/// profile decisions, which live only in the registry pointer. Turning
-/// read-only on writes nothing into the folder, and a repository cannot grant
-/// a profile confirmation.
+/// `read_only_owner` and `pending_profiles`), and `local_read_only`,
+/// `local_archived` and the profile decisions, which live only in the
+/// registry pointer. Turning read-only or archiving on writes nothing into
+/// the folder, and a repository cannot grant a profile confirmation.
 const TRANSIENT_FIELDS: &[&str] = &[
     "directory_missing",
+    "local_archived",
     "local_awaiting_confirmation",
     "local_auto_commit",
     "local_confirmed_contexts",

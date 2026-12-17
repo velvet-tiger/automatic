@@ -142,7 +142,8 @@ fn resync_after_removal(
     auto_commit: crate::core::auto_commit::Before,
     removed: &[String],
 ) {
-    if project.agents.is_empty() {
+    // An archived project is not synced, so only the deletions are committed.
+    if project.agents.is_empty() || project.local_archived {
         crate::core::auto_commit::after_sync(project, auto_commit, removed, &[]);
         return;
     }

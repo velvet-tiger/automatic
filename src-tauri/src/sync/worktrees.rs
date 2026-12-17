@@ -1855,7 +1855,9 @@ impl WorktreeWatch {
             }
         };
         let mut found: Vec<(PathBuf, &ProjectSummary)> = Vec::new();
-        for summary in summaries.iter().filter(|s| !s.directory.is_empty()) {
+        // An archived project's worktrees are not synced, so its folder is
+        // not scanned.
+        for summary in summaries.iter().filter(|s| !s.directory.is_empty() && !s.archived) {
             let (_, worktrees) = project_worktrees(Path::new(&summary.directory));
             found.extend(
                 worktrees
@@ -2091,6 +2093,9 @@ fn sync_worktree_for(
     worktree: &Path,
     install: Option<&GitInstall>,
 ) -> Result<WorktreeSync, String> {
+    // Every worktree sync passes through here, so an archived parent stops
+    // them all: after its own sync, from the watch, and from the CLI hook.
+    core::ensure_project_syncable(project)?;
     let mut copy = project.clone();
     copy.directory = worktree
         .to_str()
@@ -2735,6 +2740,19 @@ mod tests {
         let f = fixture("wt-watch-ro");
         core::set_project_read_only("wt-watch-ro", true).expect("read-only");
         WorktreeWatch::default().poll();
+        assert!(!f.worktree.join(".mcp.json").exists());
+    }
+
+    #[test]
+    fn an_archived_parent_gets_no_worktree_sync() {
+        let _home = core::temp_test_home();
+        let f = fixture("wt-archived");
+        core::set_project_archived("wt-archived", true).expect("archive");
+        WorktreeWatch::default().poll();
+        assert!(!f.worktree.join(".mcp.json").exists(), "the watch skipped it");
+
+        let err = sync_linked_worktree(&f.worktree).expect_err("a direct sync is refused");
+        assert!(err.contains("is archived"), "{}", err);
         assert!(!f.worktree.join(".mcp.json").exists());
     }
 

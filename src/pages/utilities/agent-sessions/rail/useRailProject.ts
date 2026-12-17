@@ -142,7 +142,9 @@ export function useRailProject(projectKey: string, enabled: boolean): RailProjec
     };
   }, [projectKey, enabled]);
 
-  const readOnly = project?.local_read_only === true || Boolean(project?.read_only_owner);
+  // An archived project is not synced either, so its notices offer no sync.
+  const readOnly =
+    project?.local_read_only === true || Boolean(project?.read_only_owner) || project?.local_archived === true;
   const notices = project
     ? collectProjectNotices({
         project,

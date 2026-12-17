@@ -1,12 +1,13 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { ChevronDown, ChevronRight, Layers, LayoutGrid, Lock, Plus, ShieldAlert, Star, Trash2 } from "lucide-react";
+import { Archive, ChevronDown, ChevronRight, Layers, LayoutGrid, Lock, Plus, ShieldAlert, Star, Trash2 } from "lucide-react";
 import { trackProjectDeleted } from "../lib/analytics";
 import { resolveGroupDrop, UNGROUPED_DROP_TARGET } from "../lib/groupDrop";
 import { groupRenamedIn } from "../lib/groupEvents";
 import { loadFavourites, saveFavourites, withFavourite } from "../lib/favouriteProjects";
 import {
+  archivedProjectKeys,
   membersWithoutProject,
   isHeldProject,
   projectKeyOf,
@@ -17,6 +18,7 @@ import {
 } from "../lib/projectIdentity";
 import { ProjectNameLabel } from "./ProjectNameLabel";
 import { useProjectGroups } from "../lib/useProjectGroups";
+import { useShowArchivedProjects } from "../lib/showArchivedProjects";
 import { mostUrgentState, SESSION_GROUPS, type SessionState, type SessionSummary } from "../lib/agentSessions";
 import { sessionStatesByProject } from "../lib/workspaceSessions";
 import { ALL_MAP_TAB, ALL_PULLS_TAB, ALL_SESSIONS_TAB } from "../lib/sections";
@@ -214,7 +216,8 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
   /** Display name for a project key. */
   const nameForKey = (key: string): string => projectNameForKey(summaries, key) ?? key;
   /** Name plus a folder hint where names repeat. */
-  const labels = useMemo(() => projectLabels(summaries), [summaries]);
+  // Rows mark archived projects with an icon, so labels leave them plain.
+  const labels = useMemo(() => projectLabels(summaries, { markArchived: false }), [summaries]);
   const labelForKey = (key: string) => projectLabelFor(labels, key, nameForKey(key));
   /** The most urgent running state of each project's sessions. */
   const sessionStates = useMemo(
@@ -225,11 +228,19 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
   const groupState = (keys: readonly string[]) => mostUrgentState(keys.map((key) => sessionStates.get(key) ?? null));
 
   // ── Derived data ─────────────────────────────────────────────────────────
+  // Archived projects are listed only while Show archived is on (set on the
+  // Projects overview). The open project stays listed, so the sidebar still
+  // shows where the user is.
+  const [showArchived] = useShowArchivedProjects();
+  const archivedKeys = useMemo(() => archivedProjectKeys(summaries), [summaries]);
+  const listedProjects = projects.filter(
+    (key) => showArchived || !archivedKeys.has(key) || key === activeProjectKey,
+  );
   const groupedProjectNames = new Set(groups.flatMap((g) => g.projects));
-  const ungroupedProjects = projects.filter((n) => !groupedProjectNames.has(n));
+  const ungroupedProjects = listedProjects.filter((n) => !groupedProjectNames.has(n));
   // A favourite whose project is gone has no row, so it is left out here.
   const favouriteKeys = favourites
-    .filter((key) => projects.includes(key))
+    .filter((key) => listedProjects.includes(key))
     .sort((a, b) => nameForKey(a).localeCompare(nameForKey(b)));
 
   /** Star or unstar a project as a favourite, and save the list. */
@@ -410,6 +421,7 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
     const isActive = activeTab === "projects" && projectKey === activeProjectKey;
     const label = labelForKey(projectKey);
     const readOnly = summaries.some((s) => projectKeyOf(s) === projectKey && s.read_only === true);
+    const archived = archivedKeys.has(projectKey);
     const held = isHeldProject(summaries, projectKey);
     const starred = favourites.includes(projectKey);
     const labelText = projectLabelText(label);
@@ -434,6 +446,13 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
                 size={10}
                 className="ml-1.5 inline -mt-0.5 text-text-muted/60"
                 aria-label="Read only"
+              />
+            )}
+            {archived && (
+              <Archive
+                size={10}
+                className="ml-1.5 inline -mt-0.5 text-text-muted/60"
+                aria-label="Archived"
               />
             )}
             {held && (
@@ -551,7 +570,7 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
             const isActiveFilter = scopePageShown && activeGroupFilter === group.name;
             const Chevron = isCollapsed ? ChevronRight : ChevronDown;
             const visibleProjects = group.projects
-              .filter((p) => projects.includes(p))
+              .filter((p) => listedProjects.includes(p))
               .sort((a, b) => nameForKey(a).localeCompare(nameForKey(b)));
             return (
               <div key={group.name} data-sidebar-group={group.name}>

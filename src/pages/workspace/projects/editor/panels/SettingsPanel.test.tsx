@@ -178,3 +178,53 @@ describe("SettingsPanel commit setting", () => {
     expect(screen.queryByRole("button", { name: PICKER })).toBeNull();
   });
 });
+
+describe("SettingsPanel archive action", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    mockInvoke({ read_settings: {} });
+  });
+
+  function renderArchive(overrides: Partial<Project> = {}) {
+    const onArchivedChanged = vi.fn().mockResolvedValue(undefined);
+    const props = renderPanel({ project: project(overrides), projectKey: "app-key", onArchivedChanged });
+    return { ...props, onArchivedChanged };
+  }
+
+  const archiveCalls = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "set_project_archived");
+
+  it("archives the project at once, outside the normal save", async () => {
+    const props = renderArchive();
+    fireEvent.click(screen.getByRole("button", { name: "Archive project" }));
+    await waitFor(() => expect(props.onArchivedChanged).toHaveBeenCalled());
+    expect(archiveCalls()).toEqual([["set_project_archived", { name: "app-key", archived: true }]]);
+    expect(props.setProject).not.toHaveBeenCalled();
+    expect(props.setDirty).not.toHaveBeenCalled();
+  });
+
+  it("unarchives an archived project", async () => {
+    const props = renderArchive({ local_archived: true });
+    expect(screen.getByText(/Automatic does not sync this project/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Unarchive project" }));
+    await waitFor(() => expect(props.onArchivedChanged).toHaveBeenCalled());
+    expect(archiveCalls()).toEqual([["set_project_archived", { name: "app-key", archived: false }]]);
+  });
+
+  it("shows the error when the change fails", async () => {
+    mockInvoke({
+      read_settings: {},
+      set_project_archived: () => {
+        throw new Error("disk full");
+      },
+    });
+    const props = renderArchive();
+    fireEvent.click(screen.getByRole("button", { name: "Archive project" }));
+    await waitFor(() => expect(screen.getByText(/could not archive this project/)).toBeTruthy());
+    expect(props.onArchivedChanged).not.toHaveBeenCalled();
+  });
+
+  it("is not shown without a project key", () => {
+    renderPanel({ onArchivedChanged: vi.fn() });
+    expect(screen.queryByRole("button", { name: "Archive project" })).toBeNull();
+  });
+});

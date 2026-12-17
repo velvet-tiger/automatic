@@ -3,6 +3,7 @@ mod agent_package;
 pub mod ai;
 pub mod ai_generate;
 mod app_plugins;
+mod archive;
 mod asset_security;
 mod asset_security_rules;
 mod author;
@@ -89,6 +90,7 @@ mod workflow_skill_migration;
 
 pub use agent_package::*;
 pub use app_plugins::*;
+pub use archive::*;
 pub use asset_security::*;
 pub use author::*;
 pub use bundled_skills::*;

@@ -85,6 +85,7 @@ pub fn discover_new_agent_mcp_configs(
 pub fn sync_project(project: &Project) -> Result<Vec<String>, String> {
     check_project_directory(project)?;
     crate::core::ensure_project_writable(project)?;
+    crate::core::ensure_project_syncable(project)?;
     if project.agents.is_empty() {
         return Ok(Vec::new());
     }
@@ -160,7 +161,8 @@ pub(crate) fn sync_project_and_commit(
     Ok(written)
 }
 
-/// Refuse a sync of a project with no folder, or one Automatic may not write.
+/// Refuse a sync of a project with no folder, one Automatic may not write,
+/// or one that is archived on this machine.
 fn check_sync_target(project: &Project) -> Result<(), String> {
     if project.directory.is_empty() {
         return Err("Project has no directory configured".into());
@@ -168,7 +170,8 @@ fn check_sync_target(project: &Project) -> Result<(), String> {
     if !Path::new(&project.directory).exists() {
         return Err(format!("Directory '{}' does not exist", project.directory));
     }
-    crate::core::ensure_project_writable(project)
+    crate::core::ensure_project_writable(project)?;
+    crate::core::ensure_project_syncable(project)
 }
 
 /// Read git status for every path a sync of `project` may change, before

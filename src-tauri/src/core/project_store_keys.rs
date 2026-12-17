@@ -305,6 +305,7 @@ mod tests {
             name: name.into(),
             directory: String::new(),
             read_only: false,
+            archived: false,
             awaiting_confirmation: false,
         }
     }

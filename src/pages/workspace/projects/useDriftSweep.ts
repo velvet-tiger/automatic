@@ -53,7 +53,9 @@ export interface DriftSweep {
  *   Otherwise only projects with no result yet are checked.
  * - While mounted, the next sweep is scheduled for when it falls due.
  * - `refresh` runs a full sweep at once.
- * - Read-only projects are never checked, and their results are dropped.
+ * - Projects in `readOnlyKeys` are never checked, and their results are
+ *   dropped. The caller puts read-only and archived projects there, since
+ *   neither is synced.
  *
  * Side effects: calls `check_project_drift` and writes the module cache.
  */

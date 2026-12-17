@@ -73,6 +73,8 @@ export interface ProjectOption {
   directory: string;
   /** This machine treats the project as read-only, so it cannot take a new session. */
   readOnly: boolean;
+  /** Archived on this machine. The picker leaves it out unless it is the chosen project. */
+  archived?: boolean;
 }
 
 /**
@@ -217,8 +219,15 @@ export default function NewSession({
 
   const agentModels = models[agent] ?? [];
 
-  // A filtered project without a folder is not in `projects`; fall back.
-  const chosenProject = (projects.some((p) => p.key === project) ? project : "") || projects[0]?.key || "";
+  // A filtered project without a folder is not in `projects`; fall back to
+  // the first project that is not archived.
+  const chosenProject =
+    (projects.some((p) => p.key === project) ? project : "") ||
+    (projects.find((p) => p.archived !== true) ?? projects[0])?.key ||
+    "";
+  // Archived projects are not offered, but an open archived project stays
+  // chosen, so the heading still names it.
+  const pickable = projects.filter((p) => p.archived !== true || p.key === chosenProject);
 
   /** The unsent message of the project shown. */
   const unsent = drafts[chosenProject] ?? savedDraft(chosenProject);
@@ -492,7 +501,7 @@ export default function NewSession({
                     label="Project"
                     size="heading"
                     value={chosenProject}
-                    options={projects.map((p) => ({ value: p.key, label: p.name }))}
+                    options={pickable.map((p) => ({ value: p.key, label: p.name }))}
                     onChange={chooseProject}
                     disabled={locked}
                   />

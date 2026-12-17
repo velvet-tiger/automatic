@@ -1,6 +1,9 @@
 import { describe, it, expect } from "vitest";
 import type { ProjectSummary } from "../pages/workspace/projects/types";
 import {
+  archivedProjectKeys,
+  isArchived,
+  visibleProjects,
   membersWithoutProject,
   isHeldProject,
   mergeContexts,
@@ -312,5 +315,33 @@ describe("membersWithoutProject", () => {
 
   it("drops only the key itself for an unknown project", () => {
     expect(membersWithoutProject(["ghost", "k3"], "ghost", summaries)).toEqual(["k3"]);
+  });
+});
+
+describe("archived projects", () => {
+  const archived: ProjectSummary = { ...summary("old", "key-old"), archived: true };
+  const all = [...list, archived];
+
+  it("tells an archived project from one that is not", () => {
+    expect(isArchived(archived)).toBe(true);
+    expect(isArchived(list[0]!)).toBe(false);
+    expect(isArchived({ ...list[0]!, archived: false })).toBe(false);
+  });
+
+  it("leaves archived projects out unless they are asked for", () => {
+    expect(visibleProjects(all, false)).toEqual(list);
+    expect(visibleProjects(all, true)).toEqual(all);
+    expect(visibleProjects(all, true)).not.toBe(all);
+  });
+
+  it("lists the keys of archived projects", () => {
+    expect(archivedProjectKeys(all)).toEqual(new Set(["key-old"]));
+    expect(archivedProjectKeys(list).size).toBe(0);
+  });
+
+  it("marks archived projects in labels unless told not to", () => {
+    expect(projectLabels(all).get("key-old")).toEqual({ name: "old", hint: null, archived: true });
+    expect(projectLabels(all).get("key-app")).toEqual({ name: "App", hint: null });
+    expect(projectLabels(all, { markArchived: false }).get("key-old")).toEqual({ name: "old", hint: null });
   });
 });

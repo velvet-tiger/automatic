@@ -87,6 +87,8 @@ interface Project {
   user_agents?: string[];
   user_commands?: string[];
   hooks?: string[];
+  /** Archived on this machine. The apply picker leaves it out. */
+  local_archived?: boolean;
 }
 
 interface HookEntry {
@@ -1190,7 +1192,9 @@ export default function Templates({
       {/* Apply-to-project modal */}
       {showApplyPicker && template && (
         <ApplyToProjectModal
-          projects={[...allProjects].sort((a, b) => a.name.localeCompare(b.name))}
+          projects={[...allProjects]
+            .filter((p) => p.local_archived !== true)
+            .sort((a, b) => a.name.localeCompare(b.name))}
           appliedProjectKeys={appliedProjects.map(templateProjectKey)}
           labels={labels}
           selected={applyTargetProject}

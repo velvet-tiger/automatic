@@ -140,6 +140,10 @@ pub struct ProjectSummary {
     /// inside a read-only project.
     #[serde(default)]
     pub read_only: bool,
+    /// Whether this machine has archived the project (see `archive.rs`).
+    /// Lists hide it unless the user asks to see archived projects.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
     /// An agent registered this project and the user has not kept it. See
     /// [`Project::local_awaiting_confirmation`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -189,6 +193,7 @@ pub(crate) fn project_summary(entry: &RegistryEntry) -> ProjectSummary {
                 name: entry.name.clone(),
                 directory: String::new(),
                 read_only: false,
+                archived: false,
                 awaiting_confirmation: false,
             };
         }
@@ -218,6 +223,7 @@ pub(crate) fn project_summary(entry: &RegistryEntry) -> ProjectSummary {
         name: entry.name.clone(),
         directory,
         read_only: entry.local_read_only(),
+        archived: entry.local_archived(),
         awaiting_confirmation: entry.awaiting_confirmation(),
     }
 }
@@ -1017,6 +1023,9 @@ pub fn save_project(name: &str, data: &str) -> Result<(), String> {
     project.local_read_only = existing.as_ref().is_some_and(|e| e.local_read_only());
     // Profile decisions work the same way: see `core::profile_confirmation`.
     keep_entry_profile_decisions(existing.as_ref(), &mut project);
+    // So does the archive flag, which only `set_project_archived` changes. A
+    // new entry is never archived by its incoming data.
+    project.local_archived = existing.as_ref().is_some_and(|e| e.local_archived());
     if !project.directory.is_empty() {
         if project.local_read_only {
             let shown = existing.as_ref().map_or(name, |e| e.name.as_str());
@@ -3622,6 +3631,7 @@ mod tests {
                         name: "alpha".into(),
                         directory: String::new(),
                         read_only: false,
+                        archived: false,
                         awaiting_confirmation: false,
                     },
                     ProjectSummary {
@@ -3630,6 +3640,7 @@ mod tests {
                         name: "broken".into(),
                         directory: String::new(),
                         read_only: false,
+                        archived: false,
                         awaiting_confirmation: false,
                     },
                     ProjectSummary {
@@ -3638,6 +3649,7 @@ mod tests {
                         name: "zeta".into(),
                         directory: dir.to_str().unwrap().to_string(),
                         read_only: false,
+                        archived: false,
                         awaiting_confirmation: false,
                     },
                 ]

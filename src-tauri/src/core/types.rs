@@ -485,6 +485,15 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "is_false")]
     pub local_read_only: bool,
 
+    /// Whether this machine has archived the project: Automatic does not
+    /// sync it and lists hide it unless the user asks to see archived
+    /// projects. Files already synced into the folder stay as they are.
+    /// Stored only in this machine's registry pointer, like
+    /// `local_read_only`. Change it with `set_project_archived`;
+    /// `save_project` keeps the stored value whatever the incoming data says.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub local_archived: bool,
+
     /// Names in `profiles` this checkout has accepted. Stored only in this
     /// machine's registry pointer, like `local_read_only`, so a repository
     /// can never grant one. See `core::profile_confirmation`.

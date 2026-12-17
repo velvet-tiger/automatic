@@ -15,6 +15,9 @@ import { checkErrorText } from "../../../workspace/projects/helpers";
 import { useRail } from "./RailContext";
 import { Act, Actions, Item, List, Muted, Note } from "./ui";
 
+/** Why the panel offers no sync for an archived project. */
+const ARCHIVED_NOTE = "This project is archived, so Automatic does not sync it. Unarchive it in the project's settings.";
+
 /**
  * What is wrong with the project's agent config: drift, failed checks,
  * problems, and items waiting for approval. Drift is split by what settles
@@ -33,6 +36,7 @@ export function SyncPanel({ onDone }: { onDone?: () => void }) {
   const driftNotice = items.find((n) => n.source.kind === "drift");
   const split = driftNotice?.source.kind === "drift" ? splitDrift(driftNotice.source.report) : null;
   const readOnly = project?.local_read_only === true || Boolean(project?.read_only_owner);
+  const archived = project?.local_archived === true;
 
   const sync = async () => {
     setSyncing(true);
@@ -59,7 +63,9 @@ export function SyncPanel({ onDone }: { onDone?: () => void }) {
   if (items.length === 0) {
     return (
       <>
-        {rail.syncPending ? (
+        {archived ? (
+          <Muted>{ARCHIVED_NOTE}</Muted>
+        ) : rail.syncPending ? (
           <Note>{SYNC_PENDING_NOTE}</Note>
         ) : (
           <Muted>The project and its agent files are in step.</Muted>
@@ -90,6 +96,8 @@ export function SyncPanel({ onDone }: { onDone?: () => void }) {
           <Note>{CONFIG_APPLIES_NOTE}</Note>
           {readOnly ? (
             <Muted>This project is read-only on this computer, so Automatic does not write its files.</Muted>
+          ) : archived ? (
+            <Muted>{ARCHIVED_NOTE}</Muted>
           ) : (
             <Actions>
               <Act primary onClick={() => void sync()} disabled={syncing}>

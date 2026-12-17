@@ -131,6 +131,13 @@ export interface Project {
    * with the `set_project_read_only` command; saving the project keeps it.
    */
   local_read_only?: boolean;
+  /**
+   * Whether this machine has archived the project: Automatic does not sync
+   * it, and lists hide it unless "Show archived" is on. Stored only on this
+   * machine. Change it with the `set_project_archived` command; saving the
+   * project keeps it.
+   */
+  local_archived?: boolean;
   /** Pending profile names this checkout chose to ignore. Stored only on this machine. */
   local_ignored_profiles?: string[];
   /** Groups this checkout joined. Stored only on this machine. */
@@ -501,6 +508,8 @@ export interface ProjectSummary {
   directory: string;
   /** Whether this machine treats the project as read-only. */
   read_only?: boolean;
+  /** Whether this machine has archived the project. Absent means not archived. */
+  archived?: boolean;
   /** An agent registered this project and the user has not kept it. */
   awaiting_confirmation?: boolean;
 }
