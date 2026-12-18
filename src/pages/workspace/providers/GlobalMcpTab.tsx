@@ -18,6 +18,8 @@ interface GlobalMcpStatus {
   in_sync: boolean;
   missing: string[];
   skipped: string[];
+  /** Extra plans of the agent whose folders are out of sync. Mirrors `PlanDrift`. */
+  plans?: { plan: string; label: string; problems: string[] }[];
 }
 
 interface EligibleServer {
@@ -239,6 +241,23 @@ export function GlobalMcpTab({ agent }: GlobalMcpTabProps) {
           )}
         </div>
       </div>
+
+      {status?.plans && status.plans.length > 0 && (
+        <div className="flex items-start gap-3 px-3 py-3 bg-bg-input rounded-md border border-warning/40">
+          <AlertCircle size={14} className="text-warning flex-shrink-0 mt-0.5" />
+          <div className="text-[12px] text-text-base leading-relaxed">
+            <p className="font-medium">Some plans are out of sync.</p>
+            <p className="text-text-muted mt-1">Re-apply to bring each plan in line with the Default plan.</p>
+            <ul className="mt-2 space-y-0.5 text-[11px]">
+              {status.plans.map((plan) => (
+                <li key={plan.plan}>
+                  • {plan.label}: {plan.problems.join(" ")}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
 
       {view && view.skipped.length > 0 && (
         <div className="flex items-start gap-3 px-3 py-3 bg-bg-input rounded-md border border-warning/40">

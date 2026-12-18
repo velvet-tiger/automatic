@@ -398,20 +398,27 @@ async fn read_codex_models_on(
     Ok(models)
 }
 
-/// The model and effort `agent`'s CLI picks in `project`'s folder when a
-/// session chooses none, as far as its settings say. Both are `None` when
-/// the settings name nothing. Codex reports its defaults in
-/// `agent_session_models`, so it always gets `None` here.
+/// The model and effort `agent`'s CLI picks in `project`'s folder on `plan`
+/// (`None`: the Default plan) when a session chooses none, as far as its
+/// settings say. Both are `None` when the settings name nothing. Codex
+/// reports its defaults in `agent_session_models`, so it always gets `None`
+/// here.
 #[tauri::command]
-pub async fn agent_session_default_choice(project: String, agent: String) -> Result<ModelChoice, String> {
+pub async fn agent_session_default_choice(project: String, agent: String, plan: Option<String>) -> Result<ModelChoice, String> {
     match AgentKind::parse(&agent)? {
         AgentKind::Codex => Ok(ModelChoice::default()),
         AgentKind::Claude => {
             let folder = project_folder(&project)?;
             let home = crate::core::home_dir()?;
-            tauri::async_runtime::spawn_blocking(move || defaults::read_claude_defaults(&home, &folder))
-                .await
-                .map_err(|e| format!("could not read Claude's settings: {}", e))
+            let settings = crate::core::read_settings()?;
+            let plan = setup::find_plan(AgentKind::Claude, setup::cli_settings(&settings, AgentKind::Claude), plan.as_deref())?.cloned();
+            let default_settings = crate::core::claude_user_settings_path()?;
+            tauri::async_runtime::spawn_blocking(move || match plan {
+                None => defaults::read_claude_defaults(&home, &folder),
+                Some(plan) => defaults::read_claude_plan_defaults(std::path::Path::new(&plan.home), &folder, &default_settings),
+            })
+            .await
+            .map_err(|e| format!("could not read Claude's settings: {}", e))
         }
     }
 }

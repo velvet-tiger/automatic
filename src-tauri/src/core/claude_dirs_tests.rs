@@ -1380,3 +1380,75 @@ fn user_settings_directories_lists_the_folders_in_the_moved_user_file() {
         assert!(user_settings_directories().is_err(), "a damaged file must not read as an empty list");
     });
 }
+
+// ── Extra plans ───────────────────────────────────────────────────────────────
+
+/// Records that keep `paths` in user settings for one checkout.
+fn records_keeping(paths: &[&str]) -> DirectoryRecords {
+    let mut records = DirectoryRecords::default();
+    set_record(
+        &mut records.user_settings,
+        "key-app",
+        "/work/app",
+        OwnedEntries { written: paths.iter().map(|p| p.to_string()).collect(), declined: BTreeSet::new() },
+    );
+    records
+}
+
+fn save_records(records: &DirectoryRecords) {
+    let path = records_path().unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, serde_json::to_string(records).unwrap()).unwrap();
+}
+
+fn plan_folders(path: &Path) -> BTreeSet<String> {
+    settings_file_facts(path, "", None).directories
+}
+
+#[cfg(unix)]
+#[test]
+fn every_plan_gets_the_user_folders_and_keeps_its_own() {
+    let _home = crate::core::temp_test_home();
+    let work = crate::agent_sessions::setup::add_plan(crate::agent_sessions::AgentKind::Claude, "Work").unwrap();
+    let team = crate::agent_sessions::setup::add_plan(crate::agent_sessions::AgentKind::Claude, "Team").unwrap();
+    let work_file = Path::new(&work.home).join("settings.json");
+    let team_file = Path::new(&team.home).join("settings.json");
+    // The user added a folder to one plan by hand.
+    fs::write(&team_file, r#"{"permissions":{"additionalDirectories":["/mine"]},"model":"opus"}"#).unwrap();
+
+    save_records(&records_keeping(&["/shared/a", "/shared/b"]));
+    mirror_user_directories_to_plans().unwrap();
+    let both: BTreeSet<String> = ["/shared/a", "/shared/b"].iter().map(|s| s.to_string()).collect();
+    assert_eq!(plan_folders(&work_file), both);
+    let mut team_has = both.clone();
+    team_has.insert("/mine".into());
+    assert_eq!(plan_folders(&team_file), team_has);
+    assert!(fs::read_to_string(&team_file).unwrap().contains("opus"), "other keys stay");
+
+    // Running it again changes nothing.
+    let before = fs::read(&work_file).unwrap();
+    let modified = fs::metadata(&work_file).unwrap().modified().unwrap();
+    mirror_user_directories_to_plans().unwrap();
+    assert_eq!(fs::read(&work_file).unwrap(), before);
+    assert_eq!(fs::metadata(&work_file).unwrap().modified().unwrap(), modified);
+
+    // Forgetting the checkout removes its folders from every plan, not the user's own.
+    let mut records = records_keeping(&["/shared/a", "/shared/b"]);
+    records.user_settings.clear();
+    save_records(&records);
+    mirror_user_directories_to_plans().unwrap();
+    assert!(plan_folders(&work_file).is_empty());
+    assert_eq!(plan_folders(&team_file), ["/mine".to_string()].into_iter().collect());
+    assert!(!fs::read_to_string(&work_file).unwrap().contains("env"), "no gateway env reaches a plan");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_missing_plan_folder_is_skipped_and_not_made_again() {
+    let _home = crate::core::temp_test_home();
+    let work = crate::agent_sessions::setup::add_plan(crate::agent_sessions::AgentKind::Claude, "Work").unwrap();
+    fs::remove_dir(&work.home).unwrap();
+    save_records(&records_keeping(&["/shared/a"]));
+    mirror_user_directories_to_plans().unwrap();
+    assert!(!Path::new(&work.home).exists());
+}

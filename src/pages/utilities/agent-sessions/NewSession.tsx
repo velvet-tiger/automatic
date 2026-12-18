@@ -300,12 +300,14 @@ export default function NewSession({
     saveEffort(chosenProject, agent, fitted.model, fitted.effort);
   };
 
+  // Each plan reads its own user settings, so its defaults are kept apart.
+  const defaultsKey = JSON.stringify([chosenProject, agent, plan]);
   useEffect(() => {
-    if (chosenProject === "" || settingsDefaults[choiceKey] !== undefined) return;
+    if (chosenProject === "" || settingsDefaults[defaultsKey] !== undefined) return;
     let current = true;
-    settingsDefaultChoice(chosenProject, agent)
+    settingsDefaultChoice(chosenProject, agent, plan)
       .then((found) => {
-        if (current) setSettingsDefaults((d) => ({ ...d, [choiceKey]: found }));
+        if (current) setSettingsDefaults((d) => ({ ...d, [defaultsKey]: found }));
       })
       .catch((e: unknown) => {
         // The footer then says "Default", which is still true.
@@ -314,10 +316,10 @@ export default function NewSession({
     return () => {
       current = false;
     };
-  }, [chosenProject, agent, choiceKey, settingsDefaults]);
+  }, [chosenProject, agent, plan, defaultsKey, settingsDefaults]);
   const cliDefault = cliDefaultChoice(
     agentModels,
-    settingsDefaults[choiceKey] ?? NO_CHOICE,
+    settingsDefaults[defaultsKey] ?? NO_CHOICE,
     lastDefaultModel(chosenProject, agent),
     choice.model,
   );

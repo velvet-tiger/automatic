@@ -237,6 +237,24 @@ impl Agent for ClaudeCode {
         let target = self.global_mcp_target().ok_or_else(|| {
             "Cannot determine home directory for Claude Code global MCP config".to_string()
         })?;
+        self.write_global_mcp_config_at(&target.path, desired, previously_managed)
+    }
+
+    /// A plan folder is `CLAUDE_CONFIG_DIR`, which holds its own `.claude.json`.
+    fn plan_global_mcp_path(&self, home: &Path) -> Option<PathBuf> {
+        Some(home.join(".claude.json"))
+    }
+
+    fn global_mcp_entry_names_at(&self, path: &Path) -> std::collections::HashSet<String> {
+        super::read_global_mcp_entry_names_json(path, "mcpServers")
+    }
+
+    fn write_global_mcp_config_at(
+        &self,
+        path: &Path,
+        desired: &Map<String, Value>,
+        previously_managed: &[String],
+    ) -> Result<GlobalMcpWriteReport, String> {
 
         // Render each entry with the same shape the project writer produces: stdio
         // entries strip `type`/`enabled`/`timeout`, everything else passes through.
@@ -261,7 +279,7 @@ impl Agent for ClaudeCode {
         }
 
         super::merge_global_mcp_entries_json(
-            &target.path,
+            path,
             "mcpServers",
             &rendered,
             previously_managed,

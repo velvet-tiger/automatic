@@ -121,8 +121,12 @@ pub fn run_launch_spec(
     servers.extend(library_servers(mcp_servers)?);
     let (program, plan) = crate::agent_sessions::setup::ready_program(kind, plan)?;
     let private = root.private_file(id, run_id)?;
-    let spec = isolate_run_settings(kind, launch::launch_spec(kind, program, folder, None, choice, mode, run_instructions())?)?
+    let mut spec = isolate_run_settings(kind, launch::launch_spec(kind, program, folder, None, choice, mode, run_instructions())?)?
         .with_plan(kind, plan.as_ref());
+    if let Some(plan) = &plan {
+        // The Default plan's user rules and hooks apply to a run on a plan too.
+        spec.args.extend(crate::sync::plan_homes::prepare_plan_launch(kind, plan)?);
+    }
     spec.with_extra_servers(kind, &servers, |text| {
         record::write_private(&private, text)?;
         Ok(private.clone())

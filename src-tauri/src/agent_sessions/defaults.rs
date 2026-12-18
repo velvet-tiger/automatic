@@ -60,6 +60,20 @@ pub fn read_claude_defaults(home: &Path, folder: &Path) -> ModelChoice {
     claude_defaults(env_model.as_deref(), &settings)
 }
 
+/// [`read_claude_defaults`] for a session on an extra plan, whose user
+/// folder is `plan_home`. Claude Code reads the plan's own `settings.json`
+/// as its user settings, then `folder`'s files, and then the Default plan's
+/// user settings at `default_settings`, which the launch passes with
+/// `--settings` and which therefore win over the others.
+pub fn read_claude_plan_defaults(plan_home: &Path, folder: &Path, default_settings: &Path) -> ModelChoice {
+    let paths = std::iter::once(plan_home.join("settings.json"))
+        .chain(FOLDER_SETTINGS.iter().map(|f| folder.join(f)))
+        .chain(std::iter::once(default_settings.to_path_buf()));
+    let settings: Vec<Value> = paths.filter_map(|p| read_json(&p)).collect();
+    let env_model = std::env::var("ANTHROPIC_MODEL").ok();
+    claude_defaults(env_model.as_deref(), &settings)
+}
+
 /// The JSON in `path`, or `None` when it is missing or unreadable.
 fn read_json(path: &Path) -> Option<Value> {
     let text = match std::fs::read_to_string(path) {
@@ -126,6 +140,25 @@ mod tests {
         assert_eq!(found.effort.as_deref(), Some("xhigh"));
         if std::env::var("ANTHROPIC_MODEL").is_err() {
             assert_eq!(found.model.as_deref(), Some("sonnet"));
+        }
+    }
+
+    #[test]
+    fn a_plan_reads_its_own_settings_and_the_default_layer_last() {
+        let plan = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let default = tempfile::tempdir().unwrap();
+        fs::create_dir_all(folder.path().join(".claude")).unwrap();
+        fs::write(plan.path().join("settings.json"), r#"{ "model": "haiku", "effortLevel": "low" }"#).unwrap();
+        fs::write(folder.path().join(".claude/settings.json"), r#"{ "effortLevel": "high" }"#).unwrap();
+        let default_settings = default.path().join("settings.json");
+        let found = read_claude_plan_defaults(plan.path(), folder.path(), &default_settings);
+        assert_eq!(found.effort.as_deref(), Some("high"), "the project wins over the plan's own file");
+        if std::env::var("ANTHROPIC_MODEL").is_err() {
+            assert_eq!(found.model.as_deref(), Some("haiku"), "the plan's file, not the Default plan's");
+            fs::write(&default_settings, r#"{ "model": "opus" }"#).unwrap();
+            let found = read_claude_plan_defaults(plan.path(), folder.path(), &default_settings);
+            assert_eq!(found.model.as_deref(), Some("opus"), "--settings wins over every other file");
         }
     }
 }

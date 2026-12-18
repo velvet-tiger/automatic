@@ -234,6 +234,34 @@ pub trait Agent: Send + Sync {
         None
     }
 
+    /// The user-level MCP config file inside the plan folder `home`, for an
+    /// agent whose CLI Automatic runs on extra plans (Claude Code, Codex).
+    /// `None` for every other agent. See `agent_sessions::setup`.
+    fn plan_global_mcp_path(&self, _home: &Path) -> Option<PathBuf> {
+        None
+    }
+
+    /// [`Agent::write_global_mcp_config`] into the file at `path` instead of
+    /// the default target, for a plan folder from
+    /// [`Agent::plan_global_mcp_path`]. Same merge and ownership rules.
+    fn write_global_mcp_config_at(
+        &self,
+        _path: &Path,
+        _desired: &Map<String, Value>,
+        _previously_managed: &[String],
+    ) -> Result<GlobalMcpWriteReport, String> {
+        Err(format!(
+            "{} does not support global MCP server writes in a plan folder",
+            self.label()
+        ))
+    }
+
+    /// The entry names in the user-level MCP file at `path`, as
+    /// [`Agent::discover_global_mcp_entry_names`] reads the default one.
+    fn global_mcp_entry_names_at(&self, _path: &Path) -> HashSet<String> {
+        HashSet::new()
+    }
+
     /// Write `desired` into this agent's user-level MCP config file using
     /// entry-level merge semantics.
     ///

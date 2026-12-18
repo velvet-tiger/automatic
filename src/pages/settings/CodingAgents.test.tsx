@@ -306,6 +306,7 @@ describe("Settings > Coding agents", () => {
       // The location belongs to the agent, so a plan shows its name instead.
       expect(within(pane).queryByLabelText("Location")).toBeNull();
       expect(within(pane).getByLabelText("Name")).toHaveValue("Work");
+      expect(within(pane).getByText("The Default plan's rules and hooks also apply to this plan.")).toBeTruthy();
     });
 
     it("adds a plan from its name and opens it", async () => {

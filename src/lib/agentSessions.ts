@@ -1301,11 +1301,11 @@ export function listModels(agent: AgentId, plan: string | null = null): Promise<
 }
 
 /**
- * The model and effort `agent`'s settings name for `project`'s folder, used
- * when a session chooses none. Null where the settings name nothing.
+ * The model and effort `agent`'s settings name for `project`'s folder on
+ * `plan`, used when a session chooses none. Null where the settings name nothing.
  */
-export function settingsDefaultChoice(project: string, agent: AgentId): Promise<ModelChoice> {
-  return invoke<ModelChoice>("agent_session_default_choice", { project, agent });
+export function settingsDefaultChoice(project: string, agent: AgentId, plan: string | null = null): Promise<ModelChoice> {
+  return invoke<ModelChoice>("agent_session_default_choice", { project, agent, plan });
 }
 
 /** A git worktree Automatic made for a session. Mirrors `SessionWorktree`. */

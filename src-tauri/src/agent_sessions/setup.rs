@@ -267,6 +267,17 @@ fn plan_setup(kind: AgentKind, cli: &AgentCli, plan: Option<&AgentPlan>, install
         }
         InstallCheck::Installed { program, from_override, version } => {
             let found = Some((program.as_path(), *from_override));
+            if let Some(missing) = plan.and_then(|p| missing_plan_folder(kind, p)) {
+                // Signing in would make the folder again without Automatic's
+                // permissions, so no action is offered: the plan is removed
+                // and added again instead.
+                let mut checked = setup(kind, cli, found, SetupState::SignedOut, Some(version.clone()), plan);
+                checked.actions = Vec::new();
+                checked.fix = None;
+                checked.actions_problem = Some(missing.clone());
+                checked.message = Some(missing);
+                return checked;
+            }
             match read_sign_in(kind, program, plan) {
                 Ok((state, account)) => {
                     let mut checked = setup(kind, cli, found, state, Some(version.clone()), plan);
@@ -468,7 +479,14 @@ fn add_plan_in(root: &Path, kind: AgentKind, label: &str, id: &str) -> Result<Ag
         Ok(settings)
     });
     match (saved, added.into_inner()) {
-        (Ok(()), Some(plan)) => Ok(plan),
+        (Ok(()), Some(plan)) => {
+            // The new folder gets the user-level config global sync keeps.
+            // A failure leaves the plan usable and shows as drift.
+            for error in crate::sync::plan_homes::sync_new_plan(kind, &plan) {
+                eprintln!("[automatic] the new plan {} did not get all its settings: {}", plan.label, error);
+            }
+            Ok(plan)
+        }
         (Ok(()), None) => Err("The plan was not saved.".into()),
         (Err(e), _) => {
             if let Err(cleanup) = std::fs::remove_dir(&home) {
@@ -580,6 +598,17 @@ fn real_plan_folder(root: &Path, kind: AgentKind, plan: &AgentPlan) -> Result<Op
         return Err("it is not inside Automatic's plan folders.".into());
     }
     Ok(Some(real_home))
+}
+
+/// Why `plan`'s folder is missing, when it is: the user deleted it. `None`
+/// when it is there, or when it cannot be checked (the launch check says
+/// why then).
+fn missing_plan_folder(kind: AgentKind, plan: &AgentPlan) -> Option<String> {
+    let root = agent_homes_root().ok()?;
+    match real_plan_folder(&root, kind, plan) {
+        Ok(None) => check_plan_folder(kind, plan).err(),
+        _ => None,
+    }
 }
 
 /// Refuse `plan` unless its folder is the one Automatic made for it under
@@ -1460,5 +1489,22 @@ esac
         assert_eq!(account.email, work.home);
         let account = read_account(AgentKind::Codex, program, None).await.unwrap().unwrap();
         assert_eq!(account.email, "default", "the Default plan sets no folder");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plan_whose_folder_was_deleted_shows_as_signed_out_with_no_sign_in() {
+        let _home = crate::core::temp_test_home();
+        let dir = tempfile::tempdir().unwrap();
+        let program = test_cli::stub(dir.path(), AgentKind::Claude);
+        save_cli_location(AgentKind::Claude, Some(program.to_string_lossy().into_owned())).unwrap();
+        let work = add_plan(AgentKind::Claude, "Work").unwrap();
+        std::fs::remove_dir_all(&work.home).unwrap();
+        let settings = crate::core::read_settings().unwrap();
+        let checked = check_agent(AgentKind::Claude, cli_settings(&settings, AgentKind::Claude), Some(&work));
+        assert_eq!(checked.state, SetupState::SignedOut);
+        assert!(checked.actions.is_empty() && checked.fix.is_none());
+        assert!(checked.message.unwrap().contains("is missing"));
+        assert!(!Path::new(&work.home).exists(), "the check never makes the folder again");
     }
 }

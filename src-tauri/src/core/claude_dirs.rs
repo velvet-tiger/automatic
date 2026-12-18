@@ -56,6 +56,9 @@ const PERMISSIONS_KEY: &str = "permissions";
 const DIRECTORIES_KEY: &str = "additionalDirectories";
 const BLOCK_WRITES_KEY: &str = "blockWritesOutsideWorkingDirectories";
 const RECORD_FILE: &str = "claude-directories.json";
+/// What Automatic wrote into each extra Claude Code plan's `settings.json`,
+/// by plan id. See [`mirror_user_directories_to_plans`].
+const PLAN_RECORD_FILE: &str = "claude-plan-directories.json";
 /// Ends the "Update git to ..." sentence of a git refusal.
 const GIT_PURPOSE: &str = "let Claude Code use this project's local settings";
 
@@ -1571,6 +1574,10 @@ pub fn sync_writable_folders(project: &Project) -> Result<WritableFoldersSync, S
             "Automatic changed Claude Code's settings but could not record it: {e}"
         ));
     }
+    // Extra plans read their own settings file, so they get the same folders.
+    if let Err(e) = mirror_to_plans_locked() {
+        eprintln!("[automatic] {}", e);
+    }
     Ok(outcome)
 }
 
@@ -1723,11 +1730,95 @@ pub fn forget_writable_folders(local_key: &str) -> Result<(), String> {
     records.local_settings.remove(local_key);
     records.last_errors.remove(local_key);
     commit_records(local_key, &RecordScope::Checkout, &records, base, seen)?;
+    if let Err(e) = mirror_to_plans_locked() {
+        errors.push(e);
+    }
     if errors.is_empty() {
         Ok(())
     } else {
         Err(errors.join("; "))
     }
+}
+
+/// The folders Automatic keeps in user settings for every checkout.
+fn user_settings_written(records: &DirectoryRecords) -> BTreeSet<String> {
+    records
+        .user_settings
+        .values()
+        .flat_map(|folders| folders.values())
+        .flat_map(|entries| entries.written.iter().cloned())
+        .collect()
+}
+
+/// Give every extra Claude Code plan the folders Automatic keeps in the
+/// default user settings, in the plan's own `settings.json`, and remove
+/// those it no longer keeps. Each plan's entries have their own record, so
+/// an entry the user added to a plan's file is never removed, and one the
+/// user deleted there is not added back while it stays wanted. A plan whose
+/// folder is missing is skipped. Returns the plans that failed.
+pub fn mirror_user_directories_to_plans() -> Result<(), String> {
+    let _writes = hold_settings_writes();
+    mirror_to_plans_locked()
+}
+
+/// [`mirror_user_directories_to_plans`] for a caller that holds
+/// [`hold_settings_writes`]. Logs nothing; returns the failures joined.
+fn mirror_to_plans_locked() -> Result<(), String> {
+    let wanted = user_settings_written(&read_records()?);
+    let plans = crate::sync::plan_homes::plan_homes(crate::agent_sessions::AgentKind::Claude);
+    let records_path = get_automatic_dir()?.join(PLAN_RECORD_FILE);
+    let seen = match fs::read_to_string(&records_path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("Could not read {}: {}", records_path.display(), e)),
+    };
+    let before: BTreeMap<String, OwnedEntries> =
+        seen.as_deref().and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
+    let mut after: BTreeMap<String, OwnedEntries> = BTreeMap::new();
+    let mut errors = Vec::new();
+    for (plan, home) in &plans {
+        let record = before.get(&plan.id).cloned().unwrap_or_default();
+        match mirror_into_plan(home, &record, &wanted) {
+            Ok(entries) => {
+                after.insert(plan.id.clone(), entries);
+            }
+            Err(e) => {
+                errors.push(format!("{}: {}", plan.label, e));
+                after.insert(plan.id.clone(), record);
+            }
+        }
+    }
+    after.retain(|_, entries| !entries.is_empty());
+    if after != before {
+        let text = serde_json::to_string_pretty(&after).map_err(|e| e.to_string())?;
+        if !replace_text_unless_changed(&records_path, &text, seen.as_deref())? {
+            errors.push(format!("{} changed while Automatic was writing it", records_path.display()));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("Could not give every Claude Code plan its folders: {}", errors.join("; ")))
+    }
+}
+
+/// Bring the folders in `home/settings.json` in line with `wanted`, given
+/// the plan's `record`, and return its new record. The write must stay in
+/// `home`.
+fn mirror_into_plan(home: &Path, record: &OwnedEntries, wanted: &BTreeSet<String>) -> Result<OwnedEntries, String> {
+    let path = home.join("settings.json");
+    if let Some(reason) = crate::sync::project_write_refusal(home, &path) {
+        return Err(format!("Refused to write {}: {}", path.display(), reason));
+    }
+    let loaded = load(&path)?;
+    if loaded.text.is_none() && wanted.is_empty() {
+        return Ok(OwnedEntries::default());
+    }
+    let merge = merge_directories(loaded.root, record, &BTreeSet::new(), wanted, &path)?;
+    if merge.changed {
+        write_root(&path, &merge.root, loaded.text.as_deref(), Permissions::Keep)?;
+    }
+    Ok(merge.entries)
 }
 
 /// Replace the checkout's "Other folders Claude can edit". Each new folder

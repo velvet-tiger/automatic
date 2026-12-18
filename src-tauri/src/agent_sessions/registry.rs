@@ -67,8 +67,13 @@ pub fn prepare_launch(
         ));
     }
     let (program, plan) = setup::ready_program(kind, plan)?;
-    Ok(launch::launch_spec(kind, program, project_dir, resume, choice, mode, instructions::session_instructions(facts))?
-        .with_plan(kind, plan.as_ref()))
+    let mut spec = launch::launch_spec(kind, program, project_dir, resume, choice, mode, instructions::session_instructions(facts))?
+        .with_plan(kind, plan.as_ref());
+    if let Some(plan) = &plan {
+        // The Default plan's user rules and hooks apply on every plan.
+        spec.args.extend(crate::sync::plan_homes::prepare_plan_launch(kind, plan)?);
+    }
+    Ok(spec)
 }
 
 /// Receives every event of every session, tagged with the session id.

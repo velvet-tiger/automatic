@@ -621,6 +621,9 @@ function AgentDetail({
             This plan has its own sign-in and its own saved conversations. It runs the same {setup.label} as the Default
             plan.
           </p>
+          <p className="mt-1 text-[12px] text-text-muted leading-relaxed">
+            The Default plan's rules and hooks also apply to this plan.
+          </p>
         </>
       )}
     </section>
