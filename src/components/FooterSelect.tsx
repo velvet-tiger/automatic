@@ -14,7 +14,9 @@ import { DropdownMenu } from "./DropdownMenu";
  * keeps it inside the box for pickers at the right of the footer.
  * `size="heading"` draws the value as part of a heading: it takes the
  * heading's text size, with a dotted underline and a larger chevron. The
- * list keeps its normal size.
+ * list keeps its normal size. An option with `group` draws in bold as the
+ * start of a group, and one with `indent` sits indented under it. Both
+ * stay choices.
  *
  * Enter, Space or Arrow Down opens the list with the current choice focused.
  * Arrow keys, Home and End move between choices. Enter or Space picks one.
@@ -37,7 +39,7 @@ export function FooterSelect<T extends string>({
   label: string;
   icon?: ReactNode;
   value: T;
-  options: { value: T; label: string }[];
+  options: { value: T; label: string; group?: boolean; indent?: boolean }[];
   onChange: (value: T) => void;
   disabled?: boolean;
   /** Show only the icon. Needs `icon`. */
@@ -165,7 +167,9 @@ export function FooterSelect<T extends string>({
                   tabIndex={-1}
                   title={o.label}
                   onClick={() => pick(o.value)}
-                  className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] transition-colors focus:outline-none ${
+                  className={`flex w-full items-center gap-2 ${o.indent ? "pl-6 pr-3" : "px-3"} py-1.5 text-left text-[12px] transition-colors focus:outline-none ${
+                    o.group ? "font-semibold" : ""
+                  } ${
                     selected
                       ? "text-text-base bg-bg-sidebar"
                       : "text-text-muted hover:bg-bg-sidebar hover:text-text-base focus:bg-bg-sidebar focus:text-text-base"

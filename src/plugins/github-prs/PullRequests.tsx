@@ -6,10 +6,12 @@ import { mostUrgentState, sessionState, type SessionSummary } from "../../lib/ag
 import SessionDot from "../../pages/utilities/agent-sessions/SessionDot";
 import { useSessionList } from "../../pages/utilities/agent-sessions/useSessionList";
 import {
-  ALL_PROJECTS,
+  ALL_PULLS,
   DEFAULT_REASONS,
   filterPulls,
-  projectChoices,
+  ownerGroups,
+  pickFromValue,
+  pickValue,
   pullsInScope,
   REASONS,
   reviewSessionsFor,
@@ -17,6 +19,7 @@ import {
   shortAge,
   toggleReason,
   type InboxFilter,
+  type OwnerGroup,
   type PullScope,
 } from "./logic";
 import { clearInbox, refreshInbox, useInboxState, usePullRequestsViewOpen } from "./inboxStore";
@@ -72,7 +75,7 @@ export default function PullRequests({
   const [status, setStatus] = useState<GitHubStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const stored = useInboxState();
-  const [filter, setFilter] = useState<InboxFilter>({ reasons: [...DEFAULT_REASONS], project: ALL_PROJECTS });
+  const [filter, setFilter] = useState<InboxFilter>({ reasons: [...DEFAULT_REASONS], pick: ALL_PULLS });
   const [selected, setSelected] = useState<{ repo: string; number: number } | null>(null);
   const agentsEnabled = useAgentSessionsEnabled() === true;
   // The PR page is outside the Sessions area, so it reads the list itself.
@@ -162,21 +165,22 @@ export default function PullRequests({
   // check failed: Refresh reads the sign-in again as well.
   const statusStale = unconfirmed || statusError !== null || (stored.inbox !== null && stored.inbox.login !== login);
 
+  const inScope = useMemo(() => (inbox ? pullsInScope(inbox.pulls, scope) : []), [inbox, scope]);
+
   const projectOptions = useMemo(
-    () => [
-      { value: ALL_PROJECTS, label: "All projects" },
-      ...projectChoices(inbox?.projects ?? [], scope).map((p) => ({ value: p.key, label: p.name })),
-    ],
-    [inbox, scope],
+    () => pickerOptions(ownerGroups(inbox?.projects ?? [], inScope, scope)),
+    [inbox, inScope, scope],
   );
 
-  // A picked project the scope no longer holds, such as after a change of
-  // group, shows every project in scope.
-  const project = projectOptions.some((o) => o.value === filter.project) ? filter.project : ALL_PROJECTS;
+  // A pick the scope no longer holds, such as after a change of group,
+  // shows every pull request in scope.
+  const pickedValue = pickValue(filter.pick);
+  const pickValid = projectOptions.some((o) => o.value === pickedValue);
+  const pick = pickValid ? filter.pick : ALL_PULLS;
 
   const shown = useMemo(
-    () => (inbox ? filterPulls(pullsInScope(inbox.pulls, scope), { reasons: filter.reasons, project }) : []),
-    [inbox, scope, filter.reasons, project],
+    () => filterPulls(inScope, { reasons: filter.reasons, pick }),
+    [inScope, filter.reasons, pick],
   );
 
   // The open pull request's list entry, so its page loads again when the entry changes.
@@ -248,9 +252,9 @@ export default function PullRequests({
             <FooterSelect
               label="Project"
               icon={<FolderGit2 size={12} />}
-              value={project}
+              value={pickValid ? pickedValue : ""}
               options={projectOptions}
-              onChange={(next) => setFilter((f) => ({ ...f, project: next }))}
+              onChange={(next) => setFilter((f) => ({ ...f, pick: pickFromValue(next) }))}
               className="text-[12px] text-text-muted"
             />
           )}
@@ -336,6 +340,29 @@ export default function PullRequests({
       )}
     </div>
   );
+}
+
+/**
+ * The project picker's choices: "All projects", then each GitHub owner as
+ * a bold choice with its projects indented under it. With one owner or
+ * none, the owner rows are left out and the projects list flat, as there
+ * is nothing to group.
+ */
+function pickerOptions(groups: readonly OwnerGroup[]): { value: string; label: string; group?: boolean; indent?: boolean }[] {
+  const all = { value: pickValue(ALL_PULLS), label: "All projects" };
+  const project = (key: string, name: string, indent: boolean) => ({
+    value: pickValue({ kind: "project", key }),
+    label: name,
+    indent,
+  });
+  if (groups.length <= 1) return [all, ...(groups[0]?.projects ?? []).map((p) => project(p.key, p.name, false))];
+  return [
+    all,
+    ...groups.flatMap((g) => [
+      { value: pickValue({ kind: "owner", owner: g.owner }), label: g.owner, group: true },
+      ...g.projects.map((p) => project(p.key, p.name, true)),
+    ]),
+  ];
 }
 
 /**

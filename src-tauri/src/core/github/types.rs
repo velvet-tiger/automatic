@@ -55,6 +55,9 @@ pub struct ProjectTag {
     pub repository: Option<String>,
     /// This machine treats the project as read-only.
     pub read_only: bool,
+    /// The GitHub owner (organisation or user) of the repository, as its
+    /// `origin` names it. The Pull Requests page groups projects by it.
+    pub owner: String,
 }
 
 /// A user as GitHub shows them.
