@@ -412,10 +412,9 @@ pub async fn agent_session_default_choice(project: String, agent: String, plan: 
             let home = crate::core::home_dir()?;
             let settings = crate::core::read_settings()?;
             let plan = setup::find_plan(AgentKind::Claude, setup::cli_settings(&settings, AgentKind::Claude), plan.as_deref())?.cloned();
-            let default_settings = crate::core::claude_user_settings_path()?;
             tauri::async_runtime::spawn_blocking(move || match plan {
                 None => defaults::read_claude_defaults(&home, &folder),
-                Some(plan) => defaults::read_claude_plan_defaults(std::path::Path::new(&plan.home), &folder, &default_settings),
+                Some(plan) => defaults::read_claude_plan_defaults(std::path::Path::new(&plan.home), &folder),
             })
             .await
             .map_err(|e| format!("could not read Claude's settings: {}", e))

@@ -9,8 +9,8 @@
 //! - global MCP entries (`sync::global_mcp`),
 //! - Claude Code's writable folders (`core::claude_dirs`),
 //! - Codex's `rules/` folder and `hooks.json`, mirrored here,
-//! - Claude Code's default user settings, layered at launch with
-//!   `--settings` ([`claude_default_settings_layer`]).
+//! - Claude Code's default user permission rules and hooks, layered at
+//!   launch with `--settings` ([`claude_default_settings_layer`]).
 //!
 //! The custom gateway's `env` block is never written into a plan folder:
 //! plans exist to bill the plan, and sessions remove base URLs and keys.
@@ -75,6 +75,12 @@ pub(crate) fn usable_home(kind: AgentKind, plan: &AgentPlan) -> Option<PathBuf> 
 /// there, so only those files are ever removed.
 const CODEX_MIRROR_RECORD: &str = ".automatic-mirror.json";
 const CODEX_RULES_DIR: &str = "rules";
+/// The name prefix of each rules file mirrored into a plan. Codex loads
+/// every `*.rules` file in `<CODEX_HOME>/rules/` (confirmed with Codex
+/// 0.172.0, whose log reads "loaded 3 .rules files in"), so the Default
+/// plan's rules apply beside the plan's own `default.rules`, which Codex
+/// writes when the user approves a command and the mirror never touches.
+const MIRROR_PREFIX: &str = "automatic-";
 const CODEX_HOOKS_FILE: &str = "hooks.json";
 /// The most a mirrored file may hold.
 const MAX_MIRRORED_BYTES: u64 = 4 * 1024 * 1024;
@@ -84,10 +90,11 @@ pub(crate) fn codex_default_home() -> Result<PathBuf, String> {
     Ok(crate::core::home_dir()?.join(".codex"))
 }
 
-/// The files Codex reads from its user folder for rules and hooks, as paths
-/// relative to it, with their content: each regular file directly in
-/// `rules/`, and `hooks.json`. Links, folders and other files are left out.
-/// Reads `default_home`.
+/// The files to mirror from Codex's user folder for rules and hooks, as
+/// the paths they get in a plan folder, with their content: each regular
+/// file directly in `rules/`, renamed with [`MIRROR_PREFIX`], and
+/// `hooks.json`. Links, folders and other files are left out. Reads
+/// `default_home`.
 pub(crate) fn codex_default_files(default_home: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let mut files = BTreeMap::new();
     let rules = default_home.join(CODEX_RULES_DIR);
@@ -100,7 +107,7 @@ pub(crate) fn codex_default_files(default_home: &Path) -> Result<BTreeMap<String
                     continue;
                 }
                 if let Some(bytes) = read_regular(&entry.path())? {
-                    files.insert(format!("{}/{}", CODEX_RULES_DIR, name), bytes);
+                    files.insert(format!("{}/{}{}", CODEX_RULES_DIR, MIRROR_PREFIX, name), bytes);
                 }
             }
         }
@@ -145,13 +152,25 @@ fn mirrored_before(plan_home: &Path) -> BTreeSet<String> {
 }
 
 /// Whether `relative` is a path the mirror may write or remove: `hooks.json`
-/// or a plain file name in `rules/`. A record edited by hand cannot name
-/// anything else, such as `auth.json` or `sessions/`.
+/// or a plain `automatic-*` file name in `rules/`. A record edited by hand
+/// cannot name anything else, such as `auth.json`, `sessions/` or the
+/// plan's own `rules/default.rules`.
 fn is_mirror_path(relative: &str) -> bool {
     relative == CODEX_HOOKS_FILE
         || relative
             .strip_prefix("rules/")
-            .is_some_and(crate::agent::is_plain_file_name)
+            .is_some_and(|name| name.starts_with(MIRROR_PREFIX) && crate::agent::is_plain_file_name(name))
+}
+
+/// The `automatic-*` rules files in `plan_home`, as relative paths. They
+/// are the mirror's, whether or not the record lists them.
+fn mirrored_rules_present(plan_home: &Path) -> BTreeSet<String> {
+    let Ok(entries) = fs::read_dir(plan_home.join(CODEX_RULES_DIR)) else { return BTreeSet::new() };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| format!("{}/{}", CODEX_RULES_DIR, entry.file_name().to_string_lossy()))
+        .filter(|relative| is_mirror_path(relative) && relative != CODEX_HOOKS_FILE)
+        .collect()
 }
 
 /// Make `plan_home`'s Codex rules and hooks match `default_home`'s: write
@@ -161,7 +180,8 @@ fn is_mirror_path(relative: &str) -> bool {
 /// never wrote. Every write is checked to stay inside the plan folder.
 pub(crate) fn mirror_codex_defaults(default_home: &Path, plan_home: &Path) -> Result<(), String> {
     let wanted = codex_default_files(default_home)?;
-    let before = mirrored_before(plan_home);
+    let mut before = mirrored_before(plan_home);
+    before.extend(mirrored_rules_present(plan_home));
     for (relative, bytes) in &wanted {
         let path = plan_home.join(relative);
         if read_regular(&path).ok().flatten().as_deref() == Some(bytes.as_slice()) {
@@ -206,7 +226,9 @@ pub(crate) fn codex_mirror_drift(default_home: &Path, plan_home: &Path) -> Vec<S
             Err(e) => problems.push(e),
         }
     }
-    for relative in mirrored_before(plan_home).iter().filter(|r| !wanted.contains_key(*r)) {
+    let mut before = mirrored_before(plan_home);
+    before.extend(mirrored_rules_present(plan_home));
+    for relative in before.iter().filter(|r| !wanted.contains_key(*r)) {
         if plan_home.join(relative).exists() {
             problems.push(format!("{} was removed from the Default plan but is still here", relative));
         }
@@ -217,39 +239,19 @@ pub(crate) fn codex_mirror_drift(default_home: &Path, plan_home: &Path) -> Vec<S
 // ── Claude Code default settings layer ─────────────────────────────────────
 
 /// The file in a Claude Code plan folder that holds the Default plan's
-/// user settings, passed with `--settings` at each launch on the plan.
+/// user permission rules and hooks, passed with `--settings` at each launch
+/// on the plan.
 pub(crate) const CLAUDE_DEFAULT_LAYER: &str = "automatic-default-settings.json";
 
-/// Top-level keys of Claude Code's user settings left out of the layer,
-/// because each can change the account, provider or billing a plan session
-/// uses. From the settings schema in Claude Code 2.1.332 and `claude
-/// --help`:
-///
-/// - `env`: can set API keys, base URLs and the Bedrock/Vertex/Foundry switches.
-/// - `apiKeyHelper`, `awsCredentialExport`, `awsAuthRefresh`,
-///   `gcpAuthRefresh`: supply credentials for the API or a cloud provider.
-/// - `proxyAuthHelper`: supplies a proxy credential.
-/// - `forceLoginMethod`, `forceLoginOrgUUID`: pin the login to one method
-///   or organisation, which a plan of another organisation would fail.
-/// - `xaaIdp`: an identity provider for sign-in.
-/// - `modelCatalogUrl`: where models are listed from.
-/// - `allowNestedModelAccessUnderForceLogin`: borrows a runner's model access.
-pub(crate) const CLAUDE_ACCOUNT_KEYS: &[&str] = &[
-    "env",
-    "apiKeyHelper",
-    "awsCredentialExport",
-    "awsAuthRefresh",
-    "gcpAuthRefresh",
-    "proxyAuthHelper",
-    "forceLoginMethod",
-    "forceLoginOrgUUID",
-    "xaaIdp",
-    "modelCatalogUrl",
-    "allowNestedModelAccessUnderForceLogin",
-];
+/// The only top-level keys of Claude Code's user settings the layer
+/// carries: the user's permission rules and hooks. Everything else is
+/// left out, so the layer, which Claude Code applies above project and
+/// local settings, cannot change a plan session's model, account,
+/// provider or billing.
+pub(crate) const CLAUDE_LAYER_KEYS: &[&str] = &["permissions", "hooks"];
 
-/// The Default plan's user settings in `default_text` (`None`: no file),
-/// without [`CLAUDE_ACCOUNT_KEYS`]. A file that is not a JSON object is an
+/// The [`CLAUDE_LAYER_KEYS`] of the Default plan's user settings in
+/// `default_text` (`None`: no file). A file that is not a JSON object is an
 /// error, so the user's deny rules and hooks are never dropped in silence.
 pub(crate) fn claude_default_layer(default_text: Option<&str>, default_path: &Path) -> Result<Map<String, Value>, String> {
     let Some(text) = default_text else { return Ok(Map::new()) };
@@ -260,19 +262,16 @@ pub(crate) fn claude_default_layer(default_text: Option<&str>, default_path: &Pa
             e.line()
         )
     })?;
-    let Value::Object(mut root) = value else {
+    let Value::Object(root) = value else {
         return Err(format!(
             "{} does not hold a JSON object, so its rules and hooks cannot be applied to a plan session. Fix the file, then start the session again.",
             default_path.display()
         ));
     };
-    for key in CLAUDE_ACCOUNT_KEYS {
-        root.remove(*key);
-    }
-    Ok(root)
+    Ok(root.into_iter().filter(|(key, _)| CLAUDE_LAYER_KEYS.contains(&key.as_str())).collect())
 }
 
-/// Write the Default plan's user settings, without the account keys, to
+/// Write the Default plan's user permission rules and hooks to
 /// `<plan home>/automatic-default-settings.json`, readable only by the
 /// user, and return its path for `--settings`. Reads the default user
 /// settings file at `default_path`; a missing file writes `{}`. Refuses
@@ -298,7 +297,7 @@ pub(crate) fn claude_default_settings_layer(default_path: &Path, plan_home: &Pat
 
 /// Prepare `plan`'s folder for a launch of `kind` and return the arguments
 /// the CLI needs for it: for Claude Code, `--settings` with the Default
-/// plan's user settings layered on; for Codex, none, after its rules and
+/// plan's user permission rules and hooks layered on; for Codex, none, after its rules and
 /// hooks are mirrored. Refuses when the folder cannot be used.
 pub(crate) fn prepare_plan_launch(kind: AgentKind, plan: &AgentPlan) -> Result<Vec<String>, String> {
     setup::check_plan_folder(kind, plan)?;
@@ -362,30 +361,47 @@ mod tests {
         write(&plan.path().join("auth.json"), "secret");
         write(&plan.path().join("config.toml"), "model = \"x\"\n");
         write(&plan.path().join("rules/plan-own.rules"), "own\n");
+        // Codex writes the plan's own approvals here; the mirror never touches it.
+        write(&plan.path().join("rules/default.rules"), "plan approvals\n");
 
         mirror_codex_defaults(default.path(), plan.path()).unwrap();
-        assert_eq!(fs::read_to_string(plan.path().join("rules/team.rules")).unwrap(), "team\n");
+        assert_eq!(fs::read_to_string(plan.path().join("rules/automatic-team.rules")).unwrap(), "team\n");
+        assert_eq!(
+            fs::read_to_string(plan.path().join("rules/automatic-default.rules")).unwrap(),
+            "prefix_rule(pattern=[\"git\"], decision=\"allow\")\n"
+        );
+        assert_eq!(fs::read_to_string(plan.path().join("rules/default.rules")).unwrap(), "plan approvals\n");
         assert_eq!(fs::read_to_string(plan.path().join("hooks.json")).unwrap(), "{\"hooks\":{}}\n");
         assert!(codex_mirror_drift(default.path(), plan.path()).is_empty());
 
         // Running it again writes nothing.
-        let modified = fs::metadata(plan.path().join("rules/team.rules")).unwrap().modified().unwrap();
+        let modified = fs::metadata(plan.path().join("rules/automatic-team.rules")).unwrap().modified().unwrap();
         mirror_codex_defaults(default.path(), plan.path()).unwrap();
-        assert_eq!(fs::metadata(plan.path().join("rules/team.rules")).unwrap().modified().unwrap(), modified);
+        assert_eq!(fs::metadata(plan.path().join("rules/automatic-team.rules")).unwrap().modified().unwrap(), modified);
+
+        // The plan's own approvals are never drift.
+        write(&plan.path().join("rules/default.rules"), "a new approval\n");
+        assert!(codex_mirror_drift(default.path(), plan.path()).is_empty());
 
         // A change in a plan's copy is drift, and the next mirror puts it back.
-        write(&plan.path().join("rules/team.rules"), "edited\n");
+        write(&plan.path().join("rules/automatic-team.rules"), "edited\n");
         let drift = codex_mirror_drift(default.path(), plan.path());
-        assert!(drift.iter().any(|p| p.contains("rules/team.rules")), "{:?}", drift);
+        assert!(drift.iter().any(|p| p.contains("rules/automatic-team.rules")), "{:?}", drift);
+
+        // A stale automatic-* file the record does not list is still the mirror's.
+        write(&plan.path().join("rules/automatic-old.rules"), "old\n");
+        assert!(codex_mirror_drift(default.path(), plan.path()).iter().any(|p| p.contains("automatic-old.rules")));
 
         // A file gone from the default goes from the plan; the plan's own stays.
         fs::remove_file(default.path().join("rules/team.rules")).unwrap();
         fs::remove_file(default.path().join("hooks.json")).unwrap();
         assert!(!codex_mirror_drift(default.path(), plan.path()).is_empty());
         mirror_codex_defaults(default.path(), plan.path()).unwrap();
-        assert!(!plan.path().join("rules/team.rules").exists());
+        assert!(!plan.path().join("rules/automatic-team.rules").exists());
+        assert!(!plan.path().join("rules/automatic-old.rules").exists());
         assert!(!plan.path().join("hooks.json").exists());
         assert!(plan.path().join("rules/plan-own.rules").exists());
+        assert_eq!(fs::read_to_string(plan.path().join("rules/default.rules")).unwrap(), "a new approval\n");
         assert_eq!(fs::read_to_string(plan.path().join("auth.json")).unwrap(), "secret");
         assert_eq!(fs::read_to_string(plan.path().join("config.toml")).unwrap(), "model = \"x\"\n");
         assert!(codex_mirror_drift(default.path(), plan.path()).is_empty());
@@ -396,13 +412,15 @@ mod tests {
         let default = tempfile::tempdir().unwrap();
         let plan = tempfile::tempdir().unwrap();
         write(&plan.path().join("auth.json"), "secret");
-        write(&plan.path().join(CODEX_MIRROR_RECORD), r#"["auth.json","rules/../auth.json","sessions"]"#);
+        write(&plan.path().join("rules/default.rules"), "plan approvals\n");
+        write(&plan.path().join(CODEX_MIRROR_RECORD), r#"["auth.json","rules/../auth.json","sessions","rules/default.rules"]"#);
         mirror_codex_defaults(default.path(), plan.path()).unwrap();
         assert!(plan.path().join("auth.json").exists());
+        assert!(plan.path().join("rules/default.rules").exists());
     }
 
     #[test]
-    fn the_default_layer_drops_account_keys_and_keeps_rules_and_hooks() {
+    fn the_default_layer_carries_only_permissions_and_hooks() {
         let default = tempfile::tempdir().unwrap();
         let plan = tempfile::tempdir().unwrap();
         let settings = default.path().join("settings.json");
@@ -414,11 +432,11 @@ mod tests {
         let path = claude_default_settings_layer(&settings, plan.path()).unwrap();
         assert_eq!(path, plan.path().join(CLAUDE_DEFAULT_LAYER));
         let layer: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        for key in CLAUDE_ACCOUNT_KEYS {
-            assert!(layer.get(*key).is_none(), "{} is dropped", key);
-        }
+        assert_eq!(layer.as_object().unwrap().keys().collect::<Vec<_>>(), vec!["hooks", "permissions"]);
+        assert!(layer.get("model").is_none(), "the Default plan's model stays out");
+        assert!(layer.get("env").is_none() && layer.get("apiKeyHelper").is_none());
         assert_eq!(layer["permissions"]["deny"][0], "Bash(rm:*)");
-        assert!(layer.get("hooks").is_some() && layer.get("model").is_some());
+        assert!(layer.get("hooks").is_some());
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
 
