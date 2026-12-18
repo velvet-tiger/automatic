@@ -263,7 +263,13 @@ function commitAction(step: NextStep, branch: string, main: string): NextStepSen
   const commit: NextStepSend = { id: "commit", label: "Commit", kind: "send", message: commitFirst + leave };
   if (step.branch === null || step.branch === step.mainBranch) return commit;
 
-  const cleanUp = step.inWorktree ? ` Then delete the worktree ${step.folder} and the branch ${branch}.` : "";
+  // Files from before the session stay uncommitted, so deleting the
+  // worktree unchecked would lose them.
+  const cleanUp = step.inWorktree
+    ? ` Then delete the worktree ${step.folder} and the branch ${branch}. ` +
+      "First check that the worktree has no uncommitted or untracked files. " +
+      "If it has any, keep the worktree and the branch, and tell me which files are left."
+    : "";
   const commitAndMerge: NextStepSend = {
     id: "commitMerge",
     label: `Commit and merge to ${main}`,
