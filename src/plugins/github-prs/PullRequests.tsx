@@ -190,7 +190,7 @@ export default function PullRequests({
   }
 
   return (
-    <div className="flex-1 h-full flex min-h-0 bg-bg-base">
+    <div className="flex-1 h-full flex min-w-0 min-h-0 bg-bg-base">
       <div className="w-[380px] shrink-0 flex flex-col border-r border-border-strong/40 min-h-0">
         <div className="px-4 pt-4 pb-3 space-y-3 border-b border-border-strong/40">
           <div className="flex items-center gap-2">
