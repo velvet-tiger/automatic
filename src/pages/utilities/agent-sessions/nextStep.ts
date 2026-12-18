@@ -249,6 +249,40 @@ function mergeAction(step: NextStep, branch: string, main: string): NextStepSend
 }
 
 /**
+ * The Commit button for uncommitted work. On a branch other than the main
+ * one, its menu also offers to commit and merge, or to commit and open a
+ * pull request. On the main branch, or an unknown branch, it is a plain
+ * button, because there is nothing to merge into.
+ */
+function commitAction(step: NextStep, branch: string, main: string): NextStepSend {
+  const commitFirst =
+    `Commit this session's changes in ${where(step)} on ${branch}. ` +
+    "Commit only the files this session changed, and leave any other uncommitted files alone. " +
+    "Run the project's checks first.";
+  const leave = pathsToLeave(step, "Leave these file paths untouched.");
+  const commit: NextStepSend = { id: "commit", label: "Commit", kind: "send", message: commitFirst + leave };
+  if (step.branch === null || step.branch === step.mainBranch) return commit;
+
+  const cleanUp = step.inWorktree ? ` Then delete the worktree ${step.folder} and the branch ${branch}.` : "";
+  const commitAndMerge: NextStepSend = {
+    id: "commitMerge",
+    label: `Commit and merge to ${main}`,
+    kind: "send",
+    message: `${commitFirst} Then merge ${branch} into ${main} and run the project's checks on ${main}.${cleanUp}${leave}`,
+  };
+  const commitAndPr: NextStepSend = {
+    id: "commitPr",
+    label: "Commit and open PR",
+    kind: "send",
+    message:
+      `${commitFirst} Then push ${branch} and open a pull request from ${branch} into ${main}, ` +
+      "with a title and description that sum up the branch's commits. " +
+      `If the repository has no remote, or you cannot open a pull request, stop after the commit and tell me why.${leave}`,
+  };
+  return { ...commit, choices: [commit, commitAndMerge, commitAndPr] };
+}
+
+/**
  * The buttons for `step`, most likely first. `null` for a state that shows
  * no bar.
  */
@@ -260,16 +294,7 @@ export function nextStepActions(step: NextStep): NextStepActions | null {
       return {
         quiet: false,
         actions: [
-          {
-            id: "commit",
-            label: "Commit",
-            kind: "send",
-            message:
-              `Commit this session's changes in ${where(step)} on ${branch}. ` +
-              "Commit only the files this session changed, and leave any other uncommitted files alone. " +
-              "Run the project's checks first." +
-              pathsToLeave(step, "Leave these file paths untouched."),
-          },
+          commitAction(step, branch, main),
           {
             id: "explain",
             label: "Explain changes",

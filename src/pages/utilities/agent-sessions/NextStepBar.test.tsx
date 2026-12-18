@@ -135,6 +135,26 @@ describe("Next Step bar", () => {
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 
+  it("sends commit and open PR from the Commit button's menu", async () => {
+    mockInvoke({
+      agent_session_models: [],
+      agent_session_next_step: { ...unmerged, state: "uncommitted", uncommittedFiles: 2, aheadOfMain: 0 },
+    });
+    const onSend = vi.fn(() => Promise.resolve(true));
+    renderPanel(ended, { onSend });
+    fireEvent.click(await screen.findByRole("button", { name: "Other ways to commit" }));
+    const menu = screen.getByRole("menu", { name: "Commit" });
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "Commit",
+      "Commit and merge to main",
+      "Commit and open PR",
+    ]);
+
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Commit and open PR" }));
+    expect(onSend).toHaveBeenCalledWith(expect.stringContaining("open a pull request from fix/scroll into main"), []);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
   it("closes the Merge menu on Escape without sending", async () => {
     const onSend = vi.fn(() => Promise.resolve(true));
     renderPanel(ended, { onSend });
