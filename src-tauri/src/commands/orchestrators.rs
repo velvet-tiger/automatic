@@ -1728,8 +1728,11 @@ mod tests {
         let spec = orchestrators::run_launch_spec(kind, Some(&plan.id), &folder, &ModelChoice::default(), PermissionMode::Ask, &access, &[], run).unwrap();
         assert!(spec.extra_env.iter().any(|(name, value)| name == "CLAUDE_CONFIG_DIR" && value.0 == plan.home));
         assert_eq!(spec.plan.as_ref(), Some(&plan));
+        let layer = std::path::Path::new(&plan.home).join("automatic-default-settings.json").to_string_lossy().into_owned();
+        assert!(spec.args.windows(2).any(|w| w[0] == "--settings" && w[1] == layer), "{:?}", spec.args);
         let default = orchestrators::run_launch_spec(kind, None, &folder, &ModelChoice::default(), PermissionMode::Ask, &access, &[], run).unwrap();
         assert!(!default.extra_env.iter().any(|(name, _)| name == "CLAUDE_CONFIG_DIR"));
+        assert!(!default.args.iter().any(|a| a == "--settings"));
         std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
     }
 

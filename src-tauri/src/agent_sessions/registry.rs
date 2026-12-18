@@ -787,6 +787,26 @@ mod tests {
             assert_eq!(spec.plan.as_ref(), Some(&work));
             let default = prepare_launch(kind, None, project.path(), &trust, None, &ModelChoice::default(), PermissionMode::Ask, &SessionFacts::default()).unwrap();
             assert!(default.extra_env.is_empty() && default.plan.is_none());
+            assert!(!default.args.iter().any(|a| a == "--settings"), "the Default plan gets no layer");
+            match kind {
+                AgentKind::Claude => {
+                    let layer = Path::new(&work.home).join("automatic-default-settings.json").to_string_lossy().into_owned();
+                    let has_layer = |args: &[String]| args.windows(2).any(|w| w[0] == "--settings" && w[1] == layer);
+                    assert!(has_layer(&spec.args), "{:?}", spec.args);
+                    let resume = "0b6e4b9e-2f4c-4a8e-9a57-3f1f2d1c7b10";
+                    let resumed = prepare_launch(kind, Some(&work.id), project.path(), &trust, Some(resume), &ModelChoice::default(), PermissionMode::Ask, &SessionFacts::default()).unwrap();
+                    assert!(has_layer(&resumed.args), "a resume gets the layer too: {:?}", resumed.args);
+                }
+                AgentKind::Codex => {
+                    // The default hooks reach the plan before the launch.
+                    let default_home = crate::sync::plan_homes::codex_default_home().unwrap();
+                    std::fs::create_dir_all(&default_home).unwrap();
+                    std::fs::write(default_home.join("hooks.json"), "{\"default\":true}").unwrap();
+                    prepare_launch(kind, Some(&work.id), project.path(), &trust, None, &ModelChoice::default(), PermissionMode::Ask, &SessionFacts::default()).unwrap();
+                    assert_eq!(std::fs::read_to_string(Path::new(&work.home).join("hooks.json")).unwrap(), "{\"default\":true}");
+                    assert!(!spec.args.iter().any(|a| a == "--settings"));
+                }
+            }
             setup::remove_plan(kind, &work.id, false, |_| false).unwrap();
             let err = prepare_launch(kind, Some(&work.id), project.path(), &trust, None, &ModelChoice::default(), PermissionMode::Ask, &SessionFacts::default()).unwrap_err();
             assert!(err.contains("was removed"), "{}", err);

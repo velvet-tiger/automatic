@@ -106,6 +106,15 @@ describe("savedStatus", () => {
     );
   });
 
+  it("names the plans that do not have the folders yet", () => {
+    const user = { kind: "user", reason: "preferred" } as const;
+    const plans_missing = [{ plan: "p1", label: "Work", folders: ["/a"] }];
+    expect(savedStatus(findings({ wanted, target: user, plans_missing }))).toEqual({
+      text: "Saved for your Claude Code sessions, but not yet for the plans Work. Sync again",
+      ok: false,
+    });
+  });
+
   it("reports a failed sync first", () => {
     expect(savedStatus(findings({ wanted, last_sync_errors: ["disk full"] }))?.text).toMatch(/last sync failed/);
   });

@@ -200,9 +200,14 @@ fn apply_to_plans(
         let shown = path.display().to_string();
         let record = entry.plans.get(&plan.id).cloned().unwrap_or_default();
         let before = record.managed_in(&shown);
-        let written = match super::helpers::project_write_refusal(home, &path) {
-            Some(reason) => Err(format!("Refused to write {}: {}", shown, reason)),
-            None => agent.write_global_mcp_config_at(&path, desired, &before),
+        // Checked again just before the write: the folder must still be the
+        // one Automatic made, not a link something swapped in since.
+        let written = match crate::agent_sessions::setup::check_plan_folder(kind, plan) {
+            Err(e) => Err(e),
+            Ok(()) => match super::helpers::project_write_refusal(home, &path) {
+                Some(reason) => Err(format!("Refused to write {}: {}", shown, reason)),
+                None => agent.write_global_mcp_config_at(&path, desired, &before),
+            },
         };
         match written {
             Ok(report) => {
@@ -214,8 +219,7 @@ fn apply_to_plans(
             Err(e) => result.error = Some(e),
         }
         if kind == crate::agent_sessions::AgentKind::Codex {
-            let mirrored = plan_homes::codex_default_home().and_then(|default| plan_homes::mirror_codex_defaults(&default, home));
-            if let Err(e) = mirrored {
+            if let Err(e) = plan_homes::mirror_codex_plan(plan) {
                 result.error = Some(match result.error.take() {
                     Some(first) => format!("{} {}", first, e),
                     None => e,
@@ -391,12 +395,22 @@ pub fn reapply_all_agents() -> Vec<(String, String)> {
     let mut failures = Vec::new();
     for (agent_id, agent_state) in &state.agents {
         match apply_global_mcp(agent_id, agent_state.selected.clone()) {
-            Ok(report) => failures.extend(report.rejected.iter().map(|server| {
-                let error = format!("Server '{}' was not applied: {}", server.name, server.reason);
-                (agent_id.clone(), error)
-            })),
+            Ok(report) => {
+                failures.extend(report.rejected.iter().map(|server| {
+                    let error = format!("Server '{}' was not applied: {}", server.name, server.reason);
+                    (agent_id.clone(), error)
+                }));
+                failures.extend(
+                    report.plans.iter().filter_map(|p| p.error.as_ref().map(|e| (agent_id.clone(), format!("{}: {}", p.label, e)))),
+                );
+            }
             Err(e) => failures.push((agent_id.clone(), e)),
         }
+    }
+    // Codex plans get the Default plan's rules and hooks on every sync,
+    // also when no global MCP server was ever chosen for Codex.
+    if state.record("codex").is_none() {
+        failures.extend(plan_homes::mirror_codex_plans().into_iter().map(|(label, e)| ("codex".to_string(), format!("{}: {}", label, e))));
     }
     failures
 }
@@ -1105,5 +1119,71 @@ mod tests {
         assert!(!status.in_sync);
         assert_eq!(status.plans[0].label, "Work");
         assert!(status.plans[0].problems[0].contains("alpha"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_managed_remote_stub_in_a_plan_is_in_sync() {
+        let _home = crate::core::temp_test_home();
+        let raw = serde_json::json!({ "type": "http", "url": "https://mcp.example.com/plan" }).to_string();
+        crate::core::save_mcp_server_config("oauth-plan-fixture", &raw).unwrap();
+        crate::proxy::store_oauth_token("oauth-plan-fixture", "https://mcp.example.com/plan", "test-token").unwrap();
+        let work = crate::agent_sessions::setup::add_plan(crate::agent_sessions::AgentKind::Claude, "Work").unwrap();
+        apply_global_mcp("claude", vec!["oauth-plan-fixture".to_string()]).expect("apply");
+        let written = std::fs::read_to_string(std::path::Path::new(&work.home).join(".claude.json")).unwrap();
+        assert!(written.contains("mcp-proxy") && written.contains("oauth-plan-fixture"), "{}", written);
+        let status = global_mcp_status("claude").unwrap();
+        assert!(status.plans.is_empty(), "{:?}", status.plans);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_global_sync_mirrors_codex_plans_without_an_mcp_record_and_reports_plan_failures() {
+        let _home = crate::core::temp_test_home();
+        use crate::agent_sessions::{setup, AgentKind};
+        let codex = setup::add_plan(AgentKind::Codex, "Work").unwrap();
+        let default = plan_homes::codex_default_home().unwrap();
+        std::fs::create_dir_all(default.join("rules")).unwrap();
+        std::fs::write(default.join("rules/team.rules"), "team\n").unwrap();
+        assert!(load_global_mcp_state().unwrap().record("codex").is_none());
+
+        // A Claude plan whose MCP file leads out of its folder.
+        seed_registry("alpha");
+        let claude = setup::add_plan(AgentKind::Claude, "Team").unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path().join("x.json"), std::path::Path::new(&claude.home).join(".claude.json")).unwrap();
+        apply_global_mcp("claude", vec!["alpha".to_string()]).expect("the default file still applies");
+
+        let failures = reapply_all_agents();
+        assert_eq!(
+            std::fs::read_to_string(std::path::Path::new(&codex.home).join("rules/automatic-team.rules")).unwrap(),
+            "team\n"
+        );
+        assert!(
+            failures.iter().any(|(agent, e)| agent == "claude" && e.starts_with("Team: ") && e.contains("Refused")),
+            "{:?}",
+            failures
+        );
+        assert!(!outside.path().join("x.json").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_status_names_a_codex_plan_whose_rules_differ() {
+        let _home = crate::core::temp_test_home();
+        use crate::agent_sessions::{setup, AgentKind};
+        let default = plan_homes::codex_default_home().unwrap();
+        std::fs::create_dir_all(default.join("rules")).unwrap();
+        std::fs::write(default.join("rules/team.rules"), "team\n").unwrap();
+        seed_registry("alpha");
+        let work = setup::add_plan(AgentKind::Codex, "Work").unwrap();
+        apply_global_mcp("codex", vec!["alpha".to_string()]).expect("apply");
+        assert!(global_mcp_status("codex").unwrap().in_sync);
+
+        std::fs::write(std::path::Path::new(&work.home).join("rules/automatic-team.rules"), "edited\n").unwrap();
+        let status = global_mcp_status("codex").unwrap();
+        assert!(!status.in_sync);
+        assert_eq!(status.plans[0].label, "Work");
+        assert!(status.plans[0].problems.iter().any(|p| p.contains("rules/automatic-team.rules")), "{:?}", status.plans);
     }
 }

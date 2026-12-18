@@ -104,8 +104,13 @@ export function savedStatus(findings: WritableFoldersFindings): SavedStatus {
   switch (findings.target.kind) {
     case "local":
       return { text: "Saved for this project only", ok: true };
-    case "user":
+    case "user": {
+      const behind = (findings.plans_missing ?? []).map((p) => p.label);
+      if (behind.length > 0) {
+        return { text: `Saved for your Claude Code sessions, but not yet for the plans ${behind.join(", ")}. Sync again`, ok: false };
+      }
       return { text: "Saved for all your Claude Code sessions", ok: true };
+    }
     case "needs_consent":
       // After "Not now" the notice is gone, so point at the setting instead.
       return findings.ask_for_user_settings

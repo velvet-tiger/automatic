@@ -395,6 +395,8 @@ export interface WritableFoldersFindings {
   last_sync_errors: string[];
   refused: { path: string; source: FolderSource; reason: string }[];
   left_in_tracked_local: string[];
+  /** Extra Claude Code plans whose settings.json lacks folders this checkout keeps in user settings. */
+  plans_missing?: { plan: string; label: string; folders: string[] }[];
 }
 
 export interface ProjectFileInfo {
