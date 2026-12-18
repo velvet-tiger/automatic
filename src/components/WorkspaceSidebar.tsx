@@ -429,7 +429,7 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
       <div key={projectKey} className="group/project relative">
         <button
           onClick={() => onNavigateToProject(projectKey)}
-          className={`flex w-full items-center gap-2 rounded-md py-1.5 pl-[34px] pr-16 text-left text-[13px] font-normal transition-colors hover:bg-bg-sidebar hover:text-text-base ${
+          className={`flex w-full items-center gap-2 rounded-md py-1.5 pl-[34px] pr-8 text-left text-[13px] font-normal transition-colors hover:bg-bg-sidebar hover:text-text-base ${
             isActive ? "bg-bg-sidebar text-text-base" : "text-text-muted"
           }`}
           onPointerDown={(e) => {
@@ -465,7 +465,8 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
           </span>
           <StateMark state={sessionStates.get(projectKey) ?? null} />
         </button>
-        {/* A starred project keeps its star showing; an unstarred one shows it on hover or focus. */}
+        {/* A starred project keeps its star showing; an unstarred one shows it on hover or focus.
+            It sits in the left gutter, under the group chevron column. */}
         <button
           type="button"
           onClick={(event) => {
@@ -473,7 +474,7 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
             event.stopPropagation();
             toggleFavourite(projectKey);
           }}
-          className={`absolute right-8 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded transition-[background-color,color,opacity] hover:bg-bg-sidebar ${
+          className={`absolute left-[7px] top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded transition-[background-color,color,opacity] hover:bg-bg-sidebar ${
             starred
               ? "pointer-events-auto text-warning opacity-100"
               : "pointer-events-none text-text-muted/50 opacity-0 hover:text-text-base group-hover/project:pointer-events-auto group-hover/project:opacity-100 group-focus-within/project:pointer-events-auto group-focus-within/project:opacity-100"
