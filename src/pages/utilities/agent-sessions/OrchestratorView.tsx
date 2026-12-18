@@ -300,7 +300,7 @@ export default function OrchestratorView({
   );
 
   return (
-    <div className="flex-1 flex flex-col min-h-0">
+    <div className="flex-1 flex flex-col min-h-0 min-w-0">
       <header className="flex items-center gap-3 px-5 py-2.5 border-b border-border-strong/40">
         <Workflow size={16} className={orchestrator.paused ? "text-text-muted" : "text-brand"} aria-hidden="true" />
         <div className="min-w-0 flex-1">
