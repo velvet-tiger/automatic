@@ -286,6 +286,8 @@ describe("AgentSessions", () => {
       effort: "xhigh",
       permissionMode: "ask",
       worktree: null,
+      title: null,
+      externalRef: null,
     });
     unmount();
 
@@ -348,6 +350,8 @@ describe("AgentSessions", () => {
       effort: null,
       permissionMode: "ask",
       worktree: null,
+      title: null,
+      externalRef: null,
     });
   });
 

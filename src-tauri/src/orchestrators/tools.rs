@@ -1479,11 +1479,19 @@ impl Toolbox {
         let choice = ModelChoice { model: params.model.clone(), effort: params.effort.clone() };
         choice.check(agent).map_err(other)?;
         if let Some(reference) = external_ref.as_ref().filter(|_| dedupe) {
-            // Any worker for this work that is not archived, or work the
-            // ledger still has in flight, means it was started already.
+            // Any orchestrator's worker for this work that is not archived,
+            // or work the ledger still has in flight, means it was started
+            // already. A session the user started, such as a pull request
+            // review tagged `owner/repo#12`, is not: the orchestrator cannot
+            // steer it, so taking it as the work would leave the work undone.
             let existing = workers
                 .iter()
-                .find(|w| !w.archived && scope.holds(&w.project) && w.external_ref.as_ref() == Some(reference))
+                .find(|w| {
+                    !w.archived
+                        && w.orchestrator_id.is_some()
+                        && scope.holds(&w.project)
+                        && w.external_ref.as_ref() == Some(reference)
+                })
                 .map(|w| w.id.clone())
                 .or_else(|| {
                     // An archived worker's item can lag behind as
@@ -2221,8 +2229,9 @@ fn worker_title(value: &str) -> Result<String, String> {
     if title.chars().count() > TITLE_CHARS {
         return Err(format!("`title` can be at most {} characters. Send a short name for the work.", TITLE_CHARS));
     }
-    if title.to_lowercase().starts_with("review:") {
-        return Err("`title` must not start with \"Review:\". Automatic names review sessions itself. Choose another title.".into());
+    let lower = title.to_lowercase();
+    if lower.starts_with("review:") || lower.starts_with("review #") {
+        return Err("`title` must not start with \"Review:\" or \"Review #\". Automatic names review sessions itself. Choose another title.".into());
     }
     Ok(title.to_string())
 }
@@ -3415,6 +3424,7 @@ pub(crate) mod tests {
             "x".repeat(TITLE_CHARS + 1),
             "Review: Fix the login".to_string(),
             "  REVIEW:fix".to_string(),
+            "Review #135: Fix the login".to_string(),
         ];
         for title in bad {
             let params = StartSessionParams { title: Some(title.clone()), ..start_params(None) };
@@ -3522,6 +3532,16 @@ pub(crate) mod tests {
         assert!(held.contains("\"existing\":true"), "{}", held);
         assert_eq!(f.control.started.lock().unwrap().len(), 1);
         assert_eq!(f.ledgers.read(ORCH).unwrap().work.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_users_session_with_the_same_external_ref_is_not_the_work() {
+        let f = fixture(Preset::Dispatcher);
+        let users_review = WorkerInfo { external_ref: Some("acme/app#135".into()), ..worker("users-review", "p") };
+        f.control.workers.lock().unwrap().push(users_review);
+        let reply = f.toolbox.start_session(&f.grant, start_params(Some("acme/app#135"))).await.unwrap();
+        assert!(reply.contains("\"existing\":false"), "{}", reply);
+        assert_eq!(f.control.started.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

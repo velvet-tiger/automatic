@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ALL_PROJECTS, filterPulls, projectChoices, pullsInScope, reviewProject, scopeId, mergeQuestion, patchLineKind, reviewBaseRef, reviewPrompt, shortAge, toggleReason } from "./logic";
+import { ALL_PROJECTS, filterPulls, projectChoices, pullsInScope, reviewProject, scopeId, mergeQuestion, patchLineKind, reviewBaseRef, reviewPrompt, fitsExternalRef, reviewRef, reviewSessionsFor, reviewTitle, shortAge, toggleReason } from "./logic";
+import type { SessionSummary } from "../../lib/agentSessions";
 import type { PullSummary } from "./types";
 
 const pull = (over: Partial<PullSummary>): PullSummary => ({
@@ -176,5 +177,68 @@ describe("pull request text", () => {
     expect(shortAge("2026-12-10T09:00:00Z", now)).toBe("3h");
     expect(shortAge("2026-12-07T12:00:00Z", now)).toBe("3d");
     expect(shortAge("not a date", now)).toBe("");
+  });
+});
+
+describe("agent review sessions", () => {
+  const tag = { key: "k-web", name: "Web", repository: null, readOnly: false };
+  const target = { repo: "acme/web", number: 135, projects: [tag] };
+  const session = (id: string, over: Partial<SessionSummary> = {}): SessionSummary => ({
+    id,
+    agent: "claude",
+    project: "k-web",
+    folder: "/web/.automatic/worktrees/review-pr-135",
+    title: id,
+    agentSessionId: null,
+    startedAt: "2026-12-18T01:00:00Z",
+    updatedAt: "2026-12-18T01:00:00Z",
+    running: true,
+    activity: "working",
+    activitySince: "2026-12-18T01:00:00Z",
+    backgroundTasks: 0,
+    ...over,
+  });
+  const ids = (list: SessionSummary[]) => list.map((s) => s.id);
+
+  it("tags a review with the repository and number", () => {
+    expect(reviewRef({ repo: "acme/web", number: 135 })).toBe("acme/web#135");
+  });
+
+  it("leaves out a reference too long for the backend", () => {
+    expect(fitsExternalRef("acme/web#135")).toBe("acme/web#135");
+    expect(fitsExternalRef(`acme/${"r".repeat(100)}#1`)).toBeUndefined();
+  });
+
+  it("titles a review on one line, with hidden characters removed, clipped to 80 characters", () => {
+    expect(reviewTitle({ number: 7, title: "Fix the\nlogin \u202edrawer" })).toBe("Review #7: Fix the login drawer");
+    const long = reviewTitle({ number: 7, title: "a".repeat(200) });
+    expect(Array.from(long)).toHaveLength(80);
+    expect(long.endsWith("…")).toBe(true);
+  });
+
+  it("finds reviews by their reference, newest first, and leaves out archived ones", () => {
+    const sessions = [
+      session("old", { externalRef: "acme/web#135", startedAt: "2026-12-17T00:00:00Z" }),
+      session("new", { externalRef: "acme/web#135" }),
+      session("archived", { externalRef: "acme/web#135", archived: true, running: false }),
+      session("other-repo", { externalRef: "acme/api#135" }),
+      session("other-pull", { externalRef: "acme/web#136" }),
+      session("orchestrator", { externalRef: "acme/web#135", orchestratorId: "orch" }),
+      session("outside-project", { externalRef: "acme/web#135", project: "k-api" }),
+      session("plain"),
+    ];
+    expect(ids(reviewSessionsFor(target, sessions))).toEqual(["new", "old"]);
+  });
+
+  it("finds an untagged review by its review branch in one of the pull request's projects", () => {
+    const sessions = [
+      session("by-key", { worktreeBranch: "review/pr-135" }),
+      session("by-name", { worktreeBranch: "review/pr-135", project: "Web", startedAt: "2026-12-17T00:00:00Z" }),
+      session("other-project", { worktreeBranch: "review/pr-135", project: "k-api" }),
+      session("other-branch", { worktreeBranch: "review/pr-13" }),
+      // A tagged session is matched by its tag only, even on the same branch.
+      session("tagged-elsewhere", { worktreeBranch: "review/pr-135", externalRef: "acme/api#135" }),
+    ];
+    expect(ids(reviewSessionsFor(target, sessions))).toEqual(["by-key", "by-name"]);
   });
 });

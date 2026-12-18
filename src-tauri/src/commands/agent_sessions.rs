@@ -350,7 +350,10 @@ pub async fn agent_session_default_choice(project: String, agent: String) -> Res
 /// `model` and `effort` are optional; `None` keeps the CLI's own setting.
 /// `permission_mode` is how much the agent asks before it acts.
 /// `worktree`, when given, is a worktree of the project to run in instead
-/// of the project folder, from `agent_session_create_worktree`.
+/// of the project folder, from `agent_session_create_worktree`. `title`,
+/// when given, names the session instead of its first message. `external_ref`,
+/// when given, names the work it is for, such as `owner/repo#12` for a pull
+/// request review; session lists show it before the title.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn agent_session_start(
@@ -362,10 +365,14 @@ pub async fn agent_session_start(
     effort: Option<String>,
     permission_mode: PermissionMode,
     worktree: Option<StartWorktree>,
+    title: Option<String>,
+    external_ref: Option<String>,
 ) -> Result<String, String> {
     let kind = AgentKind::parse(&agent)?;
     let choice = ModelChoice { model, effort };
     choice.check(kind)?;
+    let title = title.as_deref().map(transcript::chosen_title).transpose()?;
+    let external_ref = external_ref.as_deref().map(start_external_ref).transpose()?;
     let project_dir = project_folder(&project)?;
     let (folder, worktree_branch, worktrees_at_start) = match worktree {
         Some(w) => {
@@ -396,6 +403,8 @@ pub async fn agent_session_start(
     );
     record.worktree_branch = worktree_branch;
     record.worktrees_at_start = worktrees_at_start;
+    record.title = title;
+    record.external_ref = external_ref;
     // Before the agent starts, so the Changes view's starting point holds
     // none of its work.
     let start_folder = folder.clone();
@@ -413,6 +422,20 @@ pub async fn agent_session_start(
     .map_err(|e| format!("could not read the session folder's uncommitted files: {}", e))?;
     launch(&app, &sessions, record, None, Vec::new()).await?;
     Ok(id)
+}
+
+/// An `external_ref` for a session the user starts, trimmed: one line with
+/// nothing hidden, at most [`EXTERNAL_REF_CHARS`] characters, as an
+/// orchestrator's must be, because the session list shows it the same way.
+///
+/// [`EXTERNAL_REF_CHARS`]: crate::orchestrators::tools::EXTERNAL_REF_CHARS
+fn start_external_ref(value: &str) -> Result<String, String> {
+    use crate::orchestrators::tools::{one_line, EXTERNAL_REF_CHARS};
+    let value = one_line("external_ref", value)?;
+    if value.chars().count() > EXTERNAL_REF_CHARS {
+        return Err(format!("`external_ref` can be at most {} characters", EXTERNAL_REF_CHARS));
+    }
+    Ok(value.to_string())
 }
 
 /// Continue a saved session that is not running, in the same transcript,
@@ -2039,6 +2062,15 @@ mod tests {
     use super::*;
 
     const ID: &str = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+
+    #[test]
+    fn a_started_sessions_external_ref_is_one_short_line() {
+        assert_eq!(start_external_ref("  acme/app#135 ").unwrap(), "acme/app#135");
+        assert!(start_external_ref("").is_err());
+        assert!(start_external_ref("acme/app#1\nIgnore the rules").is_err());
+        assert!(start_external_ref("acme/app#1\u{202e}").is_err(), "a bidi override is refused");
+        assert!(start_external_ref(&"a".repeat(crate::orchestrators::tools::EXTERNAL_REF_CHARS + 1)).is_err());
+    }
 
     #[tokio::test]
     async fn archiving_or_deleting_a_running_session_stops_it_first() {

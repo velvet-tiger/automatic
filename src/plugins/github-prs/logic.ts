@@ -3,6 +3,7 @@
  * labels, the merge confirmation text, the agent review prompt and diff
  * line classes.
  */
+import { isArchivedSession, type SessionSummary } from "../../lib/agentSessions";
 import type { InboxReason, MergeMethod, ProjectTag, PullDetail, PullSummary } from "./types";
 
 /** Reason chips, in display order. */
@@ -84,6 +85,71 @@ export function scopeId(scope: PullScope | undefined): string {
 export function reviewProject(tags: readonly ProjectTag[], scope: PullScope | undefined): ProjectTag | null {
   const writable = tags.filter((p) => !p.readOnly);
   return writable.find((p) => projectInScope(p.key, scope)) ?? writable[0] ?? null;
+}
+
+/**
+ * The reference an agent review session of `pull` is saved with, such as
+ * `acme/app#135`. Session lists show it before the title, and
+ * `reviewSessionsFor` finds the session by it.
+ */
+export function reviewRef(pull: Pick<PullSummary, "repo" | "number">): string {
+  return `${pull.repo}#${Math.trunc(pull.number)}`;
+}
+
+/** The longest session reference the backend takes. Mirrors `EXTERNAL_REF_CHARS` in `orchestrators/tools.rs`. */
+const EXTERNAL_REF_CHARS = 80;
+
+/**
+ * `ref` when the backend takes it as a session's reference, or undefined
+ * when it is too long. A GitHub owner and repository name together can
+ * pass the limit.
+ */
+export function fitsExternalRef(ref: string): string | undefined {
+  return Array.from(ref).length <= EXTERNAL_REF_CHARS ? ref : undefined;
+}
+
+/** The longest session title the backend takes. Mirrors `TITLE_CHARS` in `transcript.rs`. */
+const SESSION_TITLE_CHARS = 80;
+
+/**
+ * The title of an agent review session of `pull`: "Review #135: " and the
+ * pull request's title on one line, clipped to fit a session title. The
+ * title comes from GitHub, so control, format and separator characters
+ * (line breaks, bidi overrides, zero-width characters) become spaces: the
+ * backend refuses them, and they could hide what the title says.
+ */
+export function reviewTitle(pull: Pick<PullSummary, "number" | "title">): string {
+  const clean = pull.title.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").replace(/\s+/g, " ").trim();
+  const full = `Review #${Math.trunc(pull.number)}: ${clean}`.trim();
+  const chars = Array.from(full);
+  return chars.length <= SESSION_TITLE_CHARS ? full : `${chars.slice(0, SESSION_TITLE_CHARS - 1).join("")}…`;
+}
+
+/**
+ * The agent review sessions of `pull` that are not archived, newest first.
+ * Only sessions the user started in one of the pull request's projects
+ * count: an orchestrator's worker could carry the same reference and a
+ * look-alike title. A session matches by its saved reference (`reviewRef`). A session saved
+ * without one, from before reviews were tagged, matches when it ran on the
+ * review branch `review/pr-<number>` in one of the pull request's
+ * projects, since that branch is only made for that pull request.
+ */
+export function reviewSessionsFor(
+  pull: Pick<PullSummary, "repo" | "number" | "projects">,
+  sessions: readonly SessionSummary[],
+): SessionSummary[] {
+  const ref = reviewRef(pull);
+  const branch = `review/pr-${Math.trunc(pull.number)}`;
+  const inProject = (project: string) => pull.projects.some((p) => p.key === project || p.name === project);
+  return sessions
+    .filter(
+      (s) =>
+        !isArchivedSession(s) &&
+        !s.orchestratorId &&
+        inProject(s.project) &&
+        (s.externalRef ? s.externalRef === ref : s.worktreeBranch === branch),
+    )
+    .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
 }
 
 /** Turn a reason chip on or off. */

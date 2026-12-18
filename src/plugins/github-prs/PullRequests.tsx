@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Circle, FolderGit2, GitPullRequest, Loader2, RefreshCw, XCircle } from "lucide-react";
 import { FooterSelect } from "../../components/FooterSelect";
 import { useAgentSessionsEnabled } from "../../lib/agentSessionsSetting";
+import { mostUrgentState, sessionState, type SessionSummary } from "../../lib/agentSessions";
+import SessionDot from "../../pages/utilities/agent-sessions/SessionDot";
+import { useSessionList } from "../../pages/utilities/agent-sessions/useSessionList";
 import {
   ALL_PROJECTS,
   DEFAULT_REASONS,
@@ -9,6 +12,7 @@ import {
   projectChoices,
   pullsInScope,
   REASONS,
+  reviewSessionsFor,
   scopeId,
   shortAge,
   toggleReason,
@@ -27,6 +31,8 @@ import {
   type PullSummary,
   type ReviewDecision,
 } from "./types";
+
+const NO_SESSIONS: readonly SessionSummary[] = [];
 
 /** How often the "Updated" label redraws. */
 const AGE_TICK_MS = 60 * 1000;
@@ -68,6 +74,8 @@ export default function PullRequests({
   const [filter, setFilter] = useState<InboxFilter>({ reasons: [...DEFAULT_REASONS], project: ALL_PROJECTS });
   const [selected, setSelected] = useState<{ repo: string; number: number } | null>(null);
   const agentsEnabled = useAgentSessionsEnabled() === true;
+  // The PR page is outside the Sessions area, so it reads the list itself.
+  const sessions = useSessionList(agentsEnabled).sessions ?? NO_SESSIONS;
 
   // The open pull request belongs to the scope it was picked in, so a new
   // scope (another project or group) closes it.
@@ -296,6 +304,7 @@ export default function PullRequests({
               pull={pull}
               active={selected?.repo === pull.repo && selected.number === pull.number}
               onSelect={() => setSelected({ repo: pull.repo, number: pull.number })}
+              reviews={agentsEnabled ? reviewSessionsFor(pull, sessions) : NO_SESSIONS}
             />
           ))}
         </ul>
@@ -310,6 +319,7 @@ export default function PullRequests({
           onChanged={refresh}
           onOpenSession={onOpenSession}
           scope={scope}
+          sessions={sessions}
         />
       ) : (
         <div className="flex-1 flex items-center justify-center text-[12px] text-text-muted">
@@ -348,8 +358,24 @@ function ChecksIcon({ state }: { state: ChecksState | null }) {
   return null;
 }
 
-function PullRow({ pull, active, onSelect }: { pull: PullSummary; active: boolean; onSelect: () => void }) {
+/**
+ * One pull request in the list. `reviews` are its agent review sessions:
+ * when there are any, an "Agent review" tag shows, with the dot of the most
+ * urgent running one.
+ */
+function PullRow({
+  pull,
+  active,
+  onSelect,
+  reviews,
+}: {
+  pull: PullSummary;
+  active: boolean;
+  onSelect: () => void;
+  reviews: readonly SessionSummary[];
+}) {
   const decision = pull.reviewDecision ? DECISION_LABEL[pull.reviewDecision] : null;
+  const reviewState = mostUrgentState(reviews.filter((s) => s.onHold !== true).map(sessionState));
   return (
     <li>
       <button
@@ -374,6 +400,16 @@ function PullRow({ pull, active, onSelect }: { pull: PullSummary; active: boolea
         <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
           {pull.isDraft && <span className="px-1.5 rounded bg-bg-input text-text-muted">Draft</span>}
           {decision && <span className="px-1.5 rounded bg-bg-input text-text-muted">{decision}</span>}
+          {reviews.length > 0 && (
+            <span data-agent-review className="px-1.5 rounded bg-bg-input text-text-muted">
+              {reviewState !== null && (
+                <span className="mr-1">
+                  <SessionDot state={reviewState} />
+                </span>
+              )}
+              Agent review
+            </span>
+          )}
           {pull.projects.map((p) => (
             <span key={`${p.key}/${p.repository ?? ""}`} className="px-1.5 rounded bg-brand/10 text-text-base">
               {p.name}
