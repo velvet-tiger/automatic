@@ -66,8 +66,8 @@ const primary =
 
 /**
  * The detail of one pull request: Overview (description, checks, reviews)
- * and Files (each file's diff, collapsible), with Review, Merge, Open on
- * GitHub and Review with agent. `agentsEnabled` shows Review with agent,
+ * and Files (each file's diff, collapsible), with Review, plus Open on
+ * GitHub, Review with agent and Merge in the header. `agentsEnabled` shows Review with agent,
  * for a repository that belongs to a project. `onChanged` runs after a
  * review or merge, so the list refreshes. With `scope`, Review with agent
  * starts in a project in scope when the pull request is tagged with one.
@@ -152,23 +152,14 @@ export default function PullDetailPane({
           {!open && <span className="ml-2 px-1.5 rounded bg-bg-sidebar">{detail.state === "MERGED" ? "Merged" : "Closed"}</span>}
         </div>
         <h2 className="text-[16px] font-semibold text-text-base">{detail.title}</h2>
-        <div className="flex flex-wrap items-center gap-2">
-          <button className={button} onClick={() => void openExternalUrl(detail.url)}>
-            <ExternalLink size={12} />
-            Open on GitHub
-          </button>
-          {agentsEnabled && agentProject && open && (
-            <button
-              className={button}
-              disabled={agent.busy}
-              onClick={() => void agent.reviewWithAgent(detail, agentProject)}
-              title={`Starts an agent session in ${agentProject.name}, in a new worktree`}
-            >
-              {agent.busy ? <Loader2 size={12} className="animate-spin" /> : <Bot size={12} />}
-              Review with agent
-            </button>
-          )}
-        </div>
+        <HeaderActions
+          detail={detail}
+          open={open}
+          agent={agent}
+          agentProject={agentsEnabled && open ? agentProject : null}
+          onMerged={afterChange}
+          onStale={() => setReloadKey((k) => k + 1)}
+        />
         {notice && <p className="text-[12px] text-success">{notice}</p>}
         {agent.error && <ErrorLine text={agent.error} />}
         {agent.notice && <p className="text-[12px] text-warning whitespace-pre-line">{agent.notice}</p>}
@@ -209,19 +200,61 @@ export default function PullDetailPane({
                 }
               />
             )}
-            {open && detail.viewerCanMerge && detail.mergeMethods.length > 0 && (
-              <MergeSection
-                detail={detail}
-                onMerged={(message) => afterChange(message)}
-                onStale={() => setReloadKey((k) => k + 1)}
-              />
-            )}
           </>
         ) : (
           <FilesView files={files} error={filesError} />
         )}
       </div>
     </div>
+  );
+}
+
+/**
+ * The header button row: Open on GitHub, Review with agent (when
+ * `agentProject` is set) and, on the right, the merge method and Merge.
+ * Merge warnings, errors and the confirm step show under the row.
+ * Merge shows only for an open pull request the viewer can merge.
+ */
+function HeaderActions({
+  detail,
+  open,
+  agent,
+  agentProject,
+  onMerged,
+  onStale,
+}: {
+  detail: PullDetail;
+  open: boolean;
+  agent: ReturnType<typeof useReviewWithAgent>;
+  agentProject: ReturnType<typeof reviewProject>;
+  onMerged: (message: string) => void;
+  onStale: () => void;
+}) {
+  const merge = useMerge(detail, onMerged, onStale);
+  const mergeReady = open && detail.viewerCanMerge && merge.method ? { ...merge, method: merge.method } : null;
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        <button className={button} onClick={() => void openExternalUrl(detail.url)}>
+          <ExternalLink size={12} />
+          Open on GitHub
+        </button>
+        {agentProject && (
+          <button
+            className={button}
+            disabled={agent.busy}
+            onClick={() => void agent.reviewWithAgent(detail, agentProject)}
+            title={`Starts an agent session in ${agentProject.name}, in a new worktree`}
+          >
+            {agent.busy ? <Loader2 size={12} className="animate-spin" /> : <Bot size={12} />}
+            Review with agent
+          </button>
+        )}
+        {mergeReady && <MergeButtons detail={detail} merge={mergeReady} />}
+      </div>
+      {mergeReady && <MergeStatus detail={detail} merge={mergeReady} />}
+    </>
   );
 }
 
@@ -379,26 +412,22 @@ function ReviewForm({ detail, onSubmitted }: { detail: PullDetail; onSubmitted: 
 /** GitHub's refusal when the head moved since the pull request was opened. */
 const CHANGED_SINCE_OPENED = "changed after you opened it";
 
-function MergeSection({
-  detail,
-  onMerged,
-  onStale,
-}: {
-  detail: PullDetail;
-  onMerged: (message: string) => void;
-  /** The pull request moved on: reload it, so a merge uses the new head. */
-  onStale: () => void;
-}) {
-  const [method, setMethod] = useState<MergeMethod>(detail.mergeMethods[0]!);
+/**
+ * Merge state for one pull request: the chosen method, the confirm step, and
+ * the merge call. `onMerged` runs after GitHub merges it. `onStale` runs when
+ * the pull request moved on, so the caller reloads it and a merge uses the new head.
+ */
+function useMerge(detail: PullDetail, onMerged: (message: string) => void, onStale: () => void) {
+  const [method, setMethod] = useState<MergeMethod | undefined>(detail.mergeMethods[0]);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const merge = async () => {
+  const merge = async (chosen: MergeMethod) => {
     setBusy(true);
     setError(null);
     try {
-      const outcome = await mergePull(detail.repo, detail.number, method, detail.headRefOid);
+      const outcome = await mergePull(detail.repo, detail.number, chosen, detail.headRefOid);
       setConfirming(false);
       if (outcome.merged) onMerged("Merged.");
       else setError(outcome.message || "GitHub did not merge the pull request.");
@@ -413,42 +442,53 @@ function MergeSection({
     }
   };
 
+  return { method, setMethod, confirming, setConfirming, busy, error, merge };
+}
+
+type MergeState = ReturnType<typeof useMerge>;
+
+/** The merge method picker and the Merge button, for the header button row. */
+function MergeButtons({ detail, merge }: { detail: PullDetail; merge: MergeState & { method: MergeMethod } }) {
   return (
-    <section className="space-y-2">
-      <div className={sectionLabel}>Merge</div>
-      <div className={`${panel} p-3 space-y-2`}>
-        {detail.mergeable === "CONFLICTING" && (
-          <p className="text-[12px] text-warning">This branch has conflicts with {detail.baseRef}. GitHub will refuse to merge it.</p>
-        )}
-        {detail.isDraft && <p className="text-[12px] text-warning">This is a draft. GitHub will refuse to merge it.</p>}
-        {error && <ErrorLine text={error} />}
-        {confirming ? (
+    <div className="ml-auto flex items-center gap-2">
+      <FooterSelect
+        label="Merge method"
+        value={merge.method}
+        options={detail.mergeMethods.map((m) => ({ value: m, label: MERGE_LABELS[m] }))}
+        onChange={merge.setMethod}
+        align="end"
+        className="text-[12px] text-text-muted"
+      />
+      <button className={primary} disabled={merge.confirming} onClick={() => merge.setConfirming(true)}>
+        <GitMerge size={12} />
+        Merge
+      </button>
+    </div>
+  );
+}
+
+/** Merge warnings, the last merge error and the confirm step, shown under the header button row. */
+function MergeStatus({ detail, merge }: { detail: PullDetail; merge: MergeState & { method: MergeMethod } }) {
+  return (
+    <>
+      {detail.mergeable === "CONFLICTING" && (
+        <p className="text-[12px] text-warning">This branch has conflicts with {detail.baseRef}. GitHub will refuse to merge it.</p>
+      )}
+      {detail.isDraft && <p className="text-[12px] text-warning">This is a draft. GitHub will refuse to merge it.</p>}
+      {merge.error && <ErrorLine text={merge.error} />}
+      {merge.confirming && (
+        <div className={`${panel} p-3`}>
           <MergeConfirm
             repo={detail.repo}
             number={detail.number}
-            method={method}
-            busy={busy}
-            onConfirm={() => void merge()}
-            onCancel={() => setConfirming(false)}
+            method={merge.method}
+            busy={merge.busy}
+            onConfirm={() => void merge.merge(merge.method)}
+            onCancel={() => merge.setConfirming(false)}
           />
-        ) : (
-          <div className="flex items-center justify-end gap-2">
-            <FooterSelect
-              label="Merge method"
-              value={method}
-              options={detail.mergeMethods.map((m) => ({ value: m, label: MERGE_LABELS[m] }))}
-              onChange={setMethod}
-              align="end"
-              className="text-[12px] text-text-muted"
-            />
-            <button className={primary} onClick={() => setConfirming(true)}>
-              <GitMerge size={12} />
-              Merge
-            </button>
-          </div>
-        )}
-      </div>
-    </section>
+        </div>
+      )}
+    </>
   );
 }
 
