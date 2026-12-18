@@ -163,6 +163,12 @@ describe("SessionPanel right sidebar", () => {
     expect(screen.queryByRole("complementary", { name: "Session details" })).not.toBeInTheDocument();
   });
 
+  it("lists finished subagents in the sidebar once it is open", () => {
+    renderPanel({ ...view, entries: [subagent("completed")] });
+    fireEvent.click(screen.getByRole("button", { name: "Show session details" }));
+    expect(screen.getByRole("region", { name: "Subagents" })).toHaveTextContent("Build plugin core");
+  });
+
   it("does not reopen after the user closes it while a subagent runs", () => {
     const noop = () => {};
     const { rerender } = render(panelElement({ ...view, entries: [subagent("running")] }, false, noop));
@@ -251,7 +257,7 @@ describe("SessionSidebar subagents", () => {
 
   it("lists the subagents still working, with what each does now", () => {
     render(<SessionSidebar changes={changes} usage={{ usage, selectedModel: null, running: true }} subagents={[running]} />);
-    const section = screen.getByRole("region", { name: "Running subagents" });
+    const section = screen.getByRole("region", { name: "Subagents" });
     expect(section).toHaveTextContent("1 working");
     expect(section).toHaveTextContent("Build plugin core");
     expect(section).toHaveTextContent("general-purpose");
@@ -259,9 +265,56 @@ describe("SessionSidebar subagents", () => {
     expect(section).toHaveTextContent("1m 05s");
   });
 
-  it("hides the section when no subagent works", () => {
+  const finished = (id: string, status: SubagentEntry["status"], title: string): SubagentEntry => ({
+    ...running,
+    subagentId: id,
+    title,
+    activity: "last tool call",
+    status,
+    runStartedAtMs: Date.now() - 200_000,
+    finishedRunsMs: 42_000,
+    endedAtMs: Date.now() - 100_000,
+  });
+
+  it("lists finished subagents after the running ones, with how each ended and how long it ran", () => {
+    render(
+      <SessionSidebar
+        changes={changes}
+        usage={{ usage, selectedModel: null, running: true }}
+        subagents={[running, finished("a2", "completed", "Port plan"), finished("a3", "failed", "Run checks")]}
+      />,
+    );
+    const section = screen.getByRole("region", { name: "Subagents" });
+    expect(section).toHaveTextContent("1 working · 2 done");
+    const rows = within(section).getAllByRole("listitem");
+    expect(rows.map((r) => r.textContent)).toEqual([
+      expect.stringContaining("Build plugin core"),
+      expect.stringContaining("Port plan"),
+      expect.stringContaining("Run checks"),
+    ]);
+    expect(rows[1]).toHaveTextContent("Done");
+    expect(rows[1]).toHaveTextContent("42s");
+    expect(rows[1]).not.toHaveTextContent("last tool call");
+    expect(rows[2]).toHaveTextContent("Failed");
+  });
+
+  it("keeps the section once every subagent has finished", () => {
+    render(
+      <SessionSidebar
+        changes={changes}
+        usage={{ usage, selectedModel: null, running: true }}
+        subagents={[finished("a2", "stopped", "Port plan")]}
+      />,
+    );
+    const section = screen.getByRole("region", { name: "Subagents" });
+    expect(section).toHaveTextContent("1 done");
+    expect(section).not.toHaveTextContent("working");
+    expect(section).toHaveTextContent("Stopped");
+  });
+
+  it("hides the section when the session has no subagents", () => {
     render(<SessionSidebar changes={changes} usage={{ usage, selectedModel: null, running: true }} subagents={[]} />);
-    expect(screen.queryByRole("region", { name: "Running subagents" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Subagents" })).not.toBeInTheDocument();
   });
 
   it("shows a subagent in the conversation when its row is clicked", () => {

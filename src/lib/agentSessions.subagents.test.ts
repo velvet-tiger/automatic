@@ -8,6 +8,8 @@ import {
   groupSubagents,
   requestAskerLabel,
   runningSubagents,
+  sidebarSubagents,
+  subagentCountLabel,
   subagentElapsedMs,
   subagentGroupElapsedMs,
   type SessionEvent,
@@ -353,6 +355,10 @@ describe("runningSubagents", () => {
       sub("e", "running"),
     ];
     expect(runningSubagents(entries).map((s) => s.subagentId)).toEqual(["a", "e"]);
+    expect(sidebarSubagents(entries).map((s) => s.subagentId)).toEqual(["a", "e", "d", "c", "b"]);
+    expect(subagentCountLabel(sidebarSubagents(entries))).toBe("2 working · 3 done");
+    expect(subagentCountLabel(runningSubagents(entries))).toBe("2 working");
+    expect(subagentCountLabel(sidebarSubagents(entries).slice(2))).toBe("3 done");
   });
 });
 

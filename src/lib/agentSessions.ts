@@ -2853,6 +2853,26 @@ export function runningSubagents(entries: readonly TranscriptEntry[]): SubagentE
   return entries.filter((e): e is SubagentEntry => e.kind === "subagent" && e.status === "running");
 }
 
+/**
+ * Every subagent of the session, as the sidebar lists them: the running
+ * ones in the order they started, then the finished ones, the most
+ * recently started first.
+ */
+export function sidebarSubagents(entries: readonly TranscriptEntry[]): SubagentEntry[] {
+  const all = entries.filter((e): e is SubagentEntry => e.kind === "subagent");
+  const finished = all.filter((s) => s.status !== "running").reverse();
+  return [...all.filter((s) => s.status === "running"), ...finished];
+}
+
+/** How many subagents run and how many finished: "1 working · 3 done", "1 working" or "3 done". */
+export function subagentCountLabel(subagents: readonly SubagentEntry[]): string {
+  const working = subagents.filter((s) => s.status === "running").length;
+  const done = subagents.length - working;
+  return [working > 0 ? `${working} working` : null, done > 0 ? `${done} done` : null]
+    .filter((part): part is string => part !== null)
+    .join(" · ");
+}
+
 const RESUMED_AFTER_RESTART_TEXT =
   "Automatic restarted and resumed this session. Any turn or request that was in progress was stopped.";
 
