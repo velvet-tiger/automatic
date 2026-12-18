@@ -10,6 +10,7 @@ import {
   refreshInbox,
   resetInboxStoreForTests,
 } from "./inboxStore";
+import { resetPullPageStoreForTests } from "./pullPageStore";
 import type { Inbox } from "./types";
 
 const inboxCalls = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "github_inbox").length;
@@ -32,6 +33,7 @@ beforeEach(() => {
   resetInvokeMock();
   localStorage.clear();
   resetInboxStoreForTests();
+  resetPullPageStoreForTests();
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 afterEach(() => vi.restoreAllMocks());

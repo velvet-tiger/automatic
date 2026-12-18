@@ -2,19 +2,22 @@ import { invokeMock, mockInvoke, resetInvokeMock } from "../../test/tauriMock";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render } from "@testing-library/react";
 import { loadPullRequestRefreshRates, resetPullRequestRefreshRatesForTests } from "../../lib/pullRequestRefreshSetting";
-import { inbox, OFFLINE, REJECTED, SIGNED_IN, SIGNED_OUT, summary } from "./fixtures";
+import { detail, inbox, OFFLINE, REJECTED, SIGNED_IN, SIGNED_OUT, summary } from "./fixtures";
 import {
+  clearInbox,
   INBOX_STORAGE_KEY,
   INBOX_STORAGE_VERSION,
   inboxState,
   resetInboxStoreForTests,
   usePullRequestsViewOpen,
 } from "./inboxStore";
+import { PULL_STORAGE_KEY, pullPage, resetPullPageStoreForTests } from "./pullPageStore";
 import { InboxPoller, refreshDue } from "./useInboxPoller";
 
 const MINUTE = 60 * 1000;
 const statusCalls = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "github_status").length;
 const inboxCalls = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "github_inbox").length;
+const detailCalls = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "github_pull_detail").length;
 
 function OpenView() {
   usePullRequestsViewOpen();
@@ -51,6 +54,7 @@ beforeEach(() => {
   resetInvokeMock();
   localStorage.clear();
   resetInboxStoreForTests();
+  resetPullPageStoreForTests();
   resetPullRequestRefreshRatesForTests();
 });
 afterEach(() => vi.useRealTimers());
@@ -65,6 +69,55 @@ describe("refreshDue", () => {
 });
 
 describe("InboxPoller", () => {
+  it("preloads the stored list's pages once after start-up when no refresh is due", async () => {
+    await readRates({});
+    mockInvoke({
+      read_settings: {},
+      github_status: SIGNED_IN,
+      github_inbox: inbox(summary(2, "Fresh change")),
+      github_pull_detail: detail(1, "Stored change"),
+      github_pull_files: { files: [], truncated: false },
+    });
+    storeInbox(0);
+    render(<InboxPoller />);
+    await advance(1 * MINUTE);
+    expect(inboxCalls()).toBe(0);
+    expect(detailCalls()).toBe(1);
+    expect(pullPage("ana", "acme/web", 1)?.detail?.title).toBe("Stored change");
+
+    await advance(3 * MINUTE);
+    expect(statusCalls()).toBe(1);
+    expect(detailCalls()).toBe(1);
+  });
+
+  it("does not preload a list that was cleared while the sign-in was read", async () => {
+    await readRates({});
+    let answer: (status: typeof SIGNED_IN) => void = () => {};
+    mockInvoke({
+      read_settings: {},
+      github_status: () => new Promise<typeof SIGNED_IN>((resolve) => (answer = resolve)),
+      github_pull_detail: detail(1, "Stored change"),
+      github_pull_files: { files: [], truncated: false },
+    });
+    storeInbox(0);
+    render(<InboxPoller />);
+    await advance(1 * MINUTE);
+    clearInbox();
+    await act(async () => answer(SIGNED_IN));
+    expect(detailCalls()).toBe(0);
+    expect(localStorage.getItem(PULL_STORAGE_KEY)).toBeNull();
+  });
+
+  it("does not preload pages for a list that belongs to another account", async () => {
+    await readRates({});
+    mockInvoke({ read_settings: {}, github_status: { ...SIGNED_IN, login: "bea" } });
+    storeInbox(0);
+    render(<InboxPoller />);
+    await advance(3 * MINUTE);
+    expect(statusCalls()).toBe(1);
+    expect(detailCalls()).toBe(0);
+  });
+
   it("uses the closed rate while no page is open", async () => {
     await readRates({});
     storeInbox(0);
