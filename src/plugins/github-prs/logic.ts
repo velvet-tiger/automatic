@@ -127,7 +127,9 @@ export function reviewTitle(pull: Pick<PullSummary, "number" | "title">): string
 
 /**
  * The agent review sessions of `pull` that are not archived, newest first.
- * A session matches by its saved reference (`reviewRef`). A session saved
+ * Only sessions the user started in one of the pull request's projects
+ * count: an orchestrator's worker could carry the same reference and a
+ * look-alike title. A session matches by its saved reference (`reviewRef`). A session saved
  * without one, from before reviews were tagged, matches when it ran on the
  * review branch `review/pr-<number>` in one of the pull request's
  * projects, since that branch is only made for that pull request.
@@ -143,7 +145,9 @@ export function reviewSessionsFor(
     .filter(
       (s) =>
         !isArchivedSession(s) &&
-        (s.externalRef ? s.externalRef === ref : s.worktreeBranch === branch && inProject(s.project)),
+        !s.orchestratorId &&
+        inProject(s.project) &&
+        (s.externalRef ? s.externalRef === ref : s.worktreeBranch === branch),
     )
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
 }

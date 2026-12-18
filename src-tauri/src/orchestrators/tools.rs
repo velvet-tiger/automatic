@@ -2229,8 +2229,9 @@ fn worker_title(value: &str) -> Result<String, String> {
     if title.chars().count() > TITLE_CHARS {
         return Err(format!("`title` can be at most {} characters. Send a short name for the work.", TITLE_CHARS));
     }
-    if title.to_lowercase().starts_with("review:") {
-        return Err("`title` must not start with \"Review:\". Automatic names review sessions itself. Choose another title.".into());
+    let lower = title.to_lowercase();
+    if lower.starts_with("review:") || lower.starts_with("review #") {
+        return Err("`title` must not start with \"Review:\" or \"Review #\". Automatic names review sessions itself. Choose another title.".into());
     }
     Ok(title.to_string())
 }
@@ -3423,6 +3424,7 @@ pub(crate) mod tests {
             "x".repeat(TITLE_CHARS + 1),
             "Review: Fix the login".to_string(),
             "  REVIEW:fix".to_string(),
+            "Review #135: Fix the login".to_string(),
         ];
         for title in bad {
             let params = StartSessionParams { title: Some(title.clone()), ..start_params(None) };

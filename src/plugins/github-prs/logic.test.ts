@@ -223,6 +223,8 @@ describe("agent review sessions", () => {
       session("archived", { externalRef: "acme/web#135", archived: true, running: false }),
       session("other-repo", { externalRef: "acme/api#135" }),
       session("other-pull", { externalRef: "acme/web#136" }),
+      session("orchestrator", { externalRef: "acme/web#135", orchestratorId: "orch" }),
+      session("outside-project", { externalRef: "acme/web#135", project: "k-api" }),
       session("plain"),
     ];
     expect(ids(reviewSessionsFor(target, sessions))).toEqual(["new", "old"]);
