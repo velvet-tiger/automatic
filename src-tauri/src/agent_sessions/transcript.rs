@@ -440,7 +440,7 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
         // A message the agent took has carried any pending handover. Sending
         // a message is also how the user picks a held session up again.
         SessionEvent::UserPrompt { text, .. } => Some(SessionRecord {
-            title: record.title.clone().or_else(|| Some(title_from(text))),
+            title: record.title.clone().filter(|t| !t.trim().is_empty()).or_else(|| title_from(text)),
             updated_at: now.to_string(),
             handover_pending: false,
             on_hold: false,
@@ -504,13 +504,15 @@ pub fn chosen_title(raw: &str) -> Result<String, String> {
     Ok(title.to_string())
 }
 
-/// A one-line title from a message.
-fn title_from(text: &str) -> String {
-    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
-    match line.char_indices().nth(TITLE_CHARS) {
+/// A one-line title from a message, or `None` when the message has no text,
+/// such as an image sent on its own. The session then shows as "New
+/// session" until a message with text names it.
+fn title_from(text: &str) -> Option<String> {
+    let line = text.lines().find(|l| !l.trim().is_empty())?.trim();
+    Some(match line.char_indices().nth(TITLE_CHARS) {
         Some((cut, _)) => format!("{}…", &line[..cut]),
         None => line.to_string(),
-    }
+    })
 }
 
 /// Numbers and saves one session's events as they happen.
@@ -1110,9 +1112,29 @@ mod tests {
 
     #[test]
     fn long_first_messages_make_short_titles() {
-        assert_eq!(title_from("\n  hello  \nworld"), "hello");
-        let long = title_from(&"a".repeat(200));
+        assert_eq!(title_from("\n  hello  \nworld").as_deref(), Some("hello"));
+        let long = title_from(&"a".repeat(200)).unwrap();
         assert_eq!(long.chars().count(), TITLE_CHARS + 1);
         assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn a_message_with_no_text_leaves_the_title_for_a_later_message() {
+        let image = SessionEvent::UserPrompt {
+            text: " \n ".into(),
+            attachments: vec![super::super::events::AttachedFile { name: "shot.png".into(), path: "/tmp/shot.png".into() }],
+            origin: None,
+        };
+        let after_image = updated_record(&record(), &image, "now").unwrap();
+        assert_eq!(after_image.title, None);
+        let text = SessionEvent::UserPrompt { text: "Fix the build".into(), attachments: vec![], origin: None };
+        assert_eq!(updated_record(&after_image, &text, "now").unwrap().title.as_deref(), Some("Fix the build"));
+    }
+
+    #[test]
+    fn a_blank_saved_title_is_replaced_by_the_next_message() {
+        let blank = SessionRecord { title: Some(String::new()), ..record() };
+        let text = SessionEvent::UserPrompt { text: "Fix the build".into(), attachments: vec![], origin: None };
+        assert_eq!(updated_record(&blank, &text, "now").unwrap().title.as_deref(), Some("Fix the build"));
     }
 }
