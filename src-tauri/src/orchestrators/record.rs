@@ -360,6 +360,10 @@ pub struct Orchestrator {
     pub preset: Preset,
     /// The agent CLI each run uses.
     pub agent: AgentKind,
+    /// The plan of `agent` each run uses, by id, and the workers of the
+    /// same agent. `None`: the Default plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -402,6 +406,9 @@ pub struct OrchestratorDraft {
     pub playbook: String,
     pub preset: Preset,
     pub agent: AgentKind,
+    /// The plan of `agent`, by id. `None`: the Default plan.
+    #[serde(default)]
+    pub plan: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -425,6 +432,7 @@ impl Orchestrator {
             playbook: String::new(),
             preset: draft.preset,
             agent: draft.agent,
+            plan: None,
             model: None,
             effort: None,
             policy: draft.policy.clone(),
@@ -461,6 +469,9 @@ impl Orchestrator {
             }
         }
         let check_commands = checked_commands(draft.check_commands.clone())?;
+        if draft.plan.as_deref().is_some_and(|id| !crate::core::is_plan_id(id)) {
+            return Err("The orchestrator's plan is not a plan id".into());
+        }
         Ok(Self {
             mcp_servers,
             check_commands,
@@ -470,6 +481,7 @@ impl Orchestrator {
             scope,
             preset: draft.preset,
             agent: draft.agent,
+            plan: draft.plan,
             model: draft.model,
             effort: draft.effort,
             policy,
@@ -857,6 +869,7 @@ mod tests {
             playbook: TRIAGE_PLAYBOOK.into(),
             preset: Preset::Triage,
             agent: AgentKind::Claude,
+            plan: None,
             model: Some("opus".into()),
             effort: None,
             policy: Policy::for_preset(Preset::Triage, PermissionMode::Ask),
@@ -965,6 +978,22 @@ mod tests {
         old["paused"] = true.into();
         let loaded: Orchestrator = serde_json::from_value(old).unwrap();
         assert_eq!(loaded.state_text(), "paused by the user");
+    }
+
+    #[test]
+    fn an_edit_keeps_a_plan_id_and_refuses_anything_else() {
+        let o = Orchestrator::create(ID, draft(), "t0").unwrap();
+        assert_eq!(o.plan, None);
+        let work = o.edited(OrchestratorDraft { plan: Some("0123456789abcdef0123456789abcdef".into()), ..draft() }).unwrap();
+        assert_eq!(work.plan.as_deref(), Some("0123456789abcdef0123456789abcdef"));
+        assert!(o.edited(OrchestratorDraft { plan: Some("../elsewhere".into()), ..draft() }).is_err());
+        assert_eq!(work.edited(draft()).unwrap().plan, None, "an edit to the Default plan clears it");
+
+        // Workers of its own agent run on its plan; another agent's on that agent's Default.
+        let other = if work.agent == AgentKind::Claude { AgentKind::Codex } else { AgentKind::Claude };
+        assert_eq!(crate::orchestrators::tools::worker_plan(&work, work.agent).as_deref(), Some("0123456789abcdef0123456789abcdef"));
+        assert_eq!(crate::orchestrators::tools::worker_plan(&work, other), None);
+        assert_eq!(crate::orchestrators::tools::worker_plan(&o, o.agent), None);
     }
 
     #[test]

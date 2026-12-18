@@ -180,18 +180,18 @@ export default function AgentSessions({
           saveEffort(openSession.project, agent, choice.model, choice.effort);
         })
       }
-      onSwitchAgent={(agent) =>
+      onSwitchAgent={(agent, plan) =>
         act(async () => {
           // The new agent starts on the model last chosen for it in this
           // project, as a new chat does, with that model's own effort,
           // else on the new session defaults.
-          const choice = await listModels(agent)
+          const choice = await listModels(agent, plan)
             .then((models) => startingChoice(openSession.project, agent, models, startLayers))
             .catch((e: unknown) => {
               console.warn(`[agent-sessions] could not list the ${agent} models`, e);
               return DEFAULT_CHOICE;
             });
-          await switchAgent(openSession.id, agent, choice);
+          await switchAgent(openSession.id, agent, choice, plan);
           await refreshSessions();
         })
       }

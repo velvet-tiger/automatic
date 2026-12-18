@@ -1476,6 +1476,7 @@ impl Toolbox {
             Some(id) => AgentKind::parse(id).map_err(other)?,
             None => orchestrator.agent,
         };
+        let plan = worker_plan(orchestrator, agent);
         let choice = ModelChoice { model: params.model.clone(), effort: params.effort.clone() };
         choice.check(agent).map_err(other)?;
         if let Some(reference) = external_ref.as_ref().filter(|_| dedupe) {
@@ -1522,7 +1523,7 @@ impl Toolbox {
         let load = live_load(&orchestrator.id, workers, joins);
         let refuse = StartRefused::Policy;
         policy::check_start(&orchestrator.policy, &project, load).map_err(refuse)?;
-        policy::check_plan_share(&orchestrator.policy, self.control.plan_use(agent)).map_err(refuse)?;
+        policy::check_plan_share(&orchestrator.policy, self.control.plan_use(agent, plan.as_deref())).map_err(refuse)?;
         let in_main = match &review {
             Some(review) => review.in_main_checkout,
             None => params.worktree == Some(false),
@@ -1561,6 +1562,7 @@ impl Toolbox {
             project: project.clone(),
             prompt,
             agent,
+            plan,
             choice,
             mode,
             worktree: !in_main,
@@ -3002,6 +3004,14 @@ impl ServerHandler for OrchestratorMcp {
     }
 }
 
+
+/// The plan a worker of `agent` started by `orchestrator` runs on. A
+/// worker of the orchestrator's own agent runs on the orchestrator's plan;
+/// a worker of another agent runs on that agent's Default plan (`None`).
+pub(crate) fn worker_plan(orchestrator: &super::record::Orchestrator, agent: AgentKind) -> Option<String> {
+    orchestrator.plan.clone().filter(|_| agent == orchestrator.agent)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -3249,7 +3259,7 @@ pub(crate) mod tests {
                 Ok(None)
             })
         }
-        fn plan_use(&self, _agent: AgentKind) -> policy::PlanUse {
+        fn plan_use(&self, _agent: AgentKind, _plan: Option<&str>) -> policy::PlanUse {
             self.plan_use.lock().unwrap().unwrap_or(policy::PlanUse::NoWeeklyLimit)
         }
         fn release_worker(&self, session_id: String, by: String, reason: Option<HoldReason>) -> Pending<'_, ()> {
@@ -3322,6 +3332,7 @@ pub(crate) mod tests {
             playbook: TRIAGE_PLAYBOOK.into(),
             preset,
             agent: AgentKind::Claude,
+            plan: None,
             model: None,
             effort: None,
             policy: Policy::for_preset(preset, crate::agent_sessions::mode::PermissionMode::Ask),
@@ -3673,6 +3684,7 @@ pub(crate) mod tests {
             playbook: TRIAGE_PLAYBOOK.into(),
             preset: Preset::Reviewer,
             agent: AgentKind::Claude,
+            plan: None,
             model: None,
             effort: None,
             policy: Policy::for_preset(Preset::Reviewer, crate::agent_sessions::mode::PermissionMode::Ask),

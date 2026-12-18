@@ -19,7 +19,9 @@ use super::helpers::{build_global_selected_servers, load_mcp_server_configs};
 use crate::agent::{self, GlobalMcpWriteReport};
 use crate::core::global_mcp::{
     global_mcp_state_key, load_global_mcp_state, save_global_mcp_state, AgentGlobalMcp,
+    PlanGlobalMcp,
 };
+use super::plan_homes;
 
 // ── Public shapes ────────────────────────────────────────────────────────────
 
@@ -43,6 +45,30 @@ pub struct GlobalMcpApplyReport {
     pub rejected: Vec<RejectedServer>,
     /// Reload semantics the UI should surface (verbatim from the target).
     pub reload_note: Option<&'static str>,
+    /// What the apply did in each extra plan's folder. Empty for agents
+    /// without plans.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub plans: Vec<PlanApplyResult>,
+}
+
+/// What an apply did in one extra plan's folder.
+#[derive(Debug, Clone, Serialize)]
+pub struct PlanApplyResult {
+    pub plan: String,
+    pub label: String,
+    /// Names left alone because the plan's file has its own entry.
+    pub skipped: Vec<String>,
+    /// Why the plan's folder could not be brought up to date.
+    pub error: Option<String>,
+}
+
+/// One extra plan whose folder is out of sync, for the status.
+#[derive(Debug, Clone, Serialize)]
+pub struct PlanDrift {
+    pub plan: String,
+    pub label: String,
+    /// What differs, one sentence each.
+    pub problems: Vec<String>,
 }
 
 /// Classification the frontend uses to confirm changes before writing.
@@ -84,6 +110,9 @@ pub struct GlobalMcpStatus {
     /// Names in the current selection that would be skipped by a re-apply
     /// (foreign collision).
     pub skipped: Vec<String>,
+    /// Extra plans of the agent whose folders are out of sync. Any entry
+    /// makes `in_sync` false.
+    pub plans: Vec<PlanDrift>,
 }
 
 // ── Public orchestration ─────────────────────────────────────────────────────
@@ -112,11 +141,156 @@ pub fn apply_global_mcp(
     let previously_managed = entry.managed.clone();
     // Drop the borrow before the apply pass takes another mut borrow.
     let _ = entry;
-    let result = run_apply(agent_id, &selection, &previously_managed)?;
+    let (mut result, desired) = run_apply(agent_id, &selection, &previously_managed)?;
     let entry = state.agents.entry(key).or_default();
     apply_result_to_state(entry, &result, &selection);
+    result.plans = apply_to_plans(agent_instance, agent_id, &desired, &selection, entry, None);
     save_global_mcp_state(&state)?;
     Ok(result)
+}
+
+/// Bring the extra plan `plan_id` of `agent_id` up to date with the
+/// agent's saved selection, as an apply would. For a plan that was just
+/// added. Does nothing for an agent with no saved selection.
+pub fn apply_global_mcp_to_plan(agent_id: &str, plan_id: &str) -> Result<(), String> {
+    let _writes = crate::core::hold_library_writes();
+    let agent_instance = agent::from_id(agent_id).ok_or_else(|| format!("Unknown agent id: {}", agent_id))?;
+    let key = global_mcp_state_key(agent_id);
+    let mut state = load_global_mcp_state()?;
+    let Some(entry) = state.agents.get_mut(&key) else { return Ok(()) };
+    let selection = entry.selected.clone();
+    let mcp_config = load_mcp_server_configs(&selection)?;
+    let (desired, _) = build_prepared_desired(agent_instance, &selection, &mcp_config)?;
+    let results = apply_to_plans(agent_instance, agent_id, &desired, &selection, entry, Some(plan_id));
+    save_global_mcp_state(&state)?;
+    match results.into_iter().find_map(|r| r.error.map(|e| format!("{}: {}", r.label, e))) {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// Write `desired` into each extra plan's file of `agent_id` (only
+/// `only` when given), with the same merge and ownership rules as the
+/// default file, and keep each plan's ownership in `entry.plans`. Codex
+/// plans also get the default rules and hooks mirrored. A plan whose folder
+/// is missing is skipped and logged. Failures are reported per plan.
+fn apply_to_plans(
+    agent: &dyn agent::Agent,
+    agent_id: &str,
+    desired: &Map<String, Value>,
+    selection: &[String],
+    entry: &mut AgentGlobalMcp,
+    only: Option<&str>,
+) -> Vec<PlanApplyResult> {
+    let Some(kind) = plan_homes::plan_kind(agent_id) else { return Vec::new() };
+    let homes = plan_homes::plan_homes(kind);
+    // A removed plan's ownership record goes with it.
+    if only.is_none() {
+        let settings_plans = crate::core::read_settings()
+            .map(|s| crate::agent_sessions::setup::cli_settings(&s, kind).plans.iter().map(|p| p.id.clone()).collect::<Vec<_>>());
+        if let Ok(ids) = settings_plans {
+            entry.plans.retain(|id, _| ids.contains(id));
+        }
+    }
+    let wanted: std::collections::HashSet<&String> = selection.iter().collect();
+    let mut results = Vec::new();
+    for (plan, home) in homes.iter().filter(|(p, _)| only.is_none_or(|id| p.id == id)) {
+        let mut result = PlanApplyResult { plan: plan.id.clone(), label: plan.label.clone(), skipped: Vec::new(), error: None };
+        let Some(path) = agent.plan_global_mcp_path(home) else { continue };
+        let shown = path.display().to_string();
+        let record = entry.plans.get(&plan.id).cloned().unwrap_or_default();
+        let before = record.managed_in(&shown);
+        // Checked again just before the write: the folder must still be the
+        // one Automatic made, not a link something swapped in since.
+        let written = match crate::agent_sessions::setup::check_plan_folder(kind, plan) {
+            Err(e) => Err(e),
+            Ok(()) => match super::helpers::project_write_refusal(home, &path) {
+                Some(reason) => Err(format!("Refused to write {}: {}", shown, reason)),
+                None => agent.write_global_mcp_config_at(&path, desired, &before),
+            },
+        };
+        match written {
+            Ok(report) => {
+                let mut managed = report.written.clone();
+                managed.extend(before.into_iter().filter(|n| wanted.contains(n) && !report.written.contains(n)));
+                result.skipped = report.skipped.clone();
+                entry.plans.insert(plan.id.clone(), PlanGlobalMcp { managed, skipped: report.skipped, target_path: Some(shown) });
+            }
+            Err(e) => result.error = Some(e),
+        }
+        if kind == crate::agent_sessions::AgentKind::Codex {
+            if let Err(e) = plan_homes::mirror_codex_plan(plan) {
+                result.error = Some(match result.error.take() {
+                    Some(first) => format!("{} {}", first, e),
+                    None => e,
+                });
+            }
+        }
+        if let Some(e) = &result.error {
+            eprintln!("global_mcp: plan {} of {}: {}", plan.label, agent_id, e);
+        }
+        results.push(result);
+    }
+    results
+}
+
+/// What each extra plan's folder of `agent_id` lacks or holds beyond the
+/// saved selection, by plan. Reads only. A plan whose folder is missing is
+/// left out, as sync skips it.
+fn plan_drift(agent: &dyn agent::Agent, agent_id: &str, desired: &Map<String, Value>, record: Option<&AgentGlobalMcp>) -> Vec<PlanDrift> {
+    let Some(kind) = plan_homes::plan_kind(agent_id) else { return Vec::new() };
+    let mut drift = Vec::new();
+    for (plan, home) in plan_homes::plan_homes(kind) {
+        let mut problems = Vec::new();
+        if let Some(path) = agent.plan_global_mcp_path(&home) {
+            let shown = path.display().to_string();
+            let managed = record.and_then(|r| r.plans.get(&plan.id)).map(|p| p.managed_in(&shown)).unwrap_or_default();
+            let on_disk = agent.global_mcp_entry_names_at(&path);
+            let (write, skip, remove) = classify(&on_disk, &managed, desired);
+            if !write.is_empty() {
+                problems.push(format!("MCP servers missing: {}", write.join(", ")));
+            }
+            if !skip.is_empty() {
+                problems.push(format!("MCP servers it has its own entry for: {}", skip.join(", ")));
+            }
+            if !remove.is_empty() {
+                problems.push(format!("MCP servers no longer selected: {}", remove.join(", ")));
+            }
+        }
+        if kind == crate::agent_sessions::AgentKind::Codex {
+            match plan_homes::codex_default_home() {
+                Ok(default) => problems.extend(plan_homes::codex_mirror_drift(&default, &home)),
+                Err(e) => problems.push(e),
+            }
+        }
+        if !problems.is_empty() {
+            drift.push(PlanDrift { plan: plan.id, label: plan.label, problems });
+        }
+    }
+    drift
+}
+
+/// Which of `desired` a re-apply would write (missing) or skip (a foreign
+/// entry has the name), and which managed names it would remove, given the
+/// names `on_disk` and the names `managed`. Pure.
+fn classify(
+    on_disk: &std::collections::HashSet<String>,
+    managed: &[String],
+    desired: &Map<String, Value>,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut would_write = Vec::new();
+    let mut would_skip = Vec::new();
+    for name in desired.keys() {
+        let is_managed = managed.contains(name);
+        let present = on_disk.contains(name);
+        if present && !is_managed {
+            would_skip.push(name.clone());
+        } else if !present {
+            would_write.push(name.clone());
+        }
+    }
+    let would_remove = managed.iter().filter(|n| !desired.contains_key(*n)).cloned().collect();
+    (would_write, would_skip, would_remove)
 }
 
 /// Preview what an apply of `selection` would do without touching disk.
@@ -126,6 +300,20 @@ pub fn preview_global_mcp(
 ) -> Result<GlobalMcpPreview, String> {
     let agent = agent::from_id(agent_id)
         .ok_or_else(|| format!("Unknown agent id: {}", agent_id))?;
+    let mcp_config = load_mcp_server_configs(selection)?;
+    let (desired_map, rejected) = build_prepared_desired(agent, selection, &mcp_config)?;
+    preview_prepared(agent, agent_id, desired_map, rejected)
+}
+
+/// [`preview_global_mcp`] for a selection already rendered as
+/// `desired_map`, with the servers `rejected` on the way. Rendering can
+/// read the secret store, so callers render once.
+fn preview_prepared(
+    agent: &dyn agent::Agent,
+    agent_id: &str,
+    desired_map: Map<String, Value>,
+    rejected: Vec<RejectedServer>,
+) -> Result<GlobalMcpPreview, String> {
     let target = agent
         .global_mcp_target()
         .ok_or_else(|| format!("{} does not support global MCP writes", agent.label()))?;
@@ -151,33 +339,10 @@ pub fn preview_global_mcp(
         .cloned()
         .collect();
 
-    let mcp_config = load_mcp_server_configs(selection)?;
-    let (desired_map, rejected) = build_prepared_desired(agent, selection, &mcp_config)?;
-
-    let previously_managed_set: std::collections::HashSet<&String> =
-        previously_managed.iter().collect();
-    let mut would_write = Vec::new();
-    let mut would_skip = Vec::new();
-    for name in desired_map.keys() {
-        let is_managed = previously_managed_set.contains(name);
-        let on_disk = existing_names.contains(name);
-        if on_disk && !is_managed {
-            // Foreign entry with the same name — left alone.
-            would_skip.push(name.clone());
-        } else if !on_disk {
-            // Truly missing — a re-apply will create it.
-            would_write.push(name.clone());
-        }
-        // else: managed AND on disk — Automatic already wrote it and the
-        // registry render is deterministic per server, so treat as in sync.
-        // Changes to the registry entry itself go through
-        // `reapply_agents_referencing`, not through this classification.
-    }
-    let would_remove: Vec<String> = previously_managed
-        .iter()
-        .filter(|name| !desired_map.contains_key(*name))
-        .cloned()
-        .collect();
+    // Managed and on disk counts as in sync: the registry render is
+    // deterministic per server, and changes to a registry entry go through
+    // `reapply_agents_referencing`, not through this classification.
+    let (would_write, would_skip, would_remove) = classify(&existing_names, &previously_managed, &desired_map);
 
     Ok(GlobalMcpPreview {
         target_path: target.path.display().to_string(),
@@ -230,12 +395,22 @@ pub fn reapply_all_agents() -> Vec<(String, String)> {
     let mut failures = Vec::new();
     for (agent_id, agent_state) in &state.agents {
         match apply_global_mcp(agent_id, agent_state.selected.clone()) {
-            Ok(report) => failures.extend(report.rejected.iter().map(|server| {
-                let error = format!("Server '{}' was not applied: {}", server.name, server.reason);
-                (agent_id.clone(), error)
-            })),
+            Ok(report) => {
+                failures.extend(report.rejected.iter().map(|server| {
+                    let error = format!("Server '{}' was not applied: {}", server.name, server.reason);
+                    (agent_id.clone(), error)
+                }));
+                failures.extend(
+                    report.plans.iter().filter_map(|p| p.error.as_ref().map(|e| (agent_id.clone(), format!("{}: {}", p.label, e)))),
+                );
+            }
             Err(e) => failures.push((agent_id.clone(), e)),
         }
+    }
+    // Codex plans get the Default plan's rules and hooks on every sync,
+    // also when no global MCP server was ever chosen for Codex.
+    if state.record("codex").is_none() {
+        failures.extend(plan_homes::mirror_codex_plans().into_iter().map(|(label, e)| ("codex".to_string(), format!("{}: {}", label, e))));
     }
     failures
 }
@@ -323,6 +498,7 @@ pub fn global_mcp_status(agent_id: &str) -> Result<GlobalMcpStatus, String> {
             in_sync: true,
             missing: vec![],
             skipped: vec![],
+            plans: vec![],
         });
     };
 
@@ -332,11 +508,15 @@ pub fn global_mcp_status(agent_id: &str) -> Result<GlobalMcpStatus, String> {
         .map(|a| a.selected.clone())
         .unwrap_or_default();
 
-    let preview = preview_global_mcp(agent_id, &selection)?;
+    let mcp_config = load_mcp_server_configs(&selection)?;
+    let (desired, rejected) = build_prepared_desired(agent, &selection, &mcp_config)?;
+    let plans = plan_drift(agent, agent_id, &desired, state.record(agent_id));
+    let preview = preview_prepared(agent, agent_id, desired, rejected)?;
     let in_sync = preview.would_write.is_empty()
         && preview.would_remove.is_empty()
         && preview.would_skip.is_empty()
-        && preview.rejected.is_empty();
+        && preview.rejected.is_empty()
+        && plans.is_empty();
 
     Ok(GlobalMcpStatus {
         supported: true,
@@ -347,6 +527,7 @@ pub fn global_mcp_status(agent_id: &str) -> Result<GlobalMcpStatus, String> {
         in_sync,
         missing: preview.would_write,
         skipped: preview.would_skip,
+        plans,
     })
 }
 
@@ -366,7 +547,7 @@ fn run_apply(
     agent_id: &str,
     selection: &[String],
     previously_managed: &[String],
-) -> Result<GlobalMcpApplyReport, String> {
+) -> Result<(GlobalMcpApplyReport, Map<String, Value>), String> {
     let agent = agent::from_id(agent_id)
         .ok_or_else(|| format!("Unknown agent id: {}", agent_id))?;
     let target = agent
@@ -377,11 +558,8 @@ fn run_apply(
     let (desired, rejected) = build_prepared_desired(agent, selection, &mcp_config)?;
 
     let write = agent.write_global_mcp_config(&desired, previously_managed)?;
-    Ok(GlobalMcpApplyReport {
-        write,
-        rejected,
-        reload_note: target.reload_note,
-    })
+    let report = GlobalMcpApplyReport { write, rejected, reload_note: target.reload_note, plans: Vec::new() };
+    Ok((report, desired))
 }
 
 /// Build the prepared desired map plus the list of servers dropped along the
@@ -872,5 +1050,140 @@ mod tests {
             assert!(status.note.is_some());
         });
     }
-}
 
+    // ── Extra plans ──────────────────────────────────────────────────────────
+
+    #[cfg(unix)]
+    #[test]
+    fn an_apply_writes_every_plan_and_drift_names_the_plan() {
+        let _home = crate::core::temp_test_home();
+        use crate::agent_sessions::{setup, AgentKind};
+        for (agent_id, kind, file) in [("claude", AgentKind::Claude, ".claude.json"), ("codex", AgentKind::Codex, "config.toml")] {
+            seed_registry("alpha");
+            let work = setup::add_plan(kind, "Work").unwrap();
+            let team = setup::add_plan(kind, "Team").unwrap();
+            let gone = setup::add_plan(kind, "Gone").unwrap();
+            std::fs::remove_dir_all(&gone.home).unwrap();
+            // The user's own entry in one plan's file, with a selected name.
+            let team_file = std::path::Path::new(&team.home).join(file);
+            let own = match kind {
+                AgentKind::Claude => r#"{"mcpServers":{"alpha":{"command":"mine"}}}"#.to_string(),
+                AgentKind::Codex => "[mcp_servers.alpha]\ncommand = \"mine\"\n".to_string(),
+            };
+            std::fs::write(&team_file, &own).unwrap();
+
+            let report = apply_global_mcp(agent_id, vec!["alpha".to_string()]).expect("apply");
+            let work_file = std::path::Path::new(&work.home).join(file);
+            assert!(std::fs::read_to_string(&work_file).unwrap().contains("alpha"), "{}", agent_id);
+            assert!(std::fs::read_to_string(&team_file).unwrap().contains("mine"), "the user's entry stays");
+            let team_result = report.plans.iter().find(|p| p.plan == team.id).unwrap();
+            assert_eq!(team_result.skipped, vec!["alpha"]);
+            assert!(!std::path::Path::new(&gone.home).exists(), "a missing plan folder is not made again");
+            assert!(report.plans.iter().all(|p| p.plan != gone.id));
+
+            // The Team plan's own entry keeps the agent out of sync, named.
+            let status = global_mcp_status(agent_id).unwrap();
+            assert!(!status.in_sync);
+            assert_eq!(status.plans.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(), vec!["Team"], "{:?}", status.plans);
+
+            // Re-running changes nothing in the Work plan's file.
+            let before = std::fs::read(&work_file).unwrap();
+            apply_global_mcp(agent_id, vec!["alpha".to_string()]).expect("apply");
+            assert_eq!(std::fs::read(&work_file).unwrap(), before);
+
+            // Deselecting removes Automatic's entry from every plan, not the user's.
+            apply_global_mcp(agent_id, vec![]).expect("deselect");
+            assert!(!std::fs::read_to_string(&work_file).unwrap().contains("alpha"));
+            assert!(std::fs::read_to_string(&team_file).unwrap().contains("mine"));
+            for plan in [work, team, gone] {
+                setup::remove_plan(kind, &plan.id, true, |_| false).unwrap();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_plan_gets_the_saved_selection() {
+        let _home = crate::core::temp_test_home();
+        use crate::agent_sessions::{setup, AgentKind};
+        seed_registry("alpha");
+        apply_global_mcp("claude", vec!["alpha".to_string()]).expect("apply");
+        let work = setup::add_plan(AgentKind::Claude, "Work").unwrap();
+        let written = std::fs::read_to_string(std::path::Path::new(&work.home).join(".claude.json")).unwrap();
+        assert!(written.contains("alpha"), "{}", written);
+        assert!(global_mcp_status("claude").unwrap().plans.is_empty());
+
+        // A hand edit that drops the entry shows as drift naming the plan.
+        std::fs::write(std::path::Path::new(&work.home).join(".claude.json"), "{}").unwrap();
+        let status = global_mcp_status("claude").unwrap();
+        assert!(!status.in_sync);
+        assert_eq!(status.plans[0].label, "Work");
+        assert!(status.plans[0].problems[0].contains("alpha"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_managed_remote_stub_in_a_plan_is_in_sync() {
+        let _home = crate::core::temp_test_home();
+        let raw = serde_json::json!({ "type": "http", "url": "https://mcp.example.com/plan" }).to_string();
+        crate::core::save_mcp_server_config("oauth-plan-fixture", &raw).unwrap();
+        crate::proxy::store_oauth_token("oauth-plan-fixture", "https://mcp.example.com/plan", "test-token").unwrap();
+        let work = crate::agent_sessions::setup::add_plan(crate::agent_sessions::AgentKind::Claude, "Work").unwrap();
+        apply_global_mcp("claude", vec!["oauth-plan-fixture".to_string()]).expect("apply");
+        let written = std::fs::read_to_string(std::path::Path::new(&work.home).join(".claude.json")).unwrap();
+        assert!(written.contains("mcp-proxy") && written.contains("oauth-plan-fixture"), "{}", written);
+        let status = global_mcp_status("claude").unwrap();
+        assert!(status.plans.is_empty(), "{:?}", status.plans);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_global_sync_mirrors_codex_plans_without_an_mcp_record_and_reports_plan_failures() {
+        let _home = crate::core::temp_test_home();
+        use crate::agent_sessions::{setup, AgentKind};
+        let codex = setup::add_plan(AgentKind::Codex, "Work").unwrap();
+        let default = plan_homes::codex_default_home().unwrap();
+        std::fs::create_dir_all(default.join("rules")).unwrap();
+        std::fs::write(default.join("rules/team.rules"), "team\n").unwrap();
+        assert!(load_global_mcp_state().unwrap().record("codex").is_none());
+
+        // A Claude plan whose MCP file leads out of its folder.
+        seed_registry("alpha");
+        let claude = setup::add_plan(AgentKind::Claude, "Team").unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path().join("x.json"), std::path::Path::new(&claude.home).join(".claude.json")).unwrap();
+        apply_global_mcp("claude", vec!["alpha".to_string()]).expect("the default file still applies");
+
+        let failures = reapply_all_agents();
+        assert_eq!(
+            std::fs::read_to_string(std::path::Path::new(&codex.home).join("rules/automatic-team.rules")).unwrap(),
+            "team\n"
+        );
+        assert!(
+            failures.iter().any(|(agent, e)| agent == "claude" && e.starts_with("Team: ") && e.contains("Refused")),
+            "{:?}",
+            failures
+        );
+        assert!(!outside.path().join("x.json").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_status_names_a_codex_plan_whose_rules_differ() {
+        let _home = crate::core::temp_test_home();
+        use crate::agent_sessions::{setup, AgentKind};
+        let default = plan_homes::codex_default_home().unwrap();
+        std::fs::create_dir_all(default.join("rules")).unwrap();
+        std::fs::write(default.join("rules/team.rules"), "team\n").unwrap();
+        seed_registry("alpha");
+        let work = setup::add_plan(AgentKind::Codex, "Work").unwrap();
+        apply_global_mcp("codex", vec!["alpha".to_string()]).expect("apply");
+        assert!(global_mcp_status("codex").unwrap().in_sync);
+
+        std::fs::write(std::path::Path::new(&work.home).join("rules/automatic-team.rules"), "edited\n").unwrap();
+        let status = global_mcp_status("codex").unwrap();
+        assert!(!status.in_sync);
+        assert_eq!(status.plans[0].label, "Work");
+        assert!(status.plans[0].problems.iter().any(|p| p.contains("rules/automatic-team.rules")), "{:?}", status.plans);
+    }
+}

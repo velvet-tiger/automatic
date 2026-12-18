@@ -207,12 +207,29 @@ pub struct AgentCli {
     /// orchestrators keep running it either way. On by default.
     #[serde(default = "default_agent_cli_enabled")]
     pub enabled: bool,
+    /// The extra plans (accounts) this CLI is signed in to, each in its own
+    /// folder. The Default plan, the CLI's own folder, is never stored
+    /// here. Only `agent_sessions::setup` changes the list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plans: Vec<AgentPlan>,
 }
 
 impl Default for AgentCli {
     fn default() -> Self {
-        Self { path: None, enabled: true }
+        Self { path: None, enabled: true, plans: Vec::new() }
     }
+}
+
+/// One extra plan of an agent CLI: a folder Automatic made, which the CLI
+/// keeps its sign-in and sessions in (`CLAUDE_CONFIG_DIR` or `CODEX_HOME`).
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct AgentPlan {
+    /// A simple UUID v4, also the folder's name.
+    pub id: String,
+    /// The user's name for it, such as "Work". Unique per agent.
+    pub label: String,
+    /// The folder's absolute path, under `<automatic dir>/agent-homes`.
+    pub home: String,
 }
 
 fn default_agent_cli_enabled() -> bool {
@@ -258,6 +275,10 @@ pub enum AgentFolderLinks {
 pub struct SessionDefaults {
     /// The agent a new chat starts with.
     pub agent: SessionAgent,
+    /// The plan of `agent` a new chat starts with, by id. `None` is the
+    /// Default plan. A plan that was removed since starts on the Default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
     /// The model and effort for Claude Code.
     pub claude: SessionChoice,
     /// The model and effort for Codex.
@@ -326,6 +347,7 @@ impl SessionDefaults {
         };
         Self {
             agent: map.get("agent").map_or_else(SessionAgent::default, SessionAgent::from_value),
+            plan: session_plan(map.get("plan")),
             claude: map
                 .get("claude")
                 .map_or_else(SessionChoice::default, |v| SessionChoice::from_value(v, "claude")),
@@ -391,6 +413,28 @@ impl DefaultPermissionMode {
             }
         }
     }
+}
+
+/// A plan id, if `value` is one: a simple UUID, 32 lowercase hex digits.
+/// Anything else reads as the Default plan.
+fn session_plan(value: Option<&serde_json::Value>) -> Option<String> {
+    let value = value?;
+    if value.is_null() {
+        return None;
+    }
+    match value.as_str() {
+        Some(id) if is_plan_id(id) => Some(id.to_string()),
+        _ => {
+            warn_session_default("plan", "is not a plan id, so the Default plan is used");
+            None
+        }
+    }
+}
+
+/// Whether `id` has the shape of an [`AgentPlan`] id: a simple UUID, 32
+/// lowercase hex digits. Such an id is safe as a folder name.
+pub fn is_plan_id(id: &str) -> bool {
+    id.len() == 32 && id.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
 }
 
 /// A model or effort name, if `value` is one a session would accept: not
@@ -1407,6 +1451,7 @@ mod tests {
         let dir = tmp();
         let defaults = SessionDefaults {
             agent: SessionAgent::Codex,
+            plan: None,
             claude: SessionChoice {
                 model: Some("opus".to_string()),
                 effort: Some("xhigh".to_string()),
@@ -1500,23 +1545,23 @@ mod tests {
         fs::write(settings_path(dir.path()), raw).expect("write legacy");
         let loaded = read_at(dir.path()).expect("read").agent_clis;
         assert_eq!(loaded, AgentClis::default());
-        assert_eq!(loaded.claude, AgentCli { path: None, enabled: true });
-        assert_eq!(loaded.codex, AgentCli { path: None, enabled: true });
+        assert_eq!(loaded.claude, AgentCli { path: None, enabled: true, plans: Vec::new() });
+        assert_eq!(loaded.codex, AgentCli { path: None, enabled: true, plans: Vec::new() });
 
         // A partial entry keeps the defaults for what it leaves out.
         let raw = r#"{"sync_mode":"symlink","agent_clis":{"codex":{"enabled":false}}}"#;
         fs::write(settings_path(dir.path()), raw).expect("write partial");
         let loaded = read_at(dir.path()).expect("read").agent_clis;
         assert_eq!(loaded.claude, AgentCli::default());
-        assert_eq!(loaded.codex, AgentCli { path: None, enabled: false });
+        assert_eq!(loaded.codex, AgentCli { path: None, enabled: false, plans: Vec::new() });
     }
 
     #[test]
     fn agent_clis_round_trip() {
         let dir = tmp();
         let clis = AgentClis {
-            claude: AgentCli { path: Some("/opt/tools/claude".into()), enabled: true },
-            codex: AgentCli { path: None, enabled: false },
+            claude: AgentCli { path: Some("/opt/tools/claude".into()), enabled: true, plans: Vec::new() },
+            codex: AgentCli { path: None, enabled: false, plans: Vec::new() },
         };
         let s = Settings { agent_clis: clis.clone(), ..Settings::default() };
         write_at(dir.path(), &s).expect("write");
@@ -1530,7 +1575,7 @@ mod tests {
     fn write_settings_keeps_the_stored_agent_clis() {
         let _home = crate::core::temp_test_home();
         let clis = AgentClis {
-            claude: AgentCli { path: Some("/opt/tools/claude".into()), enabled: false },
+            claude: AgentCli { path: Some("/opt/tools/claude".into()), enabled: false, plans: Vec::new() },
             codex: AgentCli::default(),
         };
         update_settings(SettingsRead::Strict, |s| Settings { agent_clis: clis.clone(), ..s }).expect("update");
@@ -1539,6 +1584,53 @@ mod tests {
         let stored = read_settings().expect("read");
         assert_eq!(stored.sync_mode, "copy");
         assert_eq!(stored.agent_clis, clis);
+    }
+
+    #[test]
+    fn agent_plans_round_trip_and_are_left_out_when_empty() {
+        let dir = tmp();
+        let plan = AgentPlan {
+            id: "0123456789abcdef0123456789abcdef".into(),
+            label: "Work".into(),
+            home: "/Users/me/.automatic/agent-homes/claude/0123456789abcdef0123456789abcdef".into(),
+        };
+        let clis = AgentClis {
+            claude: AgentCli { plans: vec![plan.clone()], ..AgentCli::default() },
+            codex: AgentCli::default(),
+        };
+        write_at(dir.path(), &Settings { agent_clis: clis.clone(), ..Settings::default() }).expect("write");
+        assert_eq!(read_at(dir.path()).expect("read").agent_clis, clis);
+        let raw: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(settings_path(dir.path())).expect("read raw")).expect("json");
+        assert_eq!(raw["agent_clis"]["claude"]["plans"][0]["label"], "Work");
+        assert!(raw["agent_clis"]["codex"].get("plans").is_none(), "no plans, no field");
+    }
+
+    #[test]
+    fn write_settings_keeps_the_stored_plans() {
+        let _home = crate::core::temp_test_home();
+        let plan = AgentPlan { id: "0123456789abcdef0123456789abcdef".into(), label: "Work".into(), home: "/x".into() };
+        update_settings(SettingsRead::Strict, |mut s| {
+            s.agent_clis.codex.plans = vec![plan.clone()];
+            s
+        })
+        .expect("update");
+        write_settings(&Settings { sync_mode: "copy".into(), ..Settings::default() }).expect("write");
+        assert_eq!(read_settings().expect("read").agent_clis.codex.plans, vec![plan]);
+    }
+
+    #[test]
+    fn the_default_plan_reads_back_and_a_bad_one_is_dropped() {
+        let parsed: Settings = serde_json::from_str(
+            r#"{"sync_mode":"copy","agent_session_defaults":{"agent":"codex","plan":"0123456789abcdef0123456789abcdef"}}"#,
+        )
+        .expect("parse");
+        assert_eq!(parsed.agent_session_defaults.plan.as_deref(), Some("0123456789abcdef0123456789abcdef"));
+        for bad in [r#""../x""#, "7", r#""ABC""#] {
+            let text = format!(r#"{{"sync_mode":"copy","agent_session_defaults":{{"plan":{}}}}}"#, bad);
+            let parsed: Settings = serde_json::from_str(&text).expect("parse");
+            assert_eq!(parsed.agent_session_defaults.plan, None, "{}", bad);
+        }
     }
 
     #[test]

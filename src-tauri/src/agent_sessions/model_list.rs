@@ -14,7 +14,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use super::choice::{codex_models, ModelChoice, ModelOption};
 use super::codex::codex_args;
-use super::launch::{self, LaunchSpec, REMOVED_ENV};
+use super::launch::{self, EnvValue, LaunchSpec, REMOVED_ENV};
 use super::mode::PermissionMode;
 
 /// How long the whole exchange may take.
@@ -22,20 +22,28 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(15);
 const INITIALIZE_ID: u64 = 1;
 const CALL_ID: u64 = 2;
 
-/// The models Codex at `program` offers. Errors when Codex does not
-/// answer in time or answers `model/list` with an error.
-pub async fn read_codex_models(program: PathBuf) -> Result<Vec<ModelOption>, String> {
-    let result = app_server_call(program, "model/list", LIST_TIMEOUT, "list its models").await?;
+/// The models Codex at `program` offers, with `env` set (a plan's
+/// `CODEX_HOME`, from `setup::plan_env`), since the list depends on the
+/// account. Errors when Codex does not answer in time or answers
+/// `model/list` with an error.
+pub async fn read_codex_models(program: PathBuf, env: Vec<(String, String)>) -> Result<Vec<ModelOption>, String> {
+    let result = app_server_call(program, env, "model/list", LIST_TIMEOUT, "list its models").await?;
     Ok(codex_models(&result))
 }
 
 /// Start `codex app-server` from `program` in the system temporary folder,
-/// without the variables sessions remove, send `initialize` and then
+/// without the variables sessions remove and with `env` set, send `initialize` and then
 /// `method` with no parameters, and return the reply's `result`. The
 /// process and everything it started end afterwards. Errors when Codex
 /// does not answer within `limit` or answers with an error. `what` says
 /// what the call does, as in "list its models", for the error messages.
-pub(crate) async fn app_server_call(program: PathBuf, method: &str, limit: Duration, what: &str) -> Result<Value, String> {
+pub(crate) async fn app_server_call(
+    program: PathBuf,
+    env: Vec<(String, String)>,
+    method: &str,
+    limit: Duration,
+    what: &str,
+) -> Result<Value, String> {
     let spec = LaunchSpec {
         program,
         args: codex_args(),
@@ -45,7 +53,9 @@ pub(crate) async fn app_server_call(program: PathBuf, method: &str, limit: Durat
         choice: ModelChoice::default(),
         // Unused: the call starts no thread.
         mode: PermissionMode::Ask,
-        extra_env: Vec::new(),
+        extra_env: env.into_iter().map(|(name, value)| (name, EnvValue(value))).collect(),
+        // The caller checked the plan's folder and passes it in `env`.
+        plan: None,
         // Unused: no thread starts, so the agent never reads them.
         instructions: String::new(),
     };

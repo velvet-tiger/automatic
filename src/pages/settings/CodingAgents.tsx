@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { homeDir } from "@tauri-apps/api/path";
-import { RefreshCw } from "lucide-react";
+import { ask } from "@tauri-apps/plugin-dialog";
+import { Plus, RefreshCw } from "lucide-react";
 import { AgentIcon } from "../../components/AgentIcon";
 import { useTerminal, type TerminalTab } from "../../components/terminal/TerminalContext";
 import {
+  addAgentPlan,
   agentAccount,
   announceAgentClis,
   listAgents,
+  MAX_PLAN_LABEL,
+  planChoiceLabel,
+  removeAgentPlan,
+  renameAgentPlan,
   setAgentCliEnabled,
   setAgentCliLocation,
   type AgentAccount,
@@ -14,6 +20,11 @@ import {
   type AgentId,
   type AgentSetup,
 } from "../../lib/agentSessions";
+
+/** The key of an agent on one plan: `claude:` for the Default plan, `claude:<id>` for another. */
+function entryKey(setup: { agent: AgentId; plan: string | null }): string {
+  return `${setup.agent}:${setup.plan ?? ""}`;
+}
 
 /** A Codex account read, by state. Claude Code's comes with its setup. */
 type AccountRead =
@@ -62,10 +73,13 @@ export default function SettingsCodingAgents() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const [checkedAt, setCheckedAt] = useState<number | null>(null);
-  const [selected, setSelected] = useState<AgentId>("claude");
-  const [codexAccount, setCodexAccount] = useState<AccountRead | null>(null);
-  /** Increases with each Codex account read, so only the latest one lands. */
+  /** The agent and plan shown, by {@link entryKey}. */
+  const [selected, setSelected] = useState("claude:");
+  /** Codex account reads, by {@link entryKey}. Missing: not read since the last check. */
+  const [codexAccounts, setCodexAccounts] = useState<Record<string, AccountRead>>({});
+  /** Increases with each check, so a Codex account read for an older setup is dropped. */
   const accountRequest = useRef(0);
+  const [planError, setPlanError] = useState<string | null>(null);
   const [toggleError, setToggleError] = useState<string | null>(null);
   /** Commands started from this page, by command. */
   const watched = useRef(new Map<string, WatchedCommand>());
@@ -83,7 +97,7 @@ export default function SettingsCodingAgents() {
       // The account may have changed with the setup, so it is read again when
       // shown. A read still running is for the old setup and is dropped.
       accountRequest.current += 1;
-      setCodexAccount(null);
+      setCodexAccounts({});
     } catch (e: unknown) {
       setLoadError(`Could not check the coding agents: ${String(e)}`);
     } finally {
@@ -95,23 +109,25 @@ export default function SettingsCodingAgents() {
     void recheck();
   }, [recheck]);
 
-  const shown = agents?.find((a) => a.agent === selected) ?? agents?.[0] ?? null;
+  const shown = agents?.find((a) => entryKey(a) === selected) ?? agents?.[0] ?? null;
+  const shownKey = shown ? entryKey(shown) : null;
+  const codexAccount = shownKey !== null ? (codexAccounts[shownKey] ?? null) : null;
 
   // Codex names its account only through its app-server, which takes about a
-  // second, so it is read when Codex is open and signed in.
+  // second, so it is read when a Codex plan is open and signed in.
   const wantsCodexAccount = shown?.agent === "codex" && (shown.state === "ready" || shown.state === "apiKey");
+  const shownPlan = shown?.plan ?? null;
   useEffect(() => {
-    if (!wantsCodexAccount || codexAccount !== null) return;
-    const request = ++accountRequest.current;
-    setCodexAccount({ status: "loading" });
-    agentAccount("codex")
-      .then((account) => {
-        if (request === accountRequest.current) setCodexAccount({ status: "done", account });
-      })
-      .catch((e: unknown) => {
-        if (request === accountRequest.current) setCodexAccount({ status: "failed", error: String(e) });
-      });
-  }, [wantsCodexAccount, codexAccount]);
+    if (!wantsCodexAccount || shownKey === null || codexAccount !== null) return;
+    const request = accountRequest.current;
+    const land = (read: AccountRead) => {
+      if (request === accountRequest.current) setCodexAccounts((all) => ({ ...all, [shownKey]: read }));
+    };
+    land({ status: "loading" });
+    agentAccount("codex", shownPlan)
+      .then((account) => land({ status: "done", account }))
+      .catch((e: unknown) => land({ status: "failed", error: String(e) }));
+  }, [wantsCodexAccount, shownKey, shownPlan, codexAccount]);
   // A read still running when the page closes has nowhere to go.
   useEffect(
     () => () => {
@@ -153,10 +169,47 @@ export default function SettingsCodingAgents() {
     }
   };
 
+  const addPlan = async (agent: AgentId, label: string): Promise<string | null> => {
+    setPlanError(null);
+    try {
+      const plan = await addAgentPlan(agent, label);
+      setSelected(entryKey({ agent, plan: plan.id }));
+      await recheck();
+      return null;
+    } catch (e: unknown) {
+      return String(e);
+    }
+  };
+
+  const removePlan = async (setup: AgentSetup) => {
+    if (setup.plan === null) return;
+    setPlanError(null);
+    const name = planChoiceLabel(setup, agents ?? []);
+    const confirmed = await ask(`Remove ${name}? New sessions can no longer use it, and its sessions cannot resume.`, {
+      title: "Remove the plan?",
+      kind: "warning",
+      okLabel: "Remove",
+      cancelLabel: "Cancel",
+    });
+    if (!confirmed) return;
+    const deleteFolder = await ask(
+      `Also delete the folder of ${name}? It holds the plan's sign-in and the conversations ${setup.label} kept for it. This cannot be undone.`,
+      { title: "Delete the plan's folder?", kind: "warning", okLabel: "Delete folder", cancelLabel: "Keep folder" },
+    );
+    try {
+      await removeAgentPlan(setup.agent, setup.plan, deleteFolder);
+      setSelected(entryKey({ agent: setup.agent, plan: null }));
+      await recheck();
+    } catch (e: unknown) {
+      setPlanError(`Could not remove the plan: ${String(e)}`);
+    }
+  };
+
   const toggle = async (setup: AgentSetup) => {
     setToggleError(null);
     try {
       await setAgentCliEnabled(setup.agent, !setup.enabled);
+      // The switch is for the agent, so every plan of it follows.
       const next = (agents ?? []).map((a) => (a.agent === setup.agent ? { ...a, enabled: !setup.enabled } : a));
       setAgents(next);
       announceAgentClis(next);
@@ -188,27 +241,46 @@ export default function SettingsCodingAgents() {
 
       {loadError && <p className="mb-3 text-[13px] text-danger">{loadError}</p>}
       {toggleError && <p className="mb-3 text-[13px] text-danger">{toggleError}</p>}
+      {planError && <p className="mb-3 text-[13px] text-danger">{planError}</p>}
 
       {agents === null ? (
         !loadError && <p className="text-[13px] text-text-muted">Checking the coding agents…</p>
       ) : (
         <div className="grid grid-cols-[260px_1fr] rounded-lg border border-border-strong/40 bg-bg-input overflow-hidden min-h-[440px]">
           <ul aria-label="Coding agents" className="border-r border-border-strong/40">
-            {agents.map((setup) => (
-              <AgentRow
-                key={setup.agent}
-                setup={setup}
-                account={setup.agent === "codex" && codexAccount?.status === "done" ? codexAccount.account : setup.account}
-                selected={shown?.agent === setup.agent}
-                onSelect={() => setSelected(setup.agent)}
-                onToggle={() => void toggle(setup)}
-              />
-            ))}
+            {agents.map((setup, index) => {
+              const read = codexAccounts[entryKey(setup)];
+              const account = setup.agent === "codex" ? (read?.status === "done" ? read.account : null) : setup.account;
+              const row =
+                setup.plan === null ? (
+                  <AgentRow
+                    key={entryKey(setup)}
+                    setup={setup}
+                    label={planChoiceLabel(setup, agents)}
+                    account={account}
+                    selected={shownKey === entryKey(setup)}
+                    onSelect={() => setSelected(entryKey(setup))}
+                    onToggle={() => void toggle(setup)}
+                  />
+                ) : (
+                  <PlanRow
+                    key={entryKey(setup)}
+                    setup={setup}
+                    account={account}
+                    selected={shownKey === entryKey(setup)}
+                    onSelect={() => setSelected(entryKey(setup))}
+                  />
+                );
+              // Each agent's rows end with its Add plan row.
+              const last = agents[index + 1]?.agent !== setup.agent;
+              return last ? [row, <AddPlanRow key={`${setup.agent}:add`} setup={setup} onAdd={addPlan} />] : [row];
+            })}
           </ul>
           {shown && (
             <AgentDetail
-              key={shown.agent}
+              key={entryKey(shown)}
               setup={shown}
+              title={planChoiceLabel(shown, agents)}
               account={shown.agent === "codex" ? codexAccount : { status: "done", account: shown.account }}
               running={running}
               runError={runError}
@@ -216,6 +288,7 @@ export default function SettingsCodingAgents() {
               onRun={(action) => void run(action)}
               onRecheck={() => void recheck()}
               onSaved={() => void recheck()}
+              onRemove={() => void removePlan(shown)}
             />
           )}
         </div>
@@ -266,15 +339,18 @@ const DOT_CLASS = {
   idle: "bg-text-muted/50",
 } as const;
 
-/** One agent in the list: its name, version, summary and on/off switch. */
+/** One agent in the list, on its Default plan: its name, version, summary and on/off switch. */
 function AgentRow({
   setup,
+  label,
   account,
   selected,
   onSelect,
   onToggle,
 }: {
   setup: AgentSetup;
+  /** The agent's name, with " · Default" when it has other plans. */
+  label: string;
   account: AgentAccount | null;
   selected: boolean;
   onSelect: () => void;
@@ -296,7 +372,7 @@ function AgentRow({
         <AgentIcon agentId={setup.agent} size={20} />
         <span className="flex-1 min-w-0">
           <span className="flex items-baseline gap-1.5 text-[13px] font-medium text-text-base">
-            {setup.label}
+            {label}
             {setup.version && <span className="font-mono text-[11px] font-normal text-text-muted">v{setup.version}</span>}
           </span>
           <span className="mt-0.5 flex items-center gap-1.5 text-[12px] text-text-muted">
@@ -306,6 +382,128 @@ function AgentRow({
         </span>
       </button>
       <Switch on={setup.enabled} label={`Offer ${setup.label} for new sessions`} onToggle={onToggle} />
+    </li>
+  );
+}
+
+/** One extra plan of an agent, under the agent's row: its name and summary. */
+function PlanRow({
+  setup,
+  account,
+  selected,
+  onSelect,
+}: {
+  setup: AgentSetup;
+  account: AgentAccount | null;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const { tone, text } = summary(setup, account);
+  return (
+    <li
+      className={`border-b border-border-strong/30 ${selected ? "bg-surface-active" : "hover:bg-surface-hover"} ${
+        setup.enabled ? "" : "opacity-60"
+      }`}
+    >
+      <button
+        type="button"
+        onClick={onSelect}
+        aria-current={selected ? "true" : undefined}
+        aria-label={`${setup.label} · ${setup.planLabel ?? ""}`}
+        className="flex w-full min-w-0 flex-col py-2.5 pl-[44px] pr-3.5 text-left"
+      >
+        <span className="truncate text-[13px] text-text-base">{setup.planLabel}</span>
+        <span className="mt-0.5 flex items-center gap-1.5 text-[12px] text-text-muted">
+          <span className={`h-[7px] w-[7px] shrink-0 rounded-full ${DOT_CLASS[tone]}`} />
+          <span className="truncate">{text}</span>
+        </span>
+      </button>
+    </li>
+  );
+}
+
+/**
+ * The "Add plan" row at the end of an agent's rows. It opens a name field
+ * that saves on Enter or when it loses focus. Escape, or an empty name,
+ * closes it without saving.
+ */
+function AddPlanRow({
+  setup,
+  onAdd,
+}: {
+  setup: AgentSetup;
+  /** Adds the plan and returns why it could not, or null. */
+  onAdd: (agent: AgentId, label: string) => Promise<string | null>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  /** True while a save runs, so Enter and the blur that follows save once. */
+  const inFlight = useRef(false);
+
+  const close = () => {
+    setEditing(false);
+    setValue("");
+    setError(null);
+  };
+
+  const save = async () => {
+    const label = value.trim();
+    if (label === "") {
+      close();
+      return;
+    }
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setSaving(true);
+    const problem = await onAdd(setup.agent, label);
+    inFlight.current = false;
+    setSaving(false);
+    if (problem === null) close();
+    else setError(problem);
+  };
+
+  const id = `agent-add-plan-${setup.agent}`;
+  return (
+    <li className="border-b border-border-strong/30 px-3.5 py-2">
+      {editing ? (
+        <div className="pl-[30px]">
+          <input
+            id={id}
+            type="text"
+            autoFocus
+            maxLength={MAX_PLAN_LABEL}
+            value={value}
+            placeholder="Plan name, such as Work"
+            aria-label={`Name of the new ${setup.label} plan`}
+            aria-invalid={error !== null}
+            aria-describedby={error ? `${id}-error` : undefined}
+            disabled={saving}
+            onChange={(e) => setValue(e.target.value)}
+            onBlur={() => void save()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void save();
+              if (e.key === "Escape") close();
+            }}
+            className="w-full px-2 py-1 rounded-md border border-border-strong/40 bg-bg-base text-[12px] text-text-base placeholder:text-text-muted/70"
+          />
+          {error && (
+            <p id={`${id}-error`} className="mt-1 text-[12px] text-danger">
+              {error}
+            </p>
+          )}
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setEditing(true)}
+          className="flex items-center gap-1.5 pl-[30px] text-[12px] text-text-muted hover:text-text-base"
+        >
+          <Plus size={12} />
+          Add {setup.label} plan
+        </button>
+      )}
     </li>
   );
 }
@@ -329,9 +527,14 @@ function Switch({ on, label, onToggle }: { on: boolean; label: string; onToggle:
   );
 }
 
-/** The selected agent: its status, account, fix commands and location. */
+/**
+ * The selected agent on one plan: its status, account and fix commands,
+ * then the plan's name and Remove for an extra plan, or the location for
+ * the Default plan.
+ */
 function AgentDetail({
   setup,
+  title,
   account,
   running,
   runError,
@@ -339,8 +542,11 @@ function AgentDetail({
   onRun,
   onRecheck,
   onSaved,
+  onRemove,
 }: {
   setup: AgentSetup;
+  /** The agent's name, with the plan's when it has more than one. */
+  title: string;
   account: AccountRead | null;
   running: Set<string>;
   runError: string | null;
@@ -348,12 +554,13 @@ function AgentDetail({
   onRun: (action: AgentAction) => void;
   onRecheck: () => void;
   onSaved: () => void;
+  onRemove: () => void;
 }) {
   return (
-    <section aria-label={setup.label} className="min-w-0 px-5 py-4">
+    <section aria-label={title} className="min-w-0 px-5 py-4">
       <div className="flex items-center gap-2.5 mb-3">
         <AgentIcon agentId={setup.agent} size={22} />
-        <h3 className="text-[16px] font-medium text-text-base">{setup.label}</h3>
+        <h3 className="text-[16px] font-medium text-text-base">{title}</h3>
         {setup.version && <span className="ml-auto font-mono text-[12px] text-text-muted">v{setup.version}</span>}
       </div>
 
@@ -398,12 +605,111 @@ function AgentDetail({
         )}
       </div>
 
-      <SectionLabel>Runtime</SectionLabel>
-      <LocationField setup={setup} onSaved={onSaved} />
-      <p className="mt-2 text-[12px] text-text-muted leading-relaxed">
-        Sessions remove API keys and base URLs from the CLI's environment, so they bill your plan.
-      </p>
+      {setup.plan === null ? (
+        <>
+          <SectionLabel>Runtime</SectionLabel>
+          <LocationField setup={setup} onSaved={onSaved} />
+          <p className="mt-2 text-[12px] text-text-muted leading-relaxed">
+            Sessions remove API keys and base URLs from the CLI's environment, so they bill your plan.
+          </p>
+        </>
+      ) : (
+        <>
+          <SectionLabel>Plan</SectionLabel>
+          <PlanField setup={setup} onSaved={onSaved} onRemove={onRemove} />
+          <p className="mt-2 text-[12px] text-text-muted leading-relaxed">
+            This plan has its own sign-in and its own saved conversations. It runs the same {setup.label} as the Default
+            plan.
+          </p>
+          <p className="mt-1 text-[12px] text-text-muted leading-relaxed">
+            The Default plan's rules and hooks also apply to this plan.
+          </p>
+        </>
+      )}
     </section>
+  );
+}
+
+/**
+ * An extra plan's name, saved on Enter or when the field loses focus, and
+ * its Remove button. Shows why a name cannot be used.
+ */
+function PlanField({ setup, onSaved, onRemove }: { setup: AgentSetup; onSaved: () => void; onRemove: () => void }) {
+  const savedLabel = setup.planLabel ?? "";
+  const [value, setValue] = useState(savedLabel);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  /** True while a save runs, so Enter and the blur that follows save once. */
+  const inFlight = useRef(false);
+
+  useEffect(() => {
+    setValue(setup.planLabel ?? "");
+  }, [setup.planLabel]);
+
+  const save = async () => {
+    const next = value.trim();
+    if (next === savedLabel || setup.plan === null) {
+      setValue(savedLabel);
+      setError(null);
+      return;
+    }
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setSaving(true);
+    try {
+      await renameAgentPlan(setup.agent, setup.plan, next);
+      setError(null);
+      onSaved();
+    } catch (e: unknown) {
+      setError(String(e));
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  };
+
+  const id = `agent-plan-name-${setup.agent}-${setup.plan ?? ""}`;
+  return (
+    <div className="rounded-lg border border-border-strong/40 bg-bg-base px-3.5 py-3 grid grid-cols-[1fr_260px] gap-4 items-center">
+      <div>
+        <label htmlFor={id} className="text-[13px] text-text-base">
+          Name
+        </label>
+        <p className="mt-0.5 text-[12px] text-text-muted leading-relaxed">Shown when you pick an agent for a session.</p>
+      </div>
+      <div>
+        <div className="flex items-center gap-2">
+          <input
+            id={id}
+            type="text"
+            spellCheck={false}
+            maxLength={MAX_PLAN_LABEL}
+            value={value}
+            disabled={saving}
+            aria-invalid={error !== null}
+            aria-describedby={error ? `${id}-error` : undefined}
+            onChange={(e) => setValue(e.target.value)}
+            onBlur={() => void save()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void save();
+            }}
+            className="min-w-0 flex-1 px-2.5 py-1.5 rounded-md border border-border-strong/40 bg-bg-input text-[12px] text-text-base"
+          />
+          <button
+            type="button"
+            onClick={onRemove}
+            className="shrink-0 px-3 py-1.5 rounded-md text-[12px] border border-danger/40 text-danger hover:bg-danger/10"
+          >
+            Remove
+          </button>
+        </div>
+        {error && (
+          <p id={`${id}-error`} className="mt-1 text-[12px] text-danger">
+            {error}
+          </p>
+        )}
+      </div>
+    </div>
   );
 }
 

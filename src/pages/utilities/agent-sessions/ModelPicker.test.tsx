@@ -6,7 +6,7 @@ import { describe, it, expect, vi } from "vitest";
 import { useState } from "react";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { AgentId, ModelChoice, ModelOption } from "../../../lib/agentSessions";
+import type { AgentChoice, AgentId, ModelChoice, ModelOption } from "../../../lib/agentSessions";
 import ModelPicker, { filterRows, shortcutIndex } from "./ModelPicker";
 
 const MODELS: ModelOption[] = [
@@ -15,9 +15,9 @@ const MODELS: ModelOption[] = [
   { id: "haiku", label: "Haiku", efforts: [], isDefault: false, defaultEffort: null },
 ];
 
-const AGENTS = [
-  { agent: "claude" as AgentId, label: "Claude" },
-  { agent: "codex" as AgentId, label: "Codex" },
+const AGENTS: AgentChoice[] = [
+  { agent: "claude", plan: null, label: "Claude" },
+  { agent: "codex", plan: null, label: "Codex" },
 ];
 
 /** A picker that keeps its own choice, as a parent component does. */
@@ -26,17 +26,22 @@ function Picker({
   onChange = () => {},
   onAgentChange = () => {},
   agentDisabled = false,
+  agents = AGENTS,
+  plan = null,
 }: {
   initial?: ModelChoice;
   onChange?: (choice: ModelChoice) => void;
-  onAgentChange?: (agent: AgentId) => void;
+  onAgentChange?: (agent: AgentId, plan: string | null) => void;
   agentDisabled?: boolean;
+  agents?: AgentChoice[];
+  plan?: string | null;
 }) {
   const [value, setValue] = useState<ModelChoice>(initial);
   return (
     <ModelPicker
-      agents={AGENTS}
+      agents={agents}
       agent="claude"
+      plan={plan}
       onAgentChange={onAgentChange}
       agentDisabled={agentDisabled}
       models={MODELS}
@@ -152,13 +157,27 @@ describe("ModelPicker", () => {
     await userEvent.click(screen.getByRole("button", { name: "Model" }));
     expect(screen.getByRole("button", { name: "Claude" })).toHaveAttribute("aria-pressed", "true");
     await userEvent.click(screen.getByRole("button", { name: "Codex" }));
-    expect(onAgentChange).toHaveBeenCalledWith("codex");
+    expect(onAgentChange).toHaveBeenCalledWith("codex", null);
     unmount();
 
     render(<Picker onAgentChange={onAgentChange} agentDisabled />);
     await userEvent.click(screen.getByRole("button", { name: "Model" }));
     expect(screen.getByRole("button", { name: "Codex" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Claude" })).toBeEnabled();
+  });
+
+  it("lists each plan of an agent and switches between them", async () => {
+    const onAgentChange = vi.fn();
+    const agents: AgentChoice[] = [
+      { agent: "claude", plan: null, label: "Claude Code · Default" },
+      { agent: "claude", plan: "work", label: "Claude Code · Work" },
+    ];
+    render(<Picker agents={agents} plan="work" onAgentChange={onAgentChange} />);
+    await userEvent.click(screen.getByRole("button", { name: "Model" }));
+    expect(screen.getByRole("button", { name: "Claude Code · Work" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Claude Code · Default" })).toHaveAttribute("aria-pressed", "false");
+    await userEvent.click(screen.getByRole("button", { name: "Claude Code · Default" }));
+    expect(onAgentChange).toHaveBeenCalledWith("claude", null);
   });
 });
 

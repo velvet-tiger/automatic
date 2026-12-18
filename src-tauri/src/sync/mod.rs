@@ -4,6 +4,7 @@ mod cleanup;
 pub mod drift;
 mod engine;
 pub mod global_mcp;
+pub(crate) mod plan_homes;
 mod helpers;
 mod instruction_preview;
 mod rebuild;

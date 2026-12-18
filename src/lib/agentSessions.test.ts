@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { agentSetup } from "../test/agentSetup";
 import {
+  agentChoices,
+  agentChoicesIn,
+  knownPlan,
+  setupFor,
   clampDetailsSidebarWidth,
   DETAILS_SIDEBAR_DEFAULT_WIDTH,
   DETAILS_SIDEBAR_MAX,
@@ -1769,5 +1774,55 @@ describe("archive cleanup message", () => {
 
   it("says nothing when the worktree and branch were already gone", () => {
     expect(archiveCleanupMessage(cleanup({ worktree: "already_gone", branch: "already_gone" }))).toBeNull();
+  });
+});
+
+describe("plans", () => {
+  const WORK = "0123456789abcdef0123456789abcdef";
+  const codex = agentSetup({ agent: "codex", label: "Codex" });
+
+  it("names agents plainly until one has a second plan", () => {
+    expect(agentChoices([agentSetup(), codex]).map((c) => c.label)).toEqual(["Claude Code", "Codex"]);
+    const work = agentSetup({ plan: WORK, planLabel: "Work" });
+    const choices = agentChoices([agentSetup(), work, codex]);
+    expect(choices).toEqual([
+      { agent: "claude", plan: null, label: "Claude Code · Default" },
+      { agent: "claude", plan: WORK, label: "Claude Code · Work" },
+      { agent: "codex", plan: null, label: "Codex" },
+    ]);
+    expect(setupFor([agentSetup(), work], "claude", WORK)).toBe(work);
+  });
+
+  it("drops a removed plan for the Default one", () => {
+    const agents = [agentSetup(), agentSetup({ plan: WORK, planLabel: "Work" })];
+    expect(knownPlan(agents, "claude", WORK)).toBe(WORK);
+    expect(knownPlan(agents, "claude", "ffffffffffffffffffffffffffffffff")).toBeNull();
+    expect(knownPlan(agents, "codex", WORK)).toBeNull();
+    expect(knownPlan([], "claude", WORK)).toBe(WORK);
+  });
+
+  it("lists plans from settings without running the CLIs", () => {
+    const settings = {
+      agent_clis: { claude: { plans: [{ id: WORK, label: "Work", home: "/h" }, { id: 7 }] }, codex: { enabled: false } },
+    };
+    expect(agentChoicesIn(settings, { claude: "Claude Code", codex: "Codex" })).toEqual([
+      { agent: "claude", plan: null, label: "Claude Code · Default" },
+      { agent: "claude", plan: WORK, label: "Claude Code · Work" },
+    ]);
+  });
+
+  it("takes the default plan from the layer that set the agent", () => {
+    expect(resolveStart([{ agent: "codex", plan: WORK }]).plan).toBe(WORK);
+    expect(resolveStart([{ claude: { model: "opus" } }, { agent: "claude", plan: WORK }]).plan).toBe(WORK);
+    expect(resolveStart([{ agent: "codex" }, { agent: "claude", plan: WORK }]).plan).toBeUndefined();
+    expect(parseSessionDefaults({ agent: "codex", plan: WORK }).plan).toBe(WORK);
+    expect(parseSessionDefaults({ agent: "codex", plan: "../x" }).plan).toBeUndefined();
+  });
+
+  it("keeps the plan a switch moved to", () => {
+    const view = applyEvent(EMPTY_SESSION, { type: "agentChanged", agent: "claude", plan: WORK, model: null, effort: null });
+    expect(view.agentPlan).toBe(WORK);
+    const old = applyEvent(EMPTY_SESSION, { type: "agentChanged", agent: "codex", model: null, effort: null });
+    expect(old.agentPlan).toBeNull();
   });
 });

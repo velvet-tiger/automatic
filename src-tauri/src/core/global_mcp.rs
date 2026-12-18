@@ -12,7 +12,7 @@
 //! consume this state.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 
 use super::paths::get_automatic_dir;
@@ -73,6 +73,35 @@ pub struct AgentGlobalMcp {
     /// RFC3339 timestamp of the last successful apply, `None` if never applied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_applied: Option<String>,
+    /// What Automatic wrote into each extra plan's own file, by plan id.
+    /// The selection is the agent's; ownership is per file, so an entry
+    /// the user added to one plan's file is never taken for Automatic's.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plans: BTreeMap<String, PlanGlobalMcp>,
+}
+
+/// Ownership of the entries Automatic wrote into one plan's user-level MCP
+/// file. Same rules as [`AgentGlobalMcp::managed`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanGlobalMcp {
+    #[serde(default)]
+    pub managed: Vec<String>,
+    #[serde(default)]
+    pub skipped: Vec<String>,
+    /// The file `managed` refers to. Names say nothing about another file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_path: Option<String>,
+}
+
+impl PlanGlobalMcp {
+    /// The names this record owns in the file at `target_path`.
+    pub fn managed_in(&self, target_path: &str) -> Vec<String> {
+        if self.target_path.as_deref() == Some(target_path) {
+            self.managed.clone()
+        } else {
+            Vec::new()
+        }
+    }
 }
 
 impl AgentGlobalMcp {
@@ -179,6 +208,7 @@ mod tests {
             state.agents.insert(
                 "cursor".to_string(),
                 AgentGlobalMcp {
+                    plans: Default::default(),
                     target_path: None,
                     selected: vec!["fs".to_string(), "web".to_string()],
                     managed: vec!["fs".to_string()],

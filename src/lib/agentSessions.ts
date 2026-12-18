@@ -104,6 +104,69 @@ export interface AgentSetup {
   actionsProblem: string | null;
   /** Claude Code's account. Always null for Codex: see {@link agentAccount}. */
   account: AgentAccount | null;
+  /** The plan checked, by id. Null for the Default plan. */
+  plan: string | null;
+  /** The plan's label. Null for the Default plan. */
+  planLabel: string | null;
+}
+
+/** An extra plan (account) of an agent CLI. Mirrors `AgentPlan` in `core/settings.rs`. */
+export interface AgentPlan {
+  id: string;
+  label: string;
+  /** The folder the CLI keeps the plan's sign-in and sessions in. */
+  home: string;
+}
+
+/** The longest plan label, in characters. Mirrors `MAX_PLAN_LABEL` in `agent_sessions/setup.rs`. */
+export const MAX_PLAN_LABEL = 40;
+
+/** An agent on one of its plans, as a picker offers it. `plan` null is the Default plan. */
+export interface AgentChoice {
+  agent: AgentId;
+  plan: string | null;
+  label: string;
+}
+
+/** Whether `agent` has any plan besides the Default one in `agents`. */
+export function hasPlans(agents: readonly AgentSetup[], agent: AgentId): boolean {
+  return agents.some((a) => a.agent === agent && a.plan !== null);
+}
+
+/**
+ * The name of `setup`'s agent and plan: "Claude Code" while the agent has
+ * only the Default plan, else "Claude Code · Work", or "Claude Code ·
+ * Default" for the Default plan.
+ */
+export function planChoiceLabel(setup: AgentSetup, agents: readonly AgentSetup[], agentLabel: string = setup.label): string {
+  if (!hasPlans(agents, setup.agent)) return agentLabel;
+  return `${agentLabel} · ${setup.planLabel ?? "Default"}`;
+}
+
+/** Each entry of `agents` that `keep` accepts, as a picker choice with its plan label. */
+export function agentChoices(
+  agents: readonly AgentSetup[],
+  keep: (setup: AgentSetup) => boolean = (a) => a.enabled,
+  agentLabel: (agent: AgentId) => string | null = () => null,
+): AgentChoice[] {
+  return agents
+    .filter(keep)
+    .map((a) => ({ agent: a.agent, plan: a.plan, label: planChoiceLabel(a, agents, agentLabel(a.agent) ?? a.label) }));
+}
+
+/** The setup of `agent` on `plan` in `agents`, or undefined when it is not there. */
+export function setupFor(agents: readonly AgentSetup[], agent: AgentId, plan: string | null): AgentSetup | undefined {
+  return agents.find((a) => a.agent === agent && a.plan === plan);
+}
+
+/**
+ * `plan` when `agent` still has it in `agents`, else the Default plan
+ * (null). A plan removed since it was saved gives way to the Default. An
+ * empty `agents` list, still loading, keeps `plan`.
+ */
+export function knownPlan(agents: readonly AgentSetup[], agent: AgentId, plan: string | null): string | null {
+  if (plan === null || agents.length === 0) return plan;
+  return setupFor(agents, agent, plan) === undefined ? null : plan;
 }
 
 /**
@@ -568,7 +631,7 @@ export type SessionEvent =
   | { type: "choiceChanged"; model: string | null; effort: string | null; nextTurn: boolean }
   /** The session moved to another agent CLI, with this model and effort.
    * The next message carries the conversation so far. */
-  | { type: "agentChanged"; agent: AgentId; model: string | null; effort: string | null }
+  | { type: "agentChanged"; agent: AgentId; plan?: string | null; model: string | null; effort: string | null }
   /** The user renamed the session. The list shows the new title. */
   | { type: "renamed"; title: string }
   /** The git work state the Next Step check found. Not shown in the chat. */
@@ -638,6 +701,8 @@ export interface SavedEvent {
 export interface SessionSummary {
   id: string;
   agent: AgentId;
+  /** The agent's plan, by id. Missing or null: the Default plan. */
+  plan?: string | null;
   /** The project's local key or name. */
   project: string;
   folder: string;
@@ -1126,9 +1191,68 @@ export function agentEnabledIn(settings: Record<string, unknown>, agent: AgentId
   return (cli as Record<string, unknown>).enabled !== false;
 }
 
-/** The account `agent`'s CLI is signed in to, or null when signed out. Codex takes about a second. */
-export function agentAccount(agent: AgentId): Promise<AgentAccount | null> {
-  return invoke<AgentAccount | null>("agent_session_agent_account", { agent });
+/**
+ * The plans of `agent` in settings.json as `read_settings` returns it,
+ * without the Default plan. Mirrors `AgentCli.plans` in `core/settings.rs`.
+ * An entry that does not fit is skipped.
+ */
+export function agentPlansIn(settings: Record<string, unknown>, agent: AgentId): AgentPlan[] {
+  const clis = settings.agent_clis;
+  if (typeof clis !== "object" || clis === null) return [];
+  const cli = (clis as Record<string, unknown>)[agent];
+  if (typeof cli !== "object" || cli === null) return [];
+  const plans = (cli as Record<string, unknown>).plans;
+  if (!Array.isArray(plans)) return [];
+  return plans.filter(
+    (p): p is AgentPlan =>
+      typeof p === "object" &&
+      p !== null &&
+      typeof (p as Record<string, unknown>).id === "string" &&
+      typeof (p as Record<string, unknown>).label === "string" &&
+      typeof (p as Record<string, unknown>).home === "string",
+  );
+}
+
+/**
+ * The picker choices for the agents turned on in settings.json, each
+ * agent's Default plan first and then its other plans, labelled as
+ * {@link planChoiceLabel} does. Runs no CLI, so it does not say whether
+ * each plan is signed in.
+ */
+export function agentChoicesIn(settings: Record<string, unknown>, labels: Record<AgentId, string>): AgentChoice[] {
+  return AGENT_IDS.filter((agent) => agentEnabledIn(settings, agent)).flatMap((agent) => {
+    const plans = agentPlansIn(settings, agent);
+    const name = (planLabel: string | null) =>
+      plans.length === 0 ? labels[agent] : `${labels[agent]} · ${planLabel ?? "Default"}`;
+    return [
+      { agent, plan: null, label: name(null) },
+      ...plans.map((p) => ({ agent, plan: p.id, label: name(p.label) })),
+    ];
+  });
+}
+
+/** The account `agent`'s CLI is signed in to on `plan`, or null when signed out. Codex takes about a second. */
+export function agentAccount(agent: AgentId, plan: string | null = null): Promise<AgentAccount | null> {
+  return invoke<AgentAccount | null>("agent_session_agent_account", { agent, plan });
+}
+
+/** Add a plan called `label` to `agent`. It starts signed out. Rejects with why a label cannot be used. */
+export function addAgentPlan(agent: AgentId, label: string): Promise<AgentPlan> {
+  return invoke<AgentPlan>("agent_session_add_plan", { agent, label });
+}
+
+/** Rename `agent`'s plan `plan`. Rejects with why a label cannot be used. */
+export function renameAgentPlan(agent: AgentId, plan: string, label: string): Promise<void> {
+  return invoke<void>("agent_session_rename_plan", { agent, plan, label });
+}
+
+/**
+ * Remove `agent`'s plan `plan`. With `deleteFolder`, its folder goes too,
+ * with the sign-in and the sessions the CLI kept there. Refused while a
+ * running session uses it.
+ */
+export function removeAgentPlan(agent: AgentId, plan: string, deleteFolder: boolean): Promise<void> {
+  return invoke<void>("agent_session_remove_plan", { agent, plan, deleteFolder });
 }
 
 /**
@@ -1171,17 +1295,17 @@ export function trustFolder(project: string, fingerprint: string): Promise<void>
   return invoke<void>("agent_session_trust_folder", { project, fingerprint });
 }
 
-/** The models `agent` offers, with the effort levels each accepts. */
-export function listModels(agent: AgentId): Promise<ModelOption[]> {
-  return invoke<ModelOption[]>("agent_session_models", { agent });
+/** The models `agent` offers on `plan`, with the effort levels each accepts. */
+export function listModels(agent: AgentId, plan: string | null = null): Promise<ModelOption[]> {
+  return invoke<ModelOption[]>("agent_session_models", { agent, plan });
 }
 
 /**
- * The model and effort `agent`'s settings name for `project`'s folder, used
- * when a session chooses none. Null where the settings name nothing.
+ * The model and effort `agent`'s settings name for `project`'s folder on
+ * `plan`, used when a session chooses none. Null where the settings name nothing.
  */
-export function settingsDefaultChoice(project: string, agent: AgentId): Promise<ModelChoice> {
-  return invoke<ModelChoice>("agent_session_default_choice", { project, agent });
+export function settingsDefaultChoice(project: string, agent: AgentId, plan: string | null = null): Promise<ModelChoice> {
+  return invoke<ModelChoice>("agent_session_default_choice", { project, agent, plan });
 }
 
 /** A git worktree Automatic made for a session. Mirrors `SessionWorktree`. */
@@ -1239,10 +1363,10 @@ export function defaultWorktreeBranch(now: Date = new Date()): string {
  * Start a session in `project`'s folder, or in `worktree` when given.
  * `project` is a local_key or name. `choice` sets the model and effort;
  * null parts keep the CLI's own. `permissionMode` sets how much the agent
- * asks before it acts. `labels.title` names the session instead of its
- * first message, and `labels.externalRef` names the work it is for, such
- * as `owner/repo#12`. The backend refuses a title or reference that is not
- * one short line.
+ * asks before it acts. `plan` is the agent's plan; null is its Default plan.
+ * `labels.title` names the session instead of its first message, and
+ * `labels.externalRef` names the work it is for, such as `owner/repo#12`.
+ * The backend refuses a title or reference that is not one short line.
  */
 export function startSession(
   project: string,
@@ -1250,11 +1374,13 @@ export function startSession(
   choice: ModelChoice = DEFAULT_CHOICE,
   permissionMode: PermissionMode = DEFAULT_MODE,
   worktree: { folder: string; branch: string } | null = null,
+  plan: string | null = null,
   labels: { title?: string; externalRef?: string } = {},
 ): Promise<string> {
   return invoke<string>("agent_session_start", {
     project,
     agent,
+    plan,
     model: choice.model,
     effort: choice.effort,
     permissionMode,
@@ -1558,6 +1684,8 @@ export const AGENT_IDS: readonly AgentId[] = ["claude", "codex"];
  */
 export interface SessionDefaults {
   agent: AgentId;
+  /** The plan of `agent`, by id. Missing or null: its Default plan. */
+  plan?: string | null;
   claude: ModelChoice;
   codex: ModelChoice;
   /** Never "allowAll": the user confirms that for each session. */
@@ -1582,6 +1710,8 @@ export const FALLBACK_SESSION_DEFAULTS: SessionDefaults = {
  */
 export interface StartLayer {
   agent?: AgentId;
+  /** The plan of this layer's `agent`. Counts only with `agent`. */
+  plan?: string | null;
   claude?: Partial<ModelChoice>;
   codex?: Partial<ModelChoice>;
   permission_mode?: PermissionMode;
@@ -1612,8 +1742,11 @@ export function resolveStart(layers: readonly StartLayer[]): SessionDefaults {
     }, null);
     return { model, effort };
   };
+  // A plan belongs to its agent, so it comes from the layer that set the agent.
+  const agentLayer = layers.find((layer) => layer.agent !== undefined);
   return {
-    agent: first((layer) => layer.agent, FALLBACK_SESSION_DEFAULTS.agent),
+    agent: agentLayer?.agent ?? FALLBACK_SESSION_DEFAULTS.agent,
+    ...(agentLayer?.plan ? { plan: agentLayer.plan } : {}),
     claude: choice("claude"),
     codex: choice("codex"),
     permission_mode: first(
@@ -1637,6 +1770,7 @@ export function parseSessionDefaults(raw: unknown): SessionDefaults {
     FALLBACK_SESSION_DEFAULTS.permission_mode;
   return {
     agent,
+    ...(typeof record.plan === "string" && /^[0-9a-f]{32}$/.test(record.plan) ? { plan: record.plan } : {}),
     claude: parseChoice(record.claude),
     codex: parseChoice(record.codex),
     permission_mode: mode,
@@ -2021,12 +2155,13 @@ export function setChoice(sessionId: string, choice: ModelChoice): Promise<void>
 }
 
 /**
- * Move a running session to `agent` with `choice`. The old CLI stops and
- * the new one starts; an `agentChanged` event confirms it. Refused while
- * a turn runs or a request waits for the user.
+ * Move a running session to `agent` on `plan` (null: its Default plan)
+ * with `choice`. The old CLI stops and the new one starts; an
+ * `agentChanged` event confirms it. Refused while a turn runs or a request
+ * waits for the user.
  */
-export function switchAgent(sessionId: string, agent: AgentId, choice: ModelChoice): Promise<void> {
-  return invoke<void>("agent_session_switch_agent", { sessionId, agent, model: choice.model, effort: choice.effort });
+export function switchAgent(sessionId: string, agent: AgentId, choice: ModelChoice, plan: string | null = null): Promise<void> {
+  return invoke<void>("agent_session_switch_agent", { sessionId, agent, plan, model: choice.model, effort: choice.effort });
 }
 
 /** Change a running session's mode. A `modeChanged` event confirms it. */
@@ -2372,6 +2507,9 @@ export interface SessionView {
   choice: ModelChoice | null;
   /** The agent from the last `agentChanged` event. Null: none seen yet. */
   agent: AgentId | null;
+  /** The plan from the last `agentChanged` event, null for the Default plan.
+   * Missing: none seen yet. */
+  agentPlan?: string | null;
   turnActive: boolean;
   exited: boolean;
   /** Null until the CLI reports usage, and again once it exits: a saved
@@ -2500,6 +2638,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       return {
         ...view,
         agent: event.agent,
+        agentPlan: event.plan ?? null,
         choice: { model: event.model, effort: event.effort },
         // The new CLI reports its own model when it starts.
         model: null,

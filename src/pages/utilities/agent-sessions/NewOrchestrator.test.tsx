@@ -492,4 +492,46 @@ describe("NewOrchestrator", () => {
     await waitFor(() => expect(draftSent()).toBeTruthy());
     expect(draftSent()).toMatchObject({ mcpServers: ["linear"] });
   });
+
+  it("creates an orchestrator on the plan picked in the agent rail", async () => {
+    const onSaved = renderForm({
+      agent_session_list_agents: [ready, agentSetup({ plan: "0123456789abcdef0123456789abcdef", planLabel: "Work" })],
+    });
+    await screen.findByLabelText("Playbook instructions");
+    fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Helper" } });
+    await addProject("App");
+    await openModelPicker();
+    fireEvent.click(within(screen.getByRole("group", { name: "Agent" })).getByRole("button", { name: "Claude Code · Work" }));
+    await clickCreate();
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(draftSent()).toMatchObject({ agent: "claude", plan: "0123456789abcdef0123456789abcdef" });
+    expect(invokeMock.mock.calls.some(([cmd, args]) => cmd === "agent_session_models" && (args as InvokeArgs)?.plan === "0123456789abcdef0123456789abcdef")).toBe(true);
+  });
+
+  it("when editing, says the saved plan was removed and keeps it until another is picked", async () => {
+    const self = { ...summary("orch-self", "On Work"), plan: "0123456789abcdef0123456789abcdef" };
+    mockInvoke({
+      agent_session_list_agents: [ready],
+      agent_session_models: [],
+      get_project_summaries: [{ name: "App", local_key: "key-app", directory: "/work/app" }],
+      list_groups: [],
+      list_mcp_server_configs: [],
+      orchestrator_list: [self],
+      orchestrator_scope_projects: [{ key: "key-app", name: "App" }],
+      orchestrator_update: (args: InvokeArgs) => ({ ...(args?.draft as object), id: "orch-self", paused: false, createdAt: "t" }),
+    });
+    render(
+      <AgentSessionsProvider active>
+        <NewOrchestrator initial={{ ...self, policy: { ...self.policy, workerPermissionMode: "acceptEdits" } }} onSaved={vi.fn()} />
+      </AgentSessionsProvider>,
+    );
+    expect(await screen.findByText(/The plan this orchestrator runs on was removed/)).toBeTruthy();
+    await openModelPicker();
+    const rail = screen.getByRole("group", { name: "Agent" });
+    expect(within(rail).getByRole("button", { name: "Claude Code · Removed plan" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(rail).getByRole("button", { name: "Claude Code" })).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(within(rail).getByRole("button", { name: "Claude Code" }));
+    await waitFor(() => expect(screen.queryByText(/The plan this orchestrator runs on was removed/)).toBeNull());
+  });
 });

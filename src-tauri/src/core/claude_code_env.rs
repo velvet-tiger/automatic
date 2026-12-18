@@ -356,6 +356,12 @@ pub(super) fn check_file(
 ///
 /// The file is read and checked again here, so a change made since
 /// [`check_file`] ran is not overwritten.
+///
+/// Only the default user settings get the gateway, never an extra plan's
+/// folder (`agent_sessions::setup`): a plan exists to bill that plan, and
+/// sessions remove base URLs and keys anyway. The launch layer that copies
+/// the default settings to a plan carries only permissions and hooks, so
+/// no `env` either (`sync::plan_homes::CLAUDE_LAYER_KEYS`).
 pub(super) fn write_file(
     path: &Path,
     desired: &GatewayEnv,

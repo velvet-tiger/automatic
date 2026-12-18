@@ -53,6 +53,10 @@ pub struct LaunchSpec {
     /// Variables set in the CLI's environment, such as an orchestrator
     /// run's bearer token. Secrets go here, never in `args`.
     pub extra_env: Vec<(String, EnvValue)>,
+    /// The plan the CLI runs on, set by [`LaunchSpec::with_plan`]. `None`:
+    /// the Default plan. The registry checks it again just before the CLI
+    /// starts, under its lock, so a plan removed meanwhile cannot run.
+    pub plan: Option<crate::core::AgentPlan>,
     /// Automatic's instructions for the agent. Claude reads them from a
     /// private file ([`LaunchSpec::with_instructions_file`]), so the
     /// project name and file names never show in its command line, which
@@ -92,6 +96,16 @@ impl LaunchSpec {
         self.args.push("--append-system-prompt-file".into());
         self.args.push(path.to_string_lossy().into_owned());
         Ok(self)
+    }
+
+    /// This launch pointed at `plan`'s folder, with the variable
+    /// [`super::setup::plan_env`] gives. The Default plan (`None`) adds
+    /// nothing, so the CLI keeps whatever folder the login shell set.
+    pub fn with_plan(mut self, kind: AgentKind, plan: Option<&crate::core::AgentPlan>) -> Self {
+        let env = super::setup::plan_env(kind, plan);
+        self.extra_env.extend(env.into_iter().map(|(name, value)| (name, EnvValue(value))));
+        self.plan = plan.cloned();
+        self
     }
 
     /// This launch with `servers` added for the agent. See [`extra_mcp`]
@@ -224,6 +238,7 @@ pub fn launch_spec(
         choice: choice.clone(),
         mode,
         extra_env: Vec::new(),
+        plan: None,
         instructions,
     })
 }
@@ -408,6 +423,22 @@ mod tests {
         assert!(args.contains("--setting-sources user,project,local"));
         for key in ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY", "CLAUDECODE"] {
             assert!(spec.removed_env.contains(&key), "{} is removed", key);
+        }
+    }
+
+    #[test]
+    fn a_plan_points_the_cli_at_its_folder() {
+        let plan = crate::core::AgentPlan { id: "0123456789abcdef0123456789abcdef".into(), label: "Work".into(), home: "/homes/work".into() };
+        for (kind, name) in [(AgentKind::Claude, "CLAUDE_CONFIG_DIR"), (AgentKind::Codex, "CODEX_HOME")] {
+            let spec = launch_spec(kind, PathBuf::from("/bin/x"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Ask, TEXT.into())
+                .unwrap()
+                .with_plan(kind, Some(&plan));
+            assert_eq!(spec.extra_env, vec![(name.to_string(), EnvValue("/homes/work".into()))]);
+            assert!(!spec.args.iter().any(|a| a.contains("/homes/work")), "the folder stays off the command line");
+            let default = launch_spec(kind, PathBuf::from("/bin/x"), Path::new("/p"), None, &ModelChoice::default(), PermissionMode::Ask, TEXT.into())
+                .unwrap()
+                .with_plan(kind, None);
+            assert!(default.extra_env.is_empty(), "the Default plan sets nothing");
         }
     }
 

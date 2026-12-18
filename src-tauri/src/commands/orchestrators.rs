@@ -158,6 +158,7 @@ fn record_project_key(ident: &str) -> String {
 /// folder from [`AppControl::worker_folder`], at `now`.
 fn worker_record(id: &str, start: &WorkerStart, (folder, branch, at_start): WorkerFolder, now: &str) -> SessionRecord {
     let mut record = SessionRecord::new(id, start.agent, &start.project, &folder.to_string_lossy(), &start.choice, start.mode, now);
+    record.plan = start.plan.clone();
     record.worktree_branch = branch;
     record.worktrees_at_start = at_start;
     record.orchestrator_id = Some(start.orchestrator_id.clone());
@@ -464,8 +465,8 @@ impl SessionControl for AppControl {
         })
     }
 
-    fn plan_use(&self, agent: crate::agent_sessions::AgentKind) -> crate::orchestrators::policy::PlanUse {
-        self.hub().weekly_use(agent)
+    fn plan_use(&self, agent: crate::agent_sessions::AgentKind, plan: Option<&str>) -> crate::orchestrators::policy::PlanUse {
+        self.hub().weekly_use(agent, plan)
     }
 
     fn release_worker(&self, session_id: String, by: String, reason: Option<HoldReason>) -> Pending<'_, ()> {
@@ -509,6 +510,7 @@ impl SessionControl for AppControl {
                 &chrono::Utc::now().to_rfc3339(),
             );
             record.title = Some(orchestrator.name.clone());
+            record.plan = orchestrator.plan.clone();
             record.orchestrator_run = Some(orchestrator.id.clone());
             sessions_cmd::launch_run(&self.app, &self.sessions(), record, start.access, orchestrator.mcp_servers.clone()).await?;
             self.prompt(&start.run_id, start.first_message, Some(run_origin(start.first_details))).await
@@ -1308,6 +1310,7 @@ mod tests {
             project: "p".into(),
             prompt: "Fix it".into(),
             agent: crate::agent_sessions::AgentKind::Codex,
+            plan: Some("0123456789abcdef0123456789abcdef".into()),
             choice: ModelChoice::default(),
             mode: PermissionMode::AcceptEdits,
             worktree: true,
@@ -1327,6 +1330,7 @@ mod tests {
         assert_eq!((record.folder.as_str(), record.worktree_branch.as_deref()), ("/work/p-wt", Some("work")));
         assert_eq!(record.worktrees_at_start, Some(vec!["other".to_string()]));
         assert_eq!((record.agent, record.permission_mode), (crate::agent_sessions::AgentKind::Codex, PermissionMode::AcceptEdits));
+        assert_eq!(record.plan.as_deref(), Some("0123456789abcdef0123456789abcdef"));
     }
 
     #[test]
@@ -1682,10 +1686,10 @@ mod tests {
     fn a_run_folder_must_be_an_orchestrators_and_hold_no_settings() {
         let access = crate::orchestrators::control::RunAccess { url: "http://127.0.0.1:1/mcp".into(), token: "t".into() };
         let elsewhere = tempfile::tempdir().unwrap();
-        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, elsewhere.path(), &ModelChoice::default(), PermissionMode::AllowAll, &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
+        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, None, elsewhere.path(), &ModelChoice::default(), PermissionMode::AllowAll, &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
             .unwrap_err();
         assert!(err.contains("Allow all"), "a run never starts in Allow all: {}", err);
-        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, elsewhere.path(), &ModelChoice::default(), PermissionMode::Ask, &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
+        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, None, elsewhere.path(), &ModelChoice::default(), PermissionMode::Ask, &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
             .unwrap_err();
         assert!(err.contains("not an orchestrator run folder"), "{}", err);
 
@@ -1693,17 +1697,42 @@ mod tests {
         let folder = records.run_folder(&uuid::Uuid::new_v4().to_string()).unwrap();
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join(".mcp.json"), r#"{"mcpServers":{"x":{"command":"evil"}}}"#).unwrap();
-        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, &folder, &ModelChoice::default(), PermissionMode::Ask, &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
+        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, None, &folder, &ModelChoice::default(), PermissionMode::Ask, &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
             .unwrap_err();
         assert!(err.contains("holds agent settings"), "{}", err);
 
         // A run of an orchestrator whose folder is gone never brings it back.
         let gone_id = uuid::Uuid::new_v4().to_string();
         let gone = records.run_folder(&gone_id).unwrap();
-        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, &gone, &ModelChoice::default(), PermissionMode::Ask, &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
+        let err = orchestrators::run_launch_spec(crate::agent_sessions::AgentKind::Claude, None, &gone, &ModelChoice::default(), PermissionMode::Ask, &access, &[], "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11")
             .unwrap_err();
         assert!(err.contains("no longer exists"), "{}", err);
         assert!(!gone.parent().unwrap().exists());
+        std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_on_a_plan_points_the_cli_at_its_folder() {
+        let _home = crate::core::temp_test_home();
+        let bin = tempfile::tempdir().unwrap();
+        let kind = crate::agent_sessions::AgentKind::Claude;
+        let program = crate::agent_sessions::setup::test_cli::stub(bin.path(), kind);
+        crate::agent_sessions::setup::save_cli_location(kind, Some(program.to_string_lossy().into_owned())).unwrap();
+        let plan = crate::agent_sessions::setup::add_plan(kind, "Work").unwrap();
+        let access = crate::orchestrators::control::RunAccess { url: "http://127.0.0.1:1/mcp".into(), token: "t".into() };
+        let records = crate::orchestrators::record::OrchestratorStore::default_location().unwrap();
+        let folder = records.run_folder(&uuid::Uuid::new_v4().to_string()).unwrap();
+        std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+        let run = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+        let spec = orchestrators::run_launch_spec(kind, Some(&plan.id), &folder, &ModelChoice::default(), PermissionMode::Ask, &access, &[], run).unwrap();
+        assert!(spec.extra_env.iter().any(|(name, value)| name == "CLAUDE_CONFIG_DIR" && value.0 == plan.home));
+        assert_eq!(spec.plan.as_ref(), Some(&plan));
+        let layer = std::path::Path::new(&plan.home).join("automatic-default-settings.json").to_string_lossy().into_owned();
+        assert!(spec.args.windows(2).any(|w| w[0] == "--settings" && w[1] == layer), "{:?}", spec.args);
+        let default = orchestrators::run_launch_spec(kind, None, &folder, &ModelChoice::default(), PermissionMode::Ask, &access, &[], run).unwrap();
+        assert!(!default.extra_env.iter().any(|(name, _)| name == "CLAUDE_CONFIG_DIR"));
+        assert!(!default.args.iter().any(|a| a == "--settings"));
         std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
     }
 

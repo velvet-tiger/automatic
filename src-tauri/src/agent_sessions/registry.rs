@@ -39,14 +39,17 @@ const STDERR_DRAIN: Duration = Duration::from_secs(1);
 /// Stderr lines kept for the "process ended" message.
 const STDERR_TAIL: usize = 20;
 
-/// The launch for a session of `kind` in `project_dir`, with the model and
-/// effort in `choice` and the permission `mode`. The agent's instructions
-/// are rendered from `facts`. Blocks.
+/// The launch for a session of `kind` on `plan` (`None`: the Default plan)
+/// in `project_dir`, with the model and effort in `choice` and the
+/// permission `mode`. The agent's instructions are rendered from `facts`.
+/// Refuses a plan that was removed. Blocks.
 ///
 /// Refuses a folder the user has not trusted in `trust`: the CLI would
 /// apply that folder's own hooks, MCP servers and permissions at once.
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_launch(
     kind: AgentKind,
+    plan: Option<&str>,
     project_dir: &Path,
     trust: &TrustStore,
     resume: Option<&str>,
@@ -63,8 +66,14 @@ pub fn prepare_launch(
             project_dir.display()
         ));
     }
-    let program = setup::ready_program(kind)?;
-    launch::launch_spec(kind, program, project_dir, resume, choice, mode, instructions::session_instructions(facts))
+    let (program, plan) = setup::ready_program(kind, plan)?;
+    let mut spec = launch::launch_spec(kind, program, project_dir, resume, choice, mode, instructions::session_instructions(facts))?
+        .with_plan(kind, plan.as_ref());
+    if let Some(plan) = &plan {
+        // The Default plan's user rules and hooks apply on every plan.
+        spec.args.extend(crate::sync::plan_homes::prepare_plan_launch(kind, plan)?);
+    }
+    Ok(spec)
 }
 
 /// Receives every event of every session, tagged with the session id.
@@ -145,6 +154,11 @@ impl SessionRegistry {
         let mut live = self.sessions.lock().unwrap();
         if live.contains_key(session_id) {
             return Err("This session is already running".into());
+        }
+        // Checked again under the lock that removing a plan also holds, so
+        // a plan removed since the launch was prepared never runs.
+        if let Some(plan) = &spec.plan {
+            setup::confirm_plan(kind, plan)?;
         }
         let protocol: Box<dyn AgentProtocol> = match kind {
             AgentKind::Claude => {
@@ -530,7 +544,7 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         let trust = TrustStore::at(data.path().join("trusted-folders.json"));
-        let err = prepare_launch(AgentKind::Claude, project.path(), &trust, None, &ModelChoice::default(), PermissionMode::Ask, &SessionFacts::default()).unwrap_err();
+        let err = prepare_launch(AgentKind::Claude, None, project.path(), &trust, None, &ModelChoice::default(), PermissionMode::Ask, &SessionFacts::default()).unwrap_err();
         assert!(err.contains("Trust the folder"), "{}", err);
     }
 
@@ -547,6 +561,7 @@ mod tests {
             choice: ModelChoice::default(),
             mode: PermissionMode::Ask,
             extra_env: Vec::new(),
+            plan: None,
             instructions: String::new(),
         };
         let sink: EventSink = Arc::new(|_: &str, _: SessionEvent| {});
@@ -574,6 +589,7 @@ mod tests {
             choice: ModelChoice::default(),
             mode: PermissionMode::Ask,
             extra_env: Vec::new(),
+            plan: None,
             instructions: String::new(),
         }
     }
@@ -734,5 +750,66 @@ mod tests {
         });
         registry.stop_and_wait(S1, Duration::from_secs(5)).await.unwrap();
         assert!(!registry.is_running(S1));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_launch_on_a_plan_removed_since_it_was_prepared_never_starts() {
+        let _home = crate::core::temp_test_home();
+        let dir = tempfile::tempdir().unwrap();
+        let work = setup::add_plan(AgentKind::Claude, "Work").unwrap();
+        let spec = cat_spec(dir.path()).with_plan(AgentKind::Claude, Some(&work));
+        setup::remove_plan(AgentKind::Claude, &work.id, true, |_| false).unwrap();
+        let registry = SessionRegistry::default();
+        let err = registry.start(AgentKind::Claude, &spec, S1, Arc::new(|_: &str, _: SessionEvent| {}), quiet()).unwrap_err();
+        assert!(err.contains("was removed"), "{}", err);
+        assert!(!registry.is_running(S1));
+        assert!(!Path::new(&work.home).exists(), "the CLI never made the folder again");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepare_launch_points_the_cli_at_the_plan_and_refuses_a_removed_one() {
+        let _home = crate::core::temp_test_home();
+        let bin = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let trust = TrustStore::at(data.path().join("trusted-folders.json"));
+        let fingerprint = trust.folder_trust(project.path()).unwrap().fingerprint;
+        trust.trust(project.path(), &fingerprint).unwrap();
+        for kind in AgentKind::ALL {
+            let program = setup::test_cli::stub(bin.path(), kind);
+            setup::save_cli_location(kind, Some(program.to_string_lossy().into_owned())).unwrap();
+            let work = setup::add_plan(kind, "Work").unwrap();
+            let name = setup::plan_env_name(kind);
+            let spec = prepare_launch(kind, Some(&work.id), project.path(), &trust, None, &ModelChoice::default(), PermissionMode::Ask, &SessionFacts::default()).unwrap();
+            assert_eq!(spec.extra_env, vec![(name.to_string(), launch::EnvValue(work.home.clone()))]);
+            assert_eq!(spec.plan.as_ref(), Some(&work));
+            let default = prepare_launch(kind, None, project.path(), &trust, None, &ModelChoice::default(), PermissionMode::Ask, &SessionFacts::default()).unwrap();
+            assert!(default.extra_env.is_empty() && default.plan.is_none());
+            assert!(!default.args.iter().any(|a| a == "--settings"), "the Default plan gets no layer");
+            match kind {
+                AgentKind::Claude => {
+                    let layer = Path::new(&work.home).join("automatic-default-settings.json").to_string_lossy().into_owned();
+                    let has_layer = |args: &[String]| args.windows(2).any(|w| w[0] == "--settings" && w[1] == layer);
+                    assert!(has_layer(&spec.args), "{:?}", spec.args);
+                    let resume = "0b6e4b9e-2f4c-4a8e-9a57-3f1f2d1c7b10";
+                    let resumed = prepare_launch(kind, Some(&work.id), project.path(), &trust, Some(resume), &ModelChoice::default(), PermissionMode::Ask, &SessionFacts::default()).unwrap();
+                    assert!(has_layer(&resumed.args), "a resume gets the layer too: {:?}", resumed.args);
+                }
+                AgentKind::Codex => {
+                    // The default hooks reach the plan before the launch.
+                    let default_home = crate::sync::plan_homes::codex_default_home().unwrap();
+                    std::fs::create_dir_all(&default_home).unwrap();
+                    std::fs::write(default_home.join("hooks.json"), "{\"default\":true}").unwrap();
+                    prepare_launch(kind, Some(&work.id), project.path(), &trust, None, &ModelChoice::default(), PermissionMode::Ask, &SessionFacts::default()).unwrap();
+                    assert_eq!(std::fs::read_to_string(Path::new(&work.home).join("hooks.json")).unwrap(), "{\"default\":true}");
+                    assert!(!spec.args.iter().any(|a| a == "--settings"));
+                }
+            }
+            setup::remove_plan(kind, &work.id, false, |_| false).unwrap();
+            let err = prepare_launch(kind, Some(&work.id), project.path(), &trust, None, &ModelChoice::default(), PermissionMode::Ask, &SessionFacts::default()).unwrap_err();
+            assert!(err.contains("was removed"), "{}", err);
+        }
     }
 }

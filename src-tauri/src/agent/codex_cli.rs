@@ -432,6 +432,24 @@ impl Agent for CodexCli {
         write_codex_global_mcp(&target.path, desired, previously_managed)
     }
 
+    /// A plan folder is `CODEX_HOME`, which holds its own `config.toml`.
+    fn plan_global_mcp_path(&self, home: &Path) -> Option<PathBuf> {
+        Some(home.join("config.toml"))
+    }
+
+    fn global_mcp_entry_names_at(&self, path: &Path) -> HashSet<String> {
+        discover_codex_global_config(path).keys().cloned().collect()
+    }
+
+    fn write_global_mcp_config_at(
+        &self,
+        path: &Path,
+        desired: &Map<String, Value>,
+        previously_managed: &[String],
+    ) -> Result<GlobalMcpWriteReport, String> {
+        write_codex_global_mcp(path, desired, previously_managed)
+    }
+
     fn hook_events(&self) -> &'static [&'static str] {
         CODEX_SUPPORTED_EVENTS
     }

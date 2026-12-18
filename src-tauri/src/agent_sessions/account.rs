@@ -112,10 +112,11 @@ fn title_case(raw: &str) -> String {
 
 /// Ask Codex at `program` which account it is signed in to. Runs
 /// `codex app-server` in the temporary folder for at most
-/// [`CLI_CHECK_LIMIT`], without the API keys sessions remove, and ends it
-/// with every process it started.
-pub async fn read_codex_account(program: PathBuf) -> Result<Option<AgentAccount>, String> {
-    let result = model_list::app_server_call(program, "account/read", CLI_CHECK_LIMIT, "read its account").await?;
+/// [`CLI_CHECK_LIMIT`], without the API keys sessions remove, with `env`
+/// set (a plan's `CODEX_HOME`, from `setup::plan_env`), and ends it with
+/// every process it started.
+pub async fn read_codex_account(program: PathBuf, env: Vec<(String, String)>) -> Result<Option<AgentAccount>, String> {
+    let result = model_list::app_server_call(program, env, "account/read", CLI_CHECK_LIMIT, "read its account").await?;
     parse_codex_account(&result)
 }
 

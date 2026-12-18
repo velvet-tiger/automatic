@@ -1380,3 +1380,118 @@ fn user_settings_directories_lists_the_folders_in_the_moved_user_file() {
         assert!(user_settings_directories().is_err(), "a damaged file must not read as an empty list");
     });
 }
+
+// ── Extra plans ───────────────────────────────────────────────────────────────
+
+/// Records that keep `paths` in user settings for one checkout.
+fn records_keeping(paths: &[&str]) -> DirectoryRecords {
+    let mut records = DirectoryRecords::default();
+    set_record(
+        &mut records.user_settings,
+        "key-app",
+        "/work/app",
+        OwnedEntries { written: paths.iter().map(|p| p.to_string()).collect(), declined: BTreeSet::new() },
+    );
+    records
+}
+
+fn save_records(records: &DirectoryRecords) {
+    let path = records_path().unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, serde_json::to_string(records).unwrap()).unwrap();
+}
+
+
+#[cfg(unix)]
+#[test]
+fn sync_and_forget_reach_every_plan_and_keep_its_own_folders() {
+    let _home = temp_test_home();
+    let _gateway = super::super::custom_gateway::test_support::gateway_store_lock();
+    let ws = workspace();
+    let work = crate::agent_sessions::setup::add_plan(crate::agent_sessions::AgentKind::Claude, "Work").unwrap();
+    let team = crate::agent_sessions::setup::add_plan(crate::agent_sessions::AgentKind::Claude, "Team").unwrap();
+    let work_file = Path::new(&work.home).join("settings.json");
+    let team_file = Path::new(&team.home).join("settings.json");
+    // The user added a folder to one plan by hand.
+    fs::write(&team_file, r#"{"permissions":{"additionalDirectories":["/mine"]},"model":"opus"}"#).unwrap();
+    // A custom gateway writes its env block into the default user settings only.
+    super::super::custom_gateway::test_support::save_test_gateway("plain-token");
+    assert!(fs::read_to_string(user_file()).unwrap().contains("env"), "the gateway is in the default file");
+
+    always_user();
+    consent();
+    let a = register(&repo(&ws.base, "a"), "a", |_| {});
+    let b = register(&repo(&ws.base, "b"), "b", |_| {});
+    group("team", &[&a, &b], true);
+    sync(&a);
+    let b_path = canonical(Path::new(&b.directory));
+    assert_eq!(directories_in(&user_file()), vec![b_path.clone()]);
+    assert_eq!(directories_in(&work_file), vec![b_path.clone()]);
+    assert_eq!(directories_in(&team_file), vec!["/mine".to_string(), b_path.clone()]);
+    assert!(fs::read_to_string(&team_file).unwrap().contains("opus"), "other keys stay");
+    for file in [&work_file, &team_file] {
+        assert!(!fs::read_to_string(file).unwrap().contains("env"), "no gateway env reaches a plan");
+    }
+    assert!(writable_folders_findings(&reread(&a)).unwrap().unwrap().plans_missing.is_empty());
+
+    // Running it again changes nothing.
+    let before = fs::read(&work_file).unwrap();
+    let modified = fs::metadata(&work_file).unwrap().modified().unwrap();
+    sync(&a);
+    assert_eq!(fs::read(&work_file).unwrap(), before);
+    assert_eq!(fs::metadata(&work_file).unwrap().modified().unwrap(), modified);
+
+    // A plan whose file lost the folder shows in the findings, by name.
+    fs::write(&work_file, "{}").unwrap();
+    let findings = writable_folders_findings(&reread(&a)).unwrap().unwrap();
+    assert_eq!(findings.plans_missing, vec![PlanMissingFolders { plan: work.id.clone(), label: "Work".into(), folders: vec![b_path.clone()] }]);
+    sync(&a);
+    assert_eq!(directories_in(&work_file), vec![b_path.clone()]);
+
+    // Forgetting the checkout removes its folders from every plan, not the user's own.
+    forget_writable_folders(&a.local_key).expect("forget");
+    assert!(directories_in(&work_file).is_empty());
+    assert_eq!(directories_in(&team_file), vec!["/mine".to_string()]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_plan_gets_the_folders_and_the_others_are_not_rewritten() {
+    let _home = temp_test_home();
+    let ws = workspace();
+    let work = crate::agent_sessions::setup::add_plan(crate::agent_sessions::AgentKind::Claude, "Work").unwrap();
+    always_user();
+    consent();
+    let a = register(&repo(&ws.base, "a"), "a", |_| {});
+    let b = register(&repo(&ws.base, "b"), "b", |_| {});
+    group("team", &[&a, &b], true);
+    sync(&a);
+    let work_file = Path::new(&work.home).join("settings.json");
+    // Something else changes the Work plan's list; adding a plan must not touch it.
+    fs::write(&work_file, "{}").unwrap();
+    let team = crate::agent_sessions::setup::add_plan(crate::agent_sessions::AgentKind::Claude, "Team").unwrap();
+    assert_eq!(directories_in(&Path::new(&team.home).join("settings.json")), vec![canonical(Path::new(&b.directory))]);
+    assert_eq!(fs::read_to_string(&work_file).unwrap(), "{}", "only the new plan was synced");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_damaged_plan_record_is_an_error_naming_it() {
+    let _home = temp_test_home();
+    crate::agent_sessions::setup::add_plan(crate::agent_sessions::AgentKind::Claude, "Work").unwrap();
+    let path = get_automatic_dir().unwrap().join(PLAN_RECORD_FILE);
+    fs::write(&path, "{ not json").unwrap();
+    let err = mirror_user_directories_to_plans().unwrap_err();
+    assert!(err.contains(PLAN_RECORD_FILE) && err.contains("damaged"), "{}", err);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_missing_plan_folder_is_skipped_and_not_made_again() {
+    let _home = crate::core::temp_test_home();
+    let work = crate::agent_sessions::setup::add_plan(crate::agent_sessions::AgentKind::Claude, "Work").unwrap();
+    fs::remove_dir(&work.home).unwrap();
+    save_records(&records_keeping(&["/shared/a"]));
+    mirror_user_directories_to_plans().unwrap();
+    assert!(!Path::new(&work.home).exists());
+}

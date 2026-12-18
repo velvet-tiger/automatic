@@ -56,6 +56,9 @@ const PERMISSIONS_KEY: &str = "permissions";
 const DIRECTORIES_KEY: &str = "additionalDirectories";
 const BLOCK_WRITES_KEY: &str = "blockWritesOutsideWorkingDirectories";
 const RECORD_FILE: &str = "claude-directories.json";
+/// What Automatic wrote into each extra Claude Code plan's `settings.json`,
+/// by plan id. See [`mirror_user_directories_to_plans`].
+const PLAN_RECORD_FILE: &str = "claude-plan-directories.json";
 /// Ends the "Update git to ..." sentence of a git refusal.
 const GIT_PURPOSE: &str = "let Claude Code use this project's local settings";
 
@@ -930,6 +933,17 @@ pub struct WritableFoldersFindings {
     pub refused: Vec<RefusedFolder>,
     /// See [`AssessFacts::left_in_tracked_local`].
     pub left_in_tracked_local: Vec<String>,
+    /// Extra Claude Code plans whose `settings.json` lacks folders this
+    /// checkout keeps in user settings. Filled in after [`assess`].
+    pub plans_missing: Vec<PlanMissingFolders>,
+}
+
+/// The folders one extra plan's `settings.json` lacks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PlanMissingFolders {
+    pub plan: String,
+    pub label: String,
+    pub folders: Vec<String>,
 }
 
 /// The settings fragment that adds `paths` as working folders.
@@ -968,6 +982,7 @@ pub(crate) fn assess(facts: &AssessFacts) -> WritableFoldersFindings {
         .collect();
     unreadable.extend(facts.trust_unreadable.iter().cloned());
     WritableFoldersFindings {
+        plans_missing: Vec::new(),
         wanted: facts.folders.wanted.clone(),
         paste_json: paste_json(&uncovered),
         uncovered,
@@ -1378,7 +1393,12 @@ pub fn writable_folders_findings(project: &Project) -> Result<Option<WritableFol
     }
     let gathered = gather(project)?;
     let own = &gathered.own;
-    let (last_sync_errors, local_record) = match read_records() {
+    let records = read_records();
+    let plans_missing = match &records {
+        Ok(records) => plans_missing_folders(records, &project.local_key, &gathered.folder_key)?,
+        Err(_) => Vec::new(),
+    };
+    let (last_sync_errors, local_record) = match records {
         Ok(records) => (
             records
                 .last_errors
@@ -1430,7 +1450,7 @@ pub fn writable_folders_findings(project: &Project) -> Result<Option<WritableFol
         notice_hidden: project.local_writable_folders_notice_hidden,
         groups_switched_off: gathered.groups_off,
     };
-    Ok(Some(assess(&facts)))
+    Ok(Some(WritableFoldersFindings { plans_missing, ..assess(&facts) }))
 }
 
 // ── Sync ──────────────────────────────────────────────────────────────────────
@@ -1570,6 +1590,10 @@ pub fn sync_writable_folders(project: &Project) -> Result<WritableFoldersSync, S
         outcome.errors.push(format!(
             "Automatic changed Claude Code's settings but could not record it: {e}"
         ));
+    }
+    // Extra plans read their own settings file, so they get the same folders.
+    if let Err(e) = mirror_to_plans_locked(None) {
+        eprintln!("[automatic] {}", e);
     }
     Ok(outcome)
 }
@@ -1723,11 +1747,145 @@ pub fn forget_writable_folders(local_key: &str) -> Result<(), String> {
     records.local_settings.remove(local_key);
     records.last_errors.remove(local_key);
     commit_records(local_key, &RecordScope::Checkout, &records, base, seen)?;
+    if let Err(e) = mirror_to_plans_locked(None) {
+        errors.push(e);
+    }
     if errors.is_empty() {
         Ok(())
     } else {
         Err(errors.join("; "))
     }
+}
+
+/// The folders Automatic keeps in user settings for every checkout.
+fn user_settings_written(records: &DirectoryRecords) -> BTreeSet<String> {
+    records
+        .user_settings
+        .values()
+        .flat_map(|folders| folders.values())
+        .flat_map(|entries| entries.written.iter().cloned())
+        .collect()
+}
+
+/// Give every extra Claude Code plan the folders Automatic keeps in the
+/// default user settings, in the plan's own `settings.json`, and remove
+/// those it no longer keeps. Each plan's entries have their own record, so
+/// an entry the user added to a plan's file is never removed, and one the
+/// user deleted there is not added back while it stays wanted. A plan whose
+/// folder is missing is skipped. Returns the plans that failed.
+pub fn mirror_user_directories_to_plans() -> Result<(), String> {
+    mirror_user_directories_to_plan(None)
+}
+
+/// [`mirror_user_directories_to_plans`] for the plan `only` alone, or for
+/// every plan when `None`.
+pub fn mirror_user_directories_to_plan(only: Option<&str>) -> Result<(), String> {
+    let _writes = hold_settings_writes();
+    mirror_to_plans_locked(only)
+}
+
+/// Read the plan records: what Automatic wrote into each plan's
+/// `settings.json`, and the text they came from (`None`: no file). A file
+/// that cannot be parsed is an error naming it: without it, an entry
+/// Automatic wrote would look like the user's and stay for good.
+fn read_plan_records() -> Result<(BTreeMap<String, OwnedEntries>, Option<String>), String> {
+    let path = get_automatic_dir()?.join(PLAN_RECORD_FILE);
+    let seen = match fs::read_to_string(&path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("Could not read {}: {}", path.display(), e)),
+    };
+    let records = match seen.as_deref() {
+        Some(text) => serde_json::from_str(text)
+            .map_err(|e| format!("{} is damaged: {}. Fix or delete it, then sync again.", path.display(), e))?,
+        None => BTreeMap::new(),
+    };
+    Ok((records, seen))
+}
+
+/// [`mirror_user_directories_to_plan`] for a caller that holds
+/// [`hold_settings_writes`]. Returns the failures joined.
+fn mirror_to_plans_locked(only: Option<&str>) -> Result<(), String> {
+    let wanted = user_settings_written(&read_records()?);
+    let kind = crate::agent_sessions::AgentKind::Claude;
+    let plans = crate::sync::plan_homes::plan_homes(kind);
+    let records_path = get_automatic_dir()?.join(PLAN_RECORD_FILE);
+    let (before, seen) = read_plan_records()?;
+    let mut after = before.clone();
+    let mut errors = Vec::new();
+    for (plan, home) in plans.iter().filter(|(p, _)| only.is_none_or(|id| p.id == id)) {
+        let record = before.get(&plan.id).cloned().unwrap_or_default();
+        // Checked again just before the write: the folder must still be the
+        // one Automatic made, not a link something swapped in since.
+        let mirrored = crate::agent_sessions::setup::check_plan_folder(kind, plan)
+            .and_then(|()| mirror_into_plan(home, &record, &wanted));
+        match mirrored {
+            Ok(entries) => {
+                after.insert(plan.id.clone(), entries);
+            }
+            Err(e) => errors.push(format!("{}: {}", plan.label, e)),
+        }
+    }
+    // A removed plan's record goes with it.
+    if let Ok(settings) = read_settings() {
+        let ids: BTreeSet<&String> = settings.agent_clis.claude.plans.iter().map(|p| &p.id).collect();
+        after.retain(|id, _| ids.contains(id));
+    }
+    after.retain(|_, entries| !entries.is_empty());
+    if after != before {
+        let text = serde_json::to_string_pretty(&after).map_err(|e| e.to_string())?;
+        if !replace_text_unless_changed(&records_path, &text, seen.as_deref())? {
+            errors.push(format!("{} changed while Automatic was writing it", records_path.display()));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("Could not give every Claude Code plan its folders: {}", errors.join("; ")))
+    }
+}
+
+/// The folders the checkout `key` at `folder_key` keeps in user settings
+/// that each extra Claude Code plan's `settings.json` lacks, for drift. A
+/// folder the user deleted from a plan's file is not missing. Plans with
+/// nothing missing, and plans whose folder is missing, are left out. Reads only.
+fn plans_missing_folders(records: &DirectoryRecords, key: &str, folder_key: &str) -> Result<Vec<PlanMissingFolders>, String> {
+    let wanted = record_of(&records.user_settings, key, folder_key).written;
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (plan_records, _) = read_plan_records()?;
+    let mut missing = Vec::new();
+    for (plan, home) in crate::sync::plan_homes::plan_homes(crate::agent_sessions::AgentKind::Claude) {
+        let path = home.join("settings.json");
+        let present = settings_file_facts(&path, "", Some(&home)).directories;
+        let declined = plan_records.get(&plan.id).map(|r| r.declined.clone()).unwrap_or_default();
+        let folders: Vec<String> =
+            wanted.iter().filter(|p| !present.contains(*p) && !declined.contains(*p)).cloned().collect();
+        if !folders.is_empty() {
+            missing.push(PlanMissingFolders { plan: plan.id, label: plan.label, folders });
+        }
+    }
+    Ok(missing)
+}
+
+/// Bring the folders in `home/settings.json` in line with `wanted`, given
+/// the plan's `record`, and return its new record. The write must stay in
+/// `home`.
+fn mirror_into_plan(home: &Path, record: &OwnedEntries, wanted: &BTreeSet<String>) -> Result<OwnedEntries, String> {
+    let path = home.join("settings.json");
+    if let Some(reason) = crate::sync::project_write_refusal(home, &path) {
+        return Err(format!("Refused to write {}: {}", path.display(), reason));
+    }
+    let loaded = load(&path)?;
+    if loaded.text.is_none() && wanted.is_empty() {
+        return Ok(OwnedEntries::default());
+    }
+    let merge = merge_directories(loaded.root, record, &BTreeSet::new(), wanted, &path)?;
+    if merge.changed {
+        write_root(&path, &merge.root, loaded.text.as_deref(), Permissions::Keep)?;
+    }
+    Ok(merge.entries)
 }
 
 /// Replace the checkout's "Other folders Claude can edit". Each new folder

@@ -1102,6 +1102,7 @@ mod tests {
             playbook: "p".into(),
             preset: Preset::Triage,
             agent: crate::agent_sessions::AgentKind::Claude,
+            plan: None,
             model: None,
             effort: None,
             policy: Policy::for_preset(Preset::Triage, crate::agent_sessions::mode::PermissionMode::Ask),

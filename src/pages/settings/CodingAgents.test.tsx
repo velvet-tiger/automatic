@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs } from "../../test/tauriMock";
 import { agentSetup } from "../../test/agentSetup";
+import { ask } from "@tauri-apps/plugin-dialog";
 import { AGENT_CLIS_CHANGED_EVENT, type AgentSetup } from "../../lib/agentSessions";
 import type { TerminalTab } from "../../components/terminal/TerminalContext";
 import SettingsCodingAgents from "./CodingAgents";
@@ -253,7 +254,7 @@ describe("Settings > Coding agents", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Codex v0/ }));
     expect(await within(detail("Codex")).findByText("Reading the account…")).toBeTruthy();
-    expect(calls("agent_session_agent_account")).toEqual([{ agent: "codex" }]);
+    expect(calls("agent_session_agent_account")).toEqual([{ agent: "codex", plan: null }]);
     await act(async () => answer({ email: "you@example.com", organisation: "Example Uni", plan: "ChatGPT Edu", expires: null }));
     expect(await within(detail("Codex")).findByText("ChatGPT Edu")).toBeTruthy();
     expect(within(detail("Codex")).getByText("Example Uni")).toBeTruthy();
@@ -263,5 +264,125 @@ describe("Settings > Coding agents", () => {
     mockAgents([codex()], { agent_session_agent_account: () => Promise.reject("Codex did not read its account in time") });
     render(<SettingsCodingAgents />);
     expect(await screen.findByText("Could not read the account: Codex did not read its account in time")).toBeTruthy();
+  });
+
+  describe("plans", () => {
+    const WORK = "0123456789abcdef0123456789abcdef";
+    const HOME = `/Users/you/.automatic/agent-homes/claude/${WORK}`;
+    const work = (over: Partial<AgentSetup> = {}): AgentSetup =>
+      claude({
+        plan: WORK,
+        planLabel: "Work",
+        state: "signedOut",
+        account: null,
+        actions: [{ id: "signIn", label: "Sign in", command: `CLAUDE_CONFIG_DIR='${HOME}' '${CLAUDE}' auth login` }],
+        ...over,
+      });
+
+    it("lists each plan under its agent, with the Default plan named", async () => {
+      mockAgents([claude(), work({ state: "ready", account: { email: "work@example.com", organisation: null, plan: "Team", expires: null } }), codex()]);
+      render(<SettingsCodingAgents />);
+      const list = await screen.findByRole("list", { name: "Coding agents" });
+      expect(within(list).getByText("Claude Code · Default")).toBeTruthy();
+      expect(within(list).getByText("Work")).toBeTruthy();
+      expect(within(list).getByText("work@example.com · Team")).toBeTruthy();
+      // Codex has no other plan, so it keeps its own name.
+      expect(within(list).getByText("Codex")).toBeTruthy();
+      expect(screen.getByRole("region", { name: "Claude Code · Default" })).toBeTruthy();
+    });
+
+    it("shows a plan's status with its own sign-in command", async () => {
+      mockAgents([claude(), work()]);
+      render(<SettingsCodingAgents />);
+      fireEvent.click(await screen.findByRole("button", { name: "Claude Code · Work" }));
+      const pane = detail("Claude Code · Work");
+      expect(within(pane).getByText("Claude Code is not signed in. Sessions cannot start.")).toBeTruthy();
+      fireEvent.click(within(pane).getByRole("button", { name: "Sign in" }));
+      await settle();
+      expect(terminal.runCommand).toHaveBeenCalledWith({
+        command: `CLAUDE_CONFIG_DIR='${HOME}' '${CLAUDE}' auth login`,
+        folder: "/Users/you",
+      });
+      // The location belongs to the agent, so a plan shows its name instead.
+      expect(within(pane).queryByLabelText("Location")).toBeNull();
+      expect(within(pane).getByLabelText("Name")).toHaveValue("Work");
+      expect(within(pane).getByText("The Default plan's rules and hooks also apply to this plan.")).toBeTruthy();
+    });
+
+    it("adds a plan from its name and opens it", async () => {
+      let agents = [claude(), codex()];
+      mockAgents([], {
+        agent_session_list_agents: () => agents,
+        agent_session_add_plan: (args: InvokeArgs) => {
+          agents = [claude(), work({ planLabel: String(args?.label) }), codex()];
+          return { id: WORK, label: args?.label, home: HOME };
+        },
+      });
+      render(<SettingsCodingAgents />);
+      fireEvent.click(await screen.findByRole("button", { name: "Add Claude Code plan" }));
+      const field = screen.getByRole("textbox", { name: "Name of the new Claude Code plan" });
+      fireEvent.change(field, { target: { value: "  Work  " } });
+      fireEvent.keyDown(field, { key: "Enter" });
+      await settle();
+      await settle();
+      expect(calls("agent_session_add_plan")).toEqual([{ agent: "claude", label: "Work" }]);
+      expect(screen.getByRole("region", { name: "Claude Code · Work" })).toBeTruthy();
+    });
+
+    it("shows why a plan name was refused and keeps the field open", async () => {
+      mockAgents([claude()], { agent_session_add_plan: () => Promise.reject("Claude Code already has a plan called \"Work\".") });
+      render(<SettingsCodingAgents />);
+      fireEvent.click(await screen.findByRole("button", { name: "Add Claude Code plan" }));
+      const field = screen.getByRole("textbox", { name: "Name of the new Claude Code plan" });
+      fireEvent.change(field, { target: { value: "Work" } });
+      fireEvent.keyDown(field, { key: "Enter" });
+      expect(await screen.findByText("Claude Code already has a plan called \"Work\".")).toBeTruthy();
+      expect(field).toBeTruthy();
+    });
+
+    it("renames a plan when its name field loses focus", async () => {
+      mockAgents([claude(), work()], { agent_session_rename_plan: null });
+      render(<SettingsCodingAgents />);
+      fireEvent.click(await screen.findByRole("button", { name: "Claude Code · Work" }));
+      const name = within(detail("Claude Code · Work")).getByLabelText("Name");
+      fireEvent.change(name, { target: { value: "Team" } });
+      fireEvent.blur(name);
+      await settle();
+      expect(calls("agent_session_rename_plan")).toEqual([{ agent: "claude", plan: WORK, label: "Team" }]);
+    });
+
+    it("asks before removing a plan, and again before deleting its folder", async () => {
+      mockAgents([claude(), work()], { agent_session_remove_plan: null });
+      vi.mocked(ask).mockReset().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+      render(<SettingsCodingAgents />);
+      fireEvent.click(await screen.findByRole("button", { name: "Claude Code · Work" }));
+      fireEvent.click(within(detail("Claude Code · Work")).getByRole("button", { name: "Remove" }));
+      await settle();
+      expect(vi.mocked(ask)).toHaveBeenCalledTimes(2);
+      expect(calls("agent_session_remove_plan")).toEqual([{ agent: "claude", plan: WORK, deleteFolder: false }]);
+    });
+
+    it("removes nothing when the user cancels", async () => {
+      mockAgents([claude(), work()], { agent_session_remove_plan: null });
+      vi.mocked(ask).mockReset().mockResolvedValueOnce(false);
+      render(<SettingsCodingAgents />);
+      fireEvent.click(await screen.findByRole("button", { name: "Claude Code · Work" }));
+      fireEvent.click(within(detail("Claude Code · Work")).getByRole("button", { name: "Remove" }));
+      await settle();
+      expect(calls("agent_session_remove_plan")).toEqual([]);
+    });
+
+    it("reads each Codex plan's own account", async () => {
+      const codexWork = codex({ plan: WORK, planLabel: "Work" });
+      mockAgents([codex(), codexWork], { agent_session_agent_account: () => null });
+      render(<SettingsCodingAgents />);
+      await screen.findByRole("region", { name: "Codex · Default" });
+      fireEvent.click(screen.getByRole("button", { name: "Codex · Work" }));
+      await settle();
+      expect(calls("agent_session_agent_account")).toEqual([
+        { agent: "codex", plan: null },
+        { agent: "codex", plan: WORK },
+      ]);
+    });
   });
 });

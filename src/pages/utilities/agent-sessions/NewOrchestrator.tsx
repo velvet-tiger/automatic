@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertCircle, Workflow } from "lucide-react";
 import { FooterSelect } from "../../../components/FooterSelect";
-import { enabledAgentFor, modeLabel, PERMISSION_MODES, type AgentId, type ModelChoice, type PermissionMode } from "../../../lib/agentSessions";
+import { agentChoices, enabledAgentFor, knownPlan, modeLabel, providerLabel, PERMISSION_MODES, type AgentId, type ModelChoice, type PermissionMode } from "../../../lib/agentSessions";
 import { McpSelector } from "../../../components/McpSelector";
 import {
   createOrchestrator,
@@ -99,14 +99,22 @@ export default function NewOrchestrator({
   const [preset, setPreset] = useState<OrchestratorPreset>(initial?.preset ?? "triage");
   const [playbook, setPlaybook] = useState(initial?.playbook ?? "");
   const [policy, setPolicy] = useState<OrchestratorPolicy | null>(initial?.policy ?? null);
-  /** The agent picked here. Null: the saved one, or the first agent turned on. */
-  const [pickedAgent, setAgent] = useState<AgentId | null>(initial?.agent ?? null);
-  const agent: AgentId = pickedAgent ?? enabledAgentFor(agents, "claude") ?? "claude";
+  /** The agent and plan picked here. Null: the saved ones, or the first agent turned on. */
+  const [picked, setPicked] = useState<{ agent: AgentId; plan: string | null } | null>(
+    initial ? { agent: initial.agent, plan: initial.plan ?? null } : null,
+  );
+  const agent: AgentId = picked?.agent ?? enabledAgentFor(agents, "claude") ?? "claude";
+  const plan = picked?.plan ?? null;
+  // A saved plan removed since in Settings > Coding agents. It stays chosen,
+  // and is shown as removed, so the form never claims the Default plan
+  // while the saved orchestrator still names the removed one.
+  const planRemoved = knownPlan(agents, agent, plan) !== plan;
   // Agents turned off in Settings > Coding agents are not offered. An
   // orchestrator that already runs one keeps it listed.
-  const agentOptions = agents
-    .filter((a) => a.enabled || a.agent === agent)
-    .map((a) => ({ agent: a.agent, label: a.label }));
+  const agentOptions = [
+    ...agentChoices(agents, (a) => a.enabled || (a.agent === agent && a.plan === plan)),
+    ...(planRemoved && plan !== null ? [{ agent, plan, label: `${agents.find((a) => a.agent === agent)?.label ?? providerLabel(agent)} · Removed plan` }] : []),
+  ];
   const [choice, setChoice] = useState<ModelChoice>({ model: initial?.model ?? null, effort: initial?.effort ?? null });
   const [mcpServers, setMcpServers] = useState<string[]>(initial?.mcpServers ?? []);
   const [scheduleMinutes, setScheduleMinutes] = useState<number | null>(initial?.scheduleMinutes ?? null);
@@ -120,7 +128,7 @@ export default function NewOrchestrator({
   const [libraryServers, setLibraryServers] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const models = useAgentModels(agent);
+  const models = useAgentModels(agent, planRemoved ? null : plan);
 
   useEffect(() => {
     listGroupNames()
@@ -220,6 +228,7 @@ export default function NewOrchestrator({
       playbook,
       preset,
       agent,
+      plan,
       model: choice.model,
       effort: choice.effort,
       policy: {
@@ -322,8 +331,9 @@ export default function NewOrchestrator({
             <ModelPicker
               agents={agentOptions}
               agent={agent}
-              onAgentChange={(next) => {
-                setAgent(next);
+              plan={plan}
+              onAgentChange={(next, nextPlan) => {
+                setPicked({ agent: next, plan: nextPlan });
                 setChoice({ model: null, effort: null });
               }}
               models={models}
@@ -331,6 +341,12 @@ export default function NewOrchestrator({
               onChange={setChoice}
             />
           </div>
+          {planRemoved && (
+            <p role="alert" className="mt-1.5 text-[12px] text-danger">
+              The plan this orchestrator runs on was removed in Settings &gt; Coding agents, so its runs cannot start.
+              Pick another plan and save.
+            </p>
+          )}
         </Field>
 
         {policy && (

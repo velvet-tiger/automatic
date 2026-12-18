@@ -62,6 +62,8 @@ export interface OrchestratorDraft {
   playbook: string;
   preset: OrchestratorPreset;
   agent: AgentId;
+  /** The plan of `agent` each run uses, and its workers of the same agent. Missing or null: the Default plan. */
+  plan?: string | null;
   model: string | null;
   effort: string | null;
   policy: OrchestratorPolicy;

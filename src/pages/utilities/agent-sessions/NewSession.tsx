@@ -12,6 +12,9 @@ import {
   folderTrust,
   lastDefaultModel,
   listModels,
+  agentChoices,
+  knownPlan,
+  setupFor,
   choiceForModel,
   saveEffort,
   saveDraft,
@@ -146,13 +149,18 @@ export default function NewSession({
   /** The layers after the project's last pick. */
   const fallbacks = useSessionStartLayers();
   const startDefaults = resolveStart(fallbacks);
-  /** The agent picked in this chat. Null: the default. */
-  const [pickedAgent, setAgent] = useState<AgentId | null>(null);
+  /** The agent and plan picked in this chat. Null: the default. */
+  const [picked, setPicked] = useState<{ agent: AgentId; plan: string | null } | null>(null);
   /** The agents the user left on in Settings > Coding agents. */
   const offered = agents.filter((a) => a.enabled);
   // A default agent that is turned off gives way to the first one that is on.
   const defaultAgent = enabledAgentFor(agents, startDefaults.agent) ?? startDefaults.agent;
-  const agent = pickedAgent ?? defaultAgent;
+  // A default plan belongs to the default agent, and a removed one gives way to the Default plan.
+  const defaultPlan = knownPlan(agents, defaultAgent, defaultAgent === startDefaults.agent ? (startDefaults.plan ?? null) : null);
+  const agent = picked?.agent ?? defaultAgent;
+  const plan = picked ? picked.plan : defaultPlan;
+  /** Keeps the shown agent and plan, so a late default cannot switch them. */
+  const keepPick = () => setPicked({ agent, plan });
   const allOff = agents.length > 0 && offered.length === 0;
   const [project, setProject] = useState("");
   /** Unsent messages changed in this chat, by project. Missing: the saved one. */
@@ -162,8 +170,9 @@ export default function NewSession({
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  /** Each agent's models, once read. Missing: still loading, or failed. */
-  const [models, setModels] = useState<Partial<Record<AgentId, ModelOption[]>>>({});
+  /** Each agent's models by plan, keyed by {@link modelsKey}, once read. Missing: still loading, or failed. */
+  const [models, setModels] = useState<Record<string, ModelOption[]>>({});
+  const listKey = modelsKey(agent, plan);
   /** Models and efforts picked in this chat, by project and agent. Missing: the saved choice. */
   const [choices, setChoices] = useState<Record<string, ModelChoice>>({});
   /** Modes picked in this chat, by project. Missing: the project's saved mode. */
@@ -202,11 +211,11 @@ export default function NewSession({
   }, [draftId]);
 
   useEffect(() => {
-    if (models[agent] !== undefined) return;
+    if (models[listKey] !== undefined) return;
     let current = true;
-    listModels(agent)
+    listModels(agent, plan)
       .then((list) => {
-        if (current) setModels((m) => ({ ...m, [agent]: list }));
+        if (current) setModels((m) => ({ ...m, [listKey]: list }));
       })
       .catch((e: unknown) => {
         // The session can still start on the CLI's default model.
@@ -215,9 +224,9 @@ export default function NewSession({
     return () => {
       current = false;
     };
-  }, [agent, models]);
+  }, [agent, plan, listKey, models]);
 
-  const agentModels = models[agent] ?? [];
+  const agentModels = models[listKey] ?? [];
 
   // A filtered project without a folder is not in `projects`; fall back to
   // the first project that is not archived.
@@ -286,17 +295,19 @@ export default function NewSession({
     const fitted = fitChoice(picked, agentModels);
     setChoices((c) => ({ ...c, [choiceKey]: fitted }));
     // The pick belongs to this agent, so a late default must not switch it.
-    setAgent(agent);
+    keepPick();
     saveModel(chosenProject, agent, fitted.model);
     saveEffort(chosenProject, agent, fitted.model, fitted.effort);
   };
 
+  // Each plan reads its own user settings, so its defaults are kept apart.
+  const defaultsKey = JSON.stringify([chosenProject, agent, plan]);
   useEffect(() => {
-    if (chosenProject === "" || settingsDefaults[choiceKey] !== undefined) return;
+    if (chosenProject === "" || settingsDefaults[defaultsKey] !== undefined) return;
     let current = true;
-    settingsDefaultChoice(chosenProject, agent)
+    settingsDefaultChoice(chosenProject, agent, plan)
       .then((found) => {
-        if (current) setSettingsDefaults((d) => ({ ...d, [choiceKey]: found }));
+        if (current) setSettingsDefaults((d) => ({ ...d, [defaultsKey]: found }));
       })
       .catch((e: unknown) => {
         // The footer then says "Default", which is still true.
@@ -305,10 +316,10 @@ export default function NewSession({
     return () => {
       current = false;
     };
-  }, [chosenProject, agent, choiceKey, settingsDefaults]);
+  }, [chosenProject, agent, plan, defaultsKey, settingsDefaults]);
   const cliDefault = cliDefaultChoice(
     agentModels,
-    settingsDefaults[choiceKey] ?? NO_CHOICE,
+    settingsDefaults[defaultsKey] ?? NO_CHOICE,
     lastDefaultModel(chosenProject, agent),
     choice.model,
   );
@@ -316,10 +327,10 @@ export default function NewSession({
   const mode = modes[chosenProject] ?? savedMode(chosenProject, fallbacks);
   const pickMode = (next: PermissionMode) => {
     setModes((m) => ({ ...m, [chosenProject]: next }));
-    setAgent(agent);
+    keepPick();
     saveMode(chosenProject, next);
   };
-  const setup = agents.find((a) => a.agent === agent);
+  const setup = setupFor(agents, agent, plan);
   const inWorktree = where === "worktree";
 
   useEffect(() => {
@@ -401,6 +412,7 @@ export default function NewSession({
       choice,
       mode,
       wt && { folder: wt.folder, branch: wt.branch },
+      plan,
     );
     const problems: string[] = [];
     if (wt && wt.warnings.length > 0) {
@@ -553,9 +565,10 @@ export default function NewSession({
               onDismissDictationNotice={dictation.dismissNotice}
               right={
                 <ModelPicker
-                  agents={offered.map((a) => ({ agent: a.agent, label: a.label }))}
+                  agents={agentChoices(agents)}
                   agent={agent}
-                  onAgentChange={setAgent}
+                  plan={plan}
+                  onAgentChange={(next, nextPlan) => setPicked({ agent: next, plan: nextPlan })}
                   models={agentModels}
                   value={choice}
                   onChange={choose}
@@ -661,6 +674,11 @@ function Problem({ tone, children }: { tone: "danger" | "warning"; children: Rea
       <span className="break-words">{children}</span>
     </div>
   );
+}
+
+/** The key of `agent`'s model list on `plan`. Codex lists depend on the account. */
+function modelsKey(agent: AgentId, plan: string | null): string {
+  return `${agent}:${plan ?? ""}`;
 }
 
 /** True when `draft` has no text and no files. */

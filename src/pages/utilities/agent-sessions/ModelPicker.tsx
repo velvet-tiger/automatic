@@ -8,6 +8,7 @@ import {
   fitChoice,
   listModels,
   modelShortLabel,
+  type AgentChoice,
   type AgentId,
   type ModelChoice,
   type ModelOption,
@@ -16,17 +17,18 @@ import { nextOptionIndex } from "../../../components/FooterSelect";
 import { IS_MAC } from "./useNewSessionShortcut";
 
 /**
- * The models `agent` offers. Empty until the list arrives, and if it cannot
- * be read: the picker then offers only the default and the current value.
+ * The models `agent` offers on `plan` (null: its Default plan). Empty until
+ * the list arrives, and if it cannot be read: the picker then offers only
+ * the default and the current value.
  */
-export function useAgentModels(agent: AgentId): ModelOption[] {
-  const [models, setModels] = useState<{ agent: AgentId; list: ModelOption[] } | null>(null);
+export function useAgentModels(agent: AgentId, plan: string | null = null): ModelOption[] {
+  const [models, setModels] = useState<{ agent: AgentId; plan: string | null; list: ModelOption[] } | null>(null);
 
   useEffect(() => {
     let current = true;
-    listModels(agent)
+    listModels(agent, plan)
       .then((list) => {
-        if (current) setModels({ agent, list });
+        if (current) setModels({ agent, plan, list });
       })
       .catch((e: unknown) => {
         console.warn(`[agent-sessions] could not list the ${agent} models`, e);
@@ -34,15 +36,17 @@ export function useAgentModels(agent: AgentId): ModelOption[] {
     return () => {
       current = false;
     };
-  }, [agent]);
+  }, [agent, plan]);
 
-  return models?.agent === agent ? models.list : [];
+  return models?.agent === agent && models.plan === plan ? models.list : [];
 }
 
-/** An agent in the picker's left rail. */
-export interface AgentChoice {
-  agent: AgentId;
-  label: string;
+export type { AgentChoice };
+
+/** The first letter of a plan label, to tell plans of one agent apart in the rail. */
+function planInitial(label: string): string {
+  const at = label.lastIndexOf(" · ");
+  return at === -1 ? "" : label.slice(at + 3, at + 4).toUpperCase();
 }
 
 /** One row of the model list. `id` null is the CLI's default model. */
@@ -103,6 +107,7 @@ function typesCharacter(e: KeyboardEvent): boolean {
 export default function ModelPicker({
   agents,
   agent,
+  plan = null,
   onAgentChange,
   agentDisabled = false,
   models,
@@ -113,10 +118,12 @@ export default function ModelPicker({
   reportedModel = null,
   defaultEffort = null,
 }: {
-  /** The agents in the left rail. */
+  /** The agents in the left rail, one entry per plan. */
   agents: AgentChoice[];
   agent: AgentId;
-  onAgentChange: (agent: AgentId) => void;
+  /** The plan of `agent`. Null: its Default plan. */
+  plan?: string | null;
+  onAgentChange: (agent: AgentId, plan: string | null) => void;
   /** Turns off switching agents. The rail still shows the current one. */
   agentDisabled?: boolean;
   models: ModelOption[];
@@ -161,7 +168,7 @@ export default function ModelPicker({
     r.id !== null && nextShortcut <= SHORTCUT_COUNT ? { ...r, shortcut: nextShortcut++ } : r,
   );
 
-  const agentText = agents.find((a) => a.agent === agent)?.label ?? agent;
+  const agentText = agents.find((a) => a.agent === agent && a.plan === plan)?.label ?? agent;
   const modelText = value.model
     ? compact
       ? modelShortLabel(value.model)
@@ -317,17 +324,18 @@ export default function ModelPicker({
               className="flex w-11 shrink-0 flex-col items-center gap-1 py-2 border-r border-border-strong/40"
             >
               {agents.map((a) => {
-                const active = a.agent === agent;
+                const active = a.agent === agent && a.plan === plan;
+                const initial = planInitial(a.label);
                 return (
                   <button
-                    key={a.agent}
+                    key={`${a.agent}:${a.plan ?? ""}`}
                     type="button"
                     aria-label={a.label}
                     aria-pressed={active}
                     title={a.label}
                     disabled={!active && agentDisabled}
                     onClick={() => {
-                      if (!active) onAgentChange(a.agent);
+                      if (!active) onAgentChange(a.agent, a.plan);
                     }}
                     className={`relative flex h-8 w-8 items-center justify-center rounded-md transition-colors focus:outline-none focus-visible:bg-surface-hover disabled:cursor-default disabled:opacity-30 ${
                       active ? "" : "opacity-60 hover:opacity-100 hover:bg-surface-hover"
@@ -336,6 +344,14 @@ export default function ModelPicker({
                     <span aria-hidden="true" className="flex">
                       <AgentIcon agentId={a.agent} size={18} />
                     </span>
+                    {initial !== "" && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute -bottom-0.5 -right-0.5 rounded-sm bg-bg-base px-0.5 text-[9px] font-semibold leading-tight text-text-base"
+                      >
+                        {initial}
+                      </span>
+                    )}
                     {active && (
                       <span
                         aria-hidden="true"
