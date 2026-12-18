@@ -599,6 +599,13 @@ impl Hub {
                 eprintln!("[automatic] the orchestrator router has stopped");
             }
         });
+        let end_inputs = inputs.clone();
+        let end_run_sink: tools::EndRunSink = Arc::new(move |grant: endpoint::Grant| {
+            let input = Input::EndRun { orchestrator_id: grant.orchestrator_id, run_id: grant.run_id };
+            if end_inputs.send(input).is_err() {
+                eprintln!("[automatic] the orchestrator router has stopped");
+            }
+        });
         let toolbox = Arc::new(Toolbox::new(
             Arc::clone(&control),
             records.clone(),
@@ -608,6 +615,7 @@ impl Hub {
             Arc::clone(&on_change),
             Arc::clone(&stage_sink),
             message_sink,
+            end_run_sink,
         ));
         let engine = toolbox.engine();
         let endpoint = Endpoint::start(Arc::clone(&toolbox), Arc::clone(&grants)).await?;

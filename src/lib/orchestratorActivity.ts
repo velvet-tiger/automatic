@@ -49,6 +49,7 @@ export const DECISION_LABEL: Record<string, string> = {
   user_note: "You changed a note",
   orch_escalate: "Asked for you",
   orch_resolve: "Cleared a question",
+  orch_end_run: "Ended its run",
   orch_run_checks: "Ran checks",
   orch_merge: "Merged",
   orch_hold: "Put a session on hold",
@@ -92,7 +93,7 @@ export function noteMatches(key: string, text: string, query: string): boolean {
 export type ActivityKind = "refused" | "failed" | "asked" | "done" | "note" | "routine" | "other";
 
 /** Tools that log the orchestrator's own lifecycle, not its work. */
-const ROUTINE_TOOLS = new Set(["run", "pause", "resume"]);
+const ROUTINE_TOOLS = new Set(["run", "pause", "resume", "orch_end_run"]);
 
 /** Tools that change a note: the orchestrator's, or the user's by hand. Their target is the note's key. */
 const NOTE_TOOLS = new Set(["orch_note", "user_note"]);
@@ -148,6 +149,7 @@ const TRIED_LABEL: Record<string, string> = {
   orch_note: "Tried to keep a note",
   orch_escalate: "Tried to ask for you",
   orch_resolve: "Tried to clear a question",
+  orch_end_run: "Tried to end its run",
   orch_run_checks: "Tried to run checks",
   orch_merge: "Tried to merge",
   orch_hold: "Tried to put a session on hold",
