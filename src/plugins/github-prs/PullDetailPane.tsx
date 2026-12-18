@@ -18,9 +18,8 @@ import { FooterSelect } from "../../components/FooterSelect";
 import { openExternalUrl } from "../../lib/externalLinks";
 import { TrustReview } from "../../pages/utilities/agent-sessions/NewSession";
 import { MERGE_LABELS, mergeQuestion, patchLineKind, reviewProject, type PatchLineKind, type PullScope } from "./logic";
+import { openPull, usePullPage } from "./pullPageStore";
 import {
-  loadDetail,
-  loadFiles,
   mergePull,
   submitReview,
   type CheckOutcome,
@@ -72,59 +71,58 @@ const primary =
  * review or merge, so the list refreshes. With `scope`, Review with agent
  * starts in a project in scope when the pull request is tagged with one.
  *
+ * The page comes from the cached pull request pages, so a preloaded one
+ * shows at once. It loads again in the background when it is older than
+ * its list entry (`fingerprint`, null outside the list) or a minute old.
+ * `login` is the account the list was fetched as.
+ *
  * Mount one per pull request (key it by `repo#number`), so a review, merge
  * or agent run still going when the user picks another pull request can
  * never report on, or act for, the new one.
  */
 export default function PullDetailPane({
+  login,
   repo,
   number,
+  fingerprint,
   agentsEnabled,
   onChanged,
   onOpenSession,
   scope,
 }: {
+  login: string;
   repo: string;
   number: number;
+  fingerprint: string | null;
   agentsEnabled: boolean;
   onChanged: () => void;
   onOpenSession: (projectKey: string) => void;
   /** The projects the page is limited to. "Review with agent" prefers one of them. */
   scope?: PullScope;
 }) {
-  const [detail, setDetail] = useState<PullDetail | null>(null);
-  const [files, setFiles] = useState<PullFiles | null>(null);
+  const page = usePullPage(login, repo, number);
+  const detail = page?.detail ?? null;
+  const files = page?.files ?? null;
+  const error = page?.detailError ?? null;
+  const filesError = page?.filesError ?? null;
   const [tab, setTab] = useState<Tab>("overview");
-  const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [filesError, setFilesError] = useState<string | null>(null);
-  const [reloadKey, setReloadKey] = useState(0);
   const agent = useReviewWithAgent(onOpenSession);
 
   useEffect(() => {
-    let current = true;
-    setDetail(null);
-    setFiles(null);
-    setError(null);
-    setFilesError(null);
-    loadDetail(repo, number)
-      .then((d) => current && setDetail(d))
-      .catch((e: unknown) => current && setError(String(e)));
-    loadFiles(repo, number)
-      .then((f) => current && setFiles(f))
-      .catch((e: unknown) => current && setFilesError(String(e)));
-    return () => {
-      current = false;
-    };
-  }, [repo, number, reloadKey]);
+    void openPull(login, repo, number, fingerprint);
+  }, [login, repo, number, fingerprint]);
+
+  /** Load the whole page again now, such as after a review or a merge. */
+  const reload = () => void openPull(login, repo, number, fingerprint, true);
 
   const afterChange = (message: string) => {
     setNotice(message);
-    setReloadKey((k) => k + 1);
+    reload();
     onChanged();
   };
 
-  if (error) {
+  if (error && !detail) {
     return (
       <div className="flex-1 p-6">
         <ErrorLine text={error} />
@@ -169,6 +167,7 @@ export default function PullDetailPane({
             </button>
           )}
         </div>
+        {error && <ErrorLine text={`Could not load the latest version, so this is the last one that loaded. ${error}`} />}
         {notice && <p className="text-[12px] text-success">{notice}</p>}
         {agent.error && <ErrorLine text={agent.error} />}
         {agent.notice && <p className="text-[12px] text-warning whitespace-pre-line">{agent.notice}</p>}
@@ -211,9 +210,10 @@ export default function PullDetailPane({
             )}
             {open && detail.viewerCanMerge && detail.mergeMethods.length > 0 && (
               <MergeSection
+                key={detail.headRefOid}
                 detail={detail}
                 onMerged={(message) => afterChange(message)}
-                onStale={() => setReloadKey((k) => k + 1)}
+                onStale={reload}
               />
             )}
           </>
@@ -485,8 +485,9 @@ export function MergeConfirm({
   );
 }
 
+/** The files, or why they did not load. Files that loaded before stay, with the error above them. */
 function FilesView({ files, error }: { files: PullFiles | null; error: string | null }) {
-  if (error) return <ErrorLine text={error} />;
+  if (error && !files) return <ErrorLine text={error} />;
   if (!files) {
     return (
       <div className="flex items-center text-[12px] text-text-muted">
@@ -497,6 +498,7 @@ function FilesView({ files, error }: { files: PullFiles | null; error: string | 
   }
   return (
     <div className="space-y-3">
+      {error && <ErrorLine text={`Could not load the latest files, so these are the last ones that loaded. ${error}`} />}
       {files.truncated && (
         <p className="text-[12px] text-warning">
           Some files or diffs are not shown, because they are binary or too large. Open the pull request on GitHub to see

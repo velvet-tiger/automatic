@@ -12,6 +12,8 @@
  */
 
 import { useEffect, useSyncExternalStore } from "react";
+import { clearPulls, preloadPulls } from "./pullPageStore";
+import { isInbox, isRecord } from "./storedShapes";
 import { loadInbox, type Inbox } from "./types";
 
 /** localStorage key for the last inbox that loaded, per machine. */
@@ -64,70 +66,6 @@ function subscribe(callback: () => void): () => void {
 function update(patch: Partial<InboxState>): void {
   state = { ...state, ...patch };
   notify();
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isStringOrNull(value: unknown): boolean {
-  return value === null || typeof value === "string";
-}
-
-function isActor(value: unknown): boolean {
-  return isRecord(value) && typeof value.login === "string" && isStringOrNull(value.avatarUrl);
-}
-
-function isLabel(value: unknown): boolean {
-  return isRecord(value) && typeof value.name === "string" && typeof value.color === "string";
-}
-
-function isProjectTag(value: unknown): boolean {
-  return (
-    isRecord(value) &&
-    typeof value.key === "string" &&
-    typeof value.name === "string" &&
-    isStringOrNull(value.repository) &&
-    typeof value.readOnly === "boolean"
-  );
-}
-
-function isArrayOf(value: unknown, check: (item: unknown) => boolean): boolean {
-  return Array.isArray(value) && value.every(check);
-}
-
-/**
- * Whether `value` has every field the page reads from a pull request
- * summary, nested ones included. A stored list is checked before use
- * because it may come from an older build or a damaged file, and one bad
- * element would break the page on every start.
- */
-function isPullSummary(value: unknown): boolean {
-  return (
-    isRecord(value) &&
-    typeof value.number === "number" &&
-    typeof value.title === "string" &&
-    typeof value.url === "string" &&
-    typeof value.repo === "string" &&
-    typeof value.updatedAt === "string" &&
-    typeof value.isDraft === "boolean" &&
-    (value.author === null || isActor(value.author)) &&
-    isStringOrNull(value.reviewDecision) &&
-    isStringOrNull(value.checks) &&
-    isArrayOf(value.reasons, (r) => typeof r === "string") &&
-    isArrayOf(value.projects, isProjectTag) &&
-    isArrayOf(value.labels, isLabel)
-  );
-}
-
-function isInbox(value: unknown): value is Inbox {
-  return (
-    isRecord(value) &&
-    typeof value.login === "string" &&
-    isArrayOf(value.pulls, isPullSummary) &&
-    isArrayOf(value.projects, isProjectTag) &&
-    typeof value.truncated === "boolean"
-  );
 }
 
 /** A stored inbox, as written by [`saveStored`]. */
@@ -191,6 +129,7 @@ function hydrate(): void {
 /**
  * Load the inbox from GitHub, store it, and tell every page. The list is
  * filed under the login GitHub reports for the token that fetched it.
+ * Starts preloading the pages of its most recent pull requests.
  * Callers that arrive while a refresh runs share it. A failure keeps the
  * last list and records the error. A refresh that [`clearInbox`] overtook
  * is dropped. Never rejects.
@@ -205,6 +144,7 @@ export function refreshInbox(): Promise<void> {
       const refreshedAt = Date.now();
       saveStored({ inbox, refreshedAt });
       update({ inbox, refreshedAt, attemptedAt: refreshedAt, error: null });
+      preloadPulls(inbox);
     })
     .catch((e: unknown) => {
       if (started !== generation) return;
@@ -228,13 +168,14 @@ export function markInboxAttempt(): void {
 }
 
 /**
- * Forget the stored list, such as when GitHub is signed out or the plugin
- * is turned off. A refresh still running is dropped when it ends.
+ * Forget the stored list and the cached pull request pages, such as when
+ * GitHub is signed out or the plugin is turned off. A refresh still running is dropped when it ends.
  */
 export function clearInbox(): void {
   generation += 1;
   inFlight = null;
   saveStored(null);
+  clearPulls();
   update({ inbox: null, refreshedAt: null, loading: false, error: null });
 }
 

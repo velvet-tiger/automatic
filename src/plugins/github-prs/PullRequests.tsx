@@ -17,6 +17,7 @@ import {
 } from "./logic";
 import { clearInbox, refreshInbox, useInboxState, usePullRequestsViewOpen } from "./inboxStore";
 import PullDetailPane from "./PullDetailPane";
+import { pullFingerprint } from "./pullPageStore";
 import {
   clearToken,
   getStatus,
@@ -170,6 +171,11 @@ export default function PullRequests({
     [inbox, scope, filter.reasons, project],
   );
 
+  // The open pull request's list entry, so its page loads again when the entry changes.
+  const selectedSummary =
+    selected && inbox ? inbox.pulls.find((p) => p.repo === selected.repo && p.number === selected.number) : undefined;
+  const selectedFingerprint = selectedSummary ? pullFingerprint(selectedSummary) : null;
+
   if (status === null) {
     return (
       <div className="flex-1 h-full flex items-center justify-center text-[12px] text-text-muted bg-bg-base">
@@ -301,11 +307,13 @@ export default function PullRequests({
         </ul>
       </div>
 
-      {selected ? (
+      {selected && login ? (
         <PullDetailPane
           key={`${selected.repo}#${selected.number}`}
+          login={login}
           repo={selected.repo}
           number={selected.number}
+          fingerprint={selectedFingerprint}
           agentsEnabled={agentsEnabled}
           onChanged={refresh}
           onOpenSession={onOpenSession}

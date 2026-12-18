@@ -7,6 +7,7 @@ import PullRequests from "./PullRequests";
 import { startsOpen } from "./PullDetailPane";
 import { deferred, detail, inbox, OFFLINE, REJECTED, SIGNED_IN, SIGNED_OUT, summary, TAG } from "./fixtures";
 import { INBOX_STORAGE_KEY, INBOX_STORAGE_VERSION, inboxState, refreshInbox, resetInboxStoreForTests } from "./inboxStore";
+import { pullPage, resetPullPageStoreForTests } from "./pullPageStore";
 import { InboxPoller } from "./useInboxPoller";
 import { loadPullRequestRefreshRates, resetPullRequestRefreshRatesForTests } from "../../lib/pullRequestRefreshSetting";
 import type { PullScope } from "./logic";
@@ -25,11 +26,13 @@ function renderPage(scope?: PullScope) {
 }
 
 const inboxCalls = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "github_inbox").length;
+const detailCalls = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "github_pull_detail").length;
 
 beforeEach(() => {
   resetInvokeMock();
   localStorage.clear();
   resetInboxStoreForTests();
+  resetPullPageStoreForTests();
 });
 afterEach(() => vi.useRealTimers());
 
@@ -260,6 +263,73 @@ describe("reason chips", () => {
     fireEvent.click(screen.getByRole("button", { name: "Review requested" }));
     fireEvent.click(screen.getByRole("button", { name: "Mine" }));
     expect(screen.getByText("Mentions me")).toBeInTheDocument();
+  });
+});
+
+describe("cached pull request pages", () => {
+  it("opens a preloaded pull request at once, without loading it again", async () => {
+    mockInvoke({
+      github_status: SIGNED_IN,
+      github_inbox: inbox(summary(1, "First change")),
+      github_pull_detail: { ...detail(1, "First change"), body: "Preloaded description" },
+      github_pull_files: { files: [], truncated: false },
+    });
+    renderPage();
+    const row = await screen.findByText("First change");
+    await waitFor(() => expect(pullPage("ana", "acme/web", 1)?.files).not.toBeNull());
+    const before = detailCalls();
+    fireEvent.click(row);
+    expect(screen.getByText("Preloaded description")).toBeInTheDocument();
+    expect(screen.queryByText("Loading the pull request…")).not.toBeInTheDocument();
+    await act(async () => {});
+    expect(detailCalls()).toBe(before);
+  });
+
+  it("keeps the open pull request showing after it leaves the list", async () => {
+    mockInvoke({
+      github_status: SIGNED_IN,
+      github_inbox: inbox(summary(1, "First change"), summary(2, "Second change")),
+      github_pull_detail: (args: InvokeArgs) => ({ ...detail(args?.number as number, "Change"), body: `Body ${String(args?.number)}` }),
+      github_pull_files: { files: [], truncated: false },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByText("First change"));
+    await screen.findByText("Body 1");
+    for (let i = 0; i < 2; i++) {
+      mockInvoke({
+        github_status: SIGNED_IN,
+        github_inbox: inbox(summary(2, "Second change")),
+        github_pull_detail: (args: InvokeArgs) => detail(args?.number as number, "Change"),
+        github_pull_files: { files: [], truncated: false },
+      });
+      await act(async () => refreshInbox());
+    }
+    expect(screen.queryByText("Loading the pull request…")).not.toBeInTheDocument();
+    expect(screen.getByText("Body 1")).toBeInTheDocument();
+  });
+
+  it("keeps showing the last page that loaded when loading the latest fails", async () => {
+    mockInvoke({
+      github_status: SIGNED_IN,
+      github_inbox: inbox(summary(1, "First change")),
+      github_pull_detail: { ...detail(1, "First change"), body: "Stored description" },
+      github_pull_files: { files: [], truncated: false },
+    });
+    await refreshInbox();
+    await waitFor(() => expect(pullPage("ana", "acme/web", 1)?.files).not.toBeNull());
+    // A restart keeps the detail, and the page is now over a minute old.
+    resetPullPageStoreForTests();
+    mockInvoke({
+      github_status: SIGNED_IN,
+      github_pull_detail: () => Promise.reject("GitHub is down"),
+      github_pull_files: () => Promise.reject("GitHub is down"),
+    });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 2 * 60 * 1000);
+    renderPage();
+    fireEvent.click(await screen.findByText("First change"));
+    expect(screen.getByText("Stored description")).toBeInTheDocument();
+    expect(await screen.findByText(/Could not load the latest version.*GitHub is down/)).toBeInTheDocument();
   });
 });
 
