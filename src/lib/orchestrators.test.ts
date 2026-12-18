@@ -8,6 +8,7 @@ import {
   orchestratorsForView,
   pausedText,
   plainText,
+  scheduleLabel,
   trustButtonLabel,
   untrustedNotice,
   type OrchestratorSummary,
@@ -61,6 +62,16 @@ describe("orchestratorSummaryLine", () => {
   it("says Paused, Watching or Thinking when there is nothing to count", () => {
     expect(orchestratorSummaryLine({ ...base, paused: true, needsYou: 2 })).toBe("Paused");
     expect(orchestratorSummaryLine(base)).toBe("Watching");
+  });
+});
+
+describe("scheduleLabel", () => {
+  it("says how often an orchestrator wakes", () => {
+    expect(scheduleLabel(30, false)).toBe("Wakes every 30 min");
+  });
+
+  it("says a paused orchestrator wakes only once resumed", () => {
+    expect(scheduleLabel(30, true)).toBe("Wakes every 30 min when resumed");
   });
 });
 

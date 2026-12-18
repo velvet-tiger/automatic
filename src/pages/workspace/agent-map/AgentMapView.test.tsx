@@ -81,6 +81,16 @@ describe("AgentMapView", () => {
     expect(onOpenOrchestrator).toHaveBeenCalledWith("o");
   });
 
+  it("marks a scheduled orchestrator on the map, and says how often it wakes", () => {
+    const { container } = renderMap([], [
+      orchestratorFixture("o", ["app"], { name: "Dispatcher", scheduleMinutes: 30 }),
+      orchestratorFixture("p", ["app"], { name: "Quiet helper" }),
+    ]);
+    expect(node(container, "orch:o").querySelector('[data-part="schedule"]')).not.toBeNull();
+    expect(screen.getByRole("button", { name: /^Orchestrator Dispatcher.*Wakes every 30 min/ })).toBeTruthy();
+    expect(node(container, "orch:p").querySelector('[data-part="schedule"]')).toBeNull();
+  });
+
   it("dims everything outside the hovered session's chain", () => {
     const { container } = renderMap(
       [sessionFixture("a", "app", { orchestratorId: "o" }, 1), sessionFixture("b", "cli", {}, 2)],
