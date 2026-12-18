@@ -38,6 +38,8 @@ export interface ProjectTag {
   /** The repository folder inside the project, when the project holds several. */
   repository: string | null;
   readOnly: boolean;
+  /** The GitHub owner (organisation or user) of the repository. */
+  owner: string;
 }
 
 export interface Actor {

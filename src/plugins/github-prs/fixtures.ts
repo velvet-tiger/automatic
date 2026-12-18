@@ -23,7 +23,7 @@ export const REJECTED: GitHubStatus = {
   rejected: true,
 };
 
-export const TAG = { key: "k-web", name: "Web", repository: null, readOnly: false };
+export const TAG = { key: "k-web", name: "Web", repository: null, readOnly: false, owner: "acme" };
 
 export function summary(number: number, title: string): PullSummary {
   return {

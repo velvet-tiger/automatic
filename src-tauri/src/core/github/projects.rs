@@ -93,6 +93,7 @@ pub(crate) fn project_repositories() -> Vec<ProjectRepo> {
                         name: summary.name.clone(),
                         repository,
                         read_only: summary.read_only,
+                        owner: slug.owner().to_string(),
                     },
                     slug,
                 }),
@@ -176,6 +177,7 @@ mod tests {
                 name: key.to_uppercase(),
                 repository: repository.map(str::to_string),
                 read_only: false,
+                owner: slug.split('/').next().unwrap().into(),
             },
             slug: RepoSlug::parse_full(slug).unwrap(),
         }

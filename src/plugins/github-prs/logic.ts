@@ -17,25 +17,60 @@ export const REASONS: { value: InboxReason; label: string }[] = [
 /** Chips that are on when the page opens: the pull requests that wait on the user, and their own. */
 export const DEFAULT_REASONS: readonly InboxReason[] = ["reviewRequested", "authored"];
 
-/** The project picker value that shows every pull request. */
-export const ALL_PROJECTS = "";
+/**
+ * What the project picker narrows the list to: every pull request, the
+ * pull requests in one GitHub owner's repositories (an organisation or a
+ * user), or those tagged with one project.
+ */
+export type PullPick = { kind: "all" } | { kind: "owner"; owner: string } | { kind: "project"; key: string };
+
+export const ALL_PULLS: PullPick = { kind: "all" };
+
+/**
+ * The picker value of `pick`. The prefix keeps an owner and a project key
+ * with the same text apart. `pickFromValue` reads it back.
+ */
+export function pickValue(pick: PullPick): string {
+  if (pick.kind === "all") return "";
+  return pick.kind === "owner" ? `owner:${pick.owner}` : `project:${pick.key}`;
+}
+
+/** The pick a picker value names. Any value without a known prefix is every pull request. */
+export function pickFromValue(value: string): PullPick {
+  if (value.startsWith("owner:")) return { kind: "owner", owner: value.slice("owner:".length) };
+  if (value.startsWith("project:")) return { kind: "project", key: value.slice("project:".length) };
+  return ALL_PULLS;
+}
 
 export interface InboxFilter {
   /** Chips that are on. Empty shows every reason. */
   reasons: InboxReason[];
-  /** A project key, or ALL_PROJECTS. */
-  project: string;
+  pick: PullPick;
+}
+
+/** The owner of a repository given as `owner/name`. */
+export function repoOwner(repo: string): string {
+  return repo.split("/")[0] ?? "";
+}
+
+/** GitHub owner names ignore case. */
+function sameOwner(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
 }
 
 /**
  * The pull requests `filter` keeps: any of the chosen reasons (all when
- * none is chosen), and tagged with the chosen project (all when none is).
+ * none is chosen), and in the chosen owner's repositories or tagged with
+ * the chosen project (all when neither is).
  */
 export function filterPulls(pulls: readonly PullSummary[], filter: InboxFilter): PullSummary[] {
+  const { pick } = filter;
   return pulls.filter(
     (pull) =>
       (filter.reasons.length === 0 || pull.reasons.some((r) => filter.reasons.includes(r))) &&
-      (filter.project === ALL_PROJECTS || pull.projects.some((p) => p.key === filter.project)),
+      (pick.kind === "all" ||
+        (pick.kind === "owner" && sameOwner(repoOwner(pull.repo), pick.owner)) ||
+        (pick.kind === "project" && pull.projects.some((p) => p.key === pick.key))),
   );
 }
 
@@ -58,12 +93,44 @@ export function pullsInScope(pulls: readonly PullSummary[], scope: PullScope | u
   return pulls.filter((pull) => pull.projects.some((p) => projectInScope(p.key, scope)));
 }
 
+/** One GitHub owner in the project picker, and its projects. */
+export interface OwnerGroup {
+  owner: string;
+  projects: ProjectTag[];
+}
+
 /**
- * The project picker's choices: each tagged project in `scope` once, in
- * the order given.
+ * The project picker's choices, grouped by GitHub owner and sorted by
+ * owner name. Each group lists its projects in scope once, in the order
+ * given. A project with repositories under several owners shows under
+ * each. `pulls` adds the owners of pull requests no project holds, with
+ * no projects, so their pull requests can still be picked. Pass only the
+ * pull requests in scope.
  */
-export function projectChoices(tags: readonly ProjectTag[], scope: PullScope | undefined): ProjectTag[] {
-  return tags.filter((p, i, all) => all.findIndex((q) => q.key === p.key) === i && projectInScope(p.key, scope));
+export function ownerGroups(
+  tags: readonly ProjectTag[],
+  pulls: readonly PullSummary[],
+  scope: PullScope | undefined,
+): OwnerGroup[] {
+  const groups: OwnerGroup[] = [];
+  const groupFor = (owner: string): OwnerGroup => {
+    let group = groups.find((g) => sameOwner(g.owner, owner));
+    if (!group) {
+      group = { owner, projects: [] };
+      groups.push(group);
+    }
+    return group;
+  };
+  for (const tag of tags) {
+    if (!projectInScope(tag.key, scope)) continue;
+    const group = groupFor(tag.owner);
+    if (!group.projects.some((p) => p.key === tag.key)) group.projects.push(tag);
+  }
+  for (const pull of pulls) {
+    const owner = repoOwner(pull.repo);
+    if (owner !== "") groupFor(owner);
+  }
+  return groups.sort((a, b) => a.owner.toLowerCase().localeCompare(b.owner.toLowerCase()));
 }
 
 /**

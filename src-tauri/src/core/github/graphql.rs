@@ -558,7 +558,7 @@ mod tests {
     }"#;
 
     fn tag(name: &str) -> ProjectTag {
-        ProjectTag { key: name.into(), name: name.into(), repository: None, read_only: false }
+        ProjectTag { key: name.into(), name: name.into(), repository: None, read_only: false, owner: "acme".into() }
     }
 
     #[test]

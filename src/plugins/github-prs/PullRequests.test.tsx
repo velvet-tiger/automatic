@@ -391,9 +391,54 @@ describe("switching pull requests", () => {
   });
 });
 
+describe("organisation groups", () => {
+  const site = { key: "k-site", name: "Site", repository: null, readOnly: false, owner: "zeta" };
+  const twoOrgs = (): Inbox => ({
+    login: "ana",
+    pulls: [
+      summary(1, "Web change"),
+      { ...summary(2, "Site change"), repo: "zeta/site", projects: [site] },
+      { ...summary(3, "Zeta mine"), repo: "zeta/tools", projects: [], reasons: ["authored"] },
+      { ...summary(4, "Zeta mention"), repo: "zeta/tools", projects: [], reasons: ["mentioned"] },
+    ],
+    truncated: false,
+    projects: [TAG, site],
+  });
+
+  it("groups the picker by organisation, with each organisation's projects under it", async () => {
+    mockInvoke({ github_status: SIGNED_IN, github_inbox: twoOrgs() });
+    renderPage();
+    await screen.findByText("Web change");
+    fireEvent.click(screen.getByRole("button", { name: "Project" }));
+    const options = screen.getAllByRole("option").map((o) => o.textContent);
+    expect(options).toEqual(["All projects", "acme", "Web", "zeta", "Site"]);
+  });
+
+  it("shows an organisation's pull requests, filtered by the reason chips that are on", async () => {
+    mockInvoke({ github_status: SIGNED_IN, github_inbox: twoOrgs() });
+    renderPage();
+    await screen.findByText("Web change");
+    fireEvent.click(screen.getByRole("button", { name: "Project" }));
+    fireEvent.click(screen.getByRole("option", { name: "zeta" }));
+    expect(screen.getByRole("button", { name: "Project" })).toHaveTextContent("zeta");
+    expect(screen.getByText("Site change")).toBeInTheDocument();
+    expect(screen.getByText("Zeta mine")).toBeInTheDocument();
+    expect(screen.queryByText("Zeta mention")).not.toBeInTheDocument();
+    expect(screen.queryByText("Web change")).not.toBeInTheDocument();
+  });
+
+  it("lists projects flat when they all share one organisation", async () => {
+    mockInvoke({ github_status: SIGNED_IN, github_inbox: inbox(summary(1, "Web change")) });
+    renderPage();
+    await screen.findByText("Web change");
+    fireEvent.click(screen.getByRole("button", { name: "Project" }));
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["All projects", "Web"]);
+  });
+});
+
 describe("scoped lists", () => {
-  const api = { key: "k-api", name: "API", repository: null, readOnly: false };
-  const docs = { key: "k-docs", name: "Docs", repository: null, readOnly: false };
+  const api = { key: "k-api", name: "API", repository: null, readOnly: false, owner: "acme" };
+  const docs = { key: "k-docs", name: "Docs", repository: null, readOnly: false, owner: "acme" };
   const scopedInbox = (): Inbox => ({
     login: "ana",
     pulls: [summary(1, "Web change"), { ...summary(2, "API change"), projects: [api] }, { ...summary(3, "Docs change"), projects: [docs] }],

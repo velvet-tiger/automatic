@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ALL_PROJECTS, filterPulls, projectChoices, pullsInScope, reviewProject, scopeId, mergeQuestion, patchLineKind, reviewBaseRef, reviewPrompt, fitsExternalRef, reviewRef, reviewSessionsFor, reviewTitle, shortAge, toggleReason } from "./logic";
+import { ALL_PULLS, filterPulls, ownerGroups, pickFromValue, pickValue, pullsInScope, reviewProject, scopeId, mergeQuestion, patchLineKind, reviewBaseRef, reviewPrompt, fitsExternalRef, reviewRef, reviewSessionsFor, reviewTitle, shortAge, toggleReason } from "./logic";
 import type { SessionSummary } from "../../lib/agentSessions";
 import type { PullSummary } from "./types";
 
@@ -25,7 +25,7 @@ const pull = (over: Partial<PullSummary>): PullSummary => ({
   ...over,
 });
 
-const web = { key: "k-web", name: "Web", repository: null, readOnly: false };
+const web = { key: "k-web", name: "Web", repository: null, readOnly: false, owner: "acme" };
 
 describe("filterPulls", () => {
   const pulls = [
@@ -36,17 +36,35 @@ describe("filterPulls", () => {
   const numbers = (list: PullSummary[]) => list.map((p) => p.number);
 
   it("shows everything with no chips and all projects", () => {
-    expect(numbers(filterPulls(pulls, { reasons: [], project: ALL_PROJECTS }))).toEqual([1, 2, 3]);
+    expect(numbers(filterPulls(pulls, { reasons: [], pick: ALL_PULLS }))).toEqual([1, 2, 3]);
   });
 
   it("keeps a pull request matching any chosen reason", () => {
-    expect(numbers(filterPulls(pulls, { reasons: ["mentioned", "assigned"], project: ALL_PROJECTS }))).toEqual([2, 3]);
+    expect(numbers(filterPulls(pulls, { reasons: ["mentioned", "assigned"], pick: ALL_PULLS }))).toEqual([2, 3]);
   });
 
   it("keeps only the chosen project's pull requests", () => {
-    expect(numbers(filterPulls(pulls, { reasons: [], project: "k-web" }))).toEqual([1, 3]);
-    expect(numbers(filterPulls(pulls, { reasons: ["reviewRequested"], project: "k-web" }))).toEqual([1]);
-    expect(filterPulls(pulls, { reasons: [], project: "other" })).toEqual([]);
+    expect(numbers(filterPulls(pulls, { reasons: [], pick: { kind: "project", key: "k-web" } }))).toEqual([1, 3]);
+    expect(numbers(filterPulls(pulls, { reasons: ["reviewRequested"], pick: { kind: "project", key: "k-web" } }))).toEqual([1]);
+    expect(filterPulls(pulls, { reasons: [], pick: { kind: "project", key: "other" } })).toEqual([]);
+  });
+
+  it("keeps an owner's pull requests, still filtered by the chosen reasons", () => {
+    const mixed = [
+      pull({ number: 1, repo: "acme/web", reasons: ["reviewRequested"] }),
+      pull({ number: 2, repo: "Acme/api", reasons: ["authored"] }),
+      pull({ number: 3, repo: "other/web", reasons: ["reviewRequested"] }),
+    ];
+    const acme = { kind: "owner", owner: "acme" } as const;
+    expect(numbers(filterPulls(mixed, { reasons: [], pick: acme }))).toEqual([1, 2]);
+    expect(numbers(filterPulls(mixed, { reasons: ["reviewRequested"], pick: acme }))).toEqual([1]);
+  });
+
+  it("reads back each pick from its picker value", () => {
+    for (const pick of [ALL_PULLS, { kind: "owner", owner: "acme" }, { kind: "project", key: "owner:x" }] as const) {
+      expect(pickFromValue(pickValue(pick))).toEqual(pick);
+    }
+    expect(pickFromValue("unknown")).toEqual(ALL_PULLS);
   });
 
   it("toggles reason chips", () => {
@@ -56,8 +74,8 @@ describe("filterPulls", () => {
 });
 
 describe("pull request scope", () => {
-  const api = { key: "k-api", name: "API", repository: null, readOnly: false };
-  const docs = { key: "k-docs", name: "Docs", repository: null, readOnly: false };
+  const api = { key: "k-api", name: "API", repository: null, readOnly: false, owner: "acme" };
+  const docs = { key: "k-docs", name: "Docs", repository: null, readOnly: false, owner: "acme" };
   const pulls = [
     pull({ number: 1, projects: [web] }),
     pull({ number: 2 }),
@@ -80,21 +98,31 @@ describe("pull request scope", () => {
     expect(pullsInScope(pulls, { kind: "keys", keys: new Set() })).toEqual([]);
   });
 
-  it("offers each project once, and only projects in scope", () => {
-    const tags = [web, api, web, docs];
-    expect(projectChoices(tags, undefined).map((p) => p.key)).toEqual(["k-web", "k-api", "k-docs"]);
-    expect(projectChoices(tags, { kind: "keys", keys: new Set(["k-docs", "k-web"]) }).map((p) => p.key)).toEqual([
-      "k-web",
-      "k-docs",
+  it("groups the projects in scope by owner, each once", () => {
+    const other = { ...docs, key: "k-other", name: "Other", owner: "zeta" };
+    const tags = [web, api, web, other, docs];
+    const groups = (scope?: Parameters<typeof ownerGroups>[2], list = pulls) =>
+      ownerGroups(tags, list, scope).map((g) => [g.owner, g.projects.map((p) => p.key)]);
+    expect(groups()).toEqual([
+      ["acme", ["k-web", "k-api", "k-docs"]],
+      ["zeta", ["k-other"]],
     ]);
-    expect(projectChoices(tags, { kind: "project", key: "k-api" }).map((p) => p.key)).toEqual(["k-api"]);
+    expect(groups({ kind: "keys", keys: new Set(["k-docs", "k-web"]) }, [])).toEqual([["acme", ["k-web", "k-docs"]]]);
+  });
+
+  it("adds the owners of pull requests no project holds, ignoring case", () => {
+    const list = [pull({ number: 5, repo: "beta/site" }), pull({ number: 6, repo: "ACME/web" })];
+    expect(ownerGroups([web], list, undefined).map((g) => [g.owner, g.projects.length])).toEqual([
+      ["acme", 1],
+      ["beta", 0],
+    ]);
   });
 });
 
 describe("reviewProject", () => {
-  const a = { key: "k-a", name: "A", repository: null, readOnly: false };
-  const b = { key: "k-b", name: "B", repository: null, readOnly: false };
-  const locked = { key: "k-l", name: "L", repository: null, readOnly: true };
+  const a = { key: "k-a", name: "A", repository: null, readOnly: false, owner: "acme" };
+  const b = { key: "k-b", name: "B", repository: null, readOnly: false, owner: "acme" };
+  const locked = { key: "k-l", name: "L", repository: null, readOnly: true, owner: "acme" };
 
   it("prefers the open project's tag", () => {
     expect(reviewProject([a, b], { kind: "project", key: "k-b" })).toBe(b);
@@ -181,7 +209,7 @@ describe("pull request text", () => {
 });
 
 describe("agent review sessions", () => {
-  const tag = { key: "k-web", name: "Web", repository: null, readOnly: false };
+  const tag = { key: "k-web", name: "Web", repository: null, readOnly: false, owner: "acme" };
   const target = { repo: "acme/web", number: 135, projects: [tag] };
   const session = (id: string, over: Partial<SessionSummary> = {}): SessionSummary => ({
     id,

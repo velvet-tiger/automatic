@@ -34,7 +34,8 @@ function isProjectTag(value: unknown): boolean {
     typeof value.key === "string" &&
     typeof value.name === "string" &&
     isStringOrNull(value.repository) &&
-    typeof value.readOnly === "boolean"
+    typeof value.readOnly === "boolean" &&
+    typeof value.owner === "string"
   );
 }
 
