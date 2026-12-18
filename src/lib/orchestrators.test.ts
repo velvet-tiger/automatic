@@ -4,10 +4,13 @@ import {
   actionText,
   ignoredFoldersText,
   ignoreScopeProjects,
+  ordinalDay,
   orchestratorSummaryLine,
   orchestratorsForView,
   pausedText,
   plainText,
+  scheduleDraftFields,
+  scheduleFormOf,
   trustButtonLabel,
   untrustedNotice,
   type OrchestratorSummary,
@@ -143,5 +146,43 @@ describe("untrusted scope projects", () => {
       projects: ["kelpie"],
       ignored: false,
     });
+  });
+});
+
+describe("schedule form", () => {
+  it("reads a saved schedule into the form's unit", () => {
+    expect(scheduleFormOf({ scheduleMinutes: 45, scheduleMonthlyDay: null }, 3)).toEqual({ unit: "minutes", minutes: 45, monthlyDay: 3 });
+    expect(scheduleFormOf({ scheduleMinutes: 60, scheduleMonthlyDay: null }, 3)?.unit).toBe("hour");
+    expect(scheduleFormOf({ scheduleMinutes: 10080, scheduleMonthlyDay: null }, 3)?.unit).toBe("week");
+    expect(scheduleFormOf({ scheduleMinutes: null, scheduleMonthlyDay: 19 }, 3)).toEqual({ unit: "month", minutes: 30, monthlyDay: 19 });
+    expect(scheduleFormOf({ scheduleMinutes: null, scheduleMonthlyDay: null }, 3)).toBeNull();
+  });
+
+  it("sends the fields for the form's schedule, and none for no schedule", () => {
+    expect(scheduleDraftFields(null)).toEqual({ scheduleMinutes: null, scheduleMonthlyDay: null });
+    expect(scheduleDraftFields({ unit: "minutes", minutes: 15, monthlyDay: 3 })).toEqual({ scheduleMinutes: 15, scheduleMonthlyDay: null });
+    expect(scheduleDraftFields({ unit: "hour", minutes: 15, monthlyDay: 3 })).toEqual({ scheduleMinutes: 60, scheduleMonthlyDay: null });
+    expect(scheduleDraftFields({ unit: "week", minutes: 15, monthlyDay: 3 })).toEqual({ scheduleMinutes: 10080, scheduleMonthlyDay: null });
+    expect(scheduleDraftFields({ unit: "month", minutes: 15, monthlyDay: 19 })).toEqual({ scheduleMinutes: null, scheduleMonthlyDay: 19 });
+  });
+
+  it("keeps each saved schedule when it is read and sent again", () => {
+    const saved = [
+      { scheduleMinutes: 30, scheduleMonthlyDay: null },
+      { scheduleMinutes: 60, scheduleMonthlyDay: null },
+      { scheduleMinutes: 10080, scheduleMonthlyDay: null },
+      { scheduleMinutes: null, scheduleMonthlyDay: 31 },
+    ];
+    for (const fields of saved) {
+      expect(scheduleDraftFields(scheduleFormOf(fields, 1))).toEqual(fields);
+    }
+  });
+});
+
+describe("ordinalDay", () => {
+  it("adds the suffix, including for the teens", () => {
+    expect([1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 31].map(ordinalDay)).toEqual([
+      "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "23rd", "31st",
+    ]);
   });
 });

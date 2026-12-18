@@ -16,10 +16,13 @@ use crate::agent_sessions::AgentKind;
 
 /// The longest orchestrator name, in characters.
 const NAME_CHARS: usize = 80;
-/// The shortest and longest schedule, in minutes: a minute at most often,
-/// and at least once a day.
+/// The shortest and longest minute schedule, in minutes: a minute at most
+/// often, and at least once a week. A monthly schedule uses a day instead.
 const MIN_SCHEDULE: u32 = 1;
-const MAX_SCHEDULE: u32 = 1440;
+const MAX_SCHEDULE: u32 = 10080;
+/// The first and last day of the month a monthly schedule can wake on.
+const MONTHLY_DAY_MIN: u8 = 1;
+const MONTHLY_DAY_MAX: u8 = 31;
 /// The longest playbook, in characters. A playbook is sent with every new
 /// run, so a runaway one would fill the model's context.
 const PLAYBOOK_CHARS: usize = 20_000;
@@ -376,6 +379,11 @@ pub struct Orchestrator {
     /// come as one, not one per interval.
     #[serde(default)]
     pub schedule_minutes: Option<u32>,
+    /// Wake once a month on this day of the month, if set. A day a month
+    /// lacks wakes on its last day. Dates are local. Set instead of
+    /// `schedule_minutes`.
+    #[serde(default)]
+    pub schedule_monthly_day: Option<u8>,
     /// The shell command that checks a project's work, by project key. Set
     /// by the user only; `orch_run_checks` runs it in a worker's worktree.
     #[serde(default)]
@@ -419,10 +427,35 @@ pub struct OrchestratorDraft {
     #[serde(default)]
     pub schedule_minutes: Option<u32>,
     #[serde(default)]
+    pub schedule_monthly_day: Option<u8>,
+    #[serde(default)]
     pub check_commands: BTreeMap<String, String>,
 }
 
+/// Checks a schedule: minutes between wakes, or one day a month, not both.
+fn checked_schedule(minutes: Option<u32>, monthly_day: Option<u8>) -> Result<(), String> {
+    if minutes.is_some() && monthly_day.is_some() {
+        return Err("A schedule is either every few minutes or monthly, not both".into());
+    }
+    if let Some(minutes) = minutes {
+        if !(MIN_SCHEDULE..=MAX_SCHEDULE).contains(&minutes) {
+            return Err(format!("A schedule must be every {} to {} minutes", MIN_SCHEDULE, MAX_SCHEDULE));
+        }
+    }
+    if let Some(day) = monthly_day {
+        if !(MONTHLY_DAY_MIN..=MONTHLY_DAY_MAX).contains(&day) {
+            return Err(format!("A monthly schedule must wake on day {} to {} of the month", MONTHLY_DAY_MIN, MONTHLY_DAY_MAX));
+        }
+    }
+    Ok(())
+}
+
 impl Orchestrator {
+    /// Whether a schedule wakes this orchestrator, by minutes or by month.
+    pub fn is_scheduled(&self) -> bool {
+        self.schedule_minutes.is_some() || self.schedule_monthly_day.is_some()
+    }
+
     /// A new orchestrator from `draft`, checked. Not saved.
     pub fn create(id: &str, draft: OrchestratorDraft, now: &str) -> Result<Self, String> {
         let orchestrator = Self {
@@ -438,6 +471,7 @@ impl Orchestrator {
             policy: draft.policy.clone(),
             mcp_servers: Vec::new(),
             schedule_minutes: None,
+            schedule_monthly_day: None,
             check_commands: BTreeMap::new(),
             ignored_projects: BTreeSet::new(),
             paused: false,
@@ -463,11 +497,7 @@ impl Orchestrator {
             return Err("An orchestrator cannot send messages to itself".into());
         }
         let mcp_servers = checked_server_names(draft.mcp_servers.clone())?;
-        if let Some(minutes) = draft.schedule_minutes {
-            if !(MIN_SCHEDULE..=MAX_SCHEDULE).contains(&minutes) {
-                return Err(format!("A schedule must be every {} to {} minutes", MIN_SCHEDULE, MAX_SCHEDULE));
-            }
-        }
+        checked_schedule(draft.schedule_minutes, draft.schedule_monthly_day)?;
         let check_commands = checked_commands(draft.check_commands.clone())?;
         if draft.plan.as_deref().is_some_and(|id| !crate::core::is_plan_id(id)) {
             return Err("The orchestrator's plan is not a plan id".into());
@@ -476,6 +506,7 @@ impl Orchestrator {
             mcp_servers,
             check_commands,
             schedule_minutes: draft.schedule_minutes,
+            schedule_monthly_day: draft.schedule_monthly_day,
             name,
             playbook,
             scope,
@@ -875,6 +906,7 @@ mod tests {
             policy: Policy::for_preset(Preset::Triage, PermissionMode::Ask),
             mcp_servers: vec!["linear".into(), "linear".into()],
             schedule_minutes: None,
+            schedule_monthly_day: None,
             check_commands: BTreeMap::from([("proj".to_string(), "  make check ".to_string()), ("other".into(), " ".into())]),
         }
     }
@@ -911,7 +943,7 @@ mod tests {
         let mut bad_target = Policy::for_preset(Preset::MergeQueue, PermissionMode::Ask);
         bad_target.merge.targets = vec!["-f".into()];
         assert!(Orchestrator::create(ID, OrchestratorDraft { policy: bad_target, ..draft() }, "t0").is_err());
-        for minutes in [0, 1441] {
+        for minutes in [0, 10081] {
             assert!(Orchestrator::create(ID, OrchestratorDraft { schedule_minutes: Some(minutes), ..draft() }, "t0").is_err());
         }
         assert!(Orchestrator::create(ID, OrchestratorDraft { schedule_minutes: Some(30), ..draft() }, "t0").is_ok());
@@ -921,6 +953,22 @@ mod tests {
         }
         let no_scope = OrchestratorDraft { scope: Scope::Group { name: "".into() }, ..draft() };
         assert!(Orchestrator::create(ID, no_scope, "t0").is_err());
+    }
+
+    #[test]
+    fn a_schedule_is_minutes_or_a_monthly_day_within_its_bounds() {
+        let with = |minutes: Option<u32>, day: Option<u8>| OrchestratorDraft { schedule_minutes: minutes, schedule_monthly_day: day, ..draft() };
+        assert!(Orchestrator::create(ID, with(Some(60), None), "t0").is_ok(), "hourly");
+        assert!(Orchestrator::create(ID, with(Some(10080), None), "t0").is_ok(), "weekly");
+        assert!(Orchestrator::create(ID, with(None, Some(19)), "t0").is_ok(), "monthly");
+        assert!(Orchestrator::create(ID, with(None, Some(31)), "t0").is_ok(), "the last day of a month");
+        for day in [0, 32] {
+            assert!(Orchestrator::create(ID, with(None, Some(day)), "t0").is_err(), "day {}", day);
+        }
+        assert!(Orchestrator::create(ID, with(Some(60), Some(19)), "t0").is_err(), "minutes and a day together");
+        let stored = Orchestrator::create(ID, with(None, Some(19)), "t0").unwrap();
+        assert!(stored.is_scheduled());
+        assert_eq!(stored.schedule_monthly_day, Some(19));
     }
 
     #[test]

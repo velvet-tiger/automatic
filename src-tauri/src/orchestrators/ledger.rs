@@ -1108,6 +1108,7 @@ mod tests {
             policy: Policy::for_preset(Preset::Triage, crate::agent_sessions::mode::PermissionMode::Ask),
             mcp_servers: vec![],
             schedule_minutes: None,
+            schedule_monthly_day: None,
             check_commands: Default::default(),
         };
         records.insert(&Orchestrator::create(ID, draft, "t").unwrap()).unwrap();

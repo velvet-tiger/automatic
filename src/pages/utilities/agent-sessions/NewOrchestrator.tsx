@@ -14,6 +14,12 @@ import {
   updateOrchestrator,
   ORCHESTRATOR_NAME_MAX,
   STALL_MINUTES_MAX,
+  SCHEDULE_MINUTES_FORM_MAX,
+  ordinalDay,
+  scheduleDraftFields,
+  scheduleFormOf,
+  type ScheduleForm,
+  type ScheduleUnit,
   type Orchestrator,
   type OrchestratorDraft,
   type OrchestratorPolicy,
@@ -26,6 +32,19 @@ import ScopePicker from "./ScopePicker";
 
 /** The modes an orchestrator's sessions may start in. Allow all is never offered. */
 const WORKER_MODES = PERMISSION_MODES.filter((m) => m !== "allowAll").map((m) => ({ value: m, label: modeLabel(m) }));
+
+/** The units the schedule picker offers. */
+const SCHEDULE_UNITS: { value: ScheduleUnit; label: string }[] = [
+  { value: "minutes", label: "minutes" },
+  { value: "hour", label: "hour" },
+  { value: "week", label: "week" },
+  { value: "month", label: "month" },
+];
+
+/** The schedule a user gets on turning one on: every 30 minutes. Its day is today's, for a month. */
+function newSchedule(): ScheduleForm {
+  return { unit: "minutes", minutes: 30, monthlyDay: new Date().getDate() };
+}
 
 const PRESETS: { value: OrchestratorPreset; label: string; blurb: string }[] = [
   { value: "triage", label: "Triage", blurb: "Answers routine questions from sessions and sends the rest to you." },
@@ -117,7 +136,7 @@ export default function NewOrchestrator({
   ];
   const [choice, setChoice] = useState<ModelChoice>({ model: initial?.model ?? null, effort: initial?.effort ?? null });
   const [mcpServers, setMcpServers] = useState<string[]>(initial?.mcpServers ?? []);
-  const [scheduleMinutes, setScheduleMinutes] = useState<number | null>(initial?.scheduleMinutes ?? null);
+  const [schedule, setSchedule] = useState<ScheduleForm | null>(() => (initial ? scheduleFormOf(initial, new Date().getDate()) : null));
   const [checkCommands, setCheckCommands] = useState<Record<string, string>>(initial?.checkCommands ?? {});
   const [inScope, setInScope] = useState<ScopeProject[]>([]);
   // Kept as typed, so commas and spaces survive; read into the policy on save.
@@ -191,10 +210,15 @@ export default function NewOrchestrator({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Picking Month sets the day to today. The form then shows that day.
+  function pickScheduleUnit(unit: ScheduleUnit) {
+    setSchedule((s) => (s === null ? s : { ...s, unit, monthlyDay: unit === "month" ? new Date().getDate() : s.monthlyDay }));
+  }
+
   async function choosePreset(next: OrchestratorPreset) {
     setPreset(next);
     // A dispatcher checks the task manager on a schedule.
-    if (initial === null) setScheduleMinutes(next === "dispatcher" ? 30 : null);
+    if (initial === null) setSchedule(next === "dispatcher" ? newSchedule() : null);
     try {
       const defaults = await presetDefaults(next);
       setPlaybook(defaults.playbook);
@@ -239,7 +263,7 @@ export default function NewOrchestrator({
         messageOrchestrators: policy.messageOrchestrators.filter((m) => messageOptions.some((o) => o.id === m)),
       },
       mcpServers,
-      scheduleMinutes,
+      ...scheduleDraftFields(schedule),
       // Only the projects still in scope keep a command.
       checkCommands: Object.fromEntries(inScope.map((p) => [p.key, checkCommands[p.key] ?? ""]).filter(([, c]) => c.trim() !== "")),
     };
@@ -497,24 +521,35 @@ export default function NewOrchestrator({
         )}
 
         <Field label="Schedule">
-          <div className="flex items-center gap-2 text-[13px] text-text-base">
-            <Toggle
-              label="Wake on a schedule, every"
-              checked={scheduleMinutes !== null}
-              onChange={(on) => setScheduleMinutes(on ? 30 : null)}
+          <div className="flex flex-wrap items-center gap-2 text-[13px] text-text-base">
+            <Toggle label="Wake on a schedule, every" checked={schedule !== null} onChange={(on) => setSchedule(on ? newSchedule() : null)} />
+            {(schedule === null || schedule.unit === "minutes") && (
+              <input
+                type="number"
+                aria-label="Minutes between wakes"
+                min={1}
+                max={SCHEDULE_MINUTES_FORM_MAX}
+                value={schedule?.minutes ?? 30}
+                disabled={schedule === null}
+                onChange={(e) =>
+                  setSchedule((s) => s && { ...s, minutes: Math.max(1, Math.min(SCHEDULE_MINUTES_FORM_MAX, Number.parseInt(e.target.value, 10) || 1)) })
+                }
+                className="w-16 px-2 py-1 rounded-md bg-bg-input border border-border-strong/40 text-text-base disabled:opacity-50"
+              />
+            )}
+            <FooterSelect
+              label="Schedule unit"
+              value={schedule?.unit ?? "minutes"}
+              options={SCHEDULE_UNITS}
+              disabled={schedule === null}
+              onChange={pickScheduleUnit}
             />
-            <input
-              type="number"
-              aria-label="Minutes between wakes"
-              min={1}
-              max={1440}
-              value={scheduleMinutes ?? 30}
-              disabled={scheduleMinutes === null}
-              onChange={(e) => setScheduleMinutes(Math.max(1, Math.min(1440, Number.parseInt(e.target.value, 10) || 1)))}
-              className="w-16 px-2 py-1 rounded-md bg-bg-input border border-border-strong/40 text-text-base disabled:opacity-50"
-            />
-            <span className="text-text-muted">minutes</span>
           </div>
+          {schedule?.unit === "month" && (
+            <p className="mt-1 text-[12px] text-text-muted">
+              Wakes on the {ordinalDay(schedule.monthlyDay)} of each month. A shorter month wakes on its last day.
+            </p>
+          )}
           <p className="mt-1 text-[12px] text-text-muted">After the computer sleeps, the missed wakes come as one.</p>
         </Field>
 
