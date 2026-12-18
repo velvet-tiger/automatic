@@ -19,7 +19,7 @@ import {
 const STATUS_POLL_MS = 3000;
 
 interface DevServersOverviewProps {
-  /** Opens a project by local_key (or by name for an orphan status). */
+  /** Opens a project's Servers area by local_key (or by name for an orphan status). */
   onNavigateToProject: (projectKey: string) => void;
 }
 

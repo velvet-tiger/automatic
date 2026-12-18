@@ -1134,7 +1134,7 @@ function App() {
           )}
           {devServersEnabled && activeTab === "dev-servers" && (
             <div className="flex-1 h-full">
-              <DevServersOverview onNavigateToProject={navigateToProject} />
+              <DevServersOverview onNavigateToProject={(projectKey) => openProjectArea(projectKey, "servers")} />
             </div>
           )}
           {maildevEnabled && activeTab === "maildev" && (
