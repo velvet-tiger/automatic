@@ -314,6 +314,16 @@ export function orchestratorSummaryLine(o: OrchestratorSummary): string {
 }
 
 /**
+ * The words for an orchestrator's schedule, for its indicator's label and
+ * tooltip, such as "Wakes every 30 min". A paused orchestrator keeps its
+ * schedule but does not wake until the user resumes it, so the label says so.
+ * `minutes` is the schedule in minutes; `paused` is the orchestrator's state.
+ */
+export function scheduleLabel(minutes: number, paused: boolean): string {
+  return `Wakes every ${minutes} min${paused ? " when resumed" : ""}`;
+}
+
+/**
  * The orchestrators a session list shows: those whose scope holds the open
  * project, those that share a project with `scope` (a group view), or all.
  */
