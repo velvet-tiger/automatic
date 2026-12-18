@@ -315,6 +315,29 @@ export function orchestratorSummaryLine(o: OrchestratorSummary): string {
   return o.run ? "Thinking" : "Watching";
 }
 
+/** The schedule fields of an orchestrator, as an indicator reads them. */
+export type ScheduleFields = Pick<OrchestratorDraft, "scheduleMinutes"> & Partial<Pick<OrchestratorDraft, "scheduleMonthlyDay">>;
+
+/**
+ * The words for an orchestrator's schedule, for its indicator's label and
+ * tooltip, such as "Wakes every 30 min" or "Wakes on the 19th of each month".
+ * Null: no schedule. A paused orchestrator keeps its schedule but does not
+ * wake until the user resumes it, so the label says so.
+ */
+export function scheduleLabel(schedule: ScheduleFields, paused: boolean): string | null {
+  const when = scheduleWhen(schedule);
+  if (when === null) return null;
+  return paused ? `${when} when resumed` : when;
+}
+
+function scheduleWhen(schedule: ScheduleFields): string | null {
+  if (schedule.scheduleMonthlyDay != null) return `Wakes on the ${ordinalDay(schedule.scheduleMonthlyDay)} of each month`;
+  if (schedule.scheduleMinutes === null) return null;
+  if (schedule.scheduleMinutes === HOUR_MINUTES) return "Wakes every hour";
+  if (schedule.scheduleMinutes === WEEK_MINUTES) return "Wakes every week";
+  return `Wakes every ${schedule.scheduleMinutes} min`;
+}
+
 /**
  * The orchestrators a session list shows: those whose scope holds the open
  * project, those that share a project with `scope` (a group view), or all.

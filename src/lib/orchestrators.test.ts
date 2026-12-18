@@ -11,6 +11,7 @@ import {
   plainText,
   scheduleDraftFields,
   scheduleFormOf,
+  scheduleLabel,
   trustButtonLabel,
   untrustedNotice,
   type OrchestratorSummary,
@@ -64,6 +65,27 @@ describe("orchestratorSummaryLine", () => {
   it("says Paused, Watching or Thinking when there is nothing to count", () => {
     expect(orchestratorSummaryLine({ ...base, paused: true, needsYou: 2 })).toBe("Paused");
     expect(orchestratorSummaryLine(base)).toBe("Watching");
+  });
+});
+
+describe("scheduleLabel", () => {
+  it("says how often an orchestrator wakes", () => {
+    expect(scheduleLabel({ scheduleMinutes: 30 }, false)).toBe("Wakes every 30 min");
+  });
+
+  it("says a paused orchestrator wakes only once resumed", () => {
+    expect(scheduleLabel({ scheduleMinutes: 30 }, true)).toBe("Wakes every 30 min when resumed");
+  });
+
+  it("names an hourly, weekly or monthly schedule", () => {
+    expect(scheduleLabel({ scheduleMinutes: 60 }, false)).toBe("Wakes every hour");
+    expect(scheduleLabel({ scheduleMinutes: 10080 }, false)).toBe("Wakes every week");
+    expect(scheduleLabel({ scheduleMinutes: null, scheduleMonthlyDay: 19 }, false)).toBe("Wakes on the 19th of each month");
+    expect(scheduleLabel({ scheduleMinutes: null, scheduleMonthlyDay: 21 }, true)).toBe("Wakes on the 21st of each month when resumed");
+  });
+
+  it("has no label without a schedule", () => {
+    expect(scheduleLabel({ scheduleMinutes: null, scheduleMonthlyDay: null }, false)).toBeNull();
   });
 });
 

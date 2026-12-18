@@ -258,6 +258,31 @@ describe("OrchestratorView", () => {
   });
 });
 
+describe("OrchestratorView schedule", () => {
+  it("marks a scheduled orchestrator in its header, with its interval", async () => {
+    orchestrators = [{ ...summary("o1", "Dispatcher"), scheduleMinutes: 30 }];
+    mockInvoke({ orchestrator_ledger: ledger });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    expect(screen.getByRole("img", { name: "Wakes every 30 min" })).toBeTruthy();
+    await screen.findByText("A deploy needs you");
+  });
+
+  it("says a paused orchestrator wakes only once resumed", async () => {
+    orchestrators = [{ ...summary("o1", "Dispatcher"), scheduleMinutes: 30, paused: true, pausedAt: null }];
+    mockInvoke({ orchestrator_ledger: ledger });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    expect(screen.getByRole("img", { name: "Wakes every 30 min when resumed" })).toBeTruthy();
+    await screen.findByText("A deploy needs you");
+  });
+
+  it("marks no schedule on an orchestrator without one", async () => {
+    mockInvoke({ orchestrator_ledger: ledger });
+    render(<OrchestratorView id="o1" runPanel={() => null} />);
+    expect(screen.queryByRole("img", { name: /Wakes every/ })).toBeNull();
+    await screen.findByText("A deploy needs you");
+  });
+});
+
 describe("OrchestratorView pause and resume", () => {
   it("says in the header that the user paused it, and since when", async () => {
     orchestrators = [{ ...summary("o1", "Dispatcher"), paused: true, pausedAt: "2026-12-14T09:05:00Z" }];

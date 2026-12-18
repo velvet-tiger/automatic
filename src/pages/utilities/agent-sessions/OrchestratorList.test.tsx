@@ -237,6 +237,23 @@ describe("OrchestratorList", () => {
     localStorage.clear();
   });
 
+  it("marks an orchestrator with a schedule, and says how often it wakes", async () => {
+    renderList([orchestrator({ scheduleMinutes: 30 }), orchestrator({ id: "orch-2", name: "Quiet helper", scheduleMinutes: null })]);
+    expect(await screen.findByRole("img", { name: "Wakes every 30 min" })).toBeTruthy();
+    expect(screen.getAllByRole("img", { name: /Wakes every/ })).toHaveLength(1);
+  });
+
+  it("marks a monthly schedule, and says which day it wakes on", async () => {
+    renderList([orchestrator({ scheduleMinutes: null, scheduleMonthlyDay: 19 })]);
+    expect(await screen.findByRole("img", { name: "Wakes on the 19th of each month" })).toBeTruthy();
+  });
+
+  it("keeps the schedule mark on a paused orchestrator, and says it wakes only once resumed", async () => {
+    renderList([orchestrator({ paused: true, scheduleMinutes: 30 })]);
+    expect(await screen.findByRole("img", { name: "Wakes every 30 min when resumed" })).toBeTruthy();
+    expect(screen.getByText("Paused")).toBeTruthy();
+  });
+
   it("tags a session an orchestrator started with its name", async () => {
     const { container } = renderList([orchestrator({})]);
     await screen.findByText("Fix the build");

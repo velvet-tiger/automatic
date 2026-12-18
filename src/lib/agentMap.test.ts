@@ -129,6 +129,13 @@ describe("buildMapModel", () => {
     expect(model.orchestrators.map((o) => o.state)).toEqual(["paused", "thinking", "watching"]);
   });
 
+  it("carries an orchestrator's schedule to the map, or null when it has none", () => {
+    const model = buildMapModel(
+      input([], [orchestratorFixture("a", ["app"], { scheduleMinutes: 30 }), orchestratorFixture("b", ["app"])]),
+    );
+    expect(model.orchestrators.map((o) => o.scheduleMinutes)).toEqual([30, null]);
+  });
+
   it("takes running subagents only from the live map, so the last one stopping removes the moons", () => {
     const sessions = [
       sessionFixture("a", "app", { runningSubagents: ["x"] }),

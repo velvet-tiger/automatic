@@ -550,7 +550,7 @@ export default function NewOrchestrator({
               Wakes on the {ordinalDay(schedule.monthlyDay)} of each month. A shorter month wakes on its last day.
             </p>
           )}
-          <p className="mt-1 text-[12px] text-text-muted">After the computer sleeps, the missed wakes come as one.</p>
+          <p className="mt-1 text-[12px] text-text-muted">If the computer sleeps through a wake, Automatic runs one wake after it wakes up. It does not catch up on each missed wake.</p>
         </Field>
 
         {inScope.length > 0 && (

@@ -183,6 +183,10 @@ export interface MapOrchestrator {
   needsYou: boolean;
   /** The items it holds for the user. */
   approvals: OrchestratorSummary["approvals"];
+  /** Wake every this many minutes, or null for no schedule. */
+  scheduleMinutes: number | null;
+  /** Wake on this day of the month, or null. Set instead of `scheduleMinutes`. */
+  scheduleMonthlyDay: number | null;
 }
 
 /** Everything the map shows, before layout. */
@@ -396,6 +400,8 @@ function toMapOrchestrator(o: OrchestratorSummary, shown: ReadonlySet<string>, p
     state: o.paused ? "paused" : o.run !== null && o.run.running ? "thinking" : "watching",
     needsYou: loose > 0 || o.needsYou > o.approvals.length,
     approvals: o.approvals,
+    scheduleMinutes: o.scheduleMinutes,
+    scheduleMonthlyDay: o.scheduleMonthlyDay ?? null,
   };
 }
 

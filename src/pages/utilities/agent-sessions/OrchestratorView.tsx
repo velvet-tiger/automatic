@@ -33,6 +33,7 @@ import NewOrchestrator from "./NewOrchestrator";
 import OrchestratorActivity from "./OrchestratorActivity";
 import OrchestratorNotes from "./OrchestratorNotes";
 import OrchestratorWork from "./OrchestratorWork";
+import ScheduleIndicator from "./ScheduleIndicator";
 import ScopeTrustPanel from "./ScopeTrustPanel";
 import WaitingOnYou, { itemVersion } from "./WaitingOnYou";
 
@@ -303,7 +304,10 @@ export default function OrchestratorView({
       <header className="flex items-center gap-3 px-5 py-2.5 border-b border-border-strong/40">
         <Workflow size={16} className={orchestrator.paused ? "text-text-muted" : "text-brand"} aria-hidden="true" />
         <div className="min-w-0 flex-1">
-          <h1 className="text-[14px] font-semibold text-text-base truncate">{orchestrator.name}</h1>
+          <div className="flex items-center gap-1.5 min-w-0">
+            <h1 className="text-[14px] font-semibold text-text-base truncate">{orchestrator.name}</h1>
+            <ScheduleIndicator schedule={orchestrator} paused={orchestrator.paused} size={13} />
+          </div>
           <p className="text-[11px] text-text-muted truncate">
             {orchestrator.scopeName} · {orchestrator.paused ? pausedText(orchestrator.pausedAt) : orchestratorSummaryLine(orchestrator)}
           </p>
