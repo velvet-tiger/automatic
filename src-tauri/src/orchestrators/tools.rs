@@ -1479,11 +1479,19 @@ impl Toolbox {
         let choice = ModelChoice { model: params.model.clone(), effort: params.effort.clone() };
         choice.check(agent).map_err(other)?;
         if let Some(reference) = external_ref.as_ref().filter(|_| dedupe) {
-            // Any worker for this work that is not archived, or work the
-            // ledger still has in flight, means it was started already.
+            // Any orchestrator's worker for this work that is not archived,
+            // or work the ledger still has in flight, means it was started
+            // already. A session the user started, such as a pull request
+            // review tagged `owner/repo#12`, is not: the orchestrator cannot
+            // steer it, so taking it as the work would leave the work undone.
             let existing = workers
                 .iter()
-                .find(|w| !w.archived && scope.holds(&w.project) && w.external_ref.as_ref() == Some(reference))
+                .find(|w| {
+                    !w.archived
+                        && w.orchestrator_id.is_some()
+                        && scope.holds(&w.project)
+                        && w.external_ref.as_ref() == Some(reference)
+                })
                 .map(|w| w.id.clone())
                 .or_else(|| {
                     // An archived worker's item can lag behind as
@@ -3522,6 +3530,16 @@ pub(crate) mod tests {
         assert!(held.contains("\"existing\":true"), "{}", held);
         assert_eq!(f.control.started.lock().unwrap().len(), 1);
         assert_eq!(f.ledgers.read(ORCH).unwrap().work.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_users_session_with_the_same_external_ref_is_not_the_work() {
+        let f = fixture(Preset::Dispatcher);
+        let users_review = WorkerInfo { external_ref: Some("acme/app#135".into()), ..worker("users-review", "p") };
+        f.control.workers.lock().unwrap().push(users_review);
+        let reply = f.toolbox.start_session(&f.grant, start_params(Some("acme/app#135"))).await.unwrap();
+        assert!(reply.contains("\"existing\":false"), "{}", reply);
+        assert_eq!(f.control.started.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

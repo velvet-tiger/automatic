@@ -55,6 +55,8 @@ describe("useReviewWithAgent", () => {
     const start = invokeMock.mock.calls.find(([cmd]) => cmd === "agent_session_start")![1] as Record<string, unknown>;
     expect(start.permissionMode).toBe("plan");
     expect(start.worktree).toEqual({ folder: untrusted.folder, branch: "review/pr-1" });
+    expect(start.title).toBe("Review #1: First change");
+    expect(start.externalRef).toBe("acme/web#1");
     const prompt = invokeMock.mock.calls.find(([cmd]) => cmd === "agent_session_prompt")![1] as { text: string };
     expect(prompt.text).toContain("Number: 1");
     expect(prompt.text).toContain("Title: First change");

@@ -17,7 +17,18 @@ import { MarkdownPreview } from "../../components/MarkdownPreview";
 import { FooterSelect } from "../../components/FooterSelect";
 import { openExternalUrl } from "../../lib/externalLinks";
 import { TrustReview } from "../../pages/utilities/agent-sessions/NewSession";
-import { MERGE_LABELS, mergeQuestion, patchLineKind, reviewProject, type PatchLineKind, type PullScope } from "./logic";
+import type { SessionSummary } from "../../lib/agentSessions";
+import SessionStatus from "../../pages/utilities/agent-sessions/SessionStatus";
+import { useAgentSessions } from "../../pages/utilities/agent-sessions/AgentSessionsProvider";
+import {
+  MERGE_LABELS,
+  mergeQuestion,
+  patchLineKind,
+  reviewProject,
+  reviewSessionsFor,
+  type PatchLineKind,
+  type PullScope,
+} from "./logic";
 import {
   loadDetail,
   loadFiles,
@@ -28,6 +39,7 @@ import {
   type PullDetail,
   type PullFile,
   type PullFiles,
+  type ProjectTag,
   type ReviewEvent,
 } from "./types";
 import { useReviewWithAgent } from "./useReviewWithAgent";
@@ -71,6 +83,9 @@ const primary =
  * for a repository that belongs to a project. `onChanged` runs after a
  * review or merge, so the list refreshes. With `scope`, Review with agent
  * starts in a project in scope when the pull request is tagged with one.
+ * While agents are on, the agent review sessions of the pull request in
+ * `sessions` show under the buttons, each with its state and an Open
+ * button that shows it in its project's Sessions area.
  *
  * Mount one per pull request (key it by `repo#number`), so a review, merge
  * or agent run still going when the user picks another pull request can
@@ -83,6 +98,7 @@ export default function PullDetailPane({
   onChanged,
   onOpenSession,
   scope,
+  sessions,
 }: {
   repo: string;
   number: number;
@@ -91,6 +107,8 @@ export default function PullDetailPane({
   onOpenSession: (projectKey: string) => void;
   /** The projects the page is limited to. "Review with agent" prefers one of them. */
   scope?: PullScope;
+  /** The saved agent sessions. The pane lists the ones that review this pull request. */
+  sessions: readonly SessionSummary[];
 }) {
   const [detail, setDetail] = useState<PullDetail | null>(null);
   const [files, setFiles] = useState<PullFiles | null>(null);
@@ -142,6 +160,7 @@ export default function PullDetailPane({
 
   const agentProject = reviewProject(detail.projects, scope);
   const open = detail.state === "OPEN";
+  const reviews = reviewSessionsFor(detail, sessions);
 
   return (
     <div className="flex-1 flex flex-col min-w-0 min-h-0">
@@ -169,6 +188,9 @@ export default function PullDetailPane({
             </button>
           )}
         </div>
+        {agentsEnabled && reviews.length > 0 && (
+          <AgentReviews reviews={reviews} projects={detail.projects} onOpenSession={onOpenSession} />
+        )}
         {notice && <p className="text-[12px] text-success">{notice}</p>}
         {agent.error && <ErrorLine text={agent.error} />}
         {agent.notice && <p className="text-[12px] text-warning whitespace-pre-line">{agent.notice}</p>}
@@ -222,6 +244,56 @@ export default function PullDetailPane({
         )}
       </div>
     </div>
+  );
+}
+
+/**
+ * The agent review sessions of the open pull request: each one's title, a
+ * state line as in the session list, and Open, which opens the session in
+ * its project's Sessions area. A session saved under a project name opens
+ * the tagged project of that name.
+ */
+function AgentReviews({
+  reviews,
+  projects,
+  onOpenSession,
+}: {
+  reviews: readonly SessionSummary[];
+  projects: readonly ProjectTag[];
+  onOpenSession: (projectKey: string) => void;
+}) {
+  const { open, agentLabel } = useAgentSessions();
+  const [error, setError] = useState<string | null>(null);
+  const show = async (session: SessionSummary) => {
+    setError(null);
+    try {
+      await open(session.id);
+      onOpenSession(projects.find((p) => p.name === session.project)?.key ?? session.project);
+    } catch (e: unknown) {
+      setError(`Could not open the review session: ${String(e)}`);
+    }
+  };
+  return (
+    <section aria-label="Agent reviews" className="pt-1 space-y-1">
+      <div className={sectionLabel}>Agent reviews</div>
+      <ul className={`${panel} divide-y divide-border-strong/40`}>
+        {reviews.map((session) => (
+          <li key={session.id} data-review-session={session.id} className="flex items-center gap-3 px-3 py-1.5">
+            <div className="min-w-0 flex-1">
+              <div className="text-[12px] text-text-base truncate">{session.title ?? "Review session"}</div>
+              <SessionStatus session={session}>
+                {agentLabel(session.agent)}
+                {!session.running && " · Not running"}
+              </SessionStatus>
+            </div>
+            <button className={button} onClick={() => void show(session)}>
+              Open
+            </button>
+          </li>
+        ))}
+      </ul>
+      {error && <ErrorLine text={error} />}
+    </section>
   );
 }
 

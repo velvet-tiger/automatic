@@ -1,6 +1,6 @@
 import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs } from "../../test/tauriMock";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../lib/agentSessionsSetting";
 import { AgentSessionsProvider } from "../../pages/utilities/agent-sessions/AgentSessionsProvider";
 import PullRequests from "./PullRequests";
@@ -400,6 +400,57 @@ describe("scoped lists", () => {
       fireEvent.click(await screen.findByText("Shared change"));
       const review = await screen.findByRole("button", { name: /Review with agent/ });
       expect(review).toHaveAttribute("title", expect.stringContaining("in API,"));
+    } finally {
+      resetAgentSessionsEnabledForTests();
+    }
+  });
+
+  it("lists the pull request's agent review, and opens it in its project", async () => {
+    const onOpenSession = vi.fn();
+    const review = {
+      id: "review-1",
+      agent: "claude",
+      project: TAG.key,
+      folder: "/web/.automatic/worktrees/review-pr-1",
+      title: "Review #1: First change",
+      agentSessionId: null,
+      startedAt: "2026-12-18T01:00:00Z",
+      updatedAt: "2026-12-18T01:00:00Z",
+      running: true,
+      activity: "working",
+      activitySince: "2026-12-18T01:00:00Z",
+      backgroundTasks: 0,
+      worktreeBranch: "review/pr-1",
+      externalRef: "acme/web#1",
+    };
+    mockInvoke({
+      github_status: SIGNED_IN,
+      read_settings: { agent_sessions_enabled: true },
+      agent_session_list: [review],
+      agent_session_transcript: [],
+      github_inbox: inbox(summary(1, "First change"), summary(2, "Second change")),
+      github_pull_detail: (args: InvokeArgs) => (args?.number === 1 ? detail(1, "First change") : detail(2, "Second change")),
+      github_pull_files: { files: [], truncated: false },
+    });
+    await act(() => loadAgentSessionsEnabled());
+    try {
+      render(
+        <AgentSessionsProvider active={false}>
+          <PullRequests onOpenSession={onOpenSession} />
+        </AgentSessionsProvider>,
+      );
+      await screen.findByText("Agent review");
+      expect(screen.getAllByText("Agent review")).toHaveLength(1);
+
+      fireEvent.click(screen.getByText("First change"));
+      const section = await screen.findByRole("region", { name: "Agent reviews" });
+      expect(section).toHaveTextContent("Review #1: First change");
+      fireEvent.click(within(section).getByRole("button", { name: "Open" }));
+      await waitFor(() => expect(onOpenSession).toHaveBeenCalledWith(TAG.key));
+
+      fireEvent.click(screen.getAllByText("Second change")[0]!);
+      await screen.findByRole("heading", { name: "Second change" });
+      expect(screen.queryByRole("region", { name: "Agent reviews" })).not.toBeInTheDocument();
     } finally {
       resetAgentSessionsEnabledForTests();
     }

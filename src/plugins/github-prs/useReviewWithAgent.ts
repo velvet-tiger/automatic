@@ -18,13 +18,15 @@ import {
 } from "../../lib/agentSessions";
 import { useSessionStartLayers } from "../../lib/sessionDefaultsSetting";
 import { useAgentSessions } from "../../pages/utilities/agent-sessions/AgentSessionsProvider";
-import { reviewPrompt } from "./logic";
+import { fitsExternalRef, reviewPrompt, reviewRef, reviewTitle } from "./logic";
 import { createReviewWorktree, type ProjectTag, type PullDetail } from "./types";
 
 /**
  * "Review with agent": make a worktree at the pull request's head, ask for
  * trust when its settings need it, start a session there with the new
- * session defaults, send the review prompt, and open the session.
+ * session defaults, send the review prompt, and open the session. The
+ * session is titled and tagged with the pull request (`reviewTitle`,
+ * `reviewRef`), so the Pull Requests page can list it.
  *
  * The worktree is kept when a later step fails, so trying again reuses it.
  * The session always starts in Plan mode, which changes nothing without the
@@ -69,7 +71,16 @@ export function useReviewWithAgent(onOpenSession: (projectKey: string) => void) 
     });
     const choice = startingChoice(tag.key, agent, models, layers);
     const mode: PermissionMode = REVIEW_MODE;
-    const id = await startSession(tag.key, agent, choice, mode, { folder: worktree.folder, branch: worktree.branch });
+    const id = await startSession(
+      tag.key,
+      agent,
+      choice,
+      mode,
+      { folder: worktree.folder, branch: worktree.branch },
+      // A reference over the backend's limit is left out, so the start
+      // still works. The review branch still links the session to the pull request.
+      { title: reviewTitle(pull), externalRef: fitsExternalRef(reviewRef(pull)) },
+    );
     const problems: string[] = [];
     if (worktree.warnings.length > 0) problems.push(`The worktree was created, but: ${worktree.warnings.join(" ")}`);
     try {

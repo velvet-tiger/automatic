@@ -1239,7 +1239,10 @@ export function defaultWorktreeBranch(now: Date = new Date()): string {
  * Start a session in `project`'s folder, or in `worktree` when given.
  * `project` is a local_key or name. `choice` sets the model and effort;
  * null parts keep the CLI's own. `permissionMode` sets how much the agent
- * asks before it acts.
+ * asks before it acts. `labels.title` names the session instead of its
+ * first message, and `labels.externalRef` names the work it is for, such
+ * as `owner/repo#12`. The backend refuses a title or reference that is not
+ * one short line.
  */
 export function startSession(
   project: string,
@@ -1247,6 +1250,7 @@ export function startSession(
   choice: ModelChoice = DEFAULT_CHOICE,
   permissionMode: PermissionMode = DEFAULT_MODE,
   worktree: { folder: string; branch: string } | null = null,
+  labels: { title?: string; externalRef?: string } = {},
 ): Promise<string> {
   return invoke<string>("agent_session_start", {
     project,
@@ -1255,6 +1259,8 @@ export function startSession(
     effort: choice.effort,
     permissionMode,
     worktree,
+    title: labels.title ?? null,
+    externalRef: labels.externalRef ?? null,
   });
 }
 
