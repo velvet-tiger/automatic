@@ -33,7 +33,8 @@ export default function OrchestratorNode({ orchestrator, at, workers, motion, se
   const colour = orchestratorColour(orchestrator.state);
   const stateLabel = ORCHESTRATOR_STATE_LABELS[orchestrator.state];
   const sub = `${stateLabel} · ${workers} worker${workers === 1 ? "" : "s"}`;
-  const schedule = orchestrator.scheduleMinutes === null ? "" : `. ${scheduleLabel(orchestrator.scheduleMinutes, orchestrator.state === "paused")}`;
+  const wakeLabel = scheduleLabel(orchestrator, orchestrator.state === "paused");
+  const schedule = wakeLabel === null ? "" : `. ${wakeLabel}`;
   const clock = { x: -ORCH_R * 0.7, y: -ORCH_R * 0.7 };
   return (
     <g
@@ -91,7 +92,7 @@ export default function OrchestratorNode({ orchestrator, at, workers, motion, se
             </text>
           </g>
         )}
-        {orchestrator.scheduleMinutes !== null && (
+        {wakeLabel !== null && (
           <g data-part="schedule">
             <circle cx={clock.x} cy={clock.y} r={7} fill="var(--bg-input)" stroke="var(--text-muted)" strokeWidth={1} />
             <line x1={clock.x} y1={clock.y} x2={clock.x} y2={clock.y - 4} stroke="var(--text-muted)" strokeWidth={1.2} strokeLinecap="round" />

@@ -243,6 +243,11 @@ describe("OrchestratorList", () => {
     expect(screen.getAllByRole("img", { name: /Wakes every/ })).toHaveLength(1);
   });
 
+  it("marks a monthly schedule, and says which day it wakes on", async () => {
+    renderList([orchestrator({ scheduleMinutes: null, scheduleMonthlyDay: 19 })]);
+    expect(await screen.findByRole("img", { name: "Wakes on the 19th of each month" })).toBeTruthy();
+  });
+
   it("keeps the schedule mark on a paused orchestrator, and says it wakes only once resumed", async () => {
     renderList([orchestrator({ paused: true, scheduleMinutes: 30 })]);
     expect(await screen.findByRole("img", { name: "Wakes every 30 min when resumed" })).toBeTruthy();

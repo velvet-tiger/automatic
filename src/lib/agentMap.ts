@@ -185,6 +185,8 @@ export interface MapOrchestrator {
   approvals: OrchestratorSummary["approvals"];
   /** Wake every this many minutes, or null for no schedule. */
   scheduleMinutes: number | null;
+  /** Wake on this day of the month, or null. Set instead of `scheduleMinutes`. */
+  scheduleMonthlyDay: number | null;
 }
 
 /** Everything the map shows, before layout. */
@@ -399,6 +401,7 @@ function toMapOrchestrator(o: OrchestratorSummary, shown: ReadonlySet<string>, p
     needsYou: loose > 0 || o.needsYou > o.approvals.length,
     approvals: o.approvals,
     scheduleMinutes: o.scheduleMinutes,
+    scheduleMonthlyDay: o.scheduleMonthlyDay ?? null,
   };
 }
 

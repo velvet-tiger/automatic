@@ -59,7 +59,7 @@ export default function OrchestratorList() {
                 <Workflow size={14} aria-hidden="true" className={`shrink-0 ${o.paused ? "text-text-muted" : "text-brand"}`} />
                 <span className="flex-1 min-w-0 flex items-center gap-1.5">
                   <span className="min-w-0 truncate text-[13px] font-medium text-text-base">{o.name}</span>
-                  <ScheduleIndicator minutes={o.scheduleMinutes} paused={o.paused} />
+                  <ScheduleIndicator schedule={o} paused={o.paused} />
                 </span>
                 <span className="max-w-[55%] truncate text-[11px] text-text-muted">{orchestratorSummaryLine(o)}</span>
                 {o.needsYou > 0 && (

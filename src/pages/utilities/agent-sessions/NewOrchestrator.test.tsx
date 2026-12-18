@@ -10,7 +10,7 @@ import { mockInvoke, resetInvokeMock, invokeMock, type InvokeArgs } from "../../
 import { AgentSessionsProvider } from "./AgentSessionsProvider";
 import NewOrchestrator, { parseTargets } from "./NewOrchestrator";
 import type { AgentSetup } from "../../../lib/agentSessions";
-import type { OrchestratorPreset } from "../../../lib/orchestrators";
+import { ordinalDay, type OrchestratorPreset } from "../../../lib/orchestrators";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../../lib/agentSessionsSetting";
 import { loadOrchestratorsEnabled, resetOrchestratorsEnabledForTests } from "../../../lib/orchestratorsSetting";
 import { agentSetup } from "../../../test/agentSetup";
@@ -194,6 +194,35 @@ describe("NewOrchestrator", () => {
     await clickCreate();
     await waitFor(() => expect(draftSent()).toBeTruthy());
     expect(draftSent()).toMatchObject({ preset: "dispatcher", scheduleMinutes: 15 });
+  });
+
+  it("saves an hourly schedule when the unit is set to hour", async () => {
+    renderForm();
+    await screen.findByLabelText("Playbook instructions");
+    fireEvent.click(screen.getByLabelText("Wake on a schedule, every"));
+    fireEvent.click(screen.getByRole("button", { name: "Schedule unit" }));
+    fireEvent.click(screen.getByRole("option", { name: "hour" }));
+    expect(screen.queryByLabelText("Minutes between wakes")).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Hourly" } });
+    await addProject("App");
+    await clickCreate();
+    await waitFor(() => expect(draftSent()).toBeTruthy());
+    expect(draftSent()).toMatchObject({ scheduleMinutes: 60, scheduleMonthlyDay: null });
+  });
+
+  it("saves a monthly schedule on the day it is set", async () => {
+    renderForm();
+    await screen.findByLabelText("Playbook instructions");
+    fireEvent.click(screen.getByLabelText("Wake on a schedule, every"));
+    fireEvent.click(screen.getByRole("button", { name: "Schedule unit" }));
+    fireEvent.click(screen.getByRole("option", { name: "month" }));
+    const day = new Date().getDate();
+    expect(screen.getByText(`Wakes on the ${ordinalDay(day)} of each month. A shorter month wakes on its last day.`)).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Monthly" } });
+    await addProject("App");
+    await clickCreate();
+    await waitFor(() => expect(draftSent()).toBeTruthy());
+    expect(draftSent()).toMatchObject({ scheduleMinutes: null, scheduleMonthlyDay: day });
   });
 
   it("sets a check command per project and merge rules for a merge queue", async () => {

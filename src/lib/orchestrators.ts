@@ -69,8 +69,10 @@ export interface OrchestratorDraft {
   policy: OrchestratorPolicy;
   /** Library MCP servers each run gets, such as a task manager's. */
   mcpServers: string[];
-  /** Wake every this many minutes, or null for no schedule. */
+  /** Wake every this many minutes, or null for no schedule. Set one of the two schedule fields, not both. */
   scheduleMinutes: number | null;
+  /** Wake once a month on this day, 1 to 31, or null. Set instead of `scheduleMinutes`. */
+  scheduleMonthlyDay?: number | null;
   /** The shell command that checks a project's work, by project key. */
   checkCommands: Record<string, string>;
 }
@@ -313,14 +315,27 @@ export function orchestratorSummaryLine(o: OrchestratorSummary): string {
   return o.run ? "Thinking" : "Watching";
 }
 
+/** The schedule fields of an orchestrator, as an indicator reads them. */
+export type ScheduleFields = Pick<OrchestratorDraft, "scheduleMinutes"> & Partial<Pick<OrchestratorDraft, "scheduleMonthlyDay">>;
+
 /**
  * The words for an orchestrator's schedule, for its indicator's label and
- * tooltip, such as "Wakes every 30 min". A paused orchestrator keeps its
- * schedule but does not wake until the user resumes it, so the label says so.
- * `minutes` is the schedule in minutes; `paused` is the orchestrator's state.
+ * tooltip, such as "Wakes every 30 min" or "Wakes on the 19th of each month".
+ * Null: no schedule. A paused orchestrator keeps its schedule but does not
+ * wake until the user resumes it, so the label says so.
  */
-export function scheduleLabel(minutes: number, paused: boolean): string {
-  return `Wakes every ${minutes} min${paused ? " when resumed" : ""}`;
+export function scheduleLabel(schedule: ScheduleFields, paused: boolean): string | null {
+  const when = scheduleWhen(schedule);
+  if (when === null) return null;
+  return paused ? `${when} when resumed` : when;
+}
+
+function scheduleWhen(schedule: ScheduleFields): string | null {
+  if (schedule.scheduleMonthlyDay != null) return `Wakes on the ${ordinalDay(schedule.scheduleMonthlyDay)} of each month`;
+  if (schedule.scheduleMinutes === null) return null;
+  if (schedule.scheduleMinutes === HOUR_MINUTES) return "Wakes every hour";
+  if (schedule.scheduleMinutes === WEEK_MINUTES) return "Wakes every week";
+  return `Wakes every ${schedule.scheduleMinutes} min`;
 }
 
 /**
@@ -342,6 +357,79 @@ export const ORCHESTRATOR_NAME_MAX = 80;
 
 /** The longest stall limit, in minutes: one day. Mirrors `MAX_STALL_MINUTES`. */
 export const STALL_MINUTES_MAX = 1440;
+
+/** The longest minute schedule, in minutes: one week. Mirrors `MAX_SCHEDULE`. */
+export const SCHEDULE_MINUTES_MAX = 10080;
+
+/** The longest "every N minutes" the form offers: one day. Hour, week and month are presets. */
+export const SCHEDULE_MINUTES_FORM_MAX = 1440;
+
+/** How often a schedule wakes, as the form picks it. */
+export type ScheduleUnit = "minutes" | "hour" | "week" | "month";
+
+/** A schedule as the form holds it. The form holds `null` for no schedule. */
+export interface ScheduleForm {
+  unit: ScheduleUnit;
+  /** Minutes between wakes. Used when `unit` is "minutes". */
+  minutes: number;
+  /** The day of the month, 1 to 31. Used when `unit` is "month". */
+  monthlyDay: number;
+}
+
+const HOUR_MINUTES = 60;
+const WEEK_MINUTES = 10080;
+/** The count a new "every N minutes" schedule starts from. */
+const DEFAULT_MINUTES = 30;
+
+/**
+ * The form's schedule for a saved or new orchestrator. `today` is the day of
+ * the month, used for a schedule that has no day of its own.
+ */
+export function scheduleFormOf(
+  saved: Pick<OrchestratorDraft, "scheduleMinutes" | "scheduleMonthlyDay">,
+  today: number,
+): ScheduleForm | null {
+  if (saved.scheduleMonthlyDay != null) {
+    return { unit: "month", minutes: DEFAULT_MINUTES, monthlyDay: saved.scheduleMonthlyDay };
+  }
+  if (saved.scheduleMinutes == null) return null;
+  if (saved.scheduleMinutes === HOUR_MINUTES) return { unit: "hour", minutes: DEFAULT_MINUTES, monthlyDay: today };
+  if (saved.scheduleMinutes === WEEK_MINUTES) return { unit: "week", minutes: DEFAULT_MINUTES, monthlyDay: today };
+  return { unit: "minutes", minutes: saved.scheduleMinutes, monthlyDay: today };
+}
+
+/** The schedule fields the draft sends for the form's schedule. `null` sends no schedule. */
+export function scheduleDraftFields(
+  schedule: ScheduleForm | null,
+): Pick<OrchestratorDraft, "scheduleMinutes" | "scheduleMonthlyDay"> {
+  if (schedule === null) return { scheduleMinutes: null, scheduleMonthlyDay: null };
+  switch (schedule.unit) {
+    case "minutes":
+      return { scheduleMinutes: schedule.minutes, scheduleMonthlyDay: null };
+    case "hour":
+      return { scheduleMinutes: HOUR_MINUTES, scheduleMonthlyDay: null };
+    case "week":
+      return { scheduleMinutes: WEEK_MINUTES, scheduleMonthlyDay: null };
+    case "month":
+      return { scheduleMinutes: null, scheduleMonthlyDay: schedule.monthlyDay };
+  }
+}
+
+/** A day of the month with its suffix, such as "1st", "12th" or "23rd". */
+export function ordinalDay(day: number): string {
+  const teens = day % 100 >= 11 && day % 100 <= 13;
+  if (teens) return `${day}th`;
+  switch (day % 10) {
+    case 1:
+      return `${day}st`;
+    case 2:
+      return `${day}nd`;
+    case 3:
+      return `${day}rd`;
+    default:
+      return `${day}th`;
+  }
+}
 
 /** The names of the user's project groups, for the scope picker. */
 export async function listGroupNames(): Promise<string[]> {

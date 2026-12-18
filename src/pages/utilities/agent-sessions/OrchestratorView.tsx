@@ -306,7 +306,7 @@ export default function OrchestratorView({
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 min-w-0">
             <h1 className="text-[14px] font-semibold text-text-base truncate">{orchestrator.name}</h1>
-            <ScheduleIndicator minutes={orchestrator.scheduleMinutes} paused={orchestrator.paused} size={13} />
+            <ScheduleIndicator schedule={orchestrator} paused={orchestrator.paused} size={13} />
           </div>
           <p className="text-[11px] text-text-muted truncate">
             {orchestrator.scopeName} · {orchestrator.paused ? pausedText(orchestrator.pausedAt) : orchestratorSummaryLine(orchestrator)}

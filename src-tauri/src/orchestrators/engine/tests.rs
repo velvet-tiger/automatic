@@ -394,6 +394,7 @@ fn another_orchestrators_work_merges_only_when_handed_off_and_its_author_allows_
         policy: Policy::for_preset(Preset::Dispatcher, PermissionMode::Ask),
         mcp_servers: vec![],
         schedule_minutes: None,
+        schedule_monthly_day: None,
         check_commands: Default::default(),
     };
     let mut author = Orchestrator::create(OTHER_ORCH, draft, "t").unwrap();

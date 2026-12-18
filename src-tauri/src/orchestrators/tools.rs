@@ -3338,6 +3338,7 @@ pub(crate) mod tests {
             policy: Policy::for_preset(preset, crate::agent_sessions::mode::PermissionMode::Ask),
             mcp_servers: Vec::new(),
             schedule_minutes: None,
+            schedule_monthly_day: None,
             check_commands: Default::default(),
         };
         records.insert(&Orchestrator::create(ORCH, draft, "2026-12-12T00:00:00Z").unwrap()).unwrap();
@@ -3690,6 +3691,7 @@ pub(crate) mod tests {
             policy: Policy::for_preset(Preset::Reviewer, crate::agent_sessions::mode::PermissionMode::Ask),
             mcp_servers: Vec::new(),
             schedule_minutes: None,
+            schedule_monthly_day: None,
             check_commands: Default::default(),
         };
         let mut other = Orchestrator::create(OTHER, draft, "2026-12-12T00:00:01Z").unwrap();

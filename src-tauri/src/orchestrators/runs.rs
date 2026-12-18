@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use chrono::Datelike;
 use tokio::sync::mpsc;
 
 use crate::agent_sessions::events::{EngineEventNote, EngineMessage, EngineMessageKind, SessionEvent, TurnStop};
@@ -117,6 +118,45 @@ pub fn schedule_due(
         (None, _) => false,
         (Some(_), None) => true,
         (Some(m), Some(last)) => now - last >= chrono::Duration::minutes(i64::from(m)),
+    }
+}
+
+/// Whether a schedule that wakes on `day` of each month is due at `now`,
+/// given when it last fired. Dates are read in `zone`. A day the month lacks
+/// wakes on its last day. It is due once a month, and at once when it has
+/// never fired.
+pub fn monthly_due<Tz: chrono::TimeZone>(
+    day: u8,
+    last: Option<chrono::DateTime<chrono::Utc>>,
+    now: chrono::DateTime<chrono::Utc>,
+    zone: &Tz,
+) -> bool {
+    let Some(last) = last else { return true };
+    let today = now.with_timezone(zone).date_naive();
+    let fired_on = last.with_timezone(zone).date_naive();
+    if (fired_on.year(), fired_on.month()) >= (today.year(), today.month()) {
+        return false;
+    }
+    today.day() >= u32::from(day).min(last_day_of_month(today))
+}
+
+/// The last day of the month that holds `date`, from 28 to 31.
+fn last_day_of_month(date: chrono::NaiveDate) -> u32 {
+    let first = date.with_day(1).expect("every month has a first day");
+    let next = first.checked_add_months(chrono::Months::new(1)).expect("the next month is in range");
+    next.pred_opt().expect("the day before a month's first day exists").day()
+}
+
+/// Whether `orchestrator`'s schedule is due at `now`, given when it last
+/// fired: by minutes, or by its day of the month in local time.
+pub fn schedule_due_for(
+    orchestrator: &Orchestrator,
+    last: Option<chrono::DateTime<chrono::Utc>>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    match orchestrator.schedule_monthly_day {
+        Some(day) => monthly_due(day, last, now, &chrono::Local),
+        None => schedule_due(orchestrator.schedule_minutes, last, now),
     }
 }
 
@@ -900,7 +940,7 @@ impl Router {
                 .map_err(|e| eprintln!("[automatic] could not read the orchestrators: {}", e))
                 .ok();
             let mut last_schedule = HashMap::new();
-            for (orchestrator, _) in snapshot.iter().flatten().filter(|(o, _)| o.schedule_minutes.is_some()) {
+            for (orchestrator, _) in snapshot.iter().flatten().filter(|(o, _)| o.is_scheduled()) {
                 match ledgers.read(&orchestrator.id) {
                     Ok(ledger) => {
                         let last = ledger.cursors.last_schedule_at.as_deref().and_then(super::ledger::parse_time);
@@ -922,11 +962,11 @@ impl Router {
     /// move the ledger's schedule cursor to now, off the async task. An
     /// orchestrator whose cursor could not be read is skipped this tick.
     async fn check_schedule(&mut self, orchestrator: &Orchestrator, last: Option<chrono::DateTime<chrono::Utc>>, now: Instant) {
-        if orchestrator.schedule_minutes.is_none() {
+        if !orchestrator.is_scheduled() {
             return;
         }
         let wall = (self.clock)();
-        if !schedule_due(orchestrator.schedule_minutes, last, wall) {
+        if !schedule_due_for(orchestrator, last, wall) {
             return;
         }
         let at = wall.to_rfc3339();
@@ -1388,6 +1428,48 @@ mod tests {
         assert!(schedule_due(Some(30), Some(t("2026-12-12T12:00:00Z")), t("2026-12-12T12:30:00Z")));
     }
 
+    #[test]
+    fn a_weekly_schedule_waits_the_whole_week() {
+        let t = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
+        let fired = Some(t("2026-12-12T12:00:00Z"));
+        assert!(!schedule_due(Some(10080), fired, t("2026-12-19T11:59:00Z")));
+        assert!(schedule_due(Some(10080), fired, t("2026-12-19T12:00:00Z")));
+    }
+
+    #[test]
+    fn a_monthly_schedule_is_due_once_a_month_on_its_day() {
+        let t = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
+        let utc = chrono::Utc;
+        assert!(monthly_due(19, None, t("2026-12-19T09:00:00Z"), &utc), "a new schedule fires");
+        let fired = Some(t("2026-12-19T09:00:00Z"));
+        assert!(!monthly_due(19, fired, t("2026-12-31T09:00:00Z"), &utc), "once a month");
+        assert!(!monthly_due(19, fired, t("2027-01-18T23:59:00Z"), &utc), "not before its day");
+        assert!(monthly_due(19, fired, t("2027-01-19T00:00:00Z"), &utc), "due on its day");
+    }
+
+    #[test]
+    fn a_day_a_short_month_lacks_wakes_on_that_months_last_day() {
+        let t = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
+        let utc = chrono::Utc;
+        let fired = Some(t("2027-01-31T09:00:00Z"));
+        assert!(!monthly_due(31, fired, t("2027-02-27T09:00:00Z"), &utc));
+        assert!(monthly_due(31, fired, t("2027-02-28T09:00:00Z"), &utc), "February 2027 ends on the 28th");
+        let leap = Some(t("2028-01-31T09:00:00Z"));
+        assert!(!monthly_due(31, leap, t("2028-02-28T09:00:00Z"), &utc));
+        assert!(monthly_due(31, leap, t("2028-02-29T09:00:00Z"), &utc), "February 2028 ends on the 29th");
+    }
+
+    #[test]
+    fn a_monthly_day_is_read_in_the_local_zone() {
+        let t = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
+        let ten_hours_east = chrono::FixedOffset::east_opt(10 * 3600).unwrap();
+        let fired = Some(t("2026-12-19T09:00:00Z"));
+        // 18 January 20:00 UTC is 19 January 06:00 at UTC+10.
+        let now = t("2027-01-18T20:00:00Z");
+        assert!(monthly_due(19, fired, now, &ten_hours_east), "the local day has come");
+        assert!(!monthly_due(19, fired, now, &chrono::Utc), "the UTC day has not");
+    }
+
     #[tokio::test]
     async fn a_wake_after_sleep_brings_one_schedule_event_not_one_per_interval() {
         let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
@@ -1429,6 +1511,45 @@ mod tests {
             f.ledgers.read(ORCH).unwrap().cursors.last_schedule_at.as_deref(),
             Some("2026-12-12T17:10:00+00:00")
         );
+    }
+
+    #[tokio::test]
+    async fn a_monthly_schedule_wakes_once_a_month_on_its_day() {
+        let f = fixture_with(FakeControl::with_projects(&["p"]), Preset::Dispatcher);
+        let mut o = f.records.load(ORCH).unwrap();
+        o.schedule_monthly_day = Some(19);
+        f.records.save(&o).unwrap();
+        let wall = Arc::new(std::sync::Mutex::new(
+            chrono::DateTime::parse_from_rfc3339("2026-12-19T12:00:00Z").unwrap().with_timezone(&chrono::Utc),
+        ));
+        let read = Arc::clone(&wall);
+        let mut router = Router::new(
+            f.control.clone(),
+            f.records.clone(),
+            f.ledgers.clone(),
+            Arc::new(Grants::default()),
+            "http://127.0.0.1:4100/mcp".into(),
+            RouterConfig::default(),
+            Arc::new(|_: &str| {}),
+            Arc::new(move || *read.lock().unwrap()),
+        );
+        let t0 = Instant::now();
+        router.tick(t0).await;
+        let first = f.control.runs.lock().unwrap()[0].clone();
+        assert_eq!(first.first_message.matches("The schedule came round.").count(), 1);
+        router.take(Input::Run { run_id: first.run_id.clone(), signal: RunSignal::TurnEnded }, t0);
+
+        // The next month, before its day: nothing is due.
+        *wall.lock().unwrap() = chrono::DateTime::parse_from_rfc3339("2027-01-18T12:00:00Z").unwrap().with_timezone(&chrono::Utc);
+        router.tick(t0 + Duration::from_secs(2)).await;
+        assert!(f.control.run_messages.lock().unwrap().is_empty());
+
+        // Its day: one event.
+        *wall.lock().unwrap() = chrono::DateTime::parse_from_rfc3339("2027-01-19T12:00:00Z").unwrap().with_timezone(&chrono::Utc);
+        router.tick(t0 + Duration::from_secs(4)).await;
+        let sent = f.control.run_messages.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].1.matches("The schedule came round.").count(), 1);
     }
 
     /// A Dispatcher fixture with worker `w1` idle since 11:00 and nothing
