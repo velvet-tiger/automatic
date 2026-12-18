@@ -86,6 +86,51 @@ describe("nextStepActions", () => {
     );
   });
 
+  it("offers commit and merge, and commit and open PR, in the Commit button's menu", () => {
+    const commit = first(nextStepActions(step({ state: "uncommitted", uncommittedFiles: 3 })));
+    const choices = commit?.kind === "send" ? commit.choices : undefined;
+    expect(choices?.map((c) => [c.id, c.label])).toEqual([
+      ["commit", "Commit"],
+      ["commitMerge", "Commit and merge to main"],
+      ["commitPr", "Commit and open PR"],
+    ]);
+    // The button itself runs the plain commit.
+    expect(choices?.[0]?.message).toBe(message(commit));
+    const merge = choices?.[1]?.message;
+    expect(merge).toContain(`Commit this session's changes in the worktree ${WORKTREE} on fix/scroll.`);
+    expect(merge).toContain("Then merge fix/scroll into main and run the project's checks on main.");
+    expect(merge).toContain(`delete the worktree ${WORKTREE} and the branch fix/scroll`);
+    const pr = choices?.[2]?.message;
+    expect(pr).toContain("Then push fix/scroll and open a pull request from fix/scroll into main");
+    expect(pr).toContain("stop after the commit and tell me why");
+    expect(pr).not.toContain("delete");
+  });
+
+  it("keeps the files from before the session out of every commit choice", () => {
+    const commit = first(
+      nextStepActions(step({ state: "uncommitted", uncommittedFiles: 1, beforeSessionFiles: [".gitignore"] })),
+    );
+    for (const choice of commit?.kind === "send" ? (commit.choices ?? []) : []) {
+      expect(choice.message, choice.id).toContain('Leave these file paths untouched. They were already uncommitted');
+      expect(choice.message.split("`"), choice.id).toHaveLength(3);
+    }
+  });
+
+  it("does not delete anything after commit and merge in the project folder", () => {
+    const commit = first(nextStepActions(step({ state: "uncommitted", inWorktree: false, folder: SESSION })));
+    const merge = commit?.kind === "send" ? commit.choices?.[1]?.message : undefined;
+    expect(merge).toContain("Then merge fix/scroll into main");
+    expect(merge).not.toContain("delete");
+  });
+
+  it("offers a plain Commit with no menu on the main branch or an unknown branch", () => {
+    for (const branch of ["main", null]) {
+      const commit = first(nextStepActions(step({ state: "uncommitted", inWorktree: false, folder: SESSION, branch })));
+      expect(commit).toMatchObject({ id: "commit", label: "Commit" });
+      expect(commit?.kind === "send" ? commit.choices : "archive").toBeUndefined();
+    }
+  });
+
   it("names the files from before the session as ones to leave alone", () => {
     const actions = nextStepActions(
       step({ state: "uncommitted", uncommittedFiles: 1, beforeSessionFiles: [".gitignore", "todo.txt"] }),
