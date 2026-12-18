@@ -23,7 +23,8 @@ export function useNow(ticking: boolean): number {
   return now;
 }
 
-const STATUS_LABEL: Record<SubagentStatus, string> = {
+/** The word for a subagent's status. */
+export const STATUS_LABEL: Record<SubagentStatus, string> = {
   running: "Running",
   completed: "Done",
   failed: "Failed",

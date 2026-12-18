@@ -35,6 +35,7 @@ import {
   providerLabel,
   requestAskerLabel,
   runningSubagents,
+  sidebarSubagents,
   saveLastDefaultModel,
   savedDetailsSidebarOpen,
   savedDetailsSidebarWidth,
@@ -312,8 +313,8 @@ export default function SessionPanel({
     if (turnRunning) setNextStepHidden(false);
   }, [turnRunning]);
 
-  // The sidebar lists running subagents, so a session opened while one runs
-  // shows it. The panel mounts per session, so this checks once per switch,
+  // The sidebar lists the session's subagents, so a session opened while one
+  // runs shows it. Finished subagents alone do not open it. The panel mounts per session, so this checks once per switch,
   // after the transcript loads. It leaves the saved preference alone.
   const checkedSubagents = useRef(false);
   useEffect(() => {
@@ -604,7 +605,7 @@ export default function SessionPanel({
           width={sidebarWidth}
           usage={{ usage: view.usage, selectedModel, running, onCompact: canStartTurn ? onCompact : undefined }}
           changes={{ sessionId: session.id, turnActive: turnRunning }}
-          subagents={subagentsRunning}
+          subagents={sidebarSubagents(view.entries)}
           onShowSubagent={(id) => {
             if (conversationRef.current) revealSubagent(conversationRef.current, id);
           }}
