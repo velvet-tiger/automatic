@@ -815,21 +815,7 @@ async fn launch_with(
     let saved = record.clone();
     let saved_store = store.clone();
     let (spec, recorder) = tauri::async_runtime::spawn_blocking(move || {
-        let spec = match &run {
-            Some((access, servers)) => {
-                crate::orchestrators::run_launch_spec(
-                    kind,
-                    record.plan.as_deref(),
-                    Path::new(&record.folder),
-                    &record.choice(),
-                    record.permission_mode,
-                    access,
-                    servers,
-                    &record.id,
-                )?
-            }
-            None => session_launch_spec(&record, &trust, resume.as_deref(), &launch_facts(&record))?,
-        };
+        let spec = launch_spec_for(&record, &trust, resume.as_deref(), run.as_ref())?;
         let last_seq = store.last_seq(&record.id)?;
         store.save_record(&record)?;
         Ok::<_, String>((spec, Recorder::new(store, record, last_seq)))
@@ -868,6 +854,30 @@ async fn launch_with(
         sink(&id, notice);
     }
     Ok(())
+}
+
+/// The launch of `record`: an orchestrator run with the tools on `run`'s
+/// access and its library MCP servers, or else a session. Either runs on
+/// the record's plan. Blocks.
+fn launch_spec_for(
+    record: &SessionRecord,
+    trust: &TrustStore,
+    resume: Option<&str>,
+    run: Option<&(RunAccess, Vec<String>)>,
+) -> Result<crate::agent_sessions::launch::LaunchSpec, String> {
+    match run {
+        Some((access, servers)) => crate::orchestrators::run_launch_spec(
+            record.agent,
+            record.plan.as_deref(),
+            Path::new(&record.folder),
+            &record.choice(),
+            record.permission_mode,
+            access,
+            servers,
+            &record.id,
+        ),
+        None => session_launch_spec(record, trust, resume, &launch_facts(record)),
+    }
 }
 
 /// The launch of session `record`, not an orchestrator run: its agent on
@@ -2315,6 +2325,35 @@ mod tests {
         setup::remove_plan(AgentKind::Claude, &plan.id, false, |_| false).unwrap();
         let err = session_launch_spec(&record, &trust, Some(resume), &SessionFacts::default()).unwrap_err();
         assert!(err.contains("was removed"), "a removed plan refuses to resume: {}", err);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_orchestrator_run_launches_on_its_record_plan() {
+        let _home = crate::core::temp_test_home();
+        let bin = tempfile::tempdir().unwrap();
+        let program = setup::test_cli::stub(bin.path(), AgentKind::Claude);
+        setup::save_cli_location(AgentKind::Claude, Some(program.to_string_lossy().into_owned())).unwrap();
+        let plan = setup::add_plan(AgentKind::Claude, "Work").unwrap();
+        let records = crate::orchestrators::record::OrchestratorStore::default_location().unwrap();
+        let orchestrator = uuid::Uuid::new_v4().to_string();
+        let folder = records.run_folder(&orchestrator).unwrap();
+        std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+        let mut record = SessionRecord::new(ID, AgentKind::Claude, "run", &folder.to_string_lossy(), &ModelChoice::default(), PermissionMode::Ask, "t0");
+        record.orchestrator_run = Some(orchestrator);
+        record.plan = Some(plan.id.clone());
+        let data = tempfile::tempdir().unwrap();
+        let trust = TrustStore::at(data.path().join("trusted-folders.json"));
+        let run = (RunAccess { url: "http://127.0.0.1:1/mcp".into(), token: "t".into() }, Vec::new());
+        let spec = launch_spec_for(&record, &trust, None, Some(&run)).unwrap();
+        assert!(spec.extra_env.iter().any(|(name, value)| name == "CLAUDE_CONFIG_DIR" && value.0 == plan.home), "{:?}", spec.extra_env);
+        assert_eq!(spec.plan.as_ref(), Some(&plan));
+        assert!(spec.args.iter().any(|a| a == "--strict-mcp-config"), "it took the run branch");
+
+        setup::remove_plan(AgentKind::Claude, &plan.id, false, |_| false).unwrap();
+        let err = launch_spec_for(&record, &trust, None, Some(&run)).unwrap_err();
+        assert!(err.contains("was removed"), "{}", err);
+        std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
     }
 
     #[cfg(unix)]
