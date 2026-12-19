@@ -247,8 +247,10 @@ export interface OperationState {
   step: { current: number; total: number } | null;
   conflicts: ConflictFile[];
   truncated: boolean;
-  /** Why Automatic leaves it to the terminal. Null when it can continue and abort it. */
+  /** Why Automatic leaves it to the terminal. Null when it can drive it. While set, every conflict action is off. */
   unsupported: string | null;
+  /** A cherry-pick or revert with nothing left to commit: Skip or Abort, not Continue. */
+  empty: boolean;
 }
 
 export type IntegrateAction = "merge" | "rebase";
@@ -311,6 +313,8 @@ export interface GitignoreView {
   after: string;
   /** Why the editor cannot change the file. Null when it can. */
   problem: string | null;
+  /** The file's hash as read, passed back so a save never overwrites an edit made meanwhile. */
+  hash: string;
 }
 
 /** A commit on a remote that a replacing push would remove. */
@@ -698,6 +702,7 @@ export function parseOperationState(value: unknown): OperationState | null {
       }),
       truncated: flag(v.truncated, "truncated"),
       unsupported: textOrNull(v.unsupported, "unsupported reason"),
+      empty: flag(v.empty, "empty"),
     };
   });
 }
@@ -774,6 +779,7 @@ export function parseGitignore(value: unknown): GitignoreView | null {
       block: textOrNull(v.block, "managed block"),
       after: text(v.after, "text after the block"),
       problem: textOrNull(v.problem, ".gitignore problem"),
+      hash: text(v.hash, ".gitignore hash"),
     };
   });
 }

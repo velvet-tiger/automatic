@@ -504,7 +504,8 @@ fn undo_reverses_each_kind_and_refuses_once_the_state_moved() {
     let (tmp, root) = diverged();
     let log = UndoLog::for_checkout(&tmp.path().join("undo"), &root);
     let repo = open(&root);
-    let w = trusted(&repo);
+    // Each action records itself; the test undoes from what it wrote.
+    let w = trusted(&repo).with_undo_log(log.clone());
     let record = |action: Recorded| log.record(LoggedAction::now(action, "x".into())).unwrap();
 
     // Commit: soft, the change stays staged.
@@ -512,7 +513,9 @@ fn undo_reverses_each_kind_and_refuses_once_the_state_moved() {
     std::fs::write(root.join("n.txt"), "n\n").unwrap();
     w.stage(Some(&["n.txt".to_string()])).unwrap();
     let done = w.commit("add n", false).unwrap();
-    record(Recorded::BranchMoved { action: MoveAction::Commit, branch: "main".into(), before: Some(before.clone()), after: done.hash.clone() });
+    let wrote = log.last().unwrap().unwrap();
+    assert_eq!(wrote.summary, "Commit \"add n\"");
+    assert_eq!(wrote.action, Recorded::BranchMoved { action: MoveAction::Commit, branch: "main".into(), before: Some(before.clone()), after: done.hash });
     undo_once(&repo, &log).unwrap();
     assert_eq!(head_of(&root, "HEAD"), before);
     assert_eq!(repo.status().unwrap().staged.len(), 1, "the change stays staged");
@@ -522,7 +525,8 @@ fn undo_reverses_each_kind_and_refuses_once_the_state_moved() {
     std::fs::write(root.join("o.txt"), "o\n").unwrap();
     w.stage(Some(&["o.txt".to_string()])).unwrap();
     let amended = w.commit("add n and o", true).unwrap();
-    record(Recorded::BranchMoved { action: MoveAction::Amend, branch: "main".into(), before: Some(done.hash.clone()), after: amended.hash.clone() });
+    let wrote = log.last().unwrap().unwrap().action;
+    assert_eq!(wrote, Recorded::BranchMoved { action: MoveAction::Amend, branch: "main".into(), before: Some(done.hash.clone()), after: amended.hash });
     undo_once(&repo, &log).unwrap();
     assert_eq!(head_of(&root, "HEAD"), done.hash);
     assert_eq!(repo.status().unwrap().staged.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["o.txt"]);
@@ -530,7 +534,9 @@ fn undo_reverses_each_kind_and_refuses_once_the_state_moved() {
     std::fs::remove_file(root.join("o.txt")).unwrap();
 
     // A state that moved is refused.
-    record(Recorded::BranchMoved { action: MoveAction::Commit, branch: "main".into(), before: Some(before.clone()), after: done.hash.clone() });
+    std::fs::write(root.join("p.txt"), "p\n").unwrap();
+    w.stage(Some(&["p.txt".to_string()])).unwrap();
+    w.commit("add p", false).unwrap();
     commit_file(&root, "later.txt", "l\n");
     let err = undo_once(&repo, &log).unwrap_err();
     assert!(err.contains("changed since then"), "{err}");
@@ -543,7 +549,7 @@ fn undo_reverses_each_kind_and_refuses_once_the_state_moved() {
     let IntegrateOutcome::Done { before: b, after: a, .. } = w.continue_operation(Operation::Merge).unwrap() else {
         panic!("merge did not finish")
     };
-    record(Recorded::BranchMoved { action: MoveAction::Merge, branch: "main".into(), before: Some(b.clone()), after: a });
+    assert_eq!(log.last().unwrap().unwrap().action, Recorded::BranchMoved { action: MoveAction::Merge, branch: "main".into(), before: Some(b.clone()), after: a });
     std::fs::write(root.join("a.txt"), "dirty\n").unwrap();
     assert!(undo_once(&repo, &log).unwrap_err().contains("not committed"));
     git(&root, &["checkout", "--", "a.txt"]);
@@ -552,29 +558,25 @@ fn undo_reverses_each_kind_and_refuses_once_the_state_moved() {
 
     // Branch create, rename and delete.
     w.create_branch("made", &super::branches::StartPoint::Head, None).unwrap();
-    record(Recorded::BranchCreated { name: "made".into(), at: b.clone() });
     undo_once(&repo, &log).unwrap();
     assert_eq!(rev(&root, "refs/heads/made"), None);
     w.rename_branch("feature", "renamed").unwrap();
-    record(Recorded::BranchRenamed { from: "feature".into(), to: "renamed".into(), at: head_of(&root, "renamed") });
     undo_once(&repo, &log).unwrap();
     assert!(rev(&root, "refs/heads/feature").is_some() && rev(&root, "refs/heads/renamed").is_none());
     let feature = head_of(&root, "feature");
     w.delete_branch("feature", true).unwrap();
-    record(Recorded::BranchDeleted { name: "feature".into(), at: feature.clone() });
     undo_once(&repo, &log).unwrap();
     assert_eq!(head_of(&root, "refs/heads/feature"), feature);
 
     // Tag create and delete, annotated.
     w.create_tag("v1", &super::branches::StartPoint::Head, Some("one")).unwrap();
     let object = head_of(&root, "refs/tags/v1");
-    record(Recorded::TagCreated { name: "v1".into(), object: object.clone() });
+    assert_eq!(log.last().unwrap().unwrap().action, Recorded::TagCreated { name: "v1".into(), object });
     undo_once(&repo, &log).unwrap();
     assert_eq!(rev(&root, "refs/tags/v1"), None);
     git(&root, &["tag", "-a", "-m", "one", "v2"]);
     let object = head_of(&root, "refs/tags/v2");
     w.delete_tag("v2").unwrap();
-    record(Recorded::TagDeleted { name: "v2".into(), object: object.clone() });
     undo_once(&repo, &log).unwrap();
     assert_eq!(head_of(&root, "refs/tags/v2"), object);
     // Undoing again once the tag exists is refused.
@@ -586,7 +588,6 @@ fn undo_reverses_each_kind_and_refuses_once_the_state_moved() {
     let hash = w.stash_push(Some("keep me"), false).unwrap();
     let slot = repo.find_stash(&hash).unwrap();
     w.stash_drop(&hash).unwrap();
-    record(Recorded::StashDropped { hash: hash.clone(), message: slot.subject.clone() });
     undo_once(&repo, &log).unwrap();
     assert_eq!(repo.find_stash(&hash).unwrap().subject, slot.subject);
 
@@ -603,14 +604,16 @@ fn undo_of_a_rebase_and_a_cherry_pick_resets_the_branch() {
     let (tmp, root) = clean_feature();
     let log = UndoLog::for_checkout(&tmp.path().join("undo"), &root);
     let repo = open(&root);
-    let w = trusted(&repo);
+    let w = trusted(&repo).with_undo_log(log.clone());
     let feature = head_of(&root, "feature");
     let outcome = w.rebase_branch("feature", &feature, &head_of(&root, "main")).unwrap();
     let IntegrateOutcome::Done { branch, before, after, .. } = outcome else { panic!("{outcome:?}") };
     assert_eq!((branch.as_str(), before.as_str()), ("feature", feature.as_str()));
-    log.record(LoggedAction::now(Recorded::BranchMoved { action: MoveAction::Rebase, branch, before: Some(before), after }, "r".into())).unwrap();
-    let preview = repo.undo_preview(&log.last().unwrap().unwrap()).unwrap();
+    let last = log.last().unwrap().unwrap();
+    assert_eq!(last.action, Recorded::BranchMoved { action: MoveAction::Rebase, branch, before: Some(before), after });
+    let preview = repo.undo_preview(&last).unwrap();
     assert!(preview.steps[0].contains("before the rebase"), "{:?}", preview.steps);
+    assert!(preview.steps.iter().any(|s| s == "feature stays checked out."), "{:?}", preview.steps);
     undo_once(&repo, &log).unwrap();
     assert_eq!(head_of(&root, "feature"), feature);
 
@@ -619,7 +622,8 @@ fn undo_of_a_rebase_and_a_cherry_pick_resets_the_branch() {
     let IntegrateOutcome::Done { branch, before, after, .. } = w.pick(PickAction::CherryPick, &feature, None, &main).unwrap() else {
         panic!()
     };
-    log.record(LoggedAction::now(Recorded::BranchMoved { action: MoveAction::CherryPick, branch, before: Some(before), after }, "c".into())).unwrap();
+    let last = log.last().unwrap().unwrap();
+    assert_eq!(last.action, Recorded::BranchMoved { action: MoveAction::CherryPick, branch, before: Some(before), after });
     undo_once(&repo, &log).unwrap();
     assert_eq!(head_of(&root, "main"), main);
     assert!(!root.join("f.txt").exists());
@@ -704,7 +708,7 @@ fn the_gitignore_editor_keeps_the_managed_block_byte_for_byte() {
     assert_eq!(view.after, "*.tmp\n");
 
     trusted(&repo)
-        .save_gitignore("node_modules/\ndist/\n", "*.tmp\n*.log\n", view.block.as_deref())
+        .save_gitignore("node_modules/\ndist/\n", "*.tmp\n*.log\n", view.block.as_deref(), &view.hash)
         .unwrap();
     let text = std::fs::read_to_string(root.join(".gitignore")).unwrap();
     assert_eq!(text, format!("node_modules/\ndist/\n{block}*.tmp\n*.log\n"));
@@ -712,13 +716,19 @@ fn the_gitignore_editor_keeps_the_managed_block_byte_for_byte() {
     // A sync changed the block meanwhile: refused, file unchanged.
     let synced = text.replace("/CLAUDE.md\n", "/CLAUDE.md\n/AGENTS.md\n");
     std::fs::write(root.join(".gitignore"), &synced).unwrap();
-    let err = trusted(&repo).save_gitignore("x\n", "", view.block.as_deref()).unwrap_err();
+    let err = trusted(&repo).save_gitignore("x\n", "", view.block.as_deref(), &view.hash).unwrap_err();
     assert!(err.contains("changed while you were editing"), "{err}");
     assert_eq!(std::fs::read_to_string(root.join(".gitignore")).unwrap(), synced);
 
     // User text cannot hold a marker.
     let view = repo.gitignore().unwrap();
-    assert!(trusted(&repo).save_gitignore(&format!("{END_MARKER}\n"), "", view.block.as_deref()).is_err());
+    assert!(trusted(&repo).save_gitignore(&format!("{END_MARKER}\n"), "", view.block.as_deref(), &view.hash).is_err());
+    // A change to the user's own lines meanwhile is refused too.
+    let edited = format!("{synced}extra/\n");
+    std::fs::write(root.join(".gitignore"), &edited).unwrap();
+    let err = trusted(&repo).save_gitignore("x\n", "", view.block.as_deref(), &view.hash).unwrap_err();
+    assert!(err.contains(".gitignore changed while you were editing"), "{err}");
+    assert_eq!(std::fs::read_to_string(root.join(".gitignore")).unwrap(), edited);
 
     // A link is never followed.
     #[cfg(unix)]
@@ -728,7 +738,7 @@ fn the_gitignore_editor_keeps_the_managed_block_byte_for_byte() {
         std::fs::remove_file(root.join(".gitignore")).unwrap();
         std::os::unix::fs::symlink(&outside, root.join(".gitignore")).unwrap();
         assert!(repo.gitignore().unwrap().problem.is_some());
-        assert!(trusted(&repo).save_gitignore("x\n", "", None).is_err());
+        assert!(trusted(&repo).save_gitignore("x\n", "", None, "").is_err());
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
     }
 }
@@ -779,7 +789,10 @@ fn a_status_read_starts_four_git_processes_and_a_remotes_read_two() {
     git(&root, &["config", &format!("url.{}.pushInsteadOf", tmp.path().display()), "https://example.invalid/"]);
     let remotes = repo.remotes().unwrap();
     assert!(remotes.iter().all(|r| r.push_block.is_some()));
-    assert!(repo.pushes_to_local_folder("r1"));
+    assert_eq!(
+        crate::core::git_ops::remotes::push_block(&repo.push_addresses(), "r1"),
+        Some(crate::core::git_ops::remotes::PushBlock::LocalFolder)
+    );
 }
 
 /// A repository whose own config includes another file, which can sit in
@@ -822,4 +835,184 @@ fn a_repository_config_that_includes_a_file_is_refused_for_operations() {
     assert_eq!(repo.config_includes_refusal().unwrap(), None);
     git(&root, &["config", "includeIf.onbranch:main.path", "x.gitconfig"]);
     assert!(repo.config_includes_refusal().unwrap().is_some());
+}
+
+/// A paused operation whose state files would make Continue run more
+/// than plain picks is left to the terminal: every conflict action is
+/// refused and nothing runs. The three ways in: an `exec` line in the
+/// rebase todo, a rebase strategy that is not built in, and a sequencer
+/// options file naming one.
+#[cfg(unix)]
+#[test]
+fn a_paused_sequence_that_would_run_a_program_is_left_to_the_terminal() {
+    if !git_available() {
+        return;
+    }
+    let refused = |root: &Path, operation: Operation, marks: &Path| {
+        let repo = open(root);
+        let state = repo.operation_state().unwrap().unwrap();
+        let reason = state.unsupported.clone().expect("unsupported");
+        let w = trusted(&repo);
+        for err in [
+            w.continue_operation(operation).map(|_| ()).unwrap_err(),
+            w.abort_operation(operation).unwrap_err(),
+            w.keep_side(operation, "a.txt", Side::Ours).unwrap_err(),
+            w.mark_resolved(operation, "a.txt", true).map(|_| ()).unwrap_err(),
+        ] {
+            assert_eq!(err, reason);
+        }
+        assert!(!marks.join("ran").exists(), "a program ran");
+        reason
+    };
+
+    // 1. exec in the rest of a rebase's todo list.
+    let (tmp, root) = diverged();
+    let marks = tmp.path().to_path_buf();
+    let main = head_of(&root, "main");
+    trusted(&open(&root)).rebase_branch("feature", &head_of(&root, "feature"), &main).unwrap();
+    let todo = root.join(".git/rebase-merge/git-rebase-todo");
+    let rest = std::fs::read_to_string(&todo).unwrap();
+    std::fs::write(&todo, format!("exec touch '{}/ran'\n{rest}", marks.display())).unwrap();
+    assert!(refused(&root, Operation::Rebase, &marks).contains("\"exec\""));
+
+    // 2. A strategy that names a program in the working tree.
+    std::fs::write(&todo, rest).unwrap();
+    assert_eq!(open(&root).operation_state().unwrap().unwrap().unsupported, None, "plain picks are fine");
+    std::fs::write(root.join(".git/rebase-merge/strategy"), "../../evil\n").unwrap();
+    assert!(refused(&root, Operation::Rebase, &marks).contains("merge strategy"));
+    std::fs::write(root.join(".git/rebase-merge/strategy"), "ort\n").unwrap();
+    std::fs::write(root.join(".git/rebase-merge/strategy_opts"), " --theirs").unwrap();
+    assert!(refused(&root, Operation::Rebase, &marks).contains("merge strategy"));
+
+    // 3. A cherry-pick sequence whose options name a strategy program.
+    let (tmp, root) = diverged();
+    let marks = tmp.path().to_path_buf();
+    let out = std::process::Command::new("git")
+        .args(["cherry-pick", "feature~1", "feature"])
+        .current_dir(&root)
+        .env("GIT_EDITOR", "false")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let opts = root.join(".git/sequencer/opts");
+    let mut text = std::fs::read_to_string(&opts).unwrap_or_default();
+    assert_eq!(open(&root).operation_state().unwrap().unwrap().unsupported, None, "{text}");
+    text.push_str("[options]\n\tstrategy = ./git-merge-x/evil\n");
+    std::fs::write(&opts, &text).unwrap();
+    assert!(refused(&root, Operation::CherryPick, &marks).contains("merge strategy"));
+
+    // A state file that is a FIFO is read as no value, without blocking.
+    let fifo = tmp.path().join("fifo");
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    assert_eq!(crate::core::git_ops::operation::read_state_line(&fifo), None);
+}
+
+/// Commit signing runs for merges, cherry-picks and reverts from the Git
+/// area. When it fails, git's own error comes back: not "stopped on 0
+/// conflicts", and not "already here".
+#[test]
+fn a_signing_failure_returns_gits_error() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = clean_feature();
+    git(&root, &["config", "commit.gpgSign", "true"]);
+    git(&root, &["config", "gpg.program", "false"]);
+    let repo = open(&root);
+    let w = trusted(&repo);
+    let main = head_of(&root, "main");
+    let err = w.merge_branch("feature", &head_of(&root, "feature"), &main).unwrap_err();
+    assert!(err.contains("sign") || err.contains("gpg"), "{err}");
+    if repo.status().unwrap().operation.is_some() {
+        git(&root, &["merge", "--abort"]);
+    }
+    let err = w.pick(PickAction::CherryPick, &head_of(&root, "feature"), None, &main).unwrap_err();
+    assert!(!err.contains("already"), "{err}");
+    assert!(err.contains("sign") || err.contains("gpg"), "{err}");
+}
+
+/// A cherry-pick resolved to no change cannot be continued, which would
+/// need an empty commit. Skip goes on instead.
+#[test]
+fn an_empty_pick_is_skipped_not_continued() {
+    if !git_available() {
+        return;
+    }
+    let (tmp, root) = diverged();
+    let log = UndoLog::for_checkout(&tmp.path().join("undo"), &root);
+    let repo = open(&root);
+    let w = trusted(&repo).with_undo_log(log.clone());
+    let main = head_of(&root, "main");
+    let pick = w.pick(PickAction::CherryPick, &head_of(&root, "feature~1"), None, &main).unwrap();
+    assert!(matches!(pick, IntegrateOutcome::Stopped { .. }), "{pick:?}");
+    w.keep_side(Operation::CherryPick, "a.txt", Side::Ours).unwrap();
+    let state = repo.operation_state().unwrap().unwrap();
+    assert!(state.empty);
+    let err = w.continue_operation(Operation::CherryPick).unwrap_err();
+    assert!(err.contains("Skip this commit"), "{err}");
+    let skipped = w.skip_operation(Operation::CherryPick).unwrap();
+    assert!(matches!(skipped, IntegrateOutcome::Done { .. }), "{skipped:?}");
+    assert_eq!(repo.status().unwrap().operation, None);
+    assert_eq!(head_of(&root, "HEAD"), main);
+    assert!(w.skip_operation(Operation::Merge).is_err());
+}
+
+/// merge.ff = false makes the preview say "merge commit" and the merge
+/// make one, whatever branch.<name>.mergeOptions says.
+#[test]
+fn the_merge_follows_merge_ff_as_the_preview_says() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = repo();
+    git(&root, &["switch", "-q", "-c", "feature"]);
+    commit_file(&root, "f.txt", "f\n");
+    git(&root, &["switch", "-q", "main"]);
+    git(&root, &["config", "merge.ff", "false"]);
+    git(&root, &["config", "branch.main.mergeOptions", "--ff-only"]);
+    let repo = open(&root);
+    let preview = repo.integrate_preview(IntegrateAction::Merge, "feature").unwrap();
+    assert!(!preview.fast_forward);
+    trusted(&repo).merge_branch("feature", &preview.branch_head, &preview.current_head).unwrap();
+    assert_eq!(git(&root, &["rev-parse", "HEAD^2"]), preview.branch_head, "a merge commit");
+
+    git(&root, &["config", "merge.ff", "only"]);
+    git(&root, &["switch", "-q", "feature"]);
+    commit_file(&root, "g.txt", "g\n");
+    git(&root, &["switch", "-q", "main"]);
+    commit_file(&root, "m.txt", "m\n");
+    let preview = repo.integrate_preview(IntegrateAction::Merge, "feature").unwrap();
+    assert!(preview.blocked.unwrap().contains("merge.ff to only"));
+}
+
+/// Pull with a merge or a rebase, conflicting and continued, runs no hook
+/// and opens no editor.
+#[test]
+fn pull_with_merge_or_rebase_runs_no_hook_and_opens_no_editor() {
+    if !git_available() {
+        return;
+    }
+    for (mode, operation) in [(PullMode::Merge, Operation::Merge), (PullMode::Rebase, Operation::Rebase)] {
+        let (_tmp, root, bare) = with_origin();
+        let marks = plant_traps(&root);
+        git(&root, &["push", "-q", "--no-verify", "origin", "main"]);
+        let other = other_clone(&bare, "other");
+        commit_file(&other, "a.txt", "THEIRS\n");
+        git(&other, &["push", "-q", "--no-verify", "origin", "main"]);
+        commit_file(&root, "a.txt", "MINE\n");
+        let repo = open(&root);
+        let w = trusted(&repo);
+        for entry in std::fs::read_dir(&marks).unwrap() {
+            std::fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+        let outcome = w.pull(mode, &quiet()).unwrap();
+        assert!(matches!(outcome, PullOutcome::Stopped { .. }), "{outcome:?}");
+        // The fetch step updates refs only, so it keeps the trusted hooks,
+        // as a fetch does (Phase 3). The merge or rebase step runs none.
+        let ran_now = ran(&marks);
+        assert!(ran_now.iter().all(|h| h == "reference-transaction"), "{ran_now:?}");
+        without_traps(&marks, || w.keep_side(operation, "a.txt", Side::Theirs).unwrap());
+        let done = without_traps(&marks, || w.continue_operation(operation).unwrap());
+        assert!(matches!(done, IntegrateOutcome::Done { .. }), "{done:?}");
+    }
 }

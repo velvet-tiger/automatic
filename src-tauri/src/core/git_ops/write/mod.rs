@@ -105,6 +105,9 @@ pub struct WriteRepo<'a> {
     /// The trust scan that matched the user's trust, right before this
     /// write. A remote change compares it with the scan after.
     scan: GitTrustScan,
+    /// Where actions that Undo can reverse are recorded. `None` records
+    /// nothing.
+    undo: Option<undo::UndoLog>,
 }
 
 /// Settings that keep a submodule's own programs from running during a
@@ -160,6 +163,7 @@ impl GitRepo {
             cancel,
             extra,
             scan,
+            undo: None,
         })
     }
 }
@@ -221,6 +225,25 @@ fn is_lock_error(output: &str) -> bool {
 }
 
 impl WriteRepo<'_> {
+    /// Record every action Undo can reverse in `log` from now on: commits,
+    /// branch and tag changes, stash drops, and finished merges, rebases,
+    /// cherry-picks, reverts and pulls that merged or rebased.
+    pub fn with_undo_log(mut self, log: undo::UndoLog) -> Self {
+        self.undo = Some(log);
+        self
+    }
+
+    /// Record `action`, which already ran, in the undo log, if there is
+    /// one. A log that cannot be written must not turn the action into a
+    /// failure: the only loss is that Undo cannot reverse it, and the
+    /// console says why.
+    pub(crate) fn record(&self, action: undo::Recorded, summary: String) {
+        let Some(log) = &self.undo else { return };
+        if let Err(e) = log.record(undo::LoggedAction::now(action, summary)) {
+            eprintln!("[automatic] git: could not record the action for Undo: {}", e);
+        }
+    }
+
     /// The repository, for reads.
     pub fn repo(&self) -> &GitRepo {
         self.repo

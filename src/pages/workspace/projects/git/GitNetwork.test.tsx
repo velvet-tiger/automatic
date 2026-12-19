@@ -75,14 +75,14 @@ describe("Git area network actions", () => {
     expect(screen.getByRole("button", { name: "Push" })).toBeEnabled();
   });
 
-  it("says plainly when a pull cannot fast-forward, and offers no merge or rebase", async () => {
+  it("says plainly when a pull cannot fast-forward, and points to the Pull menu's merge and rebase", async () => {
     routes({ git_pull: { kind: "diverged", upstream: "origin/main", ahead: 2, behind: 3 } });
     render(<GitArea projectKey="key-a" />);
     await header();
     fireEvent.click(screen.getByRole("button", { name: "Pull" }));
     const notice = await screen.findByText(/Pull only fast-forwards/);
     expect(notice).toHaveTextContent("this branch has 2 commits that origin/main lacks, and origin/main has 3 commits this branch lacks. Nothing was changed.");
-    expect(screen.queryByRole("button", { name: /merge|rebase/i })).toBeNull();
+    expect(notice).toHaveTextContent("Use Pull with merge or Pull with rebase from the Pull menu.");
     expect(screen.getByRole("status")).toHaveClass("border-warning/40");
   });
 

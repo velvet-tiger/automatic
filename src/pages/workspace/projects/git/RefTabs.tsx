@@ -181,7 +181,7 @@ function LocalBranchRow({
       : [
           { label: `Merge into ${current}`, onSelect: () => setPanel({ kind: "integrate", action: "merge" }), write: true },
           {
-            label: `Rebase onto ${current}`,
+            label: `Rebase onto ${current} (switches to ${branch.name})`,
             onSelect: () => setPanel({ kind: "integrate", action: "rebase" }),
             write: true,
             disabledReason: elsewhere ? `${branch.name} is checked out in another worktree, so it cannot be rebased here.` : undefined,

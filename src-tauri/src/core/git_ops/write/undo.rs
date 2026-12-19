@@ -113,6 +113,7 @@ struct LogFile {
 /// The machine-local log of one checkout's actions: a JSON file under
 /// Automatic's own folder, named from the checkout's path. Never inside
 /// the repository.
+#[derive(Debug, Clone)]
 pub struct UndoLog {
     path: PathBuf,
 }
@@ -250,105 +251,127 @@ impl GitRepo {
 
     /// `Ok(Ok(steps))` when `action` can be undone now, `Ok(Err(why))`
     /// when the repository is no longer in its after-state.
-    fn undo_check(&self, action: &Recorded) -> Result<Result<Vec<String>, String>, String> {
-        let moved = || "The repository changed since then, so this can no longer be undone here.".to_string();
+    fn undo_check(&self, action: &Recorded) -> Result<Check, String> {
+        match action {
+            Recorded::BranchMoved { action, branch, before, after } => self.check_moved(*action, branch, before.as_deref(), after),
+            Recorded::BranchCreated { name, at } => self.check_created(name, at),
+            Recorded::BranchDeleted { name, at } => self.check_deleted(name, at),
+            Recorded::BranchRenamed { from, to, at } => self.check_renamed(from, to, at),
+            Recorded::TagCreated { name, object } => self.check_tag_created(name, object),
+            Recorded::TagDeleted { name, object } => self.check_tag_deleted(name, object),
+            Recorded::StashDropped { hash, message } => self.check_stash_dropped(hash, message),
+        }
+    }
+
+    fn check_moved(&self, action: MoveAction, branch: &str, before: Option<&str>, after: &str) -> Result<Check, String> {
+        let Some(before) = before else {
+            return Ok(Err("This was the repository's first commit, so there is nothing to go back to.".into()));
+        };
+        if self.head_branch()?.as_deref() != Some(branch) || self.ref_value(&format!("refs/heads/{branch}"))?.as_deref() != Some(after) {
+            return Ok(Err(moved()));
+        }
+        let status = self.status()?;
+        if status.operation.is_some() {
+            return Ok(Err("A merge, rebase, cherry-pick or revert is in progress. Finish or abort it first.".into()));
+        }
         Ok(match action {
-            Recorded::BranchMoved { action, branch, before, after } => {
-                let Some(before) = before else {
-                    return Ok(Err("This was the repository's first commit, so there is nothing to go back to.".into()));
-                };
-                if self.head_branch()?.as_deref() != Some(branch.as_str())
-                    || self.ref_value(&format!("refs/heads/{branch}"))?.as_deref() != Some(after.as_str())
-                {
-                    return Ok(Err(moved()));
+            MoveAction::Commit => Ok(vec![
+                format!("Move {branch} back to {}, the commit before.", short(before)),
+                "The commit's changes stay staged, so you can commit them again.".into(),
+            ]),
+            MoveAction::Amend => Ok(vec![
+                format!("Move {branch} back to {}, the commit as it was before you changed it.", short(before)),
+                "What the change added stays staged.".into(),
+            ]),
+            _ => {
+                if let Some(reason) = self.config_includes_refusal()? {
+                    return Ok(Err(reason));
                 }
-                let status = self.status()?;
-                if status.operation.is_some() {
-                    return Ok(Err("A merge, rebase, cherry-pick or revert is in progress. Finish or abort it first.".into()));
+                if !status.staged.is_empty() || !status.unstaged.is_empty() || !status.conflicted.is_empty() {
+                    return Ok(Err("You have changes that are not committed. Commit or stash them first.".into()));
                 }
-                match action {
-                    MoveAction::Commit => Ok(vec![
-                        format!("Move {branch} back to {}, the commit before.", short(before)),
-                        "The commit's changes stay staged, so you can commit them again.".into(),
-                    ]),
-                    MoveAction::Amend => Ok(vec![
-                        format!("Move {branch} back to {}, the commit as it was before you changed it.", short(before)),
-                        "What the change added stays staged.".into(),
-                    ]),
-                    _ => {
-                        if let Some(reason) = self.config_includes_refusal()? {
-                            return Ok(Err(reason));
-                        }
-                        if !status.staged.is_empty() || !status.unstaged.is_empty() || !status.conflicted.is_empty() {
-                            Err("You have changes that are not committed. Commit or stash them first.".into())
-                        } else {
-                            Ok(vec![
-                                format!("Move {branch} back to {}, where it was before the {}.", short(before), action.word()),
-                                "The working tree is set to match. New files you made stay.".into(),
-                            ])
-                        }
-                    }
+                let mut steps = vec![
+                    format!("Move {branch} back to {}, where it was before the {}.", short(before), action.word()),
+                    "The working tree is set to match. New files you made stay.".into(),
+                ];
+                if action == MoveAction::Rebase {
+                    steps.push(format!("{branch} stays checked out."));
                 }
-            }
-            Recorded::BranchCreated { name, at } => {
-                if self.ref_value(&format!("refs/heads/{name}"))?.as_deref() != Some(at.as_str()) {
-                    Err(moved())
-                } else if self.head_branch()?.as_deref() == Some(name.as_str()) {
-                    Err(format!("{name} is the current branch. Switch to another branch first."))
-                } else if let Some(worktree) = self.branch_worktree(name)? {
-                    Err(format!("{name} is checked out in the worktree at {worktree}."))
-                } else {
-                    Ok(vec![format!("Delete the branch {name}, which is still at {}.", short(at))])
-                }
-            }
-            Recorded::BranchDeleted { name, at } => {
-                if self.ref_value(&format!("refs/heads/{name}"))?.is_some() {
-                    Err(format!("A branch named {name} exists again."))
-                } else if !self.has_object(at)? {
-                    Err(format!("git no longer has the commit {}.", short(at)))
-                } else {
-                    Ok(vec![
-                        format!("Make the branch {name} again at {}.", short(at)),
-                        "Its upstream setting does not come back.".into(),
-                    ])
-                }
-            }
-            Recorded::BranchRenamed { from, to, at } => {
-                if self.ref_value(&format!("refs/heads/{to}"))?.as_deref() != Some(at.as_str()) {
-                    Err(moved())
-                } else if self.ref_value(&format!("refs/heads/{from}"))?.is_some() {
-                    Err(format!("A branch named {from} exists again."))
-                } else {
-                    Ok(vec![format!("Rename {to} back to {from}.")])
-                }
-            }
-            Recorded::TagCreated { name, object } => {
-                if self.ref_value(&format!("refs/tags/{name}"))?.as_deref() != Some(object.as_str()) {
-                    Err(moved())
-                } else {
-                    Ok(vec![format!("Delete the tag {name} here. A copy you pushed stays on the remote.")])
-                }
-            }
-            Recorded::TagDeleted { name, object } => {
-                if self.ref_value(&format!("refs/tags/{name}"))?.is_some() {
-                    Err(format!("A tag named {name} exists again."))
-                } else if !self.has_object(object)? {
-                    Err(format!("git no longer has what the tag {name} pointed at."))
-                } else {
-                    Ok(vec![format!("Make the tag {name} again, pointing where it did.")])
-                }
-            }
-            Recorded::StashDropped { hash, message } => {
-                if self.stash_slots()?.iter().any(|s| &s.hash == hash) {
-                    Err("That stash is in the stash list again.".into())
-                } else if !self.has_object(hash)? {
-                    Err("git no longer has that stash.".into())
-                } else {
-                    Ok(vec![format!("Put the stash \"{message}\" back in the stash list.")])
-                }
+                Ok(steps)
             }
         })
     }
+
+    fn check_created(&self, name: &str, at: &str) -> Result<Check, String> {
+        Ok(if self.ref_value(&format!("refs/heads/{name}"))?.as_deref() != Some(at) {
+            Err(moved())
+        } else if self.head_branch()?.as_deref() == Some(name) {
+            Err(format!("{name} is the current branch. Switch to another branch first."))
+        } else if let Some(worktree) = self.branch_worktree(name)? {
+            Err(format!("{name} is checked out in the worktree at {worktree}."))
+        } else {
+            Ok(vec![format!("Delete the branch {name}, which is still at {}.", short(at))])
+        })
+    }
+
+    fn check_deleted(&self, name: &str, at: &str) -> Result<Check, String> {
+        Ok(if self.ref_value(&format!("refs/heads/{name}"))?.is_some() {
+            Err(format!("A branch named {name} exists again."))
+        } else if !self.has_object(at)? {
+            Err(format!("git no longer has the commit {}.", short(at)))
+        } else {
+            Ok(vec![
+                format!("Make the branch {name} again at {}.", short(at)),
+                "Its upstream setting does not come back.".into(),
+            ])
+        })
+    }
+
+    fn check_renamed(&self, from: &str, to: &str, at: &str) -> Result<Check, String> {
+        Ok(if self.ref_value(&format!("refs/heads/{to}"))?.as_deref() != Some(at) {
+            Err(moved())
+        } else if self.ref_value(&format!("refs/heads/{from}"))?.is_some() {
+            Err(format!("A branch named {from} exists again."))
+        } else {
+            Ok(vec![format!("Rename {to} back to {from}.")])
+        })
+    }
+
+    fn check_tag_created(&self, name: &str, object: &str) -> Result<Check, String> {
+        Ok(if self.ref_value(&format!("refs/tags/{name}"))?.as_deref() != Some(object) {
+            Err(moved())
+        } else {
+            Ok(vec![format!("Delete the tag {name} here. A copy you pushed stays on the remote.")])
+        })
+    }
+
+    fn check_tag_deleted(&self, name: &str, object: &str) -> Result<Check, String> {
+        Ok(if self.ref_value(&format!("refs/tags/{name}"))?.is_some() {
+            Err(format!("A tag named {name} exists again."))
+        } else if !self.has_object(object)? {
+            Err(format!("git no longer has what the tag {name} pointed at."))
+        } else {
+            Ok(vec![format!("Make the tag {name} again, pointing where it did.")])
+        })
+    }
+
+    fn check_stash_dropped(&self, hash: &str, message: &str) -> Result<Check, String> {
+        Ok(if self.stash_slots()?.iter().any(|s| s.hash == hash) {
+            Err("That stash is in the stash list again.".into())
+        } else if !self.has_object(hash)? {
+            Err("git no longer has that stash.".into())
+        } else {
+            Ok(vec![format!("Put the stash \"{message}\" back in the stash list.")])
+        })
+    }
+}
+
+/// What undo would do, one sentence per step, or why it cannot.
+type Check = Result<Vec<String>, String>;
+
+/// The refusal for an action whose after-state is gone.
+fn moved() -> String {
+    "The repository changed since then, so this can no longer be undone here.".to_string()
 }
 
 impl WriteRepo<'_> {
@@ -359,30 +382,7 @@ impl WriteRepo<'_> {
         self.repo.undo_check(&action.action)??;
         let reason = format!("Automatic: undo {}", action.summary.replace(['\n', '\r'], " "));
         match &action.action {
-            Recorded::BranchMoved { action: kind, branch, before, after } => {
-                check_existing_branch(branch)?;
-                let before = check_hash(before.as_deref().unwrap_or_default())?;
-                let after = check_hash(after)?;
-                match kind {
-                    // Only the branch moves; the index keeps the changes.
-                    MoveAction::Commit | MoveAction::Amend => {
-                        let a = args([
-                            "update-ref".to_string(),
-                            "-m".into(),
-                            reason,
-                            "--end-of-options".into(),
-                            format!("refs/heads/{branch}"),
-                            before,
-                            after,
-                        ]);
-                        self.run(&a, "update-ref", Kind::Refs).map(|_| ())
-                    }
-                    _ => {
-                        let a = args(["reset", "--keep", "--end-of-options", &before]);
-                        self.run(&a, "reset", Kind::Tree).map(|_| ())
-                    }
-                }
-            }
+            Recorded::BranchMoved { action: kind, branch, before, after } => self.undo_moved(*kind, branch, before.as_deref(), after, &reason),
             Recorded::BranchCreated { name, .. } => {
                 check_existing_branch(name)?;
                 let a = args(["branch", "--delete", "--force", "--end-of-options", name]);
@@ -400,19 +400,8 @@ impl WriteRepo<'_> {
                 let a = args(["branch", "--move", "--end-of-options", to, from]);
                 self.run(&a, "branch", Kind::Refs).map(|_| ())
             }
-            Recorded::TagCreated { name, object } => {
-                check_tag(name)?;
-                let object = check_hash(object)?;
-                let a = args(["update-ref", "-m", &reason, "-d", "--end-of-options", &format!("refs/tags/{name}"), &object]);
-                self.run(&a, "update-ref", Kind::Refs).map(|_| ())
-            }
-            Recorded::TagDeleted { name, object } => {
-                check_tag(name)?;
-                let object = check_hash(object)?;
-                // An empty old value: the tag must not exist.
-                let a = args(["update-ref", "-m", &reason, "--end-of-options", &format!("refs/tags/{name}"), &object, ""]);
-                self.run(&a, "update-ref", Kind::Refs).map(|_| ())
-            }
+            Recorded::TagCreated { name, object } => self.undo_tag(name, object, &reason, true),
+            Recorded::TagDeleted { name, object } => self.undo_tag(name, object, &reason, false),
             Recorded::StashDropped { hash, message } => {
                 let hash = check_hash(hash)?;
                 // `stash store` reads `--end-of-options` as its commit. The
@@ -421,6 +410,38 @@ impl WriteRepo<'_> {
                 self.run(&a, "stash store", Kind::Tree).map(|_| ())
             }
         }
+    }
+
+    /// Move `branch` back to `before`. A commit or amend moves only the
+    /// ref, with a compare-and-swap, so the index keeps the changes. A
+    /// merge, rebase, cherry-pick or revert resets with `reset --keep`.
+    fn undo_moved(&self, kind: MoveAction, branch: &str, before: Option<&str>, after: &str, reason: &str) -> Result<(), String> {
+        check_existing_branch(branch)?;
+        let before = check_hash(before.unwrap_or_default())?;
+        let after = check_hash(after)?;
+        let a = match kind {
+            MoveAction::Commit | MoveAction::Amend => {
+                let a = args(["update-ref", "-m", reason, "--end-of-options", &format!("refs/heads/{branch}"), &before, &after]);
+                return self.run(&a, "update-ref", Kind::Refs).map(|_| ());
+            }
+            _ => args(["reset", "--keep", "--end-of-options", &before]),
+        };
+        self.run(&a, "reset", Kind::Tree).map(|_| ())
+    }
+
+    /// Delete the tag `name` again (`created`), or make it again, both
+    /// with a compare-and-swap on `object`.
+    fn undo_tag(&self, name: &str, object: &str, reason: &str, created: bool) -> Result<(), String> {
+        check_tag(name)?;
+        let object = check_hash(object)?;
+        let full = format!("refs/tags/{name}");
+        let a = if created {
+            args(["update-ref", "-m", reason, "-d", "--end-of-options", &full, &object])
+        } else {
+            // An empty old value: the tag must not exist.
+            args(["update-ref", "-m", reason, "--end-of-options", &full, &object, ""])
+        };
+        self.run(&a, "update-ref", Kind::Refs).map(|_| ())
     }
 }
 

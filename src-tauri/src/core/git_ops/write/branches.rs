@@ -6,6 +6,7 @@
 
 use serde::Deserialize;
 
+use super::undo::Recorded;
 use super::{args, Kind, WriteRepo};
 use crate::core::git_ops::validate::{check_branch_ref, check_hash, check_new_branch, check_tag};
 use crate::core::git_ops::GitRepo;
@@ -148,19 +149,27 @@ impl WriteRepo<'_> {
         switch: Option<SwitchChanges>,
     ) -> Result<(), String> {
         check_new_branch(name)?;
-        let Some(changes) = switch else {
-            let mut a = args(["branch", "--end-of-options", name]);
-            a.extend(args(start.arg()));
-            return self.run(&a, "branch", Kind::Refs).map(|_| ());
-        };
-        let mut a = args([
-            "switch",
-            "--no-guess",
-            &format!("--create={name}"),
-            "--end-of-options",
-        ]);
-        a.extend(args(start.arg()));
-        self.switch_with(name, changes, &a)
+        match switch {
+            None => {
+                let mut a = args(["branch", "--end-of-options", name]);
+                a.extend(args(start.arg()));
+                self.run(&a, "branch", Kind::Refs)?;
+            }
+            Some(changes) => {
+                let mut a = args([
+                    "switch",
+                    "--no-guess",
+                    &format!("--create={name}"),
+                    "--end-of-options",
+                ]);
+                a.extend(args(start.arg()));
+                self.switch_with(name, changes, &a)?;
+            }
+        }
+        if let Some(at) = self.repo.resolve(&format!("refs/heads/{name}"))? {
+            self.record(Recorded::BranchCreated { name: name.to_string(), at }, format!("New branch {name}"));
+        }
+        Ok(())
     }
 
     /// Switch to the local branch `name`. With [`SwitchChanges::Stash`],
@@ -245,7 +254,12 @@ impl WriteRepo<'_> {
         check_existing_branch(from)?;
         check_new_branch(to)?;
         let a = args(["branch", "--move", "--end-of-options", from, to]);
-        self.run(&a, "branch", Kind::Refs).map(|_| ())
+        self.run(&a, "branch", Kind::Refs)?;
+        if let Some(at) = self.repo.resolve(&format!("refs/heads/{to}"))? {
+            let renamed = Recorded::BranchRenamed { from: from.to_string(), to: to.to_string(), at };
+            self.record(renamed, format!("Rename {from} to {to}"));
+        }
+        Ok(())
     }
 
     /// Delete the local branch `name`. Without `force`, a branch with
@@ -262,8 +276,12 @@ impl WriteRepo<'_> {
             a.extend(args(["--force"]));
         }
         a.extend(args(["--end-of-options", name]));
-        self.run(&a, "branch", Kind::Refs)
-            .map(|_| DeleteOutcome::Deleted)
+        let at = self.repo.resolve(&format!("refs/heads/{name}"))?;
+        self.run(&a, "branch", Kind::Refs)?;
+        if let Some(at) = at {
+            self.record(Recorded::BranchDeleted { name: name.to_string(), at }, format!("Delete branch {name}"));
+        }
+        Ok(DeleteOutcome::Deleted)
     }
 }
 

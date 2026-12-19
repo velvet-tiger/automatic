@@ -64,6 +64,14 @@ export function ConflictBanner({ state, links }: { state: OperationState; links:
   };
   const proceed = () =>
     void write.run(`Continuing the ${word}`, "git_continue", { operation: state.operation }, parseIntegrateOutcome).then((r) => r.ok && showOutcome(r.value));
+  const skip = () =>
+    void write.run(`Skipping this commit of the ${word}`, "git_skip", { operation: state.operation }, parseIntegrateOutcome).then((r) => r.ok && showOutcome(r.value));
+  // Abort puts the branch back. A rebase Automatic started from the
+  // Branches tab switched to the branch it rebases, and that stays.
+  const afterAbort =
+    state.operation === "rebase" && state.branch !== null
+      ? `${state.branch} goes back to how it was before the rebase, and stays checked out.`
+      : "The branch and the working tree go back to how they were before it started.";
   const askAgent = links.askAgent;
   const ask = () => {
     if (askAgent === undefined) return;
@@ -87,6 +95,11 @@ export function ConflictBanner({ state, links }: { state: OperationState; links:
             Ask an agent to resolve
           </button>
         )}
+        {state.empty && blocked === undefined && (
+          <ActionButton onClick={skip} title="Leaves this commit out and goes on">
+            Skip commit
+          </ActionButton>
+        )}
         <ActionButton onClick={() => setAborting(true)} disabled={blocked !== undefined} title={blocked}>
           Abort {word}
         </ActionButton>
@@ -94,7 +107,7 @@ export function ConflictBanner({ state, links }: { state: OperationState; links:
           tone="primary"
           onClick={proceed}
           disabled={!ready}
-          title={blocked ?? (ready ? "Makes the commit with git's prepared message" : "Resolve every conflict first")}
+          title={blocked ?? (ready ? "Makes the commit with git's prepared message" : state.empty ? "There is nothing to commit. Skip this commit or abort." : "Resolve every conflict first")}
         >
           Continue {word}
         </ActionButton>
@@ -102,7 +115,7 @@ export function ConflictBanner({ state, links }: { state: OperationState; links:
       {aborting && (
         <ConfirmPanel label={`Abort the ${word}`} confirm={`Abort ${word}`} onConfirm={() => void abort()} onCancel={() => setAborting(false)}>
           <p className="text-text-base">
-            Abort the {word}? The branch and the working tree go back to how they were before it started. Conflicts you resolved are lost.
+            Abort the {word}? {afterAbort} Conflicts you resolved are lost.
           </p>
         </ConfirmPanel>
       )}
@@ -125,6 +138,9 @@ export function ConflictActions({ state, file }: { state: OperationState; file: 
   const { editors } = useInstalledEditors();
   const [markers, setMarkers] = useState<number | null>(null);
   const operation = state.operation;
+  // Automatic leaves this operation to the terminal, so every file action is off.
+  const off = state.unsupported !== null;
+  const offTitle = state.unsupported ?? undefined;
   const keep = (side: "ours" | "theirs") =>
     void write.run(`Keeping ${side === "ours" ? "mine" : "theirs"} for ${file.path}`, "git_keep_side", { operation, path: file.path, side }, parseNothing);
   const mark = async (confirmed: boolean) => {
@@ -144,14 +160,14 @@ export function ConflictActions({ state, file }: { state: OperationState; file: 
   return (
     <>
       <span className="flex items-center gap-1 flex-wrap justify-end">
-        <ActionButton onClick={() => keep("ours")} label={`Keep mine for ${file.path}`} title={sideTitle(file.ours, "my")}>
+        <ActionButton onClick={() => keep("ours")} label={`Keep mine for ${file.path}`} disabled={off} title={offTitle ?? sideTitle(file.ours, "my")}>
           Keep mine
         </ActionButton>
-        <ActionButton onClick={() => keep("theirs")} label={`Keep theirs for ${file.path}`} title={sideTitle(file.theirs, "their")}>
+        <ActionButton onClick={() => keep("theirs")} label={`Keep theirs for ${file.path}`} disabled={off} title={offTitle ?? sideTitle(file.theirs, "their")}>
           Keep theirs
         </ActionButton>
         <RowMenu label={`Open ${file.path} in editor`} text="Open in editor" items={editorItems} />
-        <ActionButton onClick={() => void mark(false)} label={`Mark ${file.path} resolved`}>
+        <ActionButton onClick={() => void mark(false)} label={`Mark ${file.path} resolved`} disabled={off} title={offTitle}>
           Mark resolved
         </ActionButton>
       </span>

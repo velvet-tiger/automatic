@@ -518,6 +518,7 @@ pub fn run() {
             git_mark_resolved,
             git_abort,
             git_continue,
+            git_skip,
             git_undo_preview,
             git_undo,
             git_clean_preview,

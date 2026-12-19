@@ -19,6 +19,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::network::RemoteCommit;
+use super::undo::{MoveAction, Recorded};
 use super::{args, Kind, MessageFile, WriteRepo};
 use crate::core::git_ops::status::Operation;
 use crate::core::git_ops::validate::check_hash;
@@ -97,7 +98,41 @@ pub enum IntegrateOutcome {
     Detached { operation: Operation },
 }
 
+/// How a merge may move the branch, from the user's `merge.ff`. The merge
+/// always passes the matching option, so `branch.<name>.mergeOptions`
+/// cannot make it differ from the preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FastForward {
+    /// Forward when it can, else a merge commit. git's default.
+    Allowed,
+    /// Always a merge commit (`merge.ff = false`).
+    Never,
+    /// Only forward (`merge.ff = only`).
+    Only,
+}
+
+impl FastForward {
+    fn arg(self) -> &'static str {
+        match self {
+            Self::Allowed => "--ff",
+            Self::Never => "--no-ff",
+            Self::Only => "--ff-only",
+        }
+    }
+}
+
 impl GitRepo {
+    /// The user's `merge.ff` setting. A value git would not take as a
+    /// boolean or `only` counts as the default.
+    fn merge_fast_forward(&self) -> Result<FastForward, String> {
+        let value = self.config_value("merge.ff")?.map(|v| v.to_ascii_lowercase());
+        Ok(match value.as_deref() {
+            Some("false" | "no" | "off" | "0") => FastForward::Never,
+            Some("only") => FastForward::Only,
+            _ => FastForward::Allowed,
+        })
+    }
+
     /// Why no merge, rebase, cherry-pick or revert can start now: the
     /// repository's config includes another file
     /// ([`GitRepo::config_includes_refusal`]), another operation is in
@@ -142,7 +177,14 @@ impl GitRepo {
             IntegrateAction::Merge => {
                 let (commits, total) = self.commits_missing_from(&current_head, &branch_head)?;
                 let (ahead, _) = self.ahead_behind(&current_head, &branch_head)?;
-                (commits, total, 0, ahead == 0 && total > 0)
+                let can_forward = ahead == 0 && total > 0;
+                let ff = self.merge_fast_forward()?;
+                if blocked.is_none() && ff == FastForward::Only && !can_forward && total > 0 {
+                    blocked = Some(format!(
+                        "Your git config sets merge.ff to only, and {current} has commits {branch} lacks, so git would refuse to make a merge commit."
+                    ));
+                }
+                (commits, total, 0, can_forward && ff != FastForward::Never)
             }
             IntegrateAction::Rebase => {
                 if blocked.is_none() {
@@ -231,18 +273,34 @@ impl WriteRepo<'_> {
     }
 
     /// What a write that failed left behind: the conflicts of the
-    /// operation it stopped in, or the error when it stopped in none.
+    /// operation it stopped in. git's own error when it stopped with no
+    /// file in conflict, as when signing fails, or stopped in no operation.
     pub(crate) fn stopped_or(&self, error: String) -> Result<IntegrateOutcome, String> {
-        match self.repo.status()?.operation {
-            Some(operation) => {
-                let (conflicts, _) = self.repo.conflict_files()?;
-                Ok(IntegrateOutcome::Stopped {
-                    operation,
-                    conflicts: conflicts.into_iter().map(|c| c.path).collect(),
-                })
-            }
-            None => Err(error),
+        let Some(operation) = self.repo.status()?.operation else {
+            return Err(error);
+        };
+        let (conflicts, _) = self.repo.conflict_files()?;
+        if conflicts.is_empty() {
+            return Err(error);
         }
+        Ok(IntegrateOutcome::Stopped {
+            operation,
+            conflicts: conflicts.into_iter().map(|c| c.path).collect(),
+        })
+    }
+
+    /// Record a finished operation for Undo, and pass it on.
+    pub(crate) fn recorded(&self, outcome: IntegrateOutcome, summary: String) -> IntegrateOutcome {
+        if let IntegrateOutcome::Done { operation, branch, before, after } = &outcome {
+            let moved = Recorded::BranchMoved {
+                action: MoveAction::for_operation(*operation),
+                branch: branch.clone(),
+                before: Some(before.clone()),
+                after: after.clone(),
+            };
+            self.record(moved, summary);
+        }
+        outcome
     }
 
     /// Merge the local branch `branch`, still at `branch_head`, into the
@@ -256,14 +314,16 @@ impl WriteRepo<'_> {
         if self.repo.ahead_behind(&before, &theirs)?.1 == 0 {
             return Ok(IntegrateOutcome::UpToDate);
         }
+        let ff = self.repo.merge_fast_forward()?;
         let message = MessageFile::new(&format!("Merge branch '{branch}' into {current}"))?;
-        let mut a = args(["merge", "--no-edit"]);
+        let mut a = args(["merge", "--no-edit", ff.arg()]);
         a.push(message.arg());
         a.extend(args(["--end-of-options", &theirs]));
-        match self.run(&a, "merge", Kind::Tree) {
-            Ok(_) => self.finished(Operation::Merge, &current, before),
-            Err(e) => self.stopped_or(e),
-        }
+        let outcome = match self.run(&a, "merge", Kind::Tree) {
+            Ok(_) => self.finished(Operation::Merge, &current, before)?,
+            Err(e) => self.stopped_or(e)?,
+        };
+        Ok(self.recorded(outcome, format!("Merge {branch} into {current}")))
     }
 
     /// Rebase the local branch `branch`, still at `branch_head`, onto the
@@ -288,10 +348,11 @@ impl WriteRepo<'_> {
         }
         let mut a = rebase_args();
         a.extend(args(["--end-of-options", &onto, branch]));
-        match self.run(&a, "rebase", Kind::Tree) {
-            Ok(_) => self.finished(Operation::Rebase, branch, before),
-            Err(e) => self.stopped_or(e),
-        }
+        let outcome = match self.run(&a, "rebase", Kind::Tree) {
+            Ok(_) => self.finished(Operation::Rebase, branch, before)?,
+            Err(e) => self.stopped_or(e)?,
+        };
+        Ok(self.recorded(outcome, format!("Rebase {branch} onto {current}")))
     }
 
     /// Cherry-pick or revert the commit `hash` on the current branch,
@@ -323,22 +384,24 @@ impl WriteRepo<'_> {
         }
         a.extend(args(["--end-of-options", &commit]));
         let before = check_hash(current_head)?;
-        match self.run(&a, action.verb(), Kind::Tree) {
-            Ok(_) => self.finished(action.operation(), &current, before),
-            Err(e) => match self.stopped_or(e)? {
-                IntegrateOutcome::Stopped { conflicts, .. } if conflicts.is_empty() => {
-                    // git stopped with nothing in conflict: the change is
-                    // already here, so the commit would be empty.
+        let outcome = match self.run(&a, action.verb(), Kind::Tree) {
+            Ok(_) => self.finished(action.operation(), &current, before)?,
+            Err(e) => {
+                if self.repo.status()?.operation == Some(action.operation()) && self.repo.is_empty_pick()? {
+                    // git stopped with nothing in conflict and nothing to
+                    // commit: the change is already here.
                     let abort = args([action.verb(), "--abort"]);
                     self.run(&abort, action.verb(), Kind::Tree)?;
-                    Err(format!(
+                    return Err(format!(
                         "The change in {short} is already on {current}, so there is nothing to {}. Nothing changed.",
                         action.verb()
-                    ))
+                    ));
                 }
-                other => Ok(other),
-            },
-        }
+                self.stopped_or(e)?
+            }
+        };
+        let verb = if action == PickAction::Revert { "Revert" } else { "Cherry-pick" };
+        Ok(self.recorded(outcome, format!("{verb} {short} onto {current}")))
     }
 
     /// The outcome of an operation that finished: `branch` moved from

@@ -140,6 +140,7 @@ describe("operations", () => {
     conflicts: [{ path: "a", ours: true, theirs: true }],
     truncated: false,
     unsupported: null,
+    empty: false,
     ...over,
   });
 
@@ -147,6 +148,7 @@ describe("operations", () => {
     expect(canContinue(state())).toBe(false);
     expect(canContinue(state({ conflicts: [] }))).toBe(true);
     expect(canContinue(state({ conflicts: [], unsupported: "terminal" }))).toBe(false);
+    expect(canContinue(state({ conflicts: [], empty: true }))).toBe(false);
   });
 
   it("names the commit a cherry-pick applies, and swaps the sides only for a rebase", () => {

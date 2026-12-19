@@ -16,6 +16,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use super::WriteRepo;
 use crate::core::gitignore::{BEGIN_MARKER, END_MARKER};
@@ -38,6 +39,9 @@ pub struct GitignoreView {
     pub after: String,
     /// Why the editor cannot change this file, or `None` when it can.
     pub problem: Option<String>,
+    /// The SHA-256 of the file as read, in hex; empty when there is none.
+    /// The save passes it back, so an edit made meanwhile is never lost.
+    pub hash: String,
 }
 
 /// Whether a line, without its line ending, is one of the block's markers.
@@ -55,6 +59,7 @@ pub(crate) fn split_gitignore(text: &str) -> GitignoreView {
         block: None,
         after: String::new(),
         problem: None,
+        hash: hex::encode(Sha256::digest(text.as_bytes())),
     };
     let mut offset = 0;
     let mut begin: Option<usize> = None;
@@ -112,6 +117,7 @@ pub(crate) fn read_gitignore(top: &Path) -> Result<GitignoreView, String> {
         block: None,
         after: String::new(),
         problem: Some(why),
+        hash: String::new(),
     };
     let meta = match std::fs::symlink_metadata(&path) {
         Ok(meta) => meta,
@@ -122,6 +128,7 @@ pub(crate) fn read_gitignore(top: &Path) -> Result<GitignoreView, String> {
                 block: None,
                 after: String::new(),
                 problem: None,
+                hash: String::new(),
             })
         }
         Err(e) => return Err(format!("Could not read {}: {}", path.display(), e)),
@@ -226,10 +233,11 @@ impl GitRepo {
 
 impl WriteRepo<'_> {
     /// Save the top `.gitignore` as `before`, Automatic's block, and
-    /// `after`. `block` is the block the editor showed: the save reads
-    /// the file again and refuses when its block is no longer exactly
-    /// that, or the file is one the editor will not change.
-    pub fn save_gitignore(&self, before: &str, after: &str, block: Option<&str>) -> Result<(), String> {
+    /// `after`. `block` and `hash` are what the editor read: the save
+    /// reads the file again and refuses when its block is no longer
+    /// exactly that, when anything else in it changed, or when the file is
+    /// one the editor will not change.
+    pub fn save_gitignore(&self, before: &str, after: &str, block: Option<&str>, hash: &str) -> Result<(), String> {
         let top = self.top();
         let now = read_gitignore(top)?;
         if let Some(problem) = now.problem {
@@ -240,6 +248,9 @@ impl WriteRepo<'_> {
                 "Automatic's block in .gitignore changed while you were editing, so nothing was saved. Open the editor again."
                     .into(),
             );
+        }
+        if now.hash != hash {
+            return Err(".gitignore changed while you were editing, so nothing was saved. Open the editor again.".into());
         }
         let text = compose_gitignore(before, block, after)?;
         replace_file(&top.join(".gitignore"), &text)

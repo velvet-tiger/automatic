@@ -8,6 +8,7 @@
 //! dropped another stash, that stash is stored again and the drop fails,
 //! so nothing is lost.
 
+use super::undo::Recorded;
 use super::{args, Kind, WriteRepo};
 use crate::core::git_ops::stash::parse_stashes;
 use crate::core::git_ops::validate::{check_hash, check_stash_message};
@@ -150,13 +151,17 @@ impl WriteRepo<'_> {
     /// fails, as on a conflict, the stash is kept.
     pub fn stash_pop(&self, hash: &str) -> Result<(), String> {
         self.stash_apply(hash)?;
-        self.stash_drop(hash)
+        // Not recorded for Undo: the stash's changes are in the tree now.
+        self.drop_slot(&self.repo.find_stash(hash)?)
     }
 
-    /// Drop the stash with commit `hash`.
+    /// Drop the stash with commit `hash`. Undo can store it again by hash.
     pub fn stash_drop(&self, hash: &str) -> Result<(), String> {
         let slot = self.repo.find_stash(hash)?;
-        self.drop_slot(&slot)
+        self.drop_slot(&slot)?;
+        let summary = format!("Drop stash \"{}\"", slot.subject);
+        self.record(Recorded::StashDropped { hash: slot.hash, message: slot.subject }, summary);
+        Ok(())
     }
 
     /// Drop the stash at `slot`'s position, then check that git dropped

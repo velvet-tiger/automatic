@@ -20,9 +20,10 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
+use super::undo::{MoveAction, Recorded};
+use crate::core::git_ops::remotes::{push_block, PushBlock};
 use super::progress::ProgressSink;
 use super::{args, Kind, NetRun, WriteRepo};
-use crate::core::git_ops::fingerprint::is_local_address;
 use crate::core::git_ops::validate::{check_branch, check_hash, check_remote_name, check_tag};
 use crate::core::git_ops::GitRepo;
 
@@ -192,7 +193,7 @@ struct Upstream {
 
 impl GitRepo {
     /// One config value, or `None` when it is not set.
-    fn config_value(&self, key: &str) -> Result<Option<String>, String> {
+    pub(crate) fn config_value(&self, key: &str) -> Result<Option<String>, String> {
         let out = self.output_allowing(&["config", "--get", key], "config", Some(1))?;
         let value = String::from_utf8_lossy(&out)
             .trim_end_matches(['\n', '\r'])
@@ -413,30 +414,6 @@ impl GitRepo {
             }
         }
         Ok(())
-    }
-
-    /// The addresses a push to `remote` goes to, after `pushInsteadOf`
-    /// and `insteadOf` rewrites, as git resolves them.
-    pub(crate) fn push_urls(&self, remote: &str) -> Result<Vec<String>, String> {
-        let out = self.output(
-            &["remote", "get-url", "--push", "--all", "--", remote],
-            "remote get-url",
-        )?;
-        Ok(String::from_utf8_lossy(&out)
-            .lines()
-            .map(str::to_string)
-            .filter(|l| !l.is_empty())
-            .collect())
-    }
-}
-
-impl GitRepo {
-    /// Whether a push to `remote` would go to a folder on this computer,
-    /// after git's rewrites. True when git cannot say: it fails closed.
-    pub(crate) fn pushes_to_local_folder(&self, remote: &str) -> bool {
-        self.push_urls(remote)
-            .map(|urls| urls.is_empty() || urls.iter().any(|u| is_local_address(u)))
-            .unwrap_or(true)
     }
 
     /// Where the header's Push would go for `branch`, and whether its
@@ -803,6 +780,9 @@ impl WriteRepo<'_> {
             .repo
             .resolve(&format!("refs/heads/{branch}"))?
             .ok_or_else(|| format!("{branch} is gone after the pull."))?;
+        let action = if mode == PullMode::Merge { MoveAction::Merge } else { MoveAction::Rebase };
+        let moved = Recorded::BranchMoved { action, branch: branch.to_string(), before: Some(ours.clone()), after: to.clone() };
+        self.record(moved, format!("Pull into {branch} with a {what}"));
         Ok(match mode {
             PullMode::Merge => PullOutcome::Merged { from: ours, to },
             _ => PullOutcome::Rebased { from: ours, to },
@@ -1014,13 +994,16 @@ impl WriteRepo<'_> {
         if policy == PushPolicy::AllowLocal {
             return Ok(());
         }
-        if self.repo.pushes_to_local_folder(remote) {
-            return Err(format!(
+        match push_block(&self.repo.push_addresses(), remote) {
+            None => Ok(()),
+            Some(PushBlock::LocalFolder) => Err(format!(
                 "The remote {remote} is a folder on this computer, and pushing there runs that repository's own hooks. \
                  Automatic does not push to local folders. Use the Terminal button to push to {remote} there."
-            ));
+            )),
+            Some(PushBlock::Unknown { reason }) => Err(format!(
+                "{reason} So Automatic does not push to {remote}. Use the Terminal button to push there."
+            )),
         }
-        Ok(())
     }
 
     /// The remote a tag goes to: the named one, else the default.

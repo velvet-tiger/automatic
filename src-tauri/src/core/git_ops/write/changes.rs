@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use super::undo::{commit_summary, MoveAction, Recorded};
 use super::{args, Kind, MessageFile, WriteRepo};
 use crate::core::git_ops::validate::{check_message, check_repo_path, literal_pathspec};
 use crate::core::git_ops::GitRepo;
@@ -399,6 +400,8 @@ impl WriteRepo<'_> {
     /// output is in the error.
     pub fn commit(&self, message: &str, amend: bool) -> Result<CommitResult, String> {
         check_message(message)?;
+        let before = self.repo.resolve("HEAD")?;
+        let branch = self.repo.head_branch()?;
         let file = MessageFile::new(message)?;
         let mut a = args(["commit"]);
         a.push(file.arg());
@@ -409,9 +412,13 @@ impl WriteRepo<'_> {
         let head = self
             .repo
             .output(&["rev-parse", "--verify", "HEAD"], "rev-parse")?;
-        Ok(CommitResult {
-            hash: String::from_utf8_lossy(&head).trim().to_string(),
-        })
+        let hash = String::from_utf8_lossy(&head).trim().to_string();
+        if let Some(branch) = branch {
+            let action = if amend { MoveAction::Amend } else { MoveAction::Commit };
+            let moved = Recorded::BranchMoved { action, branch, before, after: hash.clone() };
+            self.record(moved, commit_summary(action, message));
+        }
+        Ok(CommitResult { hash })
     }
 }
 

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::integrate::{operation_word, IntegrateOutcome};
 use super::{args, Kind, WriteRepo};
-use crate::core::git_ops::operation::{read_state_hash, ConflictFile};
+use crate::core::git_ops::operation::{read_state_hash, ConflictFile, OperationState};
 use crate::core::git_ops::status::Operation;
 use crate::core::git_ops::validate::{check_repo_path, literal_pathspec};
 
@@ -81,25 +81,29 @@ pub(crate) fn marker_lines(text: &[u8]) -> usize {
 }
 
 impl WriteRepo<'_> {
-    /// Fail unless `expected` is the operation in progress now, and the
-    /// repository's config includes no other file
-    /// ([`GitRepo::config_includes_refusal`](crate::core::git_ops::GitRepo::config_includes_refusal)).
-    fn check_operation(&self, expected: Operation) -> Result<(), String> {
-        if let Some(reason) = self.repo.config_includes_refusal()? {
-            return Err(reason);
-        }
-        match self.repo.status()?.operation {
-            Some(now) if now == expected => Ok(()),
-            Some(now) => Err(format!(
-                "A {} is in progress now, not the {} you saw. Look again before you go on.",
-                operation_word(now),
-                operation_word(expected)
-            )),
-            None => Err(format!(
+    /// The state of `expected`, which must be the operation in progress
+    /// now and one Automatic can drive: its
+    /// [`OperationState::unsupported`] is `None`. That covers a config
+    /// that includes another file, a `git am`, a rebase of the old kind,
+    /// and a sequence that would run more than plain picks.
+    fn check_operation(&self, expected: Operation) -> Result<OperationState, String> {
+        let state = self.repo.operation_state()?.ok_or_else(|| {
+            format!(
                 "No {} is in progress any more. It finished or was stopped elsewhere.",
                 operation_word(expected)
-            )),
+            )
+        })?;
+        if state.operation != expected {
+            return Err(format!(
+                "A {} is in progress now, not the {} you saw. Look again before you go on.",
+                operation_word(state.operation),
+                operation_word(expected)
+            ));
         }
+        if let Some(reason) = &state.unsupported {
+            return Err(reason.clone());
+        }
+        Ok(state)
     }
 
     /// The conflict entry for `path`, which must still be in conflict.
@@ -194,8 +198,8 @@ impl WriteRepo<'_> {
     /// commit with the message git prepared, and for a rebase go on to the
     /// next commit, which may stop on new conflicts.
     pub fn continue_operation(&self, operation: Operation) -> Result<IntegrateOutcome, String> {
-        self.check_operation(operation)?;
-        let (files, _) = self.repo.conflict_files()?;
+        let state = self.check_operation(operation)?;
+        let files = &state.conflicts;
         if !files.is_empty() {
             return Err(format!(
                 "{} still in conflict. Resolve {} first.",
@@ -203,12 +207,34 @@ impl WriteRepo<'_> {
                 if files.len() == 1 { "it" } else { "them" }
             ));
         }
-        let paths = self.repo.repo_paths()?;
-        let state = self.repo.operation_state()?;
-        let branch = state.as_ref().and_then(|s| s.branch.clone());
-        if let Some(reason) = state.as_ref().and_then(|s| s.unsupported.clone()) {
-            return Err(reason);
+        if state.empty {
+            return Err(format!(
+                "The {} has nothing left to commit: its change is already here. Skip this commit or abort the {}.",
+                operation_word(operation),
+                operation_word(operation)
+            ));
         }
+        self.step_on(operation, state.branch.clone(), "--continue")
+    }
+
+    /// Skip the commit a cherry-pick or revert stopped on with nothing to
+    /// commit, and go on to the next one in its sequence, if any.
+    pub fn skip_operation(&self, operation: Operation) -> Result<IntegrateOutcome, String> {
+        if !matches!(operation, Operation::CherryPick | Operation::Revert) {
+            return Err(format!("Automatic skips only in a cherry-pick or revert, not a {}.", operation_word(operation)));
+        }
+        let state = self.check_operation(operation)?;
+        if !state.empty {
+            return Err("This commit still has changes to commit, so Automatic does not skip it. Continue or abort instead.".into());
+        }
+        self.step_on(operation, state.branch.clone(), "--skip")
+    }
+
+    /// Run `<operation> <flag>` (`--continue` or `--skip`) and report
+    /// where it ended: finished, recorded for Undo, or stopped again on
+    /// conflicts.
+    fn step_on(&self, operation: Operation, branch: Option<String>, flag: &str) -> Result<IntegrateOutcome, String> {
+        let paths = self.repo.repo_paths()?;
         // Where the branch was before the operation, for Undo.
         let before = match operation {
             Operation::Rebase => paths
@@ -217,7 +243,7 @@ impl WriteRepo<'_> {
             _ => self.repo.resolve("HEAD")?,
         };
         let verb = verb(operation);
-        let a = args([verb, "--continue"]);
+        let a = args([verb, flag]);
         if let Err(e) = self.run_continue(&a, verb) {
             return match self.repo.status()?.operation {
                 Some(now) if now == operation => {
@@ -235,7 +261,11 @@ impl WriteRepo<'_> {
             };
         }
         match (branch, before) {
-            (Some(branch), Some(before)) => self.finished(operation, &branch, before),
+            (Some(branch), Some(before)) => {
+                let outcome = self.finished(operation, &branch, before)?;
+                let summary = format!("Finish the {} on {branch}", operation_word(operation));
+                Ok(self.recorded(outcome, summary))
+            }
             // Detached HEAD: no branch moved, and nothing Undo can use.
             _ => Ok(IntegrateOutcome::Detached { operation }),
         }

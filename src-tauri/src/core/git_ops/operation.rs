@@ -73,14 +73,24 @@ pub struct OperationState {
     pub conflicts: Vec<ConflictFile>,
     /// True when [`MAX_CONFLICTS`] cut the list short.
     pub truncated: bool,
-    /// Why Automatic leaves this one to the terminal, as for a `git am`
-    /// or a rebase of the old kind. `None` when it can continue and abort
-    /// it.
+    /// Why Automatic leaves this one to the terminal, as for a `git am`,
+    /// a rebase of the old kind, or a sequence that would run more than
+    /// plain picks ([`sequence_refusal`]). Every conflict action, Abort and
+    /// Continue included, is refused while it is set. `None` when Automatic
+    /// can drive it.
     pub unsupported: Option<String>,
+    /// A cherry-pick or revert stopped with nothing in conflict and nothing
+    /// to commit: the change is already here. Continue cannot make an
+    /// empty commit, so Skip or Abort is offered.
+    pub empty: bool,
 }
 
 /// Parse `git ls-files -u -z` output: `mode SP hash SP stage TAB path NUL`
 /// records, one per stage. Stage 2 is ours and 3 theirs.
+///
+/// git lists the stages of one path together, so only the last entry is
+/// compared. Parsing stops one file past [`MAX_CONFLICTS`], enough to tell
+/// the caller the list was cut.
 pub(crate) fn parse_unmerged(output: &[u8]) -> Vec<ConflictFile> {
     let mut files: Vec<ConflictFile> = Vec::new();
     for record in output.split(|b| *b == 0).filter(|r| !r.is_empty()) {
@@ -92,17 +102,17 @@ pub(crate) fn parse_unmerged(output: &[u8]) -> Vec<ConflictFile> {
         if path.is_empty() {
             continue;
         }
-        let index = match files.iter().position(|f| f.path == path) {
-            Some(index) => index,
-            None => {
-                files.push(ConflictFile {
-                    path: path.to_string(),
-                    ours: false,
-                    theirs: false,
-                });
-                files.len() - 1
+        if files.last().is_none_or(|f| f.path != path) {
+            if files.len() > MAX_CONFLICTS {
+                break;
             }
-        };
+            files.push(ConflictFile {
+                path: path.to_string(),
+                ours: false,
+                theirs: false,
+            });
+        }
+        let index = files.len() - 1;
         match stage {
             "2" => files[index].ours = true,
             "3" => files[index].theirs = true,
@@ -112,14 +122,162 @@ pub(crate) fn parse_unmerged(output: &[u8]) -> Vec<ConflictFile> {
     files
 }
 
+/// A state file's bytes, at most `max`. `Ok(None)` when it is missing,
+/// cannot be read, or is not a plain file: the repository controls these
+/// files, and a FIFO would block the read for good. `Err(())` when it is
+/// larger than `max`.
+pub(crate) fn read_state_file(path: &Path, max: u64) -> Result<Option<Vec<u8>>, ()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => {}
+        _ => return Ok(None),
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    if file.take(max + 1).read_to_end(&mut bytes).is_err() {
+        return Ok(None);
+    }
+    if bytes.len() as u64 > max {
+        return Err(());
+    }
+    Ok(Some(bytes))
+}
+
 /// The first line of a state file, trimmed, read capped. `None` when the
-/// file is missing or cannot be read.
+/// file is missing, cannot be read, or is not a plain file.
 pub(crate) fn read_state_line(path: &Path) -> Option<String> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut text = String::new();
-    file.take(MAX_STATE_FILE).read_to_string(&mut text).ok()?;
+    let bytes = read_state_file(path, MAX_STATE_FILE).ok()??;
+    let text = String::from_utf8(bytes).ok()?;
     let line = text.lines().next()?.trim().to_string();
     (!line.is_empty()).then_some(line)
+}
+
+/// Bytes of a todo list or options file read. A longer one is refused.
+const MAX_SEQUENCE_FILE: u64 = 1024 * 1024;
+
+/// The merge strategies Automatic lets a sequence use: git's built-in
+/// ones. Any other name makes git run a `git-merge-<name>` program, which
+/// a repository can ship.
+const BUILT_IN_STRATEGIES: [&str; 2] = ["ort", "recursive"];
+
+/// Why Automatic will not continue a todo list: a line that is not a
+/// plain `allowed` command, a comment or blank. `exec`, `break`, `label`,
+/// `merge`, `update-ref` and the rest can run a command or do more than
+/// replay a commit, so they are left to the terminal.
+pub(crate) fn todo_refusal(text: &str, allowed: &[&str]) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let command = line.split_whitespace().next().unwrap_or("");
+        if !allowed.contains(&command) {
+            return Some(format!(
+                "The steps left in this operation include \"{}\", which Automatic does not run. Finish it in the Terminal.",
+                command.chars().filter(|c| !c.is_control()).take(40).collect::<String>()
+            ));
+        }
+    }
+    None
+}
+
+/// The refusal for a sequence set to use a merge strategy or strategy
+/// option Automatic does not run.
+fn strategy_refusal() -> Option<String> {
+    Some("This operation was started with merge strategy settings Automatic does not run. Finish it in the Terminal.".to_string())
+}
+
+/// Why Automatic will not continue an options file (`sequencer/opts`, in
+/// git config form): any strategy setting other than a built-in strategy,
+/// any strategy option, or a line that goes on to the next one, which
+/// could hide either. Read strictly, so anything unclear is refused.
+pub(crate) fn opts_refusal(text: &str) -> Option<String> {
+    let refused = strategy_refusal;
+    for line in text.lines() {
+        let lower = line.trim().to_ascii_lowercase();
+        if lower.ends_with('\\') {
+            return refused();
+        }
+        if !lower.contains("strategy") {
+            continue;
+        }
+        let Some((key, value)) = lower.split_once('=') else {
+            return refused();
+        };
+        if key.trim() != "strategy" || !BUILT_IN_STRATEGIES.contains(&value.trim()) {
+            return refused();
+        }
+    }
+    None
+}
+
+/// Why Automatic will not continue the operation whose state is in the
+/// checkout's git folder `git_dir`. The repository controls these files:
+/// a downloaded repository can arrive with a paused rebase whose todo
+/// list holds `exec` lines, or a sequence set to run a merge strategy
+/// program from the working tree. So Continue runs only when what is left
+/// is plain picks (or reverts, for a revert sequence) with a built-in
+/// strategy. Each file is type checked and read capped; a file that
+/// cannot be read as expected is refused too. Abort only puts the branch
+/// back with a reset and runs no step, so it needs no such check, but it
+/// is refused with everything else while this is set.
+pub(crate) fn sequence_refusal(operation: Operation, git_dir: &Path) -> Option<String> {
+    let unreadable = |name: &str| Some(format!("Automatic could not read this operation's {name} file. Finish it in the Terminal."));
+    let text = |path: &Path, name: &str| -> Result<Option<String>, Option<String>> {
+        match read_state_file(path, MAX_SEQUENCE_FILE) {
+            Ok(None) if path.exists() || std::fs::symlink_metadata(path).is_ok() => Err(unreadable(name)),
+            Ok(None) => Ok(None),
+            Ok(Some(bytes)) => String::from_utf8(bytes).map(Some).map_err(|_| unreadable(name)),
+            Err(()) => Err(unreadable(name)),
+        }
+    };
+    match operation {
+        Operation::Merge => None,
+        Operation::Rebase => {
+            let dir = git_dir.join("rebase-merge");
+            match text(&dir.join("git-rebase-todo"), "todo") {
+                Ok(Some(todo)) => {
+                    if let Some(reason) = todo_refusal(&todo, &["pick", "p"]) {
+                        return Some(reason);
+                    }
+                }
+                Ok(None) => return unreadable("todo"),
+                Err(reason) => return reason,
+            }
+            if std::fs::symlink_metadata(dir.join("strategy_opts")).is_ok() {
+                return strategy_refusal();
+            }
+            match text(&dir.join("strategy"), "strategy") {
+                Ok(None) => None,
+                Ok(Some(name)) if BUILT_IN_STRATEGIES.contains(&name.trim()) => None,
+                Ok(Some(_)) => strategy_refusal(),
+                Err(reason) => reason,
+            }
+        }
+        Operation::CherryPick | Operation::Revert => {
+            let dir = git_dir.join("sequencer");
+            if std::fs::symlink_metadata(&dir).is_err() {
+                // One commit, no sequence: Continue only commits.
+                return None;
+            }
+            let allowed: &[&str] = if operation == Operation::Revert { &["revert"] } else { &["pick", "p"] };
+            match text(&dir.join("todo"), "todo") {
+                Ok(Some(todo)) => {
+                    if let Some(reason) = todo_refusal(&todo, allowed) {
+                        return Some(reason);
+                    }
+                }
+                Ok(None) => return unreadable("todo"),
+                Err(reason) => return reason,
+            }
+            match text(&dir.join("opts"), "options") {
+                Ok(None) => None,
+                Ok(Some(opts)) => opts_refusal(&opts),
+                Err(reason) => reason,
+            }
+        }
+    }
 }
 
 /// A state file holding a full commit hash, checked.
@@ -153,8 +311,8 @@ fn read_state_count(path: &Path) -> Option<u32> {
 pub(crate) fn includes_refusal(key: &str, value: &str) -> String {
     format!(
         "This repository's git config includes another file ({key} = {value}). A merge or rebase \
-         could change that file part way and make git run a program from it, so Automatic does not \
-         merge, rebase, cherry-pick, revert or resolve conflicts here. Use the Terminal."
+         could change that file part way. git could then run a program from it. So Automatic does \
+         not merge, rebase, cherry-pick, revert or resolve conflicts here. Use the Terminal button."
     )
 }
 
@@ -204,6 +362,7 @@ impl GitRepo {
             conflicts,
             truncated,
             unsupported: self.config_includes_refusal()?,
+            empty: false,
         };
         let path = |name: &str| paths.path(name).map(Path::to_path_buf);
         match operation {
@@ -241,7 +400,27 @@ impl GitRepo {
                 state.incoming = self.commit_name(path("REVERT_HEAD").and_then(|p| read_state_hash(&p)));
             }
         }
+        if state.unsupported.is_none() {
+            let git_dir = self.write_paths()?.git_dir;
+            state.unsupported = sequence_refusal(operation, &git_dir);
+        }
+        if matches!(operation, Operation::CherryPick | Operation::Revert) && state.conflicts.is_empty() {
+            state.empty = self.is_empty_pick()?;
+        }
         Ok(Some(state))
+    }
+
+    /// Whether nothing is in conflict and the index matches HEAD, so a
+    /// stopped cherry-pick or revert has nothing to commit.
+    pub(crate) fn is_empty_pick(&self) -> Result<bool, String> {
+        if !self.conflict_files()?.0.is_empty() {
+            return Ok(false);
+        }
+        let out = self.output(
+            &["diff", "--cached", "--name-only", "-z", "--ignore-submodules=all", "HEAD", "--"],
+            "diff",
+        )?;
+        Ok(out.is_empty())
     }
 
     /// The branch HEAD is on, `None` when it is detached.

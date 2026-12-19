@@ -210,7 +210,7 @@ function GitignoreEditor({ view, onDone }: { view: GitignoreView; onDone: () => 
   }
   const changed = before !== view.before || after !== view.after;
   const save = () =>
-    void write.run("Saving .gitignore", "git_save_gitignore", { before, after, block: view.block }, parseNothing).then((r) => {
+    void write.run("Saving .gitignore", "git_save_gitignore", { before, after, block: view.block, hash: view.hash }, parseNothing).then((r) => {
       if (!r.ok) return;
       write.setNotice("Saved .gitignore.");
       onDone();
