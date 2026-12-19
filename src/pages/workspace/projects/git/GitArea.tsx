@@ -5,6 +5,7 @@ import ChangesTab from "./ChangesTab";
 import HistoryTab from "./HistoryTab";
 import { BranchesTab, RemotesTab, StashesTab, TagsTab } from "./RefTabs";
 import { parseGitStatus, type GitStatus } from "./gitTypes";
+import type { GitLinks } from "./links";
 import { branchText, changeCount, fetchedText, GIT_TABS, operationText, REFRESH_INTERVAL_MS, type GitTab } from "./logic";
 import { ErrorLine, LoadingLine, Pill } from "./parts";
 import { readValue, useGitRead } from "./useGitRead";
@@ -14,9 +15,10 @@ import { useRefreshTick } from "./useRefreshTick";
  * A project's Git area: the repository's branch and upstream, and tabs for
  * its changes, branches, remotes, history, stashes and tags. Read-only. It
  * reads the repository when it opens, when the window gains focus, and on
- * an interval while it shows.
+ * an interval while it shows. `links` lead to the project's sessions and
+ * pull requests, where those features are on.
  */
-export default function GitArea({ projectKey }: { projectKey: string }) {
+export default function GitArea({ projectKey, links = {} }: { projectKey: string; links?: GitLinks }) {
   const tick = useRefreshTick(REFRESH_INTERVAL_MS);
   const [tab, setTab] = useState<GitTab>("changes");
   const read = useGitRead("git_status", { project: projectKey }, parseGitStatus, projectKey, tick);
@@ -73,8 +75,8 @@ export default function GitArea({ projectKey }: { projectKey: string }) {
       </div>
       <div role="tabpanel" aria-label={GIT_TABS.find((t) => t.id === tab)?.label} className="flex-1 min-h-0 p-4">
         {tab === "changes" && <ChangesTab projectKey={projectKey} status={status} tick={tick} />}
-        {tab === "branches" && <BranchesTab projectKey={projectKey} tick={tick} />}
-        {tab === "remotes" && <RemotesTab projectKey={projectKey} tick={tick} />}
+        {tab === "branches" && <BranchesTab projectKey={projectKey} tick={tick} links={links} />}
+        {tab === "remotes" && <RemotesTab projectKey={projectKey} tick={tick} links={links} />}
         {tab === "history" && <HistoryTab projectKey={projectKey} status={status} tick={tick} />}
         {tab === "stashes" && <StashesTab projectKey={projectKey} tick={tick} />}
         {tab === "tags" && <TagsTab projectKey={projectKey} tick={tick} />}

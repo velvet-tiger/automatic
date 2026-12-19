@@ -12,8 +12,12 @@ export const SHORT_HASH = 7;
 export const HISTORY_ROW_HEIGHT = 28;
 /** Commits each History page asks for. */
 export const HISTORY_PAGE = 200;
-/** How often the area reads the repository again while it shows, in milliseconds. */
-export const REFRESH_INTERVAL_MS = 15_000;
+/**
+ * How often the area reads the repository again while it shows, in
+ * milliseconds. Focus and each visit read at once, so the interval only
+ * catches changes made while the user watches.
+ */
+export const REFRESH_INTERVAL_MS = 30_000;
 
 /** The area's tabs, in order. */
 export type GitTab = "changes" | "branches" | "remotes" | "history" | "stashes" | "tags";

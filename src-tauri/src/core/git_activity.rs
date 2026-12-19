@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::git_guard::{git_install, GitInstall};
-use super::git_ops::run::GitRun;
+use super::git_ops::run::{too_large_message, GitRun};
 use super::git_ops::status::parse_status as parse_porcelain_status;
 use super::git_ops::GitRepo;
 use super::Project;
@@ -280,6 +280,7 @@ fn read_git_activity_with(
     ];
     let repo = match run_git(&git_repo, &status_args, "status")? {
         GitRun::NotARepository => return Ok(None),
+        GitRun::TooLarge => return Err(too_large_message("status", project_dir)),
         GitRun::Output(out) => parse_status(&out),
     };
     let line_stats = !git_repo.partial_clone();
@@ -313,6 +314,7 @@ fn read_git_activity_with(
     log_args.extend(["HEAD", "--", "."]);
     let raw = match run_git(&git_repo, &log_args, "log")? {
         GitRun::NotARepository => return Ok(None),
+        GitRun::TooLarge => return Err(too_large_message("log", project_dir)),
         GitRun::Output(out) => out,
     };
     let mut parsed = parse_log(&String::from_utf8_lossy(&raw));
@@ -326,6 +328,7 @@ fn read_git_activity_with(
     tag_args.extend(pathspecs.iter().map(String::as_str));
     let tagged = match run_git(&git_repo, &tag_args, "log")? {
         GitRun::NotARepository => return Ok(None),
+        GitRun::TooLarge => return Err(too_large_message("log", project_dir)),
         GitRun::Output(out) => parse_hashes(&out),
     };
 

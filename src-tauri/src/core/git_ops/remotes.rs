@@ -85,8 +85,32 @@ pub(crate) fn parse_remotes(output: &[u8]) -> Vec<RemoteInfo> {
                 owner: slug.owner().to_string(),
                 name: slug.name().to_string(),
             });
+        remote.fetch_url = remote.fetch_url.as_deref().map(display_url);
+        remote.push_url = remote.push_url.as_deref().map(display_url);
+        // Addresses that differ only in their credentials show once.
+        if remote.push_url.is_some() && remote.push_url == remote.fetch_url {
+            remote.push_url = None;
+        }
     }
     remotes
+}
+
+/// `url` safe to show: a URL with a scheme loses its user name and
+/// password, query and fragment, where a token can sit. The scp-like form
+/// (`git@host:path`) names only a user, so it is shown as it is.
+pub(crate) fn display_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let rest = rest.split(['?', '#']).next().unwrap_or("");
+    let (authority, path) = match rest.find('/') {
+        Some(slash) => rest.split_at(slash),
+        None => (rest, ""),
+    };
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    format!("{scheme}://{host}{path}")
 }
 
 impl GitRepo {
@@ -138,6 +162,48 @@ remote.bare\n\0";
             remotes[2].push_url, None,
             "a push address equal to the fetch address is not shown"
         );
+    }
+
+    #[test]
+    fn credentials_and_queries_are_not_shown() {
+        assert_eq!(
+            display_url("https://user:ghp_secret@github.com/o/r.git"),
+            "https://github.com/o/r.git"
+        );
+        assert_eq!(
+            display_url("https://x-access-token:t@example.com"),
+            "https://example.com"
+        );
+        assert_eq!(
+            display_url("https://example.com/r.git?token=abc#frag"),
+            "https://example.com/r.git"
+        );
+        assert_eq!(
+            display_url("ssh://git@host/a@b/r.git"),
+            "ssh://host/a@b/r.git"
+        );
+        assert_eq!(
+            display_url("git@github.com:o/r.git"),
+            "git@github.com:o/r.git"
+        );
+        let out = b"remote.origin.url\nhttps://u:ghp_secret@github.com/o/r.git\0remote.origin.pushurl\nhttps://u:other@github.com/o/r.git\0";
+        let remotes = parse_remotes(out);
+        assert_eq!(
+            remotes[0].fetch_url.as_deref(),
+            Some("https://github.com/o/r.git")
+        );
+        assert_eq!(
+            remotes[0].github.as_ref().map(|g| g.name.as_str()),
+            Some("r")
+        );
+        assert_eq!(
+            remotes[0].push_url, None,
+            "it differs from the fetch address only in its credentials"
+        );
+        assert!(remotes
+            .iter()
+            .all(|r| !format!("{r:?}").contains("ghp_secret")
+                && !format!("{r:?}").contains("other@")));
     }
 
     #[test]

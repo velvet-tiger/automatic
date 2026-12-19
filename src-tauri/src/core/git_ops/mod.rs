@@ -38,7 +38,7 @@ use super::git_guard::{
     check_git_reads_repo_config, check_git_supports, git_command, git_install, parse_repo_config,
     probe_command, GitInstall, RepoConfig, REPO_CONFIG_ARGS,
 };
-use run::{run_command, GitRun};
+use run::{run_command, run_command_capped, too_large_message, GitRun, MAX_READ_BYTES};
 
 pub use validate::check_branch;
 
@@ -57,8 +57,9 @@ impl GitRepo {
     /// Open the repository that holds `dir`, for the Git area.
     ///
     /// `Ok(None)` when git is not installed or `dir` is not inside a git
-    /// repository. An error when `dir` does not exist, or when this git
-    /// cannot read the repository safely.
+    /// repository. An error when `dir` does not exist, when this git cannot
+    /// read the repository safely, or when the repository's work tree is
+    /// not `dir` or a folder that holds it.
     pub fn open(dir: &Path) -> Result<Option<Self>, String> {
         Self::open_with(dir, git_install(), PURPOSE)
     }
@@ -82,22 +83,58 @@ impl GitRepo {
         // file content.
         let probe = ["rev-parse", "--git-dir"];
         let command = probe_command(git, dir)?;
-        if let GitRun::NotARepository = run_command(command, dir, &probe, "rev-parse", None)? {
-            return Ok(None);
+        match run_command(command, dir, &probe, "rev-parse", None)? {
+            GitRun::NotARepository => return Ok(None),
+            GitRun::TooLarge => return Err(too_large_message("rev-parse", dir)),
+            GitRun::Output(_) => {}
         }
         check_git_reads_repo_config(git.version, purpose)?;
         // `git config --get-regexp` exits 1 when nothing matches.
         let command = git_command(git, dir, &RepoConfig::default())?;
         let config = match run_command(command, dir, &REPO_CONFIG_ARGS, "config", Some(1))? {
             GitRun::NotARepository => return Ok(None),
+            GitRun::TooLarge => return Err(too_large_message("config", dir)),
             GitRun::Output(out) => parse_repo_config(&out),
         };
         check_git_supports(&config, git.version, purpose)?;
-        Ok(Some(Self {
+        let repo = Self {
             install: git.clone(),
             dir: dir.to_path_buf(),
             config,
-        }))
+        };
+        repo.check_work_tree()?;
+        Ok(Some(repo))
+    }
+
+    /// Refuse a repository whose work tree is not the folder git found it
+    /// in: the nearest folder, this one or one that holds it, with a `.git`
+    /// entry. A downloaded repository can set `core.worktree` to point git
+    /// at files outside the project (a sibling, or a folder further up),
+    /// and every read would then list and show them.
+    fn check_work_tree(&self) -> Result<(), String> {
+        let out = self.output(&["rev-parse", "--show-toplevel"], "rev-parse")?;
+        let top = String::from_utf8_lossy(&out)
+            .trim_end_matches(['\n', '\r'])
+            .to_string();
+        let canonical = |p: &Path| {
+            std::fs::canonicalize(p).map_err(|e| format!("Could not find {}: {}", p.display(), e))
+        };
+        let top_path = PathBuf::from(&top);
+        let top_path = if top_path.is_absolute() {
+            top_path
+        } else {
+            self.dir.join(top_path)
+        };
+        let dir = canonical(&self.dir)?;
+        if work_tree_holds(&canonical(&top_path)?, &dir, |p| p.join(".git").exists()) {
+            return Ok(());
+        }
+        Err(format!(
+            "This repository's work tree is {}, which is outside the project folder {}. Automatic will not read it. \
+             Check the repository's core.worktree setting.",
+            top,
+            self.dir.display()
+        ))
     }
 
     /// The folder the repository was opened from.
@@ -111,17 +148,28 @@ impl GitRepo {
         self.config.partial_clone
     }
 
-    /// Run git with `args`. `allowed_exit` is an exit code, besides 0, that
-    /// still counts as success. A folder that stopped being a repository
-    /// gives [`GitRun::NotARepository`].
+    /// Run git with `args`, capped at [`MAX_READ_BYTES`]. `allowed_exit` is
+    /// an exit code, besides 0, that still counts as success. A folder that
+    /// stopped being a repository gives [`GitRun::NotARepository`].
     pub(crate) fn run(
         &self,
         args: &[&str],
         what: &str,
         allowed_exit: Option<i32>,
     ) -> Result<GitRun, String> {
+        self.run_capped(args, what, allowed_exit, MAX_READ_BYTES)
+    }
+
+    /// [`GitRepo::run`] that stops git once it prints `max_stdout` bytes.
+    pub(crate) fn run_capped(
+        &self,
+        args: &[&str],
+        what: &str,
+        allowed_exit: Option<i32>,
+        max_stdout: usize,
+    ) -> Result<GitRun, String> {
         let command = git_command(&self.install, &self.dir, &self.config)?;
-        run_command(command, &self.dir, args, what, allowed_exit)
+        run_command_capped(command, &self.dir, args, what, allowed_exit, max_stdout)
     }
 
     /// [`GitRepo::run`] that treats a missing repository as an error, for
@@ -137,12 +185,44 @@ impl GitRepo {
         what: &str,
         allowed_exit: Option<i32>,
     ) -> Result<Vec<u8>, String> {
-        match self.run(args, what, allowed_exit)? {
-            GitRun::Output(out) => Ok(out),
+        match self.output_capped_allowing(args, what, allowed_exit, MAX_READ_BYTES)? {
+            Some(out) => Ok(out),
+            None => Err(too_large_message(what, &self.dir)),
+        }
+    }
+
+    /// The output of a read capped at `max_stdout` bytes. `None` when git
+    /// printed more than that.
+    pub(crate) fn output_capped(
+        &self,
+        args: &[&str],
+        what: &str,
+        max_stdout: usize,
+    ) -> Result<Option<Vec<u8>>, String> {
+        self.output_capped_allowing(args, what, None, max_stdout)
+    }
+
+    fn output_capped_allowing(
+        &self,
+        args: &[&str],
+        what: &str,
+        allowed_exit: Option<i32>,
+        max_stdout: usize,
+    ) -> Result<Option<Vec<u8>>, String> {
+        match self.run_capped(args, what, allowed_exit, max_stdout)? {
+            GitRun::Output(out) => Ok(Some(out)),
+            GitRun::TooLarge => Ok(None),
             GitRun::NotARepository => Err(format!(
                 "{} is no longer in a git repository",
                 self.dir.display()
             )),
         }
     }
+}
+
+/// Whether the work tree at `top` is where git found the repository for
+/// `dir`: `dir` itself or the nearest folder holding it for which
+/// `has_git` is true. Both paths are canonical.
+pub(crate) fn work_tree_holds(top: &Path, dir: &Path, has_git: impl Fn(&Path) -> bool) -> bool {
+    dir.ancestors().find(|p| has_git(p)) == Some(top)
 }

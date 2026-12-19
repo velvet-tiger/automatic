@@ -1,0 +1,39 @@
+/**
+ * Where the Git area can send the user outside itself. Each link is
+ * missing while its feature is off.
+ */
+
+/** A session the Git area can link a branch to. */
+export interface SessionLink {
+  id: string;
+  /** The folder the session runs in. */
+  folder: string;
+  /** The branch of the worktree Automatic made for the session, if any. */
+  worktreeBranch: string | null;
+  updatedAt: string;
+}
+
+export interface GitLinks {
+  /** The project's sessions. Missing while agents are off. */
+  sessions?: readonly SessionLink[];
+  /** Open one session. Missing while agents are off. */
+  openSession?: (sessionId: string) => void;
+  /** Open the project's Pull Requests area. Missing while the GitHub plugin is off. */
+  openPulls?: () => void;
+}
+
+function sameFolder(a: string, b: string): boolean {
+  const trim = (p: string) => p.replace(/[\\/]+$/, "");
+  return trim(a) === trim(b);
+}
+
+/**
+ * The session working on `branch` in `worktree`: one whose worktree branch
+ * is `branch`, else one that runs in `worktree`. The most recently updated
+ * wins. Null when there is none.
+ */
+export function sessionForBranch(sessions: readonly SessionLink[], branch: string, worktree: string | null): SessionLink | null {
+  const matches = sessions.filter((s) => s.worktreeBranch === branch || (worktree !== null && sameFolder(s.folder, worktree)));
+  if (matches.length === 0) return null;
+  return [...matches].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]!;
+}

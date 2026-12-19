@@ -961,6 +961,14 @@ mod tests {
         });
     }
 
+    /// The Git area is a bundled plugin, off until the user turns it on.
+    #[test]
+    fn the_git_plugin_is_bundled_and_off_by_default() {
+        let git = bundled_plugins().into_iter().find(|m| m.id == "git").expect("the git plugin is bundled");
+        assert!(!git.enabled_by_default);
+        assert!(git.tool.is_none() && git.skills.is_empty() && git.rules.is_empty() && git.mcp_servers.is_empty());
+    }
+
     /// A startup after a library upgrade force-writes every bundled rule
     /// (`install_default_rules_inner(true)`). A plugin rule with a bundled
     /// name would be overwritten and lose its `plugin_id`.

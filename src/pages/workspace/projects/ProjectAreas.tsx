@@ -12,6 +12,7 @@ import { useAgentSessions } from "../../utilities/agent-sessions/AgentSessionsPr
 import SessionListLayout from "../../utilities/agent-sessions/SessionListLayout";
 import AreaSwitcher from "./AreaSwitcher";
 import GitArea from "./git/GitArea";
+import type { GitLinks } from "./git/links";
 import { ProjectEditor } from "./editor/ProjectEditor";
 
 /** The editor props ProjectAreas passes through. It sets the switcher and the Sessions link itself. */
@@ -72,7 +73,7 @@ export default function ProjectAreas({
   editorProps,
 }: ProjectAreasProps) {
   const setting = useAgentSessionsEnabled();
-  const { projectFilter } = useAgentSessions();
+  const { projectFilter, open: openSession } = useAgentSessions();
   // The wizard has no Sessions area.
   const agentsEnabled = projectKey === null ? false : setting;
   const pluginServers = usePlugin("dev-servers");
@@ -128,6 +129,24 @@ export default function ProjectAreas({
       </div>
     ) : undefined;
 
+  const gitLinks = useMemo((): GitLinks => {
+    const links: GitLinks = {};
+    if (agentsEnabled === true && sessions !== null && projectKey !== null) {
+      links.sessions = sessionsForProject(sessions, projectKey, projectName).map((s) => ({
+        id: s.id,
+        folder: s.folder,
+        worktreeBranch: s.worktreeBranch ?? null,
+        updatedAt: s.updatedAt,
+      }));
+      links.openSession = (id) => {
+        void openSession(id);
+        onOpenArea("sessions");
+      };
+    }
+    if (pullsEnabled) links.openPulls = () => onOpenArea("pulls");
+    return links;
+  }, [agentsEnabled, sessions, projectKey, projectName, openSession, onOpenArea, pullsEnabled]);
+
   const gitArea =
     shown === "git" && projectKey !== null ? (
       <div className="flex h-full overflow-hidden">
@@ -136,7 +155,7 @@ export default function ProjectAreas({
         {directory === null ? (
           <p className="p-6 text-[13px] text-text-muted">This project has no folder, so it has no repository to show.</p>
         ) : (
-          <GitArea projectKey={projectKey} />
+          <GitArea projectKey={projectKey} links={gitLinks} />
         )}
       </div>
     ) : undefined;

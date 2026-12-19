@@ -599,3 +599,83 @@ fn reads_never_run_the_repository_fsmonitor() {
         "a program from the repository's config ran"
     );
 }
+
+#[test]
+fn the_work_tree_must_be_where_git_found_the_repository() {
+    use super::work_tree_holds;
+    let has = |p: &Path| p == Path::new("/home/me/app");
+    assert!(work_tree_holds(
+        Path::new("/home/me/app"),
+        Path::new("/home/me/app"),
+        has
+    ));
+    assert!(work_tree_holds(
+        Path::new("/home/me/app"),
+        Path::new("/home/me/app/sub"),
+        has
+    ));
+    assert!(
+        !work_tree_holds(Path::new("/home"), Path::new("/home/me/app"), has),
+        "a folder further up"
+    );
+    assert!(
+        !work_tree_holds(Path::new("/home/me/other"), Path::new("/home/me/app"), has),
+        "a sibling"
+    );
+}
+
+#[test]
+fn a_core_worktree_outside_the_project_is_refused() {
+    if !git_available() {
+        return;
+    }
+    let (tmp, root) = repo();
+    let outside = tmp.path().canonicalize().unwrap().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), "s\n").unwrap();
+    // A relative value is from the .git folder, so ../.. is the folder above the project.
+    for target in [outside.to_str().unwrap().to_string(), "../..".to_string()] {
+        git(&root, &["config", "core.worktree", &target]);
+        let err = GitRepo::open(&root)
+            .err()
+            .unwrap_or_else(|| panic!("core.worktree={target} was not refused"));
+        assert!(err.contains("outside the project folder"), "{err}");
+    }
+    git(&root, &["config", "--unset", "core.worktree"]);
+    assert!(GitRepo::open(&root).unwrap().is_some());
+}
+
+#[test]
+fn huge_output_is_cut_off_rather_than_read_whole() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = repo();
+    // A few lines, each very long: under the line limit, over the byte cap.
+    let long = "x".repeat(super::diff::MAX_PATCH_BYTES);
+    std::fs::write(root.join("a.txt"), format!("{long}\n{long}\n")).unwrap();
+    let repo_handle = open(&root);
+    assert_eq!(
+        repo_handle
+            .file_diff("a.txt", &DiffSource::Unstaged)
+            .unwrap()
+            .body,
+        DiffBody::TooLarge
+    );
+
+    let message = format!(
+        "Subject line\n\n{}",
+        "y".repeat(super::log::MAX_MESSAGE_BYTES)
+    );
+    std::fs::write(root.join("m.txt"), "m\n").unwrap();
+    git(&root, &["add", "m.txt"]);
+    std::fs::write(root.join("msg.txt"), &message).unwrap();
+    git(&root, &["commit", "-q", "-F", "msg.txt"]);
+    let hash = git(&root, &["rev-parse", "HEAD"]);
+    let detail = repo_handle.commit_detail(&hash).unwrap();
+    assert!(
+        detail.message.starts_with("Subject line\n\n(The rest"),
+        "{}",
+        &detail.message[..60]
+    );
+}

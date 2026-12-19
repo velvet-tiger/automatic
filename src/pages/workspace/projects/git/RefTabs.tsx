@@ -3,6 +3,7 @@ import { parseBranches, parseRemotes, parseStashes, parseTags, type Branches, ty
 import { isoAgo, shortHash, trackText } from "./logic";
 import { Box, EmptyLine, Pill, ReadView, SectionHead } from "./parts";
 import { useGitRead } from "./useGitRead";
+import { sessionForBranch, type GitLinks } from "./links";
 
 /** A row in a list box. */
 function Row({ children, title }: { children: ReactNode; title?: string }) {
@@ -18,10 +19,13 @@ function Sub({ children }: { children: ReactNode }) {
 }
 
 /** The Branches tab: local branches with their tracking state, then remote branches by remote. */
-export function BranchesTab({ projectKey, tick }: { projectKey: string; tick: number }) {
+export function BranchesTab({ projectKey, tick, links }: { projectKey: string; tick: number; links: GitLinks }) {
   const read = useGitRead("git_branches", { project: projectKey }, parseBranches, projectKey, tick);
-  return <ReadView read={read} what="the branches">{(branches) => <BranchLists branches={branches} />}</ReadView>;
+  return <ReadView read={read} what="the branches">{(branches) => <BranchLists branches={branches} links={links} />}</ReadView>;
 }
+
+const LINK_BUTTON =
+  "shrink-0 h-6 px-2 rounded-md border border-border-strong/50 text-[11px] text-text-base hover:bg-surface-hover";
 
 /** Remote branches grouped by remote, in the order the remotes first appear. */
 export function byRemote(branches: readonly RemoteBranch[]): [string, RemoteBranch[]][] {
@@ -30,7 +34,7 @@ export function byRemote(branches: readonly RemoteBranch[]): [string, RemoteBran
   return [...groups.entries()];
 }
 
-function BranchLists({ branches }: { branches: Branches }) {
+function BranchLists({ branches, links }: { branches: Branches; links: GitLinks }) {
   const now = Date.now();
   return (
     <div className="overflow-y-auto custom-scrollbar h-full pr-1">
@@ -51,6 +55,7 @@ function BranchLists({ branches }: { branches: Branches }) {
                 </span>
                 <Sub>{trackText(branch)}</Sub>
                 <Sub>{isoAgo(branch.date, now)}</Sub>
+                <OpenSessionButton branch={branch.name} worktree={branch.worktree} links={links} />
               </Row>
             ))}
           </ul>
@@ -76,8 +81,21 @@ function BranchLists({ branches }: { branches: Branches }) {
   );
 }
 
+/** "Open session" for a branch a session works on, while agents are on. */
+function OpenSessionButton({ branch, worktree, links }: { branch: string; worktree: string | null; links: GitLinks }) {
+  const { sessions, openSession } = links;
+  if (sessions === undefined || openSession === undefined) return null;
+  const session = sessionForBranch(sessions, branch, worktree);
+  if (session === null) return null;
+  return (
+    <button type="button" onClick={() => openSession(session.id)} className={LINK_BUTTON}>
+      Open session
+    </button>
+  );
+}
+
 /** The Remotes tab: each remote's addresses, and the GitHub repository it names. */
-export function RemotesTab({ projectKey, tick }: { projectKey: string; tick: number }) {
+export function RemotesTab({ projectKey, tick, links }: { projectKey: string; tick: number; links: GitLinks }) {
   const read = useGitRead("git_remotes", { project: projectKey }, parseRemotes, projectKey, tick);
   return (
     <ReadView read={read} what="the remotes">
@@ -102,6 +120,11 @@ export function RemotesTab({ projectKey, tick }: { projectKey: string; tick: num
                       <Pill tone="info" title={`${remote.github.owner}/${remote.github.name} on GitHub`}>
                         GitHub
                       </Pill>
+                    )}
+                    {remote.github !== null && links.openPulls !== undefined && (
+                      <button type="button" onClick={links.openPulls} className={LINK_BUTTON}>
+                        Pull requests
+                      </button>
                     )}
                   </Row>
                 ))}

@@ -6,30 +6,52 @@ use std::process::Command;
 use std::time::Duration;
 
 use crate::core::git_guard::unsafe_ownership_message;
-use crate::core::remote_sources::run_git_limited;
+use crate::core::remote_sources::{run_git_capped, CappedOutput};
 
 /// A local read. A repository that takes longer than this is reported as
 /// unavailable rather than holding a worker.
 pub(crate) const GIT_READ_LIMIT: Duration = Duration::from_secs(20);
+/// Bytes one read may print. A repository can make git print without end
+/// (a huge commit message, a file of one long line), so a read past this is
+/// stopped rather than filling memory.
+pub(crate) const MAX_READ_BYTES: usize = 32 * 1024 * 1024;
 
 /// Outcome of a git call that may find no repository.
 pub(crate) enum GitRun {
     Output(Vec<u8>),
     NotARepository,
+    /// git printed more than the read's byte cap and was stopped.
+    TooLarge,
 }
 
-/// Run `command`, already built for `dir`, with `args`. `allowed_exit` is an
-/// exit code, besides 0, that still counts as success.
+/// Run `command`, already built for `dir`, with `args`, capped at
+/// [`MAX_READ_BYTES`]. `allowed_exit` is an exit code, besides 0, that still
+/// counts as success.
 pub(crate) fn run_command(
-    mut command: Command,
+    command: Command,
     dir: &Path,
     args: &[&str],
     what: &str,
     allowed_exit: Option<i32>,
 ) -> Result<GitRun, String> {
+    run_command_capped(command, dir, args, what, allowed_exit, MAX_READ_BYTES)
+}
+
+/// [`run_command`] with `max_stdout`, the most bytes git may print.
+pub(crate) fn run_command_capped(
+    mut command: Command,
+    dir: &Path,
+    args: &[&str],
+    what: &str,
+    allowed_exit: Option<i32>,
+    max_stdout: usize,
+) -> Result<GitRun, String> {
     command.args(args);
     let label = dir.display().to_string();
-    let output = run_git_limited(&mut command, GIT_READ_LIMIT, what, &label)?;
+    let output = match run_git_capped(&mut command, GIT_READ_LIMIT, max_stdout, what, &label)? {
+        CappedOutput::Output(output) => output,
+        CappedOutput::TooLarge => return Ok(GitRun::TooLarge),
+    };
     if output.status.success() || (allowed_exit.is_some() && output.status.code() == allowed_exit) {
         return Ok(GitRun::Output(output.stdout));
     }
@@ -46,6 +68,15 @@ pub(crate) fn run_command(
         label,
         stderr.trim()
     ))
+}
+
+/// The error for a read that printed more than its cap.
+pub(crate) fn too_large_message(what: &str, dir: &Path) -> String {
+    format!(
+        "git {} in {} printed too much to show, so Automatic stopped it",
+        what,
+        dir.display()
+    )
 }
 
 /// Whether git's error text says there is no repository. Older git wrote

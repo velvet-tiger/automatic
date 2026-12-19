@@ -2,7 +2,8 @@
 //! stash at any time, so each entry is named by its commit hash, never by
 //! its position (`stash@{n}`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Mutex, OnceLock};
 
 use serde::Serialize;
 
@@ -94,6 +95,33 @@ pub(crate) fn split_subject(subject: &str) -> (Option<String>, String) {
     )
 }
 
+/// Stash file counts already read, by stash commit hash. A commit never
+/// changes, so a count never goes stale, and a refresh reads only new
+/// stashes. Cleared when it holds [`MAX_CACHED_COUNTS`].
+static COUNTS: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+const MAX_CACHED_COUNTS: usize = 1000;
+
+fn counts() -> std::sync::MutexGuard<'static, HashMap<String, usize>> {
+    COUNTS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// The cached count for `hash`. The lock is held only for the lookup,
+/// never while git runs.
+fn cached_count(hash: &str) -> Option<usize> {
+    counts().get(hash).copied()
+}
+
+fn remember_count(hash: &str, files: usize) {
+    let mut cache = counts();
+    if cache.len() >= MAX_CACHED_COUNTS {
+        cache.clear();
+    }
+    cache.insert(hash.to_string(), files);
+}
+
 impl GitRepo {
     /// Every stash, newest first, with its file count.
     pub fn stashes(&self) -> Result<Vec<StashEntry>, String> {
@@ -122,7 +150,14 @@ impl GitRepo {
         parse_stashes(&out)
             .into_iter()
             .map(|stash| {
-                let files = self.stash_file_count(&stash)?;
+                let files = match cached_count(&stash.hash) {
+                    Some(files) => files,
+                    None => {
+                        let files = self.stash_file_count(&stash)?;
+                        remember_count(&stash.hash, files);
+                        files
+                    }
+                };
                 let (branch, message) = split_subject(&stash.subject);
                 Ok(StashEntry {
                     hash: stash.hash,
@@ -193,6 +228,14 @@ mod tests {
         assert_eq!(stashes[0].parents.len(), 2);
         assert_eq!(stashes[1].subject, "WIP on (no branch): 1234567 x");
         assert!(parse_stashes(b"").is_empty());
+    }
+
+    #[test]
+    fn counts_are_remembered_by_hash() {
+        let hash = "9".repeat(40);
+        assert_eq!(cached_count(&hash), None);
+        remember_count(&hash, 3);
+        assert_eq!(cached_count(&hash), Some(3));
     }
 
     #[test]

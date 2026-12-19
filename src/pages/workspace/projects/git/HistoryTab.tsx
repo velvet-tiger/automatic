@@ -201,6 +201,7 @@ export default function HistoryTab({ projectKey, status, tick }: { projectKey: s
               branches={branches}
               selected={selected}
               onSelect={setSelected}
+              onJump={selectCommit}
               onNearEnd={loadMore}
               scrollToRef={scrollTo}
             />
@@ -236,12 +237,14 @@ interface CommitRowsProps {
   branches: Branches | null;
   selected: string | null;
   onSelect: (hash: string) => void;
+  /** Choose a commit and scroll the list to it. */
+  onJump: (hash: string) => void;
   onNearEnd: () => void;
   scrollToRef: MutableRefObject<((index: number) => void) | null>;
 }
 
 /** The commit rows, drawn only where they are on screen. */
-function CommitRows({ commits, layout, laneWidth, head, branches, selected, onSelect, onNearEnd, scrollToRef }: CommitRowsProps) {
+function CommitRows({ commits, layout, laneWidth, head, branches, selected, onSelect, onJump, onNearEnd, scrollToRef }: CommitRowsProps) {
   const box = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewport, setViewport] = useState(0);
@@ -286,29 +289,42 @@ function CommitRows({ commits, layout, laneWidth, head, branches, selected, onSe
           const index = start + offset;
           const isSelected = commit.hash === selected;
           return (
-            <li key={commit.hash} className="absolute inset-x-0" style={{ top: index * HISTORY_ROW_HEIGHT, height: HISTORY_ROW_HEIGHT }}>
+            <li
+              key={commit.hash}
+              onClick={() => onSelect(commit.hash)}
+              className={`absolute inset-x-0 flex items-center gap-2 pr-3 text-[12px] cursor-default ${layout === null ? "pl-3" : ""} ${
+                isSelected ? "bg-bg-sidebar" : "hover:bg-surface-hover"
+              }`}
+              style={{ top: index * HISTORY_ROW_HEIGHT, height: HISTORY_ROW_HEIGHT }}
+            >
               <button
                 type="button"
-                onClick={() => onSelect(commit.hash)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelect(commit.hash);
+                }}
                 aria-current={isSelected ? "true" : undefined}
-                className={`w-full h-full flex items-center gap-2 pr-3 text-left text-[12px] ${layout === null ? "pl-3" : ""} ${
-                  isSelected ? "bg-bg-sidebar" : "hover:bg-surface-hover"
-                }`}
+                className="min-w-0 h-full flex items-center gap-2 text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-brand/50"
               >
                 {layout !== null && layout[index] !== undefined && (
                   <TreeCell row={layout[index]!} width={treeWidth} head={commit.hash === head} />
                 )}
-                <span className="min-w-0 flex-1 flex items-center gap-1.5">
-                  <span className="truncate text-text-base">{commit.subject}</span>
-                  {commit.refs.map((ref) => (
-                    <RefChip key={ref.fullRef} ref_={ref} session={ref.kind === "branch" && isSessionBranch(ref.name, branches)} />
-                  ))}
-                </span>
-                <span className="shrink-0 text-[11px] text-text-muted whitespace-nowrap">
-                  {commit.author} · {isoAgo(commit.timestamp, now)}
-                </span>
-                <span className="shrink-0 font-mono text-[11px] text-text-muted">{shortHash(commit.hash)}</span>
+                <span className="truncate text-text-base">{commit.subject}</span>
               </button>
+              <span className="min-w-0 flex-1 flex items-center gap-1.5 overflow-hidden">
+                {commit.refs.map((ref) => (
+                  <RefChip
+                    key={ref.fullRef}
+                    ref_={ref}
+                    session={ref.kind === "branch" && isSessionBranch(ref.name, branches)}
+                    onJump={() => onJump(commit.hash)}
+                  />
+                ))}
+              </span>
+              <span className="shrink-0 text-[11px] text-text-muted whitespace-nowrap">
+                {commit.author} · {isoAgo(commit.timestamp, now)}
+              </span>
+              <span className="shrink-0 font-mono text-[11px] text-text-muted">{shortHash(commit.hash)}</span>
             </li>
           );
         })}
@@ -325,15 +341,21 @@ const REF_CLASS: Record<RefLabel["kind"], string> = {
   other: "border border-border-strong/60 text-text-muted",
 };
 
-function RefChip({ ref_, session }: { ref_: RefLabel; session: boolean }) {
+/** A ref label. Clicking it chooses its commit and scrolls the list to it. */
+function RefChip({ ref_, session, onJump }: { ref_: RefLabel; session: boolean; onJump: () => void }) {
   return (
     <>
-      <span
-        title={ref_.fullRef}
-        className={`shrink-0 max-w-[200px] truncate px-1.5 py-px rounded font-mono text-[10.5px] ${ref_.head ? REF_CLASS.head : REF_CLASS[ref_.kind]}`}
+      <button
+        type="button"
+        title={`${ref_.fullRef}. Show this commit.`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onJump();
+        }}
+        className={`shrink-0 max-w-[200px] truncate px-1.5 py-px rounded font-mono text-[10.5px] hover:underline ${ref_.head ? REF_CLASS.head : REF_CLASS[ref_.kind]}`}
       >
         {refText(ref_.kind, ref_.name, ref_.head)}
-      </span>
+      </button>
       {session && <Pill tone="info">session</Pill>}
     </>
   );

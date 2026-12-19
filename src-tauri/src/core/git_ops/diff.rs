@@ -18,6 +18,8 @@ use super::GitRepo;
 
 /// Added plus removed lines above which a file's diff is not shown.
 pub const MAX_DIFF_LINES: u64 = 5000;
+/// Bytes of a patch read. A larger one is reported as too large.
+pub const MAX_PATCH_BYTES: usize = 2 * 1024 * 1024;
 /// Bytes of an untracked file read to show it as added.
 pub const MAX_UNTRACKED_BYTES: u64 = 512 * 1024;
 /// Files a commit's detail lists. A commit that changed more is cut short.
@@ -489,7 +491,13 @@ impl GitRepo {
         }
         let patch = build(["-p", "-U3"]);
         let patch: Vec<&str> = patch.iter().map(String::as_str).collect();
-        Ok(parse_patch(&self.output(&patch, command)?))
+        // Few lines can still be many bytes, such as one very long line.
+        Ok(
+            match self.output_capped(&patch, command, MAX_PATCH_BYTES)? {
+                Some(out) => parse_patch(&out),
+                None => DiffBody::TooLarge,
+            },
+        )
     }
 }
 

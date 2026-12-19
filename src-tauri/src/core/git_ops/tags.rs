@@ -10,6 +10,10 @@ use super::GitRepo;
 const TAG_FORMAT: &str =
     "--format=%(refname)%00%(objecttype)%00%(objectname)%00%(*objectname)%00%(creatordate:iso-strict)%00%(contents:subject)";
 
+/// Tags listed, newest first. Older ones are left out.
+pub const MAX_TAGS: usize = 2000;
+const MAX_TAGS_ARG: &str = "--count=2000";
+
 /// One tag.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,6 +64,7 @@ impl GitRepo {
             &[
                 "for-each-ref",
                 "--sort=-creatordate",
+                MAX_TAGS_ARG,
                 TAG_FORMAT,
                 "refs/tags",
             ],
@@ -71,6 +76,11 @@ impl GitRepo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tag_count_argument_matches_the_cap() {
+        assert_eq!(MAX_TAGS_ARG, format!("--count={MAX_TAGS}"));
+    }
 
     #[test]
     fn parses_annotated_and_lightweight_tags() {

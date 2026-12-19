@@ -223,12 +223,10 @@ pub(crate) fn filter_commits(
         .collect()
 }
 
-/// Whether find text could name a file or folder: one word holding a `/`
-/// or a `.`, which [`check_repo_path`] accepts.
+/// Whether find text could name a file or folder: one word that
+/// [`check_repo_path`] accepts, such as `src/lib.rs`, `src/` or `Makefile`.
 fn looks_like_path(find: &str) -> bool {
-    !find.contains(' ')
-        && (find.contains('/') || find.contains('.'))
-        && check_repo_path(find.trim_end_matches('/')).is_ok()
+    !find.contains(' ') && check_repo_path(find.trim_end_matches('/')).is_ok()
 }
 
 /// Parse `git log -1 -z` output written with [`DETAIL_FORMAT`].
@@ -266,6 +264,12 @@ pub(crate) fn parse_detail(output: &[u8]) -> Option<CommitDetail> {
 /// The `--format` for [`parse_detail`]. The message is last, so it may hold
 /// anything but NUL.
 const DETAIL_FORMAT: &str = "--format=%H%x00%P%x00%aN%x00%aE%x00%aI%x00%cN%x00%cI%x00%B";
+/// [`DETAIL_FORMAT`] with the subject in place of the whole message.
+const SUBJECT_DETAIL_FORMAT: &str = "--format=%H%x00%P%x00%aN%x00%aE%x00%aI%x00%cN%x00%cI%x00%s";
+/// Bytes of a commit's detail read. A longer message shows its subject only.
+pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+/// Added after the subject of a message too long to show.
+const MESSAGE_TOO_LARGE: &str = "(The rest of this message is too long to show here.)";
 
 // ── Reading ───────────────────────────────────────────────────────────────────
 
@@ -402,25 +406,40 @@ impl GitRepo {
             .collect())
     }
 
-    /// The full detail of commit `hash`, with the files it changed.
+    /// The full detail of commit `hash`, with the files it changed. A
+    /// message over [`MAX_MESSAGE_BYTES`] shows its subject only, with a
+    /// note, so a hostile commit cannot fill memory.
     pub fn commit_detail(&self, hash: &str) -> Result<CommitDetail, String> {
         let hash = check_hash(hash)?;
-        let out = self.output(
-            &[
+        let read = |format: &str, cap: usize| {
+            self.output_capped(
+                &[
+                    "log",
+                    "-1",
+                    "-z",
+                    "--no-color",
+                    "--no-show-signature",
+                    format,
+                    "--end-of-options",
+                    &hash,
+                    "--",
+                ],
                 "log",
-                "-1",
-                "-z",
-                "--no-color",
-                "--no-show-signature",
-                DETAIL_FORMAT,
-                "--end-of-options",
-                &hash,
-                "--",
-            ],
-            "log",
-        )?;
-        let mut detail =
-            parse_detail(&out).ok_or_else(|| format!("No commit {} in this repository", hash))?;
+                cap,
+            )
+        };
+        let mut detail = match read(DETAIL_FORMAT, MAX_MESSAGE_BYTES)? {
+            Some(out) => parse_detail(&out),
+            None => {
+                let out = read(SUBJECT_DETAIL_FORMAT, MAX_MESSAGE_BYTES)?
+                    .ok_or_else(|| format!("Commit {} is too large to show", hash))?;
+                parse_detail(&out).map(|mut d| {
+                    d.message = format!("{}\n\n{}", d.message, MESSAGE_TOO_LARGE);
+                    d
+                })
+            }
+        }
+        .ok_or_else(|| format!("No commit {} in this repository", hash))?;
         let commit = super::diff::CommitParents {
             hash: detail.hash.clone(),
             parents: detail.parents.clone(),
@@ -540,8 +559,9 @@ mod tests {
         assert!(looks_like_path("src/lib.rs"));
         assert!(looks_like_path("src/"));
         assert!(looks_like_path("README.md"));
+        assert!(looks_like_path("Makefile"));
+        assert!(looks_like_path("LICENSE"));
         assert!(!looks_like_path("fix parser"));
-        assert!(!looks_like_path("parser"));
         assert!(!looks_like_path("../x"));
     }
 
