@@ -44,7 +44,7 @@ Not in the library:
 ## How the app will consume the library (Phase 3, not yet implemented)
 
 - On a schedule and on user demand from Settings, the app polls the library repo's GitHub Releases for a newer version than `bundled_library::version()`.
-- When a newer release is available, the app downloads `library-vX.Y.Z.zip` and `library-vX.Y.Z.zip.minisig`, verifies the signature with `rsign2` against a public key baked into the binary, and rehashes every file against the archive's own `manifest.json`.
+- When a newer release is available, the app downloads `library-vX.Y.Z.zip` and `library-vX.Y.Z.zip.minisig`, verifies the signature with `minisign-verify` against a public key baked into the binary, and rehashes every file against the archive's own `manifest.json`.
 - If verification succeeds, the loaders are re-run with `force: true` pointing at the newly-extracted archive as content source. `~/.automatic/library/…` is refreshed in place.
 - If any check fails, the on-disk library is untouched and the app keeps its bundled version until the next scheduled attempt.
 
