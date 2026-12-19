@@ -176,6 +176,8 @@ export interface GitTrustState {
   trusted: boolean;
   /** Trusted once, but its git settings or hooks changed since. */
   changed: boolean;
+  /** Trusted once, but Automatic now checks more git settings than it did then. */
+  checkChanged: boolean;
   folder: FolderTrust;
   git: GitTrustScan;
 }
@@ -474,6 +476,7 @@ export function parseGitTrust(value: unknown): GitTrustState | null {
     return {
       trusted: flag(v.trusted, "trusted"),
       changed: flag(v.changed, "changed"),
+      checkChanged: flag(v.checkChanged, "check changed"),
       folder: {
         folder: text(folder.folder, "folder"),
         trusted: flag(folder.trusted, "folder trusted"),

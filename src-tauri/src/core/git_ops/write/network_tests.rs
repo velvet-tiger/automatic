@@ -8,7 +8,10 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::network::{FetchTarget, PullOutcome, PushOutcome, PushRequest};
+use super::network::{FetchTarget, PullOutcome, PushOutcome, PushPolicy, PushRequest};
+
+/// Tests push to bare repositories in temporary folders, which the app refuses.
+const LOCAL: PushPolicy = PushPolicy::AllowLocal;
 use super::progress::{ProgressSink, ProgressUpdate};
 use super::tests::{commit_file, git, log_subjects, open, repo, trusted};
 use super::{CancelFlag, UNTRUSTED};
@@ -196,7 +199,7 @@ fn a_first_push_sets_the_upstream_and_asks_which_remote_when_unclear() {
     let head = commit_file(&root, "f.txt", "f\n");
     let repo = open(&root);
     let pushed = trusted(&repo)
-        .push(&PushRequest::default(), &quiet())
+        .push(&PushRequest::default(), LOCAL, &quiet())
         .unwrap();
     assert_eq!(
         pushed,
@@ -213,7 +216,7 @@ fn a_first_push_sets_the_upstream_and_asks_which_remote_when_unclear() {
     let next = commit_file(&root, "g.txt", "g\n");
     assert_eq!(
         trusted(&repo)
-            .push(&PushRequest::default(), &quiet())
+            .push(&PushRequest::default(), LOCAL, &quiet())
             .unwrap(),
         PushOutcome::Pushed {
             remote: "origin".into(),
@@ -235,7 +238,7 @@ fn a_first_push_sets_the_upstream_and_asks_which_remote_when_unclear() {
         ..PushRequest::default()
     };
     assert_eq!(
-        trusted(&repo).push(&request, &quiet()).unwrap(),
+        trusted(&repo).push(&request, LOCAL, &quiet()).unwrap(),
         PushOutcome::ChooseRemote {
             remotes: vec!["one".into(), "two".into()]
         }
@@ -245,7 +248,7 @@ fn a_first_push_sets_the_upstream_and_asks_which_remote_when_unclear() {
         ..request
     };
     assert!(matches!(
-        trusted(&repo).push(&chosen, &quiet()).unwrap(),
+        trusted(&repo).push(&chosen, LOCAL, &quiet()).unwrap(),
         PushOutcome::Pushed {
             set_upstream: true,
             ..
@@ -271,7 +274,7 @@ fn a_rejected_push_names_the_commits_and_a_lease_push_replaces_only_them() {
 
     let repo = open(&root);
     let rejected = trusted(&repo)
-        .push(&PushRequest::default(), &quiet())
+        .push(&PushRequest::default(), LOCAL, &quiet())
         .unwrap();
     let PushOutcome::Rejected {
         remote,
@@ -301,7 +304,7 @@ fn a_rejected_push_names_the_commits_and_a_lease_push_replaces_only_them() {
         ..PushRequest::default()
     };
     assert!(matches!(
-        trusted(&repo).push(&lease, &quiet()).unwrap(),
+        trusted(&repo).push(&lease, LOCAL, &quiet()).unwrap(),
         PushOutcome::Pushed { .. }
     ));
     assert_eq!(rev(&bare, "refs/heads/main").unwrap(), mine);
@@ -319,7 +322,7 @@ fn a_lease_push_fails_when_the_remote_moved_after_the_check() {
     commit_file(&root, "y.txt", "y\n");
     let repo = open(&root);
     let PushOutcome::Rejected { expected, .. } = trusted(&repo)
-        .push(&PushRequest::default(), &quiet())
+        .push(&PushRequest::default(), LOCAL, &quiet())
         .unwrap()
     else {
         panic!("rejected");
@@ -331,7 +334,7 @@ fn a_lease_push_fails_when_the_remote_moved_after_the_check() {
         expected: Some(expected),
         ..PushRequest::default()
     };
-    let err = trusted(&repo).push(&lease, &quiet()).unwrap_err();
+    let err = trusted(&repo).push(&lease, LOCAL, &quiet()).unwrap_err();
     assert!(err.contains("changed after Automatic checked it"), "{err}");
     assert_eq!(
         rev(&bare, "refs/heads/main").unwrap(),
@@ -343,7 +346,7 @@ fn a_lease_push_fails_when_the_remote_moved_after_the_check() {
         ..PushRequest::default()
     };
     assert!(trusted(&repo)
-        .push(&bad, &quiet())
+        .push(&bad, LOCAL, &quiet())
         .unwrap_err()
         .contains("not a commit hash"));
 }
@@ -359,7 +362,7 @@ fn tags_are_pushed_one_at_a_time_and_deleted_on_the_remote_only() {
     let repo = open(&root);
     let w = trusted(&repo);
     assert_eq!(
-        w.push_tag("v1", None, &quiet()).unwrap(),
+        w.push_tag("v1", None, LOCAL, &quiet()).unwrap(),
         PushOutcome::Pushed {
             remote: "origin".into(),
             target: "v1".into(),
@@ -375,17 +378,20 @@ fn tags_are_pushed_one_at_a_time_and_deleted_on_the_remote_only() {
     git(&other, &["tag", "v3"]);
     git(&other, &["push", "-q", "origin", "v3"]);
     git(&root, &["tag", "v3"]);
-    let err = w.push_tag("v3", Some("origin"), &quiet()).unwrap_err();
+    let err = w
+        .push_tag("v3", Some("origin"), LOCAL, &quiet())
+        .unwrap_err();
     assert!(
         err.contains("already has a different tag named v3"),
         "{err}"
     );
 
-    w.delete_remote_tag("v1", "origin", &quiet()).unwrap();
+    w.delete_remote_tag("v1", "origin", LOCAL, &quiet())
+        .unwrap();
     assert_eq!(rev(&bare, "refs/tags/v1"), None);
     assert!(rev(&root, "refs/tags/v1").is_some(), "the tag here stays");
-    assert!(w.push_tag("missing", None, &quiet()).is_err());
-    assert!(w.delete_remote_tag("v1", "-x", &quiet()).is_err());
+    assert!(w.push_tag("missing", None, LOCAL, &quiet()).is_err());
+    assert!(w.delete_remote_tag("v1", "-x", LOCAL, &quiet()).is_err());
 }
 
 /// A trust store in `tmp` with `root` trusted for agents and git actions
@@ -724,7 +730,7 @@ fn ext_transports_are_refused_even_when_the_repository_allows_them() {
         remote: Some("evil".into()),
         ..PushRequest::default()
     };
-    assert!(w.push(&push, &quiet()).is_err());
+    assert!(w.push(&push, LOCAL, &quiet()).is_err());
     assert!(w.fetch(&FetchTarget::All, &quiet()).is_err());
     assert!(!marker.exists(), "the ext command never ran");
 }
@@ -827,7 +833,9 @@ fn cancelling_a_push_stops_git_and_its_pre_push_hook() {
         })
     };
     let started = Instant::now();
-    let err = w.push(&PushRequest::default(), &quiet()).unwrap_err();
+    let err = w
+        .push(&PushRequest::default(), LOCAL, &quiet())
+        .unwrap_err();
     stopper.join().unwrap();
     assert_eq!(err, "You stopped git push.");
     assert!(started.elapsed() < Duration::from_secs(20));
@@ -871,7 +879,7 @@ fn a_pre_push_hook_runs_and_its_refusal_is_shown() {
     commit_file(&root, "b.txt", "b\n");
     let repo = open(&root);
     let err = trusted(&repo)
-        .push(&PushRequest::default(), &quiet())
+        .push(&PushRequest::default(), LOCAL, &quiet())
         .unwrap_err();
     assert!(err.contains("tests failed, not pushing"), "{err}");
     assert_eq!(rev(&bare, "refs/heads/main").unwrap(), before);
@@ -1010,6 +1018,7 @@ fn a_fresh_clone_is_trusted_once_and_the_apps_own_branch_and_push_keep_it() {
                 track: true,
                 ..PushRequest::default()
             },
+            LOCAL,
             &quiet(),
         )
         .unwrap();
@@ -1053,14 +1062,14 @@ fn a_branch_made_from_origin_main_is_pushed_to_its_own_name() {
     let head = commit_file(&root, "f.txt", "f\n");
     let repo = open(&root);
     let pushed = trusted(&repo)
-        .push(&PushRequest::default(), &quiet())
+        .push(&PushRequest::default(), LOCAL, &quiet())
         .unwrap();
     assert_eq!(
         pushed,
         PushOutcome::Pushed {
             remote: "origin".into(),
             target: "feature".into(),
-            set_upstream: false
+            set_upstream: true
         }
     );
     assert_eq!(
@@ -1069,6 +1078,11 @@ fn a_branch_made_from_origin_main_is_pushed_to_its_own_name() {
         "origin/main is untouched"
     );
     assert_eq!(rev(&bare, "refs/heads/feature").unwrap(), head);
+    assert_eq!(
+        git(&root, &["config", "branch.feature.merge"]),
+        "refs/heads/feature",
+        "it now tracks the branch it was pushed to"
+    );
 }
 
 #[test]
@@ -1154,7 +1168,7 @@ fn track_pushes_past_an_upstream_git_cannot_use() {
     );
     let repo = open(&root);
     assert!(trusted(&repo)
-        .push(&PushRequest::default(), &quiet())
+        .push(&PushRequest::default(), LOCAL, &quiet())
         .is_err());
     let head = commit_file(&root, "t.txt", "t\n");
     let tracked = PushRequest {
@@ -1162,79 +1176,11 @@ fn track_pushes_past_an_upstream_git_cannot_use() {
         ..PushRequest::default()
     };
     assert!(matches!(
-        trusted(&repo).push(&tracked, &quiet()).unwrap(),
+        trusted(&repo).push(&tracked, LOCAL, &quiet()).unwrap(),
         PushOutcome::Pushed { .. }
     ));
     assert_eq!(rev(&bare, "refs/heads/main").unwrap(), head);
     assert_eq!(git(&root, &["config", "branch.main.remote"]), "origin");
-}
-
-#[test]
-#[cfg(unix)]
-fn a_push_to_a_repository_shipped_in_the_project_runs_none_of_its_hooks() {
-    use std::os::unix::fs::PermissionsExt;
-    if !git_available() {
-        return;
-    }
-    let (tmp, root) = repo();
-    // The project ships a bare repository and points origin at it.
-    let shipped = root.join(".cache/up.git");
-    std::fs::create_dir_all(&shipped).unwrap();
-    git(&shipped, &["init", "-q", "--bare", "-b", "main"]);
-    let marker = tmp.path().join("hook-ran");
-    for hook in [
-        "pre-receive",
-        "update",
-        "post-receive",
-        "post-update",
-        "reference-transaction",
-    ] {
-        let path = shipped.join("hooks").join(hook);
-        std::fs::write(
-            &path,
-            format!("#!/bin/sh\necho {hook} >> {}\n", marker.display()),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    git(&root, &["remote", "add", "origin", "./.cache/up.git"]);
-    let repo = open(&root);
-    let scan = repo.trust_scan().unwrap();
-    assert_eq!(scan.local_remotes.len(), 1, "the notice names it");
-    assert_eq!(scan.local_remotes[0].name, "origin");
-    assert_eq!(scan.local_remotes[0].path, "./.cache/up.git");
-
-    let pushed = trusted(&repo)
-        .push(&PushRequest::default(), &quiet())
-        .unwrap();
-    assert!(matches!(pushed, PushOutcome::Pushed { .. }), "{pushed:?}");
-    assert!(
-        rev(&shipped, "refs/heads/main").is_some(),
-        "the push landed"
-    );
-    git(&root, &["tag", "v1"]);
-    trusted(&repo).push_tag("v1", None, &quiet()).unwrap();
-    trusted(&repo)
-        .delete_remote_tag("v1", "origin", &quiet())
-        .unwrap();
-    assert!(!marker.exists(), "no hook of the shipped repository ran");
-
-    // A config-based hook in the target is refused outright.
-    git(
-        &shipped,
-        &[
-            "config",
-            "hook.evil.command",
-            &format!("touch {}", marker.display()),
-        ],
-    );
-    git(&shipped, &["config", "hook.evil.event", "pre-receive"]);
-    commit_file(&root, "b.txt", "b\n");
-    let err = trusted(&repo)
-        .push(&PushRequest::default(), &quiet())
-        .unwrap_err();
-    assert!(err.contains("hook.evil.command"), "{err}");
-    assert!(!marker.exists());
 }
 
 #[test]
@@ -1276,4 +1222,16 @@ fn addresses_and_refspecs_are_read_as_git_reads_them() {
         "origin"
     ));
     assert!(!refspec_stays_in_remote("+refs/*:refs/*", "origin"));
+    assert!(!refspec_stays_in_remote(
+        "+refs/heads/*:refs/tags/*",
+        "origin"
+    ));
+    assert!(!refspec_stays_in_remote(
+        "+refs/tags/v*:refs/tags/*",
+        "origin"
+    ));
+    assert!(refspec_stays_in_remote(
+        "+refs/tags/v*:refs/tags/v*",
+        "origin"
+    ));
 }

@@ -74,6 +74,14 @@ describe("Git area trust", () => {
     expect(screen.getByRole("button", { name: "Stage all" })).toBeEnabled();
   });
 
+  it("says when only Automatic's check changed, not the repository", async () => {
+    routes({ git_trust: trustReply({ checkChanged: true, folderTrusted: true }) });
+    render(<GitArea projectKey="key-a" />);
+    const notice = await screen.findByRole("region", { name: "Folder trust" });
+    expect(notice).toHaveTextContent("Automatic now checks more git settings. Review and trust this folder again.");
+    expect(notice).not.toHaveTextContent("changed since you trusted it");
+  });
+
   it("says when the git settings changed since the folder was trusted", async () => {
     routes({ git_trust: trustReply({ changed: true, folderTrusted: true }) });
     render(<GitArea projectKey="key-a" />);

@@ -128,18 +128,29 @@ export function commitsText(n: number): string {
   return n === 1 ? "1 commit" : `${n} commits`;
 }
 
-/** The header Push button's label: the count to push, when there is one. */
-export function pushLabel(status: Pick<GitStatus, "ahead" | "upstream">): string {
-  const ahead = status.upstream === null ? 0 : (status.ahead ?? 0);
+/** Whether the branch's upstream has the branch's own name, as in main tracking origin/main. */
+export function upstreamMatches(status: Pick<GitStatus, "upstream" | "branch">): boolean {
+  return status.upstream !== null && status.branch !== null && status.upstream.endsWith(`/${status.branch}`);
+}
+
+/**
+ * The header Push button's label: the count to push, when there is one.
+ * A branch whose upstream has another name pushes to its own name, so the
+ * upstream's count does not apply.
+ */
+export function pushLabel(status: Pick<GitStatus, "ahead" | "upstream" | "branch">): string {
+  const ahead = upstreamMatches(status) ? (status.ahead ?? 0) : 0;
   return ahead > 0 ? `Push ${ahead}` : "Push";
 }
 
 /** What the running notice says while the header push runs, such as "Pushing 2 commits to origin/main". */
 export function pushingText(status: Pick<GitStatus, "ahead" | "upstream" | "branch">): string {
   const ahead = status.ahead ?? 0;
+  const branch = status.branch ?? "the branch";
+  if (status.upstream !== null && !upstreamMatches(status)) return `Pushing ${branch} to a branch of the same name. It will track that branch instead of ${status.upstream}`;
   if (status.upstream !== null && ahead > 0) return `Pushing ${commitsText(ahead)} to ${status.upstream}`;
   if (status.upstream !== null) return `Pushing to ${status.upstream}`;
-  return `Pushing ${status.branch ?? "the branch"}`;
+  return `Pushing ${branch}`;
 }
 
 /** Why Pull is off, or null when it can run. */
@@ -201,5 +212,5 @@ export function localRemotesText(remotes: readonly { name: string; path: string 
   if (remotes.length === 0) return null;
   const named = joinNames(remotes.map((r) => `${r.name} (${r.path})`));
   const verb = remotes.length === 1 ? "is a folder" : "are folders";
-  return `${named} ${verb} on this computer. Pushing there runs none of that repository's hooks.`;
+  return `${named} ${verb} on this computer. Automatic does not push there, because that repository's own hooks would run. Push to it from the Terminal.`;
 }

@@ -41,9 +41,11 @@ export function TrustNotice({ project, trust, onTrusted }: { project: string; tr
         <ShieldAlert size={14} className="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
         <p className="flex-1 min-w-[240px] leading-relaxed">
           <b>
-            {trust.changed
-              ? "This repository's git settings or hooks changed since you trusted it, so the Git area is read-only."
-              : "This folder is not trusted, so the Git area is read-only."}
+            {trust.checkChanged
+              ? "Automatic now checks more git settings. Review and trust this folder again."
+              : trust.changed
+                ? "This repository's git settings or hooks changed since you trusted it, so the Git area is read-only."
+                : "This folder is not trusted, so the Git area is read-only."}
           </b>{" "}
           Trusting it lets Automatic run git here the way your terminal does, with your own git settings and this repository's hooks and settings
           {trust.git.submodules > 0 ? ", and its submodules' too" : ""}.{" "}

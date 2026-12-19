@@ -27,7 +27,7 @@ use crate::core::git_ops::tags::TagInfo;
 use crate::core::git_ops::fingerprint::GitTrustScan;
 use crate::core::git_ops::write::branches::{DeleteOutcome, StartPoint, SwitchChanges};
 use crate::core::git_ops::write::changes::{AmendInfo, CommitResult};
-use crate::core::git_ops::write::network::{FetchTarget, PullOutcome, PushOutcome, PushRequest};
+use crate::core::git_ops::write::network::{FetchTarget, PullOutcome, PushOutcome, PushPolicy, PushRequest};
 use crate::core::git_ops::write::progress::{ProgressSink, ProgressUpdate};
 use crate::core::git_ops::write::remotes::RemoteChange;
 use crate::core::git_ops::write::{CancelFlag, WriteRepo};
@@ -143,6 +143,10 @@ pub struct GitTrustState {
     /// The folder was trusted for git actions, but its git settings or
     /// hooks changed since.
     pub changed: bool,
+    /// The folder was trusted for git actions, but Automatic's check now
+    /// covers more settings than when it was, so it needs trust again.
+    /// When set, `changed` is false: the repository may not have changed.
+    pub check_changed: bool,
     /// The folder's agent trust. Trusting for git actions trusts the folder
     /// for agent sessions too when it is not already.
     pub folder: FolderTrust,
@@ -159,10 +163,12 @@ pub async fn git_trust(project: String) -> Result<Option<GitTrustState>, String>
         let git = repo.trust_scan()?;
         let folder = store.folder_trust(repo.dir())?;
         let trusted = store.is_git_trusted(repo.dir(), &git.fingerprint)?;
-        let changed = !trusted && store.git_recorded(repo.dir())?;
+        let check_changed = !trusted && store.git_record_outdated(repo.dir())?;
+        let changed = !trusted && !check_changed && store.git_recorded(repo.dir())?;
         Ok(GitTrustState {
             trusted,
             changed,
+            check_changed,
             folder,
             git,
         })
@@ -433,6 +439,26 @@ fn progress_for(app: tauri::AppHandle, project: &str) -> Arc<dyn ProgressSink> {
     })
 }
 
+/// The app never pushes to a remote that is a folder on this computer:
+/// that repository's receive-side hooks would run as the user. The user
+/// pushes there from the Terminal.
+const APP_PUSH_POLICY: PushPolicy = PushPolicy::RefuseLocal;
+
+/// [`git_push`]'s action, with the app's push policy.
+fn push_branch(w: &WriteRepo<'_>, request: &PushRequest, progress: &Arc<dyn ProgressSink>) -> Result<PushOutcome, String> {
+    w.push(request, APP_PUSH_POLICY, progress)
+}
+
+/// [`git_push_tag`]'s action, with the app's push policy.
+fn push_one_tag(w: &WriteRepo<'_>, name: &str, remote: Option<&str>, progress: &Arc<dyn ProgressSink>) -> Result<PushOutcome, String> {
+    w.push_tag(name, remote, APP_PUSH_POLICY, progress)
+}
+
+/// [`git_delete_remote_tag`]'s action, with the app's push policy.
+fn delete_tag_on_remote(w: &WriteRepo<'_>, name: &str, remote: &str, progress: &Arc<dyn ProgressSink>) -> Result<PushOutcome, String> {
+    w.delete_remote_tag(name, remote, APP_PUSH_POLICY, progress)
+}
+
 /// Fetch every remote, or `remote` alone, and prune remote branches that
 /// are gone there.
 #[tauri::command]
@@ -469,7 +495,7 @@ pub async fn git_push(
         expected,
     };
     let progress = progress_for(app, &project);
-    write_repo(project, move |w| w.push(&request, &progress)).await
+    write_repo(project, move |w| push_branch(w, &request, &progress)).await
 }
 
 /// Push tag `name` alone to `remote`, or to the default remote.
@@ -481,7 +507,7 @@ pub async fn git_push_tag(
     remote: Option<String>,
 ) -> Result<PushOutcome, String> {
     let progress = progress_for(app, &project);
-    write_repo(project, move |w| w.push_tag(&name, remote.as_deref(), &progress)).await
+    write_repo(project, move |w| push_one_tag(w, &name, remote.as_deref(), &progress)).await
 }
 
 /// Delete tag `name` on `remote`. The tag here stays.
@@ -493,7 +519,7 @@ pub async fn git_delete_remote_tag(
     remote: String,
 ) -> Result<PushOutcome, String> {
     let progress = progress_for(app, &project);
-    write_repo(project, move |w| w.delete_remote_tag(&name, &remote, &progress)).await
+    write_repo(project, move |w| delete_tag_on_remote(w, &name, &remote, &progress)).await
 }
 
 /// Keep `folder`'s git trust after a remote change the user made here,
@@ -548,6 +574,84 @@ pub async fn git_remove_remote(project: String, name: String) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::git_ops::write::progress::NoProgress;
+    use std::path::Path;
+    use std::process::Command;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// The app's push, tag push and remote tag delete refuse every address
+    /// git treats as a folder on this computer, including one that only
+    /// becomes local through `insteadOf` or `pushInsteadOf`.
+    #[test]
+    fn the_apps_push_actions_refuse_every_local_remote_form() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let root = base.join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        for (key, value) in [("user.name", "T"), ("user.email", "t@example.com"), ("commit.gpgSign", "false"), ("core.hooksPath", ".git/hooks")] {
+            git(&root, &["config", key, value]);
+        }
+        git(&root, &["commit", "-q", "--allow-empty", "--no-verify", "-m", "one"]);
+        git(&root, &["tag", "v1"]);
+        let bare = base.join("up.git");
+        git(&base, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+        let abs = bare.to_str().unwrap().to_string();
+        let escaped = abs.replace("up.git", "%75p.git");
+        let forms = [
+            abs.clone(),
+            "../up.git".to_string(),
+            format!("file://{abs}"),
+            format!("FILE://{escaped}"),
+            format!("file:{abs}"),
+            "~/no-such-repo.git".to_string(),
+        ];
+        let progress: Arc<dyn ProgressSink> = Arc::new(NoProgress);
+        let check = |label: &str| {
+            let repo = GitRepo::open(&root).unwrap().unwrap();
+            let w = repo.for_writes(|_| Ok(true), CancelFlag::default()).unwrap();
+            let request = PushRequest {
+                remote: Some("origin".into()),
+                track: true,
+                ..PushRequest::default()
+            };
+            for err in [
+                push_branch(&w, &request, &progress).unwrap_err(),
+                push_one_tag(&w, "v1", Some("origin"), &progress).unwrap_err(),
+                delete_tag_on_remote(&w, "v1", "origin", &progress).unwrap_err(),
+            ] {
+                assert!(err.contains("Use the Terminal button"), "{label}: {err}");
+            }
+        };
+        git(&root, &["remote", "add", "origin", "https://example.invalid/r.git"]);
+        for form in &forms {
+            git(&root, &["remote", "set-url", "origin", form]);
+            check(form);
+        }
+        // An address that git rewrites to a local folder.
+        git(&root, &["remote", "set-url", "origin", "https://example.invalid/r.git"]);
+        git(&root, &["config", &format!("url.{abs}.insteadOf"), "https://example.invalid/"]);
+        check("insteadOf");
+        git(&root, &["config", "--remove-section", &format!("url.{abs}")]);
+        git(&root, &["config", &format!("url.{abs}.pushInsteadOf"), "https://example.invalid/"]);
+        check("pushInsteadOf");
+        // Nothing reached the bare repository.
+        let out = Command::new("git").args(["for-each-ref"]).current_dir(&bare).output().unwrap();
+        assert!(out.stdout.is_empty(), "{}", String::from_utf8_lossy(&out.stdout));
+    }
 
     #[test]
     fn a_second_write_in_the_same_project_is_refused_while_one_runs() {

@@ -100,13 +100,6 @@ pub(crate) struct GitInstall {
     pub(crate) version: GitVersion,
 }
 
-impl GitInstall {
-    /// The git program's path.
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
 /// The repository settings that change how Automatic reads it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RepoConfig {

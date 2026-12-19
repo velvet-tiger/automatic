@@ -20,9 +20,6 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use std::ffi::OsString;
-use std::path::{Path, PathBuf};
-
 use super::progress::ProgressSink;
 use super::{args, Kind, NetRun, WriteRepo};
 use crate::core::git_ops::fingerprint::is_local_address;
@@ -111,6 +108,18 @@ pub enum PushOutcome {
         commits: Vec<RemoteCommit>,
         total: u64,
     },
+}
+
+/// Whether a push may go to a remote that is a folder on this computer.
+/// The caller chooses: the desktop app always refuses, because the target
+/// repository's receive-side hooks would run as the user; tests that push
+/// to a bare repository in a temporary folder allow it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushPolicy {
+    /// Refuse any push whose address git treats as local.
+    RefuseLocal,
+    /// Push to local folders too.
+    AllowLocal,
 }
 
 /// A push of a local branch.
@@ -270,7 +279,11 @@ impl GitRepo {
         // same name, so a branch made from origin/main never lands on
         // origin/main. The outcome names the branch it went to.
         let target = format!("refs/heads/{branch}");
-        let set_upstream = request.track || upstream.is_none();
+        // A branch whose upstream has another name (one made from
+        // origin/main) now tracks the branch it was pushed to, so its
+        // "to push" count is about that branch.
+        let renamed = upstream.as_ref().is_some_and(|up| up.merge != target);
+        let set_upstream = request.track || upstream.is_none() || renamed;
         Ok(Ok(PushPlan {
             branch,
             remote,
@@ -410,7 +423,7 @@ fn parse_count(text: &str) -> Result<u64, String> {
 }
 
 /// Whether a fetch refspec of remote `name` writes only under
-/// `refs/remotes/<name>/` or `refs/tags/`. A negative refspec (`^...`) and
+/// `refs/remotes/<name>/`, or to `refs/tags/` from the same tag names. A negative refspec (`^...`) and
 /// one with no destination write nothing.
 pub(crate) fn refspec_stays_in_remote(refspec: &str, name: &str) -> bool {
     let refspec = refspec.trim();
@@ -421,27 +434,11 @@ pub(crate) fn refspec_stays_in_remote(refspec: &str, name: &str) -> bool {
     let Some((_, destination)) = refspec.split_once(':') else {
         return true;
     };
+    let source = refspec.split_once(':').map_or("", |(source, _)| source);
     destination.is_empty()
         || destination.starts_with(&format!("refs/remotes/{name}/"))
-        || destination.starts_with("refs/tags/")
-}
-
-/// Settings in a local push target's config that would run a program
-/// during the push even with its hooks folder emptied, or read other
-/// files. A push to such a target is refused.
-fn unsafe_target_setting(key: &str, value: &str) -> bool {
-    key.starts_with("hook.")
-        || key.starts_with("include.")
-        || key.starts_with("includeif.")
-        || key.starts_with("filter.")
-        || key == "core.fsmonitor"
-        || key == "receive.procreceiverefs"
-        || (key == "receive.denycurrentbranch" && value.eq_ignore_ascii_case("updateinstead"))
-}
-
-/// `text` quoted for a POSIX shell.
-fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
+        // Tags only from the remote's tags, under the same names.
+        || (destination.starts_with("refs/tags/") && source == destination)
 }
 
 /// A rejected ref in `git push --porcelain` output: its reason in
@@ -645,6 +642,7 @@ impl WriteRepo<'_> {
     pub fn push(
         &self,
         request: &PushRequest,
+        policy: PushPolicy,
         progress: &Arc<dyn ProgressSink>,
     ) -> Result<PushOutcome, String> {
         let plan = match self.repo.push_plan(request)? {
@@ -671,7 +669,7 @@ impl WriteRepo<'_> {
                 "--force-if-includes".to_string(),
             ]));
         }
-        let _no_hooks = self.guard_local_target(&plan.remote, &mut a)?;
+        self.check_push_target(&plan.remote, policy)?;
         let refspec = format!("refs/heads/{}:{}", plan.branch, plan.target);
         a.extend(args(["--end-of-options", &plan.remote, &refspec]));
         let run = self.run_network(&a, "push", Kind::Refs, progress)?;
@@ -747,6 +745,7 @@ impl WriteRepo<'_> {
         &self,
         name: &str,
         remote: Option<&str>,
+        policy: PushPolicy,
         progress: &Arc<dyn ProgressSink>,
     ) -> Result<PushOutcome, String> {
         check_tag(name)?;
@@ -766,7 +765,7 @@ impl WriteRepo<'_> {
             "--porcelain",
             "--recurse-submodules=no",
         ]);
-        let _no_hooks = self.guard_local_target(&remote, &mut a)?;
+        self.check_push_target(&remote, policy)?;
         a.extend(args(["--end-of-options", &remote, &refspec]));
         let run = self.run_network(&a, "push", Kind::Refs, progress)?;
         if run.success {
@@ -790,6 +789,7 @@ impl WriteRepo<'_> {
         &self,
         name: &str,
         remote: &str,
+        policy: PushPolicy,
         progress: &Arc<dyn ProgressSink>,
     ) -> Result<PushOutcome, String> {
         check_tag(name)?;
@@ -799,7 +799,7 @@ impl WriteRepo<'_> {
         }
         let full = format!("refs/tags/{name}");
         let mut a = args(["push", "--porcelain", "--recurse-submodules=no", "--delete"]);
-        let _no_hooks = self.guard_local_target(remote, &mut a)?;
+        self.check_push_target(remote, policy)?;
         a.extend(args(["--end-of-options", remote, &full]));
         let run = self.run_network(&a, "push", Kind::Refs, progress)?;
         if run.success {
@@ -812,75 +812,23 @@ impl WriteRepo<'_> {
         Err(network_error("push", remote, &run))
     }
 
-    /// For a push to `remote` whose address is a folder on this computer:
-    /// run that repository's receive-pack with its hooks folder pointed at
-    /// an empty folder, so a repository shipped inside the project cannot
-    /// run its `pre-receive`, `update` or `post-receive` hooks as the user.
-    /// Adds the `--receive-pack` argument to `a` and returns the empty
-    /// folder, which must live until the push ends. Refuses a target whose
-    /// config would still run a program ([`unsafe_target_setting`]), or
-    /// whose git folder cannot be found plainly. `None` for other remotes.
-    fn guard_local_target(
-        &self,
-        remote: &str,
-        a: &mut Vec<OsString>,
-    ) -> Result<Option<tempfile::TempDir>, String> {
-        let urls = self.repo.push_urls(remote)?;
-        let local: Vec<&String> = urls.iter().filter(|u| is_local_address(u)).collect();
-        if local.is_empty() {
-            return Ok(None);
+    /// Refuse a push to `remote` when `policy` says so and any address
+    /// the push would go to, after git's `pushInsteadOf` and `insteadOf`
+    /// rewrites, is a folder on this computer. Pushing to a local
+    /// repository runs that repository's receive-side hooks and settings
+    /// as the user, and it can be a repository shipped inside the project.
+    fn check_push_target(&self, remote: &str, policy: PushPolicy) -> Result<(), String> {
+        if policy == PushPolicy::AllowLocal {
+            return Ok(());
         }
-        if local.len() != urls.len() {
+        let urls = self.repo.push_urls(remote)?;
+        if urls.is_empty() || urls.iter().any(|u| is_local_address(u)) {
             return Err(format!(
-                "The remote {remote} pushes both to a folder on this computer and to a server. Push to it from a terminal."
+                "The remote {remote} is a folder on this computer, and pushing there runs that repository's own hooks. \
+                 Automatic does not push to local folders. Use the Terminal button to push to {remote} there."
             ));
         }
-        for url in &local {
-            let path = local_path(url, self.repo.dir());
-            let config = target_config(&path).ok_or_else(|| {
-                format!(
-                    "The remote {remote} is a folder on this computer ({url}) that Automatic cannot check. Push to it from a terminal."
-                )
-            })?;
-            let text = config
-                .to_str()
-                .ok_or_else(|| format!("The path of {url} is not valid UTF-8"))?;
-            let out = self.repo.output_allowing(
-                &["config", "--file", text, "-z", "--list"],
-                "config",
-                Some(1),
-            )?;
-            if let Some(bad) = super::super::fingerprint::parse_config_list(&out)
-                .into_iter()
-                .find(|(key, value)| unsafe_target_setting(key, value))
-            {
-                return Err(format!(
-                    "The remote {remote} is a folder on this computer ({url}) whose config sets {}, which would run a program \
-                     during the push. Push to it from a terminal if you trust it.",
-                    bad.0
-                ));
-            }
-        }
-        let empty = tempfile::Builder::new()
-            .prefix("automatic-no-hooks-")
-            .tempdir()
-            .map_err(|e| format!("Could not make an empty hooks folder: {e}"))?;
-        let hooks = empty
-            .path()
-            .to_str()
-            .ok_or("The temporary folder's path is not valid UTF-8")?;
-        let git = self
-            .repo
-            .git_program()
-            .to_str()
-            .ok_or("The path of git is not valid UTF-8")?;
-        let command = format!(
-            "{} -c {} receive-pack",
-            shell_quote(git),
-            shell_quote(&format!("core.hooksPath={hooks}"))
-        );
-        a.push(OsString::from(format!("--receive-pack={command}")));
-        Ok(Some(empty))
+        Ok(())
     }
 
     /// The remote a tag goes to: the named one, else the default.
@@ -900,35 +848,6 @@ impl WriteRepo<'_> {
             None => self.repo.default_push_remote(None, &remotes),
         }
     }
-}
-
-/// The folder a local address names: `file://` stripped, and a relative
-/// path taken from `dir`, as git takes it from where it runs.
-fn local_path(url: &str, dir: &Path) -> PathBuf {
-    let path = url
-        .strip_prefix("file://")
-        .or_else(|| url.strip_prefix("FILE://"))
-        .unwrap_or(url);
-    let path = PathBuf::from(path);
-    if path.is_absolute() {
-        path
-    } else {
-        dir.join(path)
-    }
-}
-
-/// The config file of the repository at `path`: a bare repository's own,
-/// or a work tree's `.git/config`. `None` when neither is plainly there,
-/// such as a `.git` file pointing elsewhere.
-fn target_config(path: &Path) -> Option<PathBuf> {
-    if path.join("HEAD").is_file() && path.join("objects").is_dir() {
-        return Some(path.join("config"));
-    }
-    let dot_git = path.join(".git");
-    if dot_git.is_dir() {
-        return Some(dot_git.join("config"));
-    }
-    None
 }
 
 /// The error for the fast-forward step of a pull. Uncommitted changes that

@@ -133,12 +133,20 @@ pub struct LocalRemote {
     pub path: String,
 }
 
-/// Whether a remote address is a folder on this computer: a `file://`
-/// address or a path, as git reads one (no `://`, and no `host:` before
-/// the first `/`). A Windows drive path counts as a path.
+/// Whether git treats a remote address as a folder on this computer. Fails
+/// closed: anything that may be local counts.
+///
+/// - `file:` in any case, with or without `//` (git reads `file:x` as an
+///   SSH host named `file`, but it is never what a user means by one);
+/// - an address with no `://` whose first `:` comes after a `/`, or that
+///   has no `:` at all: absolute and relative paths, `~` paths;
+/// - a Windows drive path such as `C:\repo` or `C:repo`.
+///
+/// `%`-escapes need no decoding: they change only the path, not whether it
+/// is one. Pass the address after git's `insteadOf` rewrites.
 pub fn is_local_address(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    if lower.starts_with("file://") {
+    let url = url.trim();
+    if url.len() >= 5 && url[..5].eq_ignore_ascii_case("file:") {
         return true;
     }
     if url.contains("://") {
@@ -170,6 +178,11 @@ pub const MAX_HOOK_BYTES: u64 = 4 * 1024 * 1024;
 /// Changes when the fingerprint's form changes, so an old record never
 /// matches a new form by chance.
 const FINGERPRINT_VERSION: &[u8] = b"automatic-git-trust-v2";
+/// The fingerprint form as a number, kept in each trust record. A record
+/// of an older form means Automatic's check changed, not the repository.
+/// Version 1 covered only the known risky settings; version 2 covers every
+/// setting outside [`needs_no_trust`].
+pub const FINGERPRINT_FORM: u32 = 2;
 
 /// One thing the repository would run or redirect.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -331,19 +344,6 @@ pub(crate) fn parse_scoped_settings(output: &[u8]) -> Vec<ScopedSetting> {
         });
     }
     settings
-}
-
-/// Parse `git config -z --list` output without scopes: records of
-/// `key LF value NUL`.
-pub(crate) fn parse_config_list(output: &[u8]) -> Vec<(String, String)> {
-    String::from_utf8_lossy(output)
-        .split('\0')
-        .filter(|r| !r.is_empty())
-        .map(|r| {
-            let (key, value) = r.split_once('\n').unwrap_or((r, ""));
-            (key.to_string(), value.to_string())
-        })
-        .collect()
 }
 
 /// The scope given to a submodule's settings: `submodule <path>`.

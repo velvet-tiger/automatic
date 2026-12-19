@@ -102,11 +102,12 @@ export const textDiff = {
 
 /** A `git_trust` reply. Untrusted by default, with one risky setting and one hook. */
 export function trustReply(
-  over: { trusted?: boolean; changed?: boolean; folderTrusted?: boolean; untrustable?: string | null; submoduleItem?: boolean; localRemote?: boolean } = {},
+  over: { trusted?: boolean; changed?: boolean; checkChanged?: boolean; folderTrusted?: boolean; untrustable?: string | null; submoduleItem?: boolean; localRemote?: boolean } = {},
 ): Record<string, unknown> {
   return {
     trusted: over.trusted ?? false,
     changed: over.changed ?? false,
+    checkChanged: over.checkChanged ?? false,
     folder: { folder: "/repo", trusted: over.folderTrusted ?? false, settings: [], fingerprint: "folder-fp" },
     git: {
       items: [

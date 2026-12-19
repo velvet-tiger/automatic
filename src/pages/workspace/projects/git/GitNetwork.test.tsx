@@ -173,7 +173,7 @@ describe("Git area network actions", () => {
     routes({ git_trust: trustReply({ localRemote: true }) });
     render(<GitArea projectKey="key-a" />);
     const notice = await screen.findByRole("region", { name: "Folder trust" });
-    expect(notice).toHaveTextContent("origin (./.cache/up.git) is a folder on this computer. Pushing there runs none of that repository's hooks.");
+    expect(notice).toHaveTextContent("origin (./.cache/up.git) is a folder on this computer. Automatic does not push there, because that repository's own hooks would run. Push to it from the Terminal.");
     expect(notice).toHaveTextContent("This repository sets core.sshCommand and has a pre-commit hook. 1 other setting is in the list too.");
     for (const name of ["Fetch", "Pull", "Push 2"]) {
       expect(screen.getByRole("button", { name })).toBeDisabled();

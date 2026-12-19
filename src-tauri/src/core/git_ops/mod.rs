@@ -144,11 +144,6 @@ impl GitRepo {
         ))
     }
 
-    /// The git program every command runs.
-    pub(crate) fn git_program(&self) -> &Path {
-        self.install.path()
-    }
-
     /// The folder the repository was opened from.
     pub fn dir(&self) -> &Path {
         &self.dir

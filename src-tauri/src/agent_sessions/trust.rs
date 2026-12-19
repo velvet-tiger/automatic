@@ -608,6 +608,12 @@ pub struct TrustedFolders {
     pub git: BTreeMap<String, GitTrustRecord>,
 }
 
+use crate::core::git_ops::fingerprint::FINGERPRINT_FORM;
+
+fn first_form() -> u32 {
+    1
+}
+
 /// What the user saw when they trusted a folder for git actions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -616,6 +622,10 @@ pub struct GitTrustRecord {
     pub fingerprint: String,
     /// When, RFC 3339.
     pub trusted_at: String,
+    /// The fingerprint's form ([`FINGERPRINT_FORM`]). Records saved before
+    /// it was kept are form 1.
+    #[serde(default = "first_form")]
+    pub form: u32,
 }
 
 impl TrustedFolders {
@@ -643,7 +653,11 @@ impl TrustedFolders {
     /// exactly `fingerprint`.
     pub fn git_trusted(&self, folder: &Path, fingerprint: &str) -> bool {
         let key = folder.to_string_lossy().into_owned();
-        self.folders.contains_key(&key) && self.git.get(&key).is_some_and(|r| r.fingerprint == fingerprint)
+        self.folders.contains_key(&key)
+            && self
+                .git
+                .get(&key)
+                .is_some_and(|r| r.form == FINGERPRINT_FORM && r.fingerprint == fingerprint)
     }
 
     /// Whether `folder` was trusted for git actions with any fingerprint.
@@ -816,6 +830,7 @@ impl TrustStore {
             GitTrustRecord {
                 fingerprint: git_fingerprint.to_string(),
                 trusted_at: now,
+                form: FINGERPRINT_FORM,
             },
         );
         self.save(&next)
@@ -844,6 +859,7 @@ impl TrustStore {
             GitTrustRecord {
                 fingerprint: after.to_string(),
                 trusted_at: chrono::Utc::now().to_rfc3339(),
+                form: FINGERPRINT_FORM,
             },
         );
         self.save(&next)?;
@@ -854,6 +870,14 @@ impl TrustStore {
     /// `git_fingerprint`.
     pub fn is_git_trusted(&self, folder: &Path, git_fingerprint: &str) -> Result<bool, String> {
         Ok(self.load()?.git_trusted(&canonical(folder)?, git_fingerprint))
+    }
+
+    /// Whether `folder`'s git trust was recorded with an older fingerprint
+    /// form, so it needs trust again because Automatic now checks more,
+    /// not because the repository changed.
+    pub fn git_record_outdated(&self, folder: &Path) -> Result<bool, String> {
+        let key = canonical(folder)?.to_string_lossy().into_owned();
+        Ok(self.load()?.git.get(&key).is_some_and(|r| r.form < FINGERPRINT_FORM))
     }
 
     /// Whether `folder` was trusted for git actions with some fingerprint,
@@ -929,6 +953,32 @@ mod tests {
         store.forget(&folder).unwrap();
         assert!(!store.is_trusted(&folder).unwrap());
         assert!(!store.git_recorded(&folder).unwrap());
+    }
+
+    #[test]
+    fn a_record_of_an_older_fingerprint_form_says_the_check_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("project");
+        fs::create_dir_all(folder.join(".git")).unwrap();
+        let key = fs::canonicalize(&folder).unwrap().to_string_lossy().into_owned();
+        // Saved before the form was kept: form 1.
+        fs::write(
+            tmp.path().join("trusted-folders.json"),
+            serde_json::to_string(&json!({
+                "folders": { &key: "2026-01-01T00:00:00Z" },
+                "git": { &key: { "fingerprint": "fp", "trustedAt": "2026-01-01T00:00:00Z" } }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let store = TrustStore::at(tmp.path().join("trusted-folders.json"));
+        assert!(!store.is_git_trusted(&folder, "fp").unwrap(), "an old form is never trusted");
+        assert!(store.git_record_outdated(&folder).unwrap());
+        assert!(!store.replace_git_fingerprint(&folder, "fp", "fp2").unwrap());
+        store.trust_git(&folder, None, "fp").unwrap();
+        assert!(store.is_git_trusted(&folder, "fp").unwrap());
+        assert!(!store.git_record_outdated(&folder).unwrap());
+        assert_eq!(store.load().unwrap().git[&key].form, FINGERPRINT_FORM);
     }
 
     #[test]

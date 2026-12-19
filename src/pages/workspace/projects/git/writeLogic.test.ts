@@ -77,9 +77,14 @@ describe("action rules", () => {
 
 describe("network rules", () => {
   it("labels Push with the count to push and names the push while it runs", () => {
-    expect(pushLabel({ ahead: 2, upstream: "origin/main" })).toBe("Push 2");
-    expect(pushLabel({ ahead: 0, upstream: "origin/main" })).toBe("Push");
-    expect(pushLabel({ ahead: null, upstream: null })).toBe("Push");
+    expect(pushLabel({ ahead: 2, upstream: "origin/main", branch: "main" })).toBe("Push 2");
+    expect(pushLabel({ ahead: 0, upstream: "origin/main", branch: "main" })).toBe("Push");
+    expect(pushLabel({ ahead: null, upstream: null, branch: "main" })).toBe("Push");
+    // A branch made from origin/main pushes to its own name: no count, and the notice says where.
+    expect(pushLabel({ ahead: 2, upstream: "origin/main", branch: "feature" })).toBe("Push");
+    expect(pushingText({ ahead: 2, upstream: "origin/main", branch: "feature" })).toBe(
+      "Pushing feature to a branch of the same name. It will track that branch instead of origin/main",
+    );
     expect(pushingText({ ahead: 1, upstream: "origin/main", branch: "main" })).toBe("Pushing 1 commit to origin/main");
     expect(pushingText({ ahead: null, upstream: null, branch: "feature" })).toBe("Pushing feature");
   });
@@ -112,7 +117,7 @@ describe("localRemotesText", () => {
   it("names remotes that are folders on this computer", () => {
     expect(localRemotesText([])).toBeNull();
     expect(localRemotesText([{ name: "origin", path: "./.cache/up.git" }])).toBe(
-      "origin (./.cache/up.git) is a folder on this computer. Pushing there runs none of that repository's hooks.",
+      "origin (./.cache/up.git) is a folder on this computer. Automatic does not push there, because that repository's own hooks would run. Push to it from the Terminal.",
     );
   });
 });
