@@ -5,6 +5,7 @@ import {
   findSubagent,
   formatElapsed,
   formatSubagentUsage,
+  formatTokenCount,
   groupSubagents,
   requestAskerLabel,
   runningSubagents,
@@ -12,6 +13,7 @@ import {
   subagentCountLabel,
   subagentElapsedMs,
   subagentGroupElapsedMs,
+  subagentTotalTokens,
   type SessionEvent,
   type SessionView,
   type SubagentEntry,
@@ -377,6 +379,33 @@ describe("subagent time", () => {
     expect(usage(9_949, 2)).toBe("9.9k tok · 2 tools");
     expect(usage(9_950, 2)).toBe("10k tok · 2 tools");
     expect(usage(34_312, 2)).toBe("34k tok · 2 tools");
+    expect(usage(999_499, 2)).toBe("999k tok · 2 tools");
+    expect(usage(999_500, 2)).toBe("1.0M tok · 2 tools");
+    expect(usage(1_234_567, 2)).toBe("1.2M tok · 2 tools");
+  });
+
+  it("totals tokens across subagents, or null when none has reported", () => {
+    const sub = (id: string, totalTokens: number | null): SubagentEntry => ({
+      kind: "subagent",
+      entries: [],
+      subagentId: id,
+      toolCallId: null,
+      title: id,
+      agentType: null,
+      activity: null,
+      report: "",
+      usage: totalTokens === null ? null : { totalTokens, toolUses: 1 },
+      model: null,
+      status: "completed",
+      startedAtMs: 0,
+      runStartedAtMs: 0,
+      finishedRunsMs: 0,
+      endedAtMs: null,
+    });
+    expect(subagentTotalTokens([])).toBeNull();
+    expect(subagentTotalTokens([sub("a", null)])).toBeNull();
+    expect(subagentTotalTokens([sub("a", 1_000), sub("b", null), sub("c", 2_500)])).toBe(3_500);
+    expect(formatTokenCount(3_500)).toBe("3.5k tok");
   });
 
   it("runs a group to now while any subagent works, else to the last end", () => {
