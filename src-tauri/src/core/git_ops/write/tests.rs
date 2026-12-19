@@ -1236,6 +1236,88 @@ fn a_gitlink_that_is_not_checked_out_still_turns_on_the_submodule_guards() {
         .any(|(k, v)| k == "core.fsmonitor" && v.is_empty()));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_submodule_config_that_includes_a_file_cannot_be_trusted_and_its_filter_never_runs() {
+    if !git_available() {
+        return;
+    }
+    let (tmp, root) = with_submodule(|src| {
+        std::fs::write(src.join(".gitattributes"), "* filter=sneaky\n").unwrap();
+        git(src, &["add", ".gitattributes"]);
+        git(src, &["commit", "-q", "--no-verify", "-m", "attrs"]);
+    });
+    let marker = tmp.path().join("filter-ran");
+    let included = tmp.path().join("sneaky.cfg");
+    std::fs::write(
+        &included,
+        format!(
+            "[filter \"sneaky\"]\n\tclean = sh -c 'touch {}; cat'\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    let config = root.join(".git/modules/lib/config");
+    git(
+        &root,
+        &[
+            "config",
+            "--file",
+            config.to_str().unwrap(),
+            "includeIf.gitdir:**/modules/lib.path",
+            included.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(root.join("lib/l.txt"), "changed\n").unwrap();
+    let repo = open(&root);
+    let reason = repo.trust_scan().unwrap().untrustable.expect("refused");
+    assert!(reason.contains("includes other config files"), "{}", reason);
+    let err = repo
+        .for_writes(|_| Ok(true), CancelFlag::default())
+        .err()
+        .expect("no git actions");
+    assert!(err.contains("includes other config files"), "{}", err);
+    assert!(!marker.exists(), "the submodule's filter never ran");
+}
+
+#[cfg(unix)]
+#[test]
+fn git_files_git_would_read_differently_cannot_be_trusted() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = with_submodule(|_| {});
+    let dot_git = root.join("lib/.git");
+    let repo = open(&root);
+    // The layout git made is trusted.
+    assert_eq!(
+        std::fs::read_to_string(&dot_git).unwrap(),
+        "gitdir: ../.git/modules/lib\n"
+    );
+    assert_eq!(repo.trust_scan().unwrap().untrustable, None);
+    for bad in [
+        "gitdir:  ../.git/modules/lib\n",
+        "junk\ngitdir: ../.git/modules/lib\n",
+        "gitdir: ../.git/modules/lib\njunk\n",
+    ] {
+        std::fs::write(&dot_git, bad).unwrap();
+        let reason = repo.trust_scan().unwrap().untrustable;
+        assert!(reason.is_some(), "{:?} was trusted", bad);
+        assert!(
+            repo.for_writes(|_| Ok(true), CancelFlag::default())
+                .is_err(),
+            "{:?}",
+            bad
+        );
+    }
+    std::fs::write(&dot_git, "gitdir: ../.git/modules/lib\r\n").unwrap();
+    assert_eq!(
+        repo.trust_scan().unwrap().untrustable,
+        None,
+        "a CRLF ending is fine, as for git"
+    );
+}
+
 /// The source of every `git_ops` file, without comment lines.
 fn sources() -> Vec<(&'static str, String)> {
     let files: [(&str, &str); 16] = [

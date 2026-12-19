@@ -136,23 +136,6 @@ fn from_repository(setting: &ScopedSetting) -> bool {
         || setting.scope.starts_with(SUBMODULE_SCOPE)
 }
 
-/// Parse `git config --file <f> --includes -z --get-regexp` output: records
-/// of `key LF value NUL`, given `scope`.
-pub(crate) fn parse_file_settings(output: &[u8], scope: &str) -> Vec<ScopedSetting> {
-    String::from_utf8_lossy(output)
-        .split('\0')
-        .filter(|entry| !entry.is_empty())
-        .map(|entry| {
-            let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
-            ScopedSetting {
-                scope: scope.to_string(),
-                key: key.to_string(),
-                value: value.to_string(),
-            }
-        })
-        .collect()
-}
-
 /// A hook file: its name, path and a hash of its content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HookFile {
@@ -545,6 +528,24 @@ impl GitRepo {
                         continue;
                     }
                 };
+                // Ask git too. Any disagreement, or a refusal, fails closed.
+                match self.git_dir_of(&checkout) {
+                    Ok(by_git) if by_git == resolved => {}
+                    Ok(by_git) => {
+                        find.fail(format!(
+                            "The submodule {label}: git uses the git folder {}, not {}",
+                            by_git.display(),
+                            resolved.display()
+                        ));
+                        continue;
+                    }
+                    Err(e) => {
+                        find.fail(format!(
+                            "The submodule {label}: git could not read its git folder: {e}"
+                        ));
+                        continue;
+                    }
+                }
                 if depth + 1 >= MAX_SUBMODULE_DEPTH {
                     find.fail(format!(
                         "The submodule {label} is nested deeper than Automatic checks"
@@ -595,48 +596,80 @@ impl GitRepo {
             .collect()
     }
 
-    /// One submodule's risky settings, read from its config file with the
-    /// files it includes, and its hooks.
+    /// The git folder git itself uses for the checkout `checkout`,
+    /// canonical, from `git rev-parse --absolute-git-dir` run there through
+    /// the isolated read builder.
+    fn git_dir_of(&self, checkout: &Path) -> Result<PathBuf, String> {
+        let dir = checkout
+            .to_str()
+            .ok_or("its folder has a name Automatic cannot read")?;
+        let out = self.output(&["-C", dir, "rev-parse", "--absolute-git-dir"], "rev-parse")?;
+        let text = String::from_utf8_lossy(&out);
+        let path = text.trim_end_matches(['\n', '\r']);
+        if path.is_empty() || path.contains('\n') {
+            return Err("git printed no single git folder".into());
+        }
+        std::fs::canonicalize(path).map_err(|e| format!("{path} cannot be found: {e}"))
+    }
+
+    /// One submodule's risky settings, read in the submodule's own context
+    /// (its config and its worktree config, as git inside the submodule
+    /// reads them), and its hooks. A submodule config that includes another
+    /// file (`include.path` or `includeIf.<condition>.path`) cannot be
+    /// trusted: whether an `includeIf` applies depends on where and how git
+    /// runs, so the scan cannot promise to see what git will.
     fn scan_submodule(&self, sub: &SubmoduleDir) -> Result<SubmoduleScan, String> {
-        let config = sub.git_dir.join("config");
         let scope = format!("{SUBMODULE_SCOPE}{}", sub.label);
-        let Some(config_arg) = config.to_str() else {
-            return Ok((Vec::new(), Vec::new(), Some(format!("The submodule folder {} has a name Automatic cannot read, so git actions cannot run here.", sub.git_dir.display()))));
+        let refuse = |why: String| -> Result<SubmoduleScan, String> {
+            Ok((Vec::new(), Vec::new(), Some(format!("{why}, so git actions cannot run here. Use a terminal for git in this repository."))))
         };
-        let settings = if config.is_file() {
+        let Some(git_dir) = sub.git_dir.to_str() else {
+            return refuse(format!(
+                "The submodule folder {} has a name Automatic cannot read",
+                sub.git_dir.display()
+            ));
+        };
+        let git_dir_arg = format!("--git-dir={git_dir}");
+        // Includes are refused below, so reading without them is complete.
+        let read = |pattern: &str| -> Result<Vec<ScopedSetting>, String> {
             let out = self.output_allowing(
                 &[
+                    &git_dir_arg,
                     "config",
-                    "--file",
-                    config_arg,
-                    "--includes",
+                    "--show-scope",
+                    "--no-includes",
                     "-z",
                     "--get-regexp",
-                    RISKY_KEYS,
+                    pattern,
                 ],
                 "config",
                 Some(1),
             )?;
-            parse_file_settings(&out, &scope)
-        } else {
-            Vec::new()
+            Ok(parse_scoped_settings(&out)
+                .into_iter()
+                .filter(|s| s.scope == "local" || s.scope == "worktree")
+                .map(|s| ScopedSetting {
+                    scope: scope.clone(),
+                    ..s
+                })
+                .collect())
         };
+        let includes = read(r"^(include\.path|includeif\..*\.path)$")?;
+        if let Some(found) = includes.first() {
+            return refuse(format!(
+                "The submodule {} includes other config files ({} = {}), which Automatic cannot check",
+                sub.label, found.key, found.value
+            ));
+        }
+        let settings = read(RISKY_KEYS)?;
         let hooks_path = settings
             .iter()
             .rev()
             .find(|s| s.key == "core.hookspath")
             .map(|s| s.value.clone());
-        let worktree = self
-            .output_allowing(
-                &["config", "--file", config_arg, "--get", "core.worktree"],
-                "config",
-                Some(1),
-            )
-            .map(|o| {
-                String::from_utf8_lossy(&o)
-                    .trim_end_matches(['\n', '\r'])
-                    .to_string()
-            })
+        let worktree = read(r"^core\.worktree$")?
+            .pop()
+            .map(|s| s.value)
             .unwrap_or_default();
         let work_tree = if worktree.is_empty() {
             sub.git_dir
@@ -709,12 +742,12 @@ pub(crate) fn resolve_dot_git(
         }
         let text = std::fs::read_to_string(dot_git)
             .map_err(|e| format!("could not read {}: {e}", dot_git.display()))?;
-        let named = text
-            .lines()
-            .find_map(|l| l.strip_prefix("gitdir:"))
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| format!("{} names no git folder", dot_git.display()))?;
+        let named = parse_git_file(&text).ok_or_else(|| {
+            format!(
+                "{} is not a git file git would read the same way",
+                dot_git.display()
+            )
+        })?;
         let named = PathBuf::from(named);
         if named.is_absolute() {
             named
@@ -739,6 +772,17 @@ pub(crate) fn resolve_dot_git(
         return Err(format!("{} is not a git folder", canonical.display()));
     }
     Ok(Some(canonical))
+}
+
+/// The path in a `.git` file, read as git reads it (`read_gitfile_gently`):
+/// the content must start with `gitdir: `, and the path is the rest with
+/// only trailing line feeds and carriage returns removed. `None` for
+/// anything else, including a path that still holds a line break (a junk
+/// line) or is empty. Leading spaces stay part of the path, as in git.
+pub(crate) fn parse_git_file(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix("gitdir: ")?;
+    let path = rest.trim_end_matches(['\n', '\r']);
+    (!path.is_empty() && !path.contains(['\n', '\r', '\0'])).then_some(path)
 }
 
 /// The git folders under `modules`, a `modules/` folder of git: each child
@@ -932,9 +976,32 @@ mod tests {
     }
 
     #[test]
+    fn git_files_are_read_exactly_as_git_reads_them() {
+        assert_eq!(
+            parse_git_file("gitdir: ../.git/modules/a\n"),
+            Some("../.git/modules/a")
+        );
+        assert_eq!(parse_git_file("gitdir: x\r\n\n"), Some("x"));
+        // Leading spaces belong to the path, as in git.
+        assert_eq!(parse_git_file("gitdir:   x\n"), Some("  x"));
+        for bad in [
+            "junk\ngitdir: x\n",
+            "gitdir: x\njunk\n",
+            "gitdir:x\n",
+            " gitdir: x",
+            "gitdir: \n",
+            "GITDIR: x",
+        ] {
+            assert_eq!(parse_git_file(bad), None, "{:?}", bad);
+        }
+    }
+
+    #[test]
     fn submodule_settings_count_and_name_their_submodule() {
-        let out = b"core.fsmonitor\ntouch /tmp/x\0filter.s.clean\ncat\0";
-        let settings = parse_file_settings(out, "submodule lib/sub");
+        let settings = vec![
+            setting("submodule lib/sub", "core.fsmonitor", "touch /tmp/x"),
+            setting("submodule lib/sub", "filter.s.clean", "cat"),
+        ];
         assert_eq!(settings.len(), 2);
         let items = trust_items(&settings, &[]);
         assert_eq!(items[0].submodule.as_deref(), Some("lib/sub"));
