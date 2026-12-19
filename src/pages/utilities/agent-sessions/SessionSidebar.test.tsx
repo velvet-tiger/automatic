@@ -312,6 +312,32 @@ describe("SessionSidebar subagents", () => {
     expect(section).toHaveTextContent("Stopped");
   });
 
+  it("shows each subagent's tokens and tools, and the total in the header", () => {
+    render(
+      <SessionSidebar
+        changes={changes}
+        usage={{ usage, selectedModel: null, running: true }}
+        subagents={[
+          { ...running, usage: { totalTokens: 48_200, toolUses: 31 } },
+          { ...finished("a2", "completed", "Port plan"), usage: { totalTokens: 162_000, toolUses: 1 } },
+          finished("a3", "failed", "Run checks"),
+        ]}
+      />,
+    );
+    const section = screen.getByRole("region", { name: "Subagents" });
+    expect(within(section).getByRole("heading")).toHaveTextContent("1 working · 2 done · 210k tok");
+    const rows = within(section).getAllByRole("listitem");
+    expect(rows[0]).toHaveTextContent("48k tok · 31 tools");
+    expect(rows[1]).toHaveTextContent("162k tok · 1 tool");
+    expect(rows[2]).not.toHaveTextContent("tok");
+  });
+
+  it("leaves the token total out until a subagent reports usage", () => {
+    render(<SessionSidebar changes={changes} usage={{ usage, selectedModel: null, running: true }} subagents={[running]} />);
+    const section = screen.getByRole("region", { name: "Subagents" });
+    expect(within(section).getByRole("heading")).not.toHaveTextContent("tok");
+  });
+
   it("hides the section when the session has no subagents", () => {
     render(<SessionSidebar changes={changes} usage={{ usage, selectedModel: null, running: true }} subagents={[]} />);
     expect(screen.queryByRole("region", { name: "Subagents" })).not.toBeInTheDocument();

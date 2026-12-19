@@ -5,9 +5,12 @@ import { availableChips } from "./rail/chips";
 import {
   DETAILS_SIDEBAR_DEFAULT_WIDTH,
   formatElapsed,
+  formatSubagentUsage,
+  formatTokenCount,
   SESSION_CONVERSATION_MIN,
   subagentCountLabel,
   subagentElapsedMs,
+  subagentTotalTokens,
   type SessionUsage,
   type SubagentEntry,
 } from "../../../lib/agentSessions";
@@ -105,6 +108,7 @@ function SubagentList({
 }) {
   const anyRunning = subagents.some((s) => s.status === "running");
   const now = useNow(anyRunning);
+  const totalTokens = subagentTotalTokens(subagents);
   return (
     <section aria-label="Subagents" className="px-2.5 py-3 text-[12px] border-t border-border-strong/30">
       <h2 className="flex items-center gap-1.5 px-1.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-text-muted">
@@ -114,6 +118,7 @@ function SubagentList({
           className={`ml-auto font-normal normal-case tracking-normal text-[11px] ${anyRunning ? "text-brand" : "text-text-muted"}`}
         >
           {subagentCountLabel(subagents)}
+          {totalTokens !== null && ` · ${formatTokenCount(totalTokens)}`}
         </span>
       </h2>
       <ul className="space-y-0.5">
@@ -138,8 +143,9 @@ function SubagentList({
                   <span className="block text-[11px] text-text-muted">{STATUS_LABEL[subagent.status]}</span>
                 )}
               </span>
-              <span className="shrink-0 tabular-nums text-text-muted">
-                {elapsed === null ? "" : formatElapsed(elapsed)}
+              <span className="shrink-0 flex flex-col items-end tabular-nums text-text-muted">
+                <span>{elapsed === null ? "" : formatElapsed(elapsed)}</span>
+                {subagent.usage && <span className="text-[11px]">{formatSubagentUsage(subagent.usage)}</span>}
               </span>
             </>
           );

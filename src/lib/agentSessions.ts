@@ -2953,18 +2953,34 @@ export function formatElapsed(ms: number): string {
 }
 
 /**
- * A subagent's usage as "34k tok · 2 tools". Tokens under 1000 are shown
- * as they are. From 1000 to 9949 they get one decimal ("9.5k"). Above that
- * they are rounded to whole thousands. "1 tool" is singular.
+ * A token count as "34k tok". Counts under 1000 are shown as they are.
+ * From 1000 to 9949 they get one decimal ("9.5k"). Up to 999,499 they are
+ * rounded to whole thousands. From there they are millions with one
+ * decimal ("1.2M"), so a session total stays short.
  */
-export function formatSubagentUsage(usage: SubagentUsage): string {
-  const tokens = usage.totalTokens;
+export function formatTokenCount(tokens: number): string {
   let shown: string;
   if (tokens < 1000) shown = `${tokens}`;
   else if (tokens < 9950) shown = `${(tokens / 1000).toFixed(1)}k`;
-  else shown = `${Math.round(tokens / 1000)}k`;
+  else if (tokens < 999_500) shown = `${Math.round(tokens / 1000)}k`;
+  else shown = `${(tokens / 1_000_000).toFixed(1)}M`;
+  return `${shown} tok`;
+}
+
+/** A subagent's usage as "34k tok · 2 tools". "1 tool" is singular. */
+export function formatSubagentUsage(usage: SubagentUsage): string {
   const tools = usage.toolUses === 1 ? "1 tool" : `${usage.toolUses} tools`;
-  return `${shown} tok · ${tools}`;
+  return `${formatTokenCount(usage.totalTokens)} · ${tools}`;
+}
+
+/**
+ * The tokens the subagents have used between them. Null when none has
+ * reported usage yet, so the caller shows nothing rather than "0 tok".
+ */
+export function subagentTotalTokens(subagents: readonly SubagentEntry[]): number | null {
+  const reported = subagents.filter((s) => s.usage !== null);
+  if (reported.length === 0) return null;
+  return reported.reduce((sum, s) => sum + (s.usage?.totalTokens ?? 0), 0);
 }
 
 /** One item in the transcript as shown: an entry, or a run of subagents. */
