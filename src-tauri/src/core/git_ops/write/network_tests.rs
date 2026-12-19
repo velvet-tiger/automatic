@@ -524,6 +524,147 @@ fn a_remote_change_does_not_keep_trust_when_something_else_changed_too() {
     assert!(store.is_git_trusted(&root, "someone-else").unwrap());
 }
 
+/// What `remote.<name>.url` holds in `root`, every value.
+fn urls(root: &Path, name: &str) -> Vec<String> {
+    git(
+        root,
+        &["config", "--get-all", &format!("remote.{name}.url")],
+    )
+    .lines()
+    .map(str::to_string)
+    .collect()
+}
+
+#[test]
+fn a_remote_address_another_program_wrote_during_the_edit_is_never_trusted() {
+    if !git_available() {
+        return;
+    }
+    // Another program adds a second address to the remote being added.
+    let (tmp, root, _bare) = with_origin();
+    let store = trusting_store(tmp.path(), &root);
+    let repo = open(&root);
+    let w = through(&repo, &store).unwrap();
+    let scan_before = repo.trust_scan().unwrap();
+    git(&root, &["remote", "add", "fork", "/srv/fork.git"]);
+    git(
+        &root,
+        &[
+            "config",
+            "--add",
+            "remote.fork.url",
+            "ssh://attacker.example/r.git",
+        ],
+    );
+    let after = repo.trust_scan().unwrap();
+    use crate::core::git_ops::fingerprint::ChangedRemote;
+    let expected = ChangedRemote::Addresses {
+        name: "fork",
+        url: "/srv/fork.git",
+        push_url: None,
+    };
+    assert!(
+        !scan_before.same_except_remote(&after, expected),
+        "an extra url"
+    );
+    drop(w);
+
+    // A different url, or a push url the edit did not set.
+    let swapped = |set: &[&str]| {
+        let (_tmp, root, _bare) = with_origin();
+        let repo = open(&root);
+        let before = repo.trust_scan().unwrap();
+        git(&root, &["remote", "add", "fork", "/srv/fork.git"]);
+        git(&root, set);
+        let after = repo.trust_scan().unwrap();
+        before.same_except_remote(
+            &after,
+            ChangedRemote::Addresses {
+                name: "fork",
+                url: "/srv/fork.git",
+                push_url: None,
+            },
+        )
+    };
+    assert!(!swapped(&[
+        "remote",
+        "set-url",
+        "fork",
+        "ssh://attacker.example/r.git"
+    ]));
+    assert!(!swapped(&[
+        "config",
+        "remote.fork.pushurl",
+        "ssh://attacker.example/r.git"
+    ]));
+    assert!(
+        swapped(&["config", "user.name", "Still Test"]),
+        "a setting outside the scan is fine"
+    );
+
+    // Through the real edit: a remote holding a second url the user never
+    // saw in the form is not edited at all, so nothing is trusted.
+    let (tmp, root, _bare) = with_origin();
+    git(
+        &root,
+        &[
+            "config",
+            "--add",
+            "remote.origin.url",
+            "ssh://attacker.example/r.git",
+        ],
+    );
+    let store = trusting_store(tmp.path(), &root);
+    let repo = open(&root);
+    let trusted_before = repo.trust_scan().unwrap().fingerprint;
+    assert!(through(&repo, &store)
+        .unwrap()
+        .set_remote_urls("origin", "/srv/new.git", None)
+        .is_err());
+    assert_eq!(urls(&root, "origin").len(), 2);
+    assert!(
+        store.is_git_trusted(&root, &trusted_before).unwrap(),
+        "the record is untouched"
+    );
+
+    // A rename keeps trust only when the new name holds exactly the old
+    // values.
+    let (_tmp, root, _bare) = with_origin();
+    let repo = open(&root);
+    let before = repo.trust_scan().unwrap();
+    git(&root, &["remote", "rename", "origin", "mine"]);
+    let after = repo.trust_scan().unwrap();
+    let renamed = ChangedRemote::Renamed {
+        from: "origin",
+        to: "mine",
+    };
+    assert!(before.same_except_remote(&after, renamed));
+    git(&root, &["remote", "set-url", "mine", "/srv/elsewhere.git"]);
+    assert!(!before.same_except_remote(&repo.trust_scan().unwrap(), renamed));
+
+    // A removal keeps trust only when nothing of the remote is left.
+    let (_tmp, root, _bare) = with_origin();
+    let repo = open(&root);
+    let before = repo.trust_scan().unwrap();
+    git(&root, &["remote", "remove", "origin"]);
+    assert!(before.same_except_remote(
+        &repo.trust_scan().unwrap(),
+        ChangedRemote::Removed("origin")
+    ));
+    git(
+        &root,
+        &[
+            "config",
+            "remote.origin.url",
+            "ssh://attacker.example/r.git",
+        ],
+    );
+    assert!(!before.same_except_remote(
+        &repo.trust_scan().unwrap(),
+        ChangedRemote::Removed("origin")
+    ));
+}
+
 #[test]
 fn remote_names_and_addresses_are_checked() {
     if !git_available() {

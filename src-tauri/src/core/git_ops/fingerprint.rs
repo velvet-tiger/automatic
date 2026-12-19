@@ -108,25 +108,32 @@ pub(crate) struct ScanParts {
     hooks_truncated: bool,
 }
 
-/// The remote a change in the Git area touched, for
-/// [`GitTrustScan::same_except_remote`].
+/// The remote a change in the Git area touched, and what its addresses
+/// must be after it, for [`GitTrustScan::same_except_remote`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChangedRemote<'a> {
-    /// Its addresses were added or changed.
-    Addresses(&'a str),
-    /// It was renamed: git moves every setting of `from` to `to`.
+    /// Its addresses were added or changed: it must now have exactly one
+    /// `url`, equal to `url`, and one `pushurl` equal to `push_url`, or none
+    /// when that is `None`.
+    Addresses {
+        name: &'a str,
+        url: &'a str,
+        push_url: Option<&'a str>,
+    },
+    /// It was renamed: every setting of `from` must now be `to`'s, values
+    /// unchanged, and `from` must have none left.
     Renamed { from: &'a str, to: &'a str },
-    /// It was removed, with all its settings.
+    /// It was removed: it must have no settings left.
     Removed(&'a str),
 }
 
 impl GitTrustScan {
-    /// Whether `after` differs from this scan only by the change to the
-    /// repository's own remote that `changed` names: its addresses
-    /// (`remote.<name>.url` and `remote.<name>.pushurl`), its name, or its
-    /// removal. Hooks, submodules and every other setting must match
-    /// exactly. For a remote change the user made through the Git area,
-    /// which then keeps the folder's trust.
+    /// Whether `after` differs from this scan only by the change `changed`
+    /// describes, with the remote's addresses exactly as it says. Hooks,
+    /// submodules and every other setting must match exactly. Any other
+    /// address, an extra one, or any other change means no: the folder then
+    /// needs trust again. For a remote change the user made through the Git
+    /// area, which then keeps the folder's trust.
     pub(crate) fn same_except_remote(&self, after: &GitTrustScan, changed: ChangedRemote<'_>) -> bool {
         if self.untrustable.is_some() || after.untrustable.is_some() {
             return false;
@@ -135,31 +142,33 @@ impl GitTrustScan {
         let is_address = |s: &ScopedSetting, name: &str| {
             local(s) && (s.key == format!("remote.{name}.url") || s.key == format!("remote.{name}.pushurl"))
         };
-        let name = match changed {
-            ChangedRemote::Addresses(name) | ChangedRemote::Removed(name) => name,
-            ChangedRemote::Renamed { to, .. } => to,
-        };
-        let before: Vec<ScopedSetting> = self
-            .parts
-            .settings
-            .iter()
-            .filter_map(|s| {
-                let mut s = s.clone();
-                match changed {
-                    ChangedRemote::Renamed { from, to } if local(&s) => {
-                        if let Some(rest) = s.key.strip_prefix(&format!("remote.{from}.")) {
-                            s.key = format!("remote.{to}.{rest}");
-                        }
+        let mut before: Vec<ScopedSetting> = Vec::new();
+        let mut now: Vec<ScopedSetting> = after.parts.settings.clone();
+        for setting in &self.parts.settings {
+            let mut s = setting.clone();
+            match changed {
+                ChangedRemote::Addresses { name, .. } if is_address(&s, name) => continue,
+                ChangedRemote::Removed(gone) if local(&s) && s.key.starts_with(&format!("remote.{gone}.")) => continue,
+                ChangedRemote::Renamed { from, to } if local(&s) => {
+                    if let Some(rest) = s.key.strip_prefix(&format!("remote.{from}.")) {
+                        s.key = format!("remote.{to}.{rest}");
                     }
-                    ChangedRemote::Removed(gone) if local(&s) && s.key.starts_with(&format!("remote.{gone}.")) => {
-                        return None;
-                    }
-                    _ => {}
                 }
-                (!is_address(&s, name)).then_some(s)
-            })
-            .collect();
-        let now: Vec<ScopedSetting> = after.parts.settings.iter().filter(|s| !is_address(s, name)).cloned().collect();
+                _ => {}
+            }
+            before.push(s);
+        }
+        if let ChangedRemote::Addresses { name, url, push_url } = changed {
+            let (addresses, rest): (Vec<ScopedSetting>, Vec<ScopedSetting>) = now.into_iter().partition(|s| is_address(s, name));
+            let values = |variable: &str| -> Vec<&str> {
+                let key = format!("remote.{name}.{variable}");
+                addresses.iter().filter(|s| s.key == key).map(|s| s.value.as_str()).collect()
+            };
+            if values("url") != [url] || values("pushurl") != push_url.into_iter().collect::<Vec<_>>() {
+                return false;
+            }
+            now = rest;
+        }
         fingerprint(&before, &self.parts.hooks, self.parts.hooks_truncated)
             == fingerprint(&now, &after.parts.hooks, after.parts.hooks_truncated)
     }

@@ -37,7 +37,11 @@ impl WriteRepo<'_> {
         }
         let a = args(["remote", "add", "--", name, &url]);
         self.run(&a, "remote add", Kind::Refs)?;
-        self.remote_change(ChangedRemote::Addresses(name))
+        self.remote_change(ChangedRemote::Addresses {
+            name,
+            url: &url,
+            push_url: None,
+        })
     }
 
     /// Set remote `name`'s fetch address to `url`, and its push address to
@@ -59,10 +63,10 @@ impl WriteRepo<'_> {
             Kind::Refs,
         )?;
         let key = format!("remote.{name}.pushurl");
-        match push_url {
+        match &push_url {
             Some(push) => {
                 self.run(
-                    &args(["config", "--replace-all", &key, &push]),
+                    &args(["config", "--replace-all", &key, push]),
                     "config",
                     Kind::Refs,
                 )?;
@@ -77,7 +81,11 @@ impl WriteRepo<'_> {
                 }
             }
         }
-        self.remote_change(ChangedRemote::Addresses(name))
+        self.remote_change(ChangedRemote::Addresses {
+            name,
+            url: &url,
+            push_url: push_url.as_deref(),
+        })
     }
 
     /// Rename remote `from` to `to`. git moves its branches and settings.
