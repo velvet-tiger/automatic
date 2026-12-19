@@ -1,8 +1,14 @@
 //! What a repository would run if Automatic ran git there with the user's
-//! own config: the repository-scope settings that can start a program or
-//! send traffic elsewhere, and the hook files git would run. Its fingerprint
-//! goes into the folder's trust record, so a change to any of them asks for
-//! trust again before the next git action.
+//! own config: its repository-scope settings and the hook files git would
+//! run. Its fingerprint goes into the folder's trust record, so a change to
+//! any of them asks for trust again before the next git action.
+//!
+//! The scan fails closed. It fingerprints every repository-scope setting
+//! (local, worktree, files those include, and each submodule's), except a
+//! short list git itself writes in normal use that cannot run a program,
+//! send traffic elsewhere or rewrite local refs ([`needs_no_trust`]). A
+//! list of known risky keys only decides the order the trust notice shows
+//! them in, so a key missing from it is still fingerprinted.
 //!
 //! Submodules count too: a write such as `git add` or `git stash` runs git
 //! inside each submodule with that submodule's own config and hooks. So
@@ -21,13 +27,133 @@ use sha2::{Digest, Sha256};
 
 use super::GitRepo;
 
-/// The settings the scan reports, as `git config --get-regexp` matches
-/// them: section and variable names in lower case. Each can run a program,
-/// point git at other files, or send traffic to another host. Remote
-/// addresses, protocols, proxies and partial clone settings are in the list
-/// because a transport can run a command (`ext::`), even though local
-/// writes refuse every transport.
-const RISKY_KEYS: &str = r"^(core\.(sshcommand|hookspath|fsmonitor|worktree|askpass|gitproxy)|credential\..*|remote\..*\.(url|pushurl|vcs|proxy|uploadpack|receivepack|promisor|partialclonefilter)|url\..*\.(insteadof|pushinsteadof)|protocol\..*|http\.(.*\.)?proxy|extensions\.partialclone|filter\..*|diff\.external|diff\..*\.(textconv|command)|merge\..*\.driver|gpg\.program|gpg\..*\.program|gpg\.ssh\.defaultkeycommand|hook\..*)$";
+/// Settings the trust notice calls out first, as `git config` prints keys:
+/// section and variable names in lower case. Each is known to run a
+/// program, point git at other files, or send traffic to another host. Only
+/// the order of the notice depends on this list: every setting outside
+/// [`needs_no_trust`] is fingerprinted, listed or not.
+const RISKY_KEYS: &str = r"^(core\.(sshcommand|hookspath|fsmonitor|worktree|askpass|gitproxy|alternaterefscommand|editor|pager)|credential\..*|remote\..*\.(url|pushurl|vcs|proxy|uploadpack|receivepack|promisor|partialclonefilter|fetch|push|mirror)|url\..*\.(insteadof|pushinsteadof)|protocol\..*|http\..*|extensions\.partialclone|filter\..*|diff\.external|diff\..*\.(textconv|command)|merge\..*\.driver|gpg\.program|gpg\..*\.program|gpg\.ssh\.defaultkeycommand|hook\..*|include\..*|includeif\..*|sequence\.editor|uploadpack\..*|receive\..*)$";
+
+/// Whether `key` is on [`RISKY_KEYS`].
+fn is_known_risky(key: &str) -> bool {
+    static RISKY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RISKY
+        .get_or_init(|| regex::Regex::new(RISKY_KEYS).expect("RISKY_KEYS is a valid pattern"))
+        .is_match(key)
+}
+
+/// Keys git itself writes for a normal repository whose values cannot run
+/// a program, send traffic elsewhere or rewrite local refs.
+const PLAIN_KEYS: [&str; 12] = [
+    "core.repositoryformatversion",
+    "core.filemode",
+    "core.bare",
+    "core.logallrefupdates",
+    "core.ignorecase",
+    "core.precomposeunicode",
+    "core.symlinks",
+    "user.name",
+    "user.email",
+    "extensions.objectformat",
+    "extensions.worktreeconfig",
+    "extensions.refstorage",
+];
+
+/// Whether a repository-scope setting needs no trust: one of
+/// [`PLAIN_KEYS`], a branch's upstream that names a remote this config
+/// defines (`branch.<b>.remote`, `branch.<b>.merge` to a branch,
+/// `branch.<b>.rebase` true, false or merges), or a remote's standard
+/// fetch refspec, `+refs/heads/*:refs/remotes/<name>/*`. git writes these
+/// itself on clone, branch creation and `push -u`, so the app's own
+/// actions never ask for trust again. `remotes` are the remotes this
+/// config defines. Every other setting is fingerprinted.
+pub(crate) fn needs_no_trust(key: &str, value: &str, remotes: &std::collections::BTreeSet<String>) -> bool {
+    if PLAIN_KEYS.contains(&key) {
+        return !value.chars().any(char::is_control);
+    }
+    if let Some((branch, variable)) = key.strip_prefix("branch.").and_then(|r| r.rsplit_once('.')) {
+        if branch.is_empty() {
+            return false;
+        }
+        return match variable {
+            "remote" => remotes.contains(value),
+            "merge" => value.strip_prefix("refs/heads/").is_some_and(|b| super::validate::check_branch(b).is_ok()),
+            "rebase" => matches!(value, "true" | "false" | "merges"),
+            _ => false,
+        };
+    }
+    if let Some((name, "fetch")) = key.strip_prefix("remote.").and_then(|r| r.rsplit_once('.')) {
+        return value == format!("+refs/heads/*:refs/remotes/{name}/*");
+    }
+    false
+}
+
+/// The remotes `settings` define with an address, by group: the
+/// repository's own (`local` and `worktree`), or one submodule's.
+fn remote_names(settings: &[ScopedSetting], group: &str) -> std::collections::BTreeSet<String> {
+    settings
+        .iter()
+        .filter(|s| scope_group(&s.scope) == group)
+        .filter_map(|s| s.key.strip_prefix("remote.")?.strip_suffix(".url").map(str::to_string))
+        .collect()
+}
+
+/// The repository's own scopes are one group; each submodule is its own.
+fn scope_group(scope: &str) -> &str {
+    if scope.starts_with(SUBMODULE_SCOPE) {
+        scope
+    } else {
+        "repository"
+    }
+}
+
+/// The repository-scope settings of `all` that the fingerprint covers:
+/// every one except those that [`needs_no_trust`].
+pub(crate) fn fingerprinted(all: Vec<ScopedSetting>) -> Vec<ScopedSetting> {
+    let all: Vec<ScopedSetting> = all.into_iter().filter(from_repository).collect();
+    let mut groups: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> = Default::default();
+    for s in &all {
+        let group = scope_group(&s.scope).to_string();
+        if let std::collections::btree_map::Entry::Vacant(slot) = groups.entry(group) {
+            let names = remote_names(&all, slot.key());
+            slot.insert(names);
+        }
+    }
+    all.into_iter()
+        .filter(|s| !needs_no_trust(&s.key, &s.value, &groups[scope_group(&s.scope)]))
+        .collect()
+}
+
+/// A remote whose address is a folder on this computer. Pushing there runs
+/// that repository's receive-side hooks, so the notice names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalRemote {
+    pub name: String,
+    pub path: String,
+}
+
+/// Whether a remote address is a folder on this computer: a `file://`
+/// address or a path, as git reads one (no `://`, and no `host:` before
+/// the first `/`). A Windows drive path counts as a path.
+pub fn is_local_address(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("file://") {
+        return true;
+    }
+    if url.contains("://") {
+        return false;
+    }
+    let bytes = url.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return true;
+    }
+    match (url.find(':'), url.find('/')) {
+        (None, _) => true,
+        (Some(colon), Some(slash)) => slash < colon,
+        (Some(_), None) => false,
+    }
+}
 
 /// Submodule git folders the scan reads. A repository with more cannot be
 /// trusted for git actions.
@@ -43,7 +169,7 @@ pub const MAX_HOOK_FILES: usize = 200;
 pub const MAX_HOOK_BYTES: u64 = 4 * 1024 * 1024;
 /// Changes when the fingerprint's form changes, so an old record never
 /// matches a new form by chance.
-const FINGERPRINT_VERSION: &[u8] = b"automatic-git-trust-v1";
+const FINGERPRINT_VERSION: &[u8] = b"automatic-git-trust-v2";
 
 /// One thing the repository would run or redirect.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -58,6 +184,9 @@ pub struct GitTrustItem {
     /// The submodule's path, from the top of the repository, when the
     /// setting or hook is a submodule's. `None` for the repository's own.
     pub submodule: Option<String>,
+    /// A setting known to run a program, read other files or send traffic
+    /// elsewhere, or a hook. The notice shows these first.
+    pub risky: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -84,6 +213,8 @@ pub struct GitTrustScan {
     pub hooks_path: String,
     /// Submodule git folders the scan read.
     pub submodules: usize,
+    /// The repository's remotes whose address is a folder on this computer.
+    pub local_remotes: Vec<LocalRemote>,
     /// Gitlinks in the indexes the scan read, checked out or not. Writes
     /// add the submodule guards whenever there is one.
     #[serde(skip)]
@@ -202,6 +333,19 @@ pub(crate) fn parse_scoped_settings(output: &[u8]) -> Vec<ScopedSetting> {
     settings
 }
 
+/// Parse `git config -z --list` output without scopes: records of
+/// `key LF value NUL`.
+pub(crate) fn parse_config_list(output: &[u8]) -> Vec<(String, String)> {
+    String::from_utf8_lossy(output)
+        .split('\0')
+        .filter(|r| !r.is_empty())
+        .map(|r| {
+            let (key, value) = r.split_once('\n').unwrap_or((r, ""));
+            (key.to_string(), value.to_string())
+        })
+        .collect()
+}
+
 /// The scope given to a submodule's settings: `submodule <path>`.
 const SUBMODULE_SCOPE: &str = "submodule ";
 
@@ -256,27 +400,44 @@ pub(crate) fn fingerprint(
     hex::encode(hash.finalize())
 }
 
-/// The items the GUI lists: repository-scope settings in the order git
-/// printed them, then hooks by name. Keys are never changed; values only by
-/// [`shown_value`].
+/// The items the GUI lists: known risky settings first, then hooks, then
+/// every other fingerprinted setting, each group in the order git printed
+/// it. Keys are never changed; values only by [`shown_value`].
 pub(crate) fn trust_items(settings: &[ScopedSetting], hooks: &[HookFile]) -> Vec<GitTrustItem> {
-    let mut items: Vec<GitTrustItem> = settings
-        .iter()
-        .filter(|s| from_repository(s))
-        .map(|s| GitTrustItem {
-            kind: GitTrustKind::Setting,
-            name: s.key.clone(),
-            detail: shown_value(&s.key, &s.value),
-            submodule: s.scope.strip_prefix(SUBMODULE_SCOPE).map(str::to_string),
-        })
-        .collect();
+    let setting = |s: &ScopedSetting| GitTrustItem {
+        kind: GitTrustKind::Setting,
+        name: s.key.clone(),
+        detail: shown_value(&s.key, &s.value),
+        submodule: s.scope.strip_prefix(SUBMODULE_SCOPE).map(str::to_string),
+        risky: is_known_risky(&s.key),
+    };
+    let ours: Vec<&ScopedSetting> = settings.iter().filter(|s| from_repository(s)).collect();
+    let mut items: Vec<GitTrustItem> = ours.iter().filter(|s| is_known_risky(&s.key)).map(|s| setting(s)).collect();
     items.extend(hooks.iter().map(|h| GitTrustItem {
         kind: GitTrustKind::Hook,
         name: h.name.clone(),
         detail: h.path.clone(),
         submodule: h.submodule.clone(),
+        risky: true,
     }));
+    items.extend(ours.iter().filter(|s| !is_known_risky(&s.key)).map(|s| setting(s)));
     items
+}
+
+/// The repository's own remotes whose address is a local folder.
+fn local_remotes(settings: &[ScopedSetting]) -> Vec<LocalRemote> {
+    let mut found: Vec<LocalRemote> = Vec::new();
+    for s in settings.iter().filter(|s| s.scope == "local" || s.scope == "worktree") {
+        let Some(rest) = s.key.strip_prefix("remote.") else { continue };
+        let Some((name, variable)) = rest.rsplit_once('.') else { continue };
+        if matches!(variable, "url" | "pushurl") && is_local_address(&s.value) && !found.iter().any(|r| r.name == name && r.path == s.value) {
+            found.push(LocalRemote {
+                name: name.to_string(),
+                path: s.value.clone(),
+            });
+        }
+    }
+    found
 }
 
 /// Whether `key` holds an address rather than something git runs: remote
@@ -492,13 +653,12 @@ impl GitRepo {
     /// and its fingerprint. Runs no program from the repository.
     pub fn trust_scan(&self) -> Result<GitTrustScan, String> {
         let paths = self.write_paths()?;
-        // `git config --get-regexp` exits 1 when nothing matches.
-        let out = self.output_allowing(
-            &["config", "--show-scope", "-z", "--get-regexp", RISKY_KEYS],
-            "config",
-            Some(1),
-        )?;
-        let mut settings = parse_scoped_settings(&out);
+        // Every setting, includes followed, so nothing is left out.
+        let out = self.output_allowing(&["config", "--show-scope", "-z", "--list"], "config", Some(1))?;
+        let all = parse_scoped_settings(&out);
+        // Filters the user's own config defines count as theirs.
+        let own_filters: std::collections::BTreeSet<String> = all.iter().filter_map(|s| filter_name(&s.key)).collect();
+        let mut settings = fingerprinted(all);
         // The value git uses, from any scope, with `~` expanded.
         let configured = self.output_allowing(
             &["config", "--type=path", "--get", "core.hooksPath"],
@@ -517,10 +677,6 @@ impl GitRepo {
             untrustable.get_or_insert(problem);
         }
         let submodules = find.dirs;
-        let own_filters: std::collections::BTreeSet<String> = settings
-            .iter()
-            .filter_map(|s| filter_name(&s.key))
-            .collect();
         let mut submodule_only_filters = std::collections::BTreeSet::new();
         for sub in &submodules {
             let (sub_settings, sub_hooks, reason) = self.scan_submodule(sub)?;
@@ -537,6 +693,7 @@ impl GitRepo {
             hooks.extend(sub_hooks);
         }
         Ok(GitTrustScan {
+            local_remotes: local_remotes(&settings),
             items: trust_items(&settings, &hooks),
             hooks_truncated,
             untrustable,
@@ -744,7 +901,7 @@ impl GitRepo {
                 sub.label, found.key, found.value
             ));
         }
-        let settings = read(RISKY_KEYS)?;
+        let settings = fingerprinted(read(".")?);
         let hooks_path = settings
             .iter()
             .rev()

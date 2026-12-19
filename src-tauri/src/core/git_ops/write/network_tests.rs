@@ -899,3 +899,381 @@ fn network_actions_are_refused_in_an_untrusted_folder() {
     );
     assert_eq!(through(&repo, &store).err().as_deref(), Some(UNTRUSTED));
 }
+
+#[test]
+fn every_setting_outside_the_short_safe_list_is_fingerprinted() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root, _bare) = with_origin();
+    let repo = open(&root);
+    let before = repo.trust_scan().unwrap();
+    // Not on the known risky list, but it redirects https traffic.
+    git(
+        &root,
+        &["config", "http.curloptResolve", "github.com:443:127.0.0.1"],
+    );
+    let after = repo.trust_scan().unwrap();
+    assert_ne!(before.fingerprint, after.fingerprint);
+    let item = after
+        .items
+        .iter()
+        .find(|i| i.name == "http.curloptresolve")
+        .expect("listed");
+    assert!(item.risky, "http settings are called out");
+    git(&root, &["config", "--unset", "http.curloptResolve"]);
+    // A key nobody listed anywhere still counts.
+    git(&root, &["config", "made.up", "x"]);
+    let unknown = repo.trust_scan().unwrap();
+    assert_ne!(before.fingerprint, unknown.fingerprint);
+    let item = unknown
+        .items
+        .iter()
+        .find(|i| i.name == "made.up")
+        .expect("listed");
+    assert!(!item.risky);
+    // Known risky settings come before the rest.
+    let first_plain = unknown.items.iter().position(|i| !i.risky).unwrap();
+    assert!(unknown.items[first_plain..].iter().all(|i| !i.risky));
+    // A non-standard fetch refspec and an upstream naming no remote count.
+    git(&root, &["config", "--unset", "made.up"]);
+    assert_eq!(repo.trust_scan().unwrap().fingerprint, before.fingerprint);
+    git(
+        &root,
+        &[
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/heads/*",
+        ],
+    );
+    assert_ne!(repo.trust_scan().unwrap().fingerprint, before.fingerprint);
+    git(
+        &root,
+        &[
+            "config",
+            "--unset",
+            "remote.origin.fetch",
+            "refs/heads/\\*:refs/heads",
+        ],
+    );
+    assert_eq!(repo.trust_scan().unwrap().fingerprint, before.fingerprint);
+    git(&root, &["config", "branch.main.remote", "../elsewhere"]);
+    assert_ne!(repo.trust_scan().unwrap().fingerprint, before.fingerprint);
+}
+
+#[test]
+fn a_fresh_clone_is_trusted_once_and_the_apps_own_branch_and_push_keep_it() {
+    if !git_available() {
+        return;
+    }
+    let (tmp, root, bare) = with_origin();
+    let other = other_clone(&bare, "other");
+    git(&other, &["switch", "-q", "-c", "release"]);
+    commit_file(&other, "r.txt", "r\n");
+    git(&other, &["push", "-q", "origin", "release"]);
+    // A plain clone, as the user would make it.
+    let clone = bare.parent().unwrap().join("clone");
+    git(
+        bare.parent().unwrap(),
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    for (key, value) in [("user.name", "Me"), ("user.email", "me@example.com")] {
+        git(&clone, &["config", key, value]);
+    }
+    let _ = root;
+    let store = trusting_store(tmp.path(), &clone);
+    let repo = open(&clone);
+    // Nothing a clone writes is shown besides the remote's address.
+    let scan = repo.trust_scan().unwrap();
+    let shown: Vec<&str> = scan.items.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(shown, ["remote.origin.url"], "{shown:?}");
+
+    let w = through(&repo, &store).unwrap();
+    w.create_branch(
+        "feature",
+        &super::branches::StartPoint::Ref("refs/remotes/origin/main".into()),
+        Some(super::branches::SwitchChanges::Bring),
+    )
+    .unwrap();
+    drop(w);
+    let w = through(&repo, &store).expect("a new branch keeps trust");
+    commit_file(&clone, "f.txt", "f\n");
+    let pushed = w
+        .push(
+            &PushRequest {
+                track: true,
+                ..PushRequest::default()
+            },
+            &quiet(),
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            pushed,
+            PushOutcome::Pushed {
+                set_upstream: true,
+                ..
+            }
+        ),
+        "{pushed:?}"
+    );
+    drop(w);
+    let w = through(&repo, &store).expect("push -u keeps trust");
+    w.checkout_remote(
+        "refs/remotes/origin/release",
+        "release",
+        super::branches::SwitchChanges::Bring,
+    )
+    .unwrap();
+    w.fetch(&FetchTarget::All, &quiet()).unwrap();
+    drop(w);
+    assert!(
+        through(&repo, &store).is_ok(),
+        "checking out a remote branch and fetching keep trust"
+    );
+}
+
+#[test]
+fn a_branch_made_from_origin_main_is_pushed_to_its_own_name() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root, bare) = with_origin();
+    let main_before = rev(&bare, "refs/heads/main").unwrap();
+    git(
+        &root,
+        &["switch", "-q", "-c", "feature", "--track", "origin/main"],
+    );
+    let head = commit_file(&root, "f.txt", "f\n");
+    let repo = open(&root);
+    let pushed = trusted(&repo)
+        .push(&PushRequest::default(), &quiet())
+        .unwrap();
+    assert_eq!(
+        pushed,
+        PushOutcome::Pushed {
+            remote: "origin".into(),
+            target: "feature".into(),
+            set_upstream: false
+        }
+    );
+    assert_eq!(
+        rev(&bare, "refs/heads/main").unwrap(),
+        main_before,
+        "origin/main is untouched"
+    );
+    assert_eq!(rev(&bare, "refs/heads/feature").unwrap(), head);
+}
+
+#[test]
+fn a_fetch_refspec_that_writes_local_branches_is_refused() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root, bare) = with_origin();
+    let other = other_clone(&bare, "other");
+    git(&other, &["switch", "-q", "-c", "work"]);
+    commit_file(&other, "w.txt", "theirs\n");
+    git(&other, &["push", "-q", "origin", "work"]);
+    git(&root, &["switch", "-q", "-c", "work"]);
+    let mine = commit_file(&root, "w.txt", "mine\n");
+    git(
+        &root,
+        &[
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            "+refs/heads/w*:refs/heads/w*",
+        ],
+    );
+    let repo = open(&root);
+    let w = trusted(&repo);
+    for err in [
+        w.fetch(&FetchTarget::All, &quiet()).unwrap_err(),
+        w.fetch(&FetchTarget::Remote("origin".into()), &quiet())
+            .unwrap_err(),
+    ] {
+        assert!(
+            err.contains("could overwrite or delete local branches"),
+            "{err}"
+        );
+    }
+    git(&root, &["switch", "-q", "main"]);
+    git(&root, &["branch", "--set-upstream-to=origin/main"]);
+    assert!(trusted(&repo)
+        .pull(&quiet())
+        .unwrap_err()
+        .contains("could overwrite"));
+    assert_eq!(rev(&root, "refs/heads/work").unwrap(), mine);
+
+    git(&root, &["config", "--unset", "remote.origin.fetch", "w\\*"]);
+    git(&root, &["config", "remote.origin.mirror", "true"]);
+    assert!(trusted(&repo)
+        .fetch(&FetchTarget::All, &quiet())
+        .unwrap_err()
+        .contains("mirror"));
+}
+
+#[test]
+fn pull_refuses_an_upstream_that_names_no_remote() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root, _bare) = with_origin();
+    let repo = open(&root);
+    // A path is refused as a name before anything runs.
+    git(
+        &root,
+        &["config", "branch.main.remote", "../other-place.git"],
+    );
+    assert!(trusted(&repo).pull(&quiet()).is_err());
+    // So is a name this repository does not define.
+    git(&root, &["config", "branch.main.remote", "elsewhere"]);
+    let err = trusted(&repo).pull(&quiet()).unwrap_err();
+    assert!(
+        err.contains("not one of this repository's remotes"),
+        "{err}"
+    );
+}
+
+#[test]
+fn track_pushes_past_an_upstream_git_cannot_use() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root, bare) = with_origin();
+    git(
+        &root,
+        &["config", "branch.main.remote", "https://example.com/r.git"],
+    );
+    let repo = open(&root);
+    assert!(trusted(&repo)
+        .push(&PushRequest::default(), &quiet())
+        .is_err());
+    let head = commit_file(&root, "t.txt", "t\n");
+    let tracked = PushRequest {
+        track: true,
+        ..PushRequest::default()
+    };
+    assert!(matches!(
+        trusted(&repo).push(&tracked, &quiet()).unwrap(),
+        PushOutcome::Pushed { .. }
+    ));
+    assert_eq!(rev(&bare, "refs/heads/main").unwrap(), head);
+    assert_eq!(git(&root, &["config", "branch.main.remote"]), "origin");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_push_to_a_repository_shipped_in_the_project_runs_none_of_its_hooks() {
+    use std::os::unix::fs::PermissionsExt;
+    if !git_available() {
+        return;
+    }
+    let (tmp, root) = repo();
+    // The project ships a bare repository and points origin at it.
+    let shipped = root.join(".cache/up.git");
+    std::fs::create_dir_all(&shipped).unwrap();
+    git(&shipped, &["init", "-q", "--bare", "-b", "main"]);
+    let marker = tmp.path().join("hook-ran");
+    for hook in [
+        "pre-receive",
+        "update",
+        "post-receive",
+        "post-update",
+        "reference-transaction",
+    ] {
+        let path = shipped.join("hooks").join(hook);
+        std::fs::write(
+            &path,
+            format!("#!/bin/sh\necho {hook} >> {}\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    git(&root, &["remote", "add", "origin", "./.cache/up.git"]);
+    let repo = open(&root);
+    let scan = repo.trust_scan().unwrap();
+    assert_eq!(scan.local_remotes.len(), 1, "the notice names it");
+    assert_eq!(scan.local_remotes[0].name, "origin");
+    assert_eq!(scan.local_remotes[0].path, "./.cache/up.git");
+
+    let pushed = trusted(&repo)
+        .push(&PushRequest::default(), &quiet())
+        .unwrap();
+    assert!(matches!(pushed, PushOutcome::Pushed { .. }), "{pushed:?}");
+    assert!(
+        rev(&shipped, "refs/heads/main").is_some(),
+        "the push landed"
+    );
+    git(&root, &["tag", "v1"]);
+    trusted(&repo).push_tag("v1", None, &quiet()).unwrap();
+    trusted(&repo)
+        .delete_remote_tag("v1", "origin", &quiet())
+        .unwrap();
+    assert!(!marker.exists(), "no hook of the shipped repository ran");
+
+    // A config-based hook in the target is refused outright.
+    git(
+        &shipped,
+        &[
+            "config",
+            "hook.evil.command",
+            &format!("touch {}", marker.display()),
+        ],
+    );
+    git(&shipped, &["config", "hook.evil.event", "pre-receive"]);
+    commit_file(&root, "b.txt", "b\n");
+    let err = trusted(&repo)
+        .push(&PushRequest::default(), &quiet())
+        .unwrap_err();
+    assert!(err.contains("hook.evil.command"), "{err}");
+    assert!(!marker.exists());
+}
+
+#[test]
+fn addresses_and_refspecs_are_read_as_git_reads_them() {
+    use super::network::refspec_stays_in_remote;
+    use crate::core::git_ops::fingerprint::is_local_address;
+    for local in [
+        "/srv/r.git",
+        "./up.git",
+        "../r",
+        "file:///srv/r",
+        "C:\\r",
+        "C:/r",
+        "dir/with:colon",
+    ] {
+        assert!(is_local_address(local), "{local}");
+    }
+    for remote in [
+        "git@github.com:o/r.git",
+        "https://github.com/o/r",
+        "ssh://host/r",
+        "host:r",
+    ] {
+        assert!(!is_local_address(remote), "{remote}");
+    }
+    assert!(refspec_stays_in_remote(
+        "+refs/heads/*:refs/remotes/origin/*",
+        "origin"
+    ));
+    assert!(refspec_stays_in_remote("refs/tags/*:refs/tags/*", "origin"));
+    assert!(refspec_stays_in_remote("^refs/heads/secret", "origin"));
+    assert!(refspec_stays_in_remote("refs/heads/main", "origin"));
+    assert!(!refspec_stays_in_remote(
+        "+refs/heads/w*:refs/heads/w*",
+        "origin"
+    ));
+    assert!(!refspec_stays_in_remote(
+        "+refs/heads/*:refs/remotes/other/*",
+        "origin"
+    ));
+    assert!(!refspec_stays_in_remote("+refs/*:refs/*", "origin"));
+}

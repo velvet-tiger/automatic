@@ -40,8 +40,15 @@ export interface GitWrite {
   error: string | null;
   clearError(): void;
   /** A short result to show, such as "Already up to date". Cleared by the next action. */
-  notice: string | null;
-  setNotice(notice: string | null): void;
+  notice: Notice | null;
+  /** Show `text`, or clear the notice with null. `warn` for a result that changed nothing the user wanted. */
+  setNotice(text: string | null, tone?: Notice["tone"]): void;
+}
+
+/** A result line: a plain success, or a warning. */
+export interface Notice {
+  text: string;
+  tone: "ok" | "warn";
 }
 
 const READ_ONLY: GitWrite = {
@@ -87,7 +94,8 @@ export function GitWriteProvider({
   const [running, setRunning] = useState<string | null>(null);
   const [progress, setProgress] = useState<GitProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNoticeState] = useState<Notice | null>(null);
+  const setNotice = useCallback((text: string | null, tone: Notice["tone"] = "ok") => setNoticeState(text === null ? null : { text, tone }), []);
   // A ref, so two clicks in one frame cannot both start.
   const busy = useRef(false);
 
@@ -119,7 +127,7 @@ export function GitWriteProvider({
       setRunning(label);
       setProgress(null);
       setError(null);
-      setNotice(null);
+      setNoticeState(null);
       try {
         const value = parse(await invoke<unknown>(command, { project, ...args }));
         return { ok: true, value };
@@ -157,7 +165,7 @@ export function GitWriteProvider({
       notice,
       setNotice,
     }),
-    [canWrite, running, progress, run, cancel, dirty, error, notice],
+    [canWrite, running, progress, run, cancel, dirty, error, notice, setNotice],
   );
   return <GitWriteContext.Provider value={value}>{children}</GitWriteContext.Provider>;
 }

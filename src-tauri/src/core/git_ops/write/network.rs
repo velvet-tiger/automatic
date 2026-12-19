@@ -20,8 +20,12 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
 use super::progress::ProgressSink;
 use super::{args, Kind, NetRun, WriteRepo};
+use crate::core::git_ops::fingerprint::is_local_address;
 use crate::core::git_ops::validate::{check_branch, check_hash, check_remote_name, check_tag};
 use crate::core::git_ops::GitRepo;
 
@@ -242,7 +246,13 @@ impl GitRepo {
         if remotes.is_empty() {
             return Err("This repository has no remotes. Add one in the Remotes tab first.".into());
         }
-        let upstream = self.upstream_of(&branch)?;
+        // An upstream git cannot use only matters when the push would
+        // follow it: a named remote or "track" sets a new one.
+        let upstream = match self.upstream_of(&branch) {
+            Ok(upstream) => upstream,
+            Err(_) if request.track || request.remote.is_some() => None,
+            Err(e) => return Err(e),
+        };
         let remote = match &request.remote {
             Some(remote) => {
                 check_remote_name(remote)?;
@@ -256,12 +266,10 @@ impl GitRepo {
                 None => return Ok(Err(remotes)),
             },
         };
-        // To the upstream's branch when pushing to its remote, as git's
-        // `upstream` push does; otherwise to a branch of the same name.
-        let target = match &upstream {
-            Some(up) if up.remote == remote => up.merge.clone(),
-            _ => format!("refs/heads/{branch}"),
-        };
+        // As git's default `push.default=simple`: always to a branch of the
+        // same name, so a branch made from origin/main never lands on
+        // origin/main. The outcome names the branch it went to.
+        let target = format!("refs/heads/{branch}");
         let set_upstream = request.track || upstream.is_none();
         Ok(Ok(PushPlan {
             branch,
@@ -294,10 +302,7 @@ impl GitRepo {
             &["rev-list", "--count", "--end-of-options", &range],
             "rev-list",
         )?;
-        let total = String::from_utf8_lossy(&count)
-            .trim()
-            .parse::<u64>()
-            .unwrap_or(0);
+        let total = parse_count(&String::from_utf8_lossy(&count))?;
         let limit = format!("--max-count={MAX_LISTED_COMMITS}");
         let out = self.output(
             &[
@@ -342,11 +347,101 @@ impl GitRepo {
             "rev-list",
         )?;
         let text = String::from_utf8_lossy(&out);
-        let mut parts = text
-            .split_whitespace()
-            .map(|n| n.parse::<u64>().unwrap_or(0));
-        Ok((parts.next().unwrap_or(0), parts.next().unwrap_or(0)))
+        match text.split_whitespace().collect::<Vec<_>>().as_slice() {
+            [a, b] => Ok((parse_count(a)?, parse_count(b)?)),
+            _ => Err(format!(
+                "git rev-list printed '{}', which is not two counts",
+                text.trim()
+            )),
+        }
     }
+
+    /// Refuse to fetch from `remotes` when a fetch refspec of one writes
+    /// anywhere but its own remote branches (`refs/remotes/<name>/`) or
+    /// tags, or the remote is a mirror. Such a refspec would let a fetch,
+    /// with prune, overwrite or delete local branches.
+    pub(crate) fn check_fetch_refspecs(&self, remotes: &[String]) -> Result<(), String> {
+        for name in remotes {
+            if self
+                .config_value(&format!("remote.{name}.mirror"))?
+                .is_some_and(|v| v != "false")
+            {
+                return Err(format!(
+                    "The remote {name} is set up as a mirror, so a fetch could replace local branches. Fetch it in a terminal."
+                ));
+            }
+            let key = format!("remote.{name}.fetch");
+            let out = self.output_allowing(&["config", "--get-all", &key], "config", Some(1))?;
+            for refspec in String::from_utf8_lossy(&out).lines() {
+                if !refspec_stays_in_remote(refspec, name) {
+                    return Err(format!(
+                        "The remote {name} fetches with '{refspec}', which writes outside refs/remotes/{name}/ and refs/tags/, \
+                         so a fetch could overwrite or delete local branches. Fix remote.{name}.fetch in a terminal."
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The addresses a push to `remote` goes to, after `pushInsteadOf`
+    /// and `insteadOf` rewrites, as git resolves them.
+    fn push_urls(&self, remote: &str) -> Result<Vec<String>, String> {
+        let out = self.output(
+            &["remote", "get-url", "--push", "--all", "--", remote],
+            "remote get-url",
+        )?;
+        Ok(String::from_utf8_lossy(&out)
+            .lines()
+            .map(str::to_string)
+            .filter(|l| !l.is_empty())
+            .collect())
+    }
+}
+
+/// A count git printed.
+fn parse_count(text: &str) -> Result<u64, String> {
+    text.trim().parse::<u64>().map_err(|_| {
+        format!(
+            "git printed '{}' where Automatic expected a count",
+            text.trim()
+        )
+    })
+}
+
+/// Whether a fetch refspec of remote `name` writes only under
+/// `refs/remotes/<name>/` or `refs/tags/`. A negative refspec (`^...`) and
+/// one with no destination write nothing.
+pub(crate) fn refspec_stays_in_remote(refspec: &str, name: &str) -> bool {
+    let refspec = refspec.trim();
+    if refspec.starts_with('^') {
+        return true;
+    }
+    let refspec = refspec.strip_prefix('+').unwrap_or(refspec);
+    let Some((_, destination)) = refspec.split_once(':') else {
+        return true;
+    };
+    destination.is_empty()
+        || destination.starts_with(&format!("refs/remotes/{name}/"))
+        || destination.starts_with("refs/tags/")
+}
+
+/// Settings in a local push target's config that would run a program
+/// during the push even with its hooks folder emptied, or read other
+/// files. A push to such a target is refused.
+fn unsafe_target_setting(key: &str, value: &str) -> bool {
+    key.starts_with("hook.")
+        || key.starts_with("include.")
+        || key.starts_with("includeif.")
+        || key.starts_with("filter.")
+        || key == "core.fsmonitor"
+        || key == "receive.procreceiverefs"
+        || (key == "receive.denycurrentbranch" && value.eq_ignore_ascii_case("updateinstead"))
+}
+
+/// `text` quoted for a POSIX shell.
+fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 /// A rejected ref in `git push --porcelain` output: its reason in
@@ -428,15 +523,18 @@ impl WriteRepo<'_> {
         progress: &Arc<dyn ProgressSink>,
     ) -> Result<(), String> {
         let mut a = args(["fetch", "--progress", "--prune", "--no-recurse-submodules"]);
+        let remotes = self.repo.remote_names()?;
         let label = match target {
             FetchTarget::All => {
+                self.repo.check_fetch_refspecs(&remotes)?;
                 a.extend(args(["--all"]));
                 "its remotes".to_string()
             }
             FetchTarget::Remote(name) => {
-                if !self.repo.remote_names()?.contains(name) {
+                if !remotes.contains(name) {
                     return Err(format!("This repository has no remote named {name}"));
                 }
+                self.repo.check_fetch_refspecs(std::slice::from_ref(name))?;
                 a.extend(args(["--end-of-options", name]));
                 name.clone()
             }
@@ -458,6 +556,16 @@ impl WriteRepo<'_> {
                 "{branch} has no upstream on a remote, so there is nothing to pull. Push it first: that sets one."
             ));
         };
+        // The upstream's remote must be one this repository defines, never
+        // an address or a path written straight into branch.<name>.remote.
+        if !self.repo.remote_names()?.contains(&upstream.remote) {
+            return Err(format!(
+                "{branch}'s upstream names {}, which is not one of this repository's remotes. Push with Push and track to set a new one.",
+                upstream.remote
+            ));
+        }
+        self.repo
+            .check_fetch_refspecs(std::slice::from_ref(&upstream.remote))?;
         let a = args([
             "fetch",
             "--progress",
@@ -554,11 +662,16 @@ impl WriteRepo<'_> {
             a.extend(args(["--set-upstream"]));
         }
         if let Some(expected) = &expected {
+            // The lease names the exact commit the user saw, which is the
+            // protection: git refuses if the remote branch is anywhere else.
+            // `--force-if-includes` does nothing beside an exact-hash lease;
+            // it stays so a future change to a bare lease keeps the check.
             a.extend(args([
                 format!("--force-with-lease={}:{}", plan.target, expected),
                 "--force-if-includes".to_string(),
             ]));
         }
+        let _no_hooks = self.guard_local_target(&plan.remote, &mut a)?;
         let refspec = format!("refs/heads/{}:{}", plan.branch, plan.target);
         a.extend(args(["--end-of-options", &plan.remote, &refspec]));
         let run = self.run_network(&a, "push", Kind::Refs, progress)?;
@@ -594,6 +707,8 @@ impl WriteRepo<'_> {
         short: &str,
         progress: &Arc<dyn ProgressSink>,
     ) -> Result<PushOutcome, String> {
+        self.repo
+            .check_fetch_refspecs(std::slice::from_ref(&plan.remote))?;
         let a = args([
             "fetch",
             "--progress",
@@ -645,15 +760,14 @@ impl WriteRepo<'_> {
             return Err(format!("There is no tag named {name} here."));
         }
         let refspec = format!("{full}:{full}");
-        let a = args([
+        let mut a = args([
             "push",
             "--progress",
             "--porcelain",
             "--recurse-submodules=no",
-            "--end-of-options",
-            &remote,
-            &refspec,
         ]);
+        let _no_hooks = self.guard_local_target(&remote, &mut a)?;
+        a.extend(args(["--end-of-options", &remote, &refspec]));
         let run = self.run_network(&a, "push", Kind::Refs, progress)?;
         if run.success {
             return Ok(PushOutcome::Pushed {
@@ -684,15 +798,9 @@ impl WriteRepo<'_> {
             return Err(format!("This repository has no remote named {remote}"));
         }
         let full = format!("refs/tags/{name}");
-        let a = args([
-            "push",
-            "--porcelain",
-            "--recurse-submodules=no",
-            "--delete",
-            "--end-of-options",
-            remote,
-            &full,
-        ]);
+        let mut a = args(["push", "--porcelain", "--recurse-submodules=no", "--delete"]);
+        let _no_hooks = self.guard_local_target(remote, &mut a)?;
+        a.extend(args(["--end-of-options", remote, &full]));
         let run = self.run_network(&a, "push", Kind::Refs, progress)?;
         if run.success {
             return Ok(PushOutcome::Pushed {
@@ -702,6 +810,77 @@ impl WriteRepo<'_> {
             });
         }
         Err(network_error("push", remote, &run))
+    }
+
+    /// For a push to `remote` whose address is a folder on this computer:
+    /// run that repository's receive-pack with its hooks folder pointed at
+    /// an empty folder, so a repository shipped inside the project cannot
+    /// run its `pre-receive`, `update` or `post-receive` hooks as the user.
+    /// Adds the `--receive-pack` argument to `a` and returns the empty
+    /// folder, which must live until the push ends. Refuses a target whose
+    /// config would still run a program ([`unsafe_target_setting`]), or
+    /// whose git folder cannot be found plainly. `None` for other remotes.
+    fn guard_local_target(
+        &self,
+        remote: &str,
+        a: &mut Vec<OsString>,
+    ) -> Result<Option<tempfile::TempDir>, String> {
+        let urls = self.repo.push_urls(remote)?;
+        let local: Vec<&String> = urls.iter().filter(|u| is_local_address(u)).collect();
+        if local.is_empty() {
+            return Ok(None);
+        }
+        if local.len() != urls.len() {
+            return Err(format!(
+                "The remote {remote} pushes both to a folder on this computer and to a server. Push to it from a terminal."
+            ));
+        }
+        for url in &local {
+            let path = local_path(url, self.repo.dir());
+            let config = target_config(&path).ok_or_else(|| {
+                format!(
+                    "The remote {remote} is a folder on this computer ({url}) that Automatic cannot check. Push to it from a terminal."
+                )
+            })?;
+            let text = config
+                .to_str()
+                .ok_or_else(|| format!("The path of {url} is not valid UTF-8"))?;
+            let out = self.repo.output_allowing(
+                &["config", "--file", text, "-z", "--list"],
+                "config",
+                Some(1),
+            )?;
+            if let Some(bad) = super::super::fingerprint::parse_config_list(&out)
+                .into_iter()
+                .find(|(key, value)| unsafe_target_setting(key, value))
+            {
+                return Err(format!(
+                    "The remote {remote} is a folder on this computer ({url}) whose config sets {}, which would run a program \
+                     during the push. Push to it from a terminal if you trust it.",
+                    bad.0
+                ));
+            }
+        }
+        let empty = tempfile::Builder::new()
+            .prefix("automatic-no-hooks-")
+            .tempdir()
+            .map_err(|e| format!("Could not make an empty hooks folder: {e}"))?;
+        let hooks = empty
+            .path()
+            .to_str()
+            .ok_or("The temporary folder's path is not valid UTF-8")?;
+        let git = self
+            .repo
+            .git_program()
+            .to_str()
+            .ok_or("The path of git is not valid UTF-8")?;
+        let command = format!(
+            "{} -c {} receive-pack",
+            shell_quote(git),
+            shell_quote(&format!("core.hooksPath={hooks}"))
+        );
+        a.push(OsString::from(format!("--receive-pack={command}")));
+        Ok(Some(empty))
     }
 
     /// The remote a tag goes to: the named one, else the default.
@@ -721,6 +900,35 @@ impl WriteRepo<'_> {
             None => self.repo.default_push_remote(None, &remotes),
         }
     }
+}
+
+/// The folder a local address names: `file://` stripped, and a relative
+/// path taken from `dir`, as git takes it from where it runs.
+fn local_path(url: &str, dir: &Path) -> PathBuf {
+    let path = url
+        .strip_prefix("file://")
+        .or_else(|| url.strip_prefix("FILE://"))
+        .unwrap_or(url);
+    let path = PathBuf::from(path);
+    if path.is_absolute() {
+        path
+    } else {
+        dir.join(path)
+    }
+}
+
+/// The config file of the repository at `path`: a bare repository's own,
+/// or a work tree's `.git/config`. `None` when neither is plainly there,
+/// such as a `.git` file pointing elsewhere.
+fn target_config(path: &Path) -> Option<PathBuf> {
+    if path.join("HEAD").is_file() && path.join("objects").is_dir() {
+        return Some(path.join("config"));
+    }
+    let dot_git = path.join(".git");
+    if dot_git.is_dir() {
+        return Some(dot_git.join("config"));
+    }
+    None
 }
 
 /// The error for the fast-forward step of a pull. Uncommitted changes that
@@ -750,6 +958,15 @@ fn pull_error(run: &NetRun) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_git_cannot_be_read_are_errors_not_zero() {
+        assert_eq!(parse_count(" 3\n").unwrap(), 3);
+        assert!(parse_count("").is_err());
+        assert!(parse_count("warning: x")
+            .unwrap_err()
+            .contains("warning: x"));
+    }
 
     #[test]
     fn porcelain_refusals_name_their_reason() {

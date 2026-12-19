@@ -155,7 +155,7 @@ export function HeaderActions({ status }: { status: GitStatus }) {
   const fetch = () => void write.run("Fetching", "git_fetch", { remote: null }, parseNothing);
   const pull = () =>
     void write.run(`Pulling from ${status.upstream ?? "the upstream"}`, "git_pull", {}, parsePullOutcome).then((r) => {
-      if (r.ok) write.setNotice(pullNotice(r.value));
+      if (r.ok) write.setNotice(pullNotice(r.value), r.value.kind === "diverged" ? "warn" : "ok");
     });
   const push = () => flow.push({ branch: status.branch, remote: null, track: false, label: pushingText(status) });
   return (

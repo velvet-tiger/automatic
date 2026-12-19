@@ -135,9 +135,18 @@ function ActionStatus() {
   }
   if (write.error === null && write.notice !== null) {
     return (
-      <div role="status" className="mx-4 mt-3 flex items-start gap-2 rounded-lg border border-border-strong/40 bg-bg-input px-3 py-2 text-[12px] text-text-base">
-        <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-success" aria-hidden="true" />
-        <span className="flex-1 min-w-0">{write.notice}</span>
+      <div
+        role="status"
+        className={`mx-4 mt-3 flex items-start gap-2 rounded-lg border px-3 py-2 text-[12px] text-text-base ${
+          write.notice.tone === "warn" ? "border-warning/40 bg-warning/10" : "border-border-strong/40 bg-bg-input"
+        }`}
+      >
+        {write.notice.tone === "warn" ? (
+          <AlertCircle size={13} className="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+        ) : (
+          <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-success" aria-hidden="true" />
+        )}
+        <span className="flex-1 min-w-0">{write.notice.text}</span>
         <button type="button" onClick={() => write.setNotice(null)} aria-label="Dismiss" className="shrink-0 text-text-muted hover:text-text-base">
           <X size={13} aria-hidden="true" />
         </button>

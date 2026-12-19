@@ -533,6 +533,7 @@ pub async fn git_set_remote_urls(project: String, name: String, url: String, pus
     change_remote(project, move |w| w.set_remote_urls(&name, &url, push_url.as_deref())).await
 }
 
+/// Rename remote `from` to `to`; git moves its remote branches and settings.
 #[tauri::command]
 pub async fn git_rename_remote(project: String, from: String, to: String) -> Result<(), String> {
     change_remote(project, move |w| w.rename_remote(&from, &to)).await

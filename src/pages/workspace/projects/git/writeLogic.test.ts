@@ -5,6 +5,7 @@ import {
   discardPreview,
   displayKey,
   localNameFor,
+  localRemotesText,
   progressText,
   pullBlocked,
   pullNotice,
@@ -16,8 +17,8 @@ import {
 } from "./writeLogic";
 
 describe("trustSummary", () => {
-  const setting = (name: string, submodule: string | null = null) => ({ kind: "setting" as const, name, detail: "x", submodule });
-  const hook = (name: string) => ({ kind: "hook" as const, name, detail: `/h/${name}`, submodule: null });
+  const setting = (name: string, submodule: string | null = null, risky = true) => ({ kind: "setting" as const, name, detail: "x", submodule, risky });
+  const hook = (name: string) => ({ kind: "hook" as const, name, detail: `/h/${name}`, submodule: null, risky: true });
 
   it("names settings as git's docs write them, and hooks", () => {
     expect(displayKey("core.sshcommand")).toBe("core.sshCommand");
@@ -27,6 +28,11 @@ describe("trustSummary", () => {
     expect(trustSummary(["a.b", "c.d", "e.f", "g.h"].map((n) => setting(n)))).toBe("This repository sets a.b, c.d, e.f and 1 more.");
     expect(trustSummary([])).toBe("This repository and its submodules set nothing of their own that runs a program.");
     expect(trustSummary([setting("core.fsmonitor", "lib")])).toBe("This repository and its submodules set core.fsmonitor.");
+    // Risky settings are named; the rest are counted.
+    expect(trustSummary([setting("pull.ff", null, false), setting("core.sshcommand"), setting("gc.auto", null, false)])).toBe(
+      "This repository sets core.sshCommand. 2 other settings are in the list too.",
+    );
+    expect(trustSummary([setting("pull.ff", null, false)])).toBe("This repository sets pull.ff.");
   });
 });
 
@@ -99,5 +105,14 @@ describe("network rules", () => {
     for (const bad of ["", "ext::sh -c x", "fd::7", "-uhelp", "ftp://h/r", "https://u:p@h/r", "https://tok@h/r", "ssh://git:pw@h/r", "a\nb"]) {
       expect(remoteUrlProblem(bad)).not.toBeNull();
     }
+  });
+});
+
+describe("localRemotesText", () => {
+  it("names remotes that are folders on this computer", () => {
+    expect(localRemotesText([])).toBeNull();
+    expect(localRemotesText([{ name: "origin", path: "./.cache/up.git" }])).toBe(
+      "origin (./.cache/up.git) is a folder on this computer. Pushing there runs none of that repository's hooks.",
+    );
   });
 });

@@ -554,11 +554,11 @@ function TagRow({ tag, remotes }: { tag: TagInfo; remotes: string[] }) {
       )}
       {panel?.kind === "deleteRemote" && (
         <ConfirmPanel label={`Delete tag ${tag.name} on a remote`} confirm={`Delete on ${panel.remote}`} onCancel={() => setPanel(null)} onConfirm={() => deleteRemote(panel.remote)}>
-          <p className="text-text-base">
+          <div className="text-text-base">
             Delete the tag <span className="font-mono">{tag.name}</span> on{" "}
             {remotes.length > 1 ? <RemotePicker remotes={remotes} value={panel.remote} onChange={(remote) => setPanel({ kind: "deleteRemote", remote })} /> : <span className="font-mono">{panel.remote}</span>}? Anyone who already fetched it keeps their copy.
             The tag here stays.
-          </p>
+          </div>
         </ConfirmPanel>
       )}
     </li>

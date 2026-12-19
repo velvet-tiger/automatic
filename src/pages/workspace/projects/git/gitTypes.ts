@@ -147,6 +147,14 @@ export interface GitTrustItem {
   detail: string;
   /** The submodule's path when the setting or hook is a submodule's. */
   submodule: string | null;
+  /** Known to run a program, read other files or send traffic elsewhere. Shown first. */
+  risky: boolean;
+}
+
+/** A remote whose address is a folder on this computer. */
+export interface LocalRemote {
+  name: string;
+  path: string;
 }
 
 export interface GitTrustScan {
@@ -157,6 +165,8 @@ export interface GitTrustScan {
   hooksPath: string;
   /** Submodule git folders the scan read. */
   submodules: number;
+  /** Remotes that are folders on this computer. */
+  localRemotes: LocalRemote[];
   /** Sent back unchanged to trust the folder. */
   fingerprint: string;
 }
@@ -478,12 +488,17 @@ export function parseGitTrust(value: unknown): GitTrustState | null {
             name: text(i.name, "setting name"),
             detail: text(i.detail, "setting value"),
             submodule: textOrNull(i.submodule, "submodule"),
+            risky: flag(i.risky, "risky"),
           };
         }),
         hooksTruncated: flag(git.hooksTruncated, "hooks truncated"),
         untrustable: textOrNull(git.untrustable, "untrustable reason"),
         hooksPath: text(git.hooksPath, "hooks folder"),
         submodules: count(git.submodules, "submodule count"),
+        localRemotes: list(git.localRemotes, "local remotes", (item) => {
+          const r = record(item, "local remote");
+          return { name: text(r.name, "local remote name"), path: text(r.path, "local remote path") };
+        }),
         fingerprint: text(git.fingerprint, "git fingerprint"),
       },
     };

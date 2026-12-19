@@ -83,6 +83,7 @@ describe("Git area network actions", () => {
     const notice = await screen.findByText(/Pull can only fast-forward/);
     expect(notice).toHaveTextContent("this branch has 2 commits that origin/main lacks, and origin/main has 3 commits this branch lacks. Nothing was changed.");
     expect(screen.queryByRole("button", { name: /merge|rebase/i })).toBeNull();
+    expect(screen.getByRole("status")).toHaveClass("border-warning/40");
   });
 
   it("shows a push's progress with Cancel, and turns Fetch, Pull and Push off while it runs", async () => {
@@ -168,10 +169,12 @@ describe("Git area network actions", () => {
     await waitFor(() => expect(calls("git_push")[0]).toEqual({ project: "key-a", branch: "session/1", remote: "origin", track: true, expected: null }));
   });
 
-  it("keeps every network control off in an untrusted folder", async () => {
-    routes({ git_trust: trustReply() });
+  it("keeps every network control off in an untrusted folder, and names a remote that is a local folder", async () => {
+    routes({ git_trust: trustReply({ localRemote: true }) });
     render(<GitArea projectKey="key-a" />);
-    await screen.findByRole("region", { name: "Folder trust" });
+    const notice = await screen.findByRole("region", { name: "Folder trust" });
+    expect(notice).toHaveTextContent("origin (./.cache/up.git) is a folder on this computer. Pushing there runs none of that repository's hooks.");
+    expect(notice).toHaveTextContent("This repository sets core.sshCommand and has a pre-commit hook. 1 other setting is in the list too.");
     for (const name of ["Fetch", "Pull", "Push 2"]) {
       expect(screen.getByRole("button", { name })).toBeDisabled();
     }

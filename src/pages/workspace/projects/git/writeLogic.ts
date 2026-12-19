@@ -38,17 +38,24 @@ function joinNames(names: string[], max = 3): string {
 }
 
 /**
- * One sentence naming what git actions would run in the repository, such
- * as "This repository sets core.sshCommand and has a pre-commit hook."
+ * One or two sentences naming what git actions would run in the
+ * repository, such as "This repository sets core.sshCommand and has a
+ * pre-commit hook." Known risky settings are the ones named; other
+ * settings are counted after them.
  */
 export function trustSummary(items: readonly GitTrustItem[]): string {
-  const settings = [...new Set(items.filter((i) => i.kind === "setting").map((i) => displayKey(i.name)))];
+  const names = (list: readonly GitTrustItem[]) => [...new Set(list.filter((i) => i.kind === "setting").map((i) => displayKey(i.name)))];
+  const risky = names(items.filter((i) => i.risky));
+  const plain = names(items.filter((i) => !i.risky));
+  const settings = risky.length > 0 ? risky : plain;
+  const others = risky.length > 0 ? plain.length : 0;
   const hooks = items.filter((i) => i.kind === "hook").map((i) => i.name);
   const hookPart = hooks.length === 0 ? null : hooks.length === 1 ? `a ${hooks[0]} hook` : `${joinNames(hooks)} hooks`;
   const subject = items.some((i) => i.submodule !== null) ? "This repository and its submodules" : "This repository";
   const verbs = subject === "This repository" ? { set: "sets", have: "has" } : { set: "set", have: "have" };
-  if (settings.length > 0 && hookPart !== null) return `${subject} ${verbs.set} ${joinNames(settings)} and ${verbs.have} ${hookPart}.`;
-  if (settings.length > 0) return `${subject} ${verbs.set} ${joinNames(settings)}.`;
+  const more = others === 0 ? "" : ` ${others === 1 ? "1 other setting is" : `${others} other settings are`} in the list too.`;
+  if (settings.length > 0 && hookPart !== null) return `${subject} ${verbs.set} ${joinNames(settings)} and ${verbs.have} ${hookPart}.${more}`;
+  if (settings.length > 0) return `${subject} ${verbs.set} ${joinNames(settings)}.${more}`;
   if (hookPart !== null) return `${subject} ${verbs.have} ${hookPart}.`;
   return "This repository and its submodules set nothing of their own that runs a program.";
 }
@@ -187,4 +194,12 @@ export function remoteUrlProblem(url: string): string | null {
     return "Remove the user name or password from the address. A credential helper keeps them safely.";
   }
   return null;
+}
+
+/** The notice's sentence about remotes that are folders on this computer, or null when there are none. */
+export function localRemotesText(remotes: readonly { name: string; path: string }[]): string | null {
+  if (remotes.length === 0) return null;
+  const named = joinNames(remotes.map((r) => `${r.name} (${r.path})`));
+  const verb = remotes.length === 1 ? "is a folder" : "are folders";
+  return `${named} ${verb} on this computer. Pushing there runs none of that repository's hooks.`;
 }
