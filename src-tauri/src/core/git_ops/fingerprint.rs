@@ -146,7 +146,9 @@ pub struct LocalRemote {
 /// is one. Pass the address after git's `insteadOf` rewrites.
 pub fn is_local_address(url: &str) -> bool {
     let url = url.trim();
-    if url.len() >= 5 && url[..5].eq_ignore_ascii_case("file:") {
+    // Bytes, not a str slice: a multibyte character across byte 5 must not
+    // panic.
+    if url.as_bytes().get(..5).is_some_and(|p| p.eq_ignore_ascii_case(b"file:")) {
         return true;
     }
     if url.contains("://") {

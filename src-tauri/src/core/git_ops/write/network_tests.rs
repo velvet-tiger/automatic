@@ -1195,6 +1195,8 @@ fn addresses_and_refspecs_are_read_as_git_reads_them() {
         "C:\\r",
         "C:/r",
         "dir/with:colon",
+        "../日本.git",
+        "日本.git",
     ] {
         assert!(is_local_address(local), "{local}");
     }
@@ -1203,6 +1205,7 @@ fn addresses_and_refspecs_are_read_as_git_reads_them() {
         "https://github.com/o/r",
         "ssh://host/r",
         "host:r",
+        "日本:x",
     ] {
         assert!(!is_local_address(remote), "{remote}");
     }
@@ -1210,7 +1213,6 @@ fn addresses_and_refspecs_are_read_as_git_reads_them() {
         "+refs/heads/*:refs/remotes/origin/*",
         "origin"
     ));
-    assert!(refspec_stays_in_remote("refs/tags/*:refs/tags/*", "origin"));
     assert!(refspec_stays_in_remote("^refs/heads/secret", "origin"));
     assert!(refspec_stays_in_remote("refs/heads/main", "origin"));
     assert!(!refspec_stays_in_remote(
@@ -1230,8 +1232,94 @@ fn addresses_and_refspecs_are_read_as_git_reads_them() {
         "+refs/tags/v*:refs/tags/*",
         "origin"
     ));
-    assert!(refspec_stays_in_remote(
+    // Any tag destination, even from the same names: prune would delete
+    // local-only tags.
+    assert!(!refspec_stays_in_remote(
         "+refs/tags/v*:refs/tags/v*",
         "origin"
     ));
+    assert!(!refspec_stays_in_remote(
+        "+refs/tags/*:refs/tags/*",
+        "origin"
+    ));
+}
+
+#[test]
+fn a_tag_refspec_is_refused_so_prune_never_deletes_a_local_tag() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root, _bare) = with_origin();
+    git(&root, &["tag", "mine-only"]);
+    git(
+        &root,
+        &[
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            "+refs/tags/*:refs/tags/*",
+        ],
+    );
+    let repo = open(&root);
+    let err = trusted(&repo)
+        .fetch(&FetchTarget::All, &quiet())
+        .unwrap_err();
+    assert!(
+        err.contains("could overwrite or delete local branches"),
+        "{err}"
+    );
+    assert!(
+        rev(&root, "refs/tags/mine-only").is_some(),
+        "the local tag is kept"
+    );
+}
+
+#[test]
+fn a_remote_with_a_multibyte_path_reads_without_a_panic_and_counts_as_local() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root, _bare) = with_origin();
+    git(&root, &["remote", "add", "jp", "../日本.git"]);
+    let repo = open(&root);
+    let scan = repo.trust_scan().unwrap();
+    assert!(scan.local_remotes.iter().any(|r| r.name == "jp"));
+    let remotes = repo.remotes().unwrap();
+    assert!(remotes.iter().find(|r| r.name == "jp").unwrap().local);
+    assert!(
+        remotes.iter().find(|r| r.name == "origin").unwrap().local,
+        "a plain path"
+    );
+}
+
+#[test]
+fn status_names_the_push_remote_and_whether_the_upstream_has_the_same_name() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root, _bare) = with_origin();
+    let repo = open(&root);
+    let status = repo.status().unwrap();
+    assert!(status.upstream_same_name);
+    assert_eq!(status.push_remote.as_deref(), Some("origin"));
+    assert!(status.push_remote_local, "origin is a folder here");
+    // A nested remote branch with the same last part is not the same name.
+    git(&root, &["switch", "-q", "-c", "feature"]);
+    git(&root, &["config", "branch.feature.remote", "origin"]);
+    git(
+        &root,
+        &["config", "branch.feature.merge", "refs/heads/team/feature"],
+    );
+    assert!(!open(&root).status().unwrap().upstream_same_name);
+    // A server address is not local.
+    git(
+        &root,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://example.invalid/r.git",
+        ],
+    );
+    assert!(!open(&root).status().unwrap().push_remote_local);
 }

@@ -34,6 +34,9 @@ pub struct RemoteInfo {
     pub push_url: Option<String>,
     /// The github.com repository the fetch address names.
     pub github: Option<GithubRepo>,
+    /// A push to it would go to a folder on this computer, after git's
+    /// rewrites. The app never pushes there.
+    pub local: bool,
 }
 
 /// Parse `git config -z --get-regexp` output for remote addresses: records
@@ -61,6 +64,7 @@ pub(crate) fn parse_remotes(output: &[u8]) -> Vec<RemoteInfo> {
                     fetch_url: None,
                     push_url: None,
                     github: None,
+                    local: false,
                 });
                 remotes.len() - 1
             }
@@ -116,11 +120,16 @@ pub(crate) fn display_url(url: &str) -> String {
 impl GitRepo {
     /// Every remote with an address.
     pub fn remotes(&self) -> Result<Vec<RemoteInfo>, String> {
-        Ok(parse_remotes(&self.output_allowing(
-            &REMOTE_CONFIG_ARGS,
-            "config",
-            Some(1),
-        )?))
+        let mut remotes = self.remote_list()?;
+        for remote in &mut remotes {
+            remote.local = self.pushes_to_local_folder(&remote.name);
+        }
+        Ok(remotes)
+    }
+
+    /// Every remote with an address, without the push check.
+    pub(crate) fn remote_list(&self) -> Result<Vec<RemoteInfo>, String> {
+        Ok(parse_remotes(&self.output_allowing(&REMOTE_CONFIG_ARGS, "config", Some(1))?))
     }
 }
 

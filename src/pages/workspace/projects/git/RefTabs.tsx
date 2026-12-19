@@ -18,18 +18,24 @@ import {
 } from "./gitTypes";
 import { useGitWrite } from "./useGitWrite";
 import { ActionButton, ConfirmPanel, NameForm, OptionBox, RowMenu, SubmitButton, useCopy } from "./writeParts";
-import { hasChanges, localNameFor } from "./writeLogic";
+import { hasChanges, LOCAL_PUSH_REASON, localNameFor } from "./writeLogic";
 import { isoAgo, shortHash, trackText } from "./logic";
 import { Box, EmptyLine, Pill, ReadView, SectionHead } from "./parts";
 import { useGitRead } from "./useGitRead";
 import { sessionForBranch, type GitLinks } from "./links";
 import { RemotePicker, usePushFlow } from "./NetworkActions";
 
-/** The names of the repository's remotes, read with the tab. Empty until read. */
-function useRemoteNames(projectKey: string, tick: number): string[] {
+/** A remote's name, and whether Automatic refuses to push to it. */
+interface RemoteChoice {
+  name: string;
+  local: boolean;
+}
+
+/** The repository's remotes, read with the tab. Empty until read. */
+function useRemoteNames(projectKey: string, tick: number): RemoteChoice[] {
   const read = useGitRead("git_remotes", { project: projectKey }, parseRemotes, projectKey, tick);
   const value = read.status === "loaded" ? read.value : read.status === "failed" ? read.last : null;
-  return (value ?? []).map((r) => r.name);
+  return (value ?? []).map((r) => ({ name: r.name, local: r.local }));
 }
 
 function Sub({ children }: { children: ReactNode }) {
@@ -56,7 +62,7 @@ export function byRemote(branches: readonly RemoteBranch[]): [string, RemoteBran
 /** What a local branch row shows below it: a form or a question. */
 type BranchPanel = { kind: "rename" } | { kind: "delete" } | { kind: "switch" } | null;
 
-function BranchLists({ branches, status, links, remotes }: { branches: Branches; status: GitStatus; links: GitLinks; remotes: string[] }) {
+function BranchLists({ branches, status, links, remotes }: { branches: Branches; status: GitStatus; links: GitLinks; remotes: RemoteChoice[] }) {
   const write = useGitWrite();
   const now = Date.now();
   const [creating, setCreating] = useState(false);
@@ -127,7 +133,7 @@ function BranchLists({ branches, status, links, remotes }: { branches: Branches;
   );
 }
 
-function LocalBranchRow({ branch, status, links, now, remotes }: { branch: LocalBranch; status: GitStatus; links: GitLinks; now: number; remotes: string[] }) {
+function LocalBranchRow({ branch, status, links, now, remotes }: { branch: LocalBranch; status: GitStatus; links: GitLinks; now: number; remotes: RemoteChoice[] }) {
   const write = useGitWrite();
   const flow = usePushFlow();
   const { copied, copy } = useCopy();
@@ -148,10 +154,11 @@ function LocalBranchRow({ branch, status, links, now, remotes }: { branch: Local
 
   const items = [
     ...(!branch.current && !elsewhere ? [{ label: "Switch to this branch", onSelect: askSwitch, write: true }] : []),
-    ...remotes.map((remote) => ({
+    ...remotes.map(({ name: remote, local }) => ({
       label: `Push and track ${remote}`,
       onSelect: () => flow.push({ branch: branch.name, remote, track: true, label: `Pushing ${branch.name} to ${remote}` }),
       write: true,
+      disabledReason: local ? LOCAL_PUSH_REASON : undefined,
     })),
     ...(!elsewhere ? [{ label: "Rename…", onSelect: () => setPanel({ kind: "rename" }), write: true }] : []),
     { label: copied === branch.name ? "Copied" : "Copy name", onSelect: () => copy(branch.name) },
@@ -484,7 +491,7 @@ export function NewTagForm({ target, onDone }: { target: string | null; onDone: 
 /** What a tag row shows below it: a delete question, or a remote to push or delete on. */
 type TagPanel = { kind: "delete" } | { kind: "push"; remotes: string[]; remote: string } | { kind: "deleteRemote"; remote: string } | null;
 
-function TagRow({ tag, remotes }: { tag: TagInfo; remotes: string[] }) {
+function TagRow({ tag, remotes }: { tag: TagInfo; remotes: RemoteChoice[] }) {
   const write = useGitWrite();
   const { copied, copy } = useCopy();
   const [panel, setPanel] = useState<TagPanel>(null);
@@ -492,7 +499,10 @@ function TagRow({ tag, remotes }: { tag: TagInfo; remotes: string[] }) {
   const push = (remote: string | null) =>
     void write.run(`Pushing tag ${tag.name}`, "git_push_tag", { name: tag.name, remote }, parsePushOutcome).then((r) => {
       if (!r.ok) return;
-      if (r.value.kind === "chooseRemote") setPanel({ kind: "push", remotes: r.value.remotes, remote: r.value.remotes[0] ?? "" });
+      if (r.value.kind === "chooseRemote") {
+        const choices = r.value.remotes.filter((name) => pushable.includes(name));
+        setPanel({ kind: "push", remotes: choices, remote: choices[0] ?? "" });
+      }
       else if (r.value.kind === "pushed") {
         setPanel(null);
         write.setNotice(`Pushed tag ${tag.name} to ${r.value.remote}.`);
@@ -504,10 +514,25 @@ function TagRow({ tag, remotes }: { tag: TagInfo; remotes: string[] }) {
       setPanel(null);
       write.setNotice(`Deleted tag ${tag.name} on ${remote}. The tag here stays.`);
     });
-  const defaultRemote = remotes.includes("origin") ? "origin" : (remotes[0] ?? "");
+  // Automatic never pushes to a remote that is a local folder.
+  const names = remotes.map((r) => r.name);
+  const pushable = remotes.filter((r) => !r.local).map((r) => r.name);
+  const tagDefault = names.includes("origin") ? "origin" : names.length === 1 ? names[0] : null;
+  const pushBlocked = pushable.length === 0 || (tagDefault !== null && !pushable.includes(tagDefault)) ? LOCAL_PUSH_REASON : null;
+  const defaultRemote = pushable.includes("origin") ? "origin" : (pushable[0] ?? "");
   const items = [
     { label: copied === tag.name ? "Copied" : "Copy name", onSelect: () => copy(tag.name) },
-    ...(remotes.length > 0 ? [{ label: "Delete on remote…", onSelect: () => setPanel({ kind: "deleteRemote", remote: defaultRemote }), write: true, danger: true }] : []),
+    ...(remotes.length > 0
+      ? [
+          {
+            label: "Delete on remote…",
+            onSelect: () => setPanel({ kind: "deleteRemote", remote: defaultRemote }),
+            write: true,
+            danger: true,
+            disabledReason: pushable.length === 0 ? LOCAL_PUSH_REASON : undefined,
+          },
+        ]
+      : []),
   ];
   return (
     <li title={tag.subject} className="border-b border-border-strong/40 last:border-b-0">
@@ -519,7 +544,7 @@ function TagRow({ tag, remotes }: { tag: TagInfo; remotes: string[] }) {
         </Sub>
         <span className="font-mono text-[11px] text-text-muted">{shortHash(tag.target)}</span>
         {remotes.length > 0 && (
-          <ActionButton onClick={() => push(null)} label={`Push tag ${tag.name}`}>
+          <ActionButton onClick={() => push(null)} label={`Push tag ${tag.name}`} disabled={pushBlocked !== null} title={pushBlocked ?? undefined}>
             Push tag
           </ActionButton>
         )}
@@ -556,7 +581,7 @@ function TagRow({ tag, remotes }: { tag: TagInfo; remotes: string[] }) {
         <ConfirmPanel label={`Delete tag ${tag.name} on a remote`} confirm={`Delete on ${panel.remote}`} onCancel={() => setPanel(null)} onConfirm={() => deleteRemote(panel.remote)}>
           <div className="text-text-base">
             Delete the tag <span className="font-mono">{tag.name}</span> on{" "}
-            {remotes.length > 1 ? <RemotePicker remotes={remotes} value={panel.remote} onChange={(remote) => setPanel({ kind: "deleteRemote", remote })} /> : <span className="font-mono">{panel.remote}</span>}? Anyone who already fetched it keeps their copy.
+            {pushable.length > 1 ? <RemotePicker remotes={pushable} value={panel.remote} onChange={(remote) => setPanel({ kind: "deleteRemote", remote })} /> : <span className="font-mono">{panel.remote}</span>}? Anyone who already fetched it keeps their copy.
             The tag here stays.
           </div>
         </ConfirmPanel>

@@ -118,6 +118,16 @@ pub struct GitStatus {
     /// When `FETCH_HEAD` was last written, in seconds since 1970. `None`
     /// when this checkout has never fetched.
     pub last_fetch_secs: Option<u64>,
+    /// The upstream is a branch of the same name, as `main` tracking
+    /// `origin/main`. A push then goes there, and `ahead` counts what it
+    /// sends.
+    pub upstream_same_name: bool,
+    /// The remote the header's Push would use. `None` when there is no
+    /// branch, no remote, or several and none is the default.
+    pub push_remote: Option<String>,
+    /// That remote is a folder on this computer, which the app never
+    /// pushes to.
+    pub push_remote_local: bool,
 }
 
 // ── Parsing ───────────────────────────────────────────────────────────────────
@@ -340,7 +350,15 @@ impl GitRepo {
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_secs());
         let header = parsed.header;
+        let (push_remote, upstream_same_name) = match &header.branch {
+            Some(branch) => self.push_view(branch),
+            None => (None, false),
+        };
+        let push_remote_local = push_remote.as_deref().is_some_and(|r| self.pushes_to_local_folder(r));
         Ok(GitStatus {
+            upstream_same_name,
+            push_remote,
+            push_remote_local,
             root: paths.root.to_string_lossy().into_owned(),
             upstream_gone: header.upstream.is_some() && header.ahead.is_none(),
             branch: header.branch,

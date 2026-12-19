@@ -6,7 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import GitArea from "./GitArea";
 import { branchesReply, H1, H2, H3, logReply, statusReply, trustReply } from "./fixtures";
 
-const ORIGIN = { name: "origin", fetchUrl: "git@github.com:o/r.git", pushUrl: null, github: { owner: "o", name: "r" } };
+const ORIGIN = { name: "origin", fetchUrl: "git@github.com:o/r.git", pushUrl: null, github: { owner: "o", name: "r" }, local: false };
 
 function routes(over: Record<string, InvokeRoute> = {}) {
   mockInvoke({
@@ -167,6 +167,41 @@ describe("Git area network actions", () => {
     fireEvent.click(await screen.findByRole("button", { name: "More for session/1" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Push and track origin" }));
     await waitFor(() => expect(calls("git_push")[0]).toEqual({ project: "key-a", branch: "session/1", remote: "origin", track: true, expected: null }));
+  });
+
+  it("turns off every push to a remote that is a folder on this computer, with the reason", async () => {
+    const reason = "This remote is a folder on this computer. Push to it from the Terminal.";
+    routes({
+      git_status: statusReply({ pushRemoteLocal: true }),
+      git_remotes: [{ ...ORIGIN, fetchUrl: "./.cache/up.git", github: null, local: true }],
+    });
+    render(<GitArea projectKey="key-a" />);
+    await header();
+    const push = screen.getByRole("button", { name: "Push 2" });
+    expect(push).toBeDisabled();
+    expect(push).toHaveAttribute("title", reason);
+    expect(screen.getByRole("button", { name: "Fetch" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("tab", { name: "Branches" }));
+    fireEvent.click(await screen.findByRole("button", { name: "More for session/1" }));
+    const item = await screen.findByRole("menuitem", { name: "Push and track origin" });
+    expect(item).toBeDisabled();
+    expect(item).toHaveAttribute("title", reason);
+    fireEvent.click(screen.getByRole("tab", { name: "Tags" }));
+    const tag = await screen.findByRole("button", { name: "Push tag v1" });
+    expect(tag).toBeDisabled();
+    expect(tag).toHaveAttribute("title", reason);
+    expect(calls("git_push")).toHaveLength(0);
+  });
+
+  it("shows the engine's refusal of a local-folder push, naming the Terminal button", async () => {
+    routes({
+      git_push: () =>
+        Promise.reject(new Error("The remote origin is a folder on this computer, and pushing there runs that repository's own hooks. Automatic does not push to local folders. Use the Terminal button to push to origin there.")),
+    });
+    render(<GitArea projectKey="key-a" />);
+    await header();
+    fireEvent.click(screen.getByRole("button", { name: "Push 2" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Use the Terminal button to push to origin there.");
   });
 
   it("keeps every network control off in an untrusted folder, and names a remote that is a local folder", async () => {

@@ -171,6 +171,8 @@ export interface MenuItem {
   /** Needs a trusted folder. A plain item, such as Copy name, works in any. */
   write?: boolean;
   danger?: boolean;
+  /** Off for this reason, which shows as its tooltip. */
+  disabledReason?: string;
 }
 
 /** A row's "More" button and its Automatic list of actions. */
@@ -202,14 +204,14 @@ export function RowMenu({ label, items }: { label: string; items: MenuItem[] }) 
         <DropdownMenu className="absolute right-0 mt-1 w-52 z-50 p-1 rounded-lg border border-border-strong bg-bg-sidebar shadow-xl">
           <div role="menu" aria-label={label}>
             {items.map((item) => {
-              const off = item.write === true && (!write.canWrite || write.running !== null);
+              const off = (item.write === true && (!write.canWrite || write.running !== null)) || item.disabledReason !== undefined;
               return (
                 <button
                   key={item.label}
                   type="button"
                   role="menuitem"
                   disabled={off}
-                  title={item.write === true ? (write.blockedReason ?? undefined) : undefined}
+                  title={item.write === true ? (write.blockedReason ?? item.disabledReason) : item.disabledReason}
                   onClick={() => {
                     setOpen(false);
                     item.onSelect();

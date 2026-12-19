@@ -168,7 +168,7 @@ impl GitRepo {
 
     /// The names of every remote with an address.
     pub fn remote_names(&self) -> Result<Vec<String>, String> {
-        Ok(self.remotes()?.into_iter().map(|r| r.name).collect())
+        Ok(self.remote_list()?.into_iter().map(|r| r.name).collect())
     }
 
     /// The current branch. An error when HEAD is detached.
@@ -388,7 +388,7 @@ impl GitRepo {
             for refspec in String::from_utf8_lossy(&out).lines() {
                 if !refspec_stays_in_remote(refspec, name) {
                     return Err(format!(
-                        "The remote {name} fetches with '{refspec}', which writes outside refs/remotes/{name}/ and refs/tags/, \
+                        "The remote {name} fetches with '{refspec}', which writes outside refs/remotes/{name}/, \
                          so a fetch could overwrite or delete local branches. Fix remote.{name}.fetch in a terminal."
                     ));
                 }
@@ -399,7 +399,7 @@ impl GitRepo {
 
     /// The addresses a push to `remote` goes to, after `pushInsteadOf`
     /// and `insteadOf` rewrites, as git resolves them.
-    fn push_urls(&self, remote: &str) -> Result<Vec<String>, String> {
+    pub(crate) fn push_urls(&self, remote: &str) -> Result<Vec<String>, String> {
         let out = self.output(
             &["remote", "get-url", "--push", "--all", "--", remote],
             "remote get-url",
@@ -409,6 +409,33 @@ impl GitRepo {
             .map(str::to_string)
             .filter(|l| !l.is_empty())
             .collect())
+    }
+}
+
+impl GitRepo {
+    /// Whether a push to `remote` would go to a folder on this computer,
+    /// after git's rewrites. True when git cannot say: it fails closed.
+    pub(crate) fn pushes_to_local_folder(&self, remote: &str) -> bool {
+        self.push_urls(remote)
+            .map(|urls| urls.is_empty() || urls.iter().any(|u| is_local_address(u)))
+            .unwrap_or(true)
+    }
+
+    /// Where the header's Push would go for `branch`, and whether its
+    /// upstream has its own name. For the status read: any failure reads
+    /// as no remote.
+    pub(crate) fn push_view(&self, branch: &str) -> (Option<String>, bool) {
+        let same_name = self
+            .upstream_of(branch)
+            .ok()
+            .flatten()
+            .is_some_and(|up| up.merge == format!("refs/heads/{branch}"));
+        let remote = self.remote_names().ok().and_then(|names| {
+            self.default_push_remote(Some(branch), &names)
+                .ok()
+                .flatten()
+        });
+        (remote, same_name)
     }
 }
 
@@ -423,7 +450,7 @@ fn parse_count(text: &str) -> Result<u64, String> {
 }
 
 /// Whether a fetch refspec of remote `name` writes only under
-/// `refs/remotes/<name>/`, or to `refs/tags/` from the same tag names. A negative refspec (`^...`) and
+/// `refs/remotes/<name>/`. A negative refspec (`^...`) and
 /// one with no destination write nothing.
 pub(crate) fn refspec_stays_in_remote(refspec: &str, name: &str) -> bool {
     let refspec = refspec.trim();
@@ -434,11 +461,9 @@ pub(crate) fn refspec_stays_in_remote(refspec: &str, name: &str) -> bool {
     let Some((_, destination)) = refspec.split_once(':') else {
         return true;
     };
-    let source = refspec.split_once(':').map_or("", |(source, _)| source);
-    destination.is_empty()
-        || destination.starts_with(&format!("refs/remotes/{name}/"))
-        // Tags only from the remote's tags, under the same names.
-        || (destination.starts_with("refs/tags/") && source == destination)
+    // Never refs/tags/: git fetches tags anyway, and with --prune a tag
+    // refspec deletes local tags the remote lacks.
+    destination.is_empty() || destination.starts_with(&format!("refs/remotes/{name}/"))
 }
 
 /// A rejected ref in `git push --porcelain` output: its reason in
@@ -821,8 +846,7 @@ impl WriteRepo<'_> {
         if policy == PushPolicy::AllowLocal {
             return Ok(());
         }
-        let urls = self.repo.push_urls(remote)?;
-        if urls.is_empty() || urls.iter().any(|u| is_local_address(u)) {
+        if self.repo.pushes_to_local_folder(remote) {
             return Err(format!(
                 "The remote {remote} is a folder on this computer, and pushing there runs that repository's own hooks. \
                  Automatic does not push to local folders. Use the Terminal button to push to {remote} there."

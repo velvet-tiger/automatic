@@ -128,26 +128,24 @@ export function commitsText(n: number): string {
   return n === 1 ? "1 commit" : `${n} commits`;
 }
 
-/** Whether the branch's upstream has the branch's own name, as in main tracking origin/main. */
-export function upstreamMatches(status: Pick<GitStatus, "upstream" | "branch">): boolean {
-  return status.upstream !== null && status.branch !== null && status.upstream.endsWith(`/${status.branch}`);
-}
+/** Why Automatic will not push to a remote, shown on the controls it turns off. */
+export const LOCAL_PUSH_REASON = "This remote is a folder on this computer. Push to it from the Terminal.";
 
 /**
  * The header Push button's label: the count to push, when there is one.
  * A branch whose upstream has another name pushes to its own name, so the
  * upstream's count does not apply.
  */
-export function pushLabel(status: Pick<GitStatus, "ahead" | "upstream" | "branch">): string {
-  const ahead = upstreamMatches(status) ? (status.ahead ?? 0) : 0;
+export function pushLabel(status: Pick<GitStatus, "ahead" | "upstream" | "upstreamSameName">): string {
+  const ahead = status.upstream !== null && status.upstreamSameName ? (status.ahead ?? 0) : 0;
   return ahead > 0 ? `Push ${ahead}` : "Push";
 }
 
 /** What the running notice says while the header push runs, such as "Pushing 2 commits to origin/main". */
-export function pushingText(status: Pick<GitStatus, "ahead" | "upstream" | "branch">): string {
+export function pushingText(status: Pick<GitStatus, "ahead" | "upstream" | "branch" | "upstreamSameName">): string {
   const ahead = status.ahead ?? 0;
   const branch = status.branch ?? "the branch";
-  if (status.upstream !== null && !upstreamMatches(status)) return `Pushing ${branch} to a branch of the same name. It will track that branch instead of ${status.upstream}`;
+  if (status.upstream !== null && !status.upstreamSameName) return `Pushing ${branch} to a branch of the same name. It will track that branch instead of ${status.upstream}`;
   if (status.upstream !== null && ahead > 0) return `Pushing ${commitsText(ahead)} to ${status.upstream}`;
   if (status.upstream !== null) return `Pushing to ${status.upstream}`;
   return `Pushing ${branch}`;

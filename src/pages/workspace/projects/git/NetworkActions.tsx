@@ -4,7 +4,7 @@ import { parseNothing, parsePullOutcome, parsePushOutcome, type GitStatus, type 
 import { shortHash } from "./logic";
 import { useGitWrite } from "./useGitWrite";
 import { ActionButton } from "./writeParts";
-import { commitsText, pullBlocked, pullNotice, pushedNotice, pushingText, pushLabel } from "./writeLogic";
+import { commitsText, LOCAL_PUSH_REASON, pullBlocked, pullNotice, pushedNotice, pushingText, pushLabel } from "./writeLogic";
 
 /** A push the user asked for: which branch, where, and whether it then tracks the remote branch. */
 export interface PushAsk {
@@ -152,6 +152,7 @@ export function HeaderActions({ status }: { status: GitStatus }) {
   const write = useGitWrite();
   const flow = usePushFlow();
   const blocked = pullBlocked(status);
+  const pushBlocked = status.branch === null ? "HEAD is not on a branch" : status.pushRemoteLocal ? LOCAL_PUSH_REASON : null;
   const fetch = () => void write.run("Fetching", "git_fetch", { remote: null }, parseNothing);
   const pull = () =>
     void write.run(`Pulling from ${status.upstream ?? "the upstream"}`, "git_pull", {}, parsePullOutcome).then((r) => {
@@ -166,7 +167,7 @@ export function HeaderActions({ status }: { status: GitStatus }) {
       <ActionButton small={false} onClick={pull} disabled={blocked !== null} title={blocked ?? "Fast-forward only"}>
         Pull
       </ActionButton>
-      <ActionButton small={false} tone="primary" onClick={push} disabled={status.branch === null} title={status.branch === null ? "HEAD is not on a branch" : undefined}>
+      <ActionButton small={false} tone="primary" onClick={push} disabled={pushBlocked !== null} title={pushBlocked ?? undefined}>
         {pushLabel(status)}
       </ActionButton>
     </>

@@ -77,16 +77,18 @@ describe("action rules", () => {
 
 describe("network rules", () => {
   it("labels Push with the count to push and names the push while it runs", () => {
-    expect(pushLabel({ ahead: 2, upstream: "origin/main", branch: "main" })).toBe("Push 2");
-    expect(pushLabel({ ahead: 0, upstream: "origin/main", branch: "main" })).toBe("Push");
-    expect(pushLabel({ ahead: null, upstream: null, branch: "main" })).toBe("Push");
+    expect(pushLabel({ ahead: 2, upstream: "origin/main", upstreamSameName: true })).toBe("Push 2");
+    expect(pushLabel({ ahead: 0, upstream: "origin/main", upstreamSameName: true })).toBe("Push");
+    expect(pushLabel({ ahead: null, upstream: null, upstreamSameName: false })).toBe("Push");
     // A branch made from origin/main pushes to its own name: no count, and the notice says where.
-    expect(pushLabel({ ahead: 2, upstream: "origin/main", branch: "feature" })).toBe("Push");
-    expect(pushingText({ ahead: 2, upstream: "origin/main", branch: "feature" })).toBe(
+    expect(pushLabel({ ahead: 2, upstream: "origin/main", upstreamSameName: false })).toBe("Push");
+    expect(pushingText({ ahead: 2, upstream: "origin/main", branch: "feature", upstreamSameName: false })).toBe(
       "Pushing feature to a branch of the same name. It will track that branch instead of origin/main",
     );
-    expect(pushingText({ ahead: 1, upstream: "origin/main", branch: "main" })).toBe("Pushing 1 commit to origin/main");
-    expect(pushingText({ ahead: null, upstream: null, branch: "feature" })).toBe("Pushing feature");
+    // feature tracking origin/team/feature ends with the same name, but is not it: the engine says so.
+    expect(pushLabel({ ahead: 3, upstream: "origin/team/feature", upstreamSameName: false })).toBe("Push");
+    expect(pushingText({ ahead: 1, upstream: "origin/main", branch: "main", upstreamSameName: true })).toBe("Pushing 1 commit to origin/main");
+    expect(pushingText({ ahead: null, upstream: null, branch: "feature", upstreamSameName: false })).toBe("Pushing feature");
   });
 
   it("says why Pull is off", () => {

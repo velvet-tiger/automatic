@@ -37,6 +37,12 @@ export interface GitStatus {
   operation: Operation | null;
   /** Seconds since 1970. Null when this checkout never fetched. */
   lastFetchSecs: number | null;
+  /** The upstream is a branch of the same name, so a push goes there. */
+  upstreamSameName: boolean;
+  /** The remote the header's Push would use, when there is one. */
+  pushRemote: string | null;
+  /** That remote is a folder on this computer, which Automatic never pushes to. */
+  pushRemoteLocal: boolean;
 }
 
 export interface LocalBranch {
@@ -75,6 +81,8 @@ export interface RemoteInfo {
   fetchUrl: string | null;
   pushUrl: string | null;
   github: { owner: string; name: string } | null;
+  /** A push to it would go to a folder on this computer, which Automatic never pushes to. */
+  local: boolean;
 }
 
 export interface RefLabel {
@@ -306,6 +314,9 @@ export function parseGitStatus(value: unknown): GitStatus | null {
       truncated: flag(v.truncated, "truncated"),
       operation: v.operation === null || v.operation === undefined ? null : oneOf(v.operation, OPERATIONS, "operation"),
       lastFetchSecs: countOrNull(v.lastFetchSecs, "fetch time"),
+      upstreamSameName: flag(v.upstreamSameName, "upstream same name"),
+      pushRemote: textOrNull(v.pushRemote, "push remote"),
+      pushRemoteLocal: flag(v.pushRemoteLocal, "push remote local"),
     };
   });
 }
@@ -363,6 +374,7 @@ export function parseRemotes(value: unknown): RemoteInfo[] | null {
         fetchUrl: textOrNull(v.fetchUrl, "fetch address"),
         pushUrl: textOrNull(v.pushUrl, "push address"),
         github: github === null ? null : { owner: text(github.owner, "GitHub owner"), name: text(github.name, "GitHub name") },
+        local: flag(v.local, "local remote"),
       };
     }),
   );

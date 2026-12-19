@@ -32,7 +32,7 @@ impl WriteRepo<'_> {
     pub fn add_remote(&self, name: &str, url: &str) -> Result<RemoteChange, String> {
         check_remote_name(name)?;
         let url = check_remote_url(url)?;
-        if self.repo.remotes()?.iter().any(|r| r.name == name) {
+        if self.repo.remote_list()?.iter().any(|r| r.name == name) {
             return Err(format!("This repository already has a remote named {name}"));
         }
         let a = args(["remote", "add", "--", name, &url]);
@@ -93,7 +93,7 @@ impl WriteRepo<'_> {
         check_remote_name(from)?;
         check_remote_name(to)?;
         self.check_remote_exists(from)?;
-        if self.repo.remotes()?.iter().any(|r| r.name == to) {
+        if self.repo.remote_list()?.iter().any(|r| r.name == to) {
             return Err(format!("This repository already has a remote named {to}"));
         }
         let a = args(["remote", "rename", "--", from, to]);
@@ -115,7 +115,7 @@ impl WriteRepo<'_> {
     }
 
     fn check_remote_exists(&self, name: &str) -> Result<(), String> {
-        if self.repo.remotes()?.iter().any(|r| r.name == name) {
+        if self.repo.remote_list()?.iter().any(|r| r.name == name) {
             return Ok(());
         }
         Err(format!("This repository has no remote named {name}"))

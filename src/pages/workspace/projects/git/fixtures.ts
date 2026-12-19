@@ -21,6 +21,9 @@ export function statusReply(over: Record<string, unknown> = {}): Record<string, 
     truncated: false,
     operation: null,
     lastFetchSecs: null,
+    upstreamSameName: true,
+    pushRemote: "origin",
+    pushRemoteLocal: false,
     ...over,
   };
 }
