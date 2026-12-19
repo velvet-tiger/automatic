@@ -34,6 +34,7 @@ import {
   trustFolder,
   trustWorktree,
   worktreeRepositories,
+  worktreeTrust,
   type AgentId,
   type AgentSetup,
   type Draft,
@@ -437,7 +438,11 @@ export default function NewSession({
       // A bad file must not start an empty session.
       if (attachments.length > 0) await checkAttachments(attachments.map((a) => a.path));
       if (inWorktree) {
-        const wt = worktree ?? (await createWorktree(chosenProject, branch, chosenRepository));
+        // A worktree kept from an earlier try is checked again: its trust
+        // from when it was made may be out of date.
+        const wt = worktree
+          ? { ...worktree, trust: await worktreeTrust(chosenProject, worktree.folder) }
+          : await createWorktree(chosenProject, branch, chosenRepository);
         setWorktree(wt);
         if (wt.trust.trusted) {
           await startAndSend(wt, message);
@@ -454,12 +459,40 @@ export default function NewSession({
       }
     });
 
+  /** The trust of the folder the session would start in, read now. */
+  const currentTrust = () =>
+    inWorktree && worktree ? worktreeTrust(chosenProject, worktree.folder) : folderTrust(chosenProject);
+
+  /**
+   * After a failed trust, show the folder's settings as they are now when
+   * they changed since the review was shown. Without this the review keeps
+   * the old fingerprint, and every later try fails the same way.
+   */
+  const showChangedSettings = async (shown: FolderTrust) => {
+    let now: FolderTrust;
+    try {
+      now = await currentTrust();
+    } catch (e: unknown) {
+      // The trust error is shown either way. The review stays as it was.
+      console.warn("[agent-sessions] could not read the folder's settings again", e);
+      return;
+    }
+    if (now.fingerprint === shown.fingerprint) return;
+    setReview(now);
+    if (inWorktree && worktree) setWorktree({ ...worktree, trust: now });
+  };
+
   const trustAndStart = (trust: FolderTrust) =>
     run(async () => {
-      if (inWorktree && worktree) {
-        await trustWorktree(chosenProject, worktree.folder, trust.fingerprint);
-      } else {
-        await trustFolder(chosenProject, trust.fingerprint);
+      try {
+        if (inWorktree && worktree) {
+          await trustWorktree(chosenProject, worktree.folder, trust.fingerprint);
+        } else {
+          await trustFolder(chosenProject, trust.fingerprint);
+        }
+      } catch (e: unknown) {
+        await showChangedSettings(trust);
+        throw e;
       }
       setReview(null);
       // The message box holds the message, a skill's included.

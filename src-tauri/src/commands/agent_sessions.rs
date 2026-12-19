@@ -318,6 +318,21 @@ pub async fn agent_session_create_review_worktree(
     .map_err(|e| format!("could not create the review worktree: {}", e))?
 }
 
+/// Whether a worktree of `project`'s folder is trusted, and what its
+/// settings would do now. The review screen reads it again when the
+/// settings changed after the worktree was made.
+#[tauri::command]
+pub async fn agent_session_worktree_trust(project: String, worktree: String) -> Result<FolderTrust, String> {
+    let main = project_folder(&project)?;
+    let trust = TrustStore::default_location()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let folder = worktree_of(&main, Path::new(&worktree))?;
+        trust.folder_trust(&folder)
+    })
+    .await
+    .map_err(|e| format!("could not check the worktree: {}", e))?
+}
+
 /// Trust a worktree of `project`'s folder for agent sessions on this
 /// machine. `fingerprint` is the one `agent_session_create_worktree`
 /// returned.
