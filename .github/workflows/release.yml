@@ -41,6 +41,9 @@ jobs:
       # Fails when a crate's licence is not accepted in about.toml, when a
       # licence file pinned there has changed, or when a crate would be
       # printed without its copyright line.
+      - name: No native-tls or OpenSSL in the build
+        run: make no-native-tls
+
       - name: Generate for every release platform
         run: bash scripts/third-party-licenses.sh licenses
 

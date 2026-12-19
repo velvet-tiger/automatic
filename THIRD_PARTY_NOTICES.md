@@ -76,6 +76,8 @@ The Octicons MIT licence does not cover the GitHub logos. The Octicons README sa
 Some Rust crates compile a C library from source they carry and link it into the app.
 
 - zstd, in `zstd-sys`: BSD-3-Clause. Its text is in `rust-crates.txt`, under `zstd-sys`.
+- AWS-LC, in `aws-lc-sys`: the cryptography behind HTTPS. Its code comes from AWS-LC, BoringSSL and OpenSSL, under ISC, Apache-2.0, MIT and BSD-3-Clause. Its licence file is in `rust-crates.txt`, under `aws-lc-sys`.
+- ring, in `ring`: cryptography code derived from BoringSSL, under Apache-2.0 and ISC. The updater links it, but the app uses AWS-LC for every connection. Its text is in `rust-crates.txt`, under `ring`.
 - SQLite, in `libsqlite3-sys`: public domain.
 
 The app uses the system's libdbus and does not build it in. The Linux AppImage carries a copy of the system's libdbus, covered below.
