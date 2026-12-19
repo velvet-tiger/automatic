@@ -910,45 +910,73 @@ $('needsChip').onclick = () => {
 
 /* ---------- Detail panel ---------- */
 const panel = $('panel');
-function dot(c) { return `<span class="d" style="background:${c}"></span>`; }
-function openPanel(id, quiet) {
-  const x = byId[id];
-  let h = '<button class="x" id="px">×</button>';
-  if (x.project) {
-    const st = sessionState(x, T);
-    const idx = STAGE_INDEX[st.stage];
-    h += `<h2>${x.ref ? `<span style="color:var(--muted);font-family:var(--mono);font-weight:500">${x.ref}</span> ` : ''}${x.title}</h2>`;
-    h += `<div class="meta"><span class="tag">${x.project}</span>${x.agent} · started by ${x.startedBy ? byId[x.startedBy].name : 'you'}</div>`;
-    if (x.startedBy && !x.reviewer) {
-      h += '<h3>Stage</h3><div class="pipe">' + STAGES.map((n, i) => `<span class="${i < idx ? 'past' : i === idx ? 'now' : ''}">${n}</span>`).join('') + '</div>';
-    }
-    if (st.needs) {
-      h += `<div class="ask"><div class="from">${st.needs.kind === 'question' ? 'Question from' : 'Approval asked by'} ${st.needs.by}</div>${st.needs.text}`
-        + `<div class="btns">${st.needs.options.map((o, i) => `<button class="btn${i ? '' : ' primary'}">${o}</button>`).join('')}</div></div>`;
-    }
-    const subs = x.subagents.filter((a) => a.from <= T);
-    h += `<h3>Subagents · ${subs.length}</h3>`;
-    h += subs.length ? subs.map((a) => {
+/* Builds an HTML element. `props` takes cls, style (CSS text) and id. Children
+   are nodes or strings, and strings are added as text nodes, so data values
+   never reach the page as HTML. */
+function make(tag, props, ...kids) {
+  const n = document.createElement(tag);
+  if (props && props.cls) n.className = props.cls;
+  if (props && props.style) n.style.cssText = props.style;
+  if (props && props.id) n.id = props.id;
+  for (const k of kids) n.appendChild(k instanceof Node ? k : document.createTextNode(String(k)));
+  return n;
+}
+const dot = (c) => make('span', { cls: 'd', style: `background:${c}` });
+const row = (...kids) => make('div', { cls: 'row' }, ...kids);
+const mutedRow = (s) => make('div', { cls: 'row', style: 'color:var(--muted)' }, s);
+const btns = (labels) => make('div', { cls: 'btns' }, ...labels.map((o, i) => make('button', { cls: i ? 'btn' : 'btn primary' }, o)));
+function sessionPanel(x, id) {
+  const st = sessionState(x, T);
+  const idx = STAGE_INDEX[st.stage];
+  const out = [];
+  const ref = x.ref ? [make('span', { style: 'color:var(--muted);font-family:var(--mono);font-weight:500' }, x.ref), ' '] : [];
+  out.push(make('h2', null, ...ref, x.title));
+  out.push(make('div', { cls: 'meta' }, make('span', { cls: 'tag' }, x.project),
+    `${x.agent} · started by ${x.startedBy ? byId[x.startedBy].name : 'you'}`));
+  if (x.startedBy && !x.reviewer) {
+    out.push(make('h3', null, 'Stage'),
+      make('div', { cls: 'pipe' }, ...STAGES.map((n, i) => make('span', { cls: i < idx ? 'past' : i === idx ? 'now' : '' }, n))));
+  }
+  if (st.needs) {
+    const from = `${st.needs.kind === 'question' ? 'Question from' : 'Approval asked by'} ${st.needs.by}`;
+    out.push(make('div', { cls: 'ask' }, make('div', { cls: 'from' }, from), st.needs.text, btns(st.needs.options)));
+  }
+  const subs = x.subagents.filter((a) => a.from <= T);
+  out.push(make('h3', null, `Subagents · ${subs.length}`));
+  if (subs.length) {
+    for (const a of subs) {
       const run = a.to === null || a.to > T;
-      return `<div class="row">${dot(run ? 'var(--brand)' : 'var(--faint)')}${a.name}<span class="m">${a.type} · ${run ? `${T - a.from} min` : 'done'}</span></div>`;
-    }).join('') : '<div class="row" style="color:var(--muted)">None started</div>';
-    const rev = SESSIONS.find((r) => r.reviews === id && sessionState(r, T));
-    if (rev) h += `<h3>Linked</h3><div class="row">${dot('var(--brand)')}Reviewer · ${rev.agent}<span class="m">working</span></div>`;
-    if (x.reviews) h += `<h3>Linked</h3><div class="row">${dot('var(--success)')}Author · ${byId[x.reviews].title}</div>`;
-    h += '<div class="btns"><button class="btn primary">Open session</button><button class="btn">Show in list</button></div>';
-  } else {
-    const st = orchState(x, T);
-    const ws = L.vis.filter((s) => liveLinks(s, T).some((l) => l.from === x.id));
-    h += `<h2>${x.name}</h2><div class="meta"><span class="tag">${x.preset}</span>${st === 'thinking' ? 'Thinking' : 'Watching'} · ${x.scopeLabel}</div>`;
-    h += `<h3>Workers · ${ws.length}</h3>` + (ws.length ? ws.map((s) => {
+      out.push(row(dot(run ? 'var(--brand)' : 'var(--faint)'), a.name,
+        make('span', { cls: 'm' }, `${a.type} · ${run ? `${T - a.from} min` : 'done'}`)));
+    }
+  } else out.push(mutedRow('None started'));
+  const rev = SESSIONS.find((r) => r.reviews === id && sessionState(r, T));
+  if (rev) out.push(make('h3', null, 'Linked'), row(dot('var(--brand)'), `Reviewer · ${rev.agent}`, make('span', { cls: 'm' }, 'working')));
+  if (x.reviews) out.push(make('h3', null, 'Linked'), row(dot('var(--success)'), `Author · ${byId[x.reviews].title}`));
+  out.push(btns(['Open session', 'Show in list']));
+  return out;
+}
+function orchPanel(x) {
+  const st = orchState(x, T);
+  const ws = L.vis.filter((s) => liveLinks(s, T).some((l) => l.from === x.id));
+  const out = [make('h2', null, x.name),
+    make('div', { cls: 'meta' }, make('span', { cls: 'tag' }, x.preset), `${st === 'thinking' ? 'Thinking' : 'Watching'} · ${x.scopeLabel}`),
+    make('h3', null, `Workers · ${ws.length}`)];
+  if (ws.length) {
+    for (const s of ws) {
       const ss = sessionState(s, T);
       const c = ss.needs ? 'var(--warning)' : ss.activity === 'working' ? 'var(--brand)' : ss.activity === 'ended' ? 'var(--faint)' : 'var(--success)';
-      return `<div class="row">${dot(c)}${s.ref || ''} ${trunc(s.title, 24)}<span class="m">${STAGES[STAGE_INDEX[ss.stage]]}</span></div>`;
-    }).join('') : '<div class="row" style="color:var(--muted)">No workers right now</div>');
-    h += '<h3>Recent decisions</h3>' + x.log.map((l) => `<div class="row">${dot('var(--faint)')}${l}</div>`).join('');
-    h += '<div class="btns"><button class="btn primary">Open activity</button><button class="btn">Pause</button></div>';
-  }
-  panel.innerHTML = h;
+      out.push(row(dot(c), `${s.ref || ''} ${trunc(s.title, 24)}`, make('span', { cls: 'm' }, STAGES[STAGE_INDEX[ss.stage]])));
+    }
+  } else out.push(mutedRow('No workers right now'));
+  out.push(make('h3', null, 'Recent decisions'), ...x.log.map((l) => row(dot('var(--faint)'), l)));
+  out.push(btns(['Open activity', 'Pause']));
+  return out;
+}
+function openPanel(id, quiet) {
+  const x = byId[id];
+  const close = make('button', { cls: 'x', id: 'px' }, '×');
+  panel.replaceChildren(close, ...(x.project ? sessionPanel(x, id) : orchPanel(x)));
   panel.classList.add('open');
   panel.classList.toggle('anim', !quiet);
   $('px').onclick = (e) => { e.stopPropagation(); closePanel(); };
@@ -997,7 +1025,13 @@ const filterDefs = [['all', 'All', null], ['needs', 'Needs me', 'var(--warning)'
 for (const [k, label, c] of filterDefs) {
   const b = document.createElement('button');
   b.className = 'chip' + (k === filter ? ' on' : '');
-  b.innerHTML = (c ? `<span class="sw" style="background:${c}"></span>` : '') + label;
+  if (c) {
+    const sw = document.createElement('span');
+    sw.className = 'sw';
+    sw.style.background = c;
+    b.appendChild(sw);
+  }
+  b.appendChild(document.createTextNode(label));
   b.onclick = () => {
     filter = k;
     document.querySelectorAll('#filters .chip').forEach((x) => x.classList.toggle('on', x === b));
@@ -1023,7 +1057,7 @@ $('play').onclick = () => {
 
 /** Dots on the scrubber where each session started. */
 function renderMarks() {
-  $('marks').innerHTML = '';
+  $('marks').replaceChildren();
   for (const s of SESSIONS) {
     const i = document.createElement('i');
     i.style.left = `${(s.timeline[0][0] / 60) * 100}%`;
