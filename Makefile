@@ -1,4 +1,4 @@
-.PHONY: help dev build install-app check clean install test tauri-dev tauri-build frontend-dev frontend-build rust-check cli dev-signing-setup dev-secrets-import licenses licenses-check fresh
+.PHONY: help dev build install-app check clean install test tauri-dev tauri-build frontend-dev frontend-build rust-check cli dev-signing-setup dev-secrets-import licenses licenses-check no-native-tls fresh
 
 # Default target
 .DEFAULT_GOAL := help
@@ -31,10 +31,19 @@ frontend-dev: ## Run frontend only in development mode
 frontend-build: ## Build frontend (TypeScript check + Vite bundle)
 	npm run build
 
+no-native-tls: ## Fail if native-tls or OpenSSL is built for any target (VEL-730)
+	@for crate in native-tls openssl-sys; do \
+		if cargo tree --manifest-path src-tauri/Cargo.toml --target all -e normal,build -i $$crate 2>/dev/null | grep -q "^$$crate v"; then \
+			echo "FAIL: $$crate is in the build. HTTPS must use rustls with aws-lc-rs (VEL-730)"; \
+			exit 1; \
+		fi; \
+	done; \
+	echo 'OK: no native-tls or OpenSSL in the build'
+
 rust-check: ## Check Rust code compilation
 	cd src-tauri && cargo check
 
-check: frontend-build rust-check licenses-check ## Run all checks (frontend + backend + Rust crate licences)
+check: frontend-build rust-check licenses-check no-native-tls ## Run all checks (frontend + backend + Rust crate licences + TLS stack)
 
 build: ## Build the full Tauri application
 	npm run tauri build

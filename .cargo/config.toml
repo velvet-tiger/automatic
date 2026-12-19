@@ -25,3 +25,9 @@ runner = ".cargo/sign-dev-binary.sh"
 
 [target.x86_64-apple-darwin]
 runner = ".cargo/sign-dev-binary.sh"
+
+# aws-lc-sys links an AWS-LC it finds installed on the build machine (through
+# OPENSSL_DIR or pkg-config) instead of building its bundled copy. Pin the
+# bundled copy, so every build ships the same AWS-LC (VEL-730).
+[env]
+AWS_LC_SYS_USE_SYSTEM = "0"

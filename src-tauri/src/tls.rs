@@ -63,14 +63,11 @@ mod tests {
         assert!(is_expected(CryptoProvider::get_default().expect("installed")));
     }
 
-    /// `ring`'s default provider offers only classical groups.
+    /// The provider the updater installs when none is set.
     #[test]
-    fn classical_only_provider_is_not_mistaken_for_ours() {
-        let classical = Arc::new(CryptoProvider {
-            kx_groups: vec![rustls::crypto::aws_lc_rs::kx_group::X25519],
-            ..provider()
-        });
-        assert!(!is_expected(&classical));
+    fn ring_provider_is_not_mistaken_for_ours() {
+        let ring = Arc::new(rustls::crypto::ring::default_provider());
+        assert!(!is_expected(&ring));
     }
 
     /// A full TLS 1.3 handshake in memory, with no network, built the way
