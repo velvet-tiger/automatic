@@ -412,7 +412,8 @@ Notes the user wrote are the user's: do not change them. Call orch_escalate to s
 /// When a run ends itself. Part of the fixed run text, so every
 /// orchestrator follows it whatever its playbook says.
 pub const END_RUN_RULE: &str = "\
-When the work you were given is finished and none of your workers is still working, call orch_end_run, then stop. \
+When the work you were given is finished, archive every worker you started, then call orch_end_run and stop. \
+It is refused while any worker you started is not archived. \
 Do not call it only because one wake had nothing to do. \
 Automatic ends this run when your turn ends, and the next event starts a fresh run. \
 It does not pause the orchestrator.";
