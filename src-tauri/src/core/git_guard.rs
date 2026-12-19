@@ -487,6 +487,29 @@ pub(crate) fn trusted_write_command(git: &GitInstall, dir: &Path) -> Command {
     command
 }
 
+/// [`trusted_write_command`] with every hook turned off, as
+/// [`commit_command`] turns them off: `core.hooksPath` points at a file,
+/// and every hook event and each config-based hook `config` names is
+/// disabled. The settings go in `GIT_CONFIG_*` entries, so a hook name
+/// holding `=` cannot escape. For writes that change the working tree
+/// (`git_ops::write`), which could replace a hook file in the tree and then
+/// run it. Check the git first with [`check_git_commits`].
+pub(crate) fn trusted_write_command_without_hooks(
+    git: &GitInstall,
+    dir: &Path,
+    config: &RepoConfig,
+) -> Result<Command, String> {
+    let settings = no_hook_settings(git, config)?;
+    let mut command = trusted_write_command(git, dir);
+    command.env("GIT_CONFIG_COUNT", settings.len().to_string());
+    for (index, (key, value)) in settings.iter().enumerate() {
+        command
+            .env(format!("GIT_CONFIG_KEY_{index}"), key)
+            .env(format!("GIT_CONFIG_VALUE_{index}"), value);
+    }
+    Ok(command)
+}
+
 /// Refuse a git too old for the Git area's writes, which read paths with
 /// `rev-parse --path-format=absolute` (git 2.31). `purpose` ends the
 /// message's last sentence.
@@ -1391,6 +1414,17 @@ mod tests {
             args,
             ["--no-pager", "-c", "core.editor=false", "-c", "sequence.editor=false", "-C", "/repo"]
         );
+        let quiet = trusted_write_command_without_hooks(git, Path::new("/repo"), &RepoConfig::default()).unwrap();
+        let envs: std::collections::HashMap<String, String> = quiet
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned())))
+            .collect();
+        let count: usize = envs["GIT_CONFIG_COUNT"].parse().unwrap();
+        let pairs: Vec<(&String, &String)> = (0..count)
+            .map(|i| (&envs[&format!("GIT_CONFIG_KEY_{i}")], &envs[&format!("GIT_CONFIG_VALUE_{i}")]))
+            .collect();
+        assert!(pairs.iter().any(|(k, v)| *k == "core.hooksPath" && **v == git.path.to_string_lossy()));
+        assert!(pairs.iter().any(|(k, v)| *k == "hook.post-checkout.enabled" && *v == "false"));
         assert!(check_git_writes(GitVersion(2, 30), "x").is_err());
         assert!(check_git_writes(GitVersion(2, 31), "x").is_ok());
     }

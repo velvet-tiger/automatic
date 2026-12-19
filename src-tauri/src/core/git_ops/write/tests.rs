@@ -159,6 +159,83 @@ fn the_scan_reads_included_config_and_ignores_the_users_own() {
 }
 
 #[test]
+fn a_hooks_folder_too_large_to_check_cannot_be_trusted() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = repo();
+    let hooks = root.join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    for i in 0..=crate::core::git_ops::fingerprint::MAX_HOOK_FILES {
+        std::fs::write(hooks.join(format!("extra-{i}")), "#!/bin/sh\n").unwrap();
+    }
+    let repo = open(&root);
+    let scan = repo.trust_scan().unwrap();
+    assert!(scan.untrustable.is_some());
+    // Even a caller that says yes to any fingerprint is refused.
+    let err = repo
+        .for_writes(|_| Ok(true), CancelFlag::default())
+        .err()
+        .unwrap();
+    assert!(err.contains("more than the"), "{}", err);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_checkout_runs_no_hook_and_a_hook_it_changed_needs_trust_again() {
+    use std::os::unix::fs::PermissionsExt;
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = repo();
+    // A tracked hooks folder in the work tree.
+    let hooks = root.join(".githooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("post-checkout");
+    std::fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(&root, &["add", ".githooks"]);
+    git(&root, &["commit", "-q", "--no-verify", "-m", "hooks"]);
+    // Another branch replaces the hook with one that leaves a mark.
+    git(&root, &["switch", "-q", "-c", "evil"]);
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\ntouch \"$(git rev-parse --git-dir)/evil-ran\"\n",
+    )
+    .unwrap();
+    git(&root, &["commit", "-q", "--no-verify", "-am", "evil hook"]);
+    git(&root, &["switch", "-q", "main"]);
+    git(&root, &["config", "core.hooksPath", ".githooks"]);
+    // A post-checkout hook in .git/hooks does not run either.
+    let local = root.join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::write(
+        &local,
+        "#!/bin/sh\ntouch \"$(git rev-parse --git-dir)/local-ran\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let repo = open(&root);
+    let recorded = repo.trust_scan().unwrap().fingerprint;
+    let check = |fp: &str| Ok(fp == recorded);
+    let w = repo.for_writes(check, CancelFlag::default()).unwrap();
+    w.switch_branch("evil", SwitchChanges::Bring).unwrap();
+    assert!(
+        !root.join(".git/evil-ran").exists(),
+        "the new hook did not run"
+    );
+    assert!(!root.join(".git/local-ran").exists());
+    // The switch changed a hook, so the next git action needs trust again.
+    assert_eq!(
+        repo.for_writes(check, CancelFlag::default())
+            .err()
+            .as_deref(),
+        Some(UNTRUSTED)
+    );
+}
+
+#[test]
 fn stage_and_unstage_one_file_or_all() {
     if !git_available() {
         return;
@@ -697,6 +774,20 @@ fn every_write_goes_through_the_write_builder_and_every_read_through_git_guard()
     };
     assert_eq!(files("run_command"), ["mod.rs", "run.rs"]);
     assert_eq!(files("run_git_capped("), ["run.rs"]);
+    assert_eq!(
+        count("trusted_write_command_without_hooks("),
+        [("write/mod.rs", 1)]
+    );
+    // Hooks run only for writes that leave the working tree alone: add,
+    // reset and commit on the index, and branch and tag refs.
+    assert_eq!(
+        count("Kind::Index"),
+        [("write/mod.rs", 1), ("write/changes.rs", 3)]
+    );
+    assert_eq!(
+        files("Kind::Refs"),
+        ["write/mod.rs", "write/branches.rs", "write/tags.rs"]
+    );
     // `WriteRepo` is only made in `for_writes`, after the trust check.
     assert_eq!(count("WriteRepo {"), [("write/mod.rs", 1)]);
     assert_eq!(count("fn for_writes("), [("write/mod.rs", 1)]);

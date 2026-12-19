@@ -2,7 +2,7 @@
 //! [`crate::core::git_ops::GitRepo::tags`].
 
 use super::branches::StartPoint;
-use super::{args, Index, MessageFile, WriteRepo};
+use super::{args, Kind, MessageFile, WriteRepo};
 use crate::core::git_ops::validate::{check_message, check_tag};
 
 impl WriteRepo<'_> {
@@ -30,13 +30,13 @@ impl WriteRepo<'_> {
         }
         a.extend(args(["--end-of-options", name]));
         a.extend(args(target.arg()));
-        self.run(&a, "tag", Index::Untouched).map(|_| ())
+        self.run(&a, "tag", Kind::Refs).map(|_| ())
     }
 
     /// Delete tag `name` here. A copy pushed to a remote stays there.
     pub fn delete_tag(&self, name: &str) -> Result<(), String> {
         check_tag(name)?;
         let a = args(["tag", "--delete", "--end-of-options", name]);
-        self.run(&a, "tag", Index::Untouched).map(|_| ())
+        self.run(&a, "tag", Kind::Refs).map(|_| ())
     }
 }

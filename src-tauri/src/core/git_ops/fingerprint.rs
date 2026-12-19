@@ -20,11 +20,12 @@ use super::GitRepo;
 /// point git at other files, or send traffic to another host.
 const RISKY_KEYS: &str = r"^(core\.(sshcommand|hookspath|fsmonitor|worktree|askpass)|credential\..*helper|remote\..*\.(uploadpack|receivepack)|url\..*\.(insteadof|pushinsteadof)|filter\..*|diff\.external|diff\..*\.(textconv|command)|merge\..*\.driver|gpg\.program|gpg\..*\.program|gpg\.ssh\.defaultkeycommand|hook\..*)$";
 
-/// Hook files listed. A folder with more is reported as having more.
+/// Hook files a trusted hooks folder may hold. A folder with more cannot be
+/// trusted: a partial hash would let a change hide.
 pub const MAX_HOOK_FILES: usize = 200;
-/// Bytes of one hook file hashed. A larger file is hashed by its start and
-/// its length.
-const MAX_HOOK_BYTES: u64 = 4 * 1024 * 1024;
+/// The largest hook file a trusted folder may hold. Each hook is hashed in
+/// full, so a larger one makes the folder one that cannot be trusted.
+pub const MAX_HOOK_BYTES: u64 = 4 * 1024 * 1024;
 /// Changes when the fingerprint's form changes, so an old record never
 /// matches a new form by chance.
 const FINGERPRINT_VERSION: &[u8] = b"automatic-git-trust-v1";
@@ -55,8 +56,12 @@ pub enum GitTrustKind {
 #[serde(rename_all = "camelCase")]
 pub struct GitTrustScan {
     pub items: Vec<GitTrustItem>,
-    /// The hooks folder held more than [`MAX_HOOK_FILES`] files.
+    /// The hooks folder held more than [`MAX_HOOK_FILES`] files, so the
+    /// list shows only some.
     pub hooks_truncated: bool,
+    /// Why this repository cannot be trusted for git actions at all, such
+    /// as a hook file too large to hash. Git actions are refused while set.
+    pub untrustable: Option<String>,
     /// The folder git looks in for hooks.
     pub hooks_path: String,
     /// Sent back to trust the folder, and kept in its trust record.
@@ -177,16 +182,28 @@ pub(crate) fn hide_userinfo(text: &str) -> String {
 }
 
 /// Every file in `dir` that git could run as a hook: any file not named
-/// `*.sample`, sorted by name, at most [`MAX_HOOK_FILES`]. A missing folder
-/// has none. The `bool` is true when there were more.
-pub(crate) fn list_hooks(dir: &Path) -> Result<(Vec<HookFile>, bool), String> {
+/// `*.sample`, sorted by name, each hashed in full. A missing folder has
+/// none. The reason is set, and the folder cannot be trusted, when it holds
+/// more than [`MAX_HOOK_FILES`] such files or one larger than
+/// [`MAX_HOOK_BYTES`]. The list then holds the first [`MAX_HOOK_FILES`],
+/// for display only.
+pub(crate) fn list_hooks(dir: &Path) -> Result<(Vec<HookFile>, Option<String>), String> {
+    list_hooks_capped(dir, MAX_HOOK_FILES, MAX_HOOK_BYTES)
+}
+
+/// [`list_hooks`] with the caps passed in, for tests.
+pub(crate) fn list_hooks_capped(
+    dir: &Path,
+    max_files: usize,
+    max_bytes: u64,
+) -> Result<(Vec<HookFile>, Option<String>), String> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e)
             if e.kind() == std::io::ErrorKind::NotFound
                 || e.kind() == std::io::ErrorKind::NotADirectory =>
         {
-            return Ok((Vec::new(), false))
+            return Ok((Vec::new(), None))
         }
         Err(e) => {
             return Err(format!(
@@ -205,33 +222,54 @@ pub(crate) fn list_hooks(dir: &Path) -> Result<(Vec<HookFile>, bool), String> {
         })
         .collect();
     paths.sort();
-    let truncated = paths.len() > MAX_HOOK_FILES;
-    paths.truncate(MAX_HOOK_FILES);
-    let hooks = paths
-        .iter()
-        .map(|path| {
-            Ok(HookFile {
-                name: path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                path: path.to_string_lossy().into_owned(),
-                digest: hash_file(path)?,
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    Ok((hooks, truncated))
+    let mut untrustable = (paths.len() > max_files).then(|| {
+        format!(
+            "The hooks folder {} holds {} files, more than the {} Automatic checks, so git \
+             actions cannot run here. Use a terminal for git in this repository.",
+            dir.display(),
+            paths.len(),
+            max_files
+        )
+    });
+    paths.truncate(max_files);
+    let mut hooks = Vec::with_capacity(paths.len());
+    for path in &paths {
+        let digest = match hash_file(path, max_bytes)? {
+            Some(digest) => digest,
+            None => {
+                untrustable.get_or_insert_with(|| {
+                    format!(
+                        "The hook {} is larger than {} KB, too large for Automatic to check, so \
+                         git actions cannot run here. Use a terminal for git in this repository.",
+                        path.display(),
+                        max_bytes / 1024
+                    )
+                });
+                "too-large".to_string()
+            }
+        };
+        hooks.push(HookFile {
+            name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            path: path.to_string_lossy().into_owned(),
+            digest,
+        });
+    }
+    Ok((hooks, untrustable))
 }
 
-/// A hash of the file's first [`MAX_HOOK_BYTES`] and its length.
-fn hash_file(path: &Path) -> Result<String, String> {
+/// A hash of the whole file. `None` when it is larger than `max_bytes`,
+/// judged by what was read, so a file that grows while read still counts.
+fn hash_file(path: &Path, max_bytes: u64) -> Result<Option<String>, String> {
     use std::io::Read;
     let file = std::fs::File::open(path)
         .map_err(|e| format!("Could not read the hook {}: {}", path.display(), e))?;
-    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
     let mut hash = Sha256::new();
-    let mut limited = file.take(MAX_HOOK_BYTES);
+    let mut limited = file.take(max_bytes + 1);
     let mut buf = [0u8; 64 * 1024];
+    let mut total: u64 = 0;
     loop {
         let read = limited
             .read(&mut buf)
@@ -239,10 +277,13 @@ fn hash_file(path: &Path) -> Result<String, String> {
         if read == 0 {
             break;
         }
+        total += read as u64;
         hash.update(&buf[..read]);
     }
-    hash.update(len.to_le_bytes());
-    Ok(hex::encode(hash.finalize()))
+    if total > max_bytes {
+        return Ok(None);
+    }
+    Ok(Some(hex::encode(hash.finalize())))
 }
 
 /// The folder git looks in for hooks: `core.hooksPath` when set, from the
@@ -321,10 +362,12 @@ impl GitRepo {
             .trim_end_matches(['\n', '\r'])
             .to_string();
         let dir = hooks_dir(Some(&configured), &paths.top, &paths.common_dir);
-        let (hooks, hooks_truncated) = list_hooks(&dir)?;
+        let (hooks, untrustable) = list_hooks(&dir)?;
+        let hooks_truncated = untrustable.is_some() && hooks.len() >= MAX_HOOK_FILES;
         Ok(GitTrustScan {
             items: trust_items(&settings, &hooks),
             hooks_truncated,
+            untrustable,
             hooks_path: dir.to_string_lossy().into_owned(),
             fingerprint: fingerprint(&settings, &hooks, hooks_truncated),
         })
@@ -440,12 +483,45 @@ mod tests {
     }
 
     #[test]
+    fn a_change_past_the_start_of_a_hook_changes_its_hash() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hook = tmp.path().join("pre-commit");
+        let start = "x".repeat(100_000);
+        std::fs::write(&hook, format!("{start}a")).unwrap();
+        let (one, _) = list_hooks(tmp.path()).unwrap();
+        std::fs::write(&hook, format!("{start}b")).unwrap();
+        let (two, _) = list_hooks(tmp.path()).unwrap();
+        assert_ne!(one[0].digest, two[0].digest);
+    }
+
+    #[test]
+    fn too_many_or_too_large_hooks_cannot_be_trusted() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["a", "b", "c"] {
+            std::fs::write(tmp.path().join(name), "#!/bin/sh\n").unwrap();
+        }
+        let (listed, untrustable) = list_hooks_capped(tmp.path(), 2, 1024).unwrap();
+        assert_eq!(listed.len(), 2);
+        assert!(untrustable.unwrap().contains("holds 3 files"));
+        assert_eq!(list_hooks_capped(tmp.path(), 3, 1024).unwrap().1, None);
+        std::fs::write(tmp.path().join("b"), "x".repeat(1025)).unwrap();
+        let (_, large) = list_hooks_capped(tmp.path(), 3, 1024).unwrap();
+        assert!(large.unwrap().contains("larger than"));
+        std::fs::write(tmp.path().join("b"), "x".repeat(1024)).unwrap();
+        assert_eq!(
+            list_hooks_capped(tmp.path(), 3, 1024).unwrap().1,
+            None,
+            "exactly the cap is fine"
+        );
+    }
+
+    #[test]
     fn sample_hooks_are_left_out() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("pre-commit.sample"), "x").unwrap();
         std::fs::write(tmp.path().join("pre-commit"), "#!/bin/sh\n").unwrap();
-        let (hooks, truncated) = list_hooks(tmp.path()).unwrap();
-        assert!(!truncated);
+        let (hooks, untrustable) = list_hooks(tmp.path()).unwrap();
+        assert_eq!(untrustable, None);
         assert_eq!(
             hooks.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
             ["pre-commit"]

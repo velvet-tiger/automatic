@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use super::{args, Index, MessageFile, WriteRepo};
+use super::{args, Kind, MessageFile, WriteRepo};
 use crate::core::git_ops::validate::{check_message, check_repo_path, literal_pathspec};
 use crate::core::git_ops::GitRepo;
 
@@ -208,7 +208,7 @@ impl WriteRepo<'_> {
             a.extend(args(["--"]));
             a.extend(args(pathspecs(paths)?));
         }
-        self.run(&a, "add", Index::Locks).map(|_| ())
+        self.run(&a, "add", Kind::Index).map(|_| ())
     }
 
     /// Unstage `paths`, or everything when `paths` is `None`. Their changes
@@ -219,7 +219,7 @@ impl WriteRepo<'_> {
             a.extend(args(["--"]));
             a.extend(args(pathspecs(paths)?));
         }
-        self.run(&a, "reset", Index::Locks).map(|_| ())
+        self.run(&a, "reset", Kind::Index).map(|_| ())
     }
 
     /// Throw away the unstaged changes to `path`. A tracked file goes back
@@ -230,7 +230,7 @@ impl WriteRepo<'_> {
         check_repo_path(path)?;
         if !untracked {
             let a = args(["restore", "--worktree", "--", &literal_pathspec(path)]);
-            return self.run(&a, "restore", Index::Locks).map(|_| ());
+            return self.run(&a, "restore", Kind::Tree).map(|_| ());
         }
         let listed = self.repo.output(
             &[
@@ -268,7 +268,7 @@ impl WriteRepo<'_> {
         if amend {
             a.extend(args(["--amend"]));
         }
-        self.run(&a, "commit", Index::Locks)?;
+        self.run(&a, "commit", Kind::Index)?;
         let head = self
             .repo
             .output(&["rev-parse", "--verify", "HEAD"], "rev-parse")?;

@@ -8,7 +8,7 @@
 //! dropped another stash, that stash is stored again and the drop fails,
 //! so nothing is lost.
 
-use super::{args, Index, WriteRepo};
+use super::{args, Kind, WriteRepo};
 use crate::core::git_ops::stash::parse_stashes;
 use crate::core::git_ops::validate::{check_hash, check_stash_message};
 use crate::core::git_ops::GitRepo;
@@ -104,7 +104,7 @@ impl WriteRepo<'_> {
         if let Some(message) = &message {
             a.extend(args([format!("--message={message}")]));
         }
-        self.run(&a, "stash", Index::Locks)?;
+        self.run(&a, "stash", Kind::Tree)?;
         match self.repo.top_stash()? {
             Some(after) if Some(&after) != before.as_ref() => Ok(after),
             _ => Err("There are no changes to stash.".into()),
@@ -115,7 +115,7 @@ impl WriteRepo<'_> {
     pub fn stash_apply(&self, hash: &str) -> Result<(), String> {
         let slot = self.repo.find_stash(hash)?;
         let a = args(["stash", "apply", "--end-of-options", &slot.hash]);
-        self.run(&a, "stash apply", Index::Locks).map(|_| ())
+        self.run(&a, "stash apply", Kind::Tree).map(|_| ())
     }
 
     /// Apply the stash with commit `hash`, then drop it. When the apply
@@ -136,7 +136,7 @@ impl WriteRepo<'_> {
             "--end-of-options",
             &format!("stash@{{{}}}", slot.index),
         ]);
-        self.run(&a, "stash drop", Index::Untouched)?;
+        self.run(&a, "stash drop", Kind::Tree)?;
         let after = self.repo.stash_slots()?;
         if !after.iter().any(|s| s.hash == slot.hash) {
             return Ok(());
@@ -156,7 +156,7 @@ impl WriteRepo<'_> {
                 &format!("--message={}", lost.subject),
                 &lost.hash,
             ]);
-            self.run(&restore, "stash store", Index::Untouched)?;
+            self.run(&restore, "stash store", Kind::Tree)?;
         }
         Err("The stash list changed while Automatic was dropping the stash, so it dropped nothing. Try again.".into())
     }

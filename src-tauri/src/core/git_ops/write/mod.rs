@@ -33,7 +33,9 @@ use std::time::Duration;
 
 use super::fingerprint::WritePaths;
 use super::GitRepo;
-use crate::core::git_guard::{check_git_writes, trusted_write_command};
+use crate::core::git_guard::{
+    check_git_commits, check_git_writes, trusted_write_command, trusted_write_command_without_hooks,
+};
 use crate::core::remote_sources::{run_git_capped_watched, CappedOutput};
 
 /// Ends the "Update git to ..." sentence when git is too old.
@@ -88,7 +90,13 @@ impl GitRepo {
         cancel: CancelFlag,
     ) -> Result<WriteRepo<'_>, String> {
         check_git_writes(self.install.version, PURPOSE)?;
+        // Tree writes turn hooks off by name, which needs every name to be
+        // valid config.
+        check_git_commits(&self.config, self.install.version, PURPOSE)?;
         let scan = self.trust_scan()?;
+        if let Some(reason) = &scan.untrustable {
+            return Err(reason.clone());
+        }
         if !trusted(&scan.fingerprint)? {
             return Err(UNTRUSTED.to_string());
         }
@@ -100,11 +108,30 @@ impl GitRepo {
     }
 }
 
-/// Whether a write takes the index lock.
+/// What a write touches, which decides the lock check and the hooks.
+///
+/// Hooks run for [`Kind::Index`] and [`Kind::Refs`], as in the user's
+/// terminal: a commit runs `pre-commit` and `commit-msg` from the hooks the
+/// user trusted, and the trust check before every write found them
+/// unchanged.
+///
+/// A [`Kind::Tree`] write rewrites files in the working tree (switch,
+/// checkout, stash, restore). When the hooks folder is in the tree, as with
+/// a tracked `core.hooksPath = .githooks`, that write can replace a hook
+/// file with one the user never saw, and git would then run it as
+/// `post-checkout` in the same command. So every hook is off for these
+/// writes, wherever the hooks live. This keeps the normal `.git/hooks`
+/// commit hooks working and costs only checkout-time hooks such as
+/// `post-checkout`. Any hook file a tree write changed alters the
+/// fingerprint, so the next write asks for trust again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Index {
-    Locks,
-    Untouched,
+pub(crate) enum Kind {
+    /// Writes the index only: stage, unstage, commit.
+    Index,
+    /// Rewrites files in the working tree. Hooks off.
+    Tree,
+    /// Writes refs only: branches and tags. No index lock is taken.
+    Refs,
 }
 
 /// The message for a write that met another git command's lock.
@@ -141,16 +168,23 @@ impl WriteRepo<'_> {
         &self,
         args: &[OsString],
         what: &str,
-        index: Index,
+        kind: Kind,
     ) -> Result<WriteOutput, String> {
         let lock = self.paths.git_dir.join("index.lock");
-        if index == Index::Locks && lock.exists() {
+        if kind != Kind::Refs && lock.exists() {
             return Err(locked_message(&lock));
         }
         if self.cancel.is_cancelled() {
             return Err(cancelled(what));
         }
-        let mut command = trusted_write_command(&self.repo.install, &self.repo.dir);
+        let mut command = match kind {
+            Kind::Tree => trusted_write_command_without_hooks(
+                &self.repo.install,
+                &self.repo.dir,
+                &self.repo.config,
+            )?,
+            Kind::Index | Kind::Refs => trusted_write_command(&self.repo.install, &self.repo.dir),
+        };
         command.args(args);
         let label = self.repo.dir.display().to_string();
         let cancel = self.cancel.clone();
@@ -164,11 +198,13 @@ impl WriteRepo<'_> {
             &mut watch,
         )? {
             CappedOutput::Output(output) => output,
-            CappedOutput::TooLarge => return Err(format!(
+            CappedOutput::TooLarge => {
+                return Err(format!(
                 "git {} printed more than {} MB, so Automatic stopped it. Run it in a terminal.",
                 what,
                 MAX_WRITE_OUTPUT / (1024 * 1024)
-            )),
+            ))
+            }
         };
         let out = WriteOutput {
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),

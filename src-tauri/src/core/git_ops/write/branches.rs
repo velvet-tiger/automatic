@@ -6,7 +6,7 @@
 
 use serde::Deserialize;
 
-use super::{args, Index, WriteRepo};
+use super::{args, Kind, WriteRepo};
 use crate::core::git_ops::validate::{check_branch_ref, check_hash, check_new_branch, check_tag};
 use crate::core::git_ops::GitRepo;
 
@@ -118,11 +118,7 @@ impl WriteRepo<'_> {
             args(["branch", "--end-of-options", name])
         };
         a.extend(args(start.arg()));
-        let index = if switch {
-            Index::Locks
-        } else {
-            Index::Untouched
-        };
+        let index = if switch { Kind::Tree } else { Kind::Refs };
         self.run(&a, if switch { "switch" } else { "branch" }, index)
             .map(|_| ())
     }
@@ -146,7 +142,7 @@ impl WriteRepo<'_> {
             }
             _ => None,
         };
-        match (self.run(&switch, "switch", Index::Locks), stashed) {
+        match (self.run(&switch, "switch", Kind::Tree), stashed) {
             (Ok(_), _) => Ok(()),
             (Err(e), None) => Err(e),
             (Err(e), Some(hash)) => match self.stash_pop(&hash) {
@@ -180,7 +176,7 @@ impl WriteRepo<'_> {
             "--end-of-options",
             remote_ref,
         ]);
-        self.run(&a, "switch", Index::Locks).map(|_| ())
+        self.run(&a, "switch", Kind::Tree).map(|_| ())
     }
 
     /// Rename the local branch `from` to `to`.
@@ -188,7 +184,7 @@ impl WriteRepo<'_> {
         check_existing_branch(from)?;
         check_new_branch(to)?;
         let a = args(["branch", "--move", "--end-of-options", from, to]);
-        self.run(&a, "branch", Index::Untouched).map(|_| ())
+        self.run(&a, "branch", Kind::Refs).map(|_| ())
     }
 
     /// Delete the local branch `name`. Without `force`, git refuses a
@@ -200,7 +196,7 @@ impl WriteRepo<'_> {
             a.extend(args(["--force"]));
         }
         a.extend(args(["--end-of-options", name]));
-        self.run(&a, "branch", Index::Untouched).map(|_| ())
+        self.run(&a, "branch", Kind::Refs).map(|_| ())
     }
 }
 

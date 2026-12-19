@@ -176,6 +176,9 @@ pub async fn git_trust_folder(
     let done = read_repo(project, move |repo| {
         // Read before the store's lock is taken: no git runs under it.
         let now = repo.trust_scan()?;
+        if let Some(reason) = now.untrustable {
+            return Err(reason);
+        }
         if now.fingerprint != git_fingerprint {
             return Err(
                 "The repository's git settings or hooks changed while you were reviewing them. Review them again."
