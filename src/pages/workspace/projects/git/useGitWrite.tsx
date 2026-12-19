@@ -27,6 +27,8 @@ export interface GitWrite {
   run<T>(label: string, command: string, args: Record<string, unknown>, parse: (value: unknown) => T, options?: RunOptions): Promise<WriteResult<T>>;
   /** Stop the running action. */
   cancel(): void;
+  /** The working tree has changes a switch would carry or a stash would save. */
+  dirty: boolean;
   /** The last failure shown in the area, and a way to clear it. */
   error: string | null;
   clearError(): void;
@@ -38,6 +40,7 @@ const READ_ONLY: GitWrite = {
   running: null,
   run: () => Promise.resolve({ ok: false, error: UNTRUSTED_REASON }),
   cancel: () => {},
+  dirty: false,
   error: null,
   clearError: () => {},
 };
@@ -57,11 +60,14 @@ export function useGitWrite(): GitWrite {
 export function GitWriteProvider({
   project,
   canWrite,
+  dirty = false,
   onChanged,
   children,
 }: {
   project: string;
   canWrite: boolean;
+  /** See {@link GitWrite.dirty}. */
+  dirty?: boolean;
   onChanged: () => void;
   children: ReactNode;
 }) {
@@ -107,10 +113,11 @@ export function GitWriteProvider({
       running,
       run,
       cancel,
+      dirty,
       error,
       clearError: () => setError(null),
     }),
-    [canWrite, running, run, cancel, error],
+    [canWrite, running, run, cancel, dirty, error],
   );
   return <GitWriteContext.Provider value={value}>{children}</GitWriteContext.Provider>;
 }

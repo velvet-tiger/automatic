@@ -2,16 +2,17 @@ import { describe, expect, it } from "vitest";
 import { canCommit, commitLabel, discardPreview, displayKey, localNameFor, refNameProblem, trustSummary } from "./writeLogic";
 
 describe("trustSummary", () => {
-  const setting = (name: string) => ({ kind: "setting" as const, name, detail: "x" });
-  const hook = (name: string) => ({ kind: "hook" as const, name, detail: `/h/${name}` });
+  const setting = (name: string, submodule: string | null = null) => ({ kind: "setting" as const, name, detail: "x", submodule });
+  const hook = (name: string) => ({ kind: "hook" as const, name, detail: `/h/${name}`, submodule: null });
 
   it("names settings as git's docs write them, and hooks", () => {
     expect(displayKey("core.sshcommand")).toBe("core.sshCommand");
     expect(displayKey("url.https://x/.insteadof")).toBe("url.https://x/.insteadOf");
     expect(trustSummary([setting("core.sshcommand"), hook("pre-commit")])).toBe("This repository sets core.sshCommand and has a pre-commit hook.");
     expect(trustSummary([hook("pre-commit"), hook("commit-msg")])).toBe("This repository has pre-commit and commit-msg hooks.");
-    expect(trustSummary(["a.b", "c.d", "e.f", "g.h"].map(setting))).toBe("This repository sets a.b, c.d, e.f and 1 more.");
-    expect(trustSummary([])).toBe("This repository sets nothing of its own that runs a program.");
+    expect(trustSummary(["a.b", "c.d", "e.f", "g.h"].map((n) => setting(n)))).toBe("This repository sets a.b, c.d, e.f and 1 more.");
+    expect(trustSummary([])).toBe("This repository and its submodules set nothing of their own that runs a program.");
+    expect(trustSummary([setting("core.fsmonitor", "lib")])).toBe("This repository and its submodules set core.fsmonitor.");
   });
 });
 

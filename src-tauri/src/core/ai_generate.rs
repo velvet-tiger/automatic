@@ -287,6 +287,12 @@ fn commit_message_prompt(staged: &crate::core::git_ops::write::changes::StagedSu
     prompt.push_str("Summary of the staged changes:\n<stat>\n");
     prompt.push_str(staged.stat.trim_end());
     prompt.push_str("\n</stat>\n\n");
+    if !staged.withheld.is_empty() {
+        prompt.push_str(&format!(
+            "The content of {} staged file(s) that may hold secrets was left out; describe them from their names only.\n\n",
+            staged.withheld.len()
+        ));
+    }
     if staged.patch.is_empty() {
         prompt.push_str("The diff is too large to include. Write the message from the summary.\n");
     } else {
@@ -326,11 +332,14 @@ mod commit_message_tests {
             patch: "diff --git a/a.rs b/a.rs\n".into(),
             truncated: true,
             recent_subjects: vec!["feat(git): add x".into()],
+            withheld: vec![".env".into()],
         };
         let prompt = commit_message_prompt(&staged);
         assert!(prompt.contains("- feat(git): add x"));
         assert!(prompt.contains("<diff>\ndiff --git"));
         assert!(prompt.contains("(cut short)"));
+        assert!(prompt.contains("1 staged file(s) that may hold secrets"));
+        assert!(!prompt.contains(".env"), "withheld names are not repeated beyond the summary");
         let no_patch = commit_message_prompt(&StagedSummary { patch: String::new(), ..staged });
         assert!(no_patch.contains("too large to include"));
     }

@@ -145,6 +145,8 @@ export interface GitTrustItem {
   name: string;
   /** The setting's value, or the hook file's path. */
   detail: string;
+  /** The submodule's path when the setting or hook is a submodule's. */
+  submodule: string | null;
 }
 
 export interface GitTrustScan {
@@ -153,6 +155,8 @@ export interface GitTrustScan {
   /** Why git actions can never run here, such as a hook too large to check. */
   untrustable: string | null;
   hooksPath: string;
+  /** Submodule git folders the scan read. */
+  submodules: number;
   /** Sent back unchanged to trust the folder. */
   fingerprint: string;
 }
@@ -169,9 +173,14 @@ export interface GitTrustState {
 /** What "Change the last commit" would change. */
 export interface AmendInfo {
   message: string;
-  onUpstream: boolean;
-  upstream: string | null;
+  /** A remote branch already has the last commit. */
+  onRemote: boolean;
+  /** The first few remote branches that have it. */
+  remotes: string[];
 }
+
+/** What a plain branch delete did. */
+export type DeleteOutcome = "deleted" | "notMerged";
 
 // ── Checks ────────────────────────────────────────────────────────────────────
 
@@ -438,11 +447,17 @@ export function parseGitTrust(value: unknown): GitTrustState | null {
       git: {
         items: list(git.items, "git settings", (item) => {
           const i = record(item, "git setting");
-          return { kind: oneOf(i.kind, ["setting", "hook"] as const, "git setting kind"), name: text(i.name, "setting name"), detail: text(i.detail, "setting value") };
+          return {
+            kind: oneOf(i.kind, ["setting", "hook"] as const, "git setting kind"),
+            name: text(i.name, "setting name"),
+            detail: text(i.detail, "setting value"),
+            submodule: textOrNull(i.submodule, "submodule"),
+          };
         }),
         hooksTruncated: flag(git.hooksTruncated, "hooks truncated"),
         untrustable: textOrNull(git.untrustable, "untrustable reason"),
         hooksPath: text(git.hooksPath, "hooks folder"),
+        submodules: count(git.submodules, "submodule count"),
         fingerprint: text(git.fingerprint, "git fingerprint"),
       },
     };
@@ -453,13 +468,18 @@ export function parseGitTrust(value: unknown): GitTrustState | null {
 export function parseAmendInfo(value: unknown): AmendInfo | null {
   return orNull(value, (raw) => {
     const v = record(raw, "last commit");
-    return { message: text(v.message, "last commit message"), onUpstream: flag(v.onUpstream, "on upstream"), upstream: textOrNull(v.upstream, "upstream") };
+    return { message: text(v.message, "last commit message"), onRemote: flag(v.onRemote, "on a remote"), remotes: texts(v.remotes, "remote branches") };
   });
 }
 
 /** `git_commit`'s reply: the new commit's hash. */
 export function parseCommitResult(value: unknown): string {
   return text(record(value, "commit").hash, "commit hash");
+}
+
+/** `git_delete_branch`'s reply. */
+export function parseDeleteOutcome(value: unknown): DeleteOutcome {
+  return oneOf(value, ["deleted", "notMerged"] as const, "delete outcome");
 }
 
 /** A reply that is plain text, such as a stash hash or an AI message. */

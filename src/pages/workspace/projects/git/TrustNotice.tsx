@@ -45,7 +45,8 @@ export function TrustNotice({ project, trust, onTrusted }: { project: string; tr
               ? "This repository's git settings or hooks changed since you trusted it, so the Git area is read-only."
               : "This folder is not trusted, so the Git area is read-only."}
           </b>{" "}
-          Trusting it lets Automatic run git here the way your terminal does, with this repository's hooks and settings.{" "}
+          Trusting it lets Automatic run git here the way your terminal does, with your own git settings and this repository's hooks and settings
+          {trust.git.submodules > 0 ? ", and its submodules' too" : ""}.{" "}
           {trustSummary(trust.git.items)}
           {trust.git.untrustable !== null && <span className="block mt-1 text-danger">{trust.git.untrustable}</span>}
         </p>
@@ -101,14 +102,21 @@ export function TrustNotice({ project, trust, onTrusted }: { project: string; tr
 /** The repository's settings and hooks that git actions would run. */
 function GitItemList({ items, hooksPath, truncated }: { items: GitTrustItem[]; hooksPath: string; truncated: boolean }) {
   if (items.length === 0) {
-    return <p className="text-[12px] text-text-base">Git would run only your own git settings and no hooks of this repository.</p>;
+    return (
+      <p className="text-[12px] text-text-base">
+        Neither this repository nor its submodules set anything of their own that runs a program. Git runs with your own git settings and hooks.
+      </p>
+    );
   }
   return (
     <div>
       <ul aria-label="What git would run" className="rounded-md border border-border-strong/40 divide-y divide-border-strong/40 max-h-60 overflow-y-auto custom-scrollbar bg-bg-input">
         {items.map((item, i) => (
           <li key={i} className="flex gap-3 px-3 py-1.5 text-[12px]">
-            <span className="shrink-0 w-[160px] text-warning font-mono break-all">{item.kind === "hook" ? `${item.name} hook` : displayKey(item.name)}</span>
+            <span className="shrink-0 w-[160px] text-warning font-mono break-all">
+              {item.kind === "hook" ? `${item.name} hook` : displayKey(item.name)}
+              {item.submodule !== null && <span className="block font-sans text-[11px] text-text-muted">in submodule {item.submodule}</span>}
+            </span>
             <span className="font-mono text-[11px] text-text-base break-all">{item.detail}</span>
           </li>
         ))}

@@ -464,11 +464,19 @@ pub(crate) fn check_git_merges(
 ///   are `false`, and so are `GIT_EDITOR` and `GIT_SEQUENCE_EDITOR`, which
 ///   beat both settings. A message goes in a file;
 /// - never asks for a password on a terminal (`GIT_TERMINAL_PROMPT=0`);
+/// - never reaches the network: these writes are local, so every transport
+///   is refused (`GIT_ALLOW_PROTOCOL=none`) and a partial clone never
+///   fetches a missing object (`GIT_NO_LAZY_FETCH=1`). Otherwise a
+///   checkout in a partial clone would run whatever `remote.*.url` names,
+///   such as an `ext::` command;
 /// - opens no console window on Windows.
+///
+/// `extra` are `GIT_CONFIG_*` entries set on top, which beat the
+/// repository's config and pass down to submodules.
 ///
 /// Check the git first with [`check_git_writes`]. Callers pass every value
 /// from a user after `--end-of-options` or `--`.
-pub(crate) fn trusted_write_command(git: &GitInstall, dir: &Path) -> Command {
+pub(crate) fn trusted_write_command(git: &GitInstall, dir: &Path, extra: &[(String, String)]) -> Command {
     let mut command = Command::new(&git.path);
     hide_console_window(&mut command);
     for variable in CALLER_VARIABLES {
@@ -479,11 +487,22 @@ pub(crate) fn trusted_write_command(git: &GitInstall, dir: &Path) -> Command {
         .env("GIT_EDITOR", "false")
         .env("GIT_SEQUENCE_EDITOR", "false")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ALLOW_PROTOCOL", "none")
+        .env("GIT_NO_LAZY_FETCH", "1")
         .arg("--no-pager")
         .args(["-c", "core.editor=false"])
         .args(["-c", "sequence.editor=false"])
+        .args(["-c", "protocol.allow=never"])
         .arg("-C")
         .arg(git_dir_arg(dir));
+    if !extra.is_empty() {
+        command.env("GIT_CONFIG_COUNT", extra.len().to_string());
+        for (index, (key, value)) in extra.iter().enumerate() {
+            command
+                .env(format!("GIT_CONFIG_KEY_{index}"), key)
+                .env(format!("GIT_CONFIG_VALUE_{index}"), value);
+        }
+    }
     command
 }
 
@@ -498,15 +517,25 @@ pub(crate) fn trusted_write_command_without_hooks(
     git: &GitInstall,
     dir: &Path,
     config: &RepoConfig,
+    extra: &[(String, String)],
 ) -> Result<Command, String> {
-    let settings = no_hook_settings(git, config)?;
-    let mut command = trusted_write_command(git, dir);
-    command.env("GIT_CONFIG_COUNT", settings.len().to_string());
-    for (index, (key, value)) in settings.iter().enumerate() {
-        command
-            .env(format!("GIT_CONFIG_KEY_{index}"), key)
-            .env(format!("GIT_CONFIG_VALUE_{index}"), value);
+    let mut settings = no_hook_settings(git, config)?;
+    settings.extend(extra.iter().cloned());
+    Ok(trusted_write_command(git, dir, &settings))
+}
+
+/// [`probe_command`] cut off from a calling git process, as
+/// [`isolated_git_command`] is: inherited `GIT_DIR`, `GIT_WORK_TREE` and
+/// the rest of [`CALLER_VARIABLES`] are removed, and inherited
+/// `GIT_CONFIG_*` entries are dropped.
+pub(crate) fn isolated_probe_command(git: &GitInstall, dir: &Path) -> Result<Command, String> {
+    let mut command = probe_command(git, dir)?;
+    for variable in CALLER_VARIABLES {
+        command.env_remove(variable);
     }
+    // The probe adds no entries of its own, so a count of 0 drops the
+    // inherited ones.
+    command.env("GIT_CONFIG_COUNT", "0");
     Ok(command)
 }
 
@@ -1389,7 +1418,7 @@ mod tests {
     #[test]
     fn trusted_writes_keep_user_config_but_cut_off_callers_and_editors() {
         let Some(git) = git_install() else { return };
-        let command = trusted_write_command(git, Path::new("/repo"));
+        let command = trusted_write_command(git, Path::new("/repo"), &[]);
         let removed = |name: &str| command.get_envs().any(|(k, v)| k == name && v.is_none());
         for variable in CALLER_VARIABLES {
             assert!(removed(variable), "{} is removed", variable);
@@ -1406,15 +1435,26 @@ mod tests {
         assert_eq!(set("GIT_TERMINAL_PROMPT").as_deref(), Some("0"));
         // None of the read builder's protections that would turn off the
         // user's own hooks, signing or transports.
-        for absent in ["GIT_ALLOW_PROTOCOL", "GIT_NO_LAZY_FETCH", "GIT_OPTIONAL_LOCKS"] {
-            assert_eq!(set(absent), None, "{}", absent);
-        }
+        assert_eq!(set("GIT_OPTIONAL_LOCKS"), None);
+        // Local writes never reach the network, lazy fetches included.
+        assert_eq!(set("GIT_ALLOW_PROTOCOL").as_deref(), Some("none"));
+        assert_eq!(set("GIT_NO_LAZY_FETCH").as_deref(), Some("1"));
         let args: Vec<String> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(
             args,
-            ["--no-pager", "-c", "core.editor=false", "-c", "sequence.editor=false", "-C", "/repo"]
+            [
+                "--no-pager",
+                "-c",
+                "core.editor=false",
+                "-c",
+                "sequence.editor=false",
+                "-c",
+                "protocol.allow=never",
+                "-C",
+                "/repo"
+            ]
         );
-        let quiet = trusted_write_command_without_hooks(git, Path::new("/repo"), &RepoConfig::default()).unwrap();
+        let quiet = trusted_write_command_without_hooks(git, Path::new("/repo"), &RepoConfig::default(), &[("core.fsmonitor".into(), String::new())]).unwrap();
         let envs: std::collections::HashMap<String, String> = quiet
             .get_envs()
             .filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned())))
@@ -1425,6 +1465,7 @@ mod tests {
             .collect();
         assert!(pairs.iter().any(|(k, v)| *k == "core.hooksPath" && **v == git.path.to_string_lossy()));
         assert!(pairs.iter().any(|(k, v)| *k == "hook.post-checkout.enabled" && *v == "false"));
+        assert!(pairs.iter().any(|(k, v)| *k == "core.fsmonitor" && v.is_empty()), "extra entries are kept");
         assert!(check_git_writes(GitVersion(2, 30), "x").is_err());
         assert!(check_git_writes(GitVersion(2, 31), "x").is_ok());
     }

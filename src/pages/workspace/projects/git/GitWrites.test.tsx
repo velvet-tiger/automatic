@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { act } from "@testing-library/react";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs, type InvokeRoute } from "../../../../test/tauriMock";
 import GitArea from "./GitArea";
@@ -83,6 +84,16 @@ describe("Git area trust", () => {
     await waitFor(() => expect(calls("git_trust_folder")[0]).toMatchObject({ settingsFingerprint: null }));
   });
 
+  it("names submodule settings in the notice and the review", async () => {
+    routes({ git_trust: trustReply({ submoduleItem: true }) });
+    render(<GitArea projectKey="key-a" />);
+    const notice = await screen.findByRole("region", { name: "Folder trust" });
+    expect(notice).toHaveTextContent("and its submodules' too");
+    expect(notice).toHaveTextContent("This repository and its submodules set core.sshCommand and core.fsmonitor and have a pre-commit hook.");
+    fireEvent.click(screen.getByRole("button", { name: "Review and trust" }));
+    expect(screen.getByRole("list", { name: "What git would run" })).toHaveTextContent("in submodule lib");
+  });
+
   it("offers no trust for a repository too large to check", async () => {
     routes({ git_trust: trustReply({ untrustable: "The hooks folder holds 900 files." }) });
     render(<GitArea projectKey="key-a" />);
@@ -130,7 +141,7 @@ describe("Git area actions", () => {
   });
 
   it("fills the last message to change the last commit and warns when it is pushed", async () => {
-    routes({ git_amend_info: { message: "fix: old", onUpstream: true, upstream: "origin/main" }, git_commit: { hash: "b".repeat(40) } });
+    routes({ git_amend_info: { message: "fix: old", onRemote: true, remotes: ["origin/main"] }, git_commit: { hash: "b".repeat(40) } });
     render(<GitArea projectKey="key-a" />);
     fireEvent.click(await screen.findByRole("checkbox", { name: "Change the last commit" }));
     expect(await screen.findByRole("textbox", { name: "Commit message" })).toHaveValue("fix: old");
@@ -171,6 +182,37 @@ describe("Git area actions", () => {
     fireEvent.click(screen.getByRole("button", { name: "Discard notes.txt" }));
     fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Delete file" }));
     await waitFor(() => expect(calls("git_discard")[0]).toMatchObject({ path: "notes.txt", untracked: true }));
+  });
+
+  it("shows the running action with Cancel, which stops it in this project", async () => {
+    let finish: (value: unknown) => void = () => {};
+    routes({ git_commit: () => new Promise((resolve) => (finish = resolve)) });
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.change(await screen.findByRole("textbox", { name: "Commit message" }), { target: { value: "feat: x" } });
+    fireEvent.click(screen.getByRole("button", { name: "Commit 1 file" }));
+    const running = await screen.findByRole("status");
+    expect(running).toHaveTextContent("Committing…");
+    // Every other action is off while one runs.
+    expect(screen.getByRole("button", { name: "Stage all" })).toBeDisabled();
+    fireEvent.click(within(running).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(calls("git_cancel")[0]).toEqual({ project: "key-a" }));
+    await act(async () => finish({ hash: "c".repeat(40) }));
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  });
+
+  it("turns Stage all off while files have conflicts", async () => {
+    routes({ git_status: statusReply({ conflicted: [{ path: "c.rs", origPath: null, kind: "conflicted" }] }) });
+    render(<GitArea projectKey="key-a" />);
+    const button = await screen.findByRole("button", { name: "Stage all" });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute("title", "Resolve the conflicts first, or stage files one by one");
+  });
+
+  it("unstages both paths of a staged rename", async () => {
+    routes({ git_status: statusReply({ staged: [{ path: "new.rs", origPath: "old.rs", kind: "renamed" }] }) });
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Unstage new.rs" }));
+    await waitFor(() => expect(calls("git_unstage")[0]).toEqual({ project: "key-a", paths: ["new.rs", "old.rs"] }));
   });
 
   it("shows an action's failure in the area", async () => {
@@ -235,6 +277,31 @@ describe("Git area branches, stashes and tags", () => {
     await waitFor(() => expect(calls("git_delete_branch")[0]).toEqual({ project: "key-a", name: "feature/x", force: true }));
   });
 
+  it("asks before forcing only when the engine says the branch is not merged, and shows other errors", async () => {
+    const reply = branches();
+    (reply.local as Record<string, unknown>[])[2]!.merged = true;
+    routes({ git_branches: reply, git_delete_branch: (args: InvokeArgs) => (args?.force === true ? "deleted" : "notMerged") });
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Branches" }));
+    fireEvent.click(await screen.findByRole("button", { name: "More for feature/x" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+    await waitFor(() => expect(calls("git_delete_branch")[0]).toMatchObject({ force: false }));
+    fireEvent.click(within(await screen.findByRole("alertdialog", { name: "Delete feature/x" })).getByRole("button", { name: "Delete anyway" }));
+    await waitFor(() => expect(calls("git_delete_branch")[1]).toMatchObject({ force: true }));
+  });
+
+  it("shows a delete that failed for another reason, with no force offer", async () => {
+    const reply = branches();
+    (reply.local as Record<string, unknown>[])[2]!.merged = true;
+    routes({ git_branches: reply, git_delete_branch: reject("Another git command is changing this repository") });
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Branches" }));
+    fireEvent.click(await screen.findByRole("button", { name: "More for feature/x" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Another git command is changing this repository");
+    expect(screen.queryByRole("alertdialog", { name: "Delete feature/x" })).toBeNull();
+  });
+
   it("makes a new branch and refuses a name that looks like an option", async () => {
     render(<GitArea projectKey="key-a" />);
     fireEvent.click(await screen.findByRole("tab", { name: "Branches" }));
@@ -244,7 +311,11 @@ describe("Git area branches, stashes and tags", () => {
     expect(screen.getByRole("button", { name: "Create branch" })).toBeDisabled();
     fireEvent.change(name, { target: { value: "feature/y" } });
     fireEvent.click(screen.getByRole("button", { name: "Create branch" }));
-    await waitFor(() => expect(calls("git_create_branch")[0]).toEqual({ project: "key-a", name: "feature/y", start: null, switch: true }));
+    // The tree has changes, so the switch asks first.
+    const question = await screen.findByRole("alertdialog", { name: "Switch to feature/y" });
+    expect(calls("git_create_branch")).toHaveLength(0);
+    fireEvent.click(within(question).getByRole("button", { name: "Bring them" }));
+    await waitFor(() => expect(calls("git_create_branch")[0]).toEqual({ project: "key-a", name: "feature/y", start: null, switch: true, changes: "bring" }));
   });
 
   it("checks out a remote branch as a tracking branch", async () => {
@@ -256,7 +327,10 @@ describe("Git area branches, stashes and tags", () => {
     // origin/main has a local main already.
     expect(await screen.findByRole("button", { name: "Check out origin/main" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Check out origin/release" }));
-    await waitFor(() => expect(calls("git_checkout_remote")[0]).toEqual({ project: "key-a", remoteRef: "refs/remotes/origin/release", local: "release" }));
+    const question = await screen.findByRole("alertdialog", { name: "Switch to release" });
+    expect(calls("git_checkout_remote")).toHaveLength(0);
+    fireEvent.click(within(question).getByRole("button", { name: "Stash them" }));
+    await waitFor(() => expect(calls("git_checkout_remote")[0]).toEqual({ project: "key-a", remoteRef: "refs/remotes/origin/release", local: "release", changes: "stash" }));
   });
 
   it("stashes changes, applies by hash and asks before a drop", async () => {
@@ -302,7 +376,7 @@ describe("Git area branches, stashes and tags", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "New branch: name" }), { target: { value: "here" } });
     fireEvent.click(screen.getByRole("checkbox", { name: "Switch to it" }));
     fireEvent.click(screen.getByRole("button", { name: "Create branch" }));
-    await waitFor(() => expect(calls("git_create_branch")[0]).toMatchObject({ name: "here", switch: false }));
+    await waitFor(() => expect(calls("git_create_branch")[0]).toMatchObject({ name: "here", switch: false, changes: null }));
     expect(String(calls("git_create_branch")[0]?.start)).toMatch(/^[0-9a-f]{40}$/);
   });
 });

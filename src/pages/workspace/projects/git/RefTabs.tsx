@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { FooterSelect } from "../../../../components/FooterSelect";
 import {
   parseBranches,
+  parseDeleteOutcome,
   parseNothing,
   parseRemotes,
   parseStashes,
@@ -59,8 +60,12 @@ function BranchLists({ branches, status, links }: { branches: Branches; status: 
   const now = Date.now();
   const [creating, setCreating] = useState(false);
   const localNames = new Set(branches.local.map((b) => b.name));
-  const checkout = (branch: RemoteBranch) =>
-    void write.run(`Checking out ${branch.name}`, "git_checkout_remote", { remoteRef: branch.fullRef, local: localNameFor(branch) }, parseNothing);
+  const [asking, setAsking] = useState<RemoteBranch | null>(null);
+  const checkout = async (branch: RemoteBranch, changes: SwitchChoice) => {
+    const result = await write.run(`Checking out ${branch.name}`, "git_checkout_remote", { remoteRef: branch.fullRef, local: localNameFor(branch), changes }, parseNothing);
+    if (result.ok) setAsking(null);
+  };
+  const askCheckout = (branch: RemoteBranch) => (write.dirty ? setAsking(branch) : void checkout(branch, "bring"));
   return (
     <div className="overflow-y-auto custom-scrollbar h-full pr-1">
       <div className="flex items-center gap-2">
@@ -91,21 +96,26 @@ function BranchLists({ branches, status, links }: { branches: Branches; status: 
                 const local = localNameFor(branch);
                 const exists = localNames.has(local);
                 return (
-                  <Row key={branch.fullRef}>
-                    <span className="min-w-0 flex-1 truncate font-mono text-text-base">{branch.name}</span>
-                    <Sub>{shortHash(branch.head)}</Sub>
-                    <Sub>{isoAgo(branch.date, now)}</Sub>
-                    {!local.endsWith("HEAD") && (
-                      <ActionButton
-                        onClick={() => checkout(branch)}
-                        disabled={exists}
-                        label={`Check out ${branch.name}`}
-                        title={exists ? `A local branch named ${local} exists. Switch to it instead.` : `Makes a local branch ${local} that tracks it`}
-                      >
-                        Check out
-                      </ActionButton>
+                  <li key={branch.fullRef} className="border-b border-border-strong/40 last:border-b-0">
+                    <div className="flex items-center gap-2 px-3 py-2 text-[12px]">
+                      <span className="min-w-0 flex-1 truncate font-mono text-text-base">{branch.name}</span>
+                      <Sub>{shortHash(branch.head)}</Sub>
+                      <Sub>{isoAgo(branch.date, now)}</Sub>
+                      {!local.endsWith("HEAD") && (
+                        <ActionButton
+                          onClick={() => askCheckout(branch)}
+                          disabled={exists}
+                          label={`Check out ${branch.name}`}
+                          title={exists ? `A local branch named ${local} exists. Switch to it instead.` : `Makes a local branch ${local} that tracks it`}
+                        >
+                          Check out
+                        </ActionButton>
+                      )}
+                    </div>
+                    {asking?.fullRef === branch.fullRef && (
+                      <SwitchQuestion target={local} onChoose={(changes) => void checkout(branch, changes)} onCancel={() => setAsking(null)} />
                     )}
-                  </Row>
+                  </li>
                 );
               })}
             </ul>
@@ -127,10 +137,10 @@ function LocalBranchRow({ branch, status, links, now }: { branch: LocalBranch; s
     done((await write.run(`Switching to ${branch.name}`, "git_switch_branch", { name: branch.name, changes }, parseNothing)).ok);
   const askSwitch = () => (hasChanges(status) ? setPanel({ kind: "switch" }) : void switchTo("bring"));
   const remove = async (force: boolean) => {
-    const result = await write.run(`Deleting ${branch.name}`, "git_delete_branch", { name: branch.name, force }, parseNothing, { showError: force });
-    // A plain delete git refused, such as for commits not on the upstream, asks before forcing.
-    if (!result.ok && !force) setPanel({ kind: "delete" });
-    done(result.ok);
+    const result = await write.run(`Deleting ${branch.name}`, "git_delete_branch", { name: branch.name, force }, parseDeleteOutcome);
+    // The engine checks merged the way git does; only then is forcing offered.
+    if (result.ok && result.value === "notMerged") setPanel({ kind: "delete" });
+    else done(result.ok);
   };
   const askDelete = () => (branch.merged ? void remove(false) : setPanel({ kind: "delete" }));
 
@@ -161,22 +171,7 @@ function LocalBranchRow({ branch, status, links, now }: { branch: LocalBranch; s
         )}
         <RowMenu label={`More for ${branch.name}`} items={items} />
       </div>
-      {panel?.kind === "switch" && (
-        <div role="alertdialog" aria-label={`Switch to ${branch.name}`} className="m-2 space-y-2 rounded-md border border-border-strong/40 bg-bg-sidebar p-3 text-[12px]">
-          <p className="text-text-base">You have changes that are not committed. What should happen to them?</p>
-          <div className="flex justify-end gap-2 flex-wrap">
-            <button type="button" onClick={() => setPanel(null)} className={LINK_BUTTON}>
-              Cancel
-            </button>
-            <ActionButton onClick={() => void switchTo("stash")} title="Saves them in a stash, so the branch starts clean">
-              Stash them
-            </ActionButton>
-            <ActionButton tone="primary" onClick={() => void switchTo("bring")} title="git refuses if a change would be overwritten">
-              Bring them
-            </ActionButton>
-          </div>
-        </div>
-      )}
+      {panel?.kind === "switch" && <SwitchQuestion target={branch.name} onChoose={(changes) => void switchTo(changes)} onCancel={() => setPanel(null)} />}
       {panel?.kind === "rename" && (
         <NameForm
           label={`Rename ${branch.name}`}
@@ -197,19 +192,52 @@ function LocalBranchRow({ branch, status, links, now }: { branch: LocalBranch; s
   );
 }
 
+export type SwitchChoice = "bring" | "stash";
+
+/** The question before a switch with uncommitted changes: bring them, stash them, or cancel. */
+export function SwitchQuestion({ target, onChoose, onCancel }: { target: string; onChoose: (changes: SwitchChoice) => void; onCancel: () => void }) {
+  return (
+    <div role="alertdialog" aria-label={`Switch to ${target}`} className="m-2 space-y-2 rounded-md border border-border-strong/40 bg-bg-sidebar p-3 text-[12px]">
+      <p className="text-text-base">You have changes that are not committed. What should happen to them?</p>
+      <div className="flex justify-end gap-2 flex-wrap">
+        <button type="button" onClick={onCancel} className={LINK_BUTTON}>
+          Cancel
+        </button>
+        <ActionButton onClick={() => onChoose("stash")} title="Saves them in a stash, so the branch starts clean">
+          Stash them
+        </ActionButton>
+        <ActionButton tone="primary" onClick={() => onChoose("bring")} title="git refuses if a change would be overwritten">
+          Bring them
+        </ActionButton>
+      </div>
+    </div>
+  );
+}
+
 /**
  * The New branch form: a name, where it starts, and whether to switch to
- * it. `start` fixes the start at a commit, as "New branch here" does.
+ * it. `start` fixes the start at a commit, as "New branch here" does. A
+ * switch with uncommitted changes asks first what happens to them.
  */
 export function NewBranchForm({ branches, start, onDone }: { branches: Branches | null; start: string | null; onDone: () => void }) {
   const write = useGitWrite();
   const [from, setFrom] = useState<string>("HEAD");
   const [switchTo, setSwitchTo] = useState(true);
+  const [pending, setPending] = useState<string | null>(null);
   const options = [
     { value: "HEAD", label: "The current commit" },
     ...(branches?.local ?? []).map((b) => ({ value: b.fullRef, label: b.name })),
     ...(branches?.remote ?? []).filter((b) => !b.name.endsWith("/HEAD")).map((b) => ({ value: b.fullRef, label: b.name })),
   ];
+  const create = (name: string, changes: SwitchChoice | null) => {
+    const startArg = start ?? (from === "HEAD" ? null : from);
+    void write
+      .run(`Creating ${name}`, "git_create_branch", { name, start: startArg, switch: switchTo, changes }, parseNothing)
+      .then((r) => r.ok && onDone());
+  };
+  if (pending !== null) {
+    return <SwitchQuestion target={pending} onChoose={(changes) => create(pending, changes)} onCancel={() => setPending(null)} />;
+  }
   return (
     <NameForm
       label="New branch"
@@ -237,10 +265,7 @@ export function NewBranchForm({ branches, start, onDone }: { branches: Branches 
           <OptionBox label="Switch to it" checked={switchTo} onChange={setSwitchTo} />
         </div>
       }
-      onSubmit={(name) => {
-        const startArg = start ?? (from === "HEAD" ? null : from);
-        void write.run(`Creating ${name}`, "git_create_branch", { name, start: startArg, switch: switchTo }, parseNothing).then((r) => r.ok && onDone());
-      }}
+      onSubmit={(name) => (switchTo && write.dirty ? setPending(name) : create(name, switchTo ? "bring" : null))}
     />
   );
 }

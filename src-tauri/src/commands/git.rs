@@ -20,7 +20,7 @@ use crate::core::git_ops::stash::StashEntry;
 use crate::core::git_ops::status::GitStatus;
 use crate::core::git_ops::tags::TagInfo;
 use crate::core::git_ops::fingerprint::GitTrustScan;
-use crate::core::git_ops::write::branches::{StartPoint, SwitchChanges};
+use crate::core::git_ops::write::branches::{DeleteOutcome, StartPoint, SwitchChanges};
 use crate::core::git_ops::write::changes::{AmendInfo, CommitResult};
 use crate::core::git_ops::write::{CancelFlag, WriteRepo};
 use crate::core::git_ops::GitRepo;
@@ -192,19 +192,44 @@ pub async fn git_trust_folder(
 }
 
 /// The writes running now, by project, each with the flag that stops it.
-static RUNNING: Mutex<BTreeMap<String, CancelFlag>> = Mutex::new(BTreeMap::new());
+/// Taken only to add, find or remove an entry, never while git runs.
+struct RunningWrites(Mutex<BTreeMap<String, CancelFlag>>);
 
-fn running() -> std::sync::MutexGuard<'static, BTreeMap<String, CancelFlag>> {
-    // A panic while holding it left the map whole: each change is one call.
-    RUNNING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+static RUNNING: RunningWrites = RunningWrites(Mutex::new(BTreeMap::new()));
+
+impl RunningWrites {
+    fn map(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, CancelFlag>> {
+        // A panic while holding it left the map whole: each change is one call.
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Record a write for `key`, or refuse when one already runs there.
+    fn start(&'static self, key: String) -> Result<(RunningEntry, CancelFlag), String> {
+        let mut map = self.map();
+        if map.contains_key(&key) {
+            return Err("Another git action is running in this project. Wait for it to finish.".into());
+        }
+        let cancel = CancelFlag::default();
+        map.insert(key.clone(), cancel.clone());
+        Ok((RunningEntry { writes: self, key }, cancel))
+    }
+
+    fn cancel(&self, key: &str) {
+        if let Some(flag) = self.map().get(key) {
+            flag.cancel();
+        }
+    }
 }
 
-/// Removes a project's entry from [`RUNNING`] when its write ends.
-struct RunningEntry(String);
+/// Removes a project's entry from its [`RunningWrites`] when its write ends.
+struct RunningEntry {
+    writes: &'static RunningWrites,
+    key: String,
+}
 
 impl Drop for RunningEntry {
     fn drop(&mut self) {
-        running().remove(&self.0);
+        self.writes.map().remove(&self.key);
     }
 }
 
@@ -216,15 +241,7 @@ where
     F: FnOnce(&WriteRepo<'_>) -> Result<T, String> + Send + 'static,
 {
     let key = crate::core::canonical_project_ident(&project)?;
-    let cancel = CancelFlag::default();
-    {
-        let mut map = running();
-        if map.contains_key(&key) {
-            return Err("Another git action is running in this project. Wait for it to finish.".into());
-        }
-        map.insert(key.clone(), cancel.clone());
-    }
-    let entry = RunningEntry(key);
+    let (entry, cancel) = RUNNING.start(key)?;
     let store = TrustStore::default_location()?;
     let result = tokio::task::spawn_blocking(move || {
         let Some(repo) = open_project_repo(&project)? else {
@@ -245,9 +262,7 @@ where
 #[tauri::command]
 pub fn git_cancel(project: String) -> Result<(), String> {
     let key = crate::core::canonical_project_ident(&project)?;
-    if let Some(flag) = running().get(&key) {
-        flag.cancel();
-    }
+    RUNNING.cancel(&key);
     Ok(())
 }
 
@@ -292,10 +307,21 @@ pub async fn git_ai_commit_message(project: String) -> Result<String, String> {
 }
 
 /// Make branch `name` at `start` (a hash or full ref; `None` for the
-/// current commit), and switch to it when `switch`.
+/// current commit), and switch to it when `switch`. `changes` (`bring` or
+/// `stash`) says what happens to uncommitted changes when switching.
 #[tauri::command]
-pub async fn git_create_branch(project: String, name: String, start: Option<String>, switch: bool) -> Result<(), String> {
+pub async fn git_create_branch(
+    project: String,
+    name: String,
+    start: Option<String>,
+    switch: bool,
+    changes: Option<String>,
+) -> Result<(), String> {
     let start = StartPoint::parse(start.as_deref())?;
+    let switch = match switch {
+        true => Some(SwitchChanges::parse(changes.as_deref().unwrap_or("bring"))?),
+        false => None,
+    };
     write_repo(project, move |w| w.create_branch(&name, &start, switch)).await
 }
 
@@ -307,10 +333,11 @@ pub async fn git_switch_branch(project: String, name: String, changes: String) -
 }
 
 /// Check out the remote branch `remote_ref` as the new local branch `local`
-/// that tracks it.
+/// that tracks it. `changes` is `bring` or `stash`.
 #[tauri::command]
-pub async fn git_checkout_remote(project: String, remote_ref: String, local: String) -> Result<(), String> {
-    write_repo(project, move |w| w.checkout_remote(&remote_ref, &local)).await
+pub async fn git_checkout_remote(project: String, remote_ref: String, local: String, changes: Option<String>) -> Result<(), String> {
+    let changes = SwitchChanges::parse(changes.as_deref().unwrap_or("bring"))?;
+    write_repo(project, move |w| w.checkout_remote(&remote_ref, &local, changes)).await
 }
 
 #[tauri::command]
@@ -318,9 +345,10 @@ pub async fn git_rename_branch(project: String, from: String, to: String) -> Res
     write_repo(project, move |w| w.rename_branch(&from, &to)).await
 }
 
-/// Delete the local branch `name`, even when not merged if `force`.
+/// Delete the local branch `name`. Without `force`, a branch that is not
+/// merged is kept and the reply says `notMerged`.
 #[tauri::command]
-pub async fn git_delete_branch(project: String, name: String, force: bool) -> Result<(), String> {
+pub async fn git_delete_branch(project: String, name: String, force: bool) -> Result<DeleteOutcome, String> {
     write_repo(project, move |w| w.delete_branch(&name, force)).await
 }
 
@@ -357,4 +385,24 @@ pub async fn git_create_tag(project: String, name: String, target: Option<String
 #[tauri::command]
 pub async fn git_delete_tag(project: String, name: String) -> Result<(), String> {
     write_repo(project, move |w| w.delete_tag(&name)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_write_in_the_same_project_is_refused_while_one_runs() {
+        static WRITES: RunningWrites = RunningWrites(Mutex::new(BTreeMap::new()));
+        let (first, cancel) = WRITES.start("project-a".into()).unwrap();
+        let err = WRITES.start("project-a".into()).err().expect("refused");
+        assert!(err.contains("Another git action is running"), "{}", err);
+        // Another project is not held up.
+        let other = WRITES.start("project-b".into()).unwrap();
+        WRITES.cancel("project-a");
+        assert!(cancel.is_cancelled());
+        drop(first);
+        drop(other);
+        assert!(WRITES.start("project-a".into()).is_ok(), "the entry goes when the write ends");
+    }
 }

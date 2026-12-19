@@ -39,8 +39,8 @@ mod tests;
 use std::path::{Path, PathBuf};
 
 use super::git_guard::{
-    check_git_reads_repo_config, check_git_supports, git_command, git_install, parse_repo_config,
-    probe_command, GitInstall, RepoConfig, REPO_CONFIG_ARGS,
+    check_git_reads_repo_config, check_git_supports, git_install, isolated_git_command,
+    isolated_probe_command, parse_repo_config, GitInstall, RepoConfig, REPO_CONFIG_ARGS,
 };
 use run::{run_command, run_command_capped, too_large_message, GitRun, MAX_READ_BYTES};
 
@@ -50,7 +50,10 @@ pub use validate::check_branch;
 const PURPOSE: &str = "use the Git area";
 
 /// One repository folder, with its config read and checked once. Every
-/// later command runs through [`git_command`] with that config.
+/// later command runs through [`isolated_git_command`] with that config.
+/// Isolated, so an inherited `GIT_DIR` or `GIT_WORK_TREE` cannot point a
+/// read, or the trust scan, at another repository than the one a write
+/// changes: the write builder removes the same variables.
 pub struct GitRepo {
     install: GitInstall,
     dir: PathBuf,
@@ -86,7 +89,7 @@ impl GitRepo {
         // installed, so this comes before any refusal. `rev-parse` reads no
         // file content.
         let probe = ["rev-parse", "--git-dir"];
-        let command = probe_command(git, dir)?;
+        let command = isolated_probe_command(git, dir)?;
         match run_command(command, dir, &probe, "rev-parse", None)? {
             GitRun::NotARepository => return Ok(None),
             GitRun::TooLarge => return Err(too_large_message("rev-parse", dir)),
@@ -94,7 +97,7 @@ impl GitRepo {
         }
         check_git_reads_repo_config(git.version, purpose)?;
         // `git config --get-regexp` exits 1 when nothing matches.
-        let command = git_command(git, dir, &RepoConfig::default())?;
+        let command = isolated_git_command(git, dir, &RepoConfig::default())?;
         let config = match run_command(command, dir, &REPO_CONFIG_ARGS, "config", Some(1))? {
             GitRun::NotARepository => return Ok(None),
             GitRun::TooLarge => return Err(too_large_message("config", dir)),
@@ -172,7 +175,7 @@ impl GitRepo {
         allowed_exit: Option<i32>,
         max_stdout: usize,
     ) -> Result<GitRun, String> {
-        let command = git_command(&self.install, &self.dir, &self.config)?;
+        let command = isolated_git_command(&self.install, &self.dir, &self.config)?;
         run_command_capped(command, &self.dir, args, what, allowed_exit, max_stdout)
     }
 

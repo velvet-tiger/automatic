@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::branches::{StartPoint, SwitchChanges};
+use super::branches::{DeleteOutcome, StartPoint, SwitchChanges};
 use super::{CancelFlag, WriteRepo, UNTRUSTED};
 use crate::core::git_guard::git_available;
 use crate::core::git_ops::GitRepo;
@@ -361,7 +361,7 @@ fn commit_takes_a_message_with_leading_dashes_and_line_breaks() {
 }
 
 #[test]
-fn amend_replaces_the_last_commit_and_knows_when_it_is_on_the_upstream() {
+fn amend_replaces_the_last_commit_and_knows_when_a_remote_has_it() {
     if !git_available() {
         return;
     }
@@ -369,20 +369,31 @@ fn amend_replaces_the_last_commit_and_knows_when_it_is_on_the_upstream() {
     let repo = open(&root);
     let info = repo.amend_info().unwrap().expect("a commit");
     assert_eq!(info.message, "change a.txt");
-    assert!(!info.on_upstream);
+    assert!(!info.on_remote);
 
+    // A remote branch that is not the upstream counts too.
     git(&root, &["remote", "add", "origin", "/nonexistent"]);
-    git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    git(&root, &["branch", "--set-upstream-to=origin/main"]);
+    git(
+        &root,
+        &["update-ref", "refs/remotes/origin/feature", "HEAD"],
+    );
+    git(
+        &root,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/feature",
+        ],
+    );
     let info = repo.amend_info().unwrap().unwrap();
-    assert!(info.on_upstream);
-    assert_eq!(info.upstream.as_deref(), Some("origin/main"));
+    assert!(info.on_remote);
+    assert_eq!(info.remotes, ["origin/feature"]);
 
     std::fs::write(root.join("b.txt"), "b\n").unwrap();
     let w = trusted(&repo);
     w.stage(None).unwrap();
     w.commit("fix: second", false).unwrap();
-    assert!(!repo.amend_info().unwrap().unwrap().on_upstream);
+    assert!(!repo.amend_info().unwrap().unwrap().on_remote);
     w.commit("fix: second, reworded", true).unwrap();
     assert_eq!(
         log_subjects(&root),
@@ -468,11 +479,15 @@ fn branches_are_made_switched_renamed_and_deleted() {
     let repo = open(&root);
     let w = trusted(&repo);
 
-    w.create_branch("feature/x", &StartPoint::Head, false)
+    w.create_branch("feature/x", &StartPoint::Head, None)
         .unwrap();
     assert_eq!(git(&root, &["branch", "--show-current"]), "main");
-    w.create_branch("old", &StartPoint::parse(Some(&first)).unwrap(), true)
-        .unwrap();
+    w.create_branch(
+        "old",
+        &StartPoint::parse(Some(&first)).unwrap(),
+        Some(SwitchChanges::Bring),
+    )
+    .unwrap();
     assert_eq!(git(&root, &["branch", "--show-current"]), "old");
     assert_eq!(git(&root, &["rev-parse", "HEAD"]), first);
 
@@ -481,13 +496,27 @@ fn branches_are_made_switched_renamed_and_deleted() {
     assert!(git(&root, &["branch", "--list", "feature/y"]).contains("feature/y"));
 
     // `old` is behind main, so it is merged and deletes plainly.
-    w.delete_branch("old", false).unwrap();
+    assert_eq!(
+        w.delete_branch("old", false).unwrap(),
+        DeleteOutcome::Deleted
+    );
     // An unmerged branch needs force.
-    w.create_branch("side", &StartPoint::Head, true).unwrap();
+    w.create_branch("side", &StartPoint::Head, Some(SwitchChanges::Bring))
+        .unwrap();
     commit_file(&root, "c.txt", "c\n");
     w.switch_branch("main", SwitchChanges::Bring).unwrap();
-    assert!(w.delete_branch("side", false).is_err());
-    w.delete_branch("side", true).unwrap();
+    assert_eq!(
+        w.delete_branch("side", false).unwrap(),
+        DeleteOutcome::NotMerged
+    );
+    assert!(
+        git(&root, &["branch", "--list", "side"]).contains("side"),
+        "kept"
+    );
+    assert_eq!(
+        w.delete_branch("side", true).unwrap(),
+        DeleteOutcome::Deleted
+    );
     assert_eq!(git(&root, &["branch", "--list", "side"]), "");
 }
 
@@ -501,12 +530,13 @@ fn branch_and_tag_names_that_look_like_options_are_refused() {
     let w = trusted(&repo);
     for bad in ["-D", "--force", "--orphan=x", "-"] {
         assert!(
-            w.create_branch(bad, &StartPoint::Head, false).is_err(),
+            w.create_branch(bad, &StartPoint::Head, None).is_err(),
             "{}",
             bad
         );
         assert!(
-            w.create_branch(bad, &StartPoint::Head, true).is_err(),
+            w.create_branch(bad, &StartPoint::Head, Some(SwitchChanges::Bring))
+                .is_err(),
             "{}",
             bad
         );
@@ -537,7 +567,7 @@ fn switching_with_changes_brings_them_or_stashes_them() {
     let (_tmp, root) = repo();
     let repo = open(&root);
     let w = trusted(&repo);
-    w.create_branch("other", &StartPoint::Head, false).unwrap();
+    w.create_branch("other", &StartPoint::Head, None).unwrap();
 
     std::fs::write(root.join("a.txt"), "edited\n").unwrap();
     w.switch_branch("other", SwitchChanges::Bring).unwrap();
@@ -589,7 +619,11 @@ fn a_remote_branch_checks_out_as_a_tracking_branch() {
     );
     let repo = open(&root);
     trusted(&repo)
-        .checkout_remote("refs/remotes/origin/feature", "feature")
+        .checkout_remote(
+            "refs/remotes/origin/feature",
+            "feature",
+            SwitchChanges::Bring,
+        )
         .unwrap();
     assert_eq!(git(&root, &["branch", "--show-current"]), "feature");
     assert_eq!(
@@ -597,7 +631,7 @@ fn a_remote_branch_checks_out_as_a_tracking_branch() {
         "origin/feature"
     );
     assert!(trusted(&repo)
-        .checkout_remote("refs/heads/main", "x")
+        .checkout_remote("refs/heads/main", "x", SwitchChanges::Bring)
         .is_err());
 }
 
@@ -698,6 +732,309 @@ fn the_staged_summary_is_cut_to_size() {
     assert_eq!(summary.recent_subjects, ["change a.txt"]);
 }
 
+#[test]
+fn discarding_an_untracked_file_works_from_a_subfolder_project() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = repo();
+    let sub = root.join("pkg");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(sub.join("new.txt"), "new\n").unwrap();
+    let repo = open(&sub);
+    trusted(&repo).discard("pkg/new.txt", true).unwrap();
+    assert!(!sub.join("new.txt").exists());
+}
+
+#[test]
+fn stage_all_is_refused_while_files_have_conflicts() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = repo();
+    git(&root, &["switch", "-q", "-c", "side"]);
+    commit_file(&root, "a.txt", "side\n");
+    git(&root, &["switch", "-q", "main"]);
+    commit_file(&root, "a.txt", "main\n");
+    let merge = Command::new("git")
+        .args(["merge", "side"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(!merge.status.success());
+    std::fs::write(root.join("other.txt"), "x\n").unwrap();
+    let repo = open(&root);
+    let w = trusted(&repo);
+    let err = w.stage(None).unwrap_err();
+    assert!(err.contains("conflicts"), "{}", err);
+    assert_eq!(
+        repo.status().unwrap().conflicted.len(),
+        1,
+        "still conflicted"
+    );
+    // One file at a time still works.
+    w.stage(Some(&["other.txt".to_string()])).unwrap();
+}
+
+#[test]
+fn unstaging_both_paths_of_a_rename_leaves_nothing_staged() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = repo();
+    git(&root, &["mv", "a.txt", "b.txt"]);
+    let repo = open(&root);
+    trusted(&repo)
+        .unstage(Some(&["b.txt".to_string(), "a.txt".to_string()]))
+        .unwrap();
+    assert!(repo.status().unwrap().staged.is_empty());
+}
+
+#[test]
+fn a_partial_clone_write_never_fetches_and_its_remote_settings_are_in_the_scan() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = repo();
+    let marker = root.join(".git/ext-ran");
+    // A remote that runs a command when git reaches for it.
+    git(
+        &root,
+        &[
+            "config",
+            "remote.origin.url",
+            &format!("ext::sh -c touch% {}", marker.display()),
+        ],
+    );
+    git(&root, &["config", "remote.origin.promisor", "true"]);
+    git(&root, &["config", "extensions.partialClone", "origin"]);
+    git(&root, &["config", "protocol.ext.allow", "always"]);
+    for (key, value) in [
+        ("core.gitProxy", "proxy-cmd"),
+        ("http.proxy", "http://proxy:1"),
+        ("http.https://x.example.proxy", "http://p:2"),
+        ("remote.origin.proxy", "http://p:3"),
+        ("remote.origin.pushurl", "https://push.example/r"),
+        ("remote.origin.vcs", "x"),
+    ] {
+        git(&root, &["config", key, value]);
+    }
+    let repo = open(&root);
+    let scan = repo.trust_scan().unwrap();
+    let names: Vec<&str> = scan.items.iter().map(|i| i.name.as_str()).collect();
+    for key in [
+        "remote.origin.url",
+        "remote.origin.promisor",
+        "extensions.partialclone",
+        "protocol.ext.allow",
+        "core.gitproxy",
+        "http.proxy",
+        "http.https://x.example.proxy",
+        "remote.origin.proxy",
+        "remote.origin.pushurl",
+        "remote.origin.vcs",
+    ] {
+        assert!(names.contains(&key), "{} missing from {:?}", key, names);
+    }
+    // A blob the checkout needs is missing, so git would fetch it.
+    let blob = git(&root, &["rev-parse", "HEAD:a.txt"]);
+    git(&root, &["switch", "-q", "-c", "other"]);
+    std::fs::write(root.join("a.txt"), "other\n").unwrap();
+    git(&root, &["commit", "-q", "--no-verify", "-am", "other"]);
+    git(&root, &["switch", "-q", "main"]);
+    let object = root.join(".git/objects").join(&blob[..2]).join(&blob[2..]);
+    if object.exists() {
+        std::fs::remove_file(&object).unwrap();
+    }
+    let _ = trusted(&repo).switch_branch("other", SwitchChanges::Bring);
+    let _ = trusted(&repo).switch_branch("main", SwitchChanges::Bring);
+    assert!(!marker.exists(), "the remote's command never ran");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_submodules_config_and_hooks_are_in_the_scan_and_its_fsmonitor_does_not_run() {
+    if !git_available() {
+        return;
+    }
+    let (tmp, root) = repo();
+    let lib = tmp.path().join("lib-src");
+    std::fs::create_dir_all(&lib).unwrap();
+    git(&lib, &["init", "-q", "-b", "main"]);
+    git(&lib, &["config", "user.name", "T"]);
+    git(&lib, &["config", "user.email", "t@e"]);
+    commit_file(&lib, "l.txt", "l\n");
+    let add = Command::new("git")
+        .args([
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            lib.to_str().unwrap(),
+            "lib",
+        ])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(
+        add.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    git(&root, &["commit", "-q", "--no-verify", "-m", "sub"]);
+    let repo = open(&root);
+    let before = repo.trust_scan().unwrap();
+    assert_eq!(before.submodules, 1);
+
+    let marker = root.join(".git/fsmonitor-ran");
+    let module = root.join(".git/modules/lib");
+    git(
+        &module,
+        &[
+            "config",
+            "core.fsmonitor",
+            &format!("touch {}", marker.display()),
+        ],
+    );
+    let hooks = module.join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(hooks.join("pre-commit"), "#!/bin/sh\n").unwrap();
+    let scan = repo.trust_scan().unwrap();
+    assert_ne!(
+        scan.fingerprint, before.fingerprint,
+        "a submodule change asks for trust again"
+    );
+    let fsmonitor = scan
+        .items
+        .iter()
+        .find(|i| i.name == "core.fsmonitor")
+        .expect("listed");
+    assert_eq!(fsmonitor.submodule.as_deref(), Some("lib"));
+    assert!(scan
+        .items
+        .iter()
+        .any(|i| i.name == "pre-commit" && i.submodule.as_deref() == Some("lib")));
+
+    // Even when trusted, a write turns the submodule's fsmonitor off.
+    std::fs::write(root.join("lib/l.txt"), "changed\n").unwrap();
+    std::fs::write(root.join("x.txt"), "x\n").unwrap();
+    let w = trusted(&repo);
+    w.stage(Some(&["x.txt".to_string()])).unwrap();
+    w.stash_push(None, false).unwrap();
+    assert!(!marker.exists(), "the submodule's fsmonitor did not run");
+}
+
+#[test]
+fn the_staged_summary_leaves_out_secret_files_and_redacts_tokens() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = repo();
+    std::fs::write(root.join(".env"), "DB_PASSWORD=hunter2hunter2\n").unwrap();
+    std::fs::write(
+        root.join("app.rs"),
+        "let key = \"AKIAABCDEFGHIJKLMNOP\";\nfn main() {}\n",
+    )
+    .unwrap();
+    git(&root, &["add", ".env", "app.rs"]);
+    let summary = open(&root).staged_summary().unwrap();
+    assert_eq!(summary.withheld, [".env"]);
+    assert!(summary.stat.contains(".env"), "the summary line stays");
+    assert!(!summary.patch.contains("hunter2"));
+    assert!(!summary.patch.contains("AKIAABCDEFGHIJKLMNOP"));
+    assert!(summary.patch.contains("fn main()"));
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelling_a_running_commit_stops_git_and_its_hook() {
+    use std::os::unix::fs::PermissionsExt;
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = repo();
+    let pid_file = root.join(".git/hook-pid");
+    let hook = root.join(".git/hooks/pre-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        format!("#!/bin/sh\necho $$ > {}\nsleep 30\n", pid_file.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(root.join("b.txt"), "b\n").unwrap();
+    git(&root, &["add", "b.txt"]);
+    let repo = open(&root);
+    let cancel = CancelFlag::default();
+    let w = repo.for_writes(|_| Ok(true), cancel.clone()).unwrap();
+    let stopper = {
+        let cancel = cancel.clone();
+        let pid_file = pid_file.clone();
+        std::thread::spawn(move || {
+            for _ in 0..100 {
+                if pid_file.exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            cancel.cancel();
+        })
+    };
+    let started = std::time::Instant::now();
+    let err = w.commit("feat: b", false).unwrap_err();
+    stopper.join().unwrap();
+    assert_eq!(err, "You stopped git commit.");
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    let pid = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .to_string();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let alive = Command::new("kill")
+        .args(["-0", &pid])
+        .output()
+        .unwrap()
+        .status
+        .success();
+    assert!(!alive, "the hook was stopped too");
+    assert_eq!(log_subjects(&root).len(), 1);
+}
+
+#[test]
+fn a_stash_push_finds_its_own_stash_and_a_drop_on_a_moved_list_loses_nothing() {
+    if !git_available() {
+        return;
+    }
+    let (_tmp, root) = repo();
+    let repo = open(&root);
+    let w = trusted(&repo);
+    std::fs::write(root.join("a.txt"), "first\n").unwrap();
+    let first = w.stash_push(Some("first"), false).unwrap();
+    std::fs::write(root.join("a.txt"), "second\n").unwrap();
+    let second = w.stash_push(Some("second"), false).unwrap();
+    assert_eq!(repo.find_stash(&second).unwrap().index, 0);
+
+    // Read `second` at position 0, then another session pushes `third`,
+    // which moves `second` down one place before the drop runs.
+    let stale = repo.find_stash(&second).unwrap();
+    std::fs::write(root.join("a.txt"), "third\n").unwrap();
+    let third = w.stash_push(Some("third"), false).unwrap();
+    // `stale` still says position 0, which is now `third`.
+    let err = w.drop_slot(&stale).unwrap_err();
+    assert!(err.contains("dropped nothing"), "{}", err);
+    let mut left: Vec<String> = repo
+        .stashes()
+        .unwrap()
+        .into_iter()
+        .map(|s| s.hash)
+        .collect();
+    left.sort();
+    let mut all = vec![first, second, third];
+    all.sort();
+    assert_eq!(left, all, "no stash was lost");
+}
+
 /// The source of every `git_ops` file, without comment lines.
 fn sources() -> Vec<(&'static str, String)> {
     let files: [(&str, &str); 16] = [
@@ -749,7 +1086,6 @@ fn every_write_goes_through_the_write_builder_and_every_read_through_git_guard()
         ".spawn(",
         ".output()",
         "std::process::Child",
-        "isolated_git_command",
         "commit_command",
         "merge_command",
         "fetch_command",
@@ -760,8 +1096,16 @@ fn every_write_goes_through_the_write_builder_and_every_read_through_git_guard()
     // Only the process runner names the process type.
     assert_eq!(count("std::process::Command"), [("run.rs", 1)]);
     // Reads: the read builder is called from `GitRepo` only.
-    assert_eq!(count("git_command("), [("mod.rs", 2)]);
-    assert_eq!(count("probe_command("), [("mod.rs", 1)]);
+    assert_eq!(count("isolated_git_command("), [("mod.rs", 2)]);
+    assert_eq!(count("isolated_probe_command("), [("mod.rs", 1)]);
+    // The plain read builders, which keep an inherited GIT_DIR, are not used.
+    for (name, code) in &all {
+        for plain in ["git_command(", "probe_command("] {
+            let hits = code.matches(plain).count();
+            let isolated = code.matches(&format!("isolated_{plain}")).count();
+            assert_eq!(hits, isolated, "{} calls {}", name, plain);
+        }
+    }
     // Writes: the write builder is called once, in `WriteRepo::run`, and
     // the process runner beside it.
     assert_eq!(count("trusted_write_command("), [("write/mod.rs", 1)]);

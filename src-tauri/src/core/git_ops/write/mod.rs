@@ -77,6 +77,33 @@ pub struct WriteRepo<'a> {
     repo: &'a GitRepo,
     paths: WritePaths,
     cancel: CancelFlag,
+    /// `GIT_CONFIG_*` entries every write gets. See [`submodule_guards`].
+    extra: Vec<(String, String)>,
+}
+
+/// Settings that keep a submodule's own programs from running during a
+/// write, for a repository with submodules. Their config and hooks are in
+/// the fingerprint the user trusted, so this is a second guard: git runs
+/// inside each submodule for `add`, `stash` and `status`, and these
+/// entries pass down to it. `core.fsmonitor` is turned off everywhere,
+/// which costs only speed, and each filter that only a submodule defines
+/// is blanked. Filters the user or the repository defines, such as Git LFS,
+/// keep working.
+pub(crate) fn submodule_guards(
+    submodules: usize,
+    submodule_only_filters: &[String],
+) -> Vec<(String, String)> {
+    if submodules == 0 {
+        return Vec::new();
+    }
+    let mut extra = vec![("core.fsmonitor".to_string(), String::new())];
+    for name in submodule_only_filters {
+        for variable in ["clean", "smudge", "process"] {
+            extra.push((format!("filter.{name}.{variable}"), String::new()));
+        }
+        extra.push((format!("filter.{name}.required"), "false".to_string()));
+    }
+    extra
 }
 
 impl GitRepo {
@@ -104,6 +131,7 @@ impl GitRepo {
             repo: self,
             paths: self.write_paths()?,
             cancel,
+            extra: submodule_guards(scan.submodules, &scan.submodule_only_filters),
         })
     }
 }
@@ -182,8 +210,11 @@ impl WriteRepo<'_> {
                 &self.repo.install,
                 &self.repo.dir,
                 &self.repo.config,
+                &self.extra,
             )?,
-            Kind::Index | Kind::Refs => trusted_write_command(&self.repo.install, &self.repo.dir),
+            Kind::Index | Kind::Refs => {
+                trusted_write_command(&self.repo.install, &self.repo.dir, &self.extra)
+            }
         };
         command.args(args);
         let label = self.repo.dir.display().to_string();

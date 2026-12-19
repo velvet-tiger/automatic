@@ -71,22 +71,33 @@ impl GitRepo {
                 )
             })
     }
+}
 
-    /// The newest stash's hash, if any.
-    fn top_stash(&self) -> Result<Option<String>, String> {
-        let out = self.output(
-            &["for-each-ref", "--format=%(objectname)", "refs/stash"],
-            "for-each-ref",
-        )?;
-        let hash = String::from_utf8_lossy(&out).trim().to_string();
-        Ok((!hash.is_empty()).then_some(hash))
-    }
+/// The stash hash in `git stash drop`'s report, `Dropped stash@{n} (<hash>)`:
+/// the last parenthesised run of hex. The words around it may be
+/// translated, so only the hash is read.
+pub(crate) fn dropped_hash(stdout: &str) -> Option<String> {
+    let open = stdout.rfind('(')?;
+    let close = open + stdout[open..].find(')')?;
+    let hash = stdout[open + 1..close].trim();
+    ((hash.len() == 40 || hash.len() == 64) && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| hash.to_ascii_lowercase())
+}
+
+/// The stashes in `after` that are not in `before`.
+fn added<'a>(before: &[StashSlot], after: &'a [StashSlot]) -> Vec<&'a StashSlot> {
+    after
+        .iter()
+        .filter(|a| !before.iter().any(|b| b.hash == a.hash))
+        .collect()
 }
 
 impl WriteRepo<'_> {
     /// Stash the working tree's changes, with `message` when given, and
     /// untracked files when `include_untracked`. Returns the new stash's
-    /// hash. Fails when there was nothing to stash.
+    /// hash, found by comparing the list before and after, so a stash
+    /// another session pushed at the same time is never taken for it.
+    /// Fails when there was nothing to stash.
     pub fn stash_push(
         &self,
         message: Option<&str>,
@@ -96,7 +107,7 @@ impl WriteRepo<'_> {
             Some(m) => check_stash_message(m)?,
             None => None,
         };
-        let before = self.repo.top_stash()?;
+        let before = self.repo.stash_slots()?;
         let mut a = args(["stash", "push"]);
         if include_untracked {
             a.extend(args(["--include-untracked"]));
@@ -105,9 +116,26 @@ impl WriteRepo<'_> {
             a.extend(args([format!("--message={message}")]));
         }
         self.run(&a, "stash", Kind::Tree)?;
-        match self.repo.top_stash()? {
-            Some(after) if Some(&after) != before.as_ref() => Ok(after),
-            _ => Err("There are no changes to stash.".into()),
+        let after = self.repo.stash_slots()?;
+        let new = added(&before, &after);
+        match new.as_slice() {
+            [] => Err("There are no changes to stash.".into()),
+            [one] => Ok(one.hash.clone()),
+            many => {
+                // Another session stashed at the same moment. Ours is the
+                // one with our message, if exactly one has it.
+                let ours: Vec<&&StashSlot> = match &message {
+                    Some(m) => many
+                        .iter()
+                        .filter(|s| s.subject.ends_with(&format!(": {m}")))
+                        .collect(),
+                    None => Vec::new(),
+                };
+                match ours.as_slice() {
+                    [one] => Ok(one.hash.clone()),
+                    _ => Err("Another stash was made at the same moment, so Automatic cannot tell which is yours. Your changes are in one of the newest stashes in the Stashes tab.".into()),
+                }
+            }
         }
     }
 
@@ -128,36 +156,76 @@ impl WriteRepo<'_> {
     /// Drop the stash with commit `hash`.
     pub fn stash_drop(&self, hash: &str) -> Result<(), String> {
         let slot = self.repo.find_stash(hash)?;
+        self.drop_slot(&slot)
+    }
+
+    /// Drop the stash at `slot`'s position, then check that git dropped
+    /// `slot`'s stash. If another stash was pushed since `slot` was read,
+    /// git dropped that one instead: it is stored again, from the hash git
+    /// reports, and the drop fails, so no stash is lost.
+    pub(crate) fn drop_slot(&self, slot: &StashSlot) -> Result<(), String> {
         let before = self.repo.stash_slots()?;
         let a = args([
             "stash",
             "drop",
-            "--quiet",
             "--end-of-options",
             &format!("stash@{{{}}}", slot.index),
         ]);
-        self.run(&a, "stash drop", Kind::Tree)?;
-        let after = self.repo.stash_slots()?;
-        if !after.iter().any(|s| s.hash == slot.hash) {
-            return Ok(());
-        }
-        // The list moved between the lookup and the drop, so git dropped
-        // another stash. Store each one that went missing again.
-        let missing: Vec<&StashSlot> = before
-            .iter()
-            .filter(|b| b.hash != slot.hash && !after.iter().any(|a| a.hash == b.hash))
-            .collect();
-        for lost in missing {
+        let out = self.run(&a, "stash drop", Kind::Tree)?;
+        let lost: Vec<String> = match dropped_hash(&out.stdout) {
+            Some(dropped) if dropped == slot.hash => return Ok(()),
+            Some(dropped) => vec![dropped],
+            None => {
+                // No report to read: compare the lists instead.
+                let after = self.repo.stash_slots()?;
+                if !after.iter().any(|s| s.hash == slot.hash) {
+                    return Ok(());
+                }
+                added(&after, &before)
+                    .into_iter()
+                    .map(|s| s.hash.clone())
+                    .collect()
+            }
+        };
+        for hash in lost {
+            let subject = self.repo.output(
+                &[
+                    "log",
+                    "-1",
+                    "--no-show-signature",
+                    "--format=%s",
+                    "--end-of-options",
+                    &hash,
+                    "--",
+                ],
+                "log",
+            )?;
+            let subject = String::from_utf8_lossy(&subject).trim().to_string();
             // `stash store` reads `--end-of-options` as its commit. The hash
-            // came from git's own list and is hex, so it is no option.
-            let restore = args([
-                "stash",
-                "store",
-                &format!("--message={}", lost.subject),
-                &lost.hash,
-            ]);
+            // came from git and is hex, so it is no option.
+            let restore = args(["stash", "store", &format!("--message={subject}"), &hash]);
             self.run(&restore, "stash store", Kind::Tree)?;
         }
         Err("The stash list changed while Automatic was dropping the stash, so it dropped nothing. Try again.".into())
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn the_dropped_hash_is_read_whatever_the_words() {
+        let h = "a".repeat(40);
+        assert_eq!(
+            dropped_hash(&format!("Dropped stash@{{0}} ({h})\n")),
+            Some(h.clone())
+        );
+        assert_eq!(
+            dropped_hash(&format!("Verworfen refs/stash@{{1}} ({h})")),
+            Some(h)
+        );
+        assert_eq!(dropped_hash("Dropped stash@{0} (not a hash)"), None);
+        assert_eq!(dropped_hash(""), None);
     }
 }

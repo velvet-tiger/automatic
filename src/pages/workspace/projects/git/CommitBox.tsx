@@ -110,10 +110,10 @@ export function CommitBox({ projectKey, status }: { projectKey: string; status: 
           {commitLabel(staged, amend)}
         </button>
       </div>
-      {amend && amendInfo?.onUpstream === true && (
+      {amend && amendInfo?.onRemote === true && (
         <p role="note" className="mt-2 flex items-start gap-1.5 text-[11px] text-warning">
           <AlertCircle size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
-          The last commit is already on {amendInfo.upstream ?? "the upstream"}. Changing it rewrites history others may have, and the next push needs force.
+          The last commit is already on {amendInfo.remotes.join(", ")}. Changing it rewrites history others may have, and the next push needs force.
         </p>
       )}
       {failure !== null && (

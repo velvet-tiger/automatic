@@ -12,6 +12,7 @@ import { readValue, useGitRead } from "./useGitRead";
 import { useRefreshTick } from "./useRefreshTick";
 import { GitWriteProvider, useGitWrite } from "./useGitWrite";
 import { TrustNotice } from "./TrustNotice";
+import { hasChanges } from "./writeLogic";
 
 /**
  * A project's Git area: the repository's branch and upstream, and tabs for
@@ -55,7 +56,7 @@ export default function GitArea({ projectKey, links = {} }: { projectKey: string
 
   const changes = changeCount(status);
   return (
-    <GitWriteProvider project={projectKey} canWrite={trust?.trusted === true} onChanged={bump}>
+    <GitWriteProvider project={projectKey} canWrite={trust?.trusted === true} dirty={hasChanges(status)} onChanged={bump}>
       <div className="flex-1 min-w-0 h-full flex flex-col bg-bg-base">
         <RepoHeader status={status} />
         {read.status === "failed" && <ErrorLine>Could not refresh the repository: {read.error}</ErrorLine>}

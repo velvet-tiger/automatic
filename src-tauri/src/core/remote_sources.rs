@@ -1354,11 +1354,25 @@ fn run_git_inner(
     }))
 }
 
-/// Stop git and every process it started.
+/// Stop git and every process it started: on Unix its process group, on
+/// Windows its process tree, so a hook or transport it started stops too.
 fn kill_git(child: &mut std::process::Child) {
     #[cfg(unix)]
     crate::path_env::kill_process_group(child);
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        // `taskkill /T` ends the process and every process it started. It
+        // runs before `kill`, while the tree still hangs off git's id.
+        let _ = crate::core::git_guard::console_free_command("taskkill")
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = child.kill();
         let _ = child.wait();

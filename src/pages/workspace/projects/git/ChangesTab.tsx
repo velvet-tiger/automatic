@@ -101,7 +101,15 @@ export default function ChangesTab({ projectKey, status, tick }: { projectKey: s
               {group.id === "staged" && (
                 <ActionButton onClick={() => unstage(null)}>Unstage all</ActionButton>
               )}
-              {group.id === "unstaged" && <ActionButton onClick={() => stage(null)}>Stage all</ActionButton>}
+              {group.id === "unstaged" && (
+                <ActionButton
+                  onClick={() => stage(null)}
+                  disabled={status.conflicted.length > 0}
+                  title={status.conflicted.length > 0 ? "Resolve the conflicts first, or stage files one by one" : undefined}
+                >
+                  Stage all
+                </ActionButton>
+              )}
             </div>
             <Box>
               <ul aria-label={group.heading}>
@@ -113,7 +121,7 @@ export default function ChangesTab({ projectKey, status, tick }: { projectKey: s
                     selected={selected !== null && rowKey(selected) === rowKey(row)}
                     onSelect={() => setChosen(rowKey(row))}
                     onStage={() => stage([row.entry.path])}
-                    onUnstage={() => unstage([row.entry.path])}
+                    onUnstage={() => unstage(row.entry.origPath === null ? [row.entry.path] : [row.entry.path, row.entry.origPath])}
                     onDiscard={() => {
                       setChosen(rowKey(row));
                       setDiscarding(rowKey(row));

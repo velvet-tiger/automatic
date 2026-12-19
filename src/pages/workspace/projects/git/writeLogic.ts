@@ -45,10 +45,12 @@ export function trustSummary(items: readonly GitTrustItem[]): string {
   const settings = [...new Set(items.filter((i) => i.kind === "setting").map((i) => displayKey(i.name)))];
   const hooks = items.filter((i) => i.kind === "hook").map((i) => i.name);
   const hookPart = hooks.length === 0 ? null : hooks.length === 1 ? `a ${hooks[0]} hook` : `${joinNames(hooks)} hooks`;
-  if (settings.length > 0 && hookPart !== null) return `This repository sets ${joinNames(settings)} and has ${hookPart}.`;
-  if (settings.length > 0) return `This repository sets ${joinNames(settings)}.`;
-  if (hookPart !== null) return `This repository has ${hookPart}.`;
-  return "This repository sets nothing of its own that runs a program.";
+  const subject = items.some((i) => i.submodule !== null) ? "This repository and its submodules" : "This repository";
+  const verbs = subject === "This repository" ? { set: "sets", have: "has" } : { set: "set", have: "have" };
+  if (settings.length > 0 && hookPart !== null) return `${subject} ${verbs.set} ${joinNames(settings)} and ${verbs.have} ${hookPart}.`;
+  if (settings.length > 0) return `${subject} ${verbs.set} ${joinNames(settings)}.`;
+  if (hookPart !== null) return `${subject} ${verbs.have} ${hookPart}.`;
+  return "This repository and its submodules set nothing of their own that runs a program.";
 }
 
 /** Lines a discard shows: the ones only in the working tree. */

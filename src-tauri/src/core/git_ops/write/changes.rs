@@ -31,12 +31,15 @@ const AI_RECENT_SUBJECTS: usize = 10;
 pub struct AmendInfo {
     /// The last commit's full message.
     pub message: String,
-    /// The current branch's upstream already has the last commit, so
-    /// changing it rewrites history others may have.
-    pub on_upstream: bool,
-    /// The upstream, such as `origin/main`, when there is one.
-    pub upstream: Option<String>,
+    /// A remote branch already has the last commit, so changing it
+    /// rewrites history others may have.
+    pub on_remote: bool,
+    /// The first few remote branches that have it, such as `origin/main`.
+    pub remotes: Vec<String>,
 }
+
+/// Remote branches named in [`AmendInfo::remotes`].
+const MAX_AMEND_REMOTES: usize = 3;
 
 /// The staged changes, cut to size, for writing a commit message.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -49,6 +52,95 @@ pub struct StagedSummary {
     pub truncated: bool,
     /// Subjects of the last few commits, newest first.
     pub recent_subjects: Vec<String>,
+    /// Staged files whose content was left out because they may hold
+    /// secrets. Their summary lines stay.
+    pub withheld: Vec<String>,
+}
+
+/// File names whose content is never sent to the AI.
+const SECRET_NAMES: &[&str] = &[
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    ".pgpass",
+    ".htpasswd",
+    "credentials",
+    "credentials.json",
+    "secrets.json",
+    "secrets.yml",
+    "secrets.yaml",
+    "token",
+    "tokens",
+    "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ed25519",
+];
+/// Extensions whose content is never sent to the AI.
+const SECRET_EXTENSIONS: &[&str] = &[
+    "pem", "key", "p12", "pfx", "jks", "keystore", "ppk", "asc", "gpg", "kdbx",
+];
+/// More secret files than this leave the whole patch out.
+const MAX_WITHHELD: usize = 200;
+
+/// Whether `path` names a file that may hold secrets: `.env` files, keys,
+/// certificates' private parts, credential and token files, and anything
+/// under `.ssh`, `.aws` or `.gnupg`.
+pub(crate) fn is_secret_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let parts: Vec<&str> = lower.split('/').collect();
+    let name = parts.last().copied().unwrap_or("");
+    if parts
+        .iter()
+        .any(|p| matches!(*p, ".ssh" | ".aws" | ".gnupg" | ".docker"))
+    {
+        return true;
+    }
+    if name.starts_with(".env")
+        || name.starts_with("id_rsa")
+        || name.starts_with("id_ed25519")
+        || SECRET_NAMES.contains(&name)
+    {
+        return true;
+    }
+    if name.contains("secret") || name.contains("credential") {
+        return true;
+    }
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| SECRET_EXTENSIONS.contains(&ext))
+}
+
+/// `text` with strings shaped like credentials replaced by `[redacted]`:
+/// private key blocks, cloud and service tokens, JWTs, passwords in
+/// addresses, and the values of `password=`, `token:` and similar.
+pub(crate) fn redact_secrets(text: &str) -> String {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
+        [
+            (r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)", "[redacted]"),
+            (r"\bAKIA[0-9A-Z]{16}\b", "[redacted]"),
+            (r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}", "[redacted]"),
+            (r"\bgithub_pat_[A-Za-z0-9_]{20,}", "[redacted]"),
+            (r"\bsk-[A-Za-z0-9_\-]{16,}", "[redacted]"),
+            (r"\bxox[abprs]-[A-Za-z0-9-]{10,}", "[redacted]"),
+            (r"\bglpat-[A-Za-z0-9_\-]{16,}", "[redacted]"),
+            (r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", "[redacted]"),
+            (r"://[^/\s:@]+:[^@\s/]+@", "://[redacted]@"),
+            (
+                r#"(?i)\b((?:[a-z0-9_]*_)?(?:password|passwd|pwd|secret|token|api_?key|apikey|access_?key|private_?key|client_?secret|auth)[a-z0-9_]*)(["']?\s*[:=]\s*["']?)[^\s"',;]{4,}"#,
+                "${1}${2}[redacted]",
+            ),
+        ]
+        .into_iter()
+        .map(|(pattern, with)| (Regex::new(pattern).expect("secret pattern"), with))
+        .collect()
+    });
+    let mut out = text.to_string();
+    for (pattern, with) in PATTERNS.iter() {
+        out = pattern.replace_all(&out, *with).into_owned();
+    }
+    out
 }
 
 /// The result of a commit.
@@ -112,28 +204,36 @@ impl GitRepo {
         let message = message
             .map(|m| String::from_utf8_lossy(&m).trim_end().to_string())
             .unwrap_or_default();
-        let on_upstream = match (&status.upstream, status.upstream_gone) {
-            (Some(_), false) => {
-                // Commits in HEAD that the upstream lacks. None means the
-                // upstream has HEAD.
-                let out = self.output(
-                    &["rev-list", "--count", "HEAD", "^@{upstream}", "--"],
-                    "rev-list",
-                )?;
-                String::from_utf8_lossy(&out).trim() == "0"
-            }
-            _ => false,
-        };
+        // Every remote branch that has HEAD, the upstream or any other.
+        let out = self.output(
+            &[
+                "for-each-ref",
+                "--contains",
+                "HEAD",
+                "--format=%(refname:short)%00%(symref)",
+                "refs/remotes",
+            ],
+            "for-each-ref",
+        )?;
+        let remotes: Vec<String> = String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|line| line.split_once('\0'))
+            .filter(|(_, symref)| symref.is_empty())
+            .map(|(name, _)| name.to_string())
+            .collect();
         Ok(Some(AmendInfo {
             message,
-            on_upstream,
-            upstream: status.upstream.filter(|_| !status.upstream_gone),
+            on_remote: !remotes.is_empty(),
+            remotes: remotes.into_iter().take(MAX_AMEND_REMOTES).collect(),
         }))
     }
 
     /// The staged changes for writing a commit message: the summary, the
     /// patch cut to [`MAX_AI_DIFF_BYTES`], and recent subjects. External
-    /// diff programs and textconv stay off.
+    /// diff programs and textconv stay off. The content of files that may
+    /// hold secrets ([`is_secret_path`]) is left out, and strings shaped
+    /// like credentials are redacted ([`redact_secrets`]), because the text
+    /// goes to the AI provider.
     pub fn staged_summary(&self) -> Result<StagedSummary, String> {
         let diff = [
             "diff",
@@ -152,16 +252,45 @@ impl GitRepo {
                 "Stage some changes first. The message is written from the staged changes.".into(),
             );
         }
-        let patch_args: Vec<&str> = diff.iter().copied().chain(["--"]).collect();
-        let (patch, mut truncated) =
-            match self.output_capped(&patch_args, "diff", MAX_AI_DIFF_READ)? {
-                Some(out) => {
-                    let text = String::from_utf8_lossy(&out);
-                    let (cut, short) = cut_to(&text, MAX_AI_DIFF_BYTES);
-                    (cut.to_string(), short)
-                }
-                None => (String::new(), true),
-            };
+        let names = self
+            .output_capped(
+                &[
+                    "diff",
+                    "--cached",
+                    "--name-only",
+                    "--no-renames",
+                    "-z",
+                    "--",
+                ],
+                "diff",
+                MAX_AI_DIFF_READ,
+            )?
+            .unwrap_or_default();
+        let withheld: Vec<String> = names
+            .split(|b| *b == 0)
+            .filter(|n| !n.is_empty())
+            .map(|n| String::from_utf8_lossy(n).into_owned())
+            .filter(|n| is_secret_path(n))
+            .collect();
+        let excludes: Vec<String> = withheld
+            .iter()
+            .map(|p| format!(":(top,literal,exclude){p}"))
+            .collect();
+        let mut patch_args: Vec<&str> = diff.iter().copied().chain(["--"]).collect();
+        patch_args.extend(excludes.iter().map(String::as_str));
+        let read = if withheld.len() > MAX_WITHHELD {
+            None
+        } else {
+            self.output_capped(&patch_args, "diff", MAX_AI_DIFF_READ)?
+        };
+        let (patch, mut truncated) = match read {
+            Some(out) => {
+                let text = redact_secrets(&String::from_utf8_lossy(&out));
+                let (cut, short) = cut_to(&text, MAX_AI_DIFF_BYTES);
+                (cut.to_string(), short)
+            }
+            None => (String::new(), true),
+        };
         let (stat, stat_short) = cut_to(&stat, MAX_AI_STAT_BYTES);
         truncated |= stat_short;
         let count = format!("--max-count={AI_RECENT_SUBJECTS}");
@@ -191,10 +320,11 @@ impl GitRepo {
             None => Vec::new(),
         };
         Ok(StagedSummary {
-            stat: stat.to_string(),
+            stat: redact_secrets(stat),
             patch,
             truncated,
             recent_subjects,
+            withheld,
         })
     }
 }
@@ -203,6 +333,11 @@ impl WriteRepo<'_> {
     /// Stage `paths`, or every change when `paths` is `None`, new and
     /// deleted files included.
     pub fn stage(&self, paths: Option<&[String]>) -> Result<(), String> {
+        // `add --all` would stage each conflicted file as it is, markers and
+        // all, and so mark it resolved.
+        if paths.is_none() && !self.repo.status()?.conflicted.is_empty() {
+            return Err("Some files have conflicts. Resolve them first, or stage the other files one by one.".into());
+        }
         let mut a = args(["add", "--all"]);
         if let Some(paths) = paths {
             a.extend(args(["--"]));
@@ -212,7 +347,8 @@ impl WriteRepo<'_> {
     }
 
     /// Unstage `paths`, or everything when `paths` is `None`. Their changes
-    /// stay in the working tree. Works before the first commit too.
+    /// stay in the working tree. Works before the first commit too. For a
+    /// staged rename, pass both the old and the new path.
     pub fn unstage(&self, paths: Option<&[String]>) -> Result<(), String> {
         let mut a = args(["reset", "--quiet"]);
         if let Some(paths) = paths {
@@ -236,6 +372,7 @@ impl WriteRepo<'_> {
             &[
                 "ls-files",
                 "-z",
+                "--full-name",
                 "--others",
                 "--exclude-standard",
                 "--",
@@ -324,6 +461,49 @@ mod unit_tests {
     fn text_is_cut_on_a_character_boundary() {
         assert_eq!(cut_to("abc", 5), ("abc", false));
         assert_eq!(cut_to("aé", 2), ("a", true));
+    }
+
+    #[test]
+    fn secret_files_are_found_by_name() {
+        for secret in [
+            ".env",
+            "app/.env.local",
+            "certs/server.key",
+            "a/.ssh/config",
+            "id_rsa",
+            "id_ed25519.pub",
+            "config/credentials.json",
+            "my-secret.txt",
+            "x.pem",
+        ] {
+            assert!(is_secret_path(secret), "{}", secret);
+        }
+        for plain in [
+            "src/main.rs",
+            "README.md",
+            "src/keyboard.rs",
+            "docs/token-bucket.md",
+        ] {
+            assert!(!is_secret_path(plain), "{}", plain);
+        }
+    }
+
+    #[test]
+    fn credential_shaped_strings_are_redacted() {
+        let text = "+API_KEY=abcd1234efgh\n+token: 'xyzxyzxyz'\n+url = https://me:hunter2@host/r\n+aws AKIAABCDEFGHIJKLMNOP\n+gh ghp_abcdefghijklmnopqrstuvwxyz0123\n-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----\n+keep = plain";
+        let out = redact_secrets(text);
+        for gone in [
+            "abcd1234efgh",
+            "xyzxyzxyz",
+            "hunter2",
+            "AKIAABCDEFGHIJKLMNOP",
+            "ghp_abc",
+            "MIIE",
+        ] {
+            assert!(!out.contains(gone), "{} in {}", gone, out);
+        }
+        assert!(out.contains("API_KEY=[redacted]"));
+        assert!(out.contains("+keep = plain"));
     }
 
     #[test]

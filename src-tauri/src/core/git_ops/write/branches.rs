@@ -98,29 +98,69 @@ impl GitRepo {
     }
 }
 
+/// The outcome of a plain branch delete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DeleteOutcome {
+    Deleted,
+    /// The branch has commits that neither the current branch nor its
+    /// upstream has, so nothing was deleted. Deleting it needs force.
+    NotMerged,
+}
+
+impl GitRepo {
+    /// Whether every commit of the local branch `name` is in the current
+    /// commit or in the branch's upstream: what `git branch -d` checks.
+    fn branch_is_merged(&self, name: &str) -> Result<bool, String> {
+        let reference = format!("refs/heads/{name}");
+        let missing_from = |base: &str| -> Option<bool> {
+            let not_base = format!("^{base}");
+            self.output(
+                &[
+                    "rev-list",
+                    "--count",
+                    "--end-of-options",
+                    &reference,
+                    &not_base,
+                    "--",
+                ],
+                "rev-list",
+            )
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out).trim() == "0")
+        };
+        if missing_from("HEAD") == Some(true) {
+            return Ok(true);
+        }
+        // No upstream makes the read fail, which counts as not merged.
+        Ok(missing_from(&format!("{reference}@{{upstream}}")) == Some(true))
+    }
+}
+
 impl WriteRepo<'_> {
-    /// Make branch `name` at `start`, and switch to it when `switch`.
+    /// Make branch `name` at `start`, and switch to it when `switch`. When
+    /// switching, `changes` says what happens to uncommitted changes, as
+    /// for [`Self::switch_branch`].
     pub fn create_branch(
         &self,
         name: &str,
         start: &StartPoint,
-        switch: bool,
+        switch: Option<SwitchChanges>,
     ) -> Result<(), String> {
         check_new_branch(name)?;
-        let mut a = if switch {
-            args([
-                "switch",
-                "--no-guess",
-                &format!("--create={name}"),
-                "--end-of-options",
-            ])
-        } else {
-            args(["branch", "--end-of-options", name])
+        let Some(changes) = switch else {
+            let mut a = args(["branch", "--end-of-options", name]);
+            a.extend(args(start.arg()));
+            return self.run(&a, "branch", Kind::Refs).map(|_| ());
         };
+        let mut a = args([
+            "switch",
+            "--no-guess",
+            &format!("--create={name}"),
+            "--end-of-options",
+        ]);
         a.extend(args(start.arg()));
-        let index = if switch { Kind::Tree } else { Kind::Refs };
-        self.run(&a, if switch { "switch" } else { "branch" }, index)
-            .map(|_| ())
+        self.switch_with(name, changes, &a)
     }
 
     /// Switch to the local branch `name`. With [`SwitchChanges::Stash`],
@@ -134,22 +174,37 @@ impl WriteRepo<'_> {
                 name, worktree
             ));
         }
-        let switch = args(["switch", "--no-guess", "--end-of-options", name]);
+        let a = args(["switch", "--no-guess", "--end-of-options", name]);
+        self.switch_with(name, changes, &a)
+    }
+
+    /// Run the switch `switch` to `target`, stashing uncommitted changes
+    /// first for [`SwitchChanges::Stash`] and putting them back when the
+    /// switch fails. The stash message carries a random tag, so this stash
+    /// is told apart from one another session makes at the same moment.
+    fn switch_with(
+        &self,
+        target: &str,
+        changes: SwitchChanges,
+        switch: &[std::ffi::OsString],
+    ) -> Result<(), String> {
+        let message = format!(
+            "Automatic: changes left before switching to {target} [{}]",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        );
         let stashed = match changes {
             SwitchChanges::Stash if self.repo.has_tracked_changes()? || self.has_untracked()? => {
-                let message = format!("Automatic: changes left before switching to {name}");
                 Some(self.stash_push(Some(&message), true)?)
             }
             _ => None,
         };
-        match (self.run(&switch, "switch", Kind::Tree), stashed) {
+        match (self.run(switch, "switch", Kind::Tree), stashed) {
             (Ok(_), _) => Ok(()),
             (Err(e), None) => Err(e),
             (Err(e), Some(hash)) => match self.stash_pop(&hash) {
                 Ok(()) => Err(format!("{e}\n\nYour changes are back in the working tree.")),
                 Err(back) => Err(format!(
-                    "{e}\n\nYour changes are in the stash \"Automatic: changes left before switching to {name}\". \
-                     Putting them back failed: {back}"
+                    "{e}\n\nYour changes are in the stash \"{message}\". Putting them back failed: {back}"
                 )),
             },
         }
@@ -161,8 +216,14 @@ impl WriteRepo<'_> {
     }
 
     /// Check out the remote branch `remote_ref` (`refs/remotes/...`) as a
-    /// new local branch `local` that tracks it, and switch to it.
-    pub fn checkout_remote(&self, remote_ref: &str, local: &str) -> Result<(), String> {
+    /// new local branch `local` that tracks it, and switch to it. `changes`
+    /// says what happens to uncommitted changes.
+    pub fn checkout_remote(
+        &self,
+        remote_ref: &str,
+        local: &str,
+        changes: SwitchChanges,
+    ) -> Result<(), String> {
         if !remote_ref.starts_with("refs/remotes/") {
             return Err(format!("'{}' is not a remote branch", remote_ref));
         }
@@ -176,7 +237,7 @@ impl WriteRepo<'_> {
             "--end-of-options",
             remote_ref,
         ]);
-        self.run(&a, "switch", Kind::Tree).map(|_| ())
+        self.switch_with(local, changes, &a)
     }
 
     /// Rename the local branch `from` to `to`.
@@ -187,16 +248,22 @@ impl WriteRepo<'_> {
         self.run(&a, "branch", Kind::Refs).map(|_| ())
     }
 
-    /// Delete the local branch `name`. Without `force`, git refuses a
-    /// branch whose commits are not merged.
-    pub fn delete_branch(&self, name: &str, force: bool) -> Result<(), String> {
+    /// Delete the local branch `name`. Without `force`, a branch with
+    /// commits that are not merged is left alone and
+    /// [`DeleteOutcome::NotMerged`] says so, so the caller can ask before
+    /// forcing. Any other failure is an error.
+    pub fn delete_branch(&self, name: &str, force: bool) -> Result<DeleteOutcome, String> {
         check_existing_branch(name)?;
+        if !force && !self.repo.branch_is_merged(name)? {
+            return Ok(DeleteOutcome::NotMerged);
+        }
         let mut a = args(["branch", "--delete"]);
         if force {
             a.extend(args(["--force"]));
         }
         a.extend(args(["--end-of-options", name]));
-        self.run(&a, "branch", Kind::Refs).map(|_| ())
+        self.run(&a, "branch", Kind::Refs)
+            .map(|_| DeleteOutcome::Deleted)
     }
 }
 

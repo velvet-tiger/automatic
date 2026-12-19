@@ -101,19 +101,21 @@ export const textDiff = {
 };
 
 /** A `git_trust` reply. Untrusted by default, with one risky setting and one hook. */
-export function trustReply(over: { trusted?: boolean; changed?: boolean; folderTrusted?: boolean; untrustable?: string | null } = {}): Record<string, unknown> {
+export function trustReply(over: { trusted?: boolean; changed?: boolean; folderTrusted?: boolean; untrustable?: string | null; submoduleItem?: boolean } = {}): Record<string, unknown> {
   return {
     trusted: over.trusted ?? false,
     changed: over.changed ?? false,
     folder: { folder: "/repo", trusted: over.folderTrusted ?? false, settings: [], fingerprint: "folder-fp" },
     git: {
       items: [
-        { kind: "setting", name: "core.sshcommand", detail: "ssh -i key" },
-        { kind: "hook", name: "pre-commit", detail: "/repo/.git/hooks/pre-commit" },
+        { kind: "setting", name: "core.sshcommand", detail: "ssh -i key", submodule: null },
+        { kind: "hook", name: "pre-commit", detail: "/repo/.git/hooks/pre-commit", submodule: null },
+        ...(over.submoduleItem === true ? [{ kind: "setting", name: "core.fsmonitor", detail: "watch", submodule: "lib" }] : []),
       ],
       hooksTruncated: false,
       untrustable: over.untrustable ?? null,
       hooksPath: "/repo/.git/hooks",
+      submodules: over.submoduleItem === true ? 1 : 0,
       fingerprint: "git-fp",
     },
   };
